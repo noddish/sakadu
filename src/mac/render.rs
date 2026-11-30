@@ -227,7 +227,7 @@ pub fn render_all(demo: &Path, out: &Path) -> Result<Vec<std::path::PathBuf>, St
                 let space = |name: &str, color: &str, layout: u8, pins: Vec<Favorite>| {
                     let mut state = a.to_session();
                     state.layout = layout;
-                    Workspace { name: name.into(), color: color.into(), pins, state }
+                    Workspace { name: name.into(), color: color.into(), icon: String::new(), pins, state }
                 };
                 let list = vec![
                     space("업무", "blue", 1, vec![item("2026 4분기", "업무/2026 4분기", true), item("회의록_11월.md", "업무/2026 4분기/회의록_11월.md", false), item("팀 공유", "팀 공유", true)]),

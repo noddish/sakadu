@@ -1,7 +1,7 @@
 //! 작업 공간: 이름을 붙여 저장해 둔 화면 (칸 나누기·칸·탭, 사이드 패널, 미리 보기와 고정한 파일, 검색어).
 //! 공간마다 색과, 그 공간에만 보이는 고정 목록(폴더·파일)이 있다. 어느 공간에서나 보이는 것은 즐겨찾기(favorites.rs)다.
 //! 세션과 같은 줄 형식(session::serialize·parse)을 그대로 써서 %APPDATA%\Sakadu\workspaces.txt 한 파일에 담는다.
-//! 색(wscolor=)과 고정(wspin=) 줄은 세션 형식이 모르는 이름이라, 예전 빌드는 건너뛰고 읽는다.
+//! 색(wscolor=)과 고정(wspin=), 고른 아이콘(wsicon=, ws_icon.rs) 줄은 세션 형식이 모르는 이름이라, 예전 빌드는 건너뛰고 읽는다.
 //! 창 위치·화면 설정·최근 위치처럼 작업 공간과 상관없는 값은 들어 있어도 바꿀 때 쓰지 않는다.
 //! 작업 공간이 하나라도 있으면 늘 그중 하나가 지금 것이고, 그 작업 공간은 화면을 따라간다:
 //! 세션을 저장할 때(창을 닫을 때·설정을 바꿀 때·Windows를 끌 때)와 다른 작업 공간으로 바꿀 때 지금 화면으로 저장된다
@@ -24,15 +24,17 @@ pub struct Workspace {
     pub name: String,
     /// 공간 색 (COLORS 가운데 하나). 비어 있으면 설정의 강조 색을 따른다
     pub color: String,
+    /// 사용자가 고른 아이콘의 식별자 (ws_icon.rs). 비어 있으면 기본 그림(칸 나누기 모양)
+    pub icon: String,
     /// 이 공간에 고정한 폴더·파일 (사이드바 위쪽에 보인다)
     pub pins: Vec<Favorite>,
     pub state: Session,
 }
 
 impl Workspace {
-    /// 색과 고정한 것이 없는 새 공간
+    /// 색과 고른 아이콘, 고정한 것이 없는 새 공간
     pub fn new(name: String, state: Session) -> Workspace {
-        Workspace { name, color: String::new(), pins: Vec::new(), state }
+        Workspace { name, color: String::new(), icon: String::new(), pins: Vec::new(), state }
     }
 
     /// 고정한 것 가운데 그 경로의 번호
@@ -159,6 +161,9 @@ pub fn serialize(w: &Workspaces) -> String {
         if COLORS.contains(&ws.color.as_str()) {
             out.push_str(&format!("wscolor={}\n", ws.color));
         }
+        if crate::ws_icon::valid_id(&ws.icon) {
+            out.push_str(&format!("wsicon={}\n", ws.icon));
+        }
         // 경로를 맨 뒤에 둔다 (경로에 탭이 있어도 되게). 이름의 탭·줄바꿈은 공백으로
         for f in &ws.pins {
             out.push_str(&format!("wspin={}\t{}\t{}\n", if f.is_dir { "dir" } else { "file" }, favorites::clean_name(&f.name), f.path));
@@ -176,14 +181,18 @@ pub fn parse(text: &str) -> Option<Workspaces> {
         return None;
     }
     let mut current = None;
-    // (이름, 색, 고정한 것, 세션 줄)
-    let mut blocks: Vec<(String, String, Vec<Favorite>, Vec<&str>)> = Vec::new();
+    // (이름·색·아이콘·고정한 것을 채워 가는 공간, 세션 줄). 화면(state)은 줄을 다 모은 뒤에 읽는다
+    let mut blocks: Vec<(Workspace, Vec<&str>)> = Vec::new();
+    let blank = session::parse(session::HEADER)?;
     for line in lines {
         if let Some(name) = line.strip_prefix("workspace=") {
-            blocks.push((name.to_string(), String::new(), Vec::new(), Vec::new()));
-        } else if let Some((_, color, pins, body)) = blocks.last_mut() {
+            blocks.push((Workspace::new(name.to_string(), blank.clone()), Vec::new()));
+        } else if let Some((Workspace { color, icon, pins, .. }, body)) = blocks.last_mut() {
             if let Some(c) = line.strip_prefix("wscolor=") {
                 *color = if COLORS.contains(&c.trim()) { c.trim().to_string() } else { String::new() };
+            } else if let Some(v) = line.strip_prefix("wsicon=") {
+                // 식별자로 쓸 수 없는 값은 버린다 (기본 그림으로 보인다)
+                *icon = if crate::ws_icon::valid_id(v.trim()) { v.trim().to_string() } else { String::new() };
             } else if let Some(p) = line.strip_prefix("wspin=") {
                 let mut parts = p.splitn(3, '\t');
                 if let (Some(kind), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next()) {
@@ -202,10 +211,10 @@ pub fn parse(text: &str) -> Option<Workspaces> {
     }
     let list: Vec<Workspace> = blocks
         .into_iter()
-        .filter_map(|(name, color, pins, body)| {
+        .filter_map(|(w, body)| {
             let state = session::parse(&format!("{}\n{}", session::HEADER, body.join("\n")))?;
-            let name = clean_name(&name);
-            (!name.is_empty()).then_some(Workspace { name, color, pins, state })
+            let name = clean_name(&w.name);
+            (!name.is_empty()).then_some(Workspace { name, state, ..w })
         })
         .collect();
     let current = if list.is_empty() { None } else { Some(current.filter(|c| *c < list.len()).unwrap_or(0)) };
@@ -257,6 +266,7 @@ mod tests {
                 Workspace {
                     name: "월말 정산".into(),
                     color: "purple".into(),
+                    icon: "00a1b2c3d4e5f607".into(),
                     pins: vec![pin("리뉴얼", "D:\\업무\\리뉴얼", true), pin("견적서 = 최종", "D:\\업무\\견적서=최종.pdf", false)],
                     state: state(1, &["D:\\업무\\리뉴얼", "::start"], "search", "견적", Some("D:\\업무\\견적서.pdf")),
                 },
@@ -264,7 +274,29 @@ mod tests {
             ],
             current: Some(1),
         };
-        assert_eq!(parse(&serialize(&w)), Some(w));
+        let text = serialize(&w);
+        assert_eq!(text.matches("wsicon=").count(), 1, "only the space with an icon gets the line: {text}");
+        assert_eq!(parse(&text), Some(w));
+    }
+
+    /// 아이콘 줄이 없는 예전 파일은 그대로 읽히고(기본 그림), 그대로 다시 쓰인다. 색·탭·고정은 아이콘 줄이 있든 없든 같다
+    #[test]
+    fn the_icon_line_is_optional_and_leaves_the_rest_alone() {
+        let old = "sakadu-workspaces 1\ncurrent=0\nworkspace=하나\nwscolor=orange\nwspin=dir\t자료\tD:\\자료\nlayout=3\npane=active:0\ntab=C:\\\ntab=::start";
+        let without = parse(old).unwrap();
+        assert_eq!(without.list[0].icon, "");
+        assert!(!serialize(&without).contains("wsicon="));
+        assert_eq!(parse(&serialize(&without)).unwrap(), without);
+        let with = parse(&old.replace("wscolor=orange", "wscolor=orange\nwsicon=0123456789abcdef")).unwrap();
+        assert_eq!(with.list[0].icon, "0123456789abcdef");
+        assert_eq!(Workspace { icon: String::new(), ..with.list[0].clone() }, without.list[0]);
+        assert_eq!((with.list[0].color.as_str(), with.list[0].pins.len(), with.list[0].state.panes[0].tabs.len()), ("orange", 1, 2));
+        assert_eq!(parse(&serialize(&with)).unwrap(), with);
+        // 파일 이름이 될 수 없는 값은 버린다
+        for bad in ["..\\..\\x", "a/b", "", "UPPER", &"a".repeat(40)] {
+            let w = parse(&old.replace("wscolor=orange", &format!("wsicon={bad}"))).unwrap();
+            assert_eq!(w.list[0].icon, "", "{bad}");
+        }
     }
 
     /// 색과 고정 줄이 없는 예전 파일도 그대로 읽히고, 새 줄이 있는 파일을 예전 빌드(세션 형식만 아는 쪽)가 읽어도 화면은 같다

@@ -6,6 +6,15 @@
 
 use super::*;
 use crate::workspaces::{self, Workspace};
+use sakadu::ui::rail::{RAIL_ITEM, rail_image_rect};
+use sakadu::ws_icon::{self, IconError};
+use std::path::Path;
+
+/// 아이콘 그림을 긴 변이 px를 넘지 않게 푼다 (WIC. 미리 곱한 BGRA).
+/// WIC는 그림 자료가 깨진 PNG도 오류 없이 빈 그림(전부 투명)으로 푼다: 보이는 점이 하나도 없으면 풀지 못한 것으로 본다
+fn decode_icon(path: &Path, px: u32) -> Option<(u32, u32, Vec<u8>)> {
+    crate::thumbs::image_file(&path.to_string_lossy(), px).filter(|(_, _, pixels)| pixels.iter().skip(3).step_by(4).any(|alpha| *alpha != 0))
+}
 
 impl App {
     /// 시작할 때: 세션이 다른 작업 공간(또는 작업 공간 없는 예전 빌드)의 화면이면 지금 작업 공간의 화면으로 연다.
@@ -226,6 +235,10 @@ impl App {
         self.side_clamp_scroll();
         self.save_workspaces();
         self.save_session();
+        // 지운 공간만 쓰던 아이콘 사본도 지운다
+        if let Some(dir) = ws_icon::dir() {
+            ws_icon::prune(&dir, &self.workspaces);
+        }
         self.invalidate();
     }
 
@@ -237,6 +250,55 @@ impl App {
             self.apply_space_color();
         }
         self.save_workspaces();
+        self.invalidate();
+    }
+
+    /// 레일의 그림 자리를 지금 배율로 그릴 때의 픽셀 수
+    fn ws_icon_px(&self) -> u32 {
+        (rail_image_rect(R::new(0.0, 0.0, RAIL_ITEM, RAIL_ITEM)).w() * self.scale()).round().max(1.0) as u32
+    }
+
+    /// 작업 공간들이 고른 아이콘을 설정 폴더의 사본에서 풀어 둔다 (시작할 때, 배율이 바뀔 때). 그릴 때는 이 그림만 쓴다.
+    /// 사본이 없거나 풀리지 않는 아이콘은 빠진다: 그 공간은 기본 그림(칸 나누기 모양)으로 보인다
+    pub(super) fn load_ws_icons(&mut self) {
+        self.ws_icons.clear();
+        let Some(dir) = ws_icon::dir() else { return };
+        let px = self.ws_icon_px();
+        for w in &self.workspaces.list {
+            if w.icon.is_empty() || self.ws_icons.contains_key(&w.icon) {
+                continue;
+            }
+            if let Some(image) = ws_icon::load(&dir, &w.icon, |p| decode_icon(p, px)) {
+                self.ws_icons.insert(w.icon.clone(), image);
+            }
+        }
+    }
+
+    /// 작업 공간 i의 아이콘을 고른 PNG로 바꾼다 (지금 공간이 아니어도 그 공간만). 그림이 풀린 뒤에 설정 폴더에 넣고 저장한다.
+    /// 쓸 수 없는 파일이면 아무것도 바꾸지 않고 그 까닭을 돌려준다
+    pub(super) fn set_workspace_icon(&mut self, i: usize, src: &Path) -> Result<(), IconError> {
+        let dir = ws_icon::dir().ok_or_else(|| IconError::Write(std::io::Error::other("APPDATA 없음")))?;
+        let px = self.ws_icon_px();
+        let (id, image) = ws_icon::assign(&mut self.workspaces, i, &dir, src, |p| decode_icon(p, px))?;
+        self.ws_icons.insert(id, image);
+        self.ws_icons_changed(&dir);
+        Ok(())
+    }
+
+    /// 작업 공간 i를 기본 그림(칸 나누기 모양)으로 되돌린다
+    pub(super) fn reset_workspace_icon(&mut self, i: usize) {
+        let Some(dir) = ws_icon::dir() else { return };
+        if ws_icon::reset(&mut self.workspaces, i) {
+            self.ws_icons_changed(&dir);
+        }
+    }
+
+    /// 아이콘이 바뀐 뒤: 저장하고, 어느 공간도 쓰지 않게 된 사본과 풀어 둔 그림을 버린다
+    fn ws_icons_changed(&mut self, dir: &Path) {
+        self.save_workspaces();
+        ws_icon::prune(dir, &self.workspaces);
+        let list = &self.workspaces.list;
+        self.ws_icons.retain(|id, _| list.iter().any(|w| w.icon == *id));
         self.invalidate();
     }
 
@@ -339,18 +401,22 @@ fn confirm_delete_workspace(hwnd: HWND, index: usize) -> bool {
     unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
-/// 레일의 작업 공간 아이콘 메뉴: (다른 공간이면) 이 공간으로 바꾸기, (지금 공간이면) 이름 바꾸기, 색, 지우기
+/// 레일의 작업 공간 아이콘 메뉴: (다른 공간이면) 이 공간으로 바꾸기, (지금 공간이면) 이름 바꾸기, 색, 아이콘, 지우기.
+/// 고른 것은 메뉴를 연 그 공간(index)에 적용한다
 pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     const SWITCH: u32 = 1;
     const RENAME: u32 = 2;
     const DELETE: u32 = 3;
+    const ICON: u32 = 4;
+    const ICON_RESET: u32 = 5;
     const COLOR_NONE: u32 = 10;
     const COLOR: u32 = 11;
     use crate::popup::Entry;
     use sakadu::ui::menu::{MenuIcon, MenuLine};
-    let Some((color, is_current, count, dark)) =
-        with_app(|a| a.workspaces.list.get(index).map(|w| (w.color.clone(), a.workspaces.current == Some(index), a.workspaces.list.len(), a.theme.dark))).flatten()
-    else {
+    let Some((color, has_icon, is_current, count, dark)) = with_app(|a| {
+        a.workspaces.list.get(index).map(|w| (w.color.clone(), !w.icon.is_empty(), a.workspaces.current == Some(index), a.workspaces.list.len(), a.theme.dark))
+    })
+    .flatten() else {
         return;
     };
     // 색 줄마다 그 색 동그라미
@@ -368,7 +434,15 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
         .collect();
     colors.push(Entry::Sep);
     colors.push(Entry::check(COLOR_NONE, "설정의 강조 색 따르기", color.is_empty()));
-    let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기") } else { Entry::item(SWITCH, "이 공간으로 바꾸기") }, Entry::sub("색", colors)];
+    // 기본 그림으로 되돌리기는 고른 아이콘이 있을 때만 고를 수 있다
+    let mut reset = MenuLine::new("기본 아이콘으로 복원");
+    reset.disabled = !has_icon;
+    let mut entries = vec![
+        if is_current { Entry::item(RENAME, "이름 바꾸기") } else { Entry::item(SWITCH, "이 공간으로 바꾸기") },
+        Entry::sub("색", colors),
+        Entry::item(ICON, "아이콘 바꾸기…"),
+        Entry::Item(ICON_RESET, reset),
+    ];
     if count > 1 {
         entries.push(Entry::Sep);
         entries.push(Entry::item(DELETE, "이 작업 공간 지우기…"));
@@ -380,6 +454,16 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
         }
         RENAME => {
             with_app(|a| a.begin_workspace_rename());
+        }
+        ICON => {
+            // 열기 창을 닫으면(취소) 그대로 둔다. 쓸 수 없는 파일이면 까닭을 알린다
+            let Some(path) = shell::pick_png(hwnd) else { return };
+            if let Some(Err(e)) = with_app(|a| a.set_workspace_icon(index, Path::new(&path))) {
+                unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(e.message()), w!("Sakadu"), MB_OK | MB_ICONWARNING) };
+            }
+        }
+        ICON_RESET => {
+            with_app(|a| a.reset_workspace_icon(index));
         }
         DELETE => {
             if confirm_delete_workspace(hwnd, index) {
@@ -447,5 +531,52 @@ pub(super) fn show_workspace_menu(hwnd: HWND, pt: POINT) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 8×8 PNG, 한 색 RGBA(0, 102, 255, 128): 시험용으로 만든 반투명 그림
+    const PNG_8X8: [u8; 74] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x08, 0x06, 0x00, 0x00, 0x00, 0xC4,
+        0x0F, 0xBE, 0x8B, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xDA, 0x63, 0x60, 0x48, 0xFB, 0xDF, 0x80, 0x17, 0x8F, 0x0C, 0x05, 0x00, 0x46, 0x8A, 0x79, 0x41, 0x9C, 0x86,
+        0x14, 0x96, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    /// 진짜 풀기(WIC)로: 고른 PNG는 풀린 뒤에 사본이 되고, 원본을 지워도 사본에서 다시 풀린다 (투명도는 그대로).
+    /// 머리만 PNG인 깨진 파일은 넣지 않고, 사본이 깨졌으면 기본 그림으로 돌아가게 None이다
+    #[test]
+    fn a_real_png_is_decoded_before_it_is_stored_and_loads_from_the_copy() {
+        let _com = shell::ComInit::sta();
+        let root = std::env::temp_dir().join(format!("sakadu-wsicon-wic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (dir, src) = (root.join("icons"), root.join("고른 그림.png"));
+        std::fs::write(&src, PNG_8X8).unwrap();
+        let (id, (w, h, px)) = ws_icon::store(&dir, &src, |p| decode_icon(p, 24)).unwrap();
+        assert_eq!((w, h, px.len()), (8, 8, 8 * 8 * 4), "a small image is not scaled up");
+        // 미리 곱한 BGRA: 파랑 255 × 128/255, 빨강 0, 알파 128
+        assert!((127..=129).contains(&px[0]) && px[2] == 0 && px[3] == 128, "{:?}", &px[..4]);
+        std::fs::remove_file(&src).unwrap();
+        assert_eq!(ws_icon::load(&dir, &id, |p| decode_icon(p, 24)).map(|(w, h, _)| (w, h)), Some((8, 8)));
+        assert_eq!(ws_icon::load(&dir, &id, |p| decode_icon(p, 4)).map(|(w, h, p)| (w, h, p.len())), Some((4, 4, 64)), "a high zoom or a low one decodes to the pixels it needs");
+        // 깨진 파일: PNG 머리(서명과 IHDR)는 맞지만 그림 자료(IDAT)가 엉망이거나, 없는 색 형식이다
+        let mut bad = PNG_8X8;
+        bad[41..58].fill(0xFF);
+        let mut odd = PNG_8X8;
+        odd[25] = 9;
+        let broken = root.join("broken.png");
+        for bytes in [bad, odd] {
+            std::fs::write(&broken, bytes).unwrap();
+            let stored = ws_icon::store(&dir, &broken, |p| decode_icon(p, 24)).map(|(id, (w, h, _))| (id, w, h));
+            assert!(matches!(stored, Err(IconError::Decode)), "{stored:?}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left behind by the broken file");
+        // 사본이 깨졌으면 풀리지 않는다 (레일은 기본 그림으로 그린다)
+        std::fs::write(ws_icon::path_in(&dir, &id).unwrap(), bad).unwrap();
+        assert!(ws_icon::load(&dir, &id, |p| decode_icon(p, 24)).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

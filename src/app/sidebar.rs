@@ -12,7 +12,7 @@
 use super::side_flow::{DropPlan, DropTo};
 use super::*;
 use crate::favorites::Row;
-use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, rail_geom};
+use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, rail_geom, rail_image_rect};
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
 
@@ -848,8 +848,8 @@ impl App {
         self.types.entry(key).or_insert_with(|| shell::type_info(ext, dir)).1
     }
 
-    /// 작업 공간 레일: 공간 아이콘(지금 공간은 공간 색으로 채운다), 새 공간(+), 끝의 설정
-    pub(super) fn paint_bar(&self) {
+    /// 작업 공간 레일: 공간 아이콘(지금 공간은 공간 색으로 채운다. 고른 그림이 있으면 그 그림), 새 공간(+), 끝의 설정
+    pub(super) fn paint_bar(&mut self) {
         let t = self.theme;
         let g = &self.gfx;
         let rail = self.rail();
@@ -871,11 +871,13 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, w)| {
+                // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 칸 나누기 모양)
+                let custom = self.ws_icons.contains_key(&w.icon);
                 // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
                 if i == current {
-                    RailSpace { color: t.accent, layout: self.layout }
+                    RailSpace { color: t.accent, layout: self.layout, custom }
                 } else {
-                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)] }
+                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom }
                 }
             })
             .collect();
@@ -888,6 +890,11 @@ impl App {
         // 파일을 끌어 지금 공간 아이콘 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다
         let drop = (self.side_drop == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
         paint_rail(g, &t, &RailScene { geom: &rail, spaces: &spaces, current, hover, drop });
+        // 고른 그림은 단추판 위, 판 둘레가 남는 자리에 (미리 풀어 둔 픽셀로 그린다)
+        for (i, r) in &rail.spaces {
+            let Some((id, (w, h, pixels))) = self.workspaces.list.get(*i).and_then(|ws| self.ws_icons.get_key_value(&ws.icon)) else { continue };
+            self.gfx.image(&format!("wsicon:{id}:{w}x{h}"), *w, *h, pixels, rail_image_rect(*r));
+        }
     }
 
     pub(super) fn paint_sidebar(&mut self) {

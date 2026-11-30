@@ -11,6 +11,13 @@ pub const RAIL_PITCH: f32 = 40.0;
 const RAIL_R: f32 = 10.0;
 /// 지금 공간의 테두리 고리: 아이콘에서 떨어진 거리
 const RING_GAP: f32 = 3.0;
+/// 사용자가 고른 그림은 단추판 안쪽에 이만큼 들여 그린다: 둘레에 남는 판 색과 그 밖의 고리로 지금 공간·놓을 공간을 알아본다
+const IMAGE_INSET: f32 = 4.0;
+
+/// 공간 아이콘 자리 안에서 사용자가 고른 그림이 놓이는 곳 (그림은 앱이 그린다)
+pub fn rail_image_rect(item: R) -> R {
+    item.inset(IMAGE_INSET, IMAGE_INSET)
+}
 
 /// 레일을 두는 창의 변. 왼쪽·오른쪽이면 아이콘을 세로로, 위·아래면 가로로 놓는다
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,6 +134,8 @@ impl RailGeom {
 pub struct RailSpace {
     pub color: Color,
     pub layout: Layout,
+    /// 사용자가 고른 그림이 있다: 칸 나누기 모양은 그리지 않고 자리(rail_image_rect)를 비워 둔다. 단추판·고리·놓기 표시는 그대로 그린다
+    pub custom: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +166,11 @@ fn ink_on(bg: Color) -> Color {
 pub fn paint_rail(g: &impl Canvas, t: &Theme, s: &RailScene) {
     for (i, r) in &s.geom.spaces {
         let Some(space) = s.spaces.get(*i) else { continue };
+        let glyph = |ink: Color| {
+            if !space.custom {
+                draw_layout_icon(g, *r, space.layout, ink);
+            }
+        };
         let hovered = s.hover == RailHover::Space(*i);
         let ring = R::new(r.l - RING_GAP, r.t - RING_GAP, r.r + RING_GAP, r.b + RING_GAP);
         if t.high_contrast {
@@ -166,16 +180,16 @@ pub fn paint_rail(g: &impl Canvas, t: &Theme, s: &RailScene) {
             } else {
                 g.stroke_round(r.inset(0.5, 0.5), RAIL_R, if hovered { t.focus } else { t.border }, 1.0);
             }
-            draw_layout_icon(g, *r, space.layout, if *i == s.current { t.sel_text } else { t.text });
+            glyph(if *i == s.current { t.sel_text } else { t.text });
         } else if *i == s.current {
             // 지금 공간: 공간 색으로 채우고 같은 색 고리를 두른다
             g.stroke_round(ring.inset(0.75, 0.75), RAIL_R + RING_GAP, space.color, 1.5);
             g.fill_round(*r, RAIL_R, space.color);
-            draw_layout_icon(g, *r, space.layout, ink_on(space.color));
+            glyph(ink_on(space.color));
         } else {
             // 다른 공간: 창 바탕에 공간 색을 옅게 섞은 면에 공간 색 그림
             g.fill_round(*r, RAIL_R, mix(t.window, space.color, if hovered { 0.30 } else { 0.18 }));
-            draw_layout_icon(g, *r, space.layout, mix(space.color, t.text, if t.dark { 0.0 } else { 0.15 }));
+            glyph(mix(space.color, t.text, if t.dark { 0.0 } else { 0.15 }));
         }
         if s.drop == Some(*i) {
             g.stroke_round(ring.inset(0.75, 0.75), RAIL_R + RING_GAP, t.accent, 1.5);
@@ -293,10 +307,14 @@ mod tests {
     struct Rec {
         fills: RefCell<Vec<(R, Color)>>,
         strokes: RefCell<Vec<R>>,
+        /// 둥글지 않은 면 (칸 나누기 모양은 이것으로 그린다)
+        flats: RefCell<Vec<R>>,
     }
 
     impl Canvas for Rec {
-        fn fill(&self, _: R, _: Color) {}
+        fn fill(&self, r: R, _: Color) {
+            self.flats.borrow_mut().push(r);
+        }
         fn fill_round(&self, r: R, _: f32, c: Color) {
             self.fills.borrow_mut().push((r, c));
         }
@@ -319,7 +337,7 @@ mod tests {
         let t = Theme::LIGHT;
         let purple = Color { r: 0.48, g: 0.30, b: 0.88, a: 1.0 };
         let orange = Color { r: 0.85, g: 0.45, b: 0.10, a: 1.0 };
-        let spaces = [RailSpace { color: purple, layout: Layout::TwoV }, RailSpace { color: orange, layout: Layout::Three }];
+        let spaces = [RailSpace { color: purple, layout: Layout::TwoV, custom: false }, RailSpace { color: orange, layout: Layout::Three, custom: false }];
         let m = left(10.0, 600.0, 2, 1, false);
         let g = Rec::default();
         paint_rail(&g, &t, &RailScene { geom: &m, spaces: &spaces, current: 1, hover: RailHover::None, drop: None });
@@ -334,12 +352,51 @@ mod tests {
         assert!(!rings.iter().any(|r| r.t < m.spaces[0].1.t && r.b > m.spaces[0].1.b && r.b < m.spaces[1].1.t));
     }
 
+    /// 사용자가 고른 그림이 있는 공간: 칸 나누기 모양을 그리지 않고 그림 자리를 비워 둔다.
+    /// 단추판은 그림 둘레로 남고, 지금 공간의 고리와 놓기 표시는 그림 자리 밖에 그대로 그려진다
+    #[test]
+    fn a_custom_image_keeps_the_plate_the_ring_and_the_drop_mark() {
+        let color = Color { r: 0.48, g: 0.30, b: 0.88, a: 1.0 };
+        let m = left(10.0, 600.0, 2, 0, false);
+        let inside = |outer: R, inner: R| outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
+        for t in [Theme::LIGHT, Theme { high_contrast: true, ..Theme::LIGHT }] {
+            let paint = |custom: bool, drop: Option<usize>| {
+                let spaces = [RailSpace { color, layout: Layout::Four, custom }; 2];
+                let g = Rec::default();
+                paint_rail(&g, &t, &RailScene { geom: &m, spaces: &spaces, current: 0, hover: RailHover::None, drop });
+                g
+            };
+            let (plain, custom, dropping) = (paint(false, None), paint(true, None), paint(true, Some(1)));
+            // 기본 그림은 아이콘 자리 안에 무언가(둥근 면·선·면)를 더 그리고, 고른 그림이 있으면 그리지 않는다
+            let marks = |g: &Rec| {
+                let all: Vec<R> = g.fills.borrow().iter().map(|(r, _)| *r).chain(g.strokes.borrow().iter().copied()).chain(g.flats.borrow().iter().copied()).collect();
+                all.into_iter().filter(|r| m.spaces.iter().any(|(_, item)| inside(rail_image_rect(*item), *r))).count()
+            };
+            assert!(marks(&plain) > 0, "the layout glyph is drawn inside the image place");
+            assert_eq!(marks(&custom), 0, "nothing is drawn where the image goes");
+            for (_, item) in &m.spaces {
+                let image = rail_image_rect(*item);
+                assert!(inside(*item, image) && image.w() == 24.0 && image.l - item.l == IMAGE_INSET);
+            }
+            // 지금 공간(0): 판이나 테두리가 그림 둘레에 있고, 일반 테마에서는 고리가 판 밖에 있다
+            let around = |g: &Rec, k: usize| g.strokes.borrow().iter().filter(|r| inside(**r, m.spaces[k].1) && **r != m.spaces[k].1).count();
+            if t.high_contrast {
+                assert!(custom.fills.borrow().iter().any(|(r, c)| *r == m.spaces[0].1 && *c == t.accent));
+            } else {
+                assert!(custom.fills.borrow().iter().any(|(r, c)| *r == m.spaces[0].1 && *c == color));
+                assert_eq!((around(&custom, 0), around(&custom, 1)), (1, 0), "the ring is around the current space only");
+            }
+            // 놓기 표시: 놓을 공간(1) 둘레에 고리가 하나 더 생긴다
+            assert_eq!(around(&dropping, 1), around(&custom, 1) + 1);
+        }
+    }
+
     /// 네 방향 모두: 눌리는 자리는 그려진 단추판과 같다 (띠 안의 어느 점이든 단추판 안일 때만, 그 단추로 눌린다)
     #[test]
     fn what_is_hit_is_what_is_drawn() {
         let t = Theme::LIGHT;
         let color = Color { r: 0.48, g: 0.30, b: 0.88, a: 1.0 };
-        let spaces = [RailSpace { color, layout: Layout::One }; 3];
+        let spaces = [RailSpace { color, layout: Layout::One, custom: false }; 3];
         for side in RailSide::ALL {
             let m = placed(side, 900.0, 600.0, 3, 1);
             // 설정 단추판은 마우스를 올렸을 때만 그려진다

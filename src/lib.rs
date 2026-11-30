@@ -23,3 +23,4 @@ pub mod typo;
 pub mod ui;
 pub mod util;
 pub mod workspaces;
+pub mod ws_icon;
