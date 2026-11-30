@@ -3,6 +3,7 @@
 //! 아이콘·썸네일·유형 이름처럼 OS마다 다른 것만 `EntryArt`로 받는다
 
 use super::glyph::*;
+use super::start::{drive_used, paint_gauge};
 use super::toolbar::draw_view_icon;
 use super::*;
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time_short};
@@ -283,6 +284,81 @@ fn mix(a: Color, b: Color, k: f32) -> Color {
     Color { r: f(a.r, b.r), g: f(a.g, b.g), b: f(a.b, b.b), a: f(a.a, b.a) }
 }
 
+/// 전체 용량을 모르는 드라이브 (조회 실패, 빈 광 드라이브 등)
+pub const NO_CAPACITY: &str = "용량 정보 없음";
+/// 크기 칸의 사용률 막대: 굵기와 폭 (칸이 넓으면 GAUGE_W까지, 기본 폭에서는 남는 만큼 작게)
+const GAUGE_H: f32 = 4.0;
+const GAUGE_W: f32 = 64.0;
+const GAUGE_MIN_W: f32 = 16.0;
+/// 두 수치를 다 적을 때 막대가 이보다 짧아지면 전체 용량만 적는다
+const GAUGE_WIDE_MIN_W: f32 = 32.0;
+
+/// 드라이브의 남은 용량과 전체 용량을 뜻과 함께 ("193 GB 사용 가능 / 전체 1.8 TB"). 전체를 모르면 NO_CAPACITY
+pub fn drive_capacity(free: u64, total: u64) -> String {
+    if total == 0 { NO_CAPACITY.to_string() } else { format!("{} 사용 가능 / 전체 {}", format_size(free), format_size(total)) }
+}
+
+/// 자세히 보기 줄(위쪽 y)에서 크기 열의 글자 자리
+pub fn size_text_rect(col: (f32, f32), y: f32) -> R {
+    R::new(col.0 + SP_S, y, col.1 - SP_S, y + ROW_H)
+}
+
+/// 드라이브 줄의 크기 칸에 그릴 것. 모두 칸(cell) 안에 놓인다
+#[derive(Debug, PartialEq)]
+pub struct DriveCell {
+    /// 오른쪽에 붙여 쓰는 글자
+    pub text: Option<String>,
+    /// 사용률 막대의 자리와 쓴 비율 (0~1). 용량을 모르면 없다
+    pub bar: Option<(R, f32)>,
+    /// 남은 용량과 전체 용량이 (모르면 모른다는 말이) 다 적혔는지. 아니면 줄의 말풍선이 알려 준다 (drive_tip)
+    pub full: bool,
+}
+
+/// 드라이브 줄의 크기 칸: 넓으면 두 수치와 막대, 기본 폭에서는 전체 용량과 작은 막대, 더 좁으면 전체 용량만, 그보다 좁으면 막대만.
+/// 글자는 칸에 다 들어갈 때만 적는다 (잘린 수치는 읽히지 않는다)
+pub fn drive_cell(gfx: &impl Canvas, free: u64, total: u64, cell: R) -> DriveCell {
+    let width = |s: &str| gfx.measure(s, Font::Meta);
+    let Some(used) = drive_used(free, total) else {
+        let text = [NO_CAPACITY, "정보 없음"].into_iter().find(|s| width(s) <= cell.w());
+        return DriveCell { text: text.map(str::to_string), bar: None, full: text == Some(NO_CAPACITY) };
+    };
+    // 막대는 글자 왼쪽에, 줄 가운데 높이로
+    let cy = (cell.t + cell.b) / 2.0;
+    let bar_left_of = |text_w: f32| {
+        let r = cell.r - text_w - SP_S;
+        R::new((r - GAUGE_W).max(cell.l), cy - GAUGE_H / 2.0, r, cy + GAUGE_H / 2.0)
+    };
+    let (long, short) = (drive_capacity(free, total), format_size(total));
+    let (long_w, short_w) = (width(&long), width(&short));
+    if long_w + SP_S + GAUGE_WIDE_MIN_W <= cell.w() {
+        DriveCell { text: Some(long), bar: Some((bar_left_of(long_w), used)), full: true }
+    } else if short_w + SP_S + GAUGE_MIN_W <= cell.w() {
+        DriveCell { text: Some(short), bar: Some((bar_left_of(short_w), used)), full: false }
+    } else if short_w <= cell.w() {
+        DriveCell { text: Some(short), bar: None, full: false }
+    } else if cell.w() >= GAUGE_MIN_W {
+        DriveCell { text: None, bar: Some((R::new(cell.l, cy - GAUGE_H / 2.0, cell.r, cy + GAUGE_H / 2.0), used)), full: false }
+    } else {
+        DriveCell { text: None, bar: None, full: false }
+    }
+}
+
+/// 드라이브 줄의 말풍선에 적을 용량: 크기 칸(size_cell, 열이 숨었거나 자세히 보기가 아니면 None)에 두 수치가 다 보이면 없다
+pub fn drive_tip(gfx: &impl Canvas, e: &Entry, size_cell: Option<R>) -> Option<String> {
+    if e.kind != Kind::Drive || size_cell.is_some_and(|cell| drive_cell(gfx, e.free, e.size, cell).full) {
+        return None;
+    }
+    Some(drive_capacity(e.free, e.size))
+}
+
+/// 줄의 말풍선 글: 줄여 보인 이름의 전체(name)와 드라이브 용량(capacity)을 함께, 둘 다 없으면 말풍선도 없다
+pub fn row_tip_text(name: Option<String>, capacity: Option<String>) -> Option<String> {
+    match (name, capacity) {
+        (Some(n), Some(c)) => Some(format!("{n} · {c}")),
+        (n, c) => n.or(c),
+    }
+}
+
 /// 열 머리글, 줄·칸, 안내 글, 네트워크 단추, 스크롤 막대, 네모 고르기, 불러오기 막대
 pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &Theme, s: &PaneScene) {
     let t = *t;
@@ -426,8 +502,8 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if let Some((l, rr)) = cols.modified {
             let avail = rr - l - SP_S * 2.0;
             let fit = |gfx: &G| crate::listing::format_time_fit(e.modified, now, avail, |s| gfx.measure(s, Font::Meta));
+            // 드라이브의 날짜 칸은 비워 둔다 (남은 용량은 크기 칸에: drive_cell)
             let s = match e.kind {
-                Kind::Drive if e.size > 0 => format!("{} 사용 가능", format_size(e.free)),
                 // 짧은 꼴도 열보다 넓으면 (앞날짜는 짧은 꼴에서도 긴 꼴로 나온다, 사용자가 열을 좁혔을 때도) 열에 맞춘 짧은 꼴로
                 Kind::File | Kind::Dir if short_dates => {
                     let s = format_time_short(e.modified, now);
@@ -437,19 +513,28 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
                 Kind::File | Kind::Dir => fit(gfx),
                 _ => String::new(),
             };
-            gfx.text(&s, R::new(l + SP_S, y, rr - SP_S, y + ROW_H), Font::Meta, dim);
+            if !s.is_empty() {
+                gfx.text(&s, R::new(l + SP_S, y, rr - SP_S, y + ROW_H), Font::Meta, dim);
+            }
         }
         if let Some((l, rr)) = cols.kind {
             let s = if e.kind == Kind::Drive { drive_type_label(e.drive_type).to_string() } else { art.type_name(tab, e) };
             gfx.text(&s, R::new(l + SP_S, y, rr - SP_S, y + ROW_H), Font::Normal, dim);
         }
         if let Some((l, rr)) = cols.size {
-            let s = match e.kind {
-                Kind::File => format_size(e.size),
-                Kind::Drive if e.size > 0 => format_size(e.size),
-                _ => String::new(),
-            };
-            gfx.text(&s, R::new(l + SP_S, y, rr - SP_S, y + ROW_H), Font::MetaRight, dim);
+            let cell = size_text_rect((l, rr), y);
+            if e.kind == Kind::Drive {
+                // 목록을 읽을 때 받아 둔 값으로만 그린다 (그릴 때 디스크에 다시 묻지 않는다)
+                let d = drive_cell(gfx, e.free, e.size, cell);
+                if let Some((bar, used)) = d.bar {
+                    paint_gauge(gfx, &t, bar, used);
+                }
+                if let Some(s) = &d.text {
+                    gfx.text(s, cell, Font::MetaRight, dim);
+                }
+            } else if e.kind == Kind::File {
+                gfx.text(&format_size(e.size), cell, Font::MetaRight, dim);
+            }
         }
     }
     // 이름 상자 테두리 (글자는 입력 상자가 그린다): 넓어진 상자가 이웃 칸·열을 덮도록 맨 나중에
@@ -517,6 +602,8 @@ mod tests {
     #[derive(Default)]
     struct Rec {
         texts: RefCell<Vec<String>>,
+        /// 글자마다 받은 자리 (texts와 같은 순서)
+        text_rects: RefCell<Vec<R>>,
         rounds: RefCell<Vec<(R, Color)>>,
     }
 
@@ -526,8 +613,9 @@ mod tests {
             self.rounds.borrow_mut().push((r, c));
         }
         fn stroke_round(&self, _: R, _: f32, _: Color, _: f32) {}
-        fn text(&self, s: &str, _: R, _: Font, _: Color) {
+        fn text(&self, s: &str, r: R, _: Font, _: Color) {
             self.texts.borrow_mut().push(s.to_string());
+            self.text_rects.borrow_mut().push(r);
         }
         fn measure(&self, s: &str, _: Font) -> f32 {
             s.chars().count() as f32 * 7.0
@@ -650,6 +738,187 @@ mod tests {
         assert_eq!(names.len(), visible);
         assert!(names.windows(2).all(|w| w[0] != w[1]));
         assert_eq!(art.type_names, visible);
+    }
+
+    const GB: u64 = 1 << 30;
+    /// 화면에 '193 GB', '1.8 TB'로 적히는 용량
+    const FREE: u64 = 193 * GB;
+    const TOTAL: u64 = 1843 * GB;
+
+    /// 내 PC 탭: 드라이브 한 줄(남은 용량 free, 전체 total)과 그 아래 파일 한 줄
+    fn computer(free: u64, total: u64) -> Vec<Tab> {
+        let mut drive = Entry::from_str("로컬 디스크 (C:)", Kind::Drive);
+        (drive.free, drive.size, drive.drive_type) = (free, total, 3);
+        let mut file = Entry::from_str("메모.txt", Kind::File);
+        (file.size, file.modified) = (2048, crate::listing::now_filetime());
+        let mut tab = Tab::new(1, Location::Computer);
+        tab.entries = vec![drive, file];
+        tab.view = vec![0, 1];
+        tab.state = LoadState::Ready;
+        vec![tab]
+    }
+
+    /// 칸 r에 열 폭 cols로 그린 뒤 (그림판, 날짜 칸, 크기 칸): 칸은 드라이브 줄(첫 줄)의 것이고, 열이 숨었으면 None
+    fn draw_computer(p: &[Tab], r: R, cols: [f32; 3]) -> (Rec, Option<R>, Option<R>) {
+        let mut g = Rec::default();
+        let mut s = scene(p, r, Vec::new());
+        s.cols = cols;
+        s.now = crate::listing::now_filetime();
+        paint_pane_list(&mut g, &mut Art::default(), &Theme::LIGHT, &s);
+        let list = geom(r).list;
+        let y = Grid::of(list, ViewMode::Details).item(0, 0.0).t;
+        let c = columns(list, cols);
+        (g, c.modified.map(|(l, rr)| R::new(l, y, rr, y + ROW_H)), c.size.map(|(l, rr)| R::new(l, y, rr, y + ROW_H)))
+    }
+
+    fn inside(inner: R, outer: R) -> bool {
+        inner.l >= outer.l && inner.r <= outer.r && inner.t >= outer.t && inner.b <= outer.b
+    }
+
+    /// 사용률 막대로 그린 사각형 (굵기로 가린다: 줄 바탕·스크롤 손잡이는 훨씬 굵다)
+    fn gauges(g: &Rec) -> Vec<(R, Color)> {
+        g.rounds.borrow().iter().filter(|(q, _)| q.h() == GAUGE_H).copied().collect()
+    }
+
+    /// 드라이브 줄: 날짜 칸에는 아무 글자도 그리지 않고 (전에는 남은 용량이 여기 나왔다), 용량 글자와 막대는 크기 칸 안에 놓인다.
+    /// 열이 좁든 넓든 같다. 파일 줄에는 날짜와 크기가 그대로 나온다
+    #[test]
+    fn drive_row_leaves_the_date_cell_empty_and_draws_capacity_inside_the_size_cell() {
+        let p = computer(FREE, TOTAL);
+        let r = R::new(0.0, 0.0, 900.0, 400.0);
+        for cols in [[140.0, 180.0, 84.0], [60.0, 180.0, 60.0], [400.0, 60.0, 300.0], [140.0, 180.0, 400.0]] {
+            let (g, date, size) = draw_computer(&p, r, cols);
+            let (date, size) = (date.expect("date column"), size.expect("size column"));
+            let (texts, rects) = (g.texts.borrow(), g.text_rects.borrow());
+            let on_row = |q: &R| q.t < date.b && q.b > date.t;
+            for (s, q) in texts.iter().zip(rects.iter()).filter(|(_, q)| on_row(q)) {
+                assert!(q.r <= date.l || q.l >= date.r, "{cols:?}: {s:?} is drawn in the drive's date cell");
+                if s.contains("GB") || s.contains("TB") || s.contains("용량") {
+                    assert!(inside(*q, size), "{cols:?}: {s:?} is outside the size cell");
+                    assert!(g.measure(s, Font::Meta) <= q.w(), "{cols:?}: {s:?} does not fit its cell");
+                }
+            }
+            let row: Vec<&String> = texts.iter().zip(rects.iter()).filter(|(_, q)| on_row(q)).map(|(s, _)| s).collect();
+            assert!(row.iter().any(|s| s.as_str() == "로컬 디스크"), "{cols:?}: {row:?}");
+            assert!(row.iter().any(|s| s.contains("1.8 TB")), "{cols:?}: {row:?}");
+            for (q, _) in gauges(&g) {
+                assert!(inside(q, size), "{cols:?}: gauge {q:?} is outside the size cell {size:?}");
+            }
+            // 파일 줄: 크기와 날짜(오늘이라 시각)가 전처럼
+            let file = |pick: &dyn Fn(&String, &R) -> bool| texts.iter().zip(rects.iter()).any(|(s, q)| q.t >= date.b && q.b <= date.b + ROW_H && pick(s, q));
+            assert!(file(&|s, q| s == "2.0 KB" && q.l >= size.l && q.r <= size.r), "{cols:?}: file size");
+            assert!(file(&|s, q| !s.is_empty() && q.l >= date.l && q.r <= date.r), "{cols:?}: file date");
+        }
+    }
+
+    /// 넓은 크기 칸에는 두 수치와 뜻, 기본 폭에는 전체 용량과 작은 막대. 창이 좁아 크기 열이 숨으면 목록에는 없고 말풍선이 알려 준다.
+    /// 다시 넓히면 크기 칸에 돌아온다
+    #[test]
+    fn drive_capacity_follows_the_size_column_and_falls_back_to_the_tip() {
+        let p = computer(FREE, TOTAL);
+        let long = "193 GB 사용 가능 / 전체 1.8 TB";
+        assert_eq!(drive_capacity(FREE, TOTAL), long);
+        let has = |g: &Rec, s: &str| g.texts.borrow().iter().any(|t| t == s);
+        let tip = |g: &Rec, size: Option<R>| drive_tip(g, &p[0].entries[0], size.map(|c| size_text_rect((c.l, c.r), c.t)));
+        let wide = R::new(0.0, 0.0, 900.0, 400.0);
+
+        let (g, _, size) = draw_computer(&p, wide, [140.0, 180.0, 300.0]);
+        assert!(has(&g, long) && gauges(&g).len() == 2, "{:?}", g.texts.borrow());
+        assert_eq!(tip(&g, size), None, "both numbers are already in the cell");
+
+        let (g, _, size) = draw_computer(&p, wide, [140.0, 180.0, 84.0]);
+        assert!(has(&g, "1.8 TB") && !has(&g, long) && gauges(&g).len() == 2, "{:?}", g.texts.borrow());
+        assert_eq!(tip(&g, size).as_deref(), Some(long));
+
+        // 가장 좁은 열(60): 전체 용량만
+        let (g, _, size) = draw_computer(&p, wide, [140.0, 180.0, 60.0]);
+        assert!(has(&g, "1.8 TB") && gauges(&g).is_empty(), "{:?}", g.texts.borrow());
+        assert_eq!(tip(&g, size).as_deref(), Some(long));
+
+        // 크기 열이 숨는 폭 (목록 460 미만)
+        let (g, _, size) = draw_computer(&p, R::new(0.0, 0.0, 440.0, 400.0), [140.0, 180.0, 300.0]);
+        assert_eq!(size, None);
+        assert!(!g.texts.borrow().iter().any(|t| t.contains("TB")) && gauges(&g).is_empty(), "{:?}", g.texts.borrow());
+        assert_eq!(tip(&g, size).as_deref(), Some(long));
+
+        let (g, _, _) = draw_computer(&p, wide, [140.0, 180.0, 300.0]);
+        assert!(has(&g, long));
+
+        // 파일 줄에는 용량 말풍선이 없다. 줄여 보인 이름이 있으면 이름과 용량을 함께
+        assert_eq!(drive_tip(&g, &p[0].entries[1], None), None);
+        assert_eq!(row_tip_text(Some("긴 이름 (C:)".to_string()), Some(long.to_string())).as_deref(), Some("긴 이름 (C:) · 193 GB 사용 가능 / 전체 1.8 TB"));
+        assert_eq!(row_tip_text(Some("긴 이름".to_string()), None).as_deref(), Some("긴 이름"));
+        assert_eq!(row_tip_text(None, Some(long.to_string())).as_deref(), Some(long));
+        assert_eq!(row_tip_text(None, None), None);
+    }
+
+    /// 남은/전체가 100/100이면 빈 막대, 50/100이면 절반, 0/100이면 가득(빨간색). 용량을 모르면 막대 없이 글자라 셋과 다르다
+    #[test]
+    fn gauge_shows_empty_half_full_and_unknown_differently() {
+        let r = R::new(0.0, 0.0, 900.0, 400.0);
+        let cols = [140.0, 180.0, 84.0];
+        let fill_of = |free: u64, total: u64| {
+            let (g, _, _) = draw_computer(&computer(free, total), r, cols);
+            let bars = gauges(&g);
+            let track = bars.first().map(|(q, _)| *q);
+            (track, bars.get(1).copied(), g.texts.borrow().clone())
+        };
+        let (track, fill, _) = fill_of(100, 100);
+        assert!(track.is_some() && fill.is_none(), "empty: only the track");
+
+        let (track, fill, _) = fill_of(50, 100);
+        let (track, (half, half_c)) = (track.unwrap(), fill.expect("half fill"));
+        assert_eq!((half.l, half.t, half.b), (track.l, track.t, track.b));
+        assert!((half.w() - track.w() / 2.0).abs() < 0.01, "{half:?} in {track:?}");
+
+        let (track, fill, _) = fill_of(0, 100);
+        let (full, full_c) = fill.expect("full fill");
+        assert_eq!(full, track.unwrap());
+        assert_ne!(full_c, half_c, "nearly full drives change color");
+
+        // 조회 실패(전체 0): 남은 용량이 무엇이든 막대가 없고 모른다고 적는다
+        for free in [0, 100] {
+            let (track, _, texts) = fill_of(free, 0);
+            assert!(track.is_none());
+            assert!(texts.iter().any(|t| t.contains("정보 없음")), "{texts:?}");
+        }
+        let unknown = computer(0, 0);
+        let (g, _, size) = draw_computer(&unknown, r, [140.0, 180.0, 140.0]);
+        assert!(g.texts.borrow().iter().any(|t| t == NO_CAPACITY));
+        let e = &unknown[0].entries[0];
+        assert_eq!(drive_tip(&g, e, size.map(|c| size_text_rect((c.l, c.r), c.t))), None, "the cell already says it");
+        assert_eq!(drive_tip(&g, e, None).as_deref(), Some(NO_CAPACITY));
+    }
+
+    /// 비율은 줄이기 전 바이트로 셈하고 0~1을 벗어나지 않는다. 칸이 어떤 폭이어도 글자와 막대는 칸 안에 있다
+    #[test]
+    fn drive_cell_stays_inside_any_width_and_clamps_the_ratio() {
+        assert_eq!(drive_used(100, 100), Some(0.0));
+        assert_eq!(drive_used(50, 100), Some(0.5));
+        assert_eq!(drive_used(0, 100), Some(1.0));
+        assert_eq!(drive_used(200, 100), Some(0.0), "free above total is clamped");
+        assert_eq!(drive_used(0, 0), None);
+        assert_eq!(drive_used(7, 0), None);
+        // 같은 '1.8 TB'로 적혀도 바이트가 다르면 비율이 다르다
+        assert_eq!(format_size(TOTAL), format_size(TOTAL + 20 * GB));
+        assert!(drive_used(FREE, TOTAL + 20 * GB) > drive_used(FREE, TOTAL));
+
+        let g = Rec::default();
+        for w in 0..=400 {
+            let cell = R::new(500.0, 100.0, 500.0 + w as f32, 100.0 + ROW_H);
+            for (free, total) in [(FREE, TOTAL), (0, TOTAL), (TOTAL, TOTAL), (0, 0)] {
+                let d = drive_cell(&g, free, total, cell);
+                let text_w = d.text.as_ref().map_or(0.0, |s| g.measure(s, Font::Meta));
+                assert!(text_w <= cell.w(), "w {w}: {:?}", d.text);
+                if let Some((bar, used)) = d.bar {
+                    assert!(inside(bar, cell) && bar.w() >= GAUGE_MIN_W, "w {w}: {bar:?}");
+                    assert!((0.0..=1.0).contains(&used));
+                    // 막대와 글자가 겹치지 않는다
+                    assert!(d.text.is_none() || bar.r <= cell.r - text_w, "w {w}");
+                }
+                assert!(!d.full || d.text.is_some());
+            }
+        }
     }
 
     /// 지금 칸은 원래 카드 색으로 떠 있고 다른 칸은 창 바탕 쪽으로 가라앉는다. 칸 위쪽의 가는 색 선은 그리지 않는다

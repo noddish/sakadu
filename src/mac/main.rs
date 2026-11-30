@@ -29,6 +29,18 @@ mod watch;
 
 #[cfg(target_os = "macos")]
 fn main() {
+    // 릴리즈는 panic=abort라 창도 없이 꺼진다: 어디서 멈췄는지를 늘 $TMPDIR/sakadu-crash.log에 남긴다
+    // (Windows는 --log로 켠 로그에만 남긴다. 맥은 확인해 줄 사람이 따로 있어 켜지 않아도 남긴다). 그 뒤 원래 하던 대로 찍는다
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        let line = format!("sakadu {} panic: {info}", env!("CARGO_PKG_VERSION"));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::temp_dir().join("sakadu-crash.log")) {
+            let _ = writeln!(f, "{line}");
+        }
+        sakadu::diag::log(|| line);
+        default_hook(info);
+    }));
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     if let (Some(demo), Some(out)) = (arg("--render"), arg("--out")) {

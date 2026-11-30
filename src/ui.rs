@@ -316,6 +316,13 @@ pub struct Cols {
 }
 
 impl Cols {
+    /// 지금 보이는 열 폭 (날짜, 유형, 크기). 숨은 열은 정해 둔 폭(saved) 그대로.
+    /// 열 경계 끌기는 여기서 시작한다: 칸에 맞춰 줄어든 열을 정해 둔 폭에서 끌기 시작하면 한참 끌어도 선이 움직이지 않는다
+    pub fn widths(&self, saved: [f32; 3]) -> [f32; 3] {
+        let shown = self.resizable();
+        std::array::from_fn(|i| shown[i].map_or(saved[i], |(l, r)| r - l))
+    }
+
     /// 너비 조절 가능한 열(수정한 날짜, 유형, 크기)의 범위
     pub fn resizable(&self) -> [Option<(f32, f32)>; 3] {
         [self.modified, self.kind, self.size]
@@ -324,8 +331,8 @@ impl Cols {
 
 /// 이름 열에 남겨 둘 가장 좁은 폭 (아이콘과 몇 글자)
 pub const NAME_COL_MIN: f32 = 124.0;
-/// 줄어든 날짜·유형·크기 열의 가장 좁은 폭
-pub const COL_FIT_MIN: f32 = 48.0;
+/// 줄어든 날짜·유형·크기 열의 가장 좁은 폭 (끌어서 줄일 수 있는 가장 좁은 폭과 같다)
+pub const COL_FIT_MIN: f32 = COL_MIN;
 
 /// 좁은 칸에서는 유형 → 크기 → 날짜 순으로 열을 숨긴다 (보고서는 날짜로 찾으니 날짜를 가장 오래 남긴다).
 /// w는 사용자가 정해 둔 폭(날짜, 유형, 크기)이고, 여기서 정하는 것은 이 칸에 지금 적용할 폭이다:
@@ -889,6 +896,10 @@ mod tests {
             }
             assert!(c.name.1 >= c.name.0, "width {w}");
         }
+        // 줄어든 열을 끌기 시작하는 폭은 보이는 폭이다 (숨은 열은 정해 둔 폭)
+        let c = cols(500.0);
+        let shown = c.widths(saved);
+        assert!(shown[0] < saved[0] && shown[2] < saved[2] && c.kind.is_none() && shown[1] == saved[1], "{shown:?}");
         // 줄였다가 넓힌 것과 처음부터 넓은 것이 같다
         let _ = cols(300.0);
         assert_eq!(widths(&cols(1400.0)), widths(&full));

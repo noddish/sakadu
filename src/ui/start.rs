@@ -312,13 +312,8 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
                     if let Some(d) = drives.get(*di) {
                         art.icon(g, t, it, ic);
                         g.text(d.name, name_r, Font::Normal, t.text);
-                        if d.total > 0 {
-                            // 쓴 만큼 채운 막대. 거의 찼으면(90% 넘게) 빨간색
-                            let used = (1.0 - d.free as f32 / d.total as f32).clamp(0.0, 1.0);
-                            let bar = R::new(r.l + 12.0, r.b - 8.0, r.r - 12.0, r.b - 4.0);
-                            g.fill_round(bar, 2.0, alpha(t.text, 0.10));
-                            let fill = if used > 0.9 { Color { r: 0.80, g: 0.20, b: 0.16, a: 1.0 } } else { t.faint };
-                            g.fill_round(R::new(bar.l, bar.t, bar.l + bar.w() * used, bar.b), 2.0, fill);
+                        if let Some(used) = drive_used(d.free, d.total) {
+                            paint_gauge(g, t, R::new(r.l + 12.0, r.b - 8.0, r.r - 12.0, r.b - 4.0), used);
                         }
                     }
                 }
@@ -334,6 +329,21 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
     // 넘치면 목록처럼 오른쪽에 스크롤 손잡이 (보이기만 한다. 휠·Page Up/Down으로 움직인다)
     if let Some((_, thumb)) = scroll_metrics(v.area, v.height, v.scroll) {
         g.fill_round(thumb, 3.0, t.thumb);
+    }
+}
+
+/// 드라이브를 쓴 비율 (0~1): 줄이기 전의 바이트로 셈한다. 전체 용량을 모르면(0) None, 남은 용량이 0이면 1
+pub fn drive_used(free: u64, total: u64) -> Option<f32> {
+    (total > 0).then(|| (1.0 - free as f64 / total as f64).clamp(0.0, 1.0) as f32)
+}
+
+/// 쓴 만큼 채운 막대 (시작 화면의 드라이브 칸과 내 PC 목록의 크기 칸이 함께 쓴다). 거의 찼으면(90% 넘게) 빨간색
+pub fn paint_gauge(g: &impl Canvas, t: &Theme, bar: R, used: f32) {
+    let radius = bar.h() / 2.0;
+    g.fill_round(bar, radius, alpha(t.text, 0.10));
+    if used > 0.0 {
+        let fill = if used > 0.9 { Color { r: 0.80, g: 0.20, b: 0.16, a: 1.0 } } else { t.faint };
+        g.fill_round(R::new(bar.l, bar.t, bar.l + bar.w() * used.min(1.0), bar.b), radius, fill);
     }
 }
 

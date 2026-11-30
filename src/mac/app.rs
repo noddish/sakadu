@@ -1582,6 +1582,11 @@ impl App {
         }
     }
 
+    /// 맡긴 파일 작업(복사·옮기기·휴지통·꺼내기)이 아직 끝나지 않았다. 창 쪽이 끝내기 전에 본다
+    pub fn busy(&self) -> bool {
+        self.ops_running > 0 || self.batch.is_some()
+    }
+
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
     }
@@ -5053,9 +5058,10 @@ impl App {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸.
                 // 끌기는 보이는 폭에서 시작한다 ('자동' 날짜 열은 내용 폭). 끌고 나면 그 폭으로 정해진다
                 let Some(list) = self.list_rect(p) else { return };
-                let start = self.cols(p);
-                let shown = columns(list, start).resizable();
+                let fitted = columns(list, self.cols(p));
+                let shown = fitted.resizable();
                 let prev = (0..col).rev().find(|&i| shown[i].is_some());
+                let start = fitted.widths(self.cols(p));
                 self.col_drag = Some(ColDrag { pane: p, col, prev, start_x: x, start });
             }
             // 시작 화면의 칸·줄: 그곳으로 (⌘-누르기는 새 탭에서)
