@@ -2230,6 +2230,8 @@ pub fn run() {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     // 창에서는 아이콘과 종류 이름을 뒷줄이 읽는다 (그릴 때 디스크를 기다리지 않게). 그림 만들기(--snapshot)는 그 자리에서 읽는다
     crate::icons::go_live(redraw);
+    // 앞서 끈 사카두가 압축 파일에서 꺼내 두고 간 임시 폴더를 치운다 (디스크를 보므로 뒷줄에서)
+    std::thread::spawn(crate::archive::clean_old);
     app.run();
 }
 
