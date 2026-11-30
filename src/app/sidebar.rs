@@ -15,6 +15,8 @@ use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_
 use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
 
 pub(super) use sakadu::ui::{BAR_W, SIDE_ROW_H, draw_pin, hover_fill, seg_on, seg_track, well};
+/// 패널 접기 (Segoe 아이콘 글꼴의 OpenPane: 왼쪽으로 밀어 넣는 화살표)
+const G_COLLAPSE: u16 = 0xE8A0;
 /// 레일 첫 아이콘의 위쪽: 도구 막대 높이 아래 (맥과 같다). 그 위는 앱 아이콘 자리다
 const RAIL_TOP: f32 = WORKBAR_H;
 const ROW_L: f32 = SP_S;
@@ -404,17 +406,13 @@ impl App {
         }
     }
 
-    /// 패널 머리의 핀: 떠 있으면 고정, 고정이면 풀어서 떠 있게 (마우스가 떠나면 닫힌다)
-    pub(super) fn side_toggle_pin(&mut self) {
-        let Some(p) = self.side_panel() else { return };
-        if self.side_floating() {
-            self.show_side(p, true);
-        } else {
-            let (before, pinned_before) = (Some(p), self.side_pinned);
-            self.side_pinned = None;
-            self.side_peek = Some(p);
-            self.side_changed(before, pinned_before);
+    /// 패널 머리의 접기 단추: 고정한 패널이든 잠시 띄운 패널이든 한 번에 닫는다.
+    /// 다시 펼칠 때는 레일의 지금 공간 아이콘을 누른다. 닫은 직후 머무름 타이머가 패널을 다시 띄우지 않게 타이머도 끈다
+    pub(super) fn side_collapse(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
         }
+        self.close_side();
     }
 
     /// 패널이 바뀌거나 자리가 바뀐 뒤: 스크롤·입력 상자·칸 스크롤·마우스 아래 것을 다시 맞춘다
@@ -977,12 +975,9 @@ impl App {
             }
             g.glyph(glyph, r, false, if hovered { t.text } else { t.dim });
         };
-        if let Some(r) = pin.filter(|_| hot || floating) {
-            let over = hover == Hit::SidePin;
-            if over {
-                g.fill_round(r, R_CTRL, hover_fill(&t));
-            }
-            draw_pin(g, r, !floating, if over { t.text } else { t.dim });
+        // 접기 단추: 패널이 열려 있는 동안 늘 보인다 (마우스가 다른 곳에 있어도 어디를 눌러 접는지 알 수 있게)
+        if let Some(r) = pin {
+            mini_btn(g, r, G_COLLAPSE, hover == Hit::SidePin);
         }
 
         // 가운데 목록

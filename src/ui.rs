@@ -304,7 +304,8 @@ pub fn filter_chip(g: &PaneGeom) -> R {
 /// 칩 줄에서 탭 칩과 새 탭(+)이 놓일 곳: 왼쪽 여백 8, 오른쪽은 항목 수·필터 칩 자리(right)를 뺀 곳
 pub fn chip_strip(g: &PaneGeom, right: f32) -> R {
     let l = g.head.l + SP_S;
-    R::new(l, g.head.t + SP_S, (g.head.r - SP_S - right - SP_S).max(l + 100.0), g.head.b - SP_S)
+    // 칸이 내준 폭 안에서만: 좁으면 폭 0까지 줄어든다 (예전에는 100을 고집해 항목 수·필터 자리와 겹쳤다)
+    R::new(l, g.head.t + SP_S, (g.head.r - SP_S - right - SP_S).max(l), g.head.b - SP_S)
 }
 
 pub struct Cols {
@@ -315,39 +316,65 @@ pub struct Cols {
 }
 
 impl Cols {
+    /// 지금 보이는 열 폭 (날짜, 유형, 크기). 숨은 열은 정해 둔 폭(saved) 그대로.
+    /// 열 경계 끌기는 여기서 시작한다: 칸에 맞춰 줄어든 열을 정해 둔 폭에서 끌기 시작하면 한참 끌어도 선이 움직이지 않는다
+    pub fn widths(&self, saved: [f32; 3]) -> [f32; 3] {
+        let shown = self.resizable();
+        std::array::from_fn(|i| shown[i].map_or(saved[i], |(l, r)| r - l))
+    }
+
     /// 너비 조절 가능한 열(수정한 날짜, 유형, 크기)의 범위
     pub fn resizable(&self) -> [Option<(f32, f32)>; 3] {
         [self.modified, self.kind, self.size]
     }
 }
 
-/// 좁은 칸에서는 유형 → 크기 → 날짜 순으로 열을 숨긴다 (보고서는 날짜로 찾으니 날짜를 가장 오래 남긴다)
+/// 이름 열에 남겨 둘 가장 좁은 폭 (아이콘과 몇 글자)
+pub const NAME_COL_MIN: f32 = 124.0;
+/// 줄어든 날짜·유형·크기 열의 가장 좁은 폭 (끌어서 줄일 수 있는 가장 좁은 폭과 같다)
+pub const COL_FIT_MIN: f32 = COL_MIN;
+
+/// 좁은 칸에서는 유형 → 크기 → 날짜 순으로 열을 숨긴다 (보고서는 날짜로 찾으니 날짜를 가장 오래 남긴다).
+/// w는 사용자가 정해 둔 폭(날짜, 유형, 크기)이고, 여기서 정하는 것은 이 칸에 지금 적용할 폭이다:
+/// 보이는 열을 다 놓으면 이름 열이 NAME_COL_MIN보다 좁아질 때는 같은 비율로 줄이고, 그래도 모자라면 같은 순서로 더 숨긴다.
+/// 정해 둔 폭은 건드리지 않으므로 칸을 다시 넓히면 그대로 돌아온다. 머리글·줄·열 경계 끌기가 모두 이 결과를 쓴다
 pub fn columns(list: R, w: [f32; 3]) -> Cols {
-    let mut x = list.r - LIST_R_INSET;
+    let right = list.r - LIST_R_INSET;
     let width = list.w();
-    let size = if width >= 460.0 {
-        let c = (x - w[2], x);
-        x -= w[2];
-        Some(c)
-    } else {
-        None
+    // 보이는 열 (날짜, 유형, 크기)
+    let mut on = [width >= 300.0, width >= 590.0, width >= 460.0];
+    let room = (right - (list.l + NAME_COL_MIN)).max(0.0);
+    let mut fit = w;
+    // 숨기는 순서: 유형, 크기, 날짜
+    for hide in [None, Some(1), Some(2), Some(0)] {
+        if let Some(i) = hide {
+            on[i] = false;
+        }
+        let want: f32 = (0..3).filter(|&i| on[i]).map(|i| w[i]).sum();
+        fit = w;
+        if want <= room {
+            break;
+        }
+        let k = room / want;
+        let shrunk: Vec<f32> = (0..3).map(|i| (w[i] * k).max(COL_FIT_MIN.min(w[i]))).collect();
+        if (0..3).filter(|&i| on[i]).map(|i| shrunk[i]).sum::<f32>() <= room + 0.01 {
+            fit = [shrunk[0], shrunk[1], shrunk[2]];
+            break;
+        }
+    }
+    let mut x = right;
+    let mut take = |i: usize| {
+        on[i].then(|| {
+            let c = (x - fit[i], x);
+            x -= fit[i];
+            c
+        })
     };
-    let kind = if width >= 590.0 {
-        let c = (x - w[1], x);
-        x -= w[1];
-        Some(c)
-    } else {
-        None
-    };
-    let modified = if width >= 300.0 {
-        let c = (x - w[0], x);
-        x -= w[0];
-        Some(c)
-    } else {
-        None
-    };
+    let size = take(2);
+    let kind = take(1);
+    let modified = take(0);
     // 이름 열: 아이콘(줄 바탕 8 + 안쪽 여백 8 = 16)보다 4 앞. 머리글 '이름'은 이 열의 8 안쪽, 곧 아이콘과 같은 16에서 시작한다
-    Cols { name: (list.l + SP_M, x.max(list.l + 124.0)), modified, kind, size }
+    Cols { name: (list.l + SP_M, x.max(list.l + SP_M)), modified, kind, size }
 }
 
 /// 자세히 보기가 아닌 보기의 정렬 버튼 (기준, 이름, 자리). 머리글 줄 왼쪽부터 나란히 둔다.
@@ -401,8 +428,9 @@ pub fn tab_rects(strip: R, natural: &[f32], active: usize) -> Vec<R> {
         return place(&mut natural.iter().copied().enumerate(), 0, n);
     }
     let active = active.min(n - 1);
-    // 지금 탭은 제 폭 (다른 칩 하나 놓을 자리는 남기고)
-    let cur_w = natural[active].min((avail - CHIP_MIN - GAP_X).max(CHIP_MIN)).min(avail.max(0.0));
+    // 지금 탭은 제 폭 (다른 탭이 있으면 칩 하나 놓을 자리는 남기고, 하나뿐이면 남는 폭을 다 쓴다)
+    let keep = if n > 1 { CHIP_MIN + GAP_X } else { 0.0 };
+    let cur_w = natural[active].min((avail - keep).max(CHIP_MIN)).min(avail.max(0.0));
     let rest = avail - cur_w - GAP_X;
     // 나머지 칩을 가장 좁게 줄였을 때 몇 개 들어가나 (나눗셈 오차로 하나 덜 들어간다고 보지 않게 조금 여유를 둔다)
     let others = (((rest + GAP_X) / (CHIP_MIN + GAP_X) + 0.001).floor().max(0.0) as usize).min(n - 1);
@@ -422,9 +450,10 @@ pub fn drop_index(trs: &[R], x: f32) -> usize {
     }
 }
 
-/// 탭 칩의 이름에 맞춘 폭: 글자 + 양쪽 안쪽 여백 12 (+ 탭이 여럿이면 닫기 단추 자리 20). 그리기(paint_pane_head)의 글자 자리와 같다
+/// 탭 칩의 이름에 맞춘 폭: 글자 + 양쪽 안쪽 여백 12 (+ 탭이 여럿이면 닫기 단추 자리 20). 그리기(paint_pane_head)의 글자 자리와 같다.
+/// 위로는 막지 않는다: 긴 이름도 자리가 있으면 다 보이고, 모자랄 때 tab_rects가 줄인다
 pub fn tab_natural_w(text_w: f32, tabs: usize) -> f32 {
-    (text_w + SP_M * 2.0 + if tabs > 1 { 20.0 } else { 0.0 }).clamp(52.0, 180.0)
+    (text_w + SP_M * 2.0 + if tabs > 1 { 20.0 } else { 0.0 }).max(52.0)
 }
 
 /// 탭 칩 안 오른쪽 끝의 닫기 단추
@@ -845,6 +874,61 @@ pub fn draw_pin(g: &impl Canvas, r: R, pinned: bool, c: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 넓혀 둔 열 폭이 칸보다 커도 이름 열과 겹치지 않는다: 줄이거나 숨기고, 칸을 다시 넓히면 정해 둔 폭 그대로 돌아온다
+    #[test]
+    fn wide_columns_fit_the_pane_and_come_back() {
+        let saved = [260.0, 240.0, 300.0];
+        let cols = |w: f32| columns(R::new(10.0, 0.0, 10.0 + w, 400.0), saved);
+        let full = cols(1400.0);
+        let widths = |c: &Cols| c.resizable().map(|r| r.map(|(l, r)| r - l));
+        assert_eq!(widths(&full), [Some(260.0), Some(240.0), Some(300.0)]);
+        for w in [1400.0, 900.0, 700.0, 600.0, 470.0, 400.0, 310.0, 250.0, 130.0, 40.0] {
+            let c = cols(w);
+            let lefts: Vec<f32> = c.resizable().into_iter().flatten().map(|r| r.0).collect();
+            let left = lefts.iter().copied().fold(f32::MAX, f32::min);
+            if !lefts.is_empty() {
+                assert!(left >= 10.0 + NAME_COL_MIN - 0.01, "width {w}: columns start at {left}, inside the name column");
+                assert_eq!(c.name.1, left, "width {w}: the name column ends where the others begin");
+            }
+            for (l, r) in c.resizable().into_iter().flatten() {
+                assert!(l < r && r <= 10.0 + w - LIST_R_INSET + 0.01, "width {w}: {l}..{r}");
+            }
+            assert!(c.name.1 >= c.name.0, "width {w}");
+        }
+        // 줄어든 열을 끌기 시작하는 폭은 보이는 폭이다 (숨은 열은 정해 둔 폭)
+        let c = cols(500.0);
+        let shown = c.widths(saved);
+        assert!(shown[0] < saved[0] && shown[2] < saved[2] && c.kind.is_none() && shown[1] == saved[1], "{shown:?}");
+        // 줄였다가 넓힌 것과 처음부터 넓은 것이 같다
+        let _ = cols(300.0);
+        assert_eq!(widths(&cols(1400.0)), widths(&full));
+        // 기본 폭은 지금까지와 같다 (넉넉한 칸에서는 손대지 않는다)
+        let d = columns(R::new(0.0, 0.0, 700.0, 400.0), [140.0, 130.0, 84.0]);
+        assert_eq!(d.resizable().map(|r| r.map(|(l, r)| r - l)), [Some(140.0), Some(130.0), Some(84.0)]);
+    }
+
+    /// 탭이 하나뿐이면 이웃 탭 자리를 남기지 않고, 긴 이름도 자리가 있으면 다 보인다. 탭 줄은 칸이 내준 폭을 넘지 않는다
+    #[test]
+    fn a_single_tab_uses_the_room_it_has() {
+        let strip = R::new(8.0, 8.0, 308.0, 36.0);
+        let long = tab_natural_w(230.0, 1);
+        assert_eq!(long, 254.0, "no upper limit on the natural width");
+        assert_eq!(tab_rects(strip, &[long], 0)[0].w(), long, "fits: shown whole");
+        // 자리가 모자라면 남는 폭을 다 쓴다 (예전에는 없는 이웃 탭 몫 66을 빼고 줄였다)
+        let narrow = R::new(8.0, 8.0, 208.0, 36.0);
+        assert_eq!(tab_rects(narrow, &[long], 0)[0].w(), 200.0 - 32.0);
+        // 탭이 둘이면 이웃 자리를 남긴다
+        let two = tab_rects(narrow, &[long, long], 0);
+        assert_eq!(two[0].w(), 200.0 - 32.0 - CHIP_MIN - 2.0);
+        // 아주 좁은 칸: 탭 줄이 칸 밖으로 나가지 않는다
+        let g = geom(R::new(0.0, 0.0, 90.0, 300.0));
+        let s = chip_strip(&g, 40.0);
+        assert!(s.l <= s.r && s.r <= g.head.r, "{s:?} in {:?}", g.head);
+        for r in tab_rects(s, &[long], 0) {
+            assert!(r.l >= s.l && r.r <= s.r.max(s.l) + 0.01 && r.w() >= 0.0);
+        }
+    }
 
     /// '자동' 날짜 열(예전 기본값)만 내용 폭으로 바뀌고, 사용자가 끌어 정한 폭은 그대로
     #[test]

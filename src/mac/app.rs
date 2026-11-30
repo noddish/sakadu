@@ -5058,9 +5058,10 @@ impl App {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸.
                 // 끌기는 보이는 폭에서 시작한다 ('자동' 날짜 열은 내용 폭). 끌고 나면 그 폭으로 정해진다
                 let Some(list) = self.list_rect(p) else { return };
-                let start = self.cols(p);
-                let shown = columns(list, start).resizable();
+                let fitted = columns(list, self.cols(p));
+                let shown = fitted.resizable();
                 let prev = (0..col).rev().find(|&i| shown[i].is_some());
+                let start = fitted.widths(self.cols(p));
                 self.col_drag = Some(ColDrag { pane: p, col, prev, start_x: x, start });
             }
             // 시작 화면의 칸·줄: 그곳으로 (⌘-누르기는 새 탭에서)

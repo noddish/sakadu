@@ -546,7 +546,7 @@ impl App {
             Hit::SettingsButton => self.toggle_settings(settings_ui::Page::General),
             Hit::Rail(i) => self.rail_click(i),
             Hit::RailAdd => self.new_workspace(),
-            Hit::SidePin => self.side_toggle_pin(),
+            Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
             Hit::SideResize => capture(self, Drag::SideW { start_x: x, start_w: self.side_w }),
             Hit::View(p) => self.toggle_view_menu(p),
@@ -581,10 +581,11 @@ impl App {
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸
                 let Some(r) = self.pane_rect(p) else { return };
-                let shown = columns(geom(r).list, self.cols(p)).resizable();
+                let fitted = columns(geom(r).list, self.cols(p));
+                let shown = fitted.resizable();
                 let prev = (0..col).rev().find(|&i| shown[i].is_some());
-                // 끌기 시작은 보이는 폭에서 ('자동' 날짜 열은 내용 폭). 끌고 나면 그 폭으로 정해진다
-                capture(self, Drag::Col { pane: p, col, prev, start_x: x, start: self.cols(p) });
+                // 끌기 시작은 보이는 폭에서 ('자동' 날짜 열은 내용 폭, 칸에 맞춰 줄어든 열은 줄어든 폭). 끌고 나면 그 폭으로 정해진다
+                capture(self, Drag::Col { pane: p, col, prev, start_x: x, start: fitted.widths(self.cols(p)) });
             }
             Hit::Thumb(p) => {
                 let Some((list, grid)) = self.grid(p) else { return };

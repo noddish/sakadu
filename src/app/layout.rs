@@ -12,7 +12,8 @@ impl App {
     pub(super) fn area(&self) -> R {
         let l = self.panes_left();
         let right = self.w - MARGIN - if self.preview.is_some() { self.preview_w() + GAP } else { 0.0 };
-        R::new(l, WORKBAR_H, right.max(l + 100.0), (self.h - MARGIN).max(WORKBAR_H + 100.0))
+        // 창이 내준 자리 안에서만 (창의 가장 작은 크기는 WM_GETMINMAXINFO가 지킨다)
+        R::new(l, WORKBAR_H, right.max(l), (self.h - MARGIN).max(WORKBAR_H))
     }
 
     /// 도구 막대에 둘 것과 양 끝: 첫 칸의 왼쪽 가장자리부터 창 단추 앞까지 (맥과 같다).
