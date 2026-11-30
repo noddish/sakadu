@@ -165,6 +165,8 @@ pub struct ShellMenu {
     /// 사카두 모양으로 띄울 줄과 그 아이콘. 띄울 메뉴만 읽는다 (read_lines): 복사·속성처럼 동사만 실행할 때는 읽지 않는다
     entries: Vec<crate::popup::Entry>,
     icons: Vec<crate::popup::Icon>,
+    /// 아직 채우지 않은 하위 메뉴: (entries에서의 자리, Windows 하위 메뉴, 위 메뉴에서의 순번, 깊이). 열 때 채운다
+    subs: Vec<(Vec<usize>, HMENU, u32, u32)>,
 }
 
 impl ShellMenu {
@@ -186,18 +188,20 @@ impl ShellMenu {
             if !custom.is_empty() {
                 let _ = InsertMenuW(menu, custom.len() as u32, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
             }
-            Ok(ShellMenu { cm, menu, entries: Vec::new(), icons: Vec::new() })
+            Ok(ShellMenu { cm, menu, entries: Vec::new(), icons: Vec::new(), subs: Vec::new() })
         }
     }
 
-    /// 사카두 모양으로 띄울 줄을 읽는다 (하위 메뉴를 채우느라 셸 확장을 부르므로, 띄울 메뉴만: 오른쪽 단추를 누를 때 미리).
+    /// 사카두 모양으로 띄울 맨 위 줄을 읽는다 (띄울 메뉴만: 오른쪽 단추를 누를 때 미리). 하위 메뉴(보내기, 연결 프로그램 등)는
+    /// 채우는 데 셸 확장을 불러 오래 걸리므로(파일 하나에 10~270ms) 빈 채로 두고, 열 때 채운다 (fill_sub).
     /// 맨 아래에는 Windows 메뉴를 그대로 띄우는 줄: 어떤 프로그램의 줄이 사카두 모양으로 다 나오지 않아도 쓸 수 있게
     pub fn read_lines(&mut self) {
         if !self.entries.is_empty() {
             return;
         }
         self.icons.clear();
-        let mut entries = read_menu(&self.cm, self.menu, 0, &mut self.icons);
+        self.subs.clear();
+        let mut entries = read_menu(self.menu, 0, &[], &mut self.icons, &mut self.subs);
         entries.push(crate::popup::Entry::Sep);
         entries.push(crate::popup::Entry::item(MENU_NATIVE, "Windows 메뉴로 보기"));
         self.entries = entries;
@@ -206,7 +210,8 @@ impl ShellMenu {
     /// 사카두 모양으로 띄운다. 'Windows 메뉴로 보기'를 고르면 같은 자리에 Windows 메뉴를 띄운다
     pub fn track(&mut self, hwnd: HWND, pt: POINT) -> Option<Picked> {
         self.read_lines();
-        let mut cmd = crate::popup::show_with_icons(hwnd, pt, &self.entries, false, &self.icons);
+        let ShellMenu { cm, entries, icons, subs, .. } = self;
+        let mut cmd = crate::popup::show_filling(hwnd, pt, entries, false, icons, &mut |path, base| fill_sub(cm, subs, path, base));
         if cmd == MENU_NATIVE {
             ACTIVE_MENU.with(|m| *m.borrow_mut() = Some(self.cm.clone()));
             cmd = unsafe { TrackPopupMenuEx(self.menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, pt.x, pt.y, hwnd, None) }.0 as u32;
@@ -217,6 +222,25 @@ impl ShellMenu {
         }
         let verb = if cmd >= MENU_CUSTOM { String::new() } else { self.verb(cmd - MENU_FIRST) };
         Some(Picked { id: cmd, verb })
+    }
+
+    /// 아직 채우지 않은 하위 메뉴를 모두 채운다 (예열: 하위 메뉴의 셸 확장까지 미리 불러 둔다)
+    pub fn fill_all(&mut self) {
+        self.read_lines();
+        while let Some(path) = self.subs.first().map(|s| s.0.clone()) {
+            let base = self.icons.len() as u32;
+            match fill_sub(&self.cm, &mut self.subs, &path, base) {
+                Some((items, icons)) => {
+                    self.icons.extend(icons);
+                    if let Some(at) = sub_at(&mut self.entries, &path) {
+                        *at = items;
+                    }
+                }
+                None => {
+                    self.subs.retain(|s| s.0 != path);
+                }
+            }
+        }
     }
 
     /// 이 동사의 줄을 뺀다 (압축 파일 안처럼 읽기만 하는 곳에서 잘라내기·삭제·이름 바꾸기). 남은 구분선은 정리한다
@@ -272,9 +296,10 @@ impl Drop for ShellMenu {
 }
 
 /// 탐색기 메뉴(HMENU)의 줄을 사카두 메뉴 줄로 읽는다: 글(밑줄 글자·단축키는 뺀다), 체크, 쓸 수 없음, 아이콘, 하위 메뉴.
-/// 하위 메뉴(보내기, 연결 프로그램, 다른 프로그램의 메뉴)는 열 때 채워지는 것이 많아, 셸에 '열린다'고 알려 채운 뒤 읽는다.
-/// 프로그램이 스스로 그리는 줄 가운데 글이 없는 것은 넣지 않는다 ('Windows 메뉴로 보기'로 볼 수 있다)
-fn read_menu(cm: &IContextMenu, menu: HMENU, depth: u32, icons: &mut Vec<crate::popup::Icon>) -> Vec<crate::popup::Entry> {
+/// 하위 메뉴(보내기, 연결 프로그램, 다른 프로그램의 메뉴)는 빈 채로 두고 subs에 적는다: 열 때 셸에 '열린다'고 알려 채운 뒤 읽는다 (fill_sub).
+/// 프로그램이 스스로 그리는 줄 가운데 글이 없는 것은 넣지 않는다 ('Windows 메뉴로 보기'로 볼 수 있다).
+/// at은 이 줄 목록의 자리 (맨 위 줄 목록에서), 그림 번호는 icons에 이어 붙인다
+fn read_menu(menu: HMENU, depth: u32, at: &[usize], icons: &mut Vec<crate::popup::Icon>, subs: &mut Vec<(Vec<usize>, HMENU, u32, u32)>) -> Vec<crate::popup::Entry> {
     use crate::popup::Entry;
     use sakadu::ui::menu::{MenuIcon, MenuLine};
     let mut out = Vec::new();
@@ -311,16 +336,59 @@ fn read_menu(cm: &IContextMenu, menu: HMENU, depth: u32, icons: &mut Vec<crate::
             icons.push(icon);
         }
         if !info.hSubMenu.is_invalid() && depth < MENU_DEPTH {
-            init_submenu(cm, info.hSubMenu, i);
-            let items = read_menu(cm, info.hSubMenu, depth + 1, icons);
             line.sub = true;
-            line.disabled |= items.iter().all(|e| matches!(e, Entry::Sep));
-            out.push(Entry::Sub(line, items));
+            subs.push(([at, &[out.len()]].concat(), info.hSubMenu, i, depth + 1));
+            out.push(Entry::Sub(line, Vec::new()));
         } else if info.hSubMenu.is_invalid() {
             out.push(Entry::Item(info.wID, line));
         }
     }
     out
+}
+
+/// 하위 메뉴 path를 채운다: 셸에 '열린다'고 알린 뒤 그 줄을 읽는다. 그 안의 하위 메뉴는 다시 빈 채로 subs에 적는다.
+/// 그림 번호는 base부터. 모르는 자리거나 줄이 하나도 없으면 None (그 하위 메뉴는 열리지 않는다)
+fn fill_sub(cm: &IContextMenu, subs: &mut Vec<(Vec<usize>, HMENU, u32, u32)>, path: &[usize], base: u32) -> Option<(Vec<crate::popup::Entry>, Vec<crate::popup::Icon>)> {
+    let k = subs.iter().position(|s| s.0 == path)?;
+    let (at, menu, index, depth) = subs.remove(k);
+    init_submenu(cm, menu, index);
+    let mut icons = Vec::new();
+    let mut items = read_menu(menu, depth, &at, &mut icons, subs);
+    // 그림 번호를 이미 있는 그림 뒤로 민다
+    fn shift(entries: &mut [crate::popup::Entry], base: u32) {
+        use sakadu::ui::menu::MenuIcon;
+        for e in entries {
+            match e {
+                crate::popup::Entry::Item(_, l) | crate::popup::Entry::Sub(l, _) => {
+                    if let MenuIcon::Image(k) = &mut l.icon {
+                        *k += base;
+                    }
+                }
+                crate::popup::Entry::Sep => {}
+            }
+            if let crate::popup::Entry::Sub(_, sub) = e {
+                shift(sub, base);
+            }
+        }
+    }
+    shift(&mut items, base);
+    items.iter().any(|e| !matches!(e, crate::popup::Entry::Sep)).then_some((items, icons))
+}
+
+/// 줄 목록에서 path 자리의 하위 메뉴 줄 목록
+fn sub_at<'a>(entries: &'a mut [crate::popup::Entry], path: &[usize]) -> Option<&'a mut Vec<crate::popup::Entry>> {
+    let (last, up) = path.split_last()?;
+    let mut cur = entries;
+    for i in up {
+        match cur.get_mut(*i) {
+            Some(crate::popup::Entry::Sub(_, items)) => cur = items,
+            _ => return None,
+        }
+    }
+    match cur.get_mut(*last) {
+        Some(crate::popup::Entry::Sub(_, items)) => Some(items),
+        _ => None,
+    }
 }
 
 /// 하위 메뉴가 열린다고 셸에 알려 그 줄을 채우게 한다 (Windows 메뉴가 하위 메뉴를 열 때 보내는 WM_INITMENUPOPUP)
@@ -443,7 +511,7 @@ pub fn warm_up_menus() {
                 if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(p))
                     && let Ok(mut m) = ShellMenu::new(cm, false, &[])
                 {
-                    m.read_lines();
+                    m.fill_all();
                 }
             }
         }
@@ -451,7 +519,7 @@ pub fn warm_up_menus() {
             && let Ok(cm) = background_menu(HWND::default(), &parent)
             && let Ok(mut m) = ShellMenu::new(cm, false, &[])
         {
-            m.read_lines();
+            m.fill_all();
         }
         crate::diag::log(|| format!("menu: warm-up done in {:?}", t.elapsed()));
     });
@@ -1367,6 +1435,27 @@ mod tests {
                 }
             }
         }
+        // 하위 메뉴는 빈 채로 읽고, 채운 뒤에도 줄 번호와 그림 번호가 맞다
+        assert!(menu.entries.iter().all(|e| !matches!(e, Entry::Sub(_, items) if !items.is_empty())), "submenus are left empty until opened");
+        let top_icons = menu.icons.len();
+        menu.fill_all();
+        assert!(menu.subs.is_empty());
+        assert!(menu.icons.len() >= top_icons);
+        fn images(entries: &[Entry], out: &mut Vec<u32>) {
+            for e in entries {
+                if let Entry::Item(_, l) | Entry::Sub(l, _) = e
+                    && let sakadu::ui::menu::MenuIcon::Image(k) = l.icon
+                {
+                    out.push(k);
+                }
+                if let Entry::Sub(_, items) = e {
+                    images(items, out);
+                }
+            }
+        }
+        let mut pics = Vec::new();
+        images(&menu.entries, &mut pics);
+        assert!(pics.iter().all(|&k| (k as usize) < menu.icons.len()), "{pics:?} of {}", menu.icons.len());
         let mut all = Vec::new();
         ids(&menu.entries, &mut all);
         assert!(all.iter().all(|id| (MENU_FIRST..=MENU_LAST).contains(id) || *id >= MENU_CUSTOM), "{all:?}");
