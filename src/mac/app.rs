@@ -51,7 +51,7 @@ use sakadu::ui::glyph::*;
 use sakadu::ui::menu::{MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_max_scroll, menu_place, menu_reveal, menu_step, menu_width, paint_menu};
 use sakadu::ui::paint::{EntryArt, PaneHover, PaneScene, paint_pane_border, paint_pane_head, paint_pane_list};
 use sakadu::ui::preview_card::{CardArt, CardBody, CardGeom, CardHover, CardScene, IMAGE_EXTS, TEXT_EXTS, card_geom, paint_preview_card};
-use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSpace, paint_rail, rail_geom};
+use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, rail_geom};
 use sakadu::ui::side_flow::{DropPlan, DropTo, FlowKind, FlowSlot, SideFlow, drop_plan, group_flow_key, group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, ToolbarSpec, can_go_up, paint_toolbar, toolbar_geom};
 use sakadu::ui::*;
@@ -4575,9 +4575,9 @@ impl App {
         WORKBAR_H.max(self.lights_bottom + 8.0)
     }
 
-    /// 작업 공간 레일의 자리 (공간 아이콘들과 새 공간 +)
+    /// 작업 공간 레일의 자리 (공간 아이콘들과 새 공간 +). 맥은 늘 창 왼쪽에 둔다
     fn rail(&self) -> RailGeom {
-        rail_geom(self.side_top(), self.h, self.workspaces.list.len(), self.workspaces.current.unwrap_or(0), false)
+        rail_geom(R::new(0.0, self.side_top(), BAR_W, self.h), RailSide::Left, self.workspaces.list.len(), self.workspaces.current.unwrap_or(0), false)
     }
 
     /// 레일 옆 맨 위, 지금 공간의 이름 자리

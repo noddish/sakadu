@@ -51,7 +51,7 @@ pub const SIDE_W_DEFAULT: f32 = 220.0;
 pub const SIDE_W_RANGE: (f32, f32) = (210.0, 420.0);
 
 /// 화면 설정: 테마("system"·"light"·"dark"), 강조 색(theme::ACCENTS의 키), 글꼴(빈 문자열이면 기본), 크기(%),
-/// 글자 표시("soft"·"sharp"·"gray", gfx::TextLook)
+/// 글자 표시("soft"·"sharp"·"gray", gfx::TextLook), 날짜 꼴, 작업 공간 레일의 자리
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub theme: String,
@@ -61,11 +61,13 @@ pub struct Look {
     pub text: String,
     /// 목록의 수정한 날짜: "relative"(오늘 10:24·어제·11월 3일) 또는 "full"(2026-11-03 09:12)
     pub dates: String,
+    /// 작업 공간 레일을 두는 변: "left"·"right"·"top"·"bottom" (ui::rail::RailSide). 작업 공간마다가 아니라 창 하나의 설정이다
+    pub rail: String,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { theme: "system".into(), accent: "blue".into(), font: String::new(), zoom: 100, text: "gray".into(), dates: "relative".into() }
+        Look { theme: "system".into(), accent: "blue".into(), font: String::new(), zoom: 100, text: "gray".into(), dates: "relative".into(), rail: "left".into() }
     }
 }
 
@@ -134,6 +136,7 @@ pub fn serialize(s: &Session) -> String {
         out.push_str(&format!("fold={}\n", s.folded.join(",")));
     }
     out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ntext={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.text, s.look.dates));
+    out.push_str(&format!("rail={}\n", s.look.rail));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -221,6 +224,8 @@ pub fn parse(text: &str) -> Option<Session> {
             "zoom" => s.look.zoom = value.parse::<u32>().unwrap_or(100).clamp(80, 200),
             "text" => s.look.text = value.to_string(),
             "dates" => s.look.dates = value.to_string(),
+            // 모르는 값은 왼쪽으로
+            "rail" => s.look.rail = crate::ui::rail::RailSide::from_key(value.trim()).key().to_string(),
             "pane" => {
                 let mut p = PaneState { tabs: Vec::new(), active: 0, cols: crate::pane::DEFAULT_COLS, sort_key: 0, sort_desc: false, view: 0 };
                 for part in value.split(';') {
@@ -281,7 +286,7 @@ mod tests {
             query: "견적 | 계약서".into(),
             scope_here: true,
             folded: vec!["drives".into()],
-            look: Look { theme: "dark".into(), accent: "green".into(), font: "맑은 고딕".into(), zoom: 125, text: "soft".into(), dates: "full".into() },
+            look: Look { theme: "dark".into(), accent: "green".into(), font: "맑은 고딕".into(), zoom: 125, text: "soft".into(), dates: "full".into(), rail: "bottom".into() },
             panes: vec![
                 PaneState {
                     tabs: vec!["C:\\a=b,c".into(), "::computer".into()],
@@ -314,6 +319,21 @@ mod tests {
         assert_eq!(s.side, "none");
         assert_eq!(s.side_w, SIDE_W_RANGE.1, "an out-of-range width is clamped");
         assert_eq!(parse("sakadu-session 1\nsidew=NaN").unwrap().side_w, SIDE_W_DEFAULT, "a non-number falls back to the default");
+    }
+
+    /// 레일의 자리: 네 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 왼쪽으로 연다
+    #[test]
+    fn rail_side_round_trips_and_old_files_open_on_the_left() {
+        let mut s = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert_eq!(s.look.rail, "left", "an old file has no rail line");
+        for side in ["left", "right", "top", "bottom"] {
+            s.look.rail = side.into();
+            let text = serialize(&s);
+            assert!(text.contains(&format!("\nrail={side}\n")), "{text}");
+            assert_eq!(parse(&text).unwrap().look.rail, side);
+        }
+        assert_eq!(parse("sakadu-session 1\nrail=middle").unwrap().look.rail, "left");
+        assert_eq!(parse("sakadu-session 1\nrail=TOP").unwrap().look.rail, "left");
     }
 
     #[test]

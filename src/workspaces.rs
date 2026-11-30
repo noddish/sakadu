@@ -76,7 +76,7 @@ impl Workspaces {
         COLORS.into_iter().min_by_key(|c| used(c)).unwrap_or(COLORS[0])
     }
 
-    /// 공간이 하나도 없으면 지금 화면으로 '기본' 공간을 만든다 (왼쪽 레일에는 늘 지금 공간이 있다).
+    /// 공간이 하나도 없으면 지금 화면으로 '기본' 공간을 만든다 (레일에는 늘 지금 공간이 있다).
     /// 색은 비워 둬서 설정의 강조 색을 그대로 따른다. 만들었으면 true
     pub fn ensure_one(&mut self, state: impl FnOnce() -> Session) -> bool {
         if !self.list.is_empty() {

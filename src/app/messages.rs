@@ -329,7 +329,9 @@ impl App {
             Drag::FavPress { .. } | Drag::FavMove { .. } | Drag::PinPress { .. } | Drag::PinMove { .. } => self.fav_drag_move(y),
             Drag::SideW { start_x, start_w } => {
                 let lo = session::SIDE_W_RANGE.0;
-                self.side_w = (start_w + x - start_x).clamp(lo, self.side_w_max());
+                // 오른쪽에 열린 패널은 왼쪽 가장자리를 끈다
+                let dx = if self.side_on_right() { start_x - x } else { x - start_x };
+                self.side_w = (start_w + dx).clamp(lo, self.side_w_max());
                 self.side_clamp_scroll();
                 self.after_resize_drag();
             }

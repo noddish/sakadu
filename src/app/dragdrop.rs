@@ -13,14 +13,16 @@ impl App {
             let _ = ScreenToClient(self.hwnd, &mut cp);
         }
         let (x, y) = (cp.x as f32 / self.scale(), cp.y as f32 / self.scale());
-        let over_side = self.settings.is_none() && (x < BAR_W || self.side_panel_rect().is_some_and(|r| r.contains(x, y)));
+        // 레일 띠 안이면 그 자리의 것 (그리기·누르기와 같은 띠)
+        let on_rail = self.bar_hit(x, y);
+        let over_side = self.settings.is_none() && (on_rail.is_some() || self.side_panel_rect().is_some_and(|r| r.contains(x, y)));
         if over_side && matches!(self.hover, Hit::Crumb(..)) {
             self.hover = Hit::None;
             self.invalidate();
         }
         // 레일의 지금 공간 아이콘 위에 놓으면 이 공간에 고정한다 (패널이 닫혀 있어도)
-        if x < BAR_W && self.settings.is_none() {
-            let side = matches!(self.bar_hit(x, y), Hit::Rail(i) if Some(i) == self.workspaces.current).then_some(Side::PinEmpty);
+        if let (Some(h), true) = (on_rail, self.settings.is_none()) {
+            let side = matches!(h, Hit::Rail(i) if Some(i) == self.workspaces.current).then_some(Side::PinEmpty);
             if self.drop_hover.take().is_some() || side != self.side_drop {
                 self.side_drop = side;
                 self.invalidate();

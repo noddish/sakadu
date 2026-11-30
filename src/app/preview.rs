@@ -368,7 +368,9 @@ impl App {
 
     pub(super) fn preview_rect(&self) -> Option<R> {
         self.preview.as_ref()?;
-        Some(R::new(self.w - MARGIN - self.preview_w(), WORKBAR_H, self.w - MARGIN, (self.h - MARGIN).max(WORKBAR_H + 100.0)))
+        // 칸과 같은 자리 안에서: 레일과 고정한 패널을 뺀 곳의 오른쪽 끝
+        let (b, r) = (self.body(), self.panes_right());
+        Some(R::new(r - self.preview_w(), b.t, r, (b.b - MARGIN).max(b.t + 100.0)))
     }
 
     /// 머리(아이콘·이름·종류) 아래 전부

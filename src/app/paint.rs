@@ -1,6 +1,7 @@
 //! 그리기
 
 use super::*;
+use sakadu::ui::rail::RailSide;
 use sakadu::ui::paint::{EntryArt, FilterChip, PaneHover, PaneScene, paint_pane_head, paint_pane_border, paint_pane_list};
 
 impl App {
@@ -227,11 +228,16 @@ impl App {
         let (label, key) = split_tip_key(&text);
         let key_w = key.map_or(0.0, |k| 8.0 + self.gfx.measure(k, Font::Small) + 10.0);
         let w = (self.gfx.measure(label, Font::Normal) + 20.0 + key_w).min((self.w - MARGIN * 2.0).max(40.0));
-        // 막대 아이콘은 오른쪽에(아래쪽 설정이 창 밖으로 나가지 않게), 작업 줄 단추는 아래에.
-        // 창 아래쪽 가까이(시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
-        let r = if b.r <= BAR_W {
+        // 세로 레일의 아이콘은 레일 안쪽 옆에(아래쪽 설정이 창 밖으로 나가지 않게), 가로 레일과 작업 줄 단추는 아래에.
+        // 창 아래쪽 가까이(아래 레일, 시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
+        let beside = match self.rail_side() {
+            side @ (RailSide::Left | RailSide::Right) if self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
+            _ => None,
+        };
+        let r = if let Some(side) = beside {
             let cy = ((b.t + b.b) / 2.0).clamp(MARGIN + 14.0, (self.h - MARGIN - 14.0).max(MARGIN + 14.0));
-            R::new(b.r + 8.0, cy - 14.0, b.r + 8.0 + w, cy + 14.0)
+            let l = if side == RailSide::Left { b.r + 8.0 } else { b.l - 8.0 - w };
+            R::new(l, cy - 14.0, l + w, cy + 14.0)
         } else {
             let l = ((b.l + b.r) / 2.0 - w / 2.0).clamp(MARGIN, (self.w - MARGIN - w).max(MARGIN));
             if b.b + 36.0 > self.h - MARGIN { R::new(l, b.t - 36.0, l + w, b.t - 8.0) } else { R::new(l, b.b + 8.0, l + w, b.b + 36.0) }
@@ -244,7 +250,11 @@ impl App {
         let fade = anim_progress(self.tip_at, TIP_FADE_MS);
         let pushed = fade.is_some_and(|f| {
             let off = (1.0 - f) * 4.0;
-            if b.r <= BAR_W { self.gfx.push_fade(f, -off, 0.0) } else { self.gfx.push_fade(f, 0.0, -off) }
+            match beside {
+                Some(RailSide::Left) => self.gfx.push_fade(f, -off, 0.0),
+                Some(_) => self.gfx.push_fade(f, off, 0.0),
+                None => self.gfx.push_fade(f, 0.0, -off),
+            }
         });
         if !t.high_contrast {
             soft_shadow(&self.gfx, r, R_CTRL, 8.0, 0.14, t.dark);
