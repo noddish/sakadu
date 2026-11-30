@@ -5,7 +5,7 @@ use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{ClassType, msg_send};
-use objc2_app_kit::{NSCompositingOperation, NSFont, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSWorkspace};
+use objc2_app_kit::{NSCompositingOperation, NSFont, NSFontWeightRegular, NSFontWeightSemibold, NSGraphicsContext, NSImage, NSImageSymbolConfiguration};
 use objc2_core_foundation::{
     CFAttributedString, CFData, CFDictionary, CFMutableData, CFNumber, CFRetained, CFString, CFType, CFURL, CGAffineTransform, CGFloat, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
@@ -532,10 +532,13 @@ impl Gfx {
         value?.downcast::<NSString>().ok().map(|s| s.to_string())
     }
 
-    /// 그 경로의 Finder 아이콘 (파일 종류·폴더)
-    pub fn icon_for_path(&self, path: &str, r: R) {
-        let img = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
-        self.draw_image(&img, r);
+    /// 그 경로의 Finder 아이콘 (파일 종류·폴더). 여기서 디스크를 보지 않는다: 창에서는 뒷줄이 읽어 둔 것을 그리고,
+    /// 아직 없으면 그동안 종류(dir이면 폴더, 아니면 확장자)의 아이콘을 그린다 (icons.rs)
+    pub fn icon_for_path(&self, path: &str, dir: bool, r: R) {
+        match crate::icons::icon(path) {
+            Some(img) => self.draw_image(&img, r),
+            None => self.icon_for_kind(sakadu::util::file_name(path), dir, r),
+        }
     }
 
     /// 디스크에 없는 항목(압축 파일 안)의 아이콘: 폴더면 폴더, 파일이면 그 확장자의 아이콘 (확장자가 없으면 문서).
@@ -543,10 +546,7 @@ impl Gfx {
     pub fn icon_for_kind(&self, name: &str, dir: bool, r: R) {
         let ext = name.rsplit_once('.').map(|(_, x)| x).filter(|x| !x.is_empty());
         let ty = if dir { "public.folder" } else { ext.unwrap_or("public.data") };
-        // 맥 12부터 바뀐 이름(iconForContentType:)은 UTType이 필요하다. 이 호출은 확장자와 UTI 글을 그대로 받는다
-        #[allow(deprecated)]
-        let img = NSWorkspace::sharedWorkspace().iconForFileType(&NSString::from_str(ty));
-        self.draw_image(&img, r);
+        self.draw_image(&crate::icons::type_icon(ty), r);
     }
 
     /// 지금까지 그린 그림을 PNG로

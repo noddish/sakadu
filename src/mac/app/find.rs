@@ -746,7 +746,7 @@ impl App {
             } else if hover == Some(FindHit::Row(i)) {
                 g.fill_round(row, R_ROW, hover_fill(t));
             }
-            g.icon_for_path(path, R::new(row.l + 8.0, y + 6.0, row.l + 24.0, y + 22.0));
+            g.icon_for_path(path, crate::icons::looks_like_folder(path), R::new(row.l + 8.0, y + 6.0, row.l + 24.0, y + 22.0));
             // 이름, 그 뒤에 자리가 남으면 그 항목이 든 폴더의 이름을 흐리게 (전체 위치는 고른 줄 것만 아래 줄에)
             let name = util::file_name(path);
             let room = R::new(row.l + 32.0, y, row.r - 8.0, y + FIND_ROW_H);

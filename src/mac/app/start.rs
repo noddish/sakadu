@@ -13,13 +13,15 @@ struct MacStartArt<'a> {
 
 impl StartArt<Gfx> for MacStartArt<'_> {
     fn icon(&mut self, g: &mut Gfx, _t: &Theme, item: &StartItem, r: R) {
+        // 폴더인지는 아이콘을 읽는 동안 보일 종류에만 쓴다: 최근 위치와 디스크는 폴더, 고정한 것은 이름으로 짐작한다
         let path = match item {
-            StartItem::Fav { path, .. } | StartItem::Recent(path) => Some(path.as_str()),
-            StartItem::Drive(i) => self.places.get(*i).map(|(_, path)| path.as_str()),
+            StartItem::Fav { path, .. } => Some((path.as_str(), crate::icons::looks_like_folder(path))),
+            StartItem::Recent(path) => Some((path.as_str(), true)),
+            StartItem::Drive(i) => self.places.get(*i).map(|(_, path)| (path.as_str(), true)),
             StartItem::Computer => None,
         };
-        if let Some(path) = path {
-            g.icon_for_path(path, r);
+        if let Some((path, dir)) = path {
+            g.icon_for_path(path, dir, r);
         }
     }
 }

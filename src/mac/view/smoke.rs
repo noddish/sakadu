@@ -229,6 +229,13 @@ fn script(dir: &str) -> usize {
     });
     println!("note app active: {}, window is key: {}", active.0, active.1);
 
+    // 아이콘: 그릴 때 디스크를 보지 않고 뒷줄이 읽어 메인 줄로 돌려준다. 목록에 보이는 폴더와 파일의 아이콘이 곧 읽혀 있다
+    let shown = [sakadu::util::join(dir, "폴더"), sakadu::util::join(dir, "가나다.txt")];
+    run.wait("the icons of the listed items are read in the background", 5, move || on_main({
+        let shown = shown.clone();
+        move || shown.iter().all(|p| crate::icons::has_icon(p))
+    }));
+
     // 폴더 감시: 밖에서 만든 파일이 목록에 저절로 나타난다
     let made = std::fs::write(Path::new(dir).join("새 파일.txt"), b"x").is_ok();
     run.check("a file is made from outside", made, String::new);

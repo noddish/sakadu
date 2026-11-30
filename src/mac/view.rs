@@ -2176,6 +2176,8 @@ pub fn run() {
     let app = NSApplication::sharedApplication(mtm);
     let delegate = Delegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // 창에서는 아이콘과 종류 이름을 뒷줄이 읽는다 (그릴 때 디스크를 기다리지 않게). 그림 만들기(--snapshot)는 그 자리에서 읽는다
+    crate::icons::go_live(redraw);
     app.run();
 }
 

@@ -544,7 +544,7 @@ impl App {
         };
         // 아이콘, 이름, 그 아래 종류 · 크기 (좁으면 크기만). 되살린 고정 파일은 확인하기 전까지 이름만
         let (name_r, sub_r) = head_text(pr);
-        let icon = |g: &Gfx, r: R| if target.inside { g.icon_for_kind(&target.name, target.dir, r) } else { g.icon_for_path(&target.path, r) };
+        let icon = |g: &Gfx, r: R| if target.inside { g.icon_for_kind(&target.name, target.dir, r) } else { g.icon_for_path(&target.path, target.dir, r) };
         icon(g, R::new(pr.l + 16.0, pr.t + 20.0, pr.l + 32.0, pr.t + 36.0));
         g.text(&target.name, name_r, Font::Strong, t.text);
         let detail = self.preview_detail(target, pv.unchecked);
