@@ -27,6 +27,7 @@ use objc2::ffi::NSInteger;
 use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSApplicationTerminateReply,
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType, NSBitmapImageFileType, NSColor,
     NSColorSpace, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSControlTextEditingDelegate, NSCursor, NSEvent, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSGraphicsContext, NSMenu, NSMenuItem,
     NSDragOperation, NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSPasteboard, NSPasteboardTypeFileURL,
@@ -1794,6 +1795,22 @@ define_class!(
             open_from_finder(self.mtm(), paths);
         }
 
+        /// 끝내기 전(⌘Q, 마지막 창 닫기, 메뉴 막대 아이콘의 끝내기): 맡긴 파일 작업이 아직 돌고 있으면 묻는다.
+        /// 그냥 끝내면 하던 복사가 중간에 끊겨 받는 쪽에 반쪽이 남고, 기다리던 작업은 말없이 사라진다
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            if with_app(|a| a.busy()) != Some(true) {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            let Some(mtm) = MainThreadMarker::new() else { return NSApplicationTerminateReply::TerminateNow };
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(&NSString::from_str("파일 작업이 아직 끝나지 않았어요"));
+            alert.setInformativeText(&NSString::from_str("지금 끝내면 하던 복사나 옮기기가 중간에 멈춰요. 원본은 그대로 남아요."));
+            alert.addButtonWithTitle(&NSString::from_str("계속 하기"));
+            alert.addButtonWithTitle(&NSString::from_str("끝내기"));
+            if alert.runModal() == NSAlertFirstButtonReturn { NSApplicationTerminateReply::TerminateCancel } else { NSApplicationTerminateReply::TerminateNow }
+        }
+
         /// 끝낼 때(⌘Q, 창 닫기, 메뉴 막대 아이콘의 끝내기) 작업 공간과 화면 상태를 저장하고 어디서든 찾기 키를 놓는다
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _n: &NSNotification) {
@@ -1809,6 +1826,13 @@ define_class!(
             with_app(App::refresh_shown);
             pump();
             redraw();
+        }
+
+        /// 창이 뒤로 갔다: 지금 화면을 저장해 둔다. 끝낼 때와 숨길 때만 저장하면, 앱이 갑자기 꺼졌을 때
+        /// 마지막으로 끝낸 때(대기 중이면 며칠 전)의 화면으로 돌아간다
+        #[unsafe(method(windowDidResignKey:))]
+        fn did_resign_key(&self, _n: &NSNotification) {
+            save_state();
         }
 
         /// 창이 가려지거나 다시 보인다: 다시 보이면 멈춰 있던 gif가 다시 움직이게 그린다 (가려진 동안은 그리기가 움직이지 않는다)
