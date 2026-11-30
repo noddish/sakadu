@@ -125,6 +125,8 @@ impl App {
     pub fn on_dpi(&mut self, dpi: f32) {
         self.gfx.set_dpi(dpi * self.zoom());
         self.apply_edit_font();
+        // 작업 공간 아이콘은 새 배율의 픽셀 수로 다시 푼다
+        self.load_ws_icons();
     }
 
     /// 설정의 크기 (1.0 = 100%)

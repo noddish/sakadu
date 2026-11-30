@@ -8,18 +8,20 @@ const SEARCH_FIELD_W: f32 = 240.0;
 impl App {
     // ---------- 레이아웃 ----------
 
-    /// 칸이 놓이는 곳: 작업 공간 레일(고정한 패널이 있으면 그 패널) 오른쪽, 도구 막대 아래 (미리 보기가 열려 있으면 그만큼 비운다)
+    /// 칸이 놓이는 곳: 도구 막대 아래에서 작업 공간 레일(어느 변에 있든)과 고정한 패널을 뺀 자리 (미리 보기가 열려 있으면 그만큼 더 비운다)
     pub(super) fn area(&self) -> R {
+        let b = self.body();
         let l = self.panes_left();
-        let right = self.w - MARGIN - if self.preview.is_some() { self.preview_w() + GAP } else { 0.0 };
+        let right = self.panes_right() - if self.preview.is_some() { self.preview_w() + GAP } else { 0.0 };
         // 창이 내준 자리 안에서만 (창의 가장 작은 크기는 WM_GETMINMAXINFO가 지킨다)
-        R::new(l, WORKBAR_H, right.max(l), (self.h - MARGIN).max(WORKBAR_H))
+        R::new(l, b.t, right.max(l), (b.b - MARGIN).max(b.t))
     }
 
     /// 도구 막대에 둘 것과 양 끝: 첫 칸의 왼쪽 가장자리부터 창 단추 앞까지 (맥과 같다).
     /// 레일과 고정한 패널 위는 비워 둔다 (앱 아이콘만 있고 나머지는 창을 끄는 자리)
     pub(super) fn toolbar_spec(&self) -> ToolbarSpec {
-        self.toolbar_spec_at(self.panes_left())
+        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다
+        self.toolbar_spec_at(self.panes_left().max(BAR_W + MARGIN))
     }
 
     /// 왼쪽 끝을 left로 놓았을 때의 도구 막대 (패널 너비를 정할 때는 패널 자리를 모르는 채로 필요한 폭만 묻는다)
@@ -162,8 +164,8 @@ impl App {
         if let Some(h) = self.cmd_hit(x, y) {
             return h;
         }
-        if x < BAR_W {
-            return self.bar_hit(x, y);
+        if let Some(h) = self.bar_hit(x, y) {
+            return h;
         }
         if let Some(h) = self.view_menu_hit(x, y) {
             return h;

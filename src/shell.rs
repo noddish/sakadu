@@ -34,6 +34,21 @@ impl SendHwnd {
 }
 
 /// 현재 스레드의 COM(STA) 초기화. drop 시 해제
+/// 표준 열기 창에서 PNG 파일 하나를 고른다 (작업 공간 아이콘). 취소했으면 None
+pub fn pick_png(owner: HWND) -> Option<String> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dlg.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: w!("PNG 그림"), pszSpec: w!("*.png") }]).ok()?;
+        dlg.SetOptions(dlg.GetOptions().ok()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
+        dlg.SetTitle(w!("작업 공간 아이콘 고르기")).ok()?;
+        dlg.Show(Some(owner)).ok()?;
+        let p = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const c_void));
+        s
+    }
+}
+
 pub struct ComInit(bool);
 impl ComInit {
     pub fn sta() -> ComInit {

@@ -509,6 +509,8 @@ pub struct App {
     workspaces: crate::workspaces::Workspaces,
     /// 시작할 때 세션 대신 지금 작업 공간의 화면으로 열지 (세션이 다른 작업 공간·예전 빌드의 것이면)
     ws_restore: bool,
+    /// 작업 공간이 고른 아이콘 (식별자 → 가로, 세로, 미리 곱한 BGRA). 설정 폴더의 사본에서 미리 풀어 둔 것 (workspace_ui::load_ws_icons)
+    ws_icons: HashMap<String, (u32, u32, Vec<u8>)>,
     /// 닫은 탭 (칸, 위치, 뒤로 기록, 앞으로 기록). 마지막 것부터 Ctrl+Shift+T로 다시 연다
     closed_tabs: Vec<(usize, Location, Vec<Location>, Vec<Location>)>,
     /// 뒤에서 확인 중인 경로 (번호, 칸, 경로)와 다음 번호
@@ -1024,6 +1026,7 @@ impl App {
             view_menu_at: None,
             side_minis_shown: false,
             ws_restore: false,
+            ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),
             probes: Vec::new(),
             probe_next: 0,
@@ -1046,6 +1049,7 @@ impl App {
         }
         app.apply_edit_font();
         app.apply_window_theme();
+        app.load_ws_icons();
         app.refresh_places();
         // 지난번 검색어·범위와 미리 보기에 고정해 둔 파일
         if let Some(s) = &sess {
