@@ -278,9 +278,15 @@ pub fn enterable(path: &str) -> bool {
 
 /// 압축 파일 안의 모든 항목 (적힌 차례대로). 밖을 가리키는 이름과 이름을 읽지 못한 항목은 뺀다
 fn items(archive: &str) -> Result<Vec<Item>, String> {
+    items_with(archive, || Ok(()))
+}
+
+/// items와 같고, 항목마다 go_on을 불러 Err이면 그 말로 멈춘다 (꺼내기 전에 훑는 동안 Esc로 그만두게)
+fn items_with(archive: &str, go_on: impl Fn() -> Result<(), String>) -> Result<Vec<Item>, String> {
     let mut r = Reader::open(archive)?;
     let mut out = Vec::new();
     while let Some(h) = r.next()? {
+        go_on()?;
         let Some(path) = h.name.as_deref().and_then(archive_path::entry_path) else { continue };
         let dir = h.kind == AE_IFDIR;
         out.push(Item { path, dir, size: if dir { 0 } else { h.size }, modified: h.modified() });
@@ -510,7 +516,8 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path, budget: 
     // 목록처럼 폴더가 이긴다: 같은 경로에 파일과 폴더(폴더 항목이나 그 안의 항목)가 함께 적혀 있으면 목록에는 폴더만 보이므로
     // 그 파일은 꺼내지 않는다 (파일이 먼저 적혀 있어도 그 자리를 폴더에 남긴다). 어느 경로가 폴더인지는 먼저 한 번 훑어 안다.
     // 대소문자나 정규화만 다른 파일과 폴더는 목록에 따로 보이니 여기서 빼지 않는다: Places가 번호를 붙여 둘 다 꺼낸다
-    let dirs = folder_paths(archive).map_err(unreadable)?;
+    // 큰 압축 파일은 훑기만 해도 오래 걸린다: 그동안에도 그만둘 수 있다 (그만둔 말은 그대로 둔다)
+    let dirs = folder_paths(archive, budget).map_err(|e| if e == CANCELLED { e } else { unreadable(e) })?;
     let mut r = Reader::open(archive).map_err(unreadable)?;
     while let Some(h) = r.next()? {
         // 건너뛰기만 해도 큰 압축 파일은 오래 걸린다: 항목마다 그만두라는지 본다
@@ -529,8 +536,7 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path, budget: 
         let mut place = |dir: bool| dest.join(places.place(i, &wants[i].1, &rest, dir));
         match h.kind {
             AE_IFDIR => {
-                budget.item()?;
-                create_dirs(&place(true), quarantine)?;
+                create_dirs(&place(true), quarantine, budget)?;
                 made[i] = true;
             }
             // 보통 파일 (종류를 적지 않는 형식은 0). 하드 링크 항목은 내용이 없다 (가리키는 항목의 내용을 쓴다): 만들지 않는다
@@ -538,7 +544,7 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path, budget: 
                 budget.item()?;
                 let out = place(false);
                 if let Some(parent) = out.parent() {
-                    create_dirs(parent, quarantine)?;
+                    create_dirs(parent, quarantine, budget)?;
                 }
                 // 한도·그만두기는 그 말 그대로, 쓰지 못한 것은 어느 것인지 붙여 알린다
                 write_file(&mut r, &out, &h, quarantine, budget).map_err(|why| if budget_note(&why) { why } else { format!("{} · {why}", wants[i].1) })?;
@@ -556,9 +562,9 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path, budget: 
 
 /// 압축 파일 안에서 폴더인 경로들 (한글은 모아 쓴 꼴): 폴더 항목과 모든 항목의 위 폴더들. 목록(archive_path::children)이
 /// 폴더로 보이는 것과 같다
-fn folder_paths(archive: &str) -> Result<std::collections::HashSet<String>, String> {
+fn folder_paths(archive: &str, budget: &Budget) -> Result<std::collections::HashSet<String>, String> {
     let mut out = std::collections::HashSet::new();
-    for it in items(archive)? {
+    for it in items_with(archive, || budget.go_on())? {
         let path = hangul::compose(&it.path).into_owned();
         // 폴더 항목은 그 자신부터, 아니면 위 폴더부터
         let mut p = if it.dir { path.as_str() } else { path.rfind('/').map_or("", |i| &path[..i]) };
@@ -637,11 +643,15 @@ fn budget_note(why: &str) -> bool {
     [CANCELLED, TOO_BIG, TOO_MANY, NO_ROOM].contains(&why)
 }
 
-/// 폴더를 (위 폴더까지) 만들고, 새로 만든 폴더마다 격리 표시가 있으면 바로 붙인다 (꺼내는 폴더 dest는 이미 있다)
-fn create_dirs(dir: &Path, quarantine: Option<&[u8]>) -> Result<(), String> {
+/// 폴더를 (위 폴더까지) 만들고, 새로 만든 폴더마다 격리 표시가 있으면 바로 붙인다 (꺼내는 폴더 dest는 이미 있다).
+/// 새로 만드는 폴더는 하나하나 항목 수에 든다 (폴더 항목 없이 깊은 경로만 적힌 압축 파일도 한도를 넘지 않게)
+fn create_dirs(dir: &Path, quarantine: Option<&[u8]>, budget: &mut Budget) -> Result<(), String> {
     let missing: Vec<PathBuf> = dir.ancestors().take_while(|d| !d.is_dir()).map(Path::to_path_buf).collect();
     if missing.is_empty() {
         return Ok(());
+    }
+    for _ in &missing {
+        budget.item()?;
     }
     std::fs::create_dir_all(dir).map_err(|e| sakadu::fileops::reason(&e))?;
     if let Some(q) = quarantine {
@@ -864,6 +874,26 @@ pub(crate) mod tests {
         let (got, left) = run(&roomy, &AtomicBool::new(true), 5);
         assert_eq!(got.unwrap_err(), CANCELLED);
         assert!(!left);
+
+        // 폴더 항목 없이 깊은 경로의 파일 하나만 적힌 tar: 꺼내며 만드는 위 폴더들(가, 나, 다)도 항목 수에 든다
+        let src = Path::new(&dir).join("깊은");
+        std::fs::create_dir_all(src.join("가/나/다")).unwrap();
+        std::fs::write(src.join("가/나/다/끝.txt"), "x").unwrap();
+        let tar = util::join(&dir, "깊은.tar");
+        let ok = std::process::Command::new("/usr/bin/tar").args(["-cf", &tar, "-n", "-C"]).arg(&src).arg("가/나/다/끝.txt").status().unwrap().success();
+        assert!(ok, "tar made {tar}");
+        let deep = wants_of(&tar, &[util::join(&tar, "가")]).unwrap();
+        let run_deep = |limits: &Limits, n: usize| {
+            let dest = Path::new(&dir).join(format!("깊게-{n}"));
+            std::fs::create_dir(&dest).unwrap();
+            let got = extract_in(&tar, &deep, &dest, limits, &go);
+            (got, dest.exists())
+        };
+        let (got, left) = run_deep(&Limits { max_items: 3, ..roomy }, 1);
+        assert_eq!(got.unwrap_err(), TOO_MANY);
+        assert!(!left);
+        let (got, _) = run_deep(&Limits { max_items: 4, ..roomy }, 2);
+        assert!(got.is_ok(), "{got:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
