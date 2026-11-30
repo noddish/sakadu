@@ -82,6 +82,27 @@ fn d2c(c: Color) -> D2D1_COLOR_F {
 const MAX_THUMBS: usize = 360;
 /// 썸네일 캐시 픽셀 상한 (4바이트씩, 약 64MB). 아주 큰 아이콘(256 DIP)은 100%에서 250장쯤
 const MAX_THUMB_PIXELS: u64 = 16 * 1024 * 1024;
+/// 시스템 이미지 목록 아이콘을 비트맵으로 바꿔 둔 것의 상한 (16~32px라 1~4KB씩)
+const MAX_ICONS: usize = 2048;
+
+/// 캐시에 px픽셀짜리 하나를 더 넣을 자리를 만든다: 개수(MAX_THUMBS)와 픽셀 양(MAX_THUMB_PIXELS) 아래로 들어갈 때까지
+/// 가장 오래 안 그린 것부터 버린다. 한 번에 4분의 1만 버리면, 작은 썸네일이 가득한 뒤에 큰 미리 보기가 들어올 때 한도의 두 배까지 찼다
+fn make_room<B>(cache: &mut HashMap<String, (B, u64)>, px: u64, pixels_of: impl Fn(&B) -> u64) {
+    let mut total: u64 = cache.values().map(|v| pixels_of(&v.0)).sum();
+    if cache.len() < MAX_THUMBS && total + px <= MAX_THUMB_PIXELS {
+        return;
+    }
+    let mut by_age: Vec<(u64, String)> = cache.iter().map(|(k, v)| (v.1, k.clone())).collect();
+    by_age.sort_unstable();
+    for (_, k) in by_age {
+        if cache.len() < MAX_THUMBS && total + px <= MAX_THUMB_PIXELS {
+            break;
+        }
+        if let Some((b, _)) = cache.remove(&k) {
+            total -= pixels_of(&b);
+        }
+    }
+}
 
 pub struct Gfx {
     factory: ID2D1Factory,
@@ -663,6 +684,10 @@ impl Gfx {
         if !self.icons.contains_key(&index) {
             match self.make_icon(index) {
                 Some(b) => {
+                    // 파일마다 아이콘이 다른 폴더(exe·바로 가기 모음)를 오래 다니면 끝없이 늘지 않게 한 번씩 비운다 (보이는 것은 바로 다시 만든다)
+                    if self.icons.len() >= MAX_ICONS {
+                        self.icons.clear();
+                    }
                     self.icons.insert(index, b);
                 }
                 None => return,
@@ -735,18 +760,10 @@ impl Gfx {
         let Ok(bmp) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), w * 4, &props) }) else {
             return false;
         };
-        // 개수나 픽셀 양(아주 큰 아이콘은 한 장이 크다)이 넘치면 가장 오래 안 그린 4분의 1을 버린다
-        let pixels_of = |b: &ID2D1Bitmap| {
+        make_room(&mut self.thumbs, w as u64 * h as u64, |b| {
             let s = unsafe { b.GetPixelSize() };
             s.width as u64 * s.height as u64
-        };
-        let total: u64 = self.thumbs.values().map(|v| pixels_of(&v.0)).sum();
-        if !self.thumbs.is_empty() && (self.thumbs.len() >= MAX_THUMBS || total + w as u64 * h as u64 > MAX_THUMB_PIXELS) {
-            let mut ages: Vec<u64> = self.thumbs.values().map(|v| v.1).collect();
-            ages.sort_unstable();
-            let cut = ages[ages.len() / 4];
-            self.thumbs.retain(|_, v| v.1 > cut);
-        }
+        });
         self.clock += 1;
         self.thumbs.insert(key, (bmp, self.clock));
         true
@@ -872,6 +889,35 @@ fn app_icon_mask(px: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 캐시는 한도 아래로 들어갈 때까지 오래된 것부터 버린다: 작은 것이 가득한 뒤 큰 것이 와도 한도를 넘지 않는다
+    #[test]
+    fn the_thumbnail_cache_stays_under_its_limit() {
+        let mut cache: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut clock = 0u64;
+        let mut put = |cache: &mut HashMap<String, (u64, u64)>, key: String, px: u64| {
+            make_room(cache, px, |b| *b);
+            clock += 1;
+            cache.insert(key, (px, clock));
+        };
+        // 작은 목록 썸네일 300장
+        for i in 0..300 {
+            put(&mut cache, format!("s{i}"), 20_000);
+        }
+        // 큰 미리 보기 30장 (1536×1536)
+        for i in 0..30 {
+            put(&mut cache, format!("b{i}"), 1536 * 1536);
+            let total: u64 = cache.values().map(|v| v.0).sum();
+            assert!(total <= MAX_THUMB_PIXELS && cache.len() <= MAX_THUMBS, "after big {i}: {total} px in {} entries", cache.len());
+            assert!(cache.contains_key(&format!("b{i}")), "the newest one stays");
+        }
+        // 가장 최근 큰 것들이 남고 오래된 작은 것부터 빠졌다
+        assert!(cache.contains_key("b29") && cache.contains_key("b28") && !cache.contains_key("s0"));
+        // 한도 안이면 버리지 않는다
+        let mut small: HashMap<String, (u64, u64)> = (0..10).map(|i| (format!("k{i}"), (100, i))).collect();
+        make_room(&mut small, 100, |b| *b);
+        assert_eq!(small.len(), 10);
+    }
 
     /// 픽셀에 맞춘 글자 자리는 원래 자리보다 좁아지지 않고, 양 끝은 픽셀 경계에 놓인다 (100%·125%·150%·175%)
     #[test]

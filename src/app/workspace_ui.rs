@@ -206,8 +206,16 @@ impl App {
         self.apply_space_color();
         let state = self.workspaces.list[i].state.clone();
         let kept = self.ws_panes.remove(&i);
-        let left = self.apply_screen(&state, kept);
+        let mut left = self.apply_screen(&state, kept);
         if let Some(o) = leaving {
+            // 칸마다 보이던 탭의 목록만 남긴다 (돌아오면 바로 보이게). 뒤 탭은 고른 것·스크롤만 적어 두고 목록을 놓는다:
+            // 뒤 탭은 고를 때 어차피 다시 읽으므로(after_tab_switch) 목록을 들고 있을 까닭이 없다
+            for pane in &mut left {
+                let active = pane.active;
+                for (_, tab) in pane.tabs.iter_mut().enumerate().filter(|(t, _)| *t != active) {
+                    release_listing(tab);
+                }
+            }
             self.ws_panes.insert(o, left);
         }
         self.save_workspaces();
@@ -538,6 +546,28 @@ pub(super) fn show_workspace_menu(hwnd: HWND, pt: POINT) {
 mod tests {
     use super::*;
 
+    /// 떠난 작업 공간의 뒤 탭은 목록을 놓고, 고른 것·스크롤을 적어 두어 다시 읽을 때 되살린다
+    #[test]
+    fn a_background_tab_lets_go_of_its_listing_but_keeps_the_selection() {
+        let mut tab = Tab::new(1, Location::Dir(r"C:\자료".into()));
+        let entries = (0..1000).map(|i| crate::listing::Entry::from_str(&format!("파일{i:04}.txt"), crate::listing::Kind::File)).collect();
+        tab.set_entries(entries, Sort::default(), false);
+        tab.state = LoadState::Ready;
+        tab.cursor = 5;
+        tab.entries[tab.view[5] as usize].selected = true;
+        tab.scroll = 120.0;
+        release_listing(&mut tab);
+        assert!(tab.entries.is_empty() && tab.entries.capacity() == 0 && tab.view.is_empty());
+        assert!(matches!(tab.state, LoadState::Loading));
+        let r = tab.restore.as_ref().expect("selection kept for the reload");
+        assert_eq!(r.selected, ["파일0005.txt".to_lowercase()]);
+        assert_eq!(r.scroll, 120.0);
+        // 목록이 없는 탭은 그대로
+        let mut empty = Tab::new(2, Location::Start);
+        release_listing(&mut empty);
+        assert!(empty.restore.is_none());
+    }
+
     /// 8×8 PNG, 한 색 RGBA(0, 102, 255, 128): 시험용으로 만든 반투명 그림
     const PNG_8X8: [u8; 74] = [
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x08, 0x06, 0x00, 0x00, 0x00, 0xC4,
@@ -579,4 +609,17 @@ mod tests {
         assert!(ws_icon::load(&dir, &id, |p| decode_icon(p, 24)).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// 탭의 목록을 놓는다. 고른 것·커서·스크롤은 적어 두어 다시 읽을 때 되살린다 (load_at이 keep으로 읽는다)
+fn release_listing(tab: &mut Tab) {
+    if tab.entries.is_empty() {
+        return;
+    }
+    if tab.restore.is_none() {
+        tab.restore = Some(tab.snapshot());
+    }
+    tab.entries = Vec::new();
+    tab.view = Vec::new();
+    tab.state = LoadState::Loading;
 }

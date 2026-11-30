@@ -57,7 +57,9 @@ impl App {
                     self.folders.observe(dir, &entries);
                     // 네트워크 폴더는 마지막으로 본 목록을 기억해 둔다 (연결이 끊기면 흐리게 보여 준다)
                     if !is_local_path(dir) && entries.len() <= 20_000 {
-                        if self.net_cache.len() >= 64 {
+                        // 폴더 수(64)와 항목 수 합(NET_CACHE_ITEMS)을 함께 묶는다: 큰 NAS 폴더를 여럿 다니면 수백 MB까지 쌓였다
+                        let items: usize = self.net_cache.iter().filter(|(k, _)| **k != dir.to_lowercase()).map(|(_, v)| v.len()).sum();
+                        if self.net_cache.len() >= 64 || items + entries.len() > NET_CACHE_ITEMS {
                             self.net_cache.clear();
                         }
                         self.net_cache.insert(dir.to_lowercase(), entries.clone());
