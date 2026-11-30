@@ -172,12 +172,8 @@ impl Theme {
         }
         // 활성 칸의 지금 탭 칩 글자도 강조 색을 따르되, 옅은 강조 색 바탕 위에서 또렷하게
         t.chip_text = chip_text(t.accent, t.accent_soft, t.text);
-        // 창 바탕에 강조 색(작업 공간 색)이 아주 옅게 묻는다: 어느 공간인지 색으로도 알아본다.
-        // 회색들(올렸을 때, 입력 칸, 비활성 선택, 테두리, 스크롤 막대)에도 같은 양을 섞어 어느 공간에서든 한 벌의 회색으로 보이게 한다
-        let tint = if dark { WINDOW_TINT_DARK } else { WINDOW_TINT };
-        for c in [&mut t.window, &mut t.strip, &mut t.field, &mut t.hover, &mut t.sel_inactive, &mut t.border, &mut t.pane_border, &mut t.thumb] {
-            *c = mix(*c, t.accent, tint);
-        }
+        // 창 바탕과 회색들(띠, 입력 칸, 올렸을 때, 비활성 선택, 테두리, 스크롤 막대)은 강조 색을 품지 않는다:
+        // 강조 색(작업 공간 색)을 바꿔도 바탕은 그대로이고, 상태를 나타내는 곳(선택, 지금 탭, 켜진 것)만 바뀐다
         // 단추판: 창 바탕에서 글자 색 쪽으로 한 단계 (밝은 테마는 진하게, 어두운 테마는 밝게). 바탕과 같은 빛이라 떠 보이지 않는다
         t.control = mix(t.window, t.text, if dark { CONTROL_DARK } else { CONTROL_LIGHT });
         t
@@ -195,10 +191,6 @@ pub fn apca(text: Color, bg: Color) -> f32 {
     let s = if yb > yt { (yb.powf(0.56) - yt.powf(0.57)) * 1.14 } else { (yb.powf(0.65) - yt.powf(0.62)) * 1.14 };
     if s.abs() < 0.1 { 0.0 } else { (s.abs() - 0.027) * 100.0 }
 }
-
-/// 창 바탕과 회색들에 섞는 강조 색(작업 공간 색)의 양: 밝은 테마, 어두운 테마
-const WINDOW_TINT: f32 = 0.04;
-const WINDOW_TINT_DARK: f32 = 0.06;
 
 /// 단추판을 창 바탕에서 글자 색 쪽으로 옮기는 양: 밝은 테마(진하게), 어두운 테마(밝게)
 const CONTROL_LIGHT: f32 = 0.085;
@@ -290,10 +282,9 @@ mod tests {
         if y > 0.008856 { 116.0 * y.cbrt() - 16.0 } else { 903.3 * y }
     }
 
-    /// 단추판은 어느 공간 색·밝기에서든 창 바탕과 밝기가 또렷이 다르다 (밝은 테마는 진하게, 어두운 테마는 밝게).
-    /// 창 바탕과 회색들은 같은 공간 색을 같은 양 품어, 공간 색 쪽으로 같은 방향으로 기운다
+    /// 단추판은 어느 강조 색·밝기에서든 창 바탕과 밝기가 또렷이 다르다 (밝은 테마는 진하게, 어두운 테마는 밝게)
     #[test]
-    fn controls_stand_out_from_the_window_in_every_space() {
+    fn controls_stand_out_from_the_window_on_every_accent() {
         for dark in [false, true] {
             for a in &ACCENTS[1..] {
                 let t = Theme::resolve(if dark { "dark" } else { "light" }, a.0, &Sys(dark));
@@ -304,12 +295,127 @@ mod tests {
                 if !dark {
                     assert!(w > 94.0, "{}: window L* {w:.1}", a.0);
                 }
-                let base = if dark { Theme::DARK } else { Theme::LIGHT };
-                let accent = hex(if dark { a.3 } else { a.2 });
-                for (name, got, plain) in [("window", t.window, base.window), ("hover", t.hover, base.hover), ("sel_inactive", t.sel_inactive, base.sel_inactive)] {
-                    let toward = |g: f32, p: f32, acc: f32| (g - p) * (acc - p) >= -1e-6;
-                    assert!(toward(got.r, plain.r, accent.r) && toward(got.g, plain.g, accent.g) && toward(got.b, plain.b, accent.b), "{} dark={dark}: {name} is not tinted toward the space color", a.0);
+            }
+        }
+    }
+
+    /// 강조 색과 상관없는 색들: 바탕, 면, 회색, 글자
+    fn neutrals(t: &Theme) -> [(&'static str, Color); 15] {
+        [
+            ("window", t.window),
+            ("pane", t.pane),
+            ("strip", t.strip),
+            ("field", t.field),
+            ("hover", t.hover),
+            ("sel_inactive", t.sel_inactive),
+            ("border", t.border),
+            ("pane_border", t.pane_border),
+            ("thumb", t.thumb),
+            ("control", t.control),
+            ("text", t.text),
+            ("dim", t.dim),
+            ("faint", t.faint),
+            ("sel_text", t.sel_text),
+            ("focus", t.focus),
+        ]
+    }
+
+    /// 운영 체제 강조 색이 있는 시스템 (설정의 "system")
+    struct SysAccent(Color);
+    impl System for SysAccent {
+        fn prefers_dark(&self) -> bool {
+            false
+        }
+        fn high_contrast(&self) -> Option<[Color; 7]> {
+            None
+        }
+        fn accent(&self, _dark: bool) -> Option<Color> {
+            Some(self.0)
+        }
+    }
+
+    /// 강조 색을 바꿔도 창 바탕·입력 칸·테두리·단추판 같은 회색은 그대로다. 바뀌는 것은 강조 색과 거기서 나온 색(선택, 옅은 강조)뿐
+    #[test]
+    fn neutral_colors_do_not_follow_the_accent() {
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let base = if dark { Theme::DARK } else { Theme::LIGHT };
+            let blue = Theme::resolve(mode, "blue", &Sys(dark));
+            // 회색은 테마에 적힌 값 그대로다 (단추판만 창 바탕에서 계산)
+            for ((name, got), (_, plain)) in neutrals(&blue).into_iter().zip(neutrals(&base)) {
+                if name != "control" {
+                    assert_eq!(got, plain, "{name} dark={dark}");
                 }
+            }
+            for a in &ACCENTS[2..] {
+                let t = Theme::resolve(mode, a.0, &Sys(dark));
+                for ((name, got), (_, want)) in neutrals(&t).into_iter().zip(neutrals(&blue)) {
+                    assert_eq!(got, want, "{}: {name} dark={dark}", a.0);
+                }
+                assert!(t.accent != blue.accent && t.sel != blue.sel && t.accent_soft != blue.accent_soft, "{} dark={dark}: the accent colors must change", a.0);
+            }
+            // 운영 체제 강조 색도 마찬가지
+            let sys = Theme::resolve(mode, "system", &SysAccent(hex(0xC42B1C)));
+            assert_eq!(sys.accent, hex(0xC42B1C));
+            for ((name, got), (_, want)) in neutrals(&sys).into_iter().zip(neutrals(&blue)) {
+                assert_eq!(got, want, "system: {name} dark={dark}");
+            }
+        }
+    }
+
+    /// 고른 줄의 글자는 어느 강조 색의 선택 바탕 위에서도 또렷하다 (활성 칸의 선택, 다른 칸에 남은 선택)
+    #[test]
+    fn selected_row_text_stays_readable_on_every_accent() {
+        for dark in [false, true] {
+            for a in &ACCENTS[1..] {
+                let t = Theme::resolve(if dark { "dark" } else { "light" }, a.0, &Sys(dark));
+                assert!(apca(t.sel_text, t.sel) >= 75.0, "{} dark={dark}: sel Lc {}", a.0, apca(t.sel_text, t.sel));
+                assert!(apca(t.sel_text, t.sel_inactive) >= 75.0, "{} dark={dark}: sel_inactive Lc {}", a.0, apca(t.sel_text, t.sel_inactive));
+            }
+        }
+    }
+
+    struct Contrast;
+    impl System for Contrast {
+        fn prefers_dark(&self) -> bool {
+            false
+        }
+        fn high_contrast(&self) -> Option<[Color; 7]> {
+            Some([hex(0x000000), hex(0xFFFFFF), hex(0x1AEBFF), hex(0x000000), hex(0x3FF23F), hex(0xFFFF00), hex(0x202020)])
+        }
+        fn accent(&self, _dark: bool) -> Option<Color> {
+            None
+        }
+    }
+
+    /// 고대비 모드는 시스템 색만 쓴다: 설정의 테마·강조 색이 무엇이든 같다
+    #[test]
+    fn high_contrast_uses_only_system_colors() {
+        let (window, text, highlight, face) = (hex(0x000000), hex(0xFFFFFF), hex(0x1AEBFF), hex(0x202020));
+        for accent in ["blue", "orange", "teal", "system"] {
+            let t = Theme::resolve("light", accent, &Contrast);
+            assert!(t.high_contrast && t.dark, "{accent}");
+            for (name, got, want) in [
+                ("window", t.window, window),
+                ("pane", t.pane, window),
+                ("strip", t.strip, face),
+                ("field", t.field, window),
+                ("control", t.control, window),
+                ("text", t.text, text),
+                ("border", t.border, text),
+                ("pane_border", t.pane_border, text),
+                ("thumb", t.thumb, text),
+                ("hover", t.hover, mix(window, text, 0.18)),
+                ("sel_inactive", t.sel_inactive, mix(window, text, 0.3)),
+                ("sel", t.sel, highlight),
+                ("sel_text", t.sel_text, hex(0x000000)),
+                ("accent", t.accent, highlight),
+                ("accent_soft", t.accent_soft, mix(window, highlight, 0.3)),
+                ("chip_text", t.chip_text, text),
+                ("faint", t.faint, hex(0x3FF23F)),
+                ("focus", t.focus, hex(0xFFFF00)),
+            ] {
+                assert_eq!(got, want, "{accent}: {name}");
             }
         }
     }
