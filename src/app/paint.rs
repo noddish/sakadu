@@ -1,7 +1,7 @@
 //! 그리기
 
 use super::*;
-use sakadu::ui::paint::{EntryArt, FilterChip, PaneHover, PaneScene, paint_pane_head, paint_pane_border, paint_pane_list};
+use sakadu::ui::paint::{EntryArt, FilterChip, PaneHover, PaneScene, drive_tip, paint_pane_head, paint_pane_border, paint_pane_list, row_tip_text, size_text_rect};
 
 impl App {
     // ---------- 그리기 ----------
@@ -194,14 +194,19 @@ impl App {
         })
     }
 
-    /// 가운데를 줄여 보인 파일 이름 위에 올리면 전체 이름 (자모로 나뉜 한글은 합쳐서). 다 보이는 이름에는 말풍선이 없다
+    /// 가운데를 줄여 보인 파일 이름 위에 올리면 전체 이름 (자모로 나뉜 한글은 합쳐서). 다 보이는 이름에는 말풍선이 없다.
+    /// 드라이브는 크기 칸에 남은·전체 용량이 다 보이지 않으면 (칸이 좁거나 열이 숨었으면) 그 수치도 알려 준다
     fn name_tip(&self, p: usize, vi: usize) -> Option<(R, String)> {
         let pane = &self.panes[p];
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
-        let nr = name_rect(geom(self.pane_rect(p)?).list, pane.view, self.cols(p), vi, tab.scroll)?;
+        let list = geom(self.pane_rect(p)?).list;
+        let cols = self.cols(p);
+        let nr = name_rect(list, pane.view, cols, vi, tab.scroll)?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
-        cut.then(|| (nr, sakadu::typo::display_name(&e.name_string()).into_owned()))
+        let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
+        let size_cell = if pane.view == ViewMode::Details { columns(list, cols).size.map(|c| size_text_rect(c, nr.t)) } else { None };
+        row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))
     }
 
     /// 버튼 위에 마우스가 바뀌면 말풍선을 숨기고, 잠시 머무르면 보이게 한다
