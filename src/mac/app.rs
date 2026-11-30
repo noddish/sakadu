@@ -590,16 +590,51 @@ pub struct Request {
     pub tab: u64,
     pub generation: u64,
     pub dir: String,
-    /// 압축 파일 안이면 그 압축 파일: 그 안은 libarchive로 읽고, 폴더 감시를 기다리지 않는다
-    pub archive: Option<String>,
+    /// 경로에 압축 파일 이름이 들어 있다 (이름만 본 것이다: 그 이름의 폴더일 수도 있다).
+    /// 정말 압축 파일 안인지는 읽는 쪽이 디스크에 묻는다 (request_archive): 메인 줄에서는 묻지 않는다
+    pub maybe_archive: bool,
 }
 
-/// 읽기 요청 하나를 읽는다 (창에서는 뒷줄에서, 시험·그림은 settle이 부른다): 압축 파일 안은 libarchive로, 그 밖은 디스크에서
-pub fn list_request(r: &Request) -> Result<Vec<Entry>, String> {
-    match &r.archive {
+/// 읽기 요청의 폴더가 압축 파일 안이면 그 압축 파일 (디스크에 묻는다: 창에서는 뒷줄에서 부른다).
+/// 그 안은 libarchive로 읽고, 폴더 감시를 기다리지 않는다
+pub fn request_archive(r: &Request) -> Option<String> {
+    if r.maybe_archive { archive_path::archive_of(&r.dir) } else { None }
+}
+
+/// 읽기 요청 하나를 읽는다 (창에서는 뒷줄에서, 시험·그림은 settle이 부른다): 압축 파일 안(archive)은 libarchive로, 그 밖은 디스크에서
+pub fn list_request(r: &Request, archive: Option<&str>) -> Result<Vec<Entry>, String> {
+    match archive {
         Some(a) => crate::archive::list(&r.dir, a),
         None => listing::list_dir(&r.dir),
     }
+}
+
+/// 파일 열기 확인 요청: 압축 파일 이름이 든 경로를 열 때, 들어갈 압축 파일인지와 압축 파일 안의 것인지를
+/// 창 쪽이 뒷줄에서 확인해(check_open) on_open_checked로 돌려준다 (꺼진 NAS나 iCloud에만 있는 파일을 읽는 동안 멈추지 않게)
+pub struct OpenAsk {
+    pub pane: usize,
+    pub tab: u64,
+    /// 맡길 때 그 탭이 보던 곳과 그 칸의 확인 요청 번호: 답이 왔을 때 그 탭이 다른 곳으로 옮겼거나
+    /// 더 나중에 맡긴 확인이 있으면 들어가지 않는다
+    loc: Location,
+    seq: u64,
+    pub paths: Vec<String>,
+    pub new_tab: bool,
+}
+
+/// 파일 열기 확인의 답
+pub struct OpenFound {
+    /// 하나만 열고, 그것이 폴더처럼 들어갈 압축 파일이다
+    enter: bool,
+    /// 경로마다: 압축 파일 안의 것이면 그 압축 파일
+    inside: Vec<Option<String>>,
+}
+
+/// 파일 열기 확인 (디스크와 압축 파일을 읽는다: 창에서는 뒷줄에서 부른다)
+pub fn check_open(ask: &OpenAsk) -> OpenFound {
+    let enter = matches!(ask.paths.as_slice(), [one] if crate::archive::enterable(one));
+    let inside = if enter { Vec::new() } else { ask.paths.iter().map(|p| archive_path::archive_of(p).filter(|a| !util::eq_path(a, p))).collect() };
+    OpenFound { enter, inside }
 }
 
 /// 경로 입력 확인 요청: 창 쪽이 뒷줄에서 resolve_input을 돌려 on_probed로 돌려준다 (꺼진 NAS를 확인하는 동안 멈추지 않게)
@@ -1219,6 +1254,13 @@ pub struct App {
     /// 칸 p의 칩 줄 오른쪽에 잠깐 보일 알림 (다음 입력 때 지운다)
     flash: Option<(usize, String)>,
     probes: Vec<Probe>,
+    /// 뒷줄에 맡길 파일 열기 확인
+    open_asks: Vec<OpenAsk>,
+    /// 칸마다 마지막으로 맡긴 파일 열기 확인의 번호
+    open_seq: [u64; 4],
+    /// 압축 파일 안을 보는 탭과 그 압축 파일 (읽은 쪽이 디스크에서 확인한 것). 메인 줄에서 디스크에 묻지 않고
+    /// 그 탭의 항목이 어느 압축 파일 안인지 안다
+    archives: HashMap<u64, String>,
     /// 칸마다 마지막으로 낸 경로 확인 요청 번호
     probe_seq: [u64; 4],
     /// 칸마다 가장 나중에 낸 경로 확인이 기다리는 자리: (탭, 그 탭의 세대 번호). 그 탭이 다른 곳으로 옮기면 세대 번호가
@@ -1365,6 +1407,9 @@ impl App {
             look_open: false,
             flash: None,
             probes: Vec::new(),
+            open_asks: Vec::new(),
+            open_seq: [0; 4],
+            archives: HashMap::new(),
             probe_seq: [0; 4],
             probe_at: [(0, 0); 4],
             restored: std::collections::HashMap::new(),
@@ -1514,14 +1559,17 @@ impl App {
         tab.generation += 1;
         // 새로 읽는다: 같은 폴더를 다시 읽는 것이면 refresh가 다시 적어 둔다
         self.rereading.remove(&tab.id);
-        if tab.state != LoadState::Ready {
+        let reread = tab.state == LoadState::Ready;
+        if !reread {
             tab.state = LoadState::Loading;
         }
         if let Some(dir) = tab.loc.dir().map(str::to_string) {
-            // 압축 파일 안인지는 읽기를 맡길 때 정한다 (그 탭의 위치가 바뀌면 다시 읽으므로 늘 맞다)
-            let archive = archive_path::archive_of(&dir);
-            tab.in_archive = archive.is_some();
-            self.requests.push(Request { tab: tab.id, generation: tab.generation, dir, archive });
+            // 압축 파일 안인지는 읽는 쪽이 디스크에서 확인해 알려 준다 (on_request_done). 여기서는 디스크에 묻지 않는다:
+            // 꺼진 네트워크의 압축 파일 안을 보던 탭이 있으면 창이 뜨기도 전에 멈춘다. 그때까지는 이름으로 짐작한다:
+            // 압축 파일 이름이 없으면 아니고, 있으면 안으로 본다 (같은 곳을 다시 읽는 것이면 알던 대로 둔다)
+            let maybe_archive = archive_path::archive_of_with(&dir, |_| true).is_some();
+            tab.in_archive = maybe_archive && (!reread || tab.in_archive);
+            self.requests.push(Request { tab: tab.id, generation: tab.generation, dir, maybe_archive });
             // 이제 읽는 것이 지금까지의 변화를 모두 담는다. 읽는 사이 또 바뀌면 다 읽은 뒤 한 번 더 읽는다 (reload_stale)
             self.stale.remove(&tab.id);
             self.reading.insert(tab.id);
@@ -1536,6 +1584,41 @@ impl App {
 
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
+    }
+
+    /// 읽기 요청의 결과: 읽는 쪽이 확인한 압축 파일(그 안이었으면)과 목록. 그 탭이 압축 파일 안인지를 여기서 바로잡고
+    /// on_listed로 넘긴다. 그 사이 다른 곳으로 옮겼으면 그대로 버려진다
+    pub fn on_request_done(&mut self, r: &Request, archive: Option<String>, result: Result<Vec<Entry>, String>) {
+        // 압축 파일 이름의 폴더였다: 안으로 짐작한 동안에는 폴더 감시에서 빠져 있어서, 감시 없이 읽은 목록이다.
+        // 이제 폴더로 바로잡았으니 감시가 걸린 뒤에 한 번 더 읽는다 (그 사이의 변화를 놓치지 않게)
+        let mut again = false;
+        if let Some(tab) = self.panes.iter_mut().flat_map(|pane| pane.tabs.iter_mut()).find(|t| t.id == r.tab && t.generation == r.generation) {
+            again = tab.in_archive && archive.is_none();
+            tab.in_archive = archive.is_some();
+            match archive {
+                Some(a) => self.archives.insert(r.tab, a),
+                None => self.archives.remove(&r.tab),
+            };
+            // 닫은 탭의 것은 치운다
+            let open: HashSet<u64> = self.panes.iter().flat_map(|pane| pane.tabs.iter().map(|t| t.id)).collect();
+            self.archives.retain(|id, _| open.contains(id));
+        }
+        self.on_listed(r.tab, r.generation, result);
+        if again {
+            // 보고 있는 탭이면 바로, 아니면 그 탭을 볼 때 다시 읽는다 (load_if_new)
+            match (0..self.layout.count()).find(|&p| self.panes[p].tab().id == r.tab) {
+                Some(p) if self.panes[p].tab().state == LoadState::Ready => self.refresh(p),
+                _ => {
+                    self.stale.insert(r.tab);
+                }
+            }
+        }
+    }
+
+    /// 그 경로가 든 압축 파일. 디스크에 묻지 않고, 압축 파일 안을 보는 탭들이 아는 것으로 정한다
+    /// (압축 파일 안의 경로는 그 안을 보는 탭에서만 나온다)
+    fn known_archive_of(&self, path: &str) -> Option<String> {
+        archive_path::archive_of_with(path, |c| self.archives.values().any(|a| util::eq_path(a, c)))
     }
 
     /// 뒷줄에서 읽은 결과. 그 사이 다른 곳으로 옮겼으면(세대 번호가 다르면) 버린다
@@ -1591,7 +1674,7 @@ impl App {
                 tab.generation += 1;
                 tab.state = LoadState::Loading;
                 tab.in_archive = false;
-                self.requests.push(Request { tab: tab.id, generation: tab.generation, dir: home, archive: None });
+                self.requests.push(Request { tab: tab.id, generation: tab.generation, dir: home, maybe_archive: false });
                 self.reading.insert(tab_id);
                 // 지워진 폴더만 최근 위치에서 뺀다 (시작 화면·명령 메뉴에 남지 않게). 꺼진 NAS처럼 잠깐 닿지 않는 곳은
                 // 다시 시작해도 남긴다: 다시 켜지면 그 줄로 바로 간다
@@ -1648,8 +1731,13 @@ impl App {
         loop {
             let (reqs, probes, previews, thumbs, ops) = (self.take_requests(), self.take_probes(), self.take_previews(), self.take_thumbs(), self.take_ops());
             let pins = self.take_pin_checks();
-            if reqs.is_empty() && probes.is_empty() && previews.is_empty() && thumbs.is_empty() && ops.is_empty() && pins.is_empty() {
+            let opens = self.take_open_asks();
+            if reqs.is_empty() && probes.is_empty() && previews.is_empty() && thumbs.is_empty() && ops.is_empty() && pins.is_empty() && opens.is_empty() {
                 break;
+            }
+            for ask in opens {
+                let found = check_open(&ask);
+                self.on_open_checked(ask, found);
             }
             // 고정한 파일 확인이 먼저: 바뀌었으면 다음 바퀴에 다시 읽는다
             for c in pins {
@@ -1661,8 +1749,9 @@ impl App {
                 self.on_op_done(&op, result);
             }
             for r in reqs {
-                let result = list_request(&r);
-                self.on_listed(r.tab, r.generation, result);
+                let archive = request_archive(&r);
+                let result = list_request(&r, archive.as_deref());
+                self.on_request_done(&r, archive, result);
             }
             for p in probes {
                 let result = resolve_input(&p.text, &home);
@@ -2127,7 +2216,7 @@ impl App {
             return;
         }
         let p = self.active;
-        if let Some(archive) = archive_path::archive_of(&paths[0]).filter(|a| !util::eq_path(a, &paths[0])) {
+        if let Some(archive) = self.known_archive_of(&paths[0]).filter(|a| !util::eq_path(a, &paths[0])) {
             if cut {
                 self.flash = Some((p, READ_ONLY.to_string()));
             } else {
@@ -3308,11 +3397,40 @@ impl App {
     /// 파일들을 연다 (Windows modal::open_one과 같은 규칙): 하나만 열 때 들어갈 수 있는 압축 파일이면 칸 p에서
     /// (new_tab이면 새 탭에서) 폴더처럼 들어간다. 압축 파일 안의 항목은 임시 폴더에 꺼낸 뒤 macOS '열기'로
     /// (압축 파일 안의 압축 파일도 그렇게 연다). 나머지와 읽지 못하는 압축 파일은 바로 macOS '열기'로
+    /// 압축 파일인지는 디스크와 그 파일을 읽어야 안다. 메인 줄에서는 읽지 않는다: 압축 파일 이름이 없는 경로는 그냥 파일이고,
+    /// 압축 파일 안을 보는 탭에서 온 경로는 그 탭이 아는 압축 파일 안의 것이다. 그 밖에 압축 파일 이름이 든 경로가 있으면
+    /// 뒷줄에 확인을 맡기고(check_open) 답을 받아 연다 (on_open_checked)
     pub(super) fn open_paths(&mut self, p: usize, paths: Vec<String>, new_tab: bool) {
-        if let [one] = paths.as_slice()
-            && crate::archive::enterable(one)
-        {
-            let loc = Location::Dir(one.clone());
+        let inside: Vec<Option<String>> = paths.iter().map(|path| self.known_archive_of(path).filter(|a| !util::eq_path(a, path))).collect();
+        let unsure = paths.iter().zip(&inside).any(|(path, known)| known.is_none() && archive_path::archive_of_with(path, |_| true).is_some());
+        if unsure {
+            self.open_seq[p] += 1;
+        }
+        let tab = self.panes[p].tab();
+        let ask = OpenAsk { pane: p, tab: tab.id, loc: tab.loc.clone(), seq: self.open_seq[p], paths, new_tab };
+        if unsure {
+            self.open_asks.push(ask);
+        } else {
+            self.on_open_checked(ask, OpenFound { enter: false, inside });
+        }
+    }
+
+    pub fn take_open_asks(&mut self) -> Vec<OpenAsk> {
+        std::mem::take(&mut self.open_asks)
+    }
+
+    /// 파일 열기 확인의 답을 받아 연다. 들어갈 압축 파일이면 그 칸에서 들어간다: 그 사이 그 칸의 탭을 바꿨거나,
+    /// 그 탭이 다른 곳으로 옮겼거나, 더 나중에 맡긴 확인이 있으면 그만둔다 (확인이 늦게 끝난 순서대로 옮겨 다니지 않게.
+    /// 경로 확인 on_probed와 같다)
+    pub fn on_open_checked(&mut self, ask: OpenAsk, found: OpenFound) {
+        let OpenAsk { pane: p, tab, loc, seq, paths, new_tab } = ask;
+        if found.enter {
+            let Some(one) = paths.into_iter().next() else { return };
+            let now = self.panes[p].tab();
+            if now.id != tab || now.loc != loc || self.open_seq[p] != seq {
+                return;
+            }
+            let loc = Location::Dir(one);
             if new_tab {
                 self.open_tab(p, loc, None);
             } else {
@@ -3322,8 +3440,8 @@ impl App {
         }
         // 압축 파일 안의 것은 압축 파일마다 한 번에 꺼낸다
         let mut packed: Vec<(String, Vec<String>)> = Vec::new();
-        for path in paths {
-            match archive_path::archive_of(&path).filter(|a| !util::eq_path(a, &path)) {
+        for (path, inside) in paths.into_iter().zip(found.inside) {
+            match inside {
                 Some(a) => match packed.iter_mut().find(|(b, _)| *b == a) {
                     Some((_, items)) => items.push(path),
                     None => packed.push((a, vec![path])),
@@ -4977,7 +5095,7 @@ impl App {
             let tab = self.panes[p].tab();
             let paths = tab.marked_paths();
             // 압축 파일 안: 임시 폴더에 꺼낸 뒤에 끈다 (꺼내는 동안 계속 누르고 있으면 다음 움직임에서 끌기가 시작된다)
-            let archive = tab.loc.dir().filter(|_| tab.in_archive).and_then(archive_path::archive_of);
+            let archive = self.archives.get(&tab.id).filter(|_| tab.in_archive).cloned();
             self.press = None;
             match archive {
                 Some(a) if !paths.is_empty() => self.drag_wait = Some(self.extract_then(p, a, paths, Then::Drag)),

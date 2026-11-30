@@ -1410,6 +1410,18 @@ fn pump() {
             });
         });
     }
+    // 파일 열기 확인 (들어갈 압축 파일인지, 압축 파일 안의 것인지): 디스크와 압축 파일을 읽으므로 뒷줄에서
+    for ask in with_app(App::take_open_asks).unwrap_or_default() {
+        std::thread::spawn(move || {
+            let found = crate::app::check_open(&ask);
+            DispatchQueue::main().exec_async(move || {
+                with_app(|a| a.on_open_checked(ask, found));
+                // 압축 파일로 들어갔으면 그 안을 읽고, 아니면 맥의 '열기'로 연다
+                pump();
+                redraw();
+            });
+        });
+    }
     for p in probes {
         std::thread::spawn(move || {
             let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
@@ -1430,13 +1442,14 @@ fn pump() {
         let watch = WATCH.with(|cell| cell.get().and_then(|w| w.as_ref()).map(crate::watch::Watcher::handle));
         std::thread::spawn(move || {
             // 감시가 걸린 뒤에 읽는다: 감시보다 먼저 읽으면 읽은 뒤부터 감시가 걸리기까지의 변화를 놓친다.
-            // 압축 파일 안은 감시하지 않으므로 기다리지 않는다
-            if let Some(watch) = watch.as_ref().filter(|_| r.archive.is_none()) {
+            // 압축 파일 안은 감시하지 않으므로 기다리지 않는다 (압축 파일 안인지는 여기 뒷줄에서 디스크에 묻는다)
+            let archive = crate::app::request_archive(&r);
+            if let Some(watch) = watch.as_ref().filter(|_| archive.is_none()) {
                 watch.wait_watched(&r.dir, WATCH_WAIT);
             }
-            let result = crate::app::list_request(&r);
+            let result = crate::app::list_request(&r, archive.as_deref());
             DispatchQueue::main().exec_async(move || {
-                with_app(|a| a.on_listed(r.tab, r.generation, result));
+                with_app(|a| a.on_request_done(&r, archive, result));
                 // 읽기 결과가 새 요청을 낼 수 있다 (세션에서 연 폴더가 없으면 홈을 읽는다)
                 pump();
                 redraw();
