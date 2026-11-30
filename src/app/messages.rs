@@ -546,7 +546,7 @@ impl App {
             Hit::SettingsButton => self.toggle_settings(settings_ui::Page::General),
             Hit::Rail(i) => self.rail_click(i),
             Hit::RailAdd => self.new_workspace(),
-            Hit::SidePin => self.side_toggle_pin(),
+            Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
             Hit::SideResize => capture(self, Drag::SideW { start_x: x, start_w: self.side_w }),
             Hit::View(p) => self.toggle_view_menu(p),

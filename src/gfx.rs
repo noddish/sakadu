@@ -58,6 +58,16 @@ impl sakadu::ui::Canvas for Gfx {
     }
 }
 
+/// 글자 자리의 양 끝을 픽셀 경계(배율 k)에 맞춘다. 맞춘 뒤의 폭이 원래 폭보다 좁아지지 않게 한다:
+/// 양 끝을 따로 반올림하면 자리가 픽셀 사이에 걸칠 때 1픽셀 좁아져, 글자 폭에 꼭 맞춘 자리(탭 이름, 항목 수)의 글자가 말줄임으로 잘린다
+fn snap_span(l: f32, r: f32, k: f32) -> (f32, f32) {
+    let snap = |v: f32| (v * k).round() / k;
+    let (sl, sr) = (snap(l), snap(r));
+    // 원래 폭을 담는 가장 적은 픽셀 수 (부동소수 오차로 한 픽셀 더 잡지 않게 조금 뺀다)
+    let need = ((r - l) * k - 0.01).ceil().max(0.0) / k;
+    (sl, sr.max(sl + need))
+}
+
 /// Direct2D 사각형
 fn d2d(r: R) -> D2D_RECT_F {
     D2D_RECT_F { left: r.l, top: r.t, right: r.r, bottom: r.b }
@@ -481,9 +491,8 @@ impl Gfx {
             return;
         }
         // 글자 시작·끝을 픽셀 경계에 맞춰야 GDI식 그리기에서 획이 두 픽셀로 번지지 않는다
-        let k = self.dpi / 96.0;
-        let snap = |v: f32| (v * k).round() / k;
-        self.draw(s, R::new(snap(r.l), r.t, snap(r.r), r.b), f, c, DWRITE_MEASURING_MODE_GDI_CLASSIC);
+        let (l, right) = snap_span(r.l, r.r, self.dpi / 96.0);
+        self.draw(s, R::new(l, r.t, right, r.b), f, c, DWRITE_MEASURING_MODE_GDI_CLASSIC);
     }
 
     /// 글자 그리기 방식을 바꾼다. 렌더 타깃이 있으면 바로 적용
@@ -855,6 +864,27 @@ fn app_icon_mask(px: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 픽셀에 맞춘 글자 자리는 원래 자리보다 좁아지지 않고, 양 끝은 픽셀 경계에 놓인다 (100%·125%·150%·175%)
+    #[test]
+    fn snapped_text_span_never_gets_narrower() {
+        for k in [1.0f32, 1.25, 1.5, 1.75] {
+            for i in 0..400 {
+                let l = 700.0 + i as f32 * 0.137;
+                for w in [29.6f32, 34.0, 34.4, 61.25, 120.8] {
+                    let (sl, sr) = snap_span(l, l + w, k);
+                    assert!(sr - sl >= w - 0.02, "k {k} l {l} w {w}: {sl}..{sr}");
+                    assert!(sr - sl < w + 2.0 / k, "k {k} l {l} w {w}: {sl}..{sr}");
+                    for v in [sl, sr] {
+                        assert!(((v * k).round() - v * k).abs() < 0.01, "k {k}: {v} is not on a pixel");
+                    }
+                    assert!((sl - l).abs() <= 0.5 / k + 0.001);
+                }
+            }
+        }
+        // 이미 픽셀에 놓인 자리는 그대로
+        assert_eq!(snap_span(10.0, 44.0, 1.0), (10.0, 44.0));
+    }
 
     /// 검은 폴더는 남고, 흰 번개·테두리와 빈 곳은 빠지고, 반투명한 가장자리는 그만큼만 남는다
     #[test]

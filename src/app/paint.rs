@@ -181,7 +181,7 @@ impl App {
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
             Hit::Rail(i) => (self.rail().spaces.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone()),
             Hit::RailAdd => (self.rail().add, "새 작업 공간 (지금 화면으로)".to_string()),
-            Hit::SidePin => (self.side_pin_rect()?, (if self.side_floating() { "고정해 두기" } else { "고정 풀기" }).to_string()),
+            Hit::SidePin => (self.side_pin_rect()?, "접기".to_string()),
             Hit::PalClose => (self.pal_close_rect(), "검색 닫기".to_string()),
             // 검색 입력 칸: 찾는 방법 (전에는 빈 패널에 늘 적혀 있었다)
             Hit::SearchField => (self.toolbar().search, "띄어 쓰면 모두 포함 · | 는 또는 · 끝에 \\ 는 경로".to_string()),
