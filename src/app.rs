@@ -304,6 +304,8 @@ pub enum Deferred {
     DragOut(Vec<String>),
     Verb { paths: Vec<String>, verb: &'static str },
     Paste { pane: usize, dest: String },
+    /// 왼쪽 위 앱 아이콘을 눌렀을 때의 창 메뉴 (복원·이동·크기·닫기). pt는 화면 좌표
+    WindowMenu { pt: POINT },
     /// 트레이 대기 중에 창을 닫으면 끝내지 않고 숨긴다
     HideToTray,
     /// 미리 보기 처리기를 지금 상태에 맞춘다 (열기·닫기·크기)
@@ -368,6 +370,8 @@ pub struct App {
     tracking: bool,
     /// 창 조절 버튼 위에서 비클라이언트 마우스 떠남을 기다리는 중
     nc_tracking: bool,
+    /// 앱 아이콘의 창 메뉴가 닫힌 때. 메뉴를 접으려고 아이콘을 다시 누른 것이 메뉴를 또 열지 않게 한다
+    window_menu_closed: Option<std::time::Instant>,
     /// 누르고 있는 창 조절 버튼 (떼면 실행)
     caption_pressed: Option<caption::CaptionButton>,
     /// 창이 활성인가 (아니면 창 조절 버튼을 흐리게)
@@ -930,6 +934,7 @@ impl App {
             drag: Drag::None,
             tracking: false,
             nc_tracking: false,
+            window_menu_closed: None,
             caption_pressed: None,
             window_active: true,
             filter_edit,
