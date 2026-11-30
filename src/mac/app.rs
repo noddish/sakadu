@@ -1582,6 +1582,11 @@ impl App {
         }
     }
 
+    /// 맡긴 파일 작업(복사·옮기기·휴지통·꺼내기)이 아직 끝나지 않았다. 창 쪽이 끝내기 전에 본다
+    pub fn busy(&self) -> bool {
+        self.ops_running > 0 || self.batch.is_some()
+    }
+
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
     }
