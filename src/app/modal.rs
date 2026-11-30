@@ -10,6 +10,19 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::Close => unsafe {
             let _ = DestroyWindow(hwnd);
         },
+        Deferred::WindowMenu { pt } => unsafe {
+            // Windows의 창 메뉴를 그대로 띄우되 고른 것만 실행한다 (최대화 여부에 맞춰 줄을 켜고 끈다: 기본 처리가 하던 일)
+            let menu = GetSystemMenu(hwnd, false);
+            let zoomed = IsZoomed(hwnd).as_bool();
+            for (id, on) in [(SC_RESTORE, zoomed), (SC_MOVE, !zoomed), (SC_SIZE, !zoomed), (SC_MAXIMIZE, !zoomed), (SC_MINIMIZE, true), (SC_CLOSE, true)] {
+                let _ = EnableMenuItem(menu, id, MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED });
+            }
+            let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_LEFTBUTTON).0, pt.x, pt.y, hwnd, None).0 as u32;
+            with_app(|a| a.window_menu_closed = Some(std::time::Instant::now()));
+            if cmd != 0 {
+                let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
+            }
+        },
         Deferred::HideToTray => unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
             // 숨어 있는 동안 쓰지 않는 메모리를 돌려준다. 다시 띄우면 필요한 만큼 돌아온다
