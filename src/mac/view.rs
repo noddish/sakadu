@@ -1149,6 +1149,28 @@ fn schedule_frame(wait: Duration) {
     });
 }
 
+thread_local! {
+    /// 파일 작업 중인데도 끝내겠다고 이미 답했다 (창을 닫을 때 묻고, 이어지는 끝내기에서 또 묻지 않게)
+    static QUIT_CONFIRMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 끝내도 되는지: 맡긴 파일 작업이 아직 돌고 있으면 묻는다 ('계속 하기'면 false). 그냥 끝내면 하던 복사가 중간에 끊겨
+/// 받는 쪽에 반쪽이 남고, 기다리던 작업은 말없이 사라진다. 작업이 없으면 묻지 않는다
+fn ok_to_quit() -> bool {
+    if QUIT_CONFIRMED.get() || with_app(|a| a.busy()) != Some(true) {
+        return true;
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return true };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("파일 작업이 아직 끝나지 않았어요"));
+    alert.setInformativeText(&NSString::from_str("지금 끝내면 하던 복사나 옮기기가 중간에 멈춰요. 원본은 그대로 남아요."));
+    alert.addButtonWithTitle(&NSString::from_str("계속 하기"));
+    alert.addButtonWithTitle(&NSString::from_str("끝내기"));
+    let quit = alert.runModal() != NSAlertFirstButtonReturn;
+    QUIT_CONFIRMED.set(quit);
+    quit
+}
+
 /// 뒷줄 결과를 받은 뒤 (메인 줄에서): 입력 상자를 App 상태에 맞추고 다시 그려 달라고 한다.
 /// 새 폴더의 이름 상자는 입력이 아니라 뒷줄 결과(폴더를 만들고 다시 읽은 것)로 뜨므로, 그리기를 기다리지 않고 여기서 맞춘다
 fn redraw() {
@@ -1799,16 +1821,7 @@ define_class!(
         /// 그냥 끝내면 하던 복사가 중간에 끊겨 받는 쪽에 반쪽이 남고, 기다리던 작업은 말없이 사라진다
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            if with_app(|a| a.busy()) != Some(true) {
-                return NSApplicationTerminateReply::TerminateNow;
-            }
-            let Some(mtm) = MainThreadMarker::new() else { return NSApplicationTerminateReply::TerminateNow };
-            let alert = NSAlert::new(mtm);
-            alert.setMessageText(&NSString::from_str("파일 작업이 아직 끝나지 않았어요"));
-            alert.setInformativeText(&NSString::from_str("지금 끝내면 하던 복사나 옮기기가 중간에 멈춰요. 원본은 그대로 남아요."));
-            alert.addButtonWithTitle(&NSString::from_str("계속 하기"));
-            alert.addButtonWithTitle(&NSString::from_str("끝내기"));
-            if alert.runModal() == NSAlertFirstButtonReturn { NSApplicationTerminateReply::TerminateCancel } else { NSApplicationTerminateReply::TerminateNow }
+            if ok_to_quit() { NSApplicationTerminateReply::TerminateNow } else { NSApplicationTerminateReply::TerminateCancel }
         }
 
         /// 끝낼 때(⌘Q, 창 닫기, 메뉴 막대 아이콘의 끝내기) 작업 공간과 화면 상태를 저장하고 어디서든 찾기 키를 놓는다
@@ -1859,7 +1872,9 @@ define_class!(
                 }
                 sender.orderOut(None);
             }
-            !hide
+            // 대기가 아니면 창을 닫는 것이 곧 끝내는 것이다: 파일 작업 중이면 창을 닫기 전에 묻는다
+            // (닫은 뒤에 물으면 '계속 하기'를 골라도 창은 이미 닫혀 있다)
+            !hide && ok_to_quit()
         }
 
         /// 본 창이 닫힌다: 설정 창도 닫는다 (마지막 창이 닫히면 앱이 끝나는 동작을 그대로 둔다)
