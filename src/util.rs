@@ -141,6 +141,45 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
     base.map(|b| b.join("Sakadu"))
 }
 
+/// 설정 파일을 읽는다. 없으면 None. 있는데 글로 읽히지 않으면(다른 인코딩으로 저장됐거나 깨진 파일) 옆에 그대로 남겨 두고 None:
+/// 앱은 기본값으로 시작해 곧 그 파일을 새로 쓰므로, 남겨 두지 않으면 작업 공간·즐겨찾기가 말없이 사라진다
+pub fn read_config(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(_) => {
+            keep_aside(path);
+            None
+        }
+    }
+}
+
+/// 읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다 ("이름.broken-고친 시각.확장자"). 같은 파일은 한 번만 남긴다
+pub fn keep_aside(path: &std::path::Path) {
+    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return };
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let aside = path.with_file_name(format!("{stem}.broken-{stamp}{ext}"));
+    if !aside.exists() {
+        let _ = std::fs::copy(path, aside);
+    }
+}
+
+/// 설정 파일을 쓴다. 쓰는 도중 종료돼도 기존 파일이 깨지지 않게 임시 파일에 쓰고 디스크에 내린 뒤 바꿔 넣는다
+/// (내리지 않고 바꾸면 전원이 나갔을 때 빈 파일만 남을 수 있다)
+pub fn write_config(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(tmp, path)
+}
+
 /// 천 단위 쉼표 (12345 → "12,345")
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
@@ -186,6 +225,30 @@ pub fn share_url(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 읽히지 않는 설정 파일은 사본을 남기고, 없는 파일과 멀쩡한 파일은 그대로
+    #[test]
+    fn an_unreadable_config_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("sakadu-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("workspaces.txt");
+        assert_eq!(read_config(&file), None);
+        write_config(&file, "sakadu-workspaces 1\n").unwrap();
+        assert_eq!(read_config(&file).as_deref(), Some("sakadu-workspaces 1\n"));
+        assert!(!dir.join("workspaces.tmp").exists());
+        let asides = || std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("workspaces.broken-")).count();
+        assert_eq!(asides(), 0);
+        // 메모장에서 UTF-16으로 저장한 파일
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("sakadu-workspaces 1\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        std::fs::write(&file, &wide).unwrap();
+        assert_eq!(read_config(&file), None);
+        assert_eq!(read_config(&file), None);
+        assert_eq!(asides(), 1, "one copy, however often it is read");
+        let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().contains(".broken-")).unwrap();
+        assert!(aside.file_name().to_string_lossy().ends_with(".txt"));
+        assert_eq!(std::fs::read(aside.path()).unwrap(), wide);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn grouped_puts_commas_every_three_digits() {

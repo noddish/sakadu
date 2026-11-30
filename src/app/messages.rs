@@ -161,6 +161,14 @@ impl App {
                         self.start_anim(|a| &mut a.tip_at);
                         self.tip_shown = true;
                         self.invalidate();
+                    } else if id == TIMER_CLOSE_WAIT {
+                        // 다시 띄웠으면 끝내지 않는다. 작업이 끝났으면 미뤄 둔 끝내기를 한다
+                        if IsWindowVisible(hwnd).as_bool() {
+                            let _ = KillTimer(Some(hwnd), id);
+                        } else if !crate::quit_would_lose_work(hwnd) {
+                            let _ = KillTimer(Some(hwnd), id);
+                            self.pending.push(Deferred::Close);
+                        }
                     } else if id == TIMER_OFFLINE {
                         let mut any = false;
                         for p in 0..self.layout.count() {

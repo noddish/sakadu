@@ -8,7 +8,14 @@ pub fn execute(hwnd: HWND, act: Deferred) {
     let _stage = crate::stall::stage(deferred_stage(&act));
     match act {
         Deferred::Close => unsafe {
-            let _ = DestroyWindow(hwnd);
+            // 복사·이동이 도는 중에 끝내면 그 작업이 파일 중간에서 끊긴다: 창만 숨기고 작업이 끝난 뒤에 끝낸다 (진행 창은 그대로 보인다)
+            if crate::quit_would_lose_work(hwnd) {
+                crate::diag::log(|| "close: waiting for file operations".to_string());
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                SetTimer(Some(hwnd), TIMER_CLOSE_WAIT, 500, None);
+            } else {
+                let _ = DestroyWindow(hwnd);
+            }
         },
         Deferred::HideToTray => unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -39,11 +46,17 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::DragOut(paths) => {
             let _ = shell::drag_out(hwnd, &paths);
         }
-        Deferred::Verb { paths, verb } => {
+        Deferred::Verb { paths, verb, pane } => {
             // 복사·잘라내기는 탐색기 메뉴 없이 바로 클립보드에 (안 되면 메뉴의 동사로)
             let quick = matches!(verb, "copy" | "cut") && shell::put_files_on_clipboard(hwnd, &paths, verb == "cut").inspect_err(|e| crate::diag::log(|| format!("clipboard: data object failed: {e}"))).is_ok();
-            if !quick {
-                let _ = shell::invoke_verb(hwnd, &paths, verb);
+            let ok = quick || shell::invoke_verb(hwnd, &paths, verb).is_ok();
+            if matches!(verb, "copy" | "cut") {
+                let text = match (ok, verb) {
+                    (false, _) => "클립보드에 올리지 못했어요 · 다시 해 보세요".to_string(),
+                    (true, "cut") => format!("항목 {}개를 잘라냈어요", paths.len()),
+                    (true, _) => format!("항목 {}개를 복사했어요", paths.len()),
+                };
+                with_app(|a| a.flash(pane.min(a.panes.len() - 1), text));
             }
         }
         Deferred::Paste { pane, dest } => match shell::clipboard_files() {

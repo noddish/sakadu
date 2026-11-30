@@ -56,9 +56,8 @@ impl App {
             self.flash(p, if cut { "잘라낼 항목을 먼저 고르세요" } else { "복사할 항목을 먼저 고르세요" });
             return;
         }
-        let n = paths.len();
-        self.pending.push(Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" } });
-        self.flash(p, format!("항목 {n}개를 {}", if cut { "잘라냈어요" } else { "복사했어요" }));
+        // 알림은 클립보드에 실제로 올린 뒤에 띄운다 (modal.rs)
+        self.pending.push(Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" }, pane: p });
     }
 
     pub(super) fn paste(&mut self, p: usize) {
@@ -251,7 +250,7 @@ impl App {
                 None => return,
             }
         };
-        self.pending.push(Deferred::Verb { paths, verb: "properties" });
+        self.pending.push(Deferred::Verb { paths, verb: "properties", pane: self.active });
     }
 
     pub(super) fn context_menu_at_cursor(&mut self, p: usize) {

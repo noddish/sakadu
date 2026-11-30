@@ -273,7 +273,7 @@ fn path_arg() -> Option<String> {
 /// 지금 끝나면 하던 일을 잃는지: Sakadu가 시작한 파일 작업이 끝나지 않았거나, 확인 창이 떠 있거나(창이 비활성),
 /// 이 프로세스에 다른 창이 보인다. 셸이 이 프로세스 안에서 하는 일(우클릭 메뉴의 붙여넣기·압축, 셸에 맡긴 끌어 놓기,
 /// 속성 창)은 따로 셀 수 없어, 그 진행 창·속성 창이 보이는지로 대신 본다
-fn quit_would_lose_work(main: HWND) -> bool {
+pub(crate) fn quit_would_lose_work(main: HWND) -> bool {
     if shell::file_ops_running() || !unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(main) }.as_bool() {
         return true;
     }
