@@ -7,6 +7,7 @@ mod defaultfm;
 mod droptarget;
 mod folders;
 mod gfx;
+mod origin;
 mod page;
 mod popup;
 mod acl;
