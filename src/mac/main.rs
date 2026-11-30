@@ -15,6 +15,8 @@ mod fileops;
 #[cfg(target_os = "macos")]
 mod gfx;
 #[cfg(target_os = "macos")]
+mod icons;
+#[cfg(target_os = "macos")]
 mod render;
 #[cfg(target_os = "macos")]
 mod search;

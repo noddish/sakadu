@@ -5513,7 +5513,7 @@ impl App {
                     let lx = r.l + SIDE_LABEL_L + if row.indent { INDENT } else { 0.0 };
                     if let Some(path) = &row.path {
                         let it = r.t + (r.h() - ICON) / 2.0;
-                        g.icon_for_path(path, R::new(lx - SP_S - ICON, it, lx - SP_S, it + ICON));
+                        g.icon_for_path(path, row.is_dir, R::new(lx - SP_S - ICON, it, lx - SP_S, it + ICON));
                     }
                     // 디스크 줄은 오른쪽 끝에 남은 용량을 옅게 (줄이 좁으면 이름이 먼저다)
                     let mut name_r = R::new(lx, r.t, r.r - SP_S, r.b);
@@ -5548,7 +5548,7 @@ impl App {
                     if let Some(row) = rows.iter().find(|r| r.flow == *dragged) {
                         if let Some(path) = &row.path {
                             let it = cr.t + (cr.h() - ICON) / 2.0;
-                            g.icon_for_path(path, R::new(cr.l + SP_S, it, cr.l + SP_S + ICON, it + ICON));
+                            g.icon_for_path(path, row.is_dir, R::new(cr.l + SP_S, it, cr.l + SP_S + ICON, it + ICON));
                         }
                         g.text(&row.label, label, Font::Normal, t.text);
                     }
@@ -5723,7 +5723,7 @@ impl EntryArt<Gfx> for MacArt<'_> {
         if tab.in_archive {
             g.icon_for_kind(&e.name_string(), e.is_dir(), r);
         } else if let Some(path) = tab.path_of(e) {
-            g.icon_for_path(&path, r);
+            g.icon_for_path(&path, e.is_dir(), r);
         }
     }
 
@@ -5742,8 +5742,9 @@ impl EntryArt<Gfx> for MacArt<'_> {
 }
 
 /// Finder '종류' 이름 ("PDF 문서", "폴더"). 확장자가 같으면 같은 종류로 보고 kinds에 한 번만 묻는다
-/// (확장자 없는 파일은 파일마다 다를 수 있어 매번 묻는다). path는 물어야 할 때만 부른다. 물을 경로가 없으면(압축 파일 안) 빈 글이고,
-/// 그것은 적어 두지 않는다 (같은 확장자의 디스크 파일이 빈 종류로 보이지 않게)
+/// (확장자 없는 파일은 파일마다 다를 수 있어 경로마다 묻는다). path는 물어야 할 때만 부른다. 물을 경로가 없으면(압축 파일 안) 빈 글이고,
+/// 그것은 적어 두지 않는다 (같은 확장자의 디스크 파일이 빈 종류로 보이지 않게).
+/// 창에서는 여기서 디스크를 보지 않는다: 뒷줄이 읽는 동안은 빈 글이고, 답이 오면 다시 그린다 (icons.rs)
 fn finder_kind(kinds: &RefCell<HashMap<String, String>>, name: &str, dir: bool, path: impl FnOnce() -> Option<String>) -> String {
     let ext = name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).filter(|x| !x.is_empty());
     let key = ext.as_ref().map(|x| if dir { format!("/{x}") } else { x.clone() });
@@ -5754,7 +5755,7 @@ fn finder_kind(kinds: &RefCell<HashMap<String, String>>, name: &str, dir: bool, 
         return v.clone();
     }
     let Some(path) = path() else { return String::new() };
-    let v = Gfx::type_description(&path).unwrap_or_default();
+    let Some(v) = crate::icons::kind(&path) else { return String::new() };
     if let Some(k) = key {
         kinds.borrow_mut().insert(k, v.clone());
     }

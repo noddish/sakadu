@@ -14,7 +14,8 @@ struct MacCmdArt {
 impl CmdArt<Gfx> for MacCmdArt {
     fn icon(&mut self, g: &mut Gfx, _i: usize, item: &CmdItem, r: R) {
         match item {
-            CmdItem::Tab { path: Some(path), .. } | CmdItem::Fav { path, .. } | CmdItem::Pin { path, .. } | CmdItem::Recent(path) => g.icon_for_path(path, r),
+            CmdItem::Fav { path, is_dir, .. } | CmdItem::Pin { path, is_dir, .. } => g.icon_for_path(path, *is_dir, r),
+            CmdItem::Tab { path: Some(path), .. } | CmdItem::Recent(path) => g.icon_for_path(path, true, r),
             _ => g.glyph(G_PLACES, r, false, self.dim),
         }
     }
