@@ -89,6 +89,9 @@ impl App {
         }
         let Some((frames, delays)) = frames else { return };
         if !self.gfx.set_anim(key, &frames) {
+            // 그리기 판이 없어 올리지 못했다 (트레이로 숨으며 놓았거나 장치를 잃었다): 기다리던 것을 지워,
+            // 다시 그릴 때 sync_gif가 같은 gif를 새로 읽게 한다 (남겨 두면 같은 gif로 보고 첫 장에 멈춰 있었다)
+            self.gif = None;
             return;
         }
         if let Some(g) = self.gif.as_mut() {
