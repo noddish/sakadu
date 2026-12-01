@@ -10,6 +10,9 @@ use crate::WM_APP_PREVIEW;
 pub(super) const TIMER_GIF: usize = 32;
 const MAX_FRAMES: usize = 400;
 const MAX_BYTES: usize = 48 << 20;
+/// 지금 읽어야 하는 gif의 차례. 다른 gif를 고르면 늘어나, 앞서 읽던 일꾼이 다음 장에서 그만둔다
+/// (예전에는 큰 gif를 빠르게 지나가면 읽는 일꾼이 하나씩 쌓여 수백 MB를 썼다)
+static WANTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(super) struct GifPlay {
     /// 보이는 gif의 썸네일 키 (px|수정 시각|경로)
@@ -40,6 +43,7 @@ impl App {
             return;
         }
         self.stop_gif();
+        WANTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some((key, path, px)) = want {
             spawn_decode(self.hwnd, key.clone(), path, px);
             self.gif = Some(GifPlay { key, delays: Vec::new(), at: 0, ticking: false });
@@ -107,9 +111,11 @@ impl App {
 
 fn spawn_decode(hwnd: HWND, key: String, path: String, px: u32) {
     let owner = shell::SendHwnd(hwnd);
+    let mine = WANTED.load(std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         let _com = shell::ComInit::sta();
-        let frames = crate::thumbs::gif_frames(&path, px, MAX_FRAMES, MAX_BYTES);
+        let keep = || WANTED.load(std::sync::atomic::Ordering::SeqCst) == mine;
+        let frames = crate::thumbs::gif_frames(&path, px, MAX_FRAMES, MAX_BYTES, &keep);
         post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Gif { key, frames }));
     });
 }

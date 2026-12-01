@@ -128,13 +128,18 @@ fn hwp_storage(path: &str) -> Option<IStorage> {
     }
 }
 
-/// 저장소 안 스트림(name)을 통째로 읽는다 (64MB까지)
-fn read_stream(stg: &IStorage, name: &str) -> Option<Vec<u8>> {
+/// 한글 미리 보기 글(PrvText)을 읽는 상한
+const HWP_TEXT_MAX: u64 = 128 << 10;
+/// 직접 그리는 SVG 파일의 상한. 이보다 크면 셸에 맡긴다 (지도·도면을 내보낸 수백 MB짜리를 통째로 해석하면 일꾼이 오래 묶인다)
+const SVG_MAX: u64 = 8 << 20;
+
+/// 저장소 안 스트림(name)을 max바이트까지 읽는다 (적힌 길이를 믿지 않는다)
+fn read_stream(stg: &IStorage, name: &str, max: u64) -> Option<Vec<u8>> {
     unsafe {
         let s: IStream = stg.OpenStream(&HSTRING::from(name), None, STGM_READ | STGM_SHARE_EXCLUSIVE, 0).ok()?;
         let mut st = Default::default();
         s.Stat(&mut st, STATFLAG_NONAME).ok()?;
-        let len = st.cbSize.min(64 << 20) as usize;
+        let len = st.cbSize.min(max) as usize;
         let mut buf = vec![0u8; len];
         let mut got = 0u32;
         s.Read(buf.as_mut_ptr() as *mut c_void, len as u32, Some(&mut got)).ok().ok()?;
@@ -150,7 +155,8 @@ pub fn hwp_has_image(path: &str) -> bool {
 
 /// 한글 문서의 미리 보기 글 (PrvText, UTF-16). 앞부분만 들어 있다
 pub fn hwp_text(path: &str) -> Option<String> {
-    let b = read_stream(&hwp_storage(path)?, "PrvText")?;
+    // 미리 보기 글은 앞부분만 보인다: 64K자(UTF-16 128KB)까지만 읽는다. 길이가 수십 MB로 적힌 파일이 창을 멈추게 했다
+    let b = read_stream(&hwp_storage(path)?, "PrvText", HWP_TEXT_MAX)?;
     let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let s = String::from_utf16_lossy(&units);
     let s = s.trim_end_matches('\0').trim();
@@ -159,7 +165,7 @@ pub fn hwp_text(path: &str) -> Option<String> {
 
 /// 한글 문서의 미리 보기 그림(PrvImage: PNG·GIF·BMP)을 px 안에 맞춘 그림으로
 fn hwp_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
-    let bytes = read_stream(&hwp_storage(path)?, "PrvImage")?;
+    let bytes = read_stream(&hwp_storage(path)?, "PrvImage", 64 << 20)?;
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let stream = wic.CreateStream().ok()?;
@@ -196,6 +202,9 @@ fn wic_fit(wic: &IWICImagingFactory, src: &IWICBitmapSource, px: u32) -> Option<
 
 /// SVG를 px×px 안에 비율을 지켜 그린다 (Windows 10 1703부터 있는 Direct2D SVG). 빈 둘레는 잘라 낸다
 fn svg_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if std::fs::metadata(path).ok()?.len() > SVG_MAX {
+        return None;
+    }
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
@@ -375,16 +384,46 @@ pub(crate) fn run_hidden(cmd: &mut std::process::Command, timeout: std::time::Du
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let Ok(mut child) = cmd.spawn() else { return false };
+    // 자식과 그 자식들(Edge가 띄우는 프로세스)을 작업 개체로 묶는다: 시간을 넘기거나, 다 찍은 뒤나, 사카두가 끝나면
+    // (개체 핸들이 닫히면) 함께 끝난다. 예전에는 직접 띄운 프로세스만 끝내서 사카두를 닫는 중이면 남을 수 있었다
+    let job = KillJob::around(&child);
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
             Ok(None) if start.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => {
+                drop(job);
                 let _ = child.kill();
                 let _ = child.wait();
                 return false;
             }
+        }
+    }
+}
+
+/// 닫으면 안의 프로세스를 모두 끝내는 작업 개체 (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+struct KillJob(windows::Win32::Foundation::HANDLE);
+
+impl KillJob {
+    fn around(child: &std::process::Child) -> Option<KillJob> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
+        unsafe {
+            let job = KillJob(CreateJobObjectW(None, None).ok()?);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &info as *const _ as *const c_void, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32).ok()?;
+            AssignProcessToJobObject(job.0, windows::Win32::Foundation::HANDLE(child.as_raw_handle())).ok()?;
+            Some(job)
+        }
+    }
+}
+
+impl Drop for KillJob {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
         }
     }
 }
@@ -447,7 +486,8 @@ const GIF_CANVAS_MAX: usize = 32 << 20;
 
 /// 움직이는 gif의 프레임: 한 장씩 처리 방식대로 겹친 그림을 긴 변 px 안으로 줄인 것과, 프레임마다 머무는 시간(ms).
 /// 한 장뿐이거나, max_frames장을 넘거나, 줄인 그림이 모두 max_bytes를 넘으면 None (첫 장만 보인다)
-pub(crate) fn gif_frames(path: &str, px: u32, max_frames: usize, max_bytes: usize) -> Option<GifFrames> {
+/// keep이 false가 되면(다른 gif를 고름) 다음 장에서 그만둔다
+pub(crate) fn gif_frames(path: &str, px: u32, max_frames: usize, max_bytes: usize, keep: &dyn Fn() -> bool) -> Option<GifFrames> {
     use windows::Win32::Graphics::Imaging::IWICMetadataQueryReader;
     use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToUInt16};
     use windows::core::{PCWSTR, w};
@@ -473,6 +513,9 @@ pub(crate) fn gif_frames(path: &str, px: u32, max_frames: usize, max_bytes: usiz
         let mut canvas = vec![0u8; cw * ch * 4];
         let (mut frames, mut delays, mut bytes) = (Vec::with_capacity(n), Vec::with_capacity(n), 0usize);
         for i in 0..n {
+            if !keep() {
+                return None;
+            }
             let frame = dec.GetFrame(i as u32).ok()?;
             let fm = frame.GetMetadataQueryReader().ok()?;
             let at = (read(&fm, w!("/imgdesc/Left")).unwrap_or(0) as usize, read(&fm, w!("/imgdesc/Top")).unwrap_or(0) as usize);
@@ -807,7 +850,7 @@ mod tests {
         // 1: 2×2 빨강(0.05초) → 2: 오른쪽 아래 한 칸만 파랑, 보인 뒤 그 자리를 비움 → 3: 왼쪽 위 한 칸만 흰색
         let frames = [(0, 0, 2, 2, 1, 5, vec![1, 1, 1, 1]), (1, 1, 1, 1, 2, 0, vec![2]), (0, 0, 1, 1, 1, 30, vec![3])];
         std::fs::write(&f, tiny_gif(2, 2, &frames)).unwrap();
-        let (got, delays) = gif_frames(&f.to_string_lossy(), 64, 400, 1 << 20).expect("frames");
+        let (got, delays) = gif_frames(&f.to_string_lossy(), 64, 400, 1 << 20, &|| true).expect("frames");
         assert_eq!(delays, [50, 100, 300]);
         assert_eq!(got.iter().map(|(w, h, _)| (*w, *h)).collect::<Vec<_>>(), [(2, 2); 3]);
         // BGRA로 칸마다 (파랑 성분, 빨강 성분)
@@ -817,15 +860,16 @@ mod tests {
         // 처리 방식 2는 그 자리를 바탕(투명)으로 되돌린다: 오른쪽 아래는 비고, 왼쪽 위에 흰색
         assert_eq!([px(2, 0), px(2, 3)], [(255, 255), (0, 0)]);
         assert_eq!((got[2].2[3], got[2].2[15]), (255, 0), "white opaque, disposed cell transparent");
-        assert!(gif_frames(&f.to_string_lossy(), 64, 2, 1 << 20).is_none(), "too many frames");
-        assert!(gif_frames(&f.to_string_lossy(), 64, 400, 20).is_none(), "too many bytes");
+        assert!(gif_frames(&f.to_string_lossy(), 64, 2, 1 << 20, &|| true).is_none(), "too many frames");
+        assert!(gif_frames(&f.to_string_lossy(), 64, 400, 1 << 20, &|| false).is_none(), "stops when no longer wanted");
+        assert!(gif_frames(&f.to_string_lossy(), 64, 400, 20, &|| true).is_none(), "too many bytes");
         // 머리에 아주 큰 판(60000×60000)을 적은 작은 gif: 판을 잡기 전에 멈춘다 (첫 장만)
         let huge = d.join("큰 판.gif");
         std::fs::write(&huge, tiny_gif(60000, 60000, &frames)).unwrap();
-        assert!(gif_frames(&huge.to_string_lossy(), 64, 400, 1 << 20).is_none());
+        assert!(gif_frames(&huge.to_string_lossy(), 64, 400, 1 << 20, &|| true).is_none());
         let one = d.join("한 장.gif");
         std::fs::write(&one, tiny_gif(2, 2, &frames[..1])).unwrap();
-        assert!(gif_frames(&one.to_string_lossy(), 64, 400, 1 << 20).is_none());
+        assert!(gif_frames(&one.to_string_lossy(), 64, 400, 1 << 20, &|| true).is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -896,7 +940,8 @@ mod tests {
         std::fs::write(&built, sakadu::cfb::build(&[("PrvImage", &tiny_bmp()), ("BodyText", &big), ("PrvText", &text)])).unwrap();
         assert!(hwp_has_image(&built.to_string_lossy()));
         assert_eq!(hwp_text(&built.to_string_lossy()).as_deref(), Some("회의 자료\r\n둘째 줄"));
-        assert_eq!(read_stream(&hwp_storage(&built.to_string_lossy()).unwrap(), "BodyText"), Some(big));
+        assert_eq!(read_stream(&hwp_storage(&built.to_string_lossy()).unwrap(), "BodyText", 64 << 20), Some(big.clone()));
+        assert_eq!(read_stream(&hwp_storage(&built.to_string_lossy()).unwrap(), "BodyText", 100), Some(big[..100].to_vec()), "only up to the limit");
         std::fs::remove_dir_all(d).unwrap();
     }
 }
