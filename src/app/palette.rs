@@ -6,7 +6,6 @@ use super::*;
 use crate::service::{self, SearchError, SearchResponse};
 use sakadu::query::{self, Merged, pieces as query_pieces, result_key as pal_key, unique_pieces};
 use windows::Win32::UI::Controls::EM_GETSEL;
-use windows::Win32::UI::Shell::ShellExecuteW;
 
 /// 범위 고르기 판 (PC 전체 · 지금 폴더): 패널 맨 위
 const S_SCOPE_T: f32 = 4.0;
@@ -687,6 +686,10 @@ impl App {
     }
 
     fn pal_pick_range(&mut self, a: usize, b: usize) {
+        // 메뉴가 떠 있는 동안 결과가 비었을 수 있다 (다시 찾기가 0개를 돌려줌): 0..=0을 고르면 빈 목록을 넘어간다
+        if self.pal_results.is_empty() {
+            return;
+        }
         self.pal_picked.resize(self.pal_results.len(), false);
         for i in a.min(b)..=a.max(b).min(self.pal_results.len().saturating_sub(1)) {
             self.pal_picked[i] = true;
@@ -809,12 +812,9 @@ impl App {
     }
 
     fn pal_install(&mut self) {
-        // 관리자 권한(UAC)으로 같은 실행 파일을 설치 모드로 띄운다
-        if let Ok(me) = std::env::current_exe() {
-            unsafe {
-                ShellExecuteW(Some(self.hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), w!("--install-service"), PCWSTR::null(), SW_SHOWNORMAL);
-            }
-        }
+        // 관리자 권한(UAC)으로 같은 실행 파일을 설치 모드로 띄운다. 앱을 빌린 채로 띄우면 승인 창이 떠 있는 동안 들어온
+        // 메시지가 계속 다시 올라와 CPU가 헛돈다: 설정 화면의 같은 단추처럼 빌림 밖에서 띄운다
+        self.pending.push(Deferred::InstallService);
         // 설치가 끝나면 다시 확인할 수 있게 상태를 비운다
         self.pal_status = PalStatus::Idle;
         self.pal_seq += 1;
@@ -1112,6 +1112,15 @@ impl App {
 /// 검색 결과 줄의 수정한 날짜·크기 (WM_APP_PALMETA)
 pub(super) struct PalMeta {
     items: Vec<(String, Option<(u64, u64)>)>,
+}
+
+//// 관리자 권한(UAC)으로 같은 실행 파일을 설치 모드로 띄운다 (App 빌림 밖에서)
+pub(super) fn install_service(hwnd: HWND) {
+    if let Ok(me) = std::env::current_exe() {
+        unsafe {
+            windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), w!("--install-service"), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+    }
 }
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)

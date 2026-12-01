@@ -103,6 +103,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::PreviewSync => preview::sync_handler(),
         Deferred::Settings { ctl, index, pt } => settings_ui::run_deferred(hwnd, ctl, index, pt),
         Deferred::PalMenu { pt } => palette::show_pal_menu(hwnd, pt),
+        Deferred::InstallService => palette::install_service(hwnd),
         Deferred::StartMenu { pane, item, loc, pt } => with_menu(|| start::show_start_menu(hwnd, pane, item, loc, pt)),
         Deferred::WorkspaceMenu { pt } => with_menu(|| workspace_ui::show_workspace_menu(hwnd, pt)),
         Deferred::NetFix { tab, share, ask } => {
@@ -191,6 +192,13 @@ thread_local! {
     static PREPARING_MENU: Cell<bool> = const { Cell::new(false) };
     /// 준비 도중(셸 확장이 메시지를 돌리는 사이) 버튼을 떼면, 준비가 끝나는 즉시 띄운다
     static SHOW_AFTER_PREPARE: RefCell<Option<MenuRequest>> = const { RefCell::new(None) };
+}
+
+/// 미리 만들어 둔 셸 메뉴를 놓는다. 앱이 끝날 때 OLE를 풀기 전에 불러야 한다: 놓지 않으면 스레드가 끝날 때야 놓이는데,
+/// 그때는 메뉴를 만든 셸 확장 DLL이 이미 내려가 있을 수 있다 (오른쪽 버튼을 누른 채 창 밖에서 뗀 경우)
+pub fn drop_prepared_menu() {
+    PREPARED_MENU.with(|m| m.borrow_mut().take());
+    SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take());
 }
 
 pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool) -> Option<(shell::ShellMenu, bool)> {
