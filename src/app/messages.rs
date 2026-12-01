@@ -161,6 +161,14 @@ impl App {
                         self.start_anim(|a| &mut a.tip_at);
                         self.tip_shown = true;
                         self.invalidate();
+                    } else if id == TIMER_CLOSE_WAIT {
+                        // 다시 띄웠으면 끝내지 않는다. 작업이 끝났으면 미뤄 둔 끝내기를 한다
+                        if IsWindowVisible(hwnd).as_bool() {
+                            let _ = KillTimer(Some(hwnd), id);
+                        } else if !crate::quit_would_lose_work(hwnd) {
+                            let _ = KillTimer(Some(hwnd), id);
+                            self.pending.push(Deferred::Close);
+                        }
                     } else if id == TIMER_OFFLINE {
                         let mut any = false;
                         for p in 0..self.layout.count() {
@@ -321,7 +329,7 @@ impl App {
                         let _ = ReleaseCapture();
                     }
                     crate::diag::log(|| format!("drag: start with {} item(s)", paths.len()));
-                    if !paths.is_empty() {
+                    if !paths.is_empty() && !self.offline_blocked(pane) {
                         self.pending.push(Deferred::DragOut(paths));
                     }
                 }
@@ -767,8 +775,8 @@ impl App {
             _ => return None,
         };
         let tab = self.panes[p].tab();
-        // 시작 화면에는 셸 메뉴를 띄울 폴더가 없다 (항목 메뉴는 따로)
-        if tab.loc == Location::Start {
+        // 시작 화면에는 셸 메뉴를 띄울 폴더가 없다 (항목 메뉴는 따로). 연결이 끊긴 목록에는 띄우지 않는다 (끊긴 서버를 기다린다)
+        if tab.loc == Location::Start || tab.offline {
             return None;
         }
         let paths = if items { tab.selected_paths() } else { Vec::new() };
@@ -810,7 +818,15 @@ impl App {
             self.start_context_menu(p, i, x, y);
             return true;
         }
-        let Some((pane, paths, dir)) = self.menu_target(x, y) else { return false };
+        let Some((pane, paths, dir)) = self.menu_target(x, y) else {
+            // 연결이 끊긴 목록 위의 우클릭은 왜 메뉴가 없는지 알린다
+            if let Hit::Row(p, _) | Hit::ListEmpty(p) | Hit::Pane(p) | Hit::Header(p, _) = self.hit(x, y)
+                && self.offline_blocked(p)
+            {
+                return true;
+            }
+            return false;
+        };
         let pt = self.to_screen(x, y);
         self.pending.push(Deferred::Menu { pane, paths, dir, pt });
         true

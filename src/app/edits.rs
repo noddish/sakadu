@@ -244,6 +244,9 @@ impl App {
         self.activate_pane(p);
         // 이 칸에서 기다리던 경로 확인은 버린다 (도착해서 이름 상자를 닫지 않게)
         self.bump_probe_seq(p);
+        if self.offline_blocked(p) {
+            return;
+        }
         let tab = self.panes[p].tab();
         if tab.loc == Location::Computer {
             return;

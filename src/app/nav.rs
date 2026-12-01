@@ -92,6 +92,10 @@ impl App {
             }
             return;
         }
+        if tab.offline {
+            self.offline_blocked(p);
+            return;
+        }
         let mut paths: Vec<String> = tab
             .view
             .iter()

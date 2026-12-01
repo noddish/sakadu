@@ -302,7 +302,8 @@ pub enum Deferred {
     /// 레일의 작업 공간 아이콘 메뉴 (바꾸기·이름·색·지우기)
     RailMenu { index: usize, pt: POINT },
     DragOut(Vec<String>),
-    Verb { paths: Vec<String>, verb: &'static str },
+    /// pane: 복사·잘라내기 결과를 알릴 칸
+    Verb { paths: Vec<String>, verb: &'static str, pane: usize },
     Paste { pane: usize, dest: String },
     /// 왼쪽 위 앱 아이콘을 눌렀을 때의 창 메뉴 (복원·이동·크기·닫기). pt는 화면 좌표
     WindowMenu { pt: POINT },
@@ -693,6 +694,8 @@ const TIMER_ANIM: usize = 54;
 const TIMER_OFFLINE: usize = 55;
 /// 네트워크 폴더의 마지막 목록을 기억해 두는 항목 수의 합 (한 항목 약 150바이트: 약 8MB)
 const NET_CACHE_ITEMS: usize = 50_000;
+/// 파일 작업 중에 닫아서 창만 숨겨 둔 동안: 작업이 끝났는지 본다
+const TIMER_CLOSE_WAIT: usize = 56;
 const TIP_FADE_MS: f32 = 140.0;
 const TOAST_FADE_MS: f32 = 200.0;
 const MENU_FADE_MS: f32 = 160.0;

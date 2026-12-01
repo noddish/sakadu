@@ -344,17 +344,12 @@ impl Keymap {
     }
 
     pub fn load() -> Keymap {
-        file_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Keymap::parse(&t)).unwrap_or_default()
+        file_path().and_then(|p| crate::util::read_config(&p)).map(|t| Keymap::parse(&t)).unwrap_or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, self.serialize())?;
-        std::fs::rename(tmp, path)
+        crate::util::write_config(&path, &self.serialize())
     }
 }
 

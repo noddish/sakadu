@@ -14,9 +14,19 @@ impl App {
         inside
     }
 
+    /// 칸 p의 탭이 연결이 끊긴 네트워크 폴더(마지막으로 본 목록)면 알리고 true.
+    /// 그 목록의 항목에 셸을 부르면(메뉴, 복사, 열기, 새 폴더…) 끊긴 서버를 기다리느라 창이 수십 초 멈춘다
+    pub(super) fn offline_blocked(&mut self, p: usize) -> bool {
+        let offline = self.panes[p].tab().offline;
+        if offline {
+            self.flash(p, "연결이 끊겨 마지막으로 본 목록이에요 · 다시 연결되면 할 수 있어요");
+        }
+        offline
+    }
+
     pub(super) fn delete(&mut self, p: usize, permanent: bool) {
         let tab = self.panes[p].tab();
-        if tab.loc == Location::Computer || self.archive_read_only(p) {
+        if tab.loc == Location::Computer || self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
         let tab = self.panes[p].tab();
@@ -46,7 +56,7 @@ impl App {
     }
 
     pub(super) fn copy(&mut self, p: usize, cut: bool) {
-        if cut && self.archive_read_only(p) {
+        if (cut && self.archive_read_only(p)) || self.offline_blocked(p) {
             return;
         }
         let tab = self.panes[p].tab();
@@ -56,13 +66,12 @@ impl App {
             self.flash(p, if cut { "잘라낼 항목을 먼저 고르세요" } else { "복사할 항목을 먼저 고르세요" });
             return;
         }
-        let n = paths.len();
-        self.pending.push(Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" } });
-        self.flash(p, format!("항목 {n}개를 {}", if cut { "잘라냈어요" } else { "복사했어요" }));
+        // 알림은 클립보드에 실제로 올린 뒤에 띄운다 (modal.rs)
+        self.pending.push(Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" }, pane: p });
     }
 
     pub(super) fn paste(&mut self, p: usize) {
-        if self.archive_read_only(p) {
+        if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
         if let Some(dest) = self.panes[p].tab().loc.dir().map(String::from) {
@@ -71,7 +80,7 @@ impl App {
     }
 
     pub(super) fn new_folder(&mut self, p: usize) {
-        if self.archive_read_only(p) {
+        if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
         let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else { return };
@@ -241,6 +250,9 @@ impl App {
     }
 
     pub(super) fn properties(&mut self, p: usize) {
+        if self.offline_blocked(p) {
+            return;
+        }
         let tab = self.panes[p].tab();
         let any_selected = tab.selection_stats().0 > 0;
         let paths = if any_selected {
@@ -251,10 +263,13 @@ impl App {
                 None => return,
             }
         };
-        self.pending.push(Deferred::Verb { paths, verb: "properties" });
+        self.pending.push(Deferred::Verb { paths, verb: "properties", pane: self.active });
     }
 
     pub(super) fn context_menu_at_cursor(&mut self, p: usize) {
+        if self.offline_blocked(p) {
+            return;
+        }
         let Some((list, grid)) = self.grid(p) else { return };
         let tab = self.panes[p].tab();
         let it = grid.item(tab.cursor, tab.scroll);
