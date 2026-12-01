@@ -101,7 +101,9 @@ impl App {
         }
         if self.panes[p].active == t {
             self.clamp_scroll(p);
-            if p == self.active {
+            // 이름을 바꾸는 중이면 상자는 아래에서 바꾸던 줄로 커서를 되돌린 뒤에 놓는다. 여기서 먼저 놓으면
+            // 위에 파일이 생긴 만큼 줄이 밀려 화면 밖으로 보고 반쯤 친 이름으로 바꿔 버린다
+            if p == self.active && self.edit_mode != EditMode::Rename(p) {
                 self.layout_edits();
             }
             if let Some(r) = restore {
@@ -124,6 +126,8 @@ impl App {
                             tab.anchor = vi;
                             let i = tab.view[vi] as usize;
                             tab.entries[i].selected = true;
+                            // 줄이 밀려 화면 밖으로 나갔어도 상자가 따라가게 보이는 곳으로 스크롤한다
+                            self.ensure_visible(p);
                         }
                         None => {
                             self.cancel_edit();

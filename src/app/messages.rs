@@ -50,6 +50,12 @@ impl App {
                     self.on_mbutton_up(x, y);
                 }
                 WM_XBUTTONUP => {
+                    // 설정·명령 메뉴가 덮고 있으면 뒤의 칸을 몰래 옮기지 않는다
+                    if self.settings.is_some() || self.cmd.is_some() {
+                        return Some(LRESULT(1));
+                    }
+                    // 도구 막대의 뒤로 단추처럼, 고치던 이름은 먼저 끝낸다 (안 그러면 상자가 다른 폴더에 남아 있다가 반쯤 친 이름으로 바뀐다)
+                    self.end_edits_for_click();
                     let (x, y) = self.dip(lp);
                     let p = self.hit(x, y).pane().unwrap_or(self.active);
                     match hiword(wp.0) {

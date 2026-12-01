@@ -22,13 +22,15 @@ pub enum Done {
     /// 같은 이름 폴더가 이미 있던 자리로 복사·이동해 합쳐진 폴더. 그 폴더에는 원래 있던 항목도 들어 있으므로
     /// 되돌릴 때 폴더째 다루지 않는다 (안에 새로 들어간 항목은 따로 알려 온다). from은 이동한 원본 폴더 (복사는 None)
     Merged { from: Option<String>, to: String },
+    /// 휴지통 없이 지움 (NAS·USB). 되돌릴 수 없지만 처리는 된 것이다 (되돌리기를 하다 지운 것을 실패로 세지 않게)
+    Deleted { from: String },
 }
 
 impl Done {
     /// 작업한 원래 항목 경로 (복사는 만들어진 쪽)
     pub fn source(&self) -> &str {
         match self {
-            Done::Renamed { from, .. } | Done::Moved { from, .. } | Done::Recycled { from, .. } => from,
+            Done::Renamed { from, .. } | Done::Moved { from, .. } | Done::Recycled { from, .. } | Done::Deleted { from } => from,
             Done::Copied { to } => to,
             Done::Merged { from, to } => from.as_deref().unwrap_or(to),
         }
@@ -38,7 +40,7 @@ impl Done {
     fn key(&self) -> &str {
         match self {
             Done::Renamed { to, .. } | Done::Moved { to, .. } | Done::Copied { to } | Done::Merged { to, .. } => to,
-            Done::Recycled { from, .. } => from,
+            Done::Recycled { from, .. } | Done::Deleted { from } => from,
         }
     }
 }
@@ -220,7 +222,7 @@ impl Undo {
                 Done::Moved { from, to } => moves.extend(stamp(to, false).map(|s| (to.clone(), from.clone(), s))),
                 Done::Copied { to } => copies.extend(stamp(to, true).map(|s| (to.clone(), s))),
                 Done::Recycled { from, item } => recycled.push((item.clone(), from.clone())),
-                Done::Merged { .. } => {}
+                Done::Merged { .. } | Done::Deleted { .. } => {}
             }
         }
         if !moves.is_empty() {
@@ -332,6 +334,13 @@ fn name_of(item: &IShellItem, kind: SIGDN) -> Option<String> {
     }
 }
 
+/// 셸이 알려 온 결과 코드가 "정말 만들었거나 옮겼다"인지. 성공 코드라도 충돌 창에서 건너뛴 것(USER_IGNORED)이나
+/// 이미 되어 있던 것(ALREADY_DONE), 하지 않은 것(S_FALSE·NOT_HANDLED)은 아니다: 그때 알려 오는 항목은 원래 있던 것이라
+/// 되돌리기 기록에 넣으면 Ctrl+Z가 사용자의 원래 파일을 치운다
+fn made(hr: HRESULT) -> bool {
+    hr.is_ok() && ![HRESULT(1), COPYENGINE_S_NOT_HANDLED, COPYENGINE_S_USER_IGNORED, COPYENGINE_S_ALREADY_DONE].contains(&hr)
+}
+
 /// IFileOperation 진행 알림을 받아 결과만 모은다
 #[implement(IFileOperationProgressSink)]
 pub struct Sink {
@@ -346,7 +355,7 @@ impl Sink {
     }
 
     fn record(&self, hr: HRESULT, item: Ref<IShellItem>, created: Ref<IShellItem>, make: impl FnOnce(String, String) -> Done) {
-        if hr.is_err() {
+        if !made(hr) {
             return;
         }
         let (Ok(item), Ok(created)) = (item.ok(), created.ok()) else { return };
@@ -405,7 +414,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     }
     fn PostCopyItem(&self, _f: u32, _item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
         // 복사는 만든 사본만 알면 되돌릴 수 있다 (압축 파일 안에서 꺼낸 원본에는 파일 경로가 없다)
-        if hr.is_ok()
+        if made(hr)
             && let Ok(created) = created.ok()
             && let Some(to) = name_of(created, SIGDN_FILESYSPATH)
         {
@@ -418,13 +427,16 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
     fn PostDeleteItem(&self, _f: u32, item: Ref<IShellItem>, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
-        // 영구 삭제는 created가 없어 기록되지 않는다 (되돌릴 수 없음)
-        if hr.is_ok() {
-            if let (Ok(item), Ok(created)) = (item.ok(), created.ok()) {
-                if let (Some(from), Some(bin)) = (name_of(item, SIGDN_FILESYSPATH), name_of(created, SIGDN_FILESYSPATH)) {
-                    self.done.borrow_mut().push(Done::Recycled { from, item: bin });
-                }
-            }
+        // 휴지통 없이 지운 것(NAS·USB)은 created가 없다: 되돌릴 수는 없지만 지운 것은 맞으니 그렇게 적는다
+        if made(hr)
+            && let Ok(item) = item.ok()
+            && let Some(from) = name_of(item, SIGDN_FILESYSPATH)
+        {
+            let d = match created.ok().ok().and_then(|c| name_of(c, SIGDN_FILESYSPATH)) {
+                Some(bin) => Done::Recycled { from, item: bin },
+                None => Done::Deleted { from },
+            };
+            self.done.borrow_mut().push(d);
         }
         Ok(())
     }
@@ -451,6 +463,23 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 충돌 창에서 건너뛰었거나 하지 않은 항목은 "만들었다"로 치지 않는다 (알려 오는 항목이 원래 있던 파일이라서)
+    #[test]
+    fn skipped_or_untouched_items_do_not_count_as_made() {
+        assert!(made(HRESULT(0)));
+        assert!(made(COPYENGINE_S_MERGE) && made(COPYENGINE_S_KEEP_BOTH) && made(COPYENGINE_S_COLLISIONRESOLVED));
+        assert!(!made(COPYENGINE_S_USER_IGNORED) && !made(COPYENGINE_S_ALREADY_DONE) && !made(COPYENGINE_S_NOT_HANDLED) && !made(HRESULT(1)));
+        assert!(!made(HRESULT(0x8007_0005_u32 as i32)));
+    }
+
+    /// 휴지통 없이 지운 것은 처리된 것으로 남지만 되돌리기 기록에는 들어가지 않는다
+    #[test]
+    fn a_permanent_delete_is_handled_but_not_undoable() {
+        let done = [Done::Deleted { from: "\\\\nas\\s\\a.txt".into() }];
+        assert_eq!(done[0].source(), "\\\\nas\\s\\a.txt");
+        assert!(Undo::from_done(&done, |_, _| Some(Stamp::default())).is_none());
+    }
 
     /// 합쳐진 폴더는 기록하지 않고 그 안에 새로 들어간 항목만 기록한다. 잘라낸 원본은 옮겨진 것으로 친다
     #[test]

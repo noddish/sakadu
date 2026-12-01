@@ -231,8 +231,14 @@ impl App {
         if self.workspaces.current != Some(i) {
             self.save_workspaces();
         }
-        if self.workspaces.remove(i) {
-            // 공간 번호가 당겨지므로 메모리에 둔 칸·탭은 모두 버린다 (다음에 열 때 저장한 상태로 연다)
+        let before = self.workspaces.list.len();
+        let switched = self.workspaces.remove(i);
+        if self.workspaces.list.len() < before {
+            // 지운 공간 뒤의 번호가 하나씩 당겨지므로, 메모리에 둔 칸·탭도 같은 번호로 옮긴다.
+            // 지금 공간이 아닌 것을 지워도 해야 한다: 안 하면 지운 공간의 칸이 다음 공간 번호에 남아 그 공간을 덮어쓴다
+            self.ws_panes = renumber_after_removal(std::mem::take(&mut self.ws_panes), i);
+        }
+        if switched {
             self.ws_panes.clear();
             self.reset_side_scroll();
             self.apply_space_color();
@@ -568,6 +574,17 @@ mod tests {
         assert!(empty.restore.is_none());
     }
 
+    /// 공간 [A, B, C]에서 C에 있다가 A(0)를 지우면 B가 0번이 된다. 0번에 남아 있던 A의 칸이 B로 열리면
+    /// B의 저장된 탭을 덮어쓰므로, A의 것은 버리고 뒤 번호는 당겨야 한다
+    #[test]
+    fn deleting_a_space_drops_its_panes_and_shifts_the_later_ones() {
+        let by_space: HashMap<usize, &str> = [(0, "A"), (1, "B"), (3, "D")].into();
+        let after = renumber_after_removal(by_space, 0);
+        assert_eq!(after, [(0, "B"), (2, "D")].into());
+        let by_space: HashMap<usize, &str> = [(0, "A"), (2, "C")].into();
+        assert_eq!(renumber_after_removal(by_space, 1), [(0, "A"), (1, "C")].into());
+    }
+
     /// 8×8 PNG, 한 색 RGBA(0, 102, 255, 128): 시험용으로 만든 반투명 그림
     const PNG_8X8: [u8; 74] = [
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x08, 0x08, 0x06, 0x00, 0x00, 0x00, 0xC4,
@@ -609,6 +626,11 @@ mod tests {
         assert!(ws_icon::load(&dir, &id, |p| decode_icon(p, 24)).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// 작업 공간 i를 지운 뒤 번호별로 둔 것을 새 번호로 옮긴다: i는 버리고 뒤 번호는 하나씩 당긴다
+fn renumber_after_removal<T>(by_space: HashMap<usize, T>, i: usize) -> HashMap<usize, T> {
+    by_space.into_iter().filter(|(k, _)| *k != i).map(|(k, v)| (if k > i { k - 1 } else { k }, v)).collect()
 }
 
 /// 탭의 목록을 놓는다. 고른 것·커서·스크롤은 적어 두어 다시 읽을 때 되살린다 (load_at이 keep으로 읽는다)
