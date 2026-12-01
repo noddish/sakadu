@@ -1,0 +1,4 @@
+# Windows(MSVC) 실행 파일에 C 런타임을 넣는다: vcruntime140.dll이 없는 PC에서도 돌고,
+# 실행 파일 옆에 놓인 같은 이름의 DLL을 읽을 일도 없다
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
