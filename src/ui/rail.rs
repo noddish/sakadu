@@ -165,36 +165,54 @@ fn ink_on(bg: Color) -> Color {
 
 pub fn paint_rail(g: &impl Canvas, t: &Theme, s: &RailScene) {
     for (i, r) in &s.geom.spaces {
-        let Some(space) = s.spaces.get(*i) else { continue };
-        let glyph = |ink: Color| {
-            if !space.custom {
-                draw_layout_icon(g, *r, space.layout, ink);
-            }
-        };
-        let hovered = s.hover == RailHover::Space(*i);
-        let ring = R::new(r.l - RING_GAP, r.t - RING_GAP, r.r + RING_GAP, r.b + RING_GAP);
-        if t.high_contrast {
-            // 고대비: 지금 공간은 강조 색 면, 나머지는 테두리만
-            if *i == s.current {
-                g.fill_round(*r, RAIL_R, t.accent);
-            } else {
-                g.stroke_round(r.inset(0.5, 0.5), RAIL_R, if hovered { t.focus } else { t.border }, 1.0);
-            }
-            glyph(if *i == s.current { t.sel_text } else { t.text });
-        } else if *i == s.current {
-            // 지금 공간: 공간 색으로 채우고 같은 색 고리를 두른다
-            g.stroke_round(ring.inset(0.75, 0.75), RAIL_R + RING_GAP, space.color, 1.5);
-            g.fill_round(*r, RAIL_R, space.color);
-            glyph(ink_on(space.color));
-        } else {
-            // 다른 공간: 창 바탕에 공간 색을 옅게 섞은 면에 공간 색 그림
-            g.fill_round(*r, RAIL_R, mix(t.window, space.color, if hovered { 0.30 } else { 0.18 }));
-            glyph(mix(space.color, t.text, if t.dark { 0.0 } else { 0.15 }));
-        }
-        if s.drop == Some(*i) {
-            g.stroke_round(ring.inset(0.75, 0.75), RAIL_R + RING_GAP, t.accent, 1.5);
-        }
+        paint_rail_space(g, t, s, *i, *r);
     }
+    paint_rail_buttons(g, t, s);
+}
+
+/// 끌고 있는 공간 아이콘: 그림자를 깔고 떠 있게 그린다 (다른 아이콘 위에)
+pub fn paint_rail_lifted(g: &impl Canvas, t: &Theme, s: &RailScene, i: usize, r: R) {
+    if !t.high_contrast {
+        soft_shadow(g, r, RAIL_R, SHADOW_M.0, SHADOW_M.1, t.dark);
+    }
+    paint_rail_space(g, t, s, i, r);
+}
+
+/// 공간 아이콘 하나
+fn paint_rail_space(g: &impl Canvas, t: &Theme, s: &RailScene, i: usize, r: R) {
+    let Some(space) = s.spaces.get(i) else { return };
+    let glyph = |ink: Color| {
+        if !space.custom {
+            draw_layout_icon(g, r, space.layout, ink);
+        }
+    };
+    let hovered = s.hover == RailHover::Space(i);
+    let ring = R::new(r.l - RING_GAP, r.t - RING_GAP, r.r + RING_GAP, r.b + RING_GAP);
+    if t.high_contrast {
+        // 고대비: 지금 공간은 강조 색 면, 나머지는 테두리만
+        if i == s.current {
+            g.fill_round(r, RAIL_R, t.accent);
+        } else {
+            g.stroke_round(r.inset(0.5, 0.5), RAIL_R, if hovered { t.focus } else { t.border }, 1.0);
+        }
+        glyph(if i == s.current { t.sel_text } else { t.text });
+    } else if i == s.current {
+        // 지금 공간: 공간 색으로 채우고 같은 색 고리를 두른다
+        g.stroke_round(ring.inset(0.75, 0.75), RAIL_R + RING_GAP, space.color, 1.5);
+        g.fill_round(r, RAIL_R, space.color);
+        glyph(ink_on(space.color));
+    } else {
+        // 다른 공간: 창 바탕에 공간 색을 옅게 섞은 면에 공간 색 그림
+        g.fill_round(r, RAIL_R, mix(t.window, space.color, if hovered { 0.30 } else { 0.18 }));
+        glyph(mix(space.color, t.text, if t.dark { 0.0 } else { 0.15 }));
+    }
+    if s.drop == Some(i) {
+        g.stroke_round(ring.inset(0.75, 0.75), RAIL_R + RING_GAP, t.accent, 1.5);
+    }
+}
+
+/// 새 공간(+)과 설정 단추
+fn paint_rail_buttons(g: &impl Canvas, t: &Theme, s: &RailScene) {
     let plain = |r: R, glyph: u16, hovered: bool, filled: bool| {
         if t.high_contrast {
             if hovered {

@@ -71,14 +71,6 @@ impl App {
         self.invalidate();
     }
 
-    /// 끌던 탭을 놓을 곳: (칸, 들어갈 위치). 탭 줄 위면 놓은 자리, 칸 본문이면 그 칸의 맨 끝. 칸 밖이면 None
-    pub(super) fn tab_drop_target(&self, x: f32, y: f32) -> Option<(usize, usize)> {
-        let (q, r) = self.pane_rects().into_iter().find(|(_, r)| r.contains(x, y))?;
-        let g = geom(r);
-        let n = self.panes[q].tabs.len();
-        let at = if g.head.contains(x, y) { drop_index(&self.chips(q, &g).0, x) } else { n };
-        Some((q, at))
-    }
 
     /// 탭을 같은 칸 안에서 옮기거나 다른 칸으로 보낸다.
     /// 칸에 하나뿐인 탭은 그 칸을 비울 수 없으니 남겨 두고, 대상 칸에 같은 위치를 새 탭으로 연다

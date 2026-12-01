@@ -581,6 +581,8 @@ impl App {
             // 사이드바 줄 움직임은 사이드바를 그릴 때만 한 걸음씩 간다. 사이드바가 닫혔거나 검색이 덮고 있으면 멈춘 채로
             // 남으므로, 그때 타이머를 계속 돌리면 아무것도 안 바뀌는 창을 15ms마다 다시 그린다
             || (self.side_flow.moving && self.settings.is_none() && self.side_panel().is_some_and(|p| p != Panel::Search))
+            // 탭 칩·레일 아이콘은 늘 그려지므로 움직이는 동안 그대로 돈다
+            || (self.strip_flows_moving() && self.settings.is_none())
     }
 
     /// 휠 한 걸음: 목표 자리 쪽으로 남은 거리의 35%씩 (0.2초쯤에 닿는다)
