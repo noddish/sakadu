@@ -278,15 +278,20 @@ pub fn decode_text(b: &[u8]) -> Option<String> {
     Some(tidy_text(&s))
 }
 
-/// 미리 보기에 보일 글: 앞쪽 줄만, 탭은 칸 넷으로
+/// 미리 보기에 보일 글: 앞쪽 줄만, 줄마다 앞쪽 TEXT_LINE_CHARS자만, 탭은 칸 넷으로.
+/// 줄 길이를 묶지 않으면 줄바꿈 없는 긴 글(수백만 자)을 그리느라 창이 멈췄다
 fn tidy_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(48 * 1024));
     for line in s.lines().take(TEXT_LINES) {
+        let line: String = line.chars().take(TEXT_LINE_CHARS).collect();
         out.push_str(&line.replace('\t', "    "));
         out.push('\n');
     }
     out
 }
+
+/// 미리 보기 글 한 줄의 상한 (넘는 부분은 보이지 않는다: 창이 그보다 넓지 않다)
+const TEXT_LINE_CHARS: usize = 2000;
 
 /// 한글 문서: 미리 보기 그림이 있으면 그림으로, 없으면 미리 보기 글로
 fn spawn_hwp(hwnd: HWND, seq: u64, path: String) {
