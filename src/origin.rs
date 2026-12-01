@@ -40,7 +40,27 @@ pub fn on_fixed_disk(path: &str) -> bool {
     }
     let root = HSTRING::from(&path[..3]);
     let mut flags = 0u32;
-    unsafe { GetDriveTypeW(&root) == DRIVE_FIXED && GetVolumeInformationW(&root, None, None, None, Some(&mut flags), None).is_ok() && flags & FILE_NAMED_STREAMS != 0 }
+    let fixed = unsafe { GetDriveTypeW(&root) == DRIVE_FIXED && GetVolumeInformationW(&root, None, None, None, Some(&mut flags), None).is_ok() && flags & FILE_NAMED_STREAMS != 0 };
+    // 드라이브 문자만 보면, 고정 디스크 안의 연결(심볼릭 링크·정션·마운트 지점)을 거쳐 USB나 네트워크 공유에 닿는 경로도
+    // 고정 디스크로 보인다. 경로의 폴더·파일 가운데 연결이 하나라도 있으면 믿지 않는다 (고정 디스크라 기다리지 않는다)
+    fixed && !through_reparse_point(path)
+}
+
+/// 경로의 어느 단계(드라이브 뒤의 폴더들과 파일)가 연결(reparse point)인지. 읽지 못한 단계도 연결로 본다
+fn through_reparse_point(path: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let mut at = std::path::PathBuf::from(&path[..3]);
+    for part in path[3..].split('\\').filter(|p| !p.is_empty()) {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 => {}
+            // 아직 없는 파일(지운 직후 등)은 연결이 아니다
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// 사카두가 대신 열어도 되는 파일인지: 고정 디스크에 있고 인터넷에서 받은 표시가 없다.
@@ -107,5 +127,30 @@ mod tests {
             assert!(!trusted(&p) && from_internet(&p));
         }
         std::fs::remove_file(f).unwrap();
+    }
+
+    /// 고정 디스크 안의 연결(정션)을 거친 경로는 믿지 않는다: 연결 너머가 USB나 네트워크일 수 있다
+    #[test]
+    fn a_path_through_a_junction_is_not_trusted() {
+        let base = std::env::temp_dir().join(format!("sakadu-origin-junction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (real, link) = (base.join("real"), base.join("link"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("page.html"), "<p>hi</p>").unwrap();
+        let p = |d: &std::path::Path| d.join("page.html").to_string_lossy().into_owned();
+        if !on_fixed_disk(&p(&real)) {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        // 정션은 관리자 권한 없이 만들 수 있다
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().is_ok_and(|o| o.status.success());
+        if made {
+            assert!(trusted(&p(&real)));
+            assert!(!on_fixed_disk(&p(&link)) && !trusted(&p(&link)), "through the junction");
+            let _ = std::fs::remove_dir(&link);
+        }
+        // 아직 없는 파일은 연결이 아니다
+        assert!(!through_reparse_point(&base.join("없음.html").to_string_lossy()));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
