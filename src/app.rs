@@ -692,6 +692,8 @@ const TIMER_WHEEL: usize = 53;
 const TIMER_ANIM: usize = 54;
 /// 연결이 끊긴 네트워크 폴더를 10초마다 다시 읽어 본다
 const TIMER_OFFLINE: usize = 55;
+/// 네트워크 폴더의 마지막 목록을 기억해 두는 항목 수의 합 (한 항목 약 150바이트: 약 8MB)
+const NET_CACHE_ITEMS: usize = 50_000;
 /// 파일 작업 중에 닫아서 창만 숨겨 둔 동안: 작업이 끝났는지 본다
 const TIMER_CLOSE_WAIT: usize = 56;
 const TIP_FADE_MS: f32 = 140.0;

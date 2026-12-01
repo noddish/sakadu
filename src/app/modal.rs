@@ -32,6 +32,8 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         },
         Deferred::HideToTray => unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            // 숨어 있는 동안 그림을 놓는다 (썸네일·아이콘·움직이는 gif 프레임, 그리기 판). 다시 보이면 보이는 것만 다시 만든다
+            with_app(|a| a.gfx.discard());
             // 숨어 있는 동안 쓰지 않는 메모리를 돌려준다. 다시 띄우면 필요한 만큼 돌아온다
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         },
