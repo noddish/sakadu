@@ -173,8 +173,9 @@ pub fn marks_missing(archive: &str) -> bool {
     let n = f.read(&mut head).unwrap_or(0);
     let mut tail = Vec::new();
     if ext == "zip" {
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if f.seek(SeekFrom::Start(len.saturating_sub(ZIP_TAIL))).is_err() || f.read_to_end(&mut tail).is_err() {
+        // 크기를 모르면 끝을 찾지 못한 것으로 친다 (0으로 두면 처음부터 파일 전체를 읽는다)
+        let Ok(len) = f.metadata().map(|m| m.len()) else { return true };
+        if f.seek(SeekFrom::Start(len.saturating_sub(ZIP_TAIL))).is_err() || f.take(ZIP_TAIL).read_to_end(&mut tail).is_err() {
             return true;
         }
     }

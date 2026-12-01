@@ -731,7 +731,7 @@ impl Gfx {
                 conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
                 let (mut w, mut h) = (0u32, 0u32);
                 conv.GetSize(&mut w, &mut h)?;
-                let mut pixels = vec![0u8; (w * h * 4) as usize];
+                let mut pixels = vec![0u8; (u64::from(w) * u64::from(h) * 4) as usize];
                 conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
                 app_icon_mask(&mut pixels);
                 let props = D2D1_BITMAP_PROPERTIES {
@@ -749,7 +749,8 @@ impl Gfx {
     /// 백그라운드에서 만든 픽셀(미리 곱한 BGRA)을 비트맵으로 올린다. 렌더 타깃이 아직 없으면 false
     pub fn add_thumb(&mut self, key: String, w: u32, h: u32, pixels: &[u8]) -> bool {
         let Some(rt) = &self.rt else { return false };
-        if pixels.len() < (w * h * 4) as usize {
+        // 크기를 u32로 곱하면 넘쳐 작은 값이 되어 검사를 지날 수 있다
+        if (pixels.len() as u64) < u64::from(w) * u64::from(h) * 4 {
             return false;
         }
         let props = D2D1_BITMAP_PROPERTIES {
@@ -813,7 +814,7 @@ impl Gfx {
         };
         let mut out = Vec::with_capacity(frames.len());
         for (w, h, px) in frames {
-            if px.len() < (w * h * 4) as usize {
+            if (px.len() as u64) < u64::from(*w) * u64::from(*h) * 4 {
                 return false;
             }
             let Ok(bmp) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: *w, height: *h }, Some(px.as_ptr() as *const _), w * 4, &props) }) else { return false };

@@ -11,7 +11,8 @@ const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
 
 /// Zone.Identifier 내용이 인터넷(3)·제한된 사이트(4) 영역인지
 fn zone_is_internet(zone_identifier: &str) -> bool {
-    zone_identifier.lines().filter_map(|l| l.trim().trim_matches('\0').strip_prefix("ZoneId=")).any(|z| z.trim().parse::<u32>().is_ok_and(|n| n >= 3))
+    // 브라우저가 적는 꼴은 "ZoneId=3"이지만, 대소문자·띄어쓰기가 달라도 같은 뜻으로 읽는다
+    zone_identifier.lines().filter_map(|l| l.trim().trim_matches('\0').split_once('=')).filter(|(k, _)| k.trim().eq_ignore_ascii_case("zoneid")).any(|(_, z)| z.trim().parse::<u32>().is_ok_and(|n| n >= 3))
 }
 
 /// Zone.Identifier는 보통 ANSI지만 UTF-16으로 적힌 것도 읽는다
@@ -86,6 +87,9 @@ mod tests {
         assert!(!zone_is_internet("[ZoneTransfer]\r\nZoneId=2\r\n"));
         assert!(!zone_is_internet("[ZoneTransfer]\r\nZoneId=1\r\n"));
         assert!(!zone_is_internet(""));
+        // 대소문자·띄어쓰기가 다른 꼴도 같은 뜻
+        assert!(zone_is_internet("[ZoneTransfer]\r\nzoneid = 3\r\n"));
+        assert!(!zone_is_internet("[ZoneTransfer]\r\nReferrerUrl=https://x/?ZoneId=3\r\n"));
         assert!(!from_internet("C:\\__sakadu_no_such_file__.pdf"));
     }
 

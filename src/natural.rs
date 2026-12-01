@@ -3,13 +3,17 @@
 
 use std::cmp::Ordering;
 
-/// a, b는 끝에 NUL이 있는 UTF-16 (listing::Entry::name_z, util::wide)
+/// a, b는 끝에 NUL이 있는 UTF-16 (listing::Entry::name_z, util::wide). 없으면 붙여서 비교한다
 pub fn cmp_z(a: &[u16], b: &[u16]) -> Ordering {
-    debug_assert!(a.last() == Some(&0) && b.last() == Some(&0));
     #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::StrCmpLogicalW;
         use windows::core::PCWSTR;
+        // StrCmpLogicalW는 NUL까지 읽는다: 없는 것을 넘기면 조각 밖을 읽으므로 그때는 붙인 사본으로 (목록 정렬은 늘 붙어 있다)
+        if a.last() != Some(&0) || b.last() != Some(&0) {
+            let z = |s: &[u16]| s.iter().copied().take_while(|&c| c != 0).chain([0]).collect::<Vec<u16>>();
+            return cmp_z(&z(a), &z(b));
+        }
         unsafe { StrCmpLogicalW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) }.cmp(&0)
     }
     #[cfg(not(windows))]
@@ -59,6 +63,15 @@ fn portable(a: &[u16], b: &[u16]) -> Ordering {
 mod tests {
     use super::*;
     use crate::util::wide;
+
+    /// 끝에 NUL이 없는 조각도 조각 밖을 읽지 않고 같은 순서로 비교한다
+    #[test]
+    fn compares_slices_without_a_trailing_nul() {
+        let bare = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(cmp_z(&bare("file2"), &bare("file10")), Ordering::Less);
+        assert_eq!(cmp_z(&bare("b"), &wide("a")), Ordering::Greater);
+        assert_eq!(cmp_z(&bare("Same"), &wide("same")), Ordering::Equal);
+    }
 
     fn cmp(a: &str, b: &str) -> Ordering {
         cmp_z(&wide(a), &wide(b))
