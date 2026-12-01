@@ -98,6 +98,8 @@ pub(super) struct Preview {
     since: std::time::Instant,
     /// 내용을 읽을 경로: 바로 가기면 가리키는 파일, 아니면 None(대상 그대로)
     source: Option<String>,
+    /// source의 수정 시각 (그림 캐시 키에 쓴다). source가 없으면 쓰지 않는다
+    source_modified: u64,
 }
 
 impl Preview {
@@ -115,7 +117,13 @@ impl Preview {
             host_shown: false,
             since: std::time::Instant::now(),
             source: None,
+            source_modified: 0,
         }
+    }
+
+    /// 그림을 읽는 파일(바로 가기면 가리키는 파일)의 수정 시각
+    fn content_modified(&self, t: &Target) -> u64 {
+        if self.source.is_some() { self.source_modified } else { t.modified }
     }
 }
 
@@ -505,14 +513,12 @@ impl App {
         {
             ext = ext_of(util::file_name(&target));
             // 그림 키·크기 판단·압축 파일 여부는 가리키는 파일의 것으로 한다 (바로 가기 자신의 시각이면 대상을 고쳐도 옛 그림이 남는다)
-            if let Ok(md) = std::fs::metadata(&target)
-                && let Some(view) = pv.target.as_mut()
-            {
-                view.size = md.len();
-                view.modified = std::os::windows::fs::MetadataExt::last_write_time(&md);
-                t.size = view.size;
-                t.modified = view.modified;
+            // pv.target(고른 바로 가기 자신)은 그대로 둔다: 고른 것이 바뀌었는지는 그것과 비교한다
+            if let Ok(md) = std::fs::metadata(&target) {
+                t.size = md.len();
+                t.modified = std::os::windows::fs::MetadataExt::last_write_time(&md);
             }
+            pv.source_modified = t.modified;
             t.name = util::file_name(&target).to_string();
             pv.source = Some(target);
         }
@@ -824,7 +830,7 @@ impl App {
             return None;
         }
         let px = image_px(body.w().max(body.h()), self.scale());
-        Some((thumb_key(&source, t.modified, px, false), source, px))
+        Some((thumb_key(&source, pv.content_modified(t), px, false), source, px))
     }
 
     /// 그림을 만들지 못했다(key): 미리 보기 창이 html 화면을 기다리고 있었으면 지금처럼 글(코드)로 보인다
@@ -833,7 +839,7 @@ impl App {
         let Some(pv) = self.preview.as_mut() else { return };
         let Some(t) = &pv.target else { return };
         let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
-        if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", t.modified)) {
+        if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", pv.content_modified(t))) {
             spawn_text(hwnd, pv.seq, source);
             pv.content = Content::Waiting;
         }
@@ -912,8 +918,9 @@ impl App {
 
         // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
         let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
+        let modified = pv.content_modified(target);
         let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
-            let key = thumb_key(&source, target.modified, px, only_thumb);
+            let key = thumb_key(&source, modified, px, only_thumb);
             // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
             if anim.as_ref().is_some_and(|(k, i)| *k == key && gfx.anim_frame(&key, *i, r, 1.0)) || gfx.thumb(&key, r, 1.0) {
                 return true;
@@ -944,7 +951,7 @@ impl App {
                     _ => body,
                 };
                 if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
-                    let failed = thumb_failed.contains(&thumb_key(&source, target.modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
+                    let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
                     let waited = pv.since.elapsed().as_millis();
                     if failed {
                         gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
