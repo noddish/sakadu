@@ -13,7 +13,7 @@ use crate::index::{self, Query, Volume, volume_io};
 use crate::util::wide;
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
@@ -247,6 +247,9 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
         Some("M") => {
             let limit = parts.next().and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500);
             let qs: Vec<&str> = parts.next().unwrap_or("").split('\u{1F}').collect();
+            if qs.len() > MAX_BATCH {
+                return format!("ERR\t검색어는 한 번에 {MAX_BATCH}개까지예요\n");
+            }
             let vols = shared.vols.read().unwrap();
             let refs: Vec<&Volume> = vols.iter().collect();
             let viewer = viewer(shared, asker, &refs);
@@ -339,16 +342,92 @@ fn pipe_security() -> Option<SECURITY_ATTRIBUTES> {
     Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() })
 }
 
+/// 한 앱이 통로를 붙잡아 다른 앱(다른 사용자 포함)의 검색을 막지 못하게 하는 시간 한도
+#[derive(Clone, Copy)]
+struct Limits {
+    /// 붙은 앱이 요청을 보내기까지
+    read: std::time::Duration,
+    /// 답을 다 읽어 가기까지
+    write: std::time::Duration,
+}
+
+const LIMITS: Limits = Limits { read: std::time::Duration::from_secs(2), write: std::time::Duration::from_secs(5) };
+
+/// 한 번에 묻는 검색어 수의 상한 ("M"). 앱은 16개씩 묻는다
+const MAX_BATCH: usize = 64;
+
+/// 통로 일꾼이 한 단계에서 너무 오래 기다리면 그 기다림을 끊는 감시꾼. 동기 I/O(연결 기다리기·읽기·답 내보내기)는
+/// 다른 스레드가 CancelSynchronousIo로 끊을 수 있다. 멈추라고 하면(stop) 연결 기다리기도 끊는다
+struct Watch {
+    thread: HANDLE,
+    /// 지금 단계를 끊을 때 (Instant 기준 ms). 0이면 한도 없음
+    deadline: AtomicU64,
+    born: std::time::Instant,
+}
+
+// 스레드 핸들은 어느 스레드에서 써도 된다
+unsafe impl Send for Watch {}
+unsafe impl Sync for Watch {}
+
+impl Watch {
+    /// 지금 스레드를 지켜본다
+    fn start(stop: &'static AtomicBool) -> Arc<Watch> {
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+        let mut thread = HANDLE::default();
+        unsafe {
+            let _ = DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mut thread, 0, false, DUPLICATE_SAME_ACCESS);
+        }
+        let w = Arc::new(Watch { thread, deadline: AtomicU64::new(0), born: std::time::Instant::now() });
+        let me = w.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let due = me.deadline.load(Ordering::SeqCst);
+                let late = due != 0 && me.born.elapsed().as_millis() as u64 >= due;
+                if late || stop.load(Ordering::SeqCst) {
+                    unsafe {
+                        let _ = windows::Win32::System::IO::CancelSynchronousIo(me.thread);
+                    }
+                }
+                if stop.load(Ordering::SeqCst) && Arc::strong_count(&me) == 1 {
+                    return;
+                }
+            }
+        });
+        w
+    }
+
+    /// 다음 기다림의 한도 (None이면 한도 없이: 다음 앱이 붙기를 기다릴 때)
+    fn limit(&self, d: Option<std::time::Duration>) {
+        let due = d.map_or(0, |d| (self.born.elapsed() + d).as_millis().max(1) as u64);
+        self.deadline.store(due, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.thread);
+        }
+    }
+}
+
 fn serve(shared: Arc<Shared>) {
+    serve_on(PIPE_NAME, shared, &STOP, LIMITS);
+}
+
+/// 통로 name으로 요청을 받는다. stop이 켜지면 끝난다
+fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: Limits) {
     let sa = pipe_security();
-    let name = HSTRING::from(PIPE_NAME);
+    let name = HSTRING::from(name);
     let mut req = vec![0u8; 64 * 1024];
+    let watch = Watch::start(stop);
     // 통로는 처음 한 번만 첫 인스턴스(최대 1개)로 만들고, 요청마다 끊고 다시 받으며 계속 쓴다.
     // 다른 프로세스가 이 이름을 먼저 잡고 있으면 만들기가 실패해 남이 만든 통로에 끼지 않고(앱도 서버를 확인한다),
     // 최대 1개라 누구도 두 번째 인스턴스를 만들지 못한다. 요청마다 닫고 다시 만들면 앱이 아직 핸들을 쥐고 있는 동안
     // 첫 인스턴스를 만들지 못해 검색이 멈췄다
     let mut owned: Option<PipeHandle> = None;
-    while !STOP.load(Ordering::SeqCst) {
+    while !stop.load(Ordering::SeqCst) {
         let pipe = match &owned {
             Some(p) => p.0,
             None => {
@@ -373,8 +452,17 @@ fn serve(shared: Arc<Shared>) {
                 h
             }
         };
+        watch.limit(None);
         let connected = unsafe { ConnectNamedPipe(pipe, None) };
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         let gone = connected.as_ref().err().is_some_and(|e| e.code() == ERROR_NO_DATA.to_hresult());
+        let aborted = connected.as_ref().err().is_some_and(|e| e.code() == ERROR_OPERATION_ABORTED.to_hresult());
+        if aborted {
+            // 감시꾼이 늦게 끊은 것 (앞 단계의 한도가 이 기다림에 걸렸다): 다시 기다린다
+            continue;
+        }
         if !gone && connected.as_ref().err().is_some_and(|e| e.code() != ERROR_PIPE_CONNECTED.to_hresult()) {
             // 통로가 망가졌다: 닫고 다시 만든다
             diag::log(|| format!("pipe: ConnectNamedPipe failed ({:?}), recreating", connected.as_ref().err()));
@@ -383,7 +471,11 @@ fn serve(shared: Arc<Shared>) {
         }
         if !gone {
             let mut got = 0u32;
-            if unsafe { ReadFile(pipe, Some(&mut req), Some(&mut got), None) }.is_ok() && !STOP.load(Ordering::SeqCst) {
+            // 붙고서 요청을 보내지 않는 앱은 한도가 지나면 끊는다
+            watch.limit(Some(limits.read));
+            let read = unsafe { ReadFile(pipe, Some(&mut req), Some(&mut got), None) };
+            watch.limit(None);
+            if read.is_ok() && !stop.load(Ordering::SeqCst) {
                 let text = String::from_utf8_lossy(&req[..got as usize]).into_owned();
                 // 요청한 계정이 볼 수 있는 것만 답한다. 계정을 알 수 없으면 답하지 않는다
                 let session = acl::Client::of_pipe(pipe).map(|c| shared.sessions.session(c));
@@ -391,16 +483,21 @@ fn serve(shared: Arc<Shared>) {
                     Some(s) => handle_request(&shared, &text, Asker::Session(s.clone())),
                     None => "ERR\t요청한 계정을 확인하지 못했어요\n".to_string(),
                 };
+                // 답을 읽어 가지 않는 앱도 한도가 지나면 끊는다
+                watch.limit(Some(limits.write));
                 unsafe {
                     let _ = WriteFile(pipe, Some(resp.as_bytes()), None, None);
                     let _ = FlushFileBuffers(pipe);
                 }
-                // 검색 창을 열면 먼저 상태를 묻는다: 그때 이 계정의 폴더 판정을 미리 채워, 첫 검색이 느리지 않게 한다
-                if let Some(s) = session.filter(|s| text.starts_with('S') && s.begin_warm()) {
+                watch.limit(None);
+                // 검색 창을 열면 먼저 상태를 묻는다: 그때 이 계정의 폴더 판정을 미리 채워, 첫 검색이 느리지 않게 한다.
+                // 한 번에 한 계정만 (계정을 바꿔 가며 물어 SYSTEM이 디스크 전체를 여러 번 훑게 하지 못하게)
+                if let Some(s) = session.filter(|s| text.starts_with('S') && begin_warm_any() && (s.begin_warm() || end_warm_any())) {
                     let shared = shared.clone();
                     std::thread::spawn(move || {
                         warm(&shared, &s);
                         s.end_warm();
+                        end_warm_any();
                     });
                 }
             }
@@ -410,6 +507,19 @@ fn serve(shared: Arc<Shared>) {
             let _ = DisconnectNamedPipe(pipe);
         }
     }
+}
+
+/// 미리 판정이 지금 도는 계정이 있는지 (한 번에 하나)
+static WARMING: AtomicBool = AtomicBool::new(false);
+
+fn begin_warm_any() -> bool {
+    WARMING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+}
+
+/// 미리 판정을 마쳤다. 언제나 false (조건식 안에서 시작을 되돌릴 때도 쓴다)
+fn end_warm_any() -> bool {
+    WARMING.store(false, Ordering::Release);
+    false
 }
 
 /// 관리자 창에서 콘솔 없이 바로 돌리는 개발용 모드 (`--serve`)
@@ -444,8 +554,8 @@ unsafe extern "system" fn control_handler(control: u32, _event: u32, _data: *mut
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             STOP.store(true, Ordering::SeqCst);
             set_status(SERVICE_STOP_PENDING, 0);
-            // ConnectNamedPipe에서 기다리는 서버를 깨운다 (자기 통로라 서버 확인은 하지 않는다)
-            let _ = transact(PIPE_NAME, b"S", false);
+            // 연결을 기다리는 통로 일꾼은 감시꾼(Watch)이 STOP을 보고 끊는다. 예전처럼 자기 통로에 붙어 깨우면,
+            // 다른 앱이 통로를 붙잡고 있을 때 깨우지 못해 멈추기·다시 설치가 막혔다
             NO_ERROR.0
         }
         SERVICE_CONTROL_INTERROGATE => NO_ERROR.0,
@@ -483,8 +593,16 @@ impl Drop for Sc {
     }
 }
 
+/// SYSTEM으로 실행할 파일을 두는 곳. 환경 변수(ProgramFiles)가 아니라 시스템에 등록된 Program Files 폴더를 쓴다:
+/// 관리자 권한으로 띄운 설치에 바뀐 환경 변수가 넘어오면 사용자가 쓸 수 있는 폴더에서 서비스가 돌 수 있었다
 fn install_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into())).join("Sakadu")
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    let known = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.ok().map(|p| {
+        let s = unsafe { p.to_string() }.unwrap_or_default();
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const c_void)) };
+        s
+    });
+    PathBuf::from(known.filter(|s| !s.is_empty()).unwrap_or_else(|| "C:\\Program Files".into())).join("Sakadu")
 }
 
 /// 실행 중이면 멈추고 지운다 (재설치·제거 공용)
@@ -550,6 +668,14 @@ pub fn install() -> Result<(), String> {
         let mut desc = wide("Sakadu 파일 관리자의 빠른 파일 이름 검색(NTFS MFT·USN 저널 인덱스)");
         let info = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(desc.as_mut_ptr()) };
         let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, Some(&info as *const _ as *const c_void));
+        // 서비스가 뜻밖에 끝나면 5초 뒤·30초 뒤에 다시 시작한다 (그다음은 그대로 둔다). 하루가 지나면 셈을 다시 한다
+        let mut actions = [
+            SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5_000 },
+            SC_ACTION { Type: SC_ACTION_RESTART, Delay: 30_000 },
+            SC_ACTION { Type: SC_ACTION_NONE, Delay: 0 },
+        ];
+        let failure = SERVICE_FAILURE_ACTIONSW { dwResetPeriod: 86_400, cActions: actions.len() as u32, lpsaActions: actions.as_mut_ptr(), ..Default::default() };
+        let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&failure as *const _ as *const c_void));
         StartServiceW(svc.0, None).map_err(|e| format!("서비스를 시작할 수 없어요: {e}"))?;
     }
     Ok(())
@@ -823,6 +949,65 @@ mod tests {
         t.join().unwrap();
         drop(first);
         drop(server);
+    }
+
+    /// 붙고서 아무것도 보내지 않거나 답을 읽어 가지 않는 앱이 있어도, 한도가 지나면 다음 앱이 답을 받는다.
+    /// 멈추라고 하면 연결을 기다리던 일꾼도 곧 끝난다
+    #[test]
+    fn a_silent_client_cannot_hold_the_pipe() {
+        static STOP_T: AtomicBool = AtomicBool::new(false);
+        let name = format!("\\\\.\\pipe\\SakaduTest2-{}", std::process::id());
+        let mut v = Volume::new('C');
+        v.upsert(100, 5, "Users", true);
+        let shared = Arc::new(Shared::new(vec![v], true));
+        let limits = Limits { read: std::time::Duration::from_millis(300), write: std::time::Duration::from_millis(300) };
+        let server = {
+            let name = name.clone();
+            std::thread::spawn(move || serve_on(&name, shared, &STOP_T, limits))
+        };
+        let h = HSTRING::from(name.as_str());
+        let open = || {
+            for _ in 0..100 {
+                if let Ok(p) = unsafe { CreateFileW(&h, CLIENT_PIPE_ACCESS, FILE_SHARE_NONE, None, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, None) } {
+                    return PipeHandle(p);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("no pipe");
+        };
+        // 1. 붙고서 아무것도 보내지 않는 앱
+        let silent = open();
+        let t = std::time::Instant::now();
+        let resp = transact(&name, b"S", false).expect("served after the silent one");
+        assert!(resp.starts_with("OK\t"), "{resp}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "waited {:?}", t.elapsed());
+        drop(silent);
+        // 2. 요청은 보내고 답을 읽어 가지 않는 앱
+        let deaf = open();
+        let mode = PIPE_READMODE_MESSAGE;
+        unsafe { SetNamedPipeHandleState(deaf.0, Some(&mode), None, None) }.unwrap();
+        unsafe { WriteFile(deaf.0, Some(b"S"), None, None) }.unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let t = std::time::Instant::now();
+        let resp = transact(&name, b"S", false).expect("served after the deaf one");
+        assert!(resp.starts_with("OK\t"), "{resp}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "waited {:?}", t.elapsed());
+        drop(deaf);
+        // 3. 멈춤: 연결을 기다리던 일꾼이 곧 끝난다
+        let t = std::time::Instant::now();
+        STOP_T.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "stopped after {:?}", t.elapsed());
+    }
+
+    /// 한 번에 묻는 검색어 수에는 상한이 있다
+    #[test]
+    fn a_batch_has_a_limit() {
+        let shared = Shared::new(vec![Volume::new('C')], true);
+        let ok = vec!["a"; MAX_BATCH].join("\u{1F}");
+        assert!(handle_request(&shared, &format!("M\t10\t{ok}"), Asker::Everyone).starts_with(&format!("OK\t{MAX_BATCH}\n")));
+        let too_many = vec!["a"; MAX_BATCH + 1].join("\u{1F}");
+        assert!(handle_request(&shared, &format!("M\t10\t{too_many}"), Asker::Everyone).starts_with("ERR"));
     }
 
     #[test]
