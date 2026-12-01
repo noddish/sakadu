@@ -578,7 +578,9 @@ impl App {
             || anim_progress(self.toast_at, TOAST_FADE_MS).is_some()
             || anim_progress(self.view_menu_at, MENU_FADE_MS).is_some()
             || anim_progress(self.cmd_at, commands::CMD_FADE_MS).is_some()
-            || self.side_flow.moving
+            // 사이드바 줄 움직임은 사이드바를 그릴 때만 한 걸음씩 간다. 사이드바가 닫혔거나 검색이 덮고 있으면 멈춘 채로
+            // 남으므로, 그때 타이머를 계속 돌리면 아무것도 안 바뀌는 창을 15ms마다 다시 그린다
+            || (self.side_flow.moving && self.settings.is_none() && self.side_panel().is_some_and(|p| p != Panel::Search))
     }
 
     /// 휠 한 걸음: 목표 자리 쪽으로 남은 거리의 35%씩 (0.2초쯤에 닿는다)

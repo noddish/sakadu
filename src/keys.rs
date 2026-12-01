@@ -235,6 +235,13 @@ impl Combo {
         Some(c)
     }
 
+    /// Windows가 쓰는 키: 창 닫기(Alt+F4), 창 바꾸기(Alt+Tab), 창 메뉴(Alt+Space), 앞 탭으로(Ctrl+Shift+Tab).
+    /// 이것을 앱 동작이나 전역 키로 잡으면 창이 닫히지 않거나 다른 앱의 Alt+F4까지 가로챈다
+    pub fn taken_by_windows(self) -> bool {
+        let alt_only = self.alt && !self.ctrl && !self.cmd;
+        (alt_only && matches!(self.vk, 0x73 | 0x09 | 0x20)) || (self.ctrl && self.shift && !self.alt && self.vk == 0x09)
+    }
+
     /// 단축키로 쓸 수 있는가 (이 앱이 도는 OS의 규칙)
     pub fn usable(self) -> bool {
         self.usable_on(cfg!(target_os = "macos"))
@@ -251,7 +258,7 @@ impl Combo {
         }
         if !mac {
             let reserved = self.ctrl && !self.alt && !self.shift && matches!(self.vk, 0x41 | 0x43 | 0x56 | 0x58 | 0x09);
-            return !self.cmd && (f_key || self.ctrl || self.alt) && !reserved && !WIN_FIXED.contains(&self.vk);
+            return !self.cmd && (f_key || self.ctrl || self.alt) && !reserved && !self.taken_by_windows() && !WIN_FIXED.contains(&self.vk);
         }
         let plain_return = self.vk == 0x0D && !(self.ctrl || self.alt || self.shift || self.cmd);
         let cmd_only = self.cmd && !self.ctrl && !self.alt;
@@ -326,11 +333,15 @@ impl Keymap {
         let mut explicit = vec![false; ACTIONS.len()];
         for line in lines {
             let Some((key, value)) = line.split_once('=') else { continue };
-            let combo = Combo::parse(value.trim());
+            // 손으로 고친 파일에 Windows가 쓰는 키가 있으면 버린다 (설정 화면에서는 애초에 잡히지 않는다)
+            let combo = Combo::parse(value.trim()).filter(|c| cfg!(target_os = "macos") || !c.taken_by_windows());
             if key == "global" {
-                map.global = combo;
+                // 전역 키는 시스템 전체에 등록하므로 쓸 수 있는 키만
+                map.global = combo.filter(|c| c.usable());
             } else if let Some(i) = ACTIONS.iter().position(|a| a.1 == key) {
-                map.keys[i] = combo;
+                // 같은 키를 두 동작에 적었으면 먼저 적은 것만: 뒤의 것은 어차피 눌러도 닿지 않는다
+                let taken = combo.is_some() && (0..ACTIONS.len()).any(|j| explicit[j] && j != i && map.keys[j] == combo);
+                map.keys[i] = if taken { None } else { combo };
                 explicit[i] = true;
             }
         }
@@ -368,6 +379,24 @@ mod tests {
         let m = Keymap::parse(&format!("{HEADER}\nthumbs={}\n", reopen.label()));
         assert_eq!(m.find(reopen), Some(Action::Thumbs));
         assert_eq!(m.get(Action::ReopenTab), None);
+    }
+
+    /// Windows가 쓰는 키는 잡을 수 없고, 손으로 적어도 버린다. 같은 키를 두 동작에 적으면 먼저 적은 것만 남는다
+    #[test]
+    fn windows_keys_are_not_bindable_and_duplicates_keep_the_first() {
+        let win = |s: &str| Combo::parse(s).unwrap().usable_on(false);
+        for s in ["Alt+F4", "Alt+Tab", "Alt+Space", "Ctrl+Shift+Tab"] {
+            assert!(!win(s), "{s}");
+        }
+        assert!(win("Ctrl+Alt+F4") && win("Alt+F5") && win("Ctrl+Space"));
+        if !cfg!(target_os = "macos") {
+            let m = Keymap::parse(&format!("{HEADER}\nsearch=Alt+F4\nglobal=Alt+F4\n"));
+            assert_eq!(m.get(Action::Search), None);
+            assert_eq!(m.global, None);
+        }
+        let m = Keymap::parse(&format!("{HEADER}\nsearch=Ctrl+Alt+J\ncommands=Ctrl+Alt+J\n"));
+        assert_eq!(m.get(Action::Search), Combo::parse("Ctrl+Alt+J"));
+        assert_eq!(m.get(Action::Commands), None);
     }
 
     #[test]

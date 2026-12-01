@@ -5,7 +5,7 @@
 #[cfg(windows)]
 use crate::util;
 #[cfg(windows)]
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, FILETIME, SYSTEMTIME};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, SYSTEMTIME};
 #[cfg(windows)]
 use windows::Win32::Storage::FileSystem::{
     FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
@@ -229,16 +229,21 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
         }
     };
     let mut out = Vec::with_capacity(128);
-    loop {
+    let ended = loop {
         if let Some(e) = from_find_data(&data) {
             out.push(e);
         }
-        if unsafe { FindNextFileW(handle, &mut data) }.is_err() {
-            break;
+        if let Err(e) = unsafe { FindNextFileW(handle, &mut data) } {
+            break e;
         }
-    }
+    };
     unsafe {
         let _ = FindClose(handle);
+    }
+    // 끝까지 읽은 것과 도중에 끊긴 것(NAS 연결이 끊김 등)을 가른다: 끊긴 목록을 다 읽은 것으로 보이고 기억해 두지 않게
+    if ended.code() != ERROR_NO_MORE_FILES.to_hresult() {
+        LAST_LIST_ERROR.set(ended.code().0 as u32 & 0xFFFF);
+        return Err(ended.message());
     }
     Ok(out)
 }

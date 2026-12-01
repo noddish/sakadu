@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ValidateRect};
+use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Controls::HIMAGELIST;
@@ -181,15 +181,20 @@ impl Level {
                 self.gfx.thumb(&key, r, opacity);
             }
         }
-        self.gfx.end();
+        // 그리기 장치를 잃어 이번 그림이 버려졌으면 다시 그리게 한다
+        if self.gfx.end() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
     }
 
     /// 바뀐 것을 바로 그린다 (WM_PAINT를 기다리지 않는다)
     fn paint(&mut self, theme: &Theme) {
-        self.draw(theme);
         unsafe {
             let _ = ValidateRect(Some(self.hwnd), None);
         }
+        self.draw(theme);
     }
 
     fn close(&self) {
@@ -592,7 +597,8 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
     let scale = dpi / 96.0;
     let anchor = match place {
         Place::At(pt, _) => pt,
-        Place::Beside(row, _) => POINT { x: row.right, y: row.top },
+        // 줄의 오른쪽 끝은 그 줄 바깥이다 (모니터 오른쪽 끝에 붙은 메뉴면 모니터 밖으로 잡혀 하위 메뉴가 화면 밖에 뜬다)
+        Place::Beside(row, _) => POINT { x: row.right - 1, y: row.top },
     };
     let work = work_area(anchor);
     let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);

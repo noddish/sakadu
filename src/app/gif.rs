@@ -26,7 +26,8 @@ pub(super) struct GifPlay {
 impl App {
     /// 움직여도 되는 때: 창이 앞에 있고 보인다
     fn gif_may_play(&self) -> bool {
-        self.window_active && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
+        // 설정 화면이 덮고 있으면 보이지 않는 gif 때문에 설정 화면 전체를 프레임마다 다시 그리게 된다
+        self.window_active && self.settings.is_none() && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
     }
 
     /// 그리기 전에: 보이는 gif가 바뀌었으면 읽기 시작하고, 사라졌으면 버린다. 멈춰 있다가 다시 움직여도 되면 이어 간다

@@ -455,6 +455,8 @@ pub struct App {
     /// 지금 결과가 온 뒤에 읽은 경로 (여기 없는 보이는 줄은 다시 읽는다)
     pal_meta_fresh: HashSet<String>,
     pal_meta_busy: bool,
+    /// 결과가 새로 올 때마다 늘린다: 그 전에 보낸 날짜·크기 읽기가 늦게 와도 새 결과를 막거나 "최신"으로 적지 않게
+    pal_meta_round: u64,
     /// 늦게 도착한 이전 검색 결과를 버리기 위한 순번
     pal_seq: u64,
     /// 보이는 결과가 지금 검색어의 것인지, 결과보다 먼저 누른 Enter
@@ -994,6 +996,7 @@ impl App {
             pal_meta: HashMap::new(),
             pal_meta_fresh: HashSet::new(),
             pal_meta_busy: false,
+            pal_meta_round: 0,
             pal_seq: 0,
             pal_gate: PalGate::default(),
             undo: Vec::new(),

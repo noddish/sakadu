@@ -118,6 +118,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with_app(|a| a.on_dpi((wp.0 & 0xFFFF) as f32));
                 let rc = &*(lp.0 as *const RECT);
                 let _ = SetWindowPos(hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                with_app(|a| a.refit_client());
                 return LRESULT(0);
             }
             // 제목 줄 없애기: 위쪽 비클라이언트 영역을 클라이언트로 돌린다 (양옆·아래 크기 조절 테두리는 그대로).
@@ -158,6 +159,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if cds.dwData == app::COPYDATA_OPEN {
                     let units = if cds.lpData.is_null() { &[][..] } else { std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2) };
                     let path = String::from_utf16_lossy(units);
+                    // 경로를 받아 두었으니 보낸 쪽을 먼저 풀어 준다. 붙잡고 있으면 5초 뒤 보낸 쪽이 실패로 보고 탐색기를 대신 띄우고,
+                    // 그동안 밖으로 나가는 COM 호출도 막힌다
+                    let _ = ReplyMessage(LRESULT(1));
                     bring_to_front(hwnd);
                     with_app(|a| a.open_external((!path.is_empty()).then_some(path)));
                     run_deferred(hwnd);

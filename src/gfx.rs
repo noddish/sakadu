@@ -431,14 +431,18 @@ impl Gfx {
         true
     }
 
-    pub fn end(&mut self) {
-        if let Some(rt) = &self.rt {
-            if let Err(e) = unsafe { rt.EndDraw(None, None) } {
-                if e.code() == D2DERR_RECREATE_TARGET {
-                    self.discard();
-                }
-            }
+    /// 그리기를 마친다. 그리기 장치를 잃어(그래픽 드라이버 재시작 등) 이번 그림이 버려졌으면 true:
+    /// 부른 쪽이 창을 다시 그리게 해야 한다 (이미 BeginPaint로 그린 것으로 쳐져 그대로 두면 옛 그림이 남는다)
+    #[must_use]
+    pub fn end(&mut self) -> bool {
+        if let Some(rt) = &self.rt
+            && let Err(e) = unsafe { rt.EndDraw(None, None) }
+            && e.code() == D2DERR_RECREATE_TARGET
+        {
+            self.discard();
+            return true;
         }
+        false
     }
 
     pub fn discard(&mut self) {

@@ -122,7 +122,10 @@ impl App {
                         self.pal_ready_timer();
                     } else if id == TIMER_SEARCH || id == palette::TIMER_SEARCH_AGAIN {
                         let _ = KillTimer(Some(hwnd), id);
-                        self.pal_run_query();
+                        // 패널을 닫은 뒤에 남은 타이머로 찾으면 결과는 버려지면서, 추가 폴더를 읽는 동안 0.3초마다 다시 찾는다
+                        if self.pal_shown() {
+                            self.pal_run_query();
+                        }
                     } else if id == TIMER_PREVIEW {
                         self.start_preview();
                     } else if id == preview_card::TIMER_CARD {
@@ -136,7 +139,8 @@ impl App {
                         self.invalidate();
                     } else if id == TIMER_LOADING {
                         // 읽는 중인 탭이 남아 있는 동안만 다시 그려 "불러오는 중…"을 띄운다
-                        let busy = (0..self.layout.count()).any(|p| self.panes[p].tab().loading_since.is_some());
+                        // 끊긴 네트워크 탭은 로딩 막대를 그리지 않는다: 10초마다 다시 읽는 동안 아무것도 안 바뀌는 화면을 초당 31번 그리지 않게 뺀다
+                        let busy = (0..self.layout.count()).any(|p| self.panes[p].tab().loading_since.is_some() && !self.panes[p].tab().offline);
                         if !busy {
                             let _ = KillTimer(Some(hwnd), id);
                         } else if sidebar::motion_on() {

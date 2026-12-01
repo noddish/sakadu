@@ -258,13 +258,15 @@ impl Tab {
 
     pub fn rebuild_view(&mut self, sort: Sort, show_hidden: bool) {
         let keep = self.view.get(self.cursor).copied();
-        let needle = self.filter.to_lowercase();
+        let keep_anchor = self.view.get(self.anchor).copied();
+        // 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있다: 양쪽을 합친 꼴로 맞춰 비교한다 (loose_key와 같은 규칙)
+        let needle = crate::hangul::compose(&self.filter.to_lowercase()).into_owned();
         let entries = &self.entries;
         let mut view: Vec<u32> = (0..entries.len() as u32)
             .filter(|&i| {
                 let e = &entries[i as usize];
                 (show_hidden || !e.is_hidden())
-                    && (needle.is_empty() || e.name_string().to_lowercase().contains(&needle))
+                    && (needle.is_empty() || crate::hangul::compose(&e.name_string().to_lowercase()).contains(&needle))
             })
             .collect();
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다
@@ -283,7 +285,8 @@ impl Tab {
         }
         self.view = view;
         self.cursor = keep.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(0);
-        self.anchor = self.anchor.min(self.view.len().saturating_sub(1));
+        // 범위 고르기(Shift+방향키)의 기준도 같은 항목을 따라간다: 번호만 남기면 정렬·필터 뒤에 엉뚱한 항목부터 고른다
+        self.anchor = keep_anchor.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(self.cursor);
     }
 
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
@@ -731,6 +734,31 @@ mod tests {
         t.set_entries(vec![with_id("a.txt", 1), with_id(nfd, 2)], Sort::default(), false);
         assert_eq!(t.cursor_entry().map(Entry::name_string).as_deref(), Some(nfd));
         assert_eq!(t.selection_stats().0, 1);
+    }
+
+    /// 빠른 필터: 자모가 나뉜 꼴로 저장된 이름도 합친 꼴로 친 글자로 찾는다
+    #[test]
+    fn quick_filter_matches_a_decomposed_hangul_name() {
+        let nfd = "\u{110C}\u{116E}\u{1100}\u{1161}\u{11AB}\u{1107}\u{1169}\u{1100}\u{1169}.txt";
+        let mut t = Tab::new(1, Location::Dir("/t".into()));
+        t.set_entries(vec![with_id("a.txt", 1), with_id(nfd, 2)], Sort::default(), false);
+        t.filter = "주간".into();
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(t.view.len(), 1);
+    }
+
+    /// 정렬이 바뀌어도 범위 고르기의 기준은 같은 항목에 남는다
+    #[test]
+    fn the_range_anchor_follows_its_item_across_a_resort() {
+        let mut t = Tab::new(1, Location::Dir("/t".into()));
+        t.set_entries(vec![with_id("a.txt", 1), with_id("b.txt", 2), with_id("c.txt", 3)], Sort::default(), false);
+        t.anchor = 0; // a.txt
+        t.cursor = 2; // c.txt
+        let mut desc = Sort::default();
+        desc.desc = !desc.desc;
+        t.rebuild_view(desc, false);
+        assert_eq!(t.entries[t.view[t.anchor] as usize].name_string(), "a.txt");
+        assert_eq!(t.entries[t.view[t.cursor] as usize].name_string(), "c.txt");
     }
 
     /// 성능 측정: QP_BENCH_DIR 폴더를 열거·정렬·필터하는 시간 (cargo test --release -- --ignored --nocapture)

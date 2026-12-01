@@ -35,7 +35,9 @@ impl App {
             self.paint_app_icon();
             self.paint_caption();
             self.paint_tip();
-            self.gfx.end();
+            if self.gfx.end() {
+                self.invalidate();
+            }
             return;
         }
         self.paint_bar();
@@ -76,7 +78,9 @@ impl App {
         self.paint_commands();
         self.paint_tip();
         self.paint_fav_card(&mut missing);
-        self.gfx.end();
+        if self.gfx.end() {
+            self.invalidate();
+        }
         self.request_thumbs(missing);
     }
 
@@ -456,7 +460,7 @@ impl EntryArt<Gfx> for WinArt<'_> {
         }
         let px = (size * g.dpi / 96.0).round() as u32;
         let Some(path) = tab.path_of(e) else { return false };
-        let key = thumb_key(&path, e.modified, px);
+        let key = thumb_key(&path, e.modified, px, false);
         let ok = g.thumb(&key, bx, opacity);
         if !ok && !self.thumb_failed.contains(&key) {
             self.missing.push(crate::thumbs::Request { key, path, px, only_thumb: false });

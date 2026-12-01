@@ -672,15 +672,19 @@ pub const NAME_FIT_SLACK: f32 = 1.0;
 pub fn name_edit_rect(list: R, view: ViewMode, cols: [f32; 3], vi: usize, scroll: f32) -> Option<R> {
     let grid = Grid::of(list, view);
     let it = grid.item(vi, scroll);
+    // 그림 아래 이름 자리: 이름 줄만 보이면 된다. 칸 전체(아주 큰 아이콘은 300px 넘음)가 보이기를 바라면
+    // 작은 칸에서는 늘 보이지 않는 것으로 쳐서, 이름 바꾸기를 시작하자마자 끝내 버린다
+    if let CellKind::Tile(thumb) = grid.cell {
+        let y = it.t + SP_S + thumb + SP_S;
+        let label = R::new((it.l + SP_XS).max(list.l), y, (it.r - SP_S).min(list.r), y + SP_XL);
+        let shown = label.t >= list.t - 1.0 && label.b <= list.b + 1.0 && label.r - label.l >= SP_XL;
+        return shown.then_some(label);
+    }
     if it.t < list.t - 1.0 || it.b > list.b + 1.0 || it.l < list.l - 1.0 || it.r > list.r + 1.0 {
         return None;
     }
     Some(match grid.cell {
-        // 그림 아래 이름 자리
-        CellKind::Tile(thumb) => {
-            let y = it.t + SP_S + thumb + SP_S;
-            R::new(it.l + SP_XS, y, it.r - SP_S, y + SP_XL)
-        }
+        CellKind::Tile(_) => return None, // 위에서 다뤘다
         CellKind::Icon => R::new(it.l + ICON_LABEL_L - SP_XS, it.t + SP_HAIR, it.r - SP_S, it.b - SP_HAIR),
         CellKind::Row => {
             let name = columns(list, cols).name;
@@ -954,6 +958,12 @@ mod tests {
             let r = name_edit_rect(list, view, cols, 0, 0.0).unwrap();
             assert!(r.l >= it.l && r.r <= it.r && r.t > it.t && r.b <= it.b && r.w() > 40.0, "{view:?}: {r:?} in {it:?}");
         }
+        // 아주 큰 아이콘: 칸이 목록보다 커도(작은 칸) 이름 줄이 보이면 상자를 둔다. 이름 줄이 잘리면 없다
+        let small = R::new(0.0, 100.0, 270.0, 400.0);
+        let r = name_edit_rect(small, ViewMode::Huge, cols, 0, 0.0).expect("label visible in a small pane");
+        assert!(r.l >= small.l && r.r <= small.r && r.b <= small.b);
+        let short = R::new(0.0, 100.0, 600.0, 300.0);
+        assert!(name_edit_rect(short, ViewMode::Huge, cols, 0, 0.0).is_none());
     }
 
     /// 긴 이름은 상자를 넓혀 다 보인다: 줄 보기는 오른쪽으로, 그림 아래 이름은 양쪽으로. 목록 밖으로는 나가지 않는다
