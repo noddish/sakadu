@@ -10,6 +10,9 @@ fn main() {
     if target.contains("msvc") {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let manifest = Path::new(&dir).join("app.manifest");
+        // 실행할 때 읽는 DLL(d2d1, dwmapi, dwrite …)은 System32에서만 찾는다. 기본 순서는 실행 파일 폴더가 먼저라,
+        // 받은 폴더에 sakadu.exe와 같은 이름의 가짜 DLL이 함께 있으면 그것을 읽었다 (LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800)
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
         let res = Path::new(&std::env::var("OUT_DIR").unwrap()).join("icons.res");

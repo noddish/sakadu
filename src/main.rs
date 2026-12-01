@@ -332,7 +332,11 @@ fn forward_to_running(existing: HWND, path: &Option<String>) {
         let r = SendMessageTimeoutW(existing, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000, None);
         if r.0 == 0 {
             if let Some(p) = path {
-                windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), w!("explorer.exe"), &windows::core::HSTRING::from(format!("\"{p}\"")), windows::core::PCWSTR::null(), SW_SHOWNORMAL);
+                // 탐색기는 Windows 폴더의 것으로 (이름만 주면 지금 폴더부터 찾는다)
+                let mut dir = [0u16; 260];
+                let n = windows::Win32::System::SystemInformation::GetWindowsDirectoryW(Some(&mut dir)) as usize;
+                let explorer = if n > 0 && n < dir.len() { format!(r"{}\explorer.exe", String::from_utf16_lossy(&dir[..n])) } else { r"C:\Windows\explorer.exe".to_string() };
+                windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &windows::core::HSTRING::from(explorer), &windows::core::HSTRING::from(format!("\"{p}\"")), windows::core::PCWSTR::null(), SW_SHOWNORMAL);
             }
         }
     }
