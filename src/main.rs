@@ -125,10 +125,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // 최대화하면 창이 화면 밖으로 테두리만큼 나가므로 위도 그만큼 안으로 들인다.
             // wParam이 FALSE(창을 만들 때)면 lParam은 RECT 하나, TRUE면 NCCALCSIZE_PARAMS. 둘 다 첫 사각형이 창→클라이언트
             WM_NCCALCSIZE => {
-                let rect = if wp.0 != 0 { &mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0] } else { &mut *(lp.0 as *mut RECT) };
-                let top = rect.top;
+                if lp.0 == 0 {
+                    return DefWindowProcW(hwnd, msg, wp, lp);
+                }
+                // DefWindowProcW가 같은 자리에 쓰므로 &mut 참조를 쥐고 있지 않고 원시 포인터로 읽고 쓴다
+                let rect: *mut RECT = if wp.0 != 0 { &raw mut (*(lp.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0] } else { lp.0 as *mut RECT };
+                let top = (*rect).top;
                 let r = DefWindowProcW(hwnd, msg, wp, lp);
-                rect.top = top + if IsZoomed(hwnd).as_bool() { resize_border(hwnd) } else { 0 };
+                (*rect).top = top + if IsZoomed(hwnd).as_bool() { resize_border(hwnd) } else { 0 };
                 return r;
             }
             WM_NCHITTEST => {

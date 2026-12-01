@@ -286,11 +286,14 @@ fn merged<R: Read + Seek>(src: &mut Src<R>, hd: &Header, palette: Option<&[u8]>,
         }
         // 한 줄이 이보다 길게 묶일 수는 없다 (PackBits는 128바이트마다 1바이트를 더할 뿐이다. 넉넉히 두 배)
         let most = 2 * row_bytes as u64 + 2;
+        // 이보다 짧을 수도 없다: 한 묶음(2바이트 이상)이 많아야 128바이트를 만든다. 길이를 0으로 적은 작은 파일이
+        // 그림 전체 크기의 버퍼를 잡게 하지 않는다
+        let least = 2 * (row_bytes as u64).div_ceil(128);
         for _ in 0..used {
             for y in 0..h {
                 let n = if hd.psb { u64::from(src.u32()?) } else { u64::from(src.u16()?) };
                 if y.is_multiple_of(k) {
-                    if n > most {
+                    if n > most || n < least {
                         return None;
                     }
                     rows.push((at, n));
@@ -804,6 +807,21 @@ mod tests {
         for cut in image..file.len() {
             assert_eq!(open(&file[..cut], 100), None, "cut at {cut}");
         }
+    }
+
+    /// 줄 길이를 모두 0으로 적은 작은 파일은 그림 크기만큼의 버퍼를 잡지 않고 거절한다
+    #[test]
+    fn rle_rows_claiming_zero_bytes_are_refused() {
+        let (w, h) = (400u32, 300u32);
+        let mut d = doc(RGB, 8, w, h, planes8(w as usize, h as usize, |_, _| [1, 2, 3]));
+        d.compression = 1;
+        let (mut file, image) = build_parts(&d);
+        assert!(matches!(open(&file, 4096), Some(Picture::Pixels { .. })));
+        let table = image + 2;
+        let rows = 3 * h as usize;
+        file.truncate(table + rows * 2);
+        file[table..].fill(0);
+        assert_eq!(open(&file, 4096), None);
     }
 
     #[test]

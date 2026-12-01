@@ -13,7 +13,7 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::Win32::UI::Controls::HIMAGELIST;
@@ -1049,6 +1049,11 @@ pub fn clipboard_has_files() -> bool {
 pub fn hdrop_paths(obj: &IDataObject) -> Option<Vec<String>> {
     unsafe {
         let mut med = obj.GetData(&hdrop_format()).ok()?;
+        // 청한 대로 HGLOBAL로 왔는지 본다 (다른 꼴이면 공용체의 다른 칸을 핸들로 읽게 된다)
+        if med.tymed != TYMED_HGLOBAL.0 as u32 {
+            ReleaseStgMedium(&mut med);
+            return None;
+        }
         let hdrop = HDROP(med.u.hGlobal.0);
         let count = DragQueryFileW(hdrop, u32::MAX, None);
         let mut paths = Vec::with_capacity(count as usize);
@@ -1105,9 +1110,13 @@ pub fn clipboard_files() -> Option<(Vec<String>, bool)> {
         fmt.cfFormat = RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16;
         let is_move = match obj.GetData(&fmt) {
             Ok(mut m) => {
-                let p = GlobalLock(m.u.hGlobal) as *const u32;
-                let v = if p.is_null() { 0 } else { *p };
-                let _ = GlobalUnlock(m.u.hGlobal);
+                // HGLOBAL로 왔고 4바이트가 있을 때만 읽는다
+                let ok = m.tymed == TYMED_HGLOBAL.0 as u32 && GlobalSize(m.u.hGlobal) >= 4;
+                let p = if ok { GlobalLock(m.u.hGlobal) as *const u32 } else { std::ptr::null() };
+                let v = if p.is_null() { 0 } else { p.read_unaligned() };
+                if !p.is_null() {
+                    let _ = GlobalUnlock(m.u.hGlobal);
+                }
                 ReleaseStgMedium(&mut m);
                 v & DROPEFFECT_MOVE.0 != 0
             }
@@ -1221,7 +1230,9 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
             if p.is_null() {
                 return None;
             }
-            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            // 다른 앱이 끝의 NUL 없이 넣은 글도 있을 수 있다: 할당 크기 안에서만 찾는다
+            let cap = GlobalSize(HGLOBAL(h.0)) / 2;
+            let len = (0..cap).take_while(|&i| *p.add(i) != 0).count();
             let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
             let _ = GlobalUnlock(HGLOBAL(h.0));
             Some(s)
