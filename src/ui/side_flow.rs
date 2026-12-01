@@ -260,10 +260,88 @@ pub fn paint_drag_card(g: &impl Canvas, t: &Theme, r: R) {
     g.stroke_round(r.inset(0.5, 0.5), R_ROW, if t.high_contrast { t.focus } else { t.border }, 1.0);
 }
 
+/// 한 줄로 늘어선 것(탭 칩, 레일의 공간 아이콘)을 끌 때 보일 자리.
+/// sizes: 늘어선 차례대로 각 크기 (0이면 가려진 것이라 자리를 차지하지 않는다), origin: 첫 것이 놓이는 자리, gap: 사이 간격.
+/// skip: 이 줄에서 끌어낸 것 (자리를 비우고 나머지가 당겨진다). drop: 카드 가운데와 크기 (이 줄에 놓으려는 것: 그만큼 빈다)
+pub struct StripPlan {
+    /// 각 자리의 시작 (skip과 가려진 것은 None)
+    pub targets: Vec<Option<f32>>,
+    /// 놓을 자리 (원래 차례의 번호: 그 앞에 넣는다. 끝이면 sizes.len())
+    pub insert: usize,
+    /// 마지막 것 다음 자리 (그 뒤에 오는 단추를 놓을 곳)
+    pub end: f32,
+}
+
+pub fn strip_plan(sizes: &[f32], origin: f32, gap: f32, skip: Option<usize>, drop: Option<(f32, f32)>) -> StripPlan {
+    let others: Vec<usize> = (0..sizes.len()).filter(|&i| Some(i) != skip && sizes[i] > 0.0).collect();
+    // 빈자리 차례: 당겨 놓은 자리에서 가운데가 카드 가운데보다 앞에 있는 것의 수
+    let k = match drop {
+        Some((center, _)) => {
+            let mut x = origin;
+            let mut k = 0;
+            for &i in &others {
+                if x + sizes[i] / 2.0 < center {
+                    k += 1;
+                }
+                x += sizes[i] + gap;
+            }
+            Some(k)
+        }
+        None => None,
+    };
+    let mut targets = vec![None; sizes.len()];
+    let mut x = origin;
+    for (n, &i) in others.iter().enumerate() {
+        if let (Some(k), Some((_, w))) = (k, drop)
+            && n == k
+        {
+            x += w + gap;
+        }
+        targets[i] = Some(x);
+        x += sizes[i] + gap;
+    }
+    // 맨 뒤에 비운 자리도 끝에 넣는다
+    if let (Some(k), Some((_, w))) = (k, drop)
+        && k == others.len()
+    {
+        x += w + gap;
+    }
+    let insert = match k {
+        Some(k) => others.get(k).copied().unwrap_or(sizes.len()),
+        None => sizes.len(),
+    };
+    StripPlan { targets, insert, end: x }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::favorites::{Favorite, Group};
+
+    /// 줄로 늘어선 것: 끌어낸 것은 자리를 비우고, 놓으려는 자리에는 카드만큼 빈다
+    #[test]
+    fn strip_plan_closes_the_hole_and_opens_a_gap() {
+        // 너비 40·60·50, 간격 4, 첫 자리 10
+        let sizes = [40.0, 60.0, 50.0];
+        let p = strip_plan(&sizes, 10.0, 4.0, None, None);
+        assert_eq!(p.targets, [Some(10.0), Some(54.0), Some(118.0)]);
+        // 0번을 끌어냄 (다른 줄로): 나머지가 당겨진다
+        let p = strip_plan(&sizes, 10.0, 4.0, Some(0), None);
+        assert_eq!(p.targets, [None, Some(10.0), Some(74.0)]);
+        // 0번을 끌어 1·2번 사이에 (카드 가운데 80): 1번은 앞으로, 2번 앞에 40만큼 빈다. 놓을 곳은 2번 앞
+        let p = strip_plan(&sizes, 10.0, 4.0, Some(0), Some((80.0, 40.0)));
+        assert_eq!(p.targets, [None, Some(10.0), Some(118.0)]);
+        assert_eq!(p.insert, 2);
+        // 맨 뒤로
+        let p = strip_plan(&sizes, 10.0, 4.0, Some(0), Some((500.0, 40.0)));
+        assert_eq!(p.insert, 3);
+        // 다른 줄에서 온 것: 맨 앞에 30만큼
+        let p = strip_plan(&sizes, 10.0, 4.0, None, Some((0.0, 30.0)));
+        assert_eq!((p.targets[0], p.insert), (Some(44.0), 0));
+        // 가려진 것(크기 0)은 자리를 차지하지 않는다
+        let p = strip_plan(&[40.0, 0.0, 50.0], 0.0, 4.0, None, None);
+        assert_eq!(p.targets, [Some(0.0), None, Some(44.0)]);
+    }
 
     const H: f32 = 28.0;
 

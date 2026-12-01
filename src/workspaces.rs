@@ -108,6 +108,18 @@ impl Workspaces {
         }
     }
 
+    /// 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리). 지금 공간은 같은 공간을 따라간다. 옮겼으면 true
+    pub fn move_space(&mut self, from: usize, to: usize) -> bool {
+        let n = self.list.len();
+        if from >= n || to >= n || from == to {
+            return false;
+        }
+        let w = self.list.remove(from);
+        self.list.insert(to, w);
+        self.current = self.current.map(|c| moved_index(c, from, to));
+        true
+    }
+
     /// 겹치지 않는 이름. 같은 이름이 있으면 뒤에 " 2", " 3"…을 붙인다. skip은 이름을 바꾸는 그 작업 공간
     pub fn unique_name(&self, base: &str, skip: Option<usize>) -> String {
         let taken = |n: &str| self.list.iter().enumerate().any(|(i, w)| Some(i) != skip && w.name.eq_ignore_ascii_case(n));
@@ -127,6 +139,19 @@ impl Workspaces {
 }
 
 /// 이름으로 쓸 수 있게: 앞뒤 공백·줄바꿈을 없애고 길이를 줄인다. 비면 빈 문자열
+// 목록에서 from을 빼 to에 넣었을 때 원래 i번이 가는 자리
+pub fn moved_index(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < i && i <= to {
+        i - 1
+    } else if to <= i && i < from {
+        i + 1
+    } else {
+        i
+    }
+}
+
 pub fn clean_name(s: &str) -> String {
     let one_line: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     one_line.trim().chars().take(NAME_MAX).collect::<String>().trim_end().to_string()
@@ -248,6 +273,31 @@ pub fn summary(s: &Session) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 공간을 끌어 옮기면 순서가 바뀌고, 지금 공간은 같은 공간을 따라간다
+    #[test]
+    fn moving_a_space_keeps_the_current_one() {
+        let mut w = Workspaces::default();
+        for n in ["A", "B", "C", "D"] {
+            w.list.push(Workspace::new(n.to_string(), state(0, &["C:\\"], "", "", None)));
+        }
+        w.current = Some(1); // B
+        assert!(w.move_space(0, 2)); // A를 C 뒤로
+        assert_eq!(w.list.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["B", "C", "A", "D"]);
+        assert_eq!(w.current_name(), Some("B"));
+        assert!(w.move_space(3, 0)); // D를 맨 앞으로
+        assert_eq!(w.list.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["D", "B", "C", "A"]);
+        assert_eq!(w.current_name(), Some("B"));
+        assert!(w.move_space(1, 3)); // 지금 공간(B)을 맨 뒤로
+        assert_eq!(w.current_name(), Some("B"));
+        assert!(!w.move_space(1, 1) && !w.move_space(9, 0));
+        for (from, to) in [(0, 3), (3, 0), (1, 2), (2, 1)] {
+            let order: Vec<usize> = (0..4).map(|i| moved_index(i, from, to)).collect();
+            let mut sorted = order.clone();
+            sorted.sort();
+            assert_eq!(sorted, [0, 1, 2, 3], "{from}->{to}: {order:?}");
+        }
+    }
 
     fn state(layout: u8, tabs: &[&str], side: &str, query: &str, pin: Option<&str>) -> Session {
         let mut s = session::parse(&format!("{}\nlayout={layout}\npane=active:0\n{}", session::HEADER, tabs.iter().map(|t| format!("tab={t}")).collect::<Vec<_>>().join("\n"))).unwrap();

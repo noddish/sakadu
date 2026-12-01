@@ -41,6 +41,7 @@ mod view_menu;
 mod caption;
 mod sidebar;
 mod side_flow;
+mod strip_drag;
 mod start;
 mod workspace_ui;
 mod commands;
@@ -222,8 +223,12 @@ enum Drag {
     SideW { start_x: f32, start_w: f32 },
     /// 탭을 눌렀다. 조금 움직이면 TabMove
     TabPress { pane: usize, tab: usize, x: f32, y: f32 },
-    /// 탭을 끄는 중. (x, y)는 지금 포인터 위치
-    TabMove { pane: usize, tab: usize, x: f32, y: f32 },
+    /// 탭을 끄는 중. (x, y)는 지금 포인터 위치, (gx, gy)는 칩에서 잡은 자리 (칩 왼쪽 위에서)
+    TabMove { pane: usize, tab: usize, x: f32, y: f32, gx: f32, gy: f32 },
+    /// 레일의 공간 아이콘을 눌렀다. 조금 움직이면 RailMove, 그대로 떼면 누른 것 (공간 바꾸기·패널 여닫기)
+    RailPress { index: usize, x: f32, y: f32 },
+    /// 레일의 공간 아이콘을 끌어 순서를 바꾸는 중. grab은 아이콘에서 잡은 자리 (레일 방향)
+    RailMove { from: usize, x: f32, y: f32, grab: f32 },
     /// 빈 곳이나 자세히 보기의 이름 칸 밖을 눌렀다. 조금 움직이면 Marquee. additive는 Ctrl
     MarqueeArm { pane: usize, x: f32, y: f32, additive: bool },
     /// 네모 상자로 고르는 중. (x0, y0)는 시작점(스크롤 방향 좌표는 스크롤 0 기준), (x, y)는 지금 포인터
@@ -497,6 +502,9 @@ pub struct App {
     stale: [bool; 4],
     /// 사이드바 줄이 미끄러지는 움직임 (side_flow.rs)
     side_flow: side_flow::SideFlow,
+    /// 칸마다 탭 칩의 움직임, 레일 아이콘의 움직임 (strip_drag.rs)
+    tab_flows: Vec<side_flow::SideFlow>,
+    rail_flow: side_flow::SideFlow,
     /// 떠난 작업 공간(번호)의 칸·탭. 돌아오면 읽어 둔 목록을 바로 보인다 (앱을 닫으면 사라진다)
     ws_panes: HashMap<usize, Vec<Pane>>,
     /// 폴더 변경 알림으로 다시 읽기를 걸어 둔 칸, 마지막으로 알림 때문에 다시 읽은 때 (첫 알림은 바로, 이어지는 알림은 묶는다)
@@ -1018,6 +1026,8 @@ impl App {
             tray: None,
             stale: [false; 4],
             side_flow: Default::default(),
+            tab_flows: Vec::new(),
+            rail_flow: Default::default(),
             ws_panes: HashMap::new(),
             notify_pending: [false; 4],
             notify_read: [None; 4],

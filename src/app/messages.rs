@@ -354,13 +354,27 @@ impl App {
                 self.after_resize_drag();
             }
             Drag::TabPress { pane, tab, x: x0, y: y0 } => {
-                if (x - x0).abs() > 6.0 || (y - y0).abs() > 6.0 {
-                    self.drag = Drag::TabMove { pane, tab, x, y };
+                if (x - x0).abs() > strip_drag::DRAG_START || (y - y0).abs() > strip_drag::DRAG_START {
+                    // 칩에서 잡은 자리: 떠오른 칩이 그 자리를 마우스 밑에 두고 따라온다
+                    let tr = self.pane_rects().into_iter().find(|(q, _)| *q == pane).and_then(|(_, r)| self.chips(pane, &geom(r)).0.get(tab).copied());
+                    let (gx, gy) = tr.map_or((0.0, 0.0), |tr| (x0 - tr.l, y0 - tr.t));
+                    self.drag = Drag::TabMove { pane, tab, x, y, gx, gy };
                     self.invalidate();
                 }
             }
-            Drag::TabMove { pane, tab, .. } => {
-                self.drag = Drag::TabMove { pane, tab, x, y };
+            Drag::TabMove { pane, tab, gx, gy, .. } => {
+                self.drag = Drag::TabMove { pane, tab, x, y, gx, gy };
+                self.invalidate();
+            }
+            Drag::RailPress { index, x: x0, y: y0 } => {
+                if (x - x0).abs() > strip_drag::DRAG_START || (y - y0).abs() > strip_drag::DRAG_START {
+                    let grab = self.rail_grab(index, x0, y0);
+                    self.drag = Drag::RailMove { from: index, x, y, grab };
+                    self.invalidate();
+                }
+            }
+            Drag::RailMove { from, grab, .. } => {
+                self.drag = Drag::RailMove { from, x, y, grab };
                 self.invalidate();
             }
             Drag::MarqueeArm { pane, x: x0, y: y0, additive } => {
@@ -564,7 +578,8 @@ impl App {
             Hit::PreviewPin => self.toggle_preview_pin(),
             Hit::PreviewOpen => self.preview_open(),
             Hit::SettingsButton => self.toggle_settings(settings_ui::Page::General),
-            Hit::Rail(i) => self.rail_click(i),
+            // 떼면 누른 것, 끌면 순서 바꾸기 (release_press)
+            Hit::Rail(i) => capture(self, Drag::RailPress { index: i, x, y }),
             Hit::RailAdd => self.new_workspace(),
             Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
@@ -717,10 +732,11 @@ impl App {
         if let Drag::Press { pane, vi, select_on_up: true, .. } = self.drag {
             self.panes[pane].tab_mut().select_only(vi);
         }
-        if let Drag::TabMove { pane, tab, x, y } = self.drag {
-            if let Some((q, at)) = self.tab_drop_target(x, y) {
-                self.move_tab(pane, tab, q, at);
-            }
+        match self.drag {
+            Drag::TabMove { .. } => self.drop_tab(),
+            Drag::RailMove { .. } => self.drop_rail(),
+            Drag::RailPress { index, .. } => self.rail_click(index),
+            _ => {}
         }
         if !matches!(self.drag, Drag::None) {
             self.drag = Drag::None;

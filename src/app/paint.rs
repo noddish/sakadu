@@ -71,6 +71,8 @@ impl App {
             let cx = (r.l + r.r) / 2.0;
             self.gfx.fill_round(R::new(cx - 1.5, r.t + 8.0, cx + 1.5, r.b - 8.0), 1.5, t.focus);
         }
+        // 끄는 탭 칩은 모든 칸과 패널 위에 떠서 따라온다
+        self.paint_tab_card();
         if self.view_menu.is_some() {
             self.paint_view_menu();
         }
@@ -291,13 +293,10 @@ impl App {
         // 키보드가 사이드바 즐겨찾기에 있으면 칸의 포커스 테두리는 그리지 않는다 (포커스 표시는 한 곳에만)
         let keyboard_here = active && !self.fav_focus;
         let thumb_drag = matches!(self.drag, Drag::Thumb { pane, .. } if pane == p);
-        // 끌고 있는 탭: (그 탭이 있던 칸, 탭), 놓을 곳 (칸, 위치)
-        let (dragged_tab, tab_drop) = match self.drag {
-            Drag::TabMove { pane, tab, x, y } => (Some((pane, tab)), self.tab_drop_target(x, y)),
-            _ => (None, None),
-        };
+        // 끌고 있는 탭: 떠오른 칩과 놓을 곳 (strip_drag.rs)
+        let tab_drag = self.tab_drag();
         // 끌어 놓을 대상: 다른 칸에서 끌어 온 탭이나 파일을 이 칸에, 또는 이 칸의 줄(폴더)에
-        let tab_target = tab_drop.is_some_and(|(q, _)| q == p) && dragged_tab.is_some_and(|(from, _)| from != p);
+        let tab_target = tab_drag.as_ref().is_some_and(|d| d.from != p && d.to.is_some_and(|(q, _)| q == p));
         let drop_on_pane = tab_target || matches!(self.drop_hover, Some((dp, None)) if dp == p);
         let drop_row = match self.drop_hover {
             Some((dp, Some(vi))) if dp == p => Some(vi),
@@ -319,6 +318,8 @@ impl App {
         };
         let g = geom(r);
         let (tabs, add) = self.chips(p, &g);
+        // 끄는 동안 빈자리를 만들고, 자리가 바뀐 칩은 미끄러져 간다 (끄는 칩은 따로 떠서 그린다)
+        let (tabs, add) = self.shown_chips(p, &tabs, add, tab_drag.as_ref());
         let count_text = self.head_count_text(p);
         let count_rect = self.head_right_rect(p, &g);
         // 팝업이 열려 있으면 입력 상자(자식 창)는 화면 밖에 있으니 필터 글자를 직접 그린다
@@ -376,8 +377,8 @@ impl App {
             address: edit_mode == EditMode::Address(p),
             address_text: None,
             rename_box,
-            dragged_tab: dragged_tab.filter(|(q, _)| *q == p).map(|(_, i)| i),
-            tab_drop: tab_drop.filter(|(q, _)| *q == p).map(|(_, at)| at),
+            dragged_tab: None,
+            tab_drop: None,
             drop_on_pane,
             drop_row,
             marquee,

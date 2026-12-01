@@ -12,7 +12,7 @@
 use super::side_flow::{DropPlan, DropTo};
 use super::*;
 use crate::favorites::Row;
-use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, rail_geom, rail_image_rect};
+use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, paint_rail_lifted, rail_geom, rail_image_rect};
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
 
@@ -851,8 +851,10 @@ impl App {
     /// 작업 공간 레일: 공간 아이콘(지금 공간은 공간 색으로 채운다. 고른 그림이 있으면 그 그림), 새 공간(+), 끝의 설정
     pub(super) fn paint_bar(&mut self) {
         let t = self.theme;
+        // 끄는 동안 빈자리를 만들고 자리가 바뀐 아이콘은 미끄러져 간다. 끄는 아이콘은 따로 떠서 그린다 (strip_drag.rs)
+        let layout_geom = self.rail();
+        let (rail, rail_drag) = self.shown_rail(&layout_geom);
         let g = &self.gfx;
-        let rail = self.rail();
         if t.high_contrast {
             // 레일과 나머지 사이의 경계선 (왼쪽 레일은 앱 아이콘 옆까지 올라간다)
             let s = rail.rect;
@@ -889,11 +891,23 @@ impl App {
         };
         // 파일을 끌어 지금 공간 아이콘 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다
         let drop = (self.side_drop == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
-        paint_rail(g, &t, &RailScene { geom: &rail, spaces: &spaces, current, hover, drop });
+        let scene = RailScene { geom: &rail, spaces: &spaces, current, hover, drop };
+        paint_rail(g, &t, &scene);
         // 고른 그림은 단추판 위, 판 둘레가 남는 자리에 (미리 풀어 둔 픽셀로 그린다)
         for (i, r) in &rail.spaces {
-            let Some((id, (w, h, pixels))) = self.workspaces.list.get(*i).and_then(|ws| self.ws_icons.get_key_value(&ws.icon)) else { continue };
-            self.gfx.image(&format!("wsicon:{id}:{w}x{h}"), *w, *h, pixels, rail_image_rect(*r));
+            self.paint_ws_icon(*i, *r);
+        }
+        // 끄는 아이콘: 그림자를 깔고 다른 아이콘 위에
+        if let Some(d) = &rail_drag {
+            paint_rail_lifted(&self.gfx, &t, &scene, d.from, d.card);
+            self.paint_ws_icon(d.from, d.card);
+        }
+    }
+
+    /// 공간 i의 고른 그림 (있으면). 단추판 위, 판 둘레가 남는 자리에 미리 풀어 둔 픽셀로 그린다
+    fn paint_ws_icon(&mut self, i: usize, r: R) {
+        if let Some((id, (w, h, pixels))) = self.workspaces.list.get(i).and_then(|ws| self.ws_icons.get_key_value(&ws.icon)) {
+            self.gfx.image(&format!("wsicon:{id}:{w}x{h}"), *w, *h, pixels, rail_image_rect(r));
         }
     }
 
