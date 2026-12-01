@@ -85,7 +85,7 @@ pub const LOADING_NOTE_MS: u64 = 300;
 /// 압축 파일 안에서 바꾸는 일(이름 바꾸기, 새 폴더, 휴지통, 잘라내기, 붙여넣기·놓기)을 막을 때의 알림 (Windows와 같은 글)
 pub const READ_ONLY: &str = "압축 파일 안은 읽기만 해요 · 꺼내려면 복사해서 다른 폴더에 붙여넣으세요";
 /// 압축 파일 안의 항목을 열거나 복사·끌어 내려고 임시 폴더에 꺼내는 동안
-pub const EXTRACTING: &str = "압축 파일에서 꺼내는 중…";
+pub const EXTRACTING: &str = "압축 파일에서 꺼내는 중… · Esc로 그만둬요";
 /// 압축 파일 안에서 훑어보기를 누르면 (디스크에 없는 파일이라 훑어보기 창이 보일 수 없다)
 const NO_LOOK: &str = "압축 파일 안은 훑어볼 수 없어요 · ⌘↓로 열면 꺼내서 열어요";
 
@@ -1218,6 +1218,8 @@ pub struct App {
     watched: Vec<String>,
     /// 맡기고 아직 결과를 받지 못한 파일 작업의 수
     ops_running: usize,
+    /// 맡겨서 아직 끝나지 않은 압축 파일 꺼내기의 수 (Esc로 그만둘 수 있다)
+    extracting: usize,
     /// 되돌리기 기록: 이름 바꾸기, 새 폴더, 휴지통 (⌘Z)
     undos: UndoStack,
     /// 목록 메뉴를 열 때 적어 둔 대상
@@ -1390,6 +1392,7 @@ impl App {
             held: Vec::new(),
             watched: Vec::new(),
             ops_running: 0,
+            extracting: 0,
             undos: UndoStack::default(),
             list_target: None,
             reveal_files: Vec::new(),
@@ -2161,7 +2164,13 @@ impl App {
     fn extract_then(&mut self, p: usize, archive: String, items: Vec<String>, then: Then) -> u64 {
         let tab = self.panes[p].tab().id;
         self.flash = Some((p, EXTRACTING.to_string()));
+        self.extracting += 1;
         self.push_op(tab, Job::Extract { archive, items, then })
+    }
+
+    /// 꺼내고 있는 것과 기다리는 꺼내기를 그만둔다 (Esc). 꺼내던 임시 폴더는 치워지고, 끝나면 알린다
+    pub fn cancel_extract(&mut self) {
+        crate::archive::cancel();
     }
 
     /// 칸 p의 폴더에 새 폴더를 만든다 (⇧⌘N, 도구 막대). 만든 뒤 그 줄에서 이름을 바로 고칠 수 있다
@@ -2787,9 +2796,18 @@ impl App {
             self.flash = None;
         }
         let dragging = self.drag_wait.take_if(|seq| *seq == op.seq).is_some();
+        // 맡긴 꺼내기가 다 끝났다: Esc로 그만두라던 표시를 내린다 (다음 꺼내기는 그대로 한다)
+        self.extracting = self.extracting.saturating_sub(1);
+        if self.extracting == 0 {
+            crate::archive::reset_cancel();
+        }
         let paths = match result {
             Ok(Done::Extracted { paths }) => paths,
             Ok(_) => return,
+            Err(Fail::Other(msg)) if msg == crate::archive::CANCELLED => {
+                self.flash = Some((p, msg));
+                return;
+            }
             Err(fail) => {
                 let why = match fail {
                     Fail::Other(msg) => msg,
@@ -5312,8 +5330,9 @@ impl App {
             // ⌘Y는 카드와 상관없이 훑어보기를 열고 닫는다 (Finder와 같다)
             (Key::Char(' '), false, false, false) if !self.look_open && self.card().is_some() => self.toggle_card_large(),
             (Key::Char(' '), false, false, false) | (Key::Char('y'), true, false, false) => return self.toggle_look(),
-            // Esc: 복사 중이면 그만두고, 아니면 고른 것을 푼다
+            // Esc: 복사 중이면 그만두고, 압축 파일에서 꺼내는 중이면 그만두고, 아니면 고른 것을 푼다
             (Key::Esc, false, false, false) if self.batch.is_some() => self.cancel_copy(),
+            (Key::Esc, false, false, false) if self.extracting > 0 => self.cancel_extract(),
             (Key::Esc, false, false, false) => self.clear_selection(),
             _ => return false,
         }
