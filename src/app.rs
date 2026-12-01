@@ -315,6 +315,8 @@ pub enum Deferred {
     Settings { ctl: settings_ui::Ctl, index: usize, pt: POINT },
     /// 검색 결과 오른쪽 버튼 메뉴
     PalMenu { pt: POINT },
+    /// 검색창의 "검색 서비스 설치": 등록돼 있지만 멈춘 서비스도 다시 설치한다 (설정의 설치·제거 단추와 달리 지우지 않는다)
+    InstallService,
     /// 새 탭 시작 화면 항목의 메뉴. 위치는 메뉴를 열 때 정해 둔다
     StartMenu { pane: usize, item: start::StartItem, loc: Location, pt: POINT },
     /// 작업 공간 목록 메뉴 (레일의 + 를 우클릭: 모든 작업 공간·새로 만들기·이름 바꾸기·지우기)
