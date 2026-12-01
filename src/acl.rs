@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::*;
-use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
+};
 use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 use windows::core::{BOOL, HSTRING};
@@ -99,9 +102,14 @@ fn push_groups(out: &mut Vec<u8>, token: HANDLE, class: TOKEN_INFORMATION_CLASS)
         return;
     };
     unsafe {
-        let g = &*(buf.as_ptr() as *const TOKEN_GROUPS);
-        out.extend_from_slice(&g.GroupCount.to_le_bytes());
-        for sa in std::slice::from_raw_parts(g.Groups.as_ptr(), g.GroupCount as usize) {
+        // TOKEN_GROUPS는 Groups가 [_; 1]로 선언돼 있지만 실제 길이는 GroupCount다 (0이면 버퍼가 구조체보다 짧다).
+        // 구조체 전체를 가리키는 참조를 만들지 않고 원시 포인터로 센 수만큼만 읽는다
+        let g = buf.as_ptr() as *const TOKEN_GROUPS;
+        let count = (*g).GroupCount;
+        out.extend_from_slice(&count.to_le_bytes());
+        let first = std::ptr::addr_of!((*g).Groups) as *const SID_AND_ATTRIBUTES;
+        for k in 0..count as usize {
+            let sa = first.add(k).read();
             push_sid(out, sa.Sid, sa.Attributes);
         }
     }
@@ -282,7 +290,8 @@ fn folders_under(vol: &Volume, dirs: &[u32]) -> Vec<u32> {
             *m = YES;
         }
     }
-    let mut out = Vec::new();
+    // 바뀐 폴더 자신은 늘 넣는다: 드라이브 맨 위(ROOT_RECORD)처럼 폴더 칸으로 잡히지 않은 것도 판정을 지워야 한다
+    let mut out: Vec<u32> = dirs.iter().copied().filter(|&d| (d as usize) < n && !vol.is_dir_slot(d as usize)).collect();
     let mut path = Vec::new();
     for i in 0..n {
         if !vol.is_dir_slot(i) {
@@ -290,6 +299,7 @@ fn folders_under(vol: &Volume, dirs: &[u32]) -> Vec<u32> {
         }
         path.clear();
         let mut cur = i as u32;
+        let mut too_deep = false;
         let answer = loop {
             match memo.get(cur as usize).copied() {
                 Some(YES) => break YES,
@@ -297,7 +307,11 @@ fn folders_under(vol: &Volume, dirs: &[u32]) -> Vec<u32> {
                 _ => {}
             }
             path.push(cur);
-            if cur == ROOT_RECORD || path.len() > 512 {
+            if cur == ROOT_RECORD {
+                break NO;
+            }
+            if path.len() > 512 {
+                too_deep = true;
                 break NO;
             }
             match vol.parent_of(cur) {
@@ -305,9 +319,13 @@ fn folders_under(vol: &Volume, dirs: &[u32]) -> Vec<u32> {
                 None => break NO,
             }
         };
-        for &c in &path {
-            if let Some(m) = memo.get_mut(c as usize) {
-                *m = answer;
+        // 너무 깊어 끝까지 못 올라간 것은 기억하지 않는다: 올라간 길의 얕은 폴더까지 "아님"으로 적으면,
+        // 보통 깊이의 옆 폴더들이 판정을 지워야 할 때 빠진다
+        if !too_deep {
+            for &c in &path {
+                if let Some(m) = memo.get_mut(c as usize) {
+                    *m = answer;
+                }
             }
         }
         if answer == YES {
@@ -371,27 +389,45 @@ fn dir_visible(vol: &Volume, dir: u32, states: &[AtomicU32], check: impl Fn(u32)
 
 /// token의 계정이 path 폴더의 내용을 볼 수 있는가. 보안 설명자는 SYSTEM으로 읽고 판정만 그 계정으로 한다.
 /// 읽지 못하면 볼 수 없는 것으로 (닫힌 쪽으로)
+///
+/// 연결(심볼릭 링크·정션)은 따라가지 않고 그 연결 자체를 본다. 따라가면 사용자가 만든 링크가 가리키는 네트워크 공유에
+/// SYSTEM(이 PC의 컴퓨터 계정)으로 접속하게 되고, 그 공유가 응답하지 않으면 인덱스를 잡은 채 오래 멈춘다.
+/// 무결성 수준 표시(LABEL)도 함께 읽어 "낮은 수준은 읽지 못함" 같은 표시까지 판정에 넣는다
 fn can_list(token: &Token, path: &str) -> bool {
     let long = HSTRING::from(format!("\\\\?\\{path}"));
-    let info = (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION).0;
+    let info = (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION).0;
     unsafe {
+        let Ok(h) = CreateFileW(
+            &long,
+            READ_CONTROL.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        ) else {
+            return false;
+        };
+        // 핸들을 닫아 주는 감싸개(Token)를 그대로 쓴다
+        let h = Token(h);
         // 대부분 1KB 안에 들어온다: 크기를 따로 묻지 않고 한 번에 읽고, 모자랄 때만 다시
         let mut buf = vec![0u64; 128];
         let mut need = 0u32;
         let mut sd = PSECURITY_DESCRIPTOR(buf.as_mut_ptr() as *mut _);
-        if !GetFileSecurityW(&long, info, Some(sd), (buf.len() * 8) as u32, &mut need).as_bool() {
+        if GetKernelObjectSecurity(h.0, info, Some(sd), (buf.len() * 8) as u32, &mut need).is_err() {
             if need as usize <= buf.len() * 8 {
                 return false;
             }
             buf = vec![0u64; (need as usize).div_ceil(8)];
             sd = PSECURITY_DESCRIPTOR(buf.as_mut_ptr() as *mut _);
-            if !GetFileSecurityW(&long, info, Some(sd), (buf.len() * 8) as u32, &mut need).as_bool() {
+            if GetKernelObjectSecurity(h.0, info, Some(sd), (buf.len() * 8) as u32, &mut need).is_err() {
                 return false;
             }
         }
         let mapping = GENERIC_MAPPING { GenericRead: FILE_GENERIC_READ.0, GenericWrite: FILE_GENERIC_WRITE.0, GenericExecute: FILE_GENERIC_EXECUTE.0, GenericAll: FILE_ALL_ACCESS.0 };
-        let mut privileges = [0u8; 256];
-        let mut plen = privileges.len() as u32;
+        // PRIVILEGE_SET은 4바이트 정렬이다
+        let mut privileges = [0u32; 64];
+        let mut plen = size_of_val(&privileges) as u32;
         let (mut granted, mut status) = (0u32, BOOL(0));
         AccessCheck(sd, token.0, FILE_LIST_DIRECTORY.0, &mapping, Some(privileges.as_mut_ptr() as *mut PRIVILEGE_SET), &mut plen, &mut granted, &mut status).is_ok()
             && status.as_bool()
@@ -440,6 +476,23 @@ mod tests {
         assert_eq!(under, [101, 102], "alice and its subfolders only");
         under.iter().for_each(|&s| forget(&states[s as usize]));
         assert!(dir_visible(&v, 102, &states, |_| true));
+        // 드라이브 맨 위(폴더 칸으로 잡히지 않음)의 권한이 바뀌면 맨 위 자신과 모든 폴더
+        let mut all = folders_under(&v, &[ROOT_RECORD]);
+        all.sort();
+        assert_eq!(all, [ROOT_RECORD, 100, 101, 102, 104]);
+    }
+
+    /// 아주 깊은(512단 넘는) 사슬을 훑어도, 얕은 폴더를 "아님"으로 적어 다른 폴더의 판정 지우기를 막지 않는다
+    #[test]
+    fn a_very_deep_chain_does_not_hide_shallow_folders() {
+        let mut v = sample();
+        let mut parent = 100; // Users
+        for k in 0..600u64 {
+            v.upsert(1000 + k, parent, &format!("d{k}"), true);
+            parent = 1000 + k;
+        }
+        let under = folders_under(&v, &[100]);
+        assert!(under.contains(&101) && under.contains(&104), "alice and bob are under Users");
     }
 
     /// 판정하는 동안 그 칸이 지워지면(권한·폴더가 바뀜) 늦게 끝난 판정은 남지 않는다
