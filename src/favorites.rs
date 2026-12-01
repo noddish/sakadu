@@ -295,17 +295,12 @@ fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Favorites {
-    file_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default()
+    file_path().and_then(|p| crate::util::read_config(&p)).map(|t| parse(&t)).unwrap_or_default()
 }
 
 pub fn save(favs: &Favorites) -> std::io::Result<()> {
     let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serialize(favs))?;
-    std::fs::rename(tmp, path)
+    crate::util::write_config(&path, &serialize(favs))
 }
 
 /// 표시 이름에 저장 형식을 깨는 문자(탭·줄바꿈)가 들어가지 않게 정리

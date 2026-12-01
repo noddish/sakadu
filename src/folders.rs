@@ -384,17 +384,12 @@ fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Vec<String> {
-    file_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse(&t)).unwrap_or_default()
+    file_path().and_then(|p| sakadu::util::read_config(&p)).map(|t| parse(&t)).unwrap_or_default()
 }
 
 fn save(paths: &[String]) -> std::io::Result<()> {
     let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serialize(paths))?;
-    std::fs::rename(tmp, path)
+    sakadu::util::write_config(&path, &serialize(paths))
 }
 
 fn serialize(paths: &[String]) -> String {

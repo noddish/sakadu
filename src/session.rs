@@ -83,18 +83,18 @@ pub fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Option<Session> {
-    parse(&std::fs::read_to_string(file_path()?).ok()?)
+    let path = file_path()?;
+    let text = crate::util::read_config(&path)?;
+    let s = parse(&text);
+    if s.is_none() {
+        crate::util::keep_aside(&path);
+    }
+    s
 }
 
 pub fn save(s: &Session) -> std::io::Result<()> {
     let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // 쓰는 도중 종료돼도 기존 세션이 깨지지 않도록 임시 파일에 쓴 뒤 교체
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serialize(s))?;
-    std::fs::rename(tmp, path)
+    crate::util::write_config(&path, &serialize(s))
 }
 
 pub fn serialize(s: &Session) -> String {

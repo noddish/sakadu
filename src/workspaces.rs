@@ -137,18 +137,18 @@ pub fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Workspaces {
-    file_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| parse(&t)).unwrap_or_default()
+    let Some(path) = file_path() else { return Workspaces::default() };
+    let Some(text) = crate::util::read_config(&path) else { return Workspaces::default() };
+    // 알아보지 못한 파일은 사본을 남긴다: 곧 기본 공간 하나로 새로 쓰기 때문이다
+    parse(&text).unwrap_or_else(|| {
+        crate::util::keep_aside(&path);
+        Workspaces::default()
+    })
 }
 
 pub fn save(w: &Workspaces) -> std::io::Result<()> {
     let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // 쓰는 도중 종료돼도 기존 파일이 깨지지 않도록 임시 파일에 쓴 뒤 교체
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serialize(w))?;
-    std::fs::rename(tmp, path)
+    crate::util::write_config(&path, &serialize(w))
 }
 
 pub fn serialize(w: &Workspaces) -> String {
