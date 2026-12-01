@@ -306,8 +306,10 @@ pub fn strip_plan(sizes: &[f32], origin: f32, gap: f32, skip: Option<usize>, dro
     {
         x += w + gap;
     }
+    // 마지막으로 보이는 것 뒤에 놓으면 그 바로 뒤로: 뒤에 가려진 것(폭 0)이 있어도 그것들까지 건너뛰지 않는다
+    let after_last = others.last().map_or(skip.map_or(0, |s| s + 1), |&i| i + 1);
     let insert = match k {
-        Some(k) => others.get(k).copied().unwrap_or(sizes.len()),
+        Some(k) => others.get(k).copied().unwrap_or(after_last),
         None => sizes.len(),
     };
     StripPlan { targets, insert, end: x }
@@ -341,6 +343,11 @@ mod tests {
         // 가려진 것(크기 0)은 자리를 차지하지 않는다
         let p = strip_plan(&[40.0, 0.0, 50.0], 0.0, 4.0, None, None);
         assert_eq!(p.targets, [Some(0.0), None, Some(44.0)]);
+        // 뒤에 가려진 것이 있으면, 보이는 마지막 것 뒤에 놓을 때 그 바로 뒤로 (가려진 것들 앞)
+        let p = strip_plan(&[40.0, 50.0, 0.0, 0.0], 0.0, 4.0, None, Some((500.0, 30.0)));
+        assert_eq!(p.insert, 2);
+        let p = strip_plan(&[40.0, 50.0, 0.0, 0.0], 0.0, 4.0, Some(0), Some((500.0, 30.0)));
+        assert_eq!(p.insert, 2);
     }
 
     const H: f32 = 28.0;
