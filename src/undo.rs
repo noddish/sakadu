@@ -361,7 +361,11 @@ impl Sink {
         let (Ok(item), Ok(dest)) = (item.ok(), dest.ok()) else { return };
         let Some(dir) = name_of(dest, SIGDN_FILESYSPATH) else { return };
         let given = if new_name.is_null() { None } else { unsafe { new_name.to_string() }.ok().filter(|n| !n.is_empty()) };
-        let Some(name) = given.or_else(|| name_of(item, SIGDN_FILESYSPATH).map(|p| util::file_name(&p).to_string())) else { return };
+        // 압축 파일 안의 항목처럼 파일 경로가 없는 원본은 부모 폴더 안에서의 이름을 쓴다 (꺼내면 그 이름으로 생긴다)
+        let name = given
+            .or_else(|| name_of(item, SIGDN_FILESYSPATH).map(|p| util::file_name(&p).to_string()))
+            .or_else(|| name_of(item, SIGDN_PARENTRELATIVEPARSING).filter(|n| !n.is_empty() && !n.contains(['\\', '/'])));
+        let Some(name) = name else { return };
         let to = util::join(&dir, &name);
         if std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
             self.merging.borrow_mut().insert(to.to_lowercase());

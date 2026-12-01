@@ -1445,6 +1445,36 @@ mod tests {
         }
     }
 
+    /// 압축 파일 안의 폴더를 같은 이름 폴더가 있는 곳으로 꺼내도(원본에 파일 경로가 없다) 합친 것으로 알아보고,
+    /// 되돌리면 꺼낸 것만 치우고 원래 있던 파일은 둔다 (실제 파일로, 손으로 돌린다. 압축 파일에는 쓰지 않고 읽기만 한다)
+    #[test]
+    #[ignore]
+    fn undo_leaves_what_a_folder_from_an_archive_merged_into() {
+        let _com = ComInit::sta();
+        let owner = HWND::default();
+        let base = std::env::temp_dir().join(format!("sakadu-undo-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (pack, dst) = (base.join("pack"), base.join("dst"));
+        std::fs::create_dir_all(pack.join("A")).unwrap();
+        std::fs::write(pack.join("A").join("new.txt"), b"new").unwrap();
+        let zip = base.join("자료.zip");
+        let made = std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&pack).arg("A").status().unwrap();
+        assert!(made.success());
+        std::fs::create_dir_all(dst.join("A")).unwrap();
+        std::fs::write(dst.join("A").join("old.txt"), b"was here before").unwrap();
+        let inside = zip.join("A").to_string_lossy().into_owned();
+        let done = run_file_op(owner, &FileOp::Copy { paths: vec![inside], dest: dst.to_string_lossy().into_owned() }).unwrap();
+        println!("from the zip: {done:?}");
+        assert!(done.iter().any(|d| matches!(d, Done::Merged { from: None, .. })), "the merged folder is told apart: {done:?}");
+        assert!(dst.join("A").join("new.txt").exists());
+        let u = Undo::from_done(&done, crate::undo::stamp).expect("recorded");
+        let out = run_undo(owner, &u);
+        assert_eq!(out.changed.len(), 0, "{out:?}");
+        assert!(!dst.join("A").join("new.txt").exists(), "what came out is taken back");
+        assert!(dst.join("A").join("old.txt").exists(), "what was there before stays");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     /// 되돌리기 왕복: 이름 바꾸기·이동·휴지통 삭제를 실제로 하고 기록대로 되돌린다
     #[test]
     #[ignore]
