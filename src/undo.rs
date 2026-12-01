@@ -19,6 +19,9 @@ pub enum Done {
     Copied { to: String },
     /// 휴지통으로 보냄. item은 $Recycle.Bin 안 실제 파일 경로 (복원할 때 휴지통 항목을 찾는 데 씀)
     Recycled { from: String, item: String },
+    /// 같은 이름 폴더가 이미 있던 자리로 복사·이동해 합쳐진 폴더. 그 폴더에는 원래 있던 항목도 들어 있으므로
+    /// 되돌릴 때 폴더째 다루지 않는다 (안에 새로 들어간 항목은 따로 알려 온다). from은 이동한 원본 폴더 (복사는 None)
+    Merged { from: Option<String>, to: String },
 }
 
 impl Done {
@@ -27,13 +30,14 @@ impl Done {
         match self {
             Done::Renamed { from, .. } | Done::Moved { from, .. } | Done::Recycled { from, .. } => from,
             Done::Copied { to } => to,
+            Done::Merged { from, to } => from.as_deref().unwrap_or(to),
         }
     }
 
     /// 기록 기준 경로. 폴더 안 항목까지 하나씩 알려 오면 맨 위 항목만 남기는 데 쓴다
     fn key(&self) -> &str {
         match self {
-            Done::Renamed { to, .. } | Done::Moved { to, .. } | Done::Copied { to } => to,
+            Done::Renamed { to, .. } | Done::Moved { to, .. } | Done::Copied { to } | Done::Merged { to, .. } => to,
             Done::Recycled { from, .. } => from,
         }
     }
@@ -131,7 +135,9 @@ pub fn stamp(path: &str, deep: bool) -> Option<Stamp> {
     Some(Stamp { id, tree })
 }
 
-/// 폴더 안 모든 항목(이름·크기·만든/고친 시각)을 이름순으로 훑은 값. 연결(정션·심볼릭 링크) 안으로는 들어가지 않는다
+/// 폴더 안 모든 항목(이름·크기·만든/고친 시각)을 이름순으로 훑은 값. 연결(정션·심볼릭 링크) 안으로는 들어가지 않는다.
+/// 크기와 시각은 항목을 직접 열어 읽는다: 폴더 목록에 적힌 값은 복사 직후 잠시 옛 값일 수 있어, 그것으로 표식을 뜨면
+/// 아무것도 바뀌지 않았는데도 되돌릴 때 달라진 것으로 보인다
 fn tree_hash(root: &std::path::Path) -> Option<u64> {
     let mut h = DefaultHasher::new();
     let mut stack = vec![root.to_path_buf()];
@@ -139,15 +145,16 @@ fn tree_hash(root: &std::path::Path) -> Option<u64> {
         let mut items: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir).ok()?.collect::<std::io::Result<_>>().ok()?;
         items.sort_by_key(|e| e.file_name());
         for e in items {
-            let md = e.metadata().ok()?;
+            let path = e.path();
+            let info = file_info(&path.to_string_lossy())?;
             e.file_name().hash(&mut h);
-            md.len().hash(&mut h);
-            md.modified().ok().hash(&mut h);
-            md.created().ok().hash(&mut h);
-            let sub = md.is_dir() && !md.file_type().is_symlink();
+            ((info.nFileSizeHigh as u64) << 32 | info.nFileSizeLow as u64).hash(&mut h);
+            (info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime).hash(&mut h);
+            (info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime).hash(&mut h);
+            let sub = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0;
             sub.hash(&mut h);
             if sub {
-                stack.push(e.path());
+                stack.push(path);
             }
         }
         // 폴더 경계: 항목이 다른 폴더로 옮겨 가도 값이 달라지게
@@ -156,10 +163,13 @@ fn tree_hash(root: &std::path::Path) -> Option<u64> {
     Some(h.finish())
 }
 
-/// 같은 작업에서 폴더와 그 안 항목이 함께 알려 오면 맨 위 항목만 남긴다
+/// 같은 작업에서 폴더와 그 안 항목이 함께 알려 오면 맨 위 항목만 남긴다.
+/// 합쳐진 폴더는 빼고, 그 안에 새로 들어간 항목을 맨 위로 본다
 fn top_level(done: &[Done]) -> Vec<&Done> {
-    let keys: HashSet<String> = done.iter().map(|d| d.key().to_lowercase()).collect();
+    let whole = |d: &&Done| !matches!(d, Done::Merged { .. });
+    let keys: HashSet<String> = done.iter().filter(whole).map(|d| d.key().to_lowercase()).collect();
     done.iter()
+        .filter(whole)
         .filter(|d| {
             let mut p = util::parent(d.key());
             while let Some(dir) = p {
@@ -210,6 +220,7 @@ impl Undo {
                 Done::Moved { from, to } => moves.extend(stamp(to, false).map(|s| (to.clone(), from.clone(), s))),
                 Done::Copied { to } => copies.extend(stamp(to, true).map(|s| (to.clone(), s))),
                 Done::Recycled { from, item } => recycled.push((item.clone(), from.clone())),
+                Done::Merged { .. } => {}
             }
         }
         if !moves.is_empty() {
@@ -308,7 +319,7 @@ impl Undo {
 /// 잘라내기 목록 중 실제로 옮겨지지 않은 파일 (클립보드 순서 유지).
 /// 같은 폴더라 보내지 않았거나, 취소·실패·건너뛴 파일은 다시 붙여넣을 수 있게 남긴다
 pub fn not_moved(clip: &[String], done: &[Done]) -> Vec<String> {
-    let moved: HashSet<String> = done.iter().filter(|d| matches!(d, Done::Moved { .. })).map(|d| d.source().to_lowercase()).collect();
+    let moved: HashSet<String> = done.iter().filter(|d| matches!(d, Done::Moved { .. } | Done::Merged { from: Some(_), .. })).map(|d| d.source().to_lowercase()).collect();
     clip.iter().filter(|p| !moved.contains(&p.to_lowercase())).cloned().collect()
 }
 
@@ -325,11 +336,13 @@ fn name_of(item: &IShellItem, kind: SIGDN) -> Option<String> {
 #[implement(IFileOperationProgressSink)]
 pub struct Sink {
     pub done: RefCell<Vec<Done>>,
+    /// 복사·이동하기 전에 이미 있던 대상 폴더들 (소문자 경로). 여기로 들어간 폴더는 합쳐진 것이다
+    merging: RefCell<HashSet<String>>,
 }
 
 impl Sink {
     pub fn new() -> Sink {
-        Sink { done: RefCell::new(Vec::new()) }
+        Sink { done: RefCell::new(Vec::new()), merging: RefCell::new(HashSet::new()) }
     }
 
     fn record(&self, hr: HRESULT, item: Ref<IShellItem>, created: Ref<IShellItem>, make: impl FnOnce(String, String) -> Done) {
@@ -338,8 +351,29 @@ impl Sink {
         }
         let (Ok(item), Ok(created)) = (item.ok(), created.ok()) else { return };
         if let (Some(from), Some(to)) = (name_of(item, SIGDN_FILESYSPATH), name_of(created, SIGDN_FILESYSPATH)) {
-            self.done.borrow_mut().push(make(from, to));
+            let d = if self.merged(&to) { Done::Merged { from: Some(from), to } } else { make(from, to) };
+            self.done.borrow_mut().push(d);
         }
+    }
+
+    /// 복사·이동 직전: 대상 폴더에 같은 이름의 폴더가 이미 있으면 적어 둔다 (셸이 묻지 않고 합친다)
+    fn note_existing(&self, item: Ref<IShellItem>, dest: Ref<IShellItem>, new_name: &PCWSTR) {
+        let (Ok(item), Ok(dest)) = (item.ok(), dest.ok()) else { return };
+        let Some(dir) = name_of(dest, SIGDN_FILESYSPATH) else { return };
+        let given = if new_name.is_null() { None } else { unsafe { new_name.to_string() }.ok().filter(|n| !n.is_empty()) };
+        // 압축 파일 안의 항목처럼 파일 경로가 없는 원본은 부모 폴더 안에서의 이름을 쓴다 (꺼내면 그 이름으로 생긴다)
+        let name = given
+            .or_else(|| name_of(item, SIGDN_FILESYSPATH).map(|p| util::file_name(&p).to_string()))
+            .or_else(|| name_of(item, SIGDN_PARENTRELATIVEPARSING).filter(|n| !n.is_empty() && !n.contains(['\\', '/'])));
+        let Some(name) = name else { return };
+        let to = util::join(&dir, &name);
+        if std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir()) {
+            self.merging.borrow_mut().insert(to.to_lowercase());
+        }
+    }
+
+    fn merged(&self, to: &str) -> bool {
+        self.merging.borrow().contains(&to.to_lowercase())
     }
 }
 
@@ -357,14 +391,16 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         self.record(hr, item, created, |from, to| Done::Renamed { from, to });
         Ok(())
     }
-    fn PreMoveItem(&self, _f: u32, _i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> Result<()> {
+    fn PreMoveItem(&self, _f: u32, item: Ref<IShellItem>, dest: Ref<IShellItem>, name: &PCWSTR) -> Result<()> {
+        self.note_existing(item, dest, name);
         Ok(())
     }
     fn PostMoveItem(&self, _f: u32, item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
         self.record(hr, item, created, |from, to| Done::Moved { from, to });
         Ok(())
     }
-    fn PreCopyItem(&self, _f: u32, _i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> Result<()> {
+    fn PreCopyItem(&self, _f: u32, item: Ref<IShellItem>, dest: Ref<IShellItem>, name: &PCWSTR) -> Result<()> {
+        self.note_existing(item, dest, name);
         Ok(())
     }
     fn PostCopyItem(&self, _f: u32, _item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
@@ -373,7 +409,8 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
             && let Ok(created) = created.ok()
             && let Some(to) = name_of(created, SIGDN_FILESYSPATH)
         {
-            self.done.borrow_mut().push(Done::Copied { to });
+            let d = if self.merged(&to) { Done::Merged { from: None, to } } else { Done::Copied { to } };
+            self.done.borrow_mut().push(d);
         }
         Ok(())
     }
@@ -414,6 +451,28 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 합쳐진 폴더는 기록하지 않고 그 안에 새로 들어간 항목만 기록한다. 잘라낸 원본은 옮겨진 것으로 친다
+    #[test]
+    fn a_merged_folder_is_not_recorded_as_a_whole() {
+        let d = |from: &str, to: &str| Done::Moved { from: from.into(), to: to.into() };
+        let done = [
+            Done::Merged { from: Some("C:\\s\\A".into()), to: "D:\\d\\A".into() },
+            d("C:\\s\\A\\new.txt", "D:\\d\\A\\new.txt"),
+            d("C:\\s\\A\\sub", "D:\\d\\A\\sub"),
+            d("C:\\s\\A\\sub\\deep.txt", "D:\\d\\A\\sub\\deep.txt"),
+        ];
+        let u = Undo::from_done(&done, |_, _| Some(Stamp::default())).unwrap();
+        let Undo::Move(v) = &u else { panic!("{u:?}") };
+        let now: Vec<&str> = v.iter().map(|(now, ..)| now.as_str()).collect();
+        assert_eq!(now, ["D:\\d\\A\\new.txt", "D:\\d\\A\\sub"]);
+        assert!(not_moved(&["C:\\s\\A".to_string(), "C:\\s\\B".to_string()], &done) == ["C:\\s\\B"]);
+        // 복사로 합쳐진 폴더: 안의 복사본만
+        let done = [Done::Merged { from: None, to: "D:\\d\\A".into() }, Done::Copied { to: "D:\\d\\A\\new.txt".into() }];
+        assert_eq!(Undo::from_done(&done, |_, _| Some(Stamp::default())).unwrap().len(), 1);
+        // 합쳐지기만 하고 새로 들어간 것이 없으면 되돌릴 것도 없다
+        assert_eq!(Undo::from_done(&[Done::Merged { from: None, to: "D:\\d\\A".into() }], |_, _| Some(Stamp::default())), None);
+    }
 
     fn any_stamp(_: &str, _: bool) -> Option<Stamp> {
         Some(Stamp::default())

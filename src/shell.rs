@@ -762,7 +762,18 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
 fn run_undo(owner: HWND, u: &Undo) -> Undone {
     let (todo, changed) = u.verified(crate::undo::stamp);
     let mut out = Undone { changed, ..Default::default() };
-    let Some(todo) = todo else { return out };
+    let Some(mut todo) = todo else { return out };
+    // 원래 있던 폴더가 그사이 없어졌으면(폴더가 합쳐지며 옮겨진 경우 등) 다시 만든다. 만들지 못한 항목은 되돌릴 수 없으니
+    // 기록에서 뺀다: 남겨 두면 Ctrl+Z가 같은 실패만 되풀이해 그보다 앞선 작업을 되돌릴 수 없다
+    if let Undo::Move(moves) = &mut todo {
+        let ready = |was: &str| util::parent(was).is_some_and(|d| std::fs::create_dir_all(&d).is_ok());
+        let (go, lost): (Vec<_>, Vec<_>) = std::mem::take(moves).into_iter().partition(|(_, was, _)| ready(was));
+        out.changed.extend(lost.into_iter().map(|(now, ..)| now));
+        if go.is_empty() {
+            return out;
+        }
+        *moves = go;
+    }
     // (처리한 항목, 영영 사라져 다시 해도 소용없는 항목)
     let (handled, gone): (Vec<String>, Vec<String>) = match &todo {
         Undo::Recycle(items) => {
@@ -1406,6 +1417,77 @@ mod tests {
             let _ = GlobalFree(Some(h));
         }
         assert_eq!(read, paths);
+    }
+
+    /// 같은 이름 폴더가 이미 있는 곳으로 복사·이동하면 셸이 묻지 않고 합친다. 되돌릴 때는 새로 들어간 항목만 다루고,
+    /// 그 폴더에 원래 있던 파일은 그 자리에 둔다. 폴더를 통째로 복사한 것은 되돌리면 지워진다 (실제 파일로, 손으로 돌린다)
+    #[test]
+    #[ignore]
+    fn undo_leaves_what_a_merged_folder_already_had() {
+        let _com = ComInit::sta();
+        let owner = HWND::default();
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        // (이동인지, 대상에 같은 이름 폴더가 이미 있는지)
+        for (moving, merge) in [(false, true), (true, true), (false, false)] {
+            let base = std::env::temp_dir().join(format!("sakadu-undo-merge-{}-{}{}", std::process::id(), moving as u8, merge as u8));
+            let _ = std::fs::remove_dir_all(&base);
+            let (src, dst) = (base.join("src"), base.join("dst"));
+            std::fs::create_dir_all(src.join("A").join("sub")).unwrap();
+            std::fs::create_dir_all(&dst).unwrap();
+            std::fs::write(src.join("A").join("new.txt"), b"new").unwrap();
+            std::fs::write(src.join("A").join("sub").join("deep.txt"), b"deep").unwrap();
+            let old = dst.join("A").join("old.txt");
+            if merge {
+                std::fs::create_dir_all(dst.join("A")).unwrap();
+                std::fs::write(&old, b"was here before").unwrap();
+            }
+            let (paths, dest) = (vec![s(&src.join("A"))], s(&dst));
+            let done = run_file_op(owner, &if moving { FileOp::Move { paths, dest } } else { FileOp::Copy { paths, dest } }).unwrap();
+            println!("moving {moving} merge {merge}: {done:?}");
+            assert_eq!(done.iter().any(|d| matches!(d, Done::Merged { .. })), merge, "the merged folder is told apart");
+            assert!(dst.join("A").join("new.txt").exists() && dst.join("A").join("sub").join("deep.txt").exists());
+            assert_eq!(src.join("A").exists(), !moving);
+            let u = Undo::from_done(&done, crate::undo::stamp).expect("recorded");
+            // 합쳐졌으면 안에 새로 들어간 두 항목(new.txt, sub), 아니면 폴더 하나
+            assert_eq!(u.len(), if merge { 2 } else { 1 }, "{u:?}");
+            let out = run_undo(owner, &u);
+            assert_eq!((out.done, out.changed.len(), out.retry.is_none()), (u.len(), 0, true), "{out:?}");
+            assert!(!dst.join("A").join("new.txt").exists() && !dst.join("A").join("sub").exists(), "what came in is taken back");
+            assert_eq!((dst.join("A").exists(), old.exists()), (merge, merge), "what was there before stays");
+            assert!(src.join("A").join("new.txt").exists() && src.join("A").join("sub").join("deep.txt").exists(), "the source is whole again");
+            assert!(!src.join("A").join("old.txt").exists(), "nothing of the destination came along");
+            std::fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    /// 압축 파일 안의 폴더를 같은 이름 폴더가 있는 곳으로 꺼내도(원본에 파일 경로가 없다) 합친 것으로 알아보고,
+    /// 되돌리면 꺼낸 것만 치우고 원래 있던 파일은 둔다 (실제 파일로, 손으로 돌린다. 압축 파일에는 쓰지 않고 읽기만 한다)
+    #[test]
+    #[ignore]
+    fn undo_leaves_what_a_folder_from_an_archive_merged_into() {
+        let _com = ComInit::sta();
+        let owner = HWND::default();
+        let base = std::env::temp_dir().join(format!("sakadu-undo-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (pack, dst) = (base.join("pack"), base.join("dst"));
+        std::fs::create_dir_all(pack.join("A")).unwrap();
+        std::fs::write(pack.join("A").join("new.txt"), b"new").unwrap();
+        let zip = base.join("자료.zip");
+        let made = std::process::Command::new("tar").arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&pack).arg("A").status().unwrap();
+        assert!(made.success());
+        std::fs::create_dir_all(dst.join("A")).unwrap();
+        std::fs::write(dst.join("A").join("old.txt"), b"was here before").unwrap();
+        let inside = zip.join("A").to_string_lossy().into_owned();
+        let done = run_file_op(owner, &FileOp::Copy { paths: vec![inside], dest: dst.to_string_lossy().into_owned() }).unwrap();
+        println!("from the zip: {done:?}");
+        assert!(done.iter().any(|d| matches!(d, Done::Merged { from: None, .. })), "the merged folder is told apart: {done:?}");
+        assert!(dst.join("A").join("new.txt").exists());
+        let u = Undo::from_done(&done, crate::undo::stamp).expect("recorded");
+        let out = run_undo(owner, &u);
+        assert_eq!(out.changed.len(), 0, "{out:?}");
+        assert!(!dst.join("A").join("new.txt").exists(), "what came out is taken back");
+        assert!(dst.join("A").join("old.txt").exists(), "what was there before stays");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// 되돌리기 왕복: 이름 바꾸기·이동·휴지통 삭제를 실제로 하고 기록대로 되돌린다
