@@ -2,7 +2,8 @@
 //! 자동 미리 보기 카드와 미리 보기 창만 쓴다 (목록 썸네일은 만들지 않는다: 폴더마다 Edge를 띄우지 않게).
 //! 찍은 그림은 경로·수정 시각·크기로 캐시해, 다시 고르거나 크게 보기로 바꿔도 다시 찍지 않는다.
 //! 글꼴·스타일·스크립트 같은 바깥 파일은 브라우저에서 연 것처럼 받아 온다(AI로 만든 페이지는 CDN을 많이 쓴다).
-//! 인터넷에서 받은 파일(Mark of the Web)은 찍지 않고 코드로 둔다: 탐색기가 그런 파일의 미리 보기를 막는 것과 같은 까닭
+//! 이 PC의 고정 디스크에 있고 인터넷에서 받은 표시(Mark of the Web)가 없는 파일만 찍는다. 받은 파일, 네트워크 경로, USB의 파일은
+//! 코드로 둔다: 페이지가 바깥 서버의 공유 경로를 부르면 Windows 로그인 정보가 그 서버로 갈 수 있고, 그런 곳의 파일에는 표시가 붙지 않는다
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -42,7 +43,7 @@ fn home() -> Option<PathBuf> {
 
 /// html 파일의 화면 그림(PNG) 경로. 캐시에 있으면 그것, 없으면 Edge로 찍는다. 찍지 못하면 None
 pub fn shot(path: &str) -> Option<PathBuf> {
-    if from_internet(path) {
+    if !crate::origin::trusted(path) {
         return None;
     }
     let md = std::fs::metadata(path).ok()?;
@@ -119,13 +120,6 @@ fn prune(cache: &Path) {
     }
 }
 
-/// 인터넷에서 받은 파일인지 (Zone.Identifier의 영역이 인터넷(3)·제한된 사이트(4))
-fn from_internet(path: &str) -> bool {
-    std::fs::read(format!("{path}:Zone.Identifier")).is_ok_and(|b| {
-        String::from_utf8_lossy(&b).lines().filter_map(|l| l.trim().trim_matches('\0').strip_prefix("ZoneId=")).any(|z| z.trim().parse::<u32>().is_ok_and(|n| n >= 3))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,17 +131,16 @@ mod tests {
         d
     }
 
-    /// 인터넷에서 받은 표시가 있으면 찍지 않는다 (Edge를 띄우기 전에 멈춘다)
+    /// 인터넷에서 받은 표시가 있거나 네트워크 경로면 찍지 않는다 (Edge를 띄우기 전에 멈춘다)
     #[test]
     fn files_from_the_internet_are_not_rendered() {
         let d = temp_dir("motw");
         let f = d.join("받은 페이지.html");
         std::fs::write(&f, "<p>hi</p>").unwrap();
         let p = f.to_string_lossy().into_owned();
-        assert!(!from_internet(&p));
         std::fs::write(format!("{p}:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-        assert!(from_internet(&p));
         assert!(shot(&p).is_none());
+        assert!(shot("\\\\127.0.0.1\\no-such-share\\a.html").is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 

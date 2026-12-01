@@ -336,22 +336,11 @@ fn spawn_archive_list(hwnd: HWND, seq: u64, path: String) {
     });
 }
 
-/// Zone.Identifier 내용이 인터넷(3)·제한된 사이트(4) 영역인지
-fn zone_is_internet(zone_identifier: &str) -> bool {
-    zone_identifier.lines().filter_map(|l| l.trim().trim_matches('\0').strip_prefix("ZoneId=")).any(|z| z.trim().parse::<u32>().is_ok_and(|n| n >= 3))
-}
-
-/// 인터넷에서 받은 파일인지 (Mark of the Web). 탐색기는 2025년 10월 보안 업데이트부터 이런 파일의 미리 보기를 막는다:
-/// 바깥 서버 경로를 숨긴 HTML·문서를 미리 보기만 해도 Windows 로그인 정보(NTLM 해시)가 그 서버로 갈 수 있어서다
-fn from_internet(path: &str) -> bool {
-    std::fs::read(format!("{path}:Zone.Identifier")).is_ok_and(|b| zone_is_internet(&String::from_utf8_lossy(&b)))
-}
-
 /// 미리 보기 처리기로 열기 전에 인터넷 표시를 뒤에서 확인한다 (네트워크 경로라도 창이 멈추지 않게)
 fn spawn_zone(hwnd: HWND, seq: u64, path: String, clsid: GUID) {
     let owner = shell::SendHwnd(hwnd);
     std::thread::spawn(move || {
-        let internet = from_internet(&path);
+        let internet = crate::origin::from_internet(&path);
         post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Zone { seq, clsid, internet }));
     });
 }
@@ -493,11 +482,14 @@ impl App {
         let page_px = self.preview_body().map(|b| image_px(b.w().max(b.h()), self.scale()));
         let Some(pv) = self.preview.as_mut() else { return };
         let Some(t) = pv.target.clone() else { return };
-        // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다)
+        // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다).
+        // 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
         pv.source = None;
         let mut ext = ext_of(&t.name);
         if t.kind == Kind::File && ext == "lnk"
+            && crate::origin::trusted(&t.path)
             && let Some((target, false)) = shell::shortcut_target(&t.path)
+            && crate::origin::on_fixed_disk(&target)
         {
             ext = ext_of(util::file_name(&target));
             pv.source = Some(target);
@@ -1130,17 +1122,6 @@ unsafe fn open_handler(w: &Wanted) -> windows::core::Result<IPreviewHandler> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 인터넷(3)·제한된 사이트(4)만 막고, 내 컴퓨터(0)·인트라넷(1)·신뢰할 수 있는 사이트(2)는 연다
-    #[test]
-    fn mark_of_the_web_blocks_internet_zones_only() {
-        assert!(zone_is_internet("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\n"));
-        assert!(zone_is_internet("[ZoneTransfer]\nZoneId=4\n"));
-        assert!(!zone_is_internet("[ZoneTransfer]\r\nZoneId=2\r\n"));
-        assert!(!zone_is_internet("[ZoneTransfer]\r\nZoneId=1\r\n"));
-        assert!(!zone_is_internet(""));
-        assert!(!from_internet("C:\\__sakadu_no_such_file__.pdf"));
-    }
 
     #[test]
     fn decodes_common_encodings() {
