@@ -25,10 +25,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 /// 메뉴 줄 (부르는 쪽이 만든다)
+#[derive(Clone)]
 pub enum Entry {
     /// 고르면 그 번호를 돌려준다
     Item(u32, MenuLine),
-    /// 하위 메뉴
+    /// 하위 메뉴. 줄 목록이 비어 있으면 열 때 채운다 (show_filling의 fill)
     Sub(MenuLine, Vec<Entry>),
     /// 구분선
     Sep,
@@ -80,6 +81,10 @@ fn clean(s: &str) -> String {
 pub fn plain(label: &str) -> String {
     clean(label.split_once('\t').map_or(label, |(name, _)| name))
 }
+
+/// 비어 있는 하위 메뉴를 열 때 그 줄 목록을 받는다: (맨 위 줄 목록에서의 자리, 지금까지 받은 그림 수) →
+/// (줄 목록, 새 그림들). 새 그림의 번호(MenuIcon::Image)는 받은 그림 수부터 센다. None이면 열지 않는다
+pub type Fill<'a> = dyn FnMut(&[usize], u32) -> Option<(Vec<Entry>, Vec<Icon>)> + 'a;
 
 /// 줄 앞 그림 (미리 곱한 BGRA 픽셀). 줄의 MenuIcon::Image(번호)가 이 목록의 번호다
 #[derive(Clone)]
@@ -237,6 +242,12 @@ pub fn show(owner: HWND, pt: POINT, entries: &[Entry], above: bool) -> u32 {
 
 /// show와 같고, 줄 앞 그림(MenuIcon::Image의 번호)을 함께 준다
 pub fn show_with_icons(owner: HWND, pt: POINT, entries: &[Entry], above: bool, icons: &[Icon]) -> u32 {
+    show_filling(owner, pt, &mut entries.to_vec(), above, &mut icons.to_vec(), &mut |_, _| None)
+}
+
+/// show_with_icons와 같고, 비어 있는 하위 메뉴는 처음 열 때 fill로 채운다 (탐색기 메뉴: 하위 메뉴를 채우는 데 셸 확장을 불러
+/// 오래 걸리므로 열어 보는 것만 채운다). 채운 줄과 그림은 entries·icons에 남는다
+pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, icons: &mut Vec<Icon>, fill: &mut Fill) -> u32 {
     if OPEN.with(|o| o.borrow().is_some()) || !register() {
         return 0;
     }
@@ -244,7 +255,7 @@ pub fn show_with_icons(owner: HWND, pt: POINT, entries: &[Entry], above: bool, i
     let dpi = unsafe { GetDpiForWindow(owner) }.max(96) as f32 * style.zoom;
     let Some(root) = open_level(owner, entries, &[], &style, dpi, Place::At(pt, above), icons) else { return 0 };
     let root_hwnd = root.hwnd;
-    OPEN.with(|o| *o.borrow_mut() = Some(Open { levels: vec![root], style, dpi, owner, icons: icons.to_vec() }));
+    OPEN.with(|o| *o.borrow_mut() = Some(Open { levels: vec![root], style, dpi, owner, icons: std::mem::take(icons) }));
     LOST_CAPTURE.set(false);
     unsafe {
         SetCapture(root_hwnd);
@@ -277,7 +288,7 @@ pub fn show_with_icons(owner: HWND, pt: POINT, entries: &[Entry], above: bool, i
                 unsafe {
                     let _ = ClientToScreen(msg.hwnd, &mut p);
                 }
-                with_open(|o| mouse(o, entries, msg.message, p, &mut armed)).unwrap_or(Step::Done(0))
+                with_open(|o| mouse(o, entries, fill, msg.message, p, &mut armed)).unwrap_or(Step::Done(0))
             }
             WM_MOUSEWHEEL => {
                 let p = POINT { x: (msg.lParam.0 & 0xFFFF) as i16 as i32, y: ((msg.lParam.0 >> 16) & 0xFFFF) as i16 as i32 };
@@ -292,7 +303,7 @@ pub fn show_with_icons(owner: HWND, pt: POINT, entries: &[Entry], above: bool, i
                 });
                 Step::Go
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN => with_open(|o| key(o, entries, VIRTUAL_KEY(msg.wParam.0 as u16))).unwrap_or(Step::Done(0)),
+            WM_KEYDOWN | WM_SYSKEYDOWN => with_open(|o| key(o, entries, fill, VIRTUAL_KEY(msg.wParam.0 as u16))).unwrap_or(Step::Done(0)),
             // 글자와 키 떼기는 메뉴가 삼킨다 (본 창에 가지 않게)
             WM_CHAR | WM_SYSCHAR | WM_KEYUP | WM_SYSKEYUP => Step::Go,
             _ => {
@@ -324,6 +335,8 @@ pub fn show_with_icons(owner: HWND, pt: POINT, entries: &[Entry], above: bool, i
         for l in o.levels.iter().rev() {
             l.close();
         }
+        // 채운 하위 메뉴의 그림까지 부르는 쪽에 돌려준다 (다시 띄울 때 그대로 쓴다)
+        *icons = o.icons;
     }
     picked
 }
@@ -355,8 +368,24 @@ fn entries_at<'a>(root: &'a [Entry], path: &[usize]) -> &'a [Entry] {
     cur
 }
 
+/// 맨 위 줄 목록에서 path 자리의 하위 메뉴 줄 목록 (바꿀 수 있게). 하위 메뉴가 아니면 None
+fn sub_items_mut<'a>(root: &'a mut [Entry], path: &[usize]) -> Option<&'a mut Vec<Entry>> {
+    let (last, up) = path.split_last()?;
+    let mut cur = root;
+    for i in up {
+        match cur.get_mut(*i) {
+            Some(Entry::Sub(_, items)) => cur = items,
+            _ => return None,
+        }
+    }
+    match cur.get_mut(*last) {
+        Some(Entry::Sub(_, items)) => Some(items),
+        _ => None,
+    }
+}
+
 /// 마우스: 움직이면 아래 줄을 가리키고 하위 메뉴를 연다. 메뉴 밖을 누르면 닫고(끝), 줄 위에서 떼면 고른다(끝)
-fn mouse(o: &mut Open, root: &[Entry], msg: u32, p: POINT, armed: &mut bool) -> Step {
+fn mouse(o: &mut Open, root: &mut [Entry], fill: &mut Fill, msg: u32, p: POINT, armed: &mut bool) -> Step {
     let Some(i) = o.levels.iter().rposition(|l| l.contains(p)) else {
         // 메뉴 밖을 누르면 닫기만 한다 (그 누름은 뒤로 넘기지 않는다)
         return if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) { Step::Done(0) } else { Step::Go };
@@ -366,7 +395,7 @@ fn mouse(o: &mut Open, root: &[Entry], msg: u32, p: POINT, armed: &mut bool) -> 
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => {
             *armed = true;
             if let Some(j) = item {
-                point(o, root, i, j, false);
+                point(o, root, fill, i, j, false);
             }
             Step::Go
         }
@@ -379,7 +408,7 @@ fn mouse(o: &mut Open, root: &[Entry], msg: u32, p: POINT, armed: &mut bool) -> 
 }
 
 /// 메뉴 i의 줄 j를 가리킨다: 더 깊은 메뉴는 닫고, 하위 메뉴 줄이면 그 하위 메뉴를 연다 (first면 그 첫 줄을 가리킨다)
-fn point(o: &mut Open, root: &[Entry], i: usize, j: usize, first: bool) {
+fn point(o: &mut Open, root: &mut [Entry], fill: &mut Fill, i: usize, j: usize, first: bool) {
     let theme = o.style.theme;
     let already = o.levels.get(i + 1).is_some_and(|l| l.from == Some(j));
     if !already {
@@ -397,6 +426,13 @@ fn point(o: &mut Open, root: &[Entry], i: usize, j: usize, first: bool) {
         && !already
     {
         let path = path.clone();
+        // 처음 여는 빈 하위 메뉴는 지금 채운다
+        if let Some(items) = sub_items_mut(root, &path).filter(|items| items.is_empty())
+            && let Some((more, icons)) = fill(&path, o.icons.len() as u32)
+        {
+            *items = more;
+            o.icons.extend(icons);
+        }
         let row = o.levels[i].row_rect(j);
         let parent = o.levels[i].rect;
         if let Some(mut sub) = open_level(o.owner, entries_at(root, &path), &path, &o.style, o.dpi, Place::Beside(row, parent), &o.icons) {
@@ -415,7 +451,7 @@ fn point(o: &mut Open, root: &[Entry], i: usize, j: usize, first: bool) {
 
 /// 키: ↑↓·Home·End(PgUp·PgDn) 줄 옮기기, →·Return 하위 메뉴 열기, ←·Esc 하위 메뉴 닫기(맨 위면 Esc로 끝),
 /// Return·스페이스 고르기, Alt·F10 끝
-fn key(o: &mut Open, root: &[Entry], vk: VIRTUAL_KEY) -> Step {
+fn key(o: &mut Open, root: &mut [Entry], fill: &mut Fill, vk: VIRTUAL_KEY) -> Step {
     let theme = o.style.theme;
     let i = o.levels.len() - 1;
     let sel = o.levels[i].sel;
@@ -437,7 +473,7 @@ fn key(o: &mut Open, root: &[Entry], vk: VIRTUAL_KEY) -> Step {
         }
         VK_RIGHT => {
             if let Some(j) = sub_sel {
-                point(o, root, i, j, true);
+                point(o, root, fill, i, j, true);
             }
             Step::Go
         }
@@ -452,7 +488,7 @@ fn key(o: &mut Open, root: &[Entry], vk: VIRTUAL_KEY) -> Step {
             Some(Pick::Id(id)) => Step::Done(*id),
             Some(Pick::Sub(_)) => {
                 if let Some(j) = sub_sel {
-                    point(o, root, i, j, true);
+                    point(o, root, fill, i, j, true);
                 }
                 Step::Go
             }
@@ -619,5 +655,17 @@ mod tests {
         assert!(matches!(entries_at(&root, &[2]), [Entry::Item(10, _), Entry::Sub(..)]));
         assert!(matches!(entries_at(&root, &[2, 1]), [Entry::Item(20, _)]));
         assert!(entries_at(&root, &[0]).is_empty(), "not a submenu");
+    }
+
+    /// 비어 있는 하위 메뉴는 자리로 찾아 채울 수 있다 (하위 메뉴가 아닌 줄은 None)
+    #[test]
+    fn empty_submenus_can_be_filled_by_path() {
+        let mut root = vec![Entry::item(1, "열기"), Entry::Sep, Entry::sub("보내기", vec![]), Entry::sub("색", vec![Entry::sub("더", vec![])])];
+        assert!(sub_items_mut(&mut root, &[0]).is_none());
+        assert!(sub_items_mut(&mut root, &[]).is_none());
+        sub_items_mut(&mut root, &[2]).unwrap().push(Entry::item(30, "바탕 화면"));
+        sub_items_mut(&mut root, &[3, 0]).unwrap().push(Entry::item(40, "보라"));
+        assert!(matches!(entries_at(&root, &[2]), [Entry::Item(30, _)]));
+        assert!(matches!(entries_at(&root, &[3, 0]), [Entry::Item(40, _)]));
     }
 }
