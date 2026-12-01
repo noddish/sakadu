@@ -285,13 +285,24 @@ pub struct Query {
     path_terms: Vec<String>,
     /// 맥의 경로('/')로 찾는다 (Volume::posix와 함께 쓴다)
     posix: bool,
+    /// 이름 낱말에 대소문자가 있는 ASCII 밖 글자(É, Ä, Я…)가 있다. 그러면 ASCII 밖 이름은 유니코드로 소문자를 만들어 비교한다
+    cased: bool,
+}
+
+/// 검색어 낱말은 이만큼까지만 본다. 사람이 치는 검색어는 몇 낱말이고, 수만 낱말짜리 요청은 서비스를 몇 분씩 붙잡는다
+/// (경로 낱말이 MEMO_TERMS를 넘으면 폴더 기억도 꺼져 모든 항목의 경로를 만든다)
+const MAX_WORDS: usize = 24;
+
+/// 대소문자가 있는 ASCII 밖 글자가 들었는지 (한글·한자는 대소문자가 없다)
+fn has_cased_non_ascii(terms: &[Vec<u8>]) -> bool {
+    terms.iter().any(|t| !t.is_ascii() && String::from_utf8_lossy(t).chars().any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase())))
 }
 
 impl Query {
     pub fn parse(q: &str) -> Query {
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
-        for w in q.split_whitespace() {
+        for w in q.split_whitespace().take(MAX_WORDS) {
             let w = w.to_lowercase().replace('/', "\\");
             if w.contains('\\') {
                 path_terms.push(w);
@@ -299,7 +310,8 @@ impl Query {
                 terms.push(w.into_bytes());
             }
         }
-        Query { terms, path_terms, posix: false }
+        let cased = has_cased_non_ascii(&terms);
+        Query { terms, path_terms, posix: false, cased }
     }
 
     /// 맥의 검색어: '/'가 든 낱말이 경로 낱말이다 ('\'는 이름의 글자일 뿐이다).
@@ -307,7 +319,7 @@ impl Query {
     pub fn parse_posix(q: &str) -> Query {
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
-        for w in q.split_whitespace() {
+        for w in q.split_whitespace().take(MAX_WORDS) {
             let w = crate::hangul::compose(&w.to_lowercase()).into_owned();
             if w.contains('/') {
                 path_terms.push(w);
@@ -315,7 +327,8 @@ impl Query {
                 terms.push(w.into_bytes());
             }
         }
-        Query { terms, path_terms, posix: true }
+        let cased = has_cased_non_ascii(&terms);
+        Query { terms, path_terms, posix: true, cased }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -326,7 +339,7 @@ impl Query {
 
     /// 이름만 보고 매기는 1차 점수. 이름이 맞지 않으면 None
     pub fn name_score(&self, name: &str, is_dir: bool) -> Option<i32> {
-        if self.terms.is_empty() { Some(0) } else { name_score(name.as_bytes(), &self.terms, is_dir) }
+        if self.terms.is_empty() { Some(0) } else { name_score(name.as_bytes(), &self.terms, self.cased, is_dir) }
     }
 
     /// 1차 점수에 전체 경로를 반영한 최종 점수. 경로가 경로 낱말을 모두 포함하지 않으면 None
@@ -358,7 +371,16 @@ fn is_word_start(name: &[u8], pos: usize) -> bool {
 }
 
 /// 이름만 보고 매기는 1차 점수. 일치하지 않으면 None
-fn name_score(name: &[u8], terms: &[Vec<u8>], is_dir: bool) -> Option<i32> {
+fn name_score(name: &[u8], terms: &[Vec<u8>], cased: bool, is_dir: bool) -> Option<i32> {
+    // find_ci는 ASCII만 소문자로 맞춘다. 검색어에 É 같은 글자가 있으면 ASCII 밖 이름은 통째로 소문자로 바꿔 비교한다
+    // (안 하면 'CAFÉ.txt'를 그 이름 그대로 쳐도 못 찾는다). 한글만 든 검색어는 바꿀 것이 없어 이 길을 타지 않는다
+    let lowered;
+    let name = if cased && !name.is_ascii() {
+        lowered = String::from_utf8_lossy(name).to_lowercase().into_bytes();
+        &lowered[..]
+    } else {
+        name
+    };
     let mut s = 0;
     for (k, t) in terms.iter().enumerate() {
         let pos = find_ci(name, t)?;
@@ -562,7 +584,7 @@ pub fn search_visible(vols: &[&Volume], q: &Query, limit: usize, visible: &(dyn 
                             if !vol.used(i) {
                                 continue;
                             }
-                            let score = if q.terms.is_empty() { Some(0) } else { name_score(vol.name_bytes(i), &q.terms, vol.flags[i] & FLAG_DIR != 0) };
+                            let score = if q.terms.is_empty() { Some(0) } else { name_score(vol.name_bytes(i), &q.terms, q.cased, vol.flags[i] & FLAG_DIR != 0) };
                             if let Some(s) = score {
                                 if !q.path_terms.is_empty() && !path_matches(vol, i, &q.path_terms, memo, &mut prefix) {
                                     continue;
@@ -695,6 +717,8 @@ pub mod volume_io {
 
     pub fn query_journal(h: &VolumeHandle) -> windows::core::Result<JournalData> {
         let mut jd = JournalData::default();
+        // 겹친 I/O(lpOverlapped)를 쓰지 않을 때는 받은 바이트 수를 받을 자리를 꼭 넘겨야 한다 (DeviceIoControl 약속)
+        let mut got = 0u32;
         unsafe {
             DeviceIoControl(
                 h.0,
@@ -703,7 +727,7 @@ pub mod volume_io {
                 0,
                 Some(&mut jd as *mut _ as *mut _),
                 size_of::<JournalData>() as u32,
-                None,
+                Some(&mut got),
                 None,
             )?
         };
@@ -715,7 +739,10 @@ pub mod volume_io {
         let h = open(letter)?;
         let jd = query_journal(&h)?;
         let mut vol = Volume::new(letter);
-        let mut med = MftEnumDataV0 { start_frn: 0, low_usn: 0, high_usn: jd.next_usn };
+        // high_usn은 막지 않는다: 열거하는 몇 초 사이에 아직 못 읽은 항목이 바뀌면 USN이 next_usn을 넘어 열거에서 빠지는데,
+        // 뒤에 next_usn부터 다시 읽는 변경 기록은 만들기·이름 바꾸기만 넣으므로 그 항목(폴더면 그 아래 전부)이 영영 빠진다.
+        // 열거 중 바뀐 것도 넣어 두면, 다시 읽는 기록이 같은 항목을 덮어써도 결과는 같다
+        let mut med = MftEnumDataV0 { start_frn: 0, low_usn: 0, high_usn: i64::MAX };
         // u64 버퍼로 잡아 8바이트 정렬을 보장
         let mut buf = vec![0u64; 128 * 1024];
         loop {
@@ -803,6 +830,32 @@ mod tests {
         v.upsert(201, 200, "report.log", false);
         v.upsert(105, 101, "report.pdf", false);
         v
+    }
+
+    /// É·Ä·Я처럼 대소문자가 있는 ASCII 밖 글자도 대소문자를 가리지 않고 찾는다. 한글 검색어는 그 길을 타지 않는다
+    #[test]
+    fn finds_non_ascii_names_ignoring_case() {
+        let q = Query::parse("café");
+        assert!(q.cased);
+        assert!(q.name_score("CAFÉ.txt", false).is_some(), "own name, other case");
+        assert!(q.name_score("Café menu.pdf", false).is_some());
+        assert!(q.name_score("cafe.txt", false).is_none());
+        assert!(Query::parse("ÄRGER").name_score("ärger.docx", false).is_some());
+        assert!(Query::parse("привет").name_score("ПРИВЕТ.txt", false).is_some());
+        let hangul = Query::parse("보고");
+        assert!(!hangul.cased);
+        assert!(hangul.name_score("일간 업무 보고.xlsx", false).is_some());
+        // 같은 점수 규칙: 이름 전체가 같으면 가장 높다
+        assert!(q.name_score("CAFÉ", false) > q.name_score("CAFÉ.txt", false));
+    }
+
+    /// 낱말이 아주 많은 검색어는 앞의 몇 낱말만 본다 (서비스를 오래 붙잡지 않게)
+    #[test]
+    fn a_huge_query_keeps_only_the_first_words() {
+        let q = Query::parse(&"\\ ".repeat(30_000));
+        assert_eq!(q.path_terms.len(), MAX_WORDS);
+        let q = Query::parse(&"a ".repeat(100));
+        assert_eq!(q.terms.len(), MAX_WORDS);
     }
 
     #[test]

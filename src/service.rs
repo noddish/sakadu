@@ -240,7 +240,7 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
             let ready = shared.ready.load(Ordering::SeqCst) as u8;
             let failed = shared.failed.read().unwrap().clone();
             let mut out = format!("OK\t{}\t{}\t{ready}\t{failed}\n", total, t.elapsed().as_micros());
-            push_hits(&mut out, &hits);
+            push_hits(&mut out, fit_hits(&hits, MAX_REPLY));
             out
         }
         // 여러 검색어를 한 번에 (엑셀 열을 붙여넣은 여러 줄 검색). 파이프를 한 번만 오가고 인덱스도 한 번만 잠근다
@@ -260,8 +260,10 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
             for q in qs {
                 let t = std::time::Instant::now();
                 let (hits, total) = index::search_visible(&refs, &Query::parse(q), limit, &visible);
+                // 아주 깊은 경로가 잔뜩 맞으면 답이 수 GB가 될 수 있다: 남은 몫만큼만 싣는다 (맞은 수 total은 그대로 알린다)
+                let hits = fit_hits(&hits, MAX_REPLY.saturating_sub(out.len()));
                 out.push_str(&format!("R\t{total}\t{}\t{ready}\t{failed}\t{}\n", t.elapsed().as_micros(), hits.len()));
-                push_hits(&mut out, &hits);
+                push_hits(&mut out, hits);
             }
             out
         }
@@ -311,6 +313,22 @@ fn viewer(shared: &Shared, asker: Asker, vols: &[&Volume]) -> Option<acl::Viewer
         #[cfg(test)]
         Asker::Everyone => None,
     }
+}
+
+/// 한 번의 답에 싣는 결과 글자 수 상한 (바이트). 보통 검색은 수십 KB다
+const MAX_REPLY: usize = 16 << 20;
+
+/// 앞에서부터 room 바이트 안에 드는 결과만
+fn fit_hits(hits: &[index::Hit], room: usize) -> &[index::Hit] {
+    let mut used = 0;
+    let n = hits
+        .iter()
+        .take_while(|h| {
+            used += h.path.len() + 3;
+            used <= room
+        })
+        .count();
+    &hits[..n]
 }
 
 fn push_hits(out: &mut String, hits: &[index::Hit]) {
@@ -593,6 +611,14 @@ impl Drop for Sc {
     }
 }
 
+/// 두 경로가 같은 파일인지 (대소문자·짧은 이름·.. 차이를 없애고 비교). 한쪽이 아직 없으면 다른 파일이다
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => false,
+    }
+}
+
 /// SYSTEM으로 실행할 파일을 두는 곳. 환경 변수(ProgramFiles)가 아니라 시스템에 등록된 Program Files 폴더를 쓴다:
 /// 관리자 권한으로 띄운 설치에 바뀐 환경 변수가 넘어오면 사용자가 쓸 수 있는 폴더에서 서비스가 돌 수 있었다
 fn install_dir() -> PathBuf {
@@ -631,7 +657,8 @@ pub fn install() -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let target = dir.join("sakadu.exe");
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
-        if me != target {
+        // 대소문자·짧은 이름만 다른 같은 파일이면 자기 자신 위로 복사하려다 실패한다 (그때는 옛 서비스를 이미 지운 뒤다)
+        if !same_file(&me, &target) {
             // 이전 파일이 아직 잠겨 있을 수 있어 잠시 재시도
             let mut last = None;
             for _ in 0..20 {
@@ -649,22 +676,42 @@ pub fn install() -> Result<(), String> {
             }
         }
         let bin = HSTRING::from(format!("\"{}\" --service", target.display()));
-        let svc = Sc(CreateServiceW(
-            scm.0,
-            &HSTRING::from(SERVICE_NAME),
-            w!("Sakadu 검색 인덱스"),
-            SERVICE_ALL_ACCESS,
-            SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_AUTO_START,
-            SERVICE_ERROR_NORMAL,
-            &bin,
-            PCWSTR::null(),
-            None,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            PCWSTR::null(),
-        )
-        .map_err(|e| format!("서비스를 만들 수 없어요: {e}"))?);
+        let create = || {
+            CreateServiceW(
+                scm.0,
+                &HSTRING::from(SERVICE_NAME),
+                w!("Sakadu 검색 인덱스"),
+                SERVICE_ALL_ACCESS,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_AUTO_START,
+                SERVICE_ERROR_NORMAL,
+                &bin,
+                PCWSTR::null(),
+                None,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                PCWSTR::null(),
+            )
+        };
+        // 옛 서비스를 지워도 누가 그 서비스를 열어 두고 있으면(서비스 창 등) 다 닫힐 때까지 "지울 예정"으로 남아 같은 이름으로
+        // 만들 수 없다. 잠시 기다리며 다시 해 본다
+        let mut made = create();
+        for _ in 0..40 {
+            match &made {
+                Err(e) if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() => {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    made = create();
+                }
+                _ => break,
+            }
+        }
+        let svc = Sc(made.map_err(|e| {
+            if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() {
+                "이전 서비스가 아직 지워지는 중이에요. 서비스 창을 닫고 다시 설치해 주세요".to_string()
+            } else {
+                format!("서비스를 만들 수 없어요: {e}")
+            }
+        })?);
         let mut desc = wide("Sakadu 파일 관리자의 빠른 파일 이름 검색(NTFS MFT·USN 저널 인덱스)");
         let info = SERVICE_DESCRIPTIONW { lpDescription: PWSTR(desc.as_mut_ptr()) };
         let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, Some(&info as *const _ as *const c_void));
@@ -861,8 +908,15 @@ fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
 
 /// (인덱스 준비 완료, 항목 수)
 pub fn status() -> Result<(bool, usize), SearchError> {
-    let text = query_raw("S")?;
+    parse_status(&query_raw("S")?)
+}
+
+/// 상태 답을 읽는다. 오류 답(ERR)을 "아직 준비 중"으로 읽으면 검색창이 영영 준비 중으로 남는다
+fn parse_status(text: &str) -> Result<(bool, usize), SearchError> {
     let head: Vec<&str> = text.lines().next().unwrap_or("").split('\t').collect();
+    if head.first() != Some(&"OK") {
+        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
+    }
     Ok((head.get(1) == Some(&"1"), head.get(2).and_then(|n| n.parse().ok()).unwrap_or(0)))
 }
 
@@ -876,6 +930,24 @@ mod tests {
         assert_eq!(IU_PIPE_ACCESS & 0x4, 0);
         assert_eq!(CLIENT_PIPE_ACCESS & !IU_PIPE_ACCESS, 0);
         assert!(pipe_sddl().contains("(A;;0x12019b;;;IU)"));
+    }
+
+    /// 상태 답: 오류 답은 오류로, 정상 답은 준비 여부와 항목 수로
+    #[test]
+    fn a_status_error_is_not_read_as_still_preparing() {
+        assert!(parse_status("ERR\t요청한 계정을 확인하지 못했어요\n").is_err());
+        assert!(matches!(parse_status("OK\t1\t1200\t0\t\n"), Ok((true, 1200))));
+        assert!(matches!(parse_status("OK\t0\t5\t0\t\n"), Ok((false, 5))));
+    }
+
+    /// 아주 긴 경로가 잔뜩 맞아도 답에는 정한 몫만큼만 싣는다
+    #[test]
+    fn hits_are_cut_to_the_reply_room() {
+        let hit = |n: usize| index::Hit { path: "C:\\".to_string() + &"a".repeat(n), is_dir: false, score: 0 };
+        let hits = vec![hit(100), hit(100), hit(100)];
+        assert_eq!(fit_hits(&hits, 1000).len(), 3);
+        assert_eq!(fit_hits(&hits, 220).len(), 2);
+        assert_eq!(fit_hits(&hits, 10).len(), 0);
     }
 
     /// 새 권한의 통로로 요청 하나를 주고받고, 같은 이름의 첫 인스턴스는 다시 만들 수 없다
