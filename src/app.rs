@@ -61,7 +61,7 @@ use sidebar::{BAR_W, Panel, Side, TIMER_BAR_HOVER, TIMER_SIDE_ANIM, TIMER_SIDE_C
 use preview::{Preview, TIMER_PREVIEW, thumb_key};
 pub use palette::SearchDone;
 pub use preview::{PreviewMsg, unload_handler};
-pub use modal::{edit_ctl_color, execute};
+pub use modal::{drop_prepared_menu, edit_ctl_color, execute};
 use modal::*;
 
 

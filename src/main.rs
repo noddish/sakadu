@@ -234,7 +234,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 
 /// 검색 서비스 관련 실행 옵션. 처리했으면 true
 fn run_service_command() -> bool {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = command_args();
     let has = |flag: &str| args.iter().any(|a| a.eq_ignore_ascii_case(flag));
     let quiet = has("--quiet");
     let report = |title: &str, r: std::result::Result<(), String>| {
@@ -268,7 +268,13 @@ fn run_service_command() -> bool {
 
 /// 명령줄로 받은 열 경로 (옵션이 아닌 첫 인자). 폴더 열기·Win+E 연결에서 넘어온다
 fn path_arg() -> Option<String> {
-    std::env::args().skip(1).find(|a| !a.starts_with("--")).map(|a| a.trim_matches('"').to_string()).filter(|a| !a.is_empty())
+    command_args().into_iter().find(|a| !a.starts_with("--")).map(|a| a.trim_matches('"').to_string()).filter(|a| !a.is_empty())
+}
+
+/// 명령줄 인자 (프로그램 이름 빼고). env::args()는 짝이 안 맞는 UTF-16이 든 인자(NTFS에서는 그런 이름이 있을 수 있다)에서
+/// 패닉해 시작하자마자 꺼지므로, 그런 글자는 �로 바꿔 읽는다
+fn command_args() -> Vec<String> {
+    std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect()
 }
 
 /// 지금 끝나면 하던 일을 잃는지: Sakadu가 시작한 파일 작업이 끝나지 않았거나, 확인 창이 떠 있거나(창이 비활성),
@@ -637,7 +643,7 @@ fn main() -> Result<()> {
     }
     // panic=abort라 창도 없이 꺼지므로, --log로 켠 로그에 어디서 멈췄는지 남긴다
     std::panic::set_hook(Box::new(|info| diag::log(|| format!("panic: {info}"))));
-    let background = std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case(tray::ARG));
+    let background = command_args().iter().any(|a| a.eq_ignore_ascii_case(tray::ARG));
     let open_path = path_arg();
     let isolated = isolated();
     diag::log(|| format!("isolated: {isolated}"));
@@ -759,6 +765,7 @@ fn main() -> Result<()> {
         }
         // COM 객체(렌더 타깃, 셸 객체)를 OLE 해제 전에 놓는다
         APP.with(|c| c.borrow_mut().take());
+        app::drop_prepared_menu();
         OleUninitialize();
     }
     Ok(())

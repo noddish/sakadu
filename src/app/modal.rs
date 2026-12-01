@@ -193,6 +193,13 @@ thread_local! {
     static SHOW_AFTER_PREPARE: RefCell<Option<MenuRequest>> = const { RefCell::new(None) };
 }
 
+/// 미리 만들어 둔 셸 메뉴를 놓는다. 앱이 끝날 때 OLE를 풀기 전에 불러야 한다: 놓지 않으면 스레드가 끝날 때야 놓이는데,
+/// 그때는 메뉴를 만든 셸 확장 DLL이 이미 내려가 있을 수 있다 (오른쪽 버튼을 누른 채 창 밖에서 뗀 경우)
+pub fn drop_prepared_menu() {
+    PREPARED_MENU.with(|m| m.borrow_mut().take());
+    SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take());
+}
+
 pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool) -> Option<(shell::ShellMenu, bool)> {
     let cm = if paths.is_empty() { shell::background_menu(hwnd, dir?) } else { shell::ui_object(hwnd, paths) }.ok()?;
     // 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다

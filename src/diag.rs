@@ -7,7 +7,7 @@ use std::time::Instant;
 fn start() -> Option<Instant> {
     static START: OnceLock<Option<Instant>> = OnceLock::new();
     *START.get_or_init(|| {
-        let on = std::env::var_os("SAKADU_LOG").is_some() || std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--log"));
+        let on = std::env::var_os("SAKADU_LOG").is_some() || std::env::args_os().skip(1).any(|a| a.eq_ignore_ascii_case("--log"));
         on.then(Instant::now)
     })
 }
