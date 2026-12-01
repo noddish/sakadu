@@ -901,7 +901,9 @@ fn restore_found(owner: HWND, items: &[(String, String)], restored: &mut Vec<Str
         loop {
             let mut one = [None];
             let mut got = 0u32;
-            if all.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+            // 읽다 실패한 것은 끝이 아니다: 끝까지 못 봤다고 알려야 아직 남은 항목을 "없다"고 단정하지 않는다
+            all.Next(&mut one, Some(&mut got))?;
+            if got == 0 {
                 break;
             }
             let Some(it) = one[0].take() else { break };

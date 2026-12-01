@@ -143,8 +143,25 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
 
 /// 설정 파일을 읽는다. 없으면 None. 있는데 글로 읽히지 않으면(다른 인코딩으로 저장됐거나 깨진 파일) 옆에 그대로 남겨 두고 None:
 /// 앱은 기본값으로 시작해 곧 그 파일을 새로 쓰므로, 남겨 두지 않으면 작업 공간·즐겨찾기가 말없이 사라진다
+///
+/// 없는 것 말고 다른 까닭으로 못 읽으면(백신·OneDrive가 잠깐 잡고 있음, 권한) 몇 번 다시 해 본다. 그래도 못 읽으면 None이지만,
+/// 다음에 그 파일을 쓰기 전에 사본을 남기게 적어 둔다 (write_config): 있는 파일을 기본값으로 말없이 덮어쓰지 않으려고
 pub fn read_config(path: &std::path::Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) if tries < 3 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => {
+                unread_configs().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+                return None;
+            }
+        }
+    };
     match String::from_utf8(bytes) {
         Ok(text) => Some(text),
         Err(_) => {
@@ -152,6 +169,12 @@ pub fn read_config(path: &std::path::Path) -> Option<String> {
             None
         }
     }
+}
+
+/// 있는데 읽지 못한 설정 파일들 (read_config가 적고 write_config가 덮어쓰기 전에 사본을 남긴다)
+fn unread_configs() -> &'static std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> = std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
 }
 
 /// 읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다 ("이름.broken-고친 시각.확장자"). 같은 파일은 한 번만 남긴다
@@ -171,6 +194,10 @@ pub fn write_config(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
+    }
+    // 시작할 때 읽지 못했던 파일이면 덮어쓰기 전에 사본을 남긴다 (그 내용을 앱이 모르고 기본값으로 쓰려는 참이다)
+    if unread_configs().lock().unwrap_or_else(|e| e.into_inner()).remove(path) {
+        keep_aside(path);
     }
     let tmp = path.with_extension("tmp");
     let mut f = std::fs::File::create(&tmp)?;
@@ -247,6 +274,28 @@ mod tests {
         let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().contains(".broken-")).unwrap();
         assert!(aside.file_name().to_string_lossy().ends_with(".txt"));
         assert_eq!(std::fs::read(aside.path()).unwrap(), wide);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 다른 프로그램이 잠깐 잡고 있어 시작할 때 못 읽은 설정 파일은, 앱이 기본값을 쓰기 전에 사본을 남긴다
+    #[cfg(windows)]
+    #[test]
+    fn a_config_file_locked_at_start_is_kept_before_it_is_overwritten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("sakadu-config-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("favorites.txt");
+        std::fs::write(&file, "sakadu-favorites 2\nitem\t자료\tC:\\자료\tdir\n").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+        assert_eq!(read_config(&file), None);
+        drop(lock);
+        write_config(&file, "sakadu-favorites 2\n").unwrap();
+        let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().starts_with("favorites.broken-")).expect("copy kept");
+        assert!(std::fs::read_to_string(aside.path()).unwrap().contains("C:\\자료"));
+        // 한 번만: 다음 저장은 그냥 쓴다
+        write_config(&file, "sakadu-favorites 2\n").unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains(".broken-")).count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

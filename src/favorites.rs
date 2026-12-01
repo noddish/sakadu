@@ -295,7 +295,19 @@ fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Favorites {
-    file_path().and_then(|p| crate::util::read_config(&p)).map(|t| parse(&t)).unwrap_or_default()
+    let Some(path) = file_path() else { return Favorites::default() };
+    let Some(text) = crate::util::read_config(&path) else { return Favorites::default() };
+    // 알아보지 못한 형식이면 사본을 남긴다: 빈 즐겨찾기로 시작해 다음 저장 때 덮어쓰기 때문이다
+    if !known_format(&text) {
+        crate::util::keep_aside(&path);
+    }
+    parse(&text)
+}
+
+/// 빈 파일이거나 아는 머리 줄로 시작하는지
+fn known_format(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}');
+    text.trim().is_empty() || matches!(text.lines().next().map(str::trim), Some(HEADER | HEADER_V1))
 }
 
 pub fn save(favs: &Favorites) -> std::io::Result<()> {
@@ -375,6 +387,16 @@ pub fn natural(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 아는 형식(빈 파일 포함)만 그대로 읽고, 모르는 머리 줄은 사본을 남길 대상이다
+    #[test]
+    fn only_known_headers_count_as_a_favorites_file() {
+        assert!(known_format(""));
+        assert!(known_format("\u{feff}sakadu-favorites 2\r\nitem\ta\tC:\\a\tdir\r\n"));
+        assert!(known_format("sakadu-favorites 1\na\tC:\\a\n"));
+        assert!(!known_format("sakadu-favorites 3\nitem\ta\tC:\\a\tdir\n"));
+        assert!(!known_format("<html>"));
+    }
 
     fn fav(n: &str, p: &str) -> Favorite {
         Favorite { name: n.into(), path: p.into(), is_dir: true }
