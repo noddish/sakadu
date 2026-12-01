@@ -178,14 +178,16 @@ fn unread_configs() -> &'static std::sync::Mutex<std::collections::HashSet<std::
 }
 
 /// 읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다 ("이름.broken-고친 시각.확장자"). 같은 파일은 한 번만 남긴다
-pub fn keep_aside(path: &std::path::Path) {
-    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return };
+/// 사본이 있거나(이번에 남겼거나 전에 남김) 남길 원본이 없으면 true
+pub fn keep_aside(path: &std::path::Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return false };
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let aside = path.with_file_name(format!("{stem}.broken-{stamp}{ext}"));
-    if !aside.exists() {
-        let _ = std::fs::copy(path, aside);
-    }
+    aside.exists() || std::fs::copy(path, aside).is_ok()
 }
 
 /// 설정 파일을 쓴다. 쓰는 도중 종료돼도 기존 파일이 깨지지 않게 임시 파일에 쓰고 디스크에 내린 뒤 바꿔 넣는다
@@ -196,8 +198,15 @@ pub fn write_config(path: &std::path::Path, text: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     // 시작할 때 읽지 못했던 파일이면 덮어쓰기 전에 사본을 남긴다 (그 내용을 앱이 모르고 기본값으로 쓰려는 참이다)
-    if unread_configs().lock().unwrap_or_else(|e| e.into_inner()).remove(path) {
-        keep_aside(path);
+    // 사본을 못 남겼으면(아직 잠겨 있음) 쓰지 않고 표시도 그대로 둔다: 다음 저장 때 다시 해 본다
+    {
+        let mut unread = unread_configs().lock().unwrap_or_else(|e| e.into_inner());
+        if unread.contains(path) {
+            if !keep_aside(path) {
+                return Err(std::io::Error::other("읽지 못한 설정 파일의 사본을 아직 남기지 못했어요"));
+            }
+            unread.remove(path);
+        }
     }
     let tmp = path.with_extension("tmp");
     let mut f = std::fs::File::create(&tmp)?;
@@ -289,7 +298,10 @@ mod tests {
         std::fs::write(&file, "sakadu-favorites 2\nitem\t자료\tC:\\자료\tdir\n").unwrap();
         let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
         assert_eq!(read_config(&file), None);
+        // 아직 잠겨 있으면 사본을 못 남기니 쓰지 않는다 (원본 그대로)
+        assert!(write_config(&file, "sakadu-favorites 2\n").is_err());
         drop(lock);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("자료\tdir"));
         write_config(&file, "sakadu-favorites 2\n").unwrap();
         let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().starts_with("favorites.broken-")).expect("copy kept");
         assert!(std::fs::read_to_string(aside.path()).unwrap().contains("C:\\자료"));
