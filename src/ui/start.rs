@@ -175,8 +175,9 @@ pub fn neighbor(rects: &[R], from: usize, nav: Nav) -> usize {
 /// 제목 → 고정한 폴더 카드 → 최근 위치 줄 → 드라이브(위치) 카드. 필터 글자가 있으면 이름에 그 글자가 든 것만.
 /// area는 시작 화면 자리(start_area), scroll은 탭의 스크롤
 pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartView {
-    let needle = filter.to_lowercase();
-    let fits = |label: &str| needle.is_empty() || label.to_lowercase().contains(&needle);
+    // 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있어 양쪽을 합친 꼴로 맞춘다
+    let needle = crate::hangul::compose(&filter.to_lowercase()).into_owned();
+    let fits = |label: &str| needle.is_empty() || crate::hangul::compose(&label.to_lowercase()).contains(&needle);
     let w = (area.w() - PAD * 2.0).clamp(0.0, MAX_W);
     let x0 = area.l + PAD;
     let top = area.t - scroll;

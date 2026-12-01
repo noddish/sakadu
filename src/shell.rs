@@ -91,6 +91,17 @@ fn parse_pidl(path: &str) -> Result<Pidl> {
 pub fn ui_object<T: Interface>(hwnd: HWND, paths: &[String]) -> Result<T> {
     let pidls = paths.iter().map(|p| parse_pidl(p)).collect::<Result<Vec<_>>>()?;
     let first = pidls.first().ok_or_else(|| Error::from(E_INVALIDARG))?;
+    // 부모가 다른 항목을 한꺼번에 고른 경우(내 PC에서 드라이브와 문서 폴더를 함께): 한 부모 폴더에 다른 폴더의 항목 이름을
+    // 넘기면 메뉴·복사가 조용히 실패하거나 그 부모 아래 같은 이름의 다른 항목을 가리킨다. 셸 항목 묶음으로 넘긴다
+    let parents_differ = paths.iter().filter_map(|p| util::parent(p)).collect::<Vec<_>>().windows(2).any(|w| !util::eq_path(&w[0], &w[1]))
+        || paths.iter().any(|p| util::parent(p).is_none()) && paths.len() > 1;
+    if parents_differ {
+        let ids: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| p.0 as *const _).collect();
+        unsafe {
+            let items = SHCreateShellItemArrayFromIDLists(&ids)?;
+            return items.BindToHandler(None, &BHID_SFUIObject);
+        }
+    }
     unsafe {
         let folder: IShellFolder = SHBindToParent(first.0, None)?;
         let children: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| ILFindLastID(p.0) as *const _).collect();
@@ -253,7 +264,12 @@ impl ShellMenu {
                 }
             }
             // 맨 앞·맨 뒤·겹친 구분선
-            let sep = |i: i32| GetMenuState(self.menu, i as u32, MF_BYPOSITION) & MF_SEPARATOR.0 != 0;
+            // GetMenuState는 하위 메뉴면 윗바이트에 항목 수를 담아 MF_SEPARATOR 비트와 겹친다 (8~15개짜리 하위 메뉴가 구분선으로
+            // 보여 지워진다): 항목 종류(fType)로 본다
+            let sep = |i: i32| {
+                let mut info = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE, ..Default::default() };
+                GetMenuItemInfoW(self.menu, i as u32, true, &mut info).is_ok() && info.fType.0 & MFT_SEPARATOR.0 != 0
+            };
             let mut i = GetMenuItemCount(Some(self.menu)) - 1;
             while i >= 0 {
                 let n = GetMenuItemCount(Some(self.menu));

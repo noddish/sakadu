@@ -121,6 +121,15 @@ impl App {
         self.tray = None;
     }
 
+    /// DPI가 바뀐 뒤 창 자리를 옮긴 다음: 픽셀 크기가 그대로면(해상도는 같고 배율만 다른 모니터로 옮김) WM_SIZE가 오지 않아
+    /// 배치 크기(DIP)가 옛 배율로 남는다. 지금 클라이언트 크기로 다시 맞춘다
+    pub fn refit_client(&mut self) {
+        let mut rc = RECT::default();
+        if unsafe { GetClientRect(self.hwnd, &mut rc) }.is_ok() {
+            self.on_size((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
+        }
+    }
+
     /// 창 DPI가 바뀌었을 때(모니터 이동 등). 설정의 크기(%)를 곱해 그린다
     pub fn on_dpi(&mut self, dpi: f32) {
         self.gfx.set_dpi(dpi * self.zoom());

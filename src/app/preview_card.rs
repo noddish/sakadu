@@ -129,7 +129,7 @@ impl App {
         let path = tab.path_of(e)?;
         let mut kind = card_kind(&ext_of(&name))?;
         // 찍지 못한 html(인터넷에서 받은 파일, 실패, 시간 초과)은 지금처럼 코드를 보인다
-        if kind == CardKind::Page && px.is_some_and(|px| thumb_failed.contains(&thumb_key(&path, e.modified, px))) {
+        if kind == CardKind::Page && px.is_some_and(|px| thumb_failed.contains(&thumb_key(&path, e.modified, px, true))) {
             kind = CardKind::Text;
         }
         let (type_name, _) = type_info(types, e);
@@ -204,7 +204,7 @@ impl App {
         }
         let m = card_geom(&self.pane_rects(), self.active, c.large)?;
         let px = image_px(m.body.w().max(m.body.h()), self.scale());
-        if matches!(t.kind, CardKind::Doc | CardKind::Page) && self.thumb_failed.contains(&thumb_key(&t.path, t.modified, px)) {
+        if matches!(t.kind, CardKind::Doc | CardKind::Page) && self.thumb_failed.contains(&thumb_key(&t.path, t.modified, px, true)) {
             return None;
         }
         Some(m)
@@ -218,7 +218,7 @@ impl App {
             return None;
         }
         let px = image_px(m.body.w().max(m.body.h()), self.scale());
-        Some((thumb_key(&t.path, t.modified, px), t.path.clone(), px))
+        Some((thumb_key(&t.path, t.modified, px, false), t.path.clone(), px))
     }
 
     /// 카드에서 누를 수 있는 것. 카드의 그 밖의 곳도 Hit::Card로 잡아, 아래 칸을 누르지 않게 한다
@@ -281,7 +281,8 @@ impl App {
         let Some(target) = &card.target else { return };
         let detail = format!("{} · {}", target.type_name, format_size(target.size));
         let px = image_px(m.body.w().max(m.body.h()), scale);
-        let key = thumb_key(&target.path, target.modified, px);
+        let only_thumb = matches!(target.kind, CardKind::Doc | CardKind::Page);
+        let key = thumb_key(&target.path, target.modified, px, only_thumb);
         let frame = anim.filter(|(k, _)| *k == key).map(|(_, i)| i);
         let failed = thumb_failed.contains(&key);
         let waited = card.since.elapsed().as_millis();
@@ -297,7 +298,6 @@ impl App {
             Some(s) if text => CardBody::Text(s),
             _ => CardBody::Image,
         };
-        let only_thumb = matches!(target.kind, CardKind::Doc | CardKind::Page);
         let mut art = WinCardArt { key, path: &target.path, px, failed, frame, only_thumb, missing, drawn: false };
         paint_preview_card(gfx, &mut art, &t, &CardScene { geom: &m, name: &target.name, detail: &detail, body, note, large: card.large, hover });
         if !text && !art.drawn && !failed && waited < 300 {

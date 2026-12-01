@@ -561,8 +561,10 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 
     if let Some((_, thumb)) = grid.bar(g.list, tab.view.len(), tab.scroll) {
         let hot = s.scroll_drag || p_hover == PaneHover::Scroll;
-        let thumb = if hot { thumb } else { thumb.inset(1.0, 0.0) };
-        gfx.fill_round(thumb, thumb.w() / 2.0, if hot { t.dim } else { t.thumb });
+        // 목록 보기는 가로 막대다: 가늘게 하는 쪽과 둥근 반지름은 짧은 변 기준 (긴 변을 쓰면 알약이 아니라 타원이 된다)
+        let across = thumb.w() > thumb.h();
+        let thumb = if hot { thumb } else if across { thumb.inset(0.0, 1.0) } else { thumb.inset(1.0, 0.0) };
+        gfx.fill_round(thumb, thumb.w().min(thumb.h()) / 2.0, if hot { t.dim } else { t.thumb });
     }
 
     if let Some(m) = s.marquee {

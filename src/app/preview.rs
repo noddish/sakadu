@@ -98,6 +98,8 @@ pub(super) struct Preview {
     since: std::time::Instant,
     /// 내용을 읽을 경로: 바로 가기면 가리키는 파일, 아니면 None(대상 그대로)
     source: Option<String>,
+    /// source의 수정 시각 (그림 캐시 키에 쓴다). source가 없으면 쓰지 않는다
+    source_modified: u64,
 }
 
 impl Preview {
@@ -115,7 +117,13 @@ impl Preview {
             host_shown: false,
             since: std::time::Instant::now(),
             source: None,
+            source_modified: 0,
         }
+    }
+
+    /// 그림을 읽는 파일(바로 가기면 가리키는 파일)의 수정 시각
+    fn content_modified(&self, t: &Target) -> u64 {
+        if self.source.is_some() { self.source_modified } else { t.modified }
     }
 }
 
@@ -452,10 +460,17 @@ impl App {
             }),
             _ => None,
         };
+        // 명령 메뉴·보기 메뉴는 이 창 안에 그리므로 위에 놓인 처리기 창(자식 창)이 가리고 클릭을 가로챈다.
+        // 그동안은 숨기기만 하고 자리(host_rect)는 그대로 두어, 메뉴를 열 때마다 처리기를 내렸다 다시 올리지 않는다
+        let menu_open = self.cmd.is_some() || self.view_menu.is_some();
         let Some(pv) = self.preview.as_mut() else { return };
-        let show = want.is_some() && pv.handler_ready;
+        let show = want.is_some() && pv.handler_ready && !menu_open;
         if want != pv.host_rect || show != pv.host_shown {
             let moved = want != pv.host_rect;
+            // 자리를 놓으면 처리기를 내린다(설정 화면 등): 다시 열 때 새 처리기가 준비될 때까지 빈 창을 보이지 않게 한다
+            if want.is_none() {
+                pv.handler_ready = false;
+            }
             pv.host_rect = want;
             pv.host_shown = show;
             unsafe {
@@ -486,7 +501,7 @@ impl App {
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
         let page_px = self.preview_body().map(|b| image_px(b.w().max(b.h()), self.scale()));
         let Some(pv) = self.preview.as_mut() else { return };
-        let Some(t) = pv.target.clone() else { return };
+        let Some(mut t) = pv.target.clone() else { return };
         // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다).
         // 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
         pv.source = None;
@@ -497,6 +512,14 @@ impl App {
             && crate::origin::on_fixed_disk(&target)
         {
             ext = ext_of(util::file_name(&target));
+            // 그림 키·크기 판단·압축 파일 여부는 가리키는 파일의 것으로 한다 (바로 가기 자신의 시각이면 대상을 고쳐도 옛 그림이 남는다)
+            // pv.target(고른 바로 가기 자신)은 그대로 둔다: 고른 것이 바뀌었는지는 그것과 비교한다
+            if let Ok(md) = std::fs::metadata(&target) {
+                t.size = md.len();
+                t.modified = std::os::windows::fs::MetadataExt::last_write_time(&md);
+            }
+            pv.source_modified = t.modified;
+            t.name = util::file_name(&target).to_string();
             pv.source = Some(target);
         }
         let path = pv.source.clone().unwrap_or_else(|| t.path.clone());
@@ -518,7 +541,7 @@ impl App {
         } else if crate::page::is_page_ext(e)
             && crate::page::available()
             // 앞서 찍지 못한 html(인터넷에서 받은 파일 등)은 실패가 다시 오지 않으니 처음부터 코드로
-            && !page_px.is_some_and(|px| self.thumb_failed.contains(&thumb_key(&path, t.modified, px)))
+            && !page_px.is_some_and(|px| self.thumb_failed.contains(&thumb_key(&path, t.modified, px, true)))
         {
             Content::Page
         } else if TEXT_EXTS.contains(&e) {
@@ -807,7 +830,7 @@ impl App {
             return None;
         }
         let px = image_px(body.w().max(body.h()), self.scale());
-        Some((thumb_key(&source, t.modified, px), source, px))
+        Some((thumb_key(&source, pv.content_modified(t), px, false), source, px))
     }
 
     /// 그림을 만들지 못했다(key): 미리 보기 창이 html 화면을 기다리고 있었으면 지금처럼 글(코드)로 보인다
@@ -816,7 +839,7 @@ impl App {
         let Some(pv) = self.preview.as_mut() else { return };
         let Some(t) = &pv.target else { return };
         let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
-        if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", t.modified)) {
+        if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", pv.content_modified(t))) {
             spawn_text(hwnd, pv.seq, source);
             pv.content = Content::Waiting;
         }
@@ -895,8 +918,9 @@ impl App {
 
         // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
         let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
+        let modified = pv.content_modified(target);
         let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
-            let key = thumb_key(&source, target.modified, px);
+            let key = thumb_key(&source, modified, px, only_thumb);
             // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
             if anim.as_ref().is_some_and(|(k, i)| *k == key && gfx.anim_frame(&key, *i, r, 1.0)) || gfx.thumb(&key, r, 1.0) {
                 return true;
@@ -927,7 +951,7 @@ impl App {
                     _ => body,
                 };
                 if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
-                    let failed = thumb_failed.contains(&thumb_key(&source, target.modified, px));
+                    let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
                     let waited = pv.since.elapsed().as_millis();
                     if failed {
                         gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
@@ -971,8 +995,11 @@ impl App {
     }
 }
 
-pub(super) fn thumb_key(path: &str, modified: u64, px: u32) -> String {
-    format!("{px}|{modified}|{path}")
+// 썸네일 캐시 키. only_thumb(문서·html: 썸네일만, 없으면 실패)은 따로 둔다: 같은 크기의 목록 아이콘(셸 아이콘으로 대신함)과
+/// 키가 같으면 카드에 셸 아이콘이 보이거나, 카드의 실패가 목록 아이콘까지 막는다
+pub(super) fn thumb_key(path: &str, modified: u64, px: u32, only_thumb: bool) -> String {
+    let only = if only_thumb { "t" } else { "" };
+    format!("{px}{only}|{modified}|{path}")
 }
 
 // ---------- 미리 보기 처리기 (App 빌림 밖에서) ----------

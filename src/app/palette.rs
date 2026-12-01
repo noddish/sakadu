@@ -454,6 +454,7 @@ impl App {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
             let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
+            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN);
         }
         self.focus();
     }
@@ -599,6 +600,9 @@ impl App {
                 self.pal_results = r.hits;
                 // 결과가 새로 오면(다시 찾기·파일 작업 뒤) 보이는 줄의 날짜·크기를 다시 읽는다
                 self.pal_meta_fresh.clear();
+                // 앞서 보낸 읽기(느린 공유 폴더)를 기다리지 않고 새 결과의 줄을 바로 읽는다. 늦게 온 답은 버린다
+                self.pal_meta_round += 1;
+                self.pal_meta_busy = false;
                 self.pal_status = PalStatus::Done { total: r.total, micros: r.micros, ready: r.ready, failed: r.failed };
                 self.pal_sel = sel_path.and_then(|s| self.pal_results.iter().position(|(_, p)| p.to_lowercase() == s)).unwrap_or(0);
                 self.pal_anchor = self.pal_sel;
@@ -959,7 +963,7 @@ impl App {
             let want: Vec<String> = self.pal_results.iter().skip(first).take(count).map(|(_, p)| p).filter(|p| !self.pal_meta_fresh.contains(*p)).cloned().collect();
             if !want.is_empty() {
                 self.pal_meta_busy = true;
-                spawn_pal_meta(self.hwnd, want);
+                spawn_pal_meta(self.hwnd, self.pal_meta_round, want);
             }
         }
         let (short_dates, now) = (self.look.dates != "full", crate::listing::now_filetime());
@@ -1111,6 +1115,7 @@ impl App {
 /// 키 모양 작은 칩. 오른쪽 끝 x를 돌려준다
 /// 검색 결과 줄의 수정한 날짜·크기 (WM_APP_PALMETA)
 pub(super) struct PalMeta {
+    round: u64,
     items: Vec<(String, Option<(u64, u64)>)>,
 }
 
@@ -1124,7 +1129,7 @@ pub(super) fn install_service(hwnd: HWND) {
 }
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)
-fn spawn_pal_meta(hwnd: HWND, paths: Vec<String>) {
+fn spawn_pal_meta(hwnd: HWND, round: u64, paths: Vec<String>) {
     let owner = shell::SendHwnd(hwnd);
     std::thread::spawn(move || {
         use std::os::windows::fs::MetadataExt;
@@ -1132,12 +1137,16 @@ fn spawn_pal_meta(hwnd: HWND, paths: Vec<String>) {
             let m = std::fs::metadata(&p).ok().map(|m| (m.last_write_time(), if m.is_dir() { 0 } else { m.file_size() }));
             (p, m)
         });
-        shell::post_box(owner.get(), crate::WM_APP_PALMETA, Box::new(PalMeta { items: items.collect() }));
+        shell::post_box(owner.get(), crate::WM_APP_PALMETA, Box::new(PalMeta { round, items: items.collect() }));
     });
 }
 
 impl App {
     pub(super) fn on_pal_meta(&mut self, m: PalMeta) {
+        // 결과가 바뀌기 전에 보낸 읽기: 파일 작업 전의 날짜·크기일 수 있어 버린다
+        if m.round != self.pal_meta_round {
+            return;
+        }
         self.pal_meta_busy = false;
         // 오래 쓰면 쌓이니 넉넉히 넘으면 비운다 (보이는 줄은 곧 다시 읽는다)
         if self.pal_meta.len() > 4000 {

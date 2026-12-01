@@ -341,27 +341,30 @@ pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme,
                 g.stroke_round(row.inset(0.75, 0.75), R_ROW, t.focus, 1.5);
             }
         }
+        // 고대비: 고른 줄 바탕은 시스템 강조색이라 보통 글자색으로는 읽히지 않는다. 파일 목록처럼 강조 글자색을 쓴다
+        let hc_sel = i == c.sel && t.high_contrast;
+        let (text, dim, faint) = if hc_sel { (t.sel_text, t.sel_text, t.sel_text) } else { (t.text, t.dim, t.faint) };
         let ir = R::new(row.l + 12.0, y + 6.0, row.l + 28.0, y + 22.0);
         let item = &c.items[i];
         match item {
-            CmdItem::Workspace(..) => g.glyph(G_WORKSPACE, ir, false, t.dim),
-            CmdItem::SearchDisk(_) => g.glyph_font(G_SEARCH, ir, Font::GlyphMid, t.dim),
-            CmdItem::Command(_) => g.glyph(G_RUN, ir, true, t.dim),
+            CmdItem::Workspace(..) => g.glyph(G_WORKSPACE, ir, false, dim),
+            CmdItem::SearchDisk(_) => g.glyph_font(G_SEARCH, ir, Font::GlyphMid, dim),
+            CmdItem::Command(_) => g.glyph(G_RUN, ir, true, dim),
             _ => art.icon(g, i, item, ir),
         }
         // 이름, 그 뒤에 흐린 위치. 오른쪽의 종류는 고른 줄에만 보인다 (단축키는 보이지 않는다)
         let (name, detail, kind) = cmd_row_text(item, s.multi);
         let right = if i == c.sel && !kind.is_empty() {
             let kw = g.measure(&kind, Font::Small);
-            g.text(&kind, R::new(row.r - 12.0 - kw, row.t, row.r - 12.0, row.b), Font::Small, t.dim);
+            g.text(&kind, R::new(row.r - 12.0 - kw, row.t, row.r - 12.0, row.b), Font::Small, dim);
             row.r - 12.0 - kw - 12.0
         } else {
             row.r - 12.0
         };
         let nw = g.measure(&name, Font::Normal).min((right - row.l - 40.0) * 0.6).max(0.0);
-        g.text(&name, R::new(row.l + 40.0, row.t, (row.l + 40.0 + nw + 2.0).min(right), row.b), Font::Normal, t.text);
+        g.text(&name, R::new(row.l + 40.0, row.t, (row.l + 40.0 + nw + 2.0).min(right), row.b), Font::Normal, text);
         if !detail.is_empty() && row.l + 40.0 + nw + 12.0 < right - 24.0 {
-            g.text(&detail, R::new(row.l + 40.0 + nw + 12.0, row.t, right, row.b), Font::Path, t.faint);
+            g.text(&detail, R::new(row.l + 40.0 + nw + 12.0, row.t, right, row.b), Font::Path, faint);
         }
     }
     g.unclip();

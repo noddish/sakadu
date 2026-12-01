@@ -800,7 +800,7 @@ impl App {
         if image {
             let ir = R::new(l + 16.0, top + 80.0, r.r - 16.0, r.b - 16.0);
             let px = ((ir.w() * scale) as u32).clamp(64, 512);
-            let key = thumb_key(&f.path, 0, px);
+            let key = thumb_key(&f.path, 0, px, false);
             if !g.thumb(&key, ir, 1.0) {
                 g.fill_round(ir, 4.0, t.field);
                 if !thumb_failed.contains(&key) {
