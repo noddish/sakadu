@@ -238,6 +238,7 @@ impl App {
 
     /// 탭·레일의 움직임이 아직 끝나지 않았다
     pub(super) fn strip_flows_moving(&self) -> bool {
-        self.rail_flow.moving || self.tab_flows.iter().any(|f| f.moving)
+        // 보이는 칸만: 칸 수를 줄여 사라진 칸의 움직임은 그려지지 않아 끝나지 않는다
+        self.rail_flow.moving || self.tab_flows.iter().take(self.layout.count()).any(|f| f.moving)
     }
 }
