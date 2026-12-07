@@ -25,6 +25,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStrea
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SHCreateStreamOnFileEx, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
 use windows::core::{HSTRING, Interface};
 
+#[derive(Clone)]
 pub struct Request {
     pub key: String,
     pub path: String,

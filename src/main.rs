@@ -305,7 +305,8 @@ pub(crate) fn quit_would_lose_work(main: HWND) -> bool {
             // 디버그 빌드에 붙은 콘솔 창은 셈하지 않는다
             let mut class = [0u16; 32];
             let n = unsafe { GetClassNameW(h, &mut class) }.max(0) as usize;
-            if String::from_utf16_lossy(&class[..n]) != "ConsoleWindowClass" {
+            // 훑어보기 창(Space)도 하던 일이 아니다 (보고 있을 뿐)
+            if !matches!(String::from_utf16_lossy(&class[..n]).as_str(), "ConsoleWindowClass" | "SakaduQuickLook") {
                 f.found = true;
                 return windows::core::BOOL(0);
             }

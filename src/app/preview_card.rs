@@ -2,8 +2,9 @@
 //! 자리와 그리기는 공통 코드(ui::preview_card). 그림은 셸 썸네일(목록·미리 보기 창과 같은 캐시), 글은 앞부분을 뒤에서 읽는다.
 //! PDF·Office 문서·동영상·음악처럼 셸이 썸네일을 만들 수 있는 파일과 한글 문서(안에 든 미리 보기 그림), 포토샵·일러스트레이터
 //! (사카두가 직접 그린다)는 그 썸네일을 크게 보인다. html은 Edge로 찍은 화면을 보이고, 찍지 못하면 코드를 보인다.
-//! 썸네일이 없으면 카드를 띄우지 않는다. 도구 막대의 자동 미리 보기 단추로 끄고 켠다.
-//! 오른쪽 미리 보기 창(Alt+P, preview.rs)이 열려 있으면 그 창이 보여 주므로 카드는 뜨지 않는다
+//! 썸네일이 없으면 카드를 띄우지 않는다. 처음에는 꺼져 있고 설정 → 일반의 '자동 미리 보기 카드'로 켠다
+//! (파일을 크게 보는 것은 Space의 훑어보기, quick_look.rs).
+//! 오른쪽 미리 보기 창(Alt+P, preview.rs)이나 훑어보기 창이 떠 있으면 그 창이 보여 주므로 카드는 뜨지 않는다
 
 use super::preview::{DRAWN_EXTS, IMAGE_EXTS, TEXT_EXTS, ext_of, image_px, next_seq, spawn_text, thumb_provider};
 use super::*;
@@ -111,9 +112,9 @@ impl CardArt<Gfx> for WinCardArt<'_> {
 
 impl App {
     /// 지금 카드로 보여 줄 파일: 지금 칸에서 하나만 고른 파일 가운데 그림·글·문서(썸네일) 파일.
-    /// 자동 미리 보기를 껐거나, 미리 보기 창·설정 창이 열려 있으면 없다
+    /// 자동 미리 보기 카드를 껐거나, 미리 보기 창·훑어보기 창·설정 창이 열려 있으면 없다
     fn card_wanted(&mut self) -> Option<Target> {
-        if !self.auto_preview || self.preview.is_some() || self.settings.is_some() {
+        if !self.auto_card || self.preview.is_some() || self.quick_open() || self.settings.is_some() {
             return None;
         }
         // html 화면을 찍지 못했는지 보려고 카드 그림의 크기를 미리 잰다
@@ -199,7 +200,7 @@ impl App {
         let c = &self.card;
         let t = c.target.as_ref()?;
         let ready = c.started && !c.unreadable && (t.kind != CardKind::Text || c.text.is_some());
-        if !ready || c.dismissed.as_deref() == Some(t.path.as_str()) || !self.auto_preview || self.preview.is_some() || self.settings.is_some() {
+        if !ready || c.dismissed.as_deref() == Some(t.path.as_str()) || !self.auto_card || self.preview.is_some() || self.quick_open() || self.settings.is_some() {
             return None;
         }
         let m = card_geom(&self.pane_rects(), self.active, c.large)?;
@@ -248,11 +249,9 @@ impl App {
         self.invalidate();
     }
 
-    /// 도구 막대의 눈: 자동 미리 보기를 끄고 켠다
-    pub(super) fn toggle_auto_preview(&mut self) {
-        self.auto_preview = !self.auto_preview;
-        let p = self.active;
-        self.flash(p, if self.auto_preview { "자동 미리 보기를 켰어요 · 그림·글·문서 파일을 고르면 보여요" } else { "자동 미리 보기를 껐어요" });
+    /// 설정의 '자동 미리 보기 카드' 스위치
+    pub(super) fn toggle_auto_card(&mut self) {
+        self.auto_card = !self.auto_card;
         self.save_session();
         self.invalidate();
     }

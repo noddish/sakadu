@@ -22,6 +22,7 @@ impl App {
             }
         }
         self.sync_preview();
+        self.sync_quick();
         self.sync_card();
         self.sync_gif();
         self.place_filter_edit(false);
@@ -122,7 +123,7 @@ impl App {
         }
     }
 
-    /// 칸 영역 위 도구 막대: 뒤로·앞으로·위로, 칸 나누기, 숨김 항목(눈)·자동 미리 보기, 검색.
+    /// 칸 영역 위 도구 막대: 뒤로·앞으로·위로, 칸 나누기, 숨김 항목(눈), 검색.
     /// 창 단추는 paint_caption
     pub(super) fn paint_workbar(&self) {
         let m = self.toolbar();
@@ -134,7 +135,6 @@ impl App {
             Hit::Up(_) => ToolbarHover::Up,
             Hit::LayoutPick => ToolbarHover::Layout,
             Hit::HiddenButton => ToolbarHover::Hidden,
-            Hit::PreviewButton => ToolbarHover::Preview,
             Hit::SearchButton => ToolbarHover::Search,
             Hit::PalClose => ToolbarHover::SearchClose,
             _ => ToolbarHover::None,
@@ -150,7 +150,7 @@ impl App {
                 can_fwd: !tab.fwd.is_empty(),
                 can_up: can_go_up(&tab.loc),
                 hidden_on: self.show_hidden,
-                preview_on: self.auto_preview,
+                preview_on: false,
                 search_on: self.pal_shown(),
                 search_focus: self.pal_focus,
                 layout_open: open == Some(view_menu::MenuKind::Layout),
@@ -182,7 +182,6 @@ impl App {
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
             Hit::Side(s) => return self.side_tip(s),
             Hit::SearchButton => (self.search_button(), "검색".to_string()),
-            Hit::PreviewButton => (self.toolbar().preview, (if self.auto_preview { "자동 미리 보기 끄기" } else { "자동 미리 보기 · 그림·글·문서 파일을 고르면 보여요" }).to_string()),
             Hit::SettingsButton => (self.settings_button(), "설정".to_string()),
             // 레일의 공간 아이콘: 이름. 패널이 열려 있는 지금 공간에는 붙이지 않는다 (이름이 패널 머리에 보인다)
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
