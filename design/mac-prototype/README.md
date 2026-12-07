@@ -29,9 +29,9 @@ A안 뼈대에 항목별로 골라 섞었다. 시안을 처음 열면 이 조합
 | 단추 | 알약 모양 36 |
 | 파일 줄 높이 | 24 |
 | 탭 | 이어진 탭: 고른 탭이 아래 내용과 붙는다 |
-| 보기 방식 | 칸 아래 막대 하나: 간단히 → 목록 → 아이콘 작게 → 크게. `⌘1`·`⌘2`·`⌘3`도 그대로 |
+| 보기 방식 | 칸 아래 작은 단추(아이콘만). 누르면 조절바가 떠서 간단히 → 목록 → 아이콘 작게 → 크게. 조절바에는 글자 설명을 넣지 않는다. `⌘1`·`⌘2`·`⌘3`, `⌘−`·`⌘+`도 된다 |
 
-비교해 본 다른 안: 탭은 같은 너비·칩·밑줄·캡슐 묶음, 보기 단추는 도구 막대·칸 머리·단추 셋+크기 막대. 시안 도구 막대의 **탭**, **보기 단추**에서 지금도 바꿔 볼 수 있다.
+비교해 본 다른 안: 탭은 같은 너비·칩·밑줄·캡슐 묶음, 보기 단추는 도구 막대·칸 머리·단추 셋+크기 막대·늘 펼친 막대 하나. 시안 도구 막대의 **탭**, **보기 단추**에서 지금도 바꿔 볼 수 있다.
 
 ## 처음 비교한 두 방향
 
@@ -80,9 +80,9 @@ A안 뼈대에 항목별로 골라 섞었다. 시안을 처음 열면 이 조합
 |---|---|
 | `dir=pick` / `dir=a` / `dir=b` | 정한 조합 / A안 / B안 |
 | `tabs=…` | 탭 모양: `equal` `chip` `line` `track` `folder` |
-| `viewat=…` | 보기 단추 자리: `toolbar` `pane` `bar` `slider` |
+| `viewat=…` | 보기 단추 자리: `toolbar` `pane` `bar` `slider` `pop` |
 | `theme=light` / `theme=dark` | 밝게 / 어둡게 |
-| `demo=…` | 상태 바로 띄우기: `search` `palette` `menu` `context` `ql` `insp` `settings` `spec` `map` `start` `zip` `nas` `ws2` `ws3` `extra` `layout4` `photo` |
+| `demo=…` | 상태 바로 띄우기: `vpop`(보기 조절바, `pane=1`이면 오른쪽 칸) `search` `palette` `menu` `context` `ql` `insp` `settings` `spec` `map` `start` `zip` `nas` `ws2` `ws3` `extra` `layout4` `photo` |
 | `tab=…` | `demo=settings`일 때 탭: `general` `ws` `search` `look` `keys` |
 
 예: `http://localhost:4178/?dir=b&theme=dark&demo=palette`

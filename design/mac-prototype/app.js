@@ -87,7 +87,7 @@ const ACCENTS = { blue: null, green: '#1E9E5A', orange: '#D9731A', pink: '#D6457
 const S = {
   dir: localStorage.getItem('sk.dir') || 'a',
   tabStyle: localStorage.getItem('sk.tabs') ?? (localStorage.getItem('sk.dir') ? '' : 'folder'), // 빈 값 = 방향 기본값, 처음 열면 정한 조합
-  viewAt: localStorage.getItem('sk.viewat') ?? (localStorage.getItem('sk.dir') ? '' : 'slider'),
+  viewAt: localStorage.getItem('sk.viewat') ?? (localStorage.getItem('sk.dir') ? '' : 'pop'),
   theme: localStorage.getItem('sk.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   themeMode: 'system',
   wsi: 0,
@@ -304,7 +304,80 @@ const traffic = () => '<div class="traffic" aria-hidden="true"><i></i><i></i><i>
 
 // 섞어 고르기: 탭 모양, 보기 단추 자리
 const TAB_STYLES = [['equal', '같은 너비'], ['chip', '칩'], ['line', '밑줄'], ['track', '캡슐 묶음'], ['folder', '이어진 탭']];
-const VIEW_AT = [['toolbar', '도구 막대'], ['pane', '칸 머리'], ['bar', '칸 아래 막대'], ['slider', '막대 하나로']];
+const VIEW_AT = [['toolbar', '도구 막대'], ['pane', '칸 머리'], ['bar', '칸 아래 막대'], ['slider', '막대 하나로'], ['pop', '누르면 조절바']];
+// 조절바 여섯 칸: 간단히, 목록, 아이콘 작게·보통·크게·아주 크게
+const VSTOPS = [
+  { view: 'compact', name: '간단히' }, { view: 'list', name: '목록' },
+  { view: 'icon', size: 56, name: '아이콘 · 작게' }, { view: 'icon', size: 80, name: '아이콘 · 보통' },
+  { view: 'icon', size: 112, name: '아이콘 · 크게' }, { view: 'icon', size: 144, name: '아이콘 · 아주 크게' },
+];
+const pStop = (t) => {
+  if (t.view === 'compact') return 0;
+  if (t.view === 'list') return 1;
+  let best = 2;
+  for (let k = 2; k < VSTOPS.length; k++) if (Math.abs(VSTOPS[k].size - t.iconSize) < Math.abs(VSTOPS[best].size - t.iconSize)) best = k;
+  return best;
+};
+const viewPopBtn = (t, i) => `<button class="vbtn" data-act="vpop" data-pane="${i}" title="보기: ${VSTOPS[pStop(t)].name} (⌘− ⌘+)" aria-label="보기 방식과 크기" aria-haspopup="dialog" ${t.start ? 'disabled' : ''}>${icon(VIEW_IC[t.view])}</button>`;
+function vpopInner(t, i) {
+  const k = pStop(t);
+  const p = k / (VSTOPS.length - 1);
+  const ticks = VSTOPS.map((_, j) => `<i style="left:${(j / (VSTOPS.length - 1)) * 100}%"></i>`).join('');
+  return `${icon('compact', 's')}<div class="vp-track" style="--p:${p}"><span class="vp-rail"></span><span class="vp-fill"></span><span class="vp-ticks">${ticks}</span><span class="vp-knob"></span>
+    <input type="range" class="vpop-range" min="0" max="${VSTOPS.length - 1}" step="1" value="${k}" data-pane="${i}" aria-label="보기 방식과 크기" aria-valuetext="${VSTOPS[k].name}" title="${VSTOPS[k].name}"></div>${icon('grid')}`;
+}
+function openVPop(btn) {
+  const i = +btn.dataset.pane;
+  if (i !== AP()) setActive(i);
+  const t = tabOf(paneAt(i));
+  if (t.start) return;
+  closeMenu();
+  const el = document.createElement('div');
+  el.className = 'menu vpop';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', '보기 방식과 크기');
+  el.innerHTML = vpopInner(t, i);
+  $('#layer').append(el);
+  const r = btn.getBoundingClientRect();
+  const h = el.getBoundingClientRect().height;
+  const below = r.top < innerHeight / 2;
+  placeFloating(el, r.right + 8, below ? r.bottom + 6 : r.top - h - 6, true);
+  OV.menu = { el, items: [], from: 'vpop', pane: i };
+  // 키보드로 움직일 때만 포커스 테두리 (열자마자 굵은 테두리가 뜨지 않게)
+  el.addEventListener('keydown', () => el.querySelector('.vp-track').classList.add('kb'));
+  setTimeout(() => el.querySelector('input').focus(), 0);
+}
+// 한 칸씩 바꾸기 (조절바 · ⌘− ⌘+ 공용)
+function applyStop(i, k) {
+  const t = tabOf(paneAt(i));
+  if (t.start) return;
+  k = Math.max(0, Math.min(VSTOPS.length - 1, k));
+  const st = VSTOPS[k];
+  if (st.size) t.iconSize = st.size;
+  const body = $(`#win .pane-body[data-pane="${i}"]`);
+  if (st.view !== t.view) {
+    t.view = st.view;
+    if (body) body.innerHTML = bodyHTML(t, i);
+    renderToolbar();
+    placeCard();
+  } else {
+    const grid = body?.querySelector('.icons');
+    if (grid) { grid.style.setProperty('--thumb', t.iconSize + 'px'); grid.style.setProperty('--tile-w', t.iconSize + 32 + 'px'); }
+  }
+  const b = $(`#win .vbtn[data-pane="${i}"]`);
+  if (b) b.outerHTML = viewPopBtn(t, i);
+  const pop = OV.menu?.from === 'vpop' && OV.menu.pane === i ? OV.menu.el : null;
+  if (pop) {
+    const inp = pop.querySelector('input');
+    const hadFocus = document.activeElement === inp;
+    const keep = inp.value;
+    pop.querySelector('.vp-track').style.setProperty('--p', k / (VSTOPS.length - 1));
+    if (+keep !== k) inp.value = k;
+    inp.setAttribute('aria-valuetext', st.name);
+    inp.title = st.name;
+    if (hadFocus) inp.focus();
+  }
+}
 // 막대 칸: 0 간단히, 1 목록, 2~8 아이콘 48~144
 const vStop = (t) => (t.view === 'compact' ? 0 : t.view === 'list' ? 1 : 2 + Math.round((t.iconSize - 48) / 16));
 const vStopName = (k) => (k === 0 ? '간단히' : k === 1 ? '목록' : '아이콘');
@@ -559,10 +632,10 @@ function roChip(t) {
 function pathRowB(t, i) {
   const n = nodeOf(t);
   const pinned = n && W().pinned.includes(n.path);
-  return `<div class="path"><div class="crumbs">${crumbsHTML(t, i, false)}</div>${filterChip(t, i)}${roChip(t)}${viewAt() === 'pane' ? viewMenuBtn(t, i) : viewAt() === 'bar' ? viewSeg(t, i, 'vseg') : viewAt() === 'slider' ? viewSlider(t, i) : ''}<button class="tool ${pinned ? 'on' : ''}" data-act="pinHere" data-pane="${i}" title="이 공간에 고정 (⌃⌘T)" aria-label="이 공간에 고정" aria-pressed="${!!pinned}">${icon('pin')}</button></div>`;
+  return `<div class="path"><div class="crumbs">${crumbsHTML(t, i, false)}</div>${filterChip(t, i)}${roChip(t)}${viewAt() === 'pane' ? viewMenuBtn(t, i) : viewAt() === 'bar' ? viewSeg(t, i, 'vseg') : viewAt() === 'slider' ? viewSlider(t, i) : viewAt() === 'pop' ? viewPopBtn(t, i) : ''}<button class="tool ${pinned ? 'on' : ''}" data-act="pinHere" data-pane="${i}" title="이 공간에 고정 (⌃⌘T)" aria-label="이 공간에 고정" aria-pressed="${!!pinned}">${icon('pin')}</button></div>`;
 }
 function pathbarA(t, i) {
-  const zoom = viewAt() === 'slider' ? viewSlider(t, i) : t.view === 'icon' && !t.start
+  const zoom = viewAt() === 'slider' ? viewSlider(t, i) : viewAt() === 'pop' ? viewPopBtn(t, i) : t.view === 'icon' && !t.start
     ? `<span class="zoom">${icon('sizeS', 's')}<input type="range" min="48" max="144" step="16" value="${t.iconSize}" data-pane="${i}" class="iconsize" aria-label="아이콘 크기">${icon('sizeL', 's')}</span>`
     : '';
   return `<div class="pathbar"><div class="crumbs">${crumbsHTML(t, i, true)}</div>${filterChip(t, i)}${roChip(t)}${viewAt() === 'bar' ? viewSeg(t, i, 'vseg') : ''}${zoom}<span class="status num">${esc(statusText(t))}</span></div>`;
@@ -1041,6 +1114,8 @@ const COMMANDS = {
   newWs: { label: '새 작업 공간…', run: addWs },
   settings: { label: '설정…', keys: '⌘,', run: () => openSettings() },
   theme: { label: '밝게·어둡게 바꾸기', run: () => setTheme(S.theme === 'dark' ? 'light' : 'dark', S.theme === 'dark' ? 'light' : 'dark'), kw: '다크 모드 테마' },
+  viewBigger: { label: '크게 보기', keys: '⌘+', run: () => { const t = curTab(); if (!t.start) applyStop(AP(), pStop(t) + 1); }, kw: '확대 아이콘 크기' },
+  viewSmaller: { label: '작게 보기', keys: '⌘−', run: () => { const t = curTab(); if (!t.start) applyStop(AP(), pStop(t) - 1); }, kw: '축소 아이콘 크기' },
   showHidden: { label: '숨긴 파일 보기', keys: '⇧⌘.', run: () => toast('시안의 폴더에는 숨긴 파일이 없어요') },
   keysHelp: { label: '단축키 보기', run: () => openSettings('keys') },
   standby: { label: '어디서든 찾기 (메뉴 막대)', keys: '⌥Space', run: () => openExtra() },
@@ -1053,7 +1128,7 @@ const CMD_IC = {
   viewIcon: 'grid', viewList: 'list', viewCompact: 'compact', layout1: 'l1', layout2h: 'l2h', layout2v: 'l2v', layout3: 'l3', layout4: 'l4',
   togglePreview: 'inspector', toggleSidebar: 'sidebar', back: 'chevL', fwd: 'chevR', up: 'chevU', home: 'house', desktop: 'desktop', downloads: 'download', docs: 'doc',
   goto: 'folder', nextPane: 'layout', prevPane: 'layout', nextTab: 'layers', prevTab: 'layers', pin: 'pin', newWs: 'layers', settings: 'gear', theme: 'mark',
-  showHidden: 'filter', keysHelp: 'apps', standby: 'search',
+  showHidden: 'filter', viewBigger: 'sizeL', viewSmaller: 'sizeS', keysHelp: 'apps', standby: 'search',
 };
 const cmdLabel = (c) => (typeof c.label === 'function' ? c.label() : c.label);
 function runCmd(id) {
@@ -1068,7 +1143,7 @@ const MENUS = {
   app: { label: 'Sakadu', items: () => [{ label: 'Sakadu에 관하여', run: () => toast('사카두 맥 화면 시안 · Windows 0.13.0 기능 기준') }, SEP, M('settings'), SEP, { label: '서비스', sub: [{ label: '사카두에서 열기', dis: true }] }, SEP, { label: 'Sakadu 가리기', keys: '⌘H', dis: true }, SEP, { label: 'Sakadu 종료', keys: '⌘Q', run: () => toast(S.set.standby ? '메뉴 막대에서 기다려요. ⌥Space로 다시 불러요' : '시안이라 끝나지 않아요') }] },
   file: { label: '파일', items: () => [{ label: '새 창', keys: '⌘N', dis: true }, M('newTab'), M('newFolder'), SEP, M('open'), M('quickLook'), M('getInfo'), SEP, M('duplicate'), { label: '압축하기', run: compress }, SEP, M('closeTab'), SEP, M('trash'), SEP, M('find')] },
   edit: { label: '편집', items: () => [M('undo'), { label: '실행 복귀', keys: '⇧⌘Z', dis: true }, SEP, M('copy'), M('paste'), M('moveHere'), M('selectAll'), SEP, M('copyPath'), M('rename')] },
-  view: { label: '보기', items: () => [M('viewIcon'), M('viewList'), M('viewCompact'), SEP, { label: '화면 나누기', sub: [M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')] }, SEP, M('toggleSidebar'), M('togglePreview'), SEP, M('palette'), SEP, M('showHidden')] },
+  view: { label: '보기', items: () => [M('viewIcon'), M('viewList'), M('viewCompact'), SEP, M('viewBigger'), M('viewSmaller'), SEP, { label: '화면 나누기', sub: [M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')] }, SEP, M('toggleSidebar'), M('togglePreview'), SEP, M('palette'), SEP, M('showHidden')] },
   go: { label: '이동', items: () => [M('back'), M('fwd'), M('up'), SEP, M('home'), M('desktop'), M('docs'), M('downloads'), SEP, M('goto'), SEP, M('nextPane'), M('prevPane'), M('nextTab'), M('prevTab')] },
   ws: { label: '작업 공간', items: () => [...S.ws.map((w, k) => ({ cmd: 'ws' + (k + 1), label: w.name, ws: w.color })), SEP, M('newWs'), M('pin'), SEP, { label: '작업 공간 설정…', run: () => openSettings('ws') }] },
   window: { label: '윈도우', items: () => [{ label: '최소화', keys: '⌘M', dis: true }, { label: '확대/축소', dis: true }, SEP, { label: '모두 앞으로 가져오기', dis: true }] },
@@ -1519,6 +1594,7 @@ document.addEventListener('mousedown', (e) => {
 
 const ACT = {
   back, fwd: forward, up,
+  vpop: (el) => openVPop(el),
   view: (el) => { if (el.dataset.pane != null && +el.dataset.pane !== AP()) setActive(+el.dataset.pane); setView(el.dataset.v); },
   layoutMenu: (el) => { const r = el.getBoundingClientRect(); openMenu([M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')], r.left, r.bottom + 6); },
   toggleInsp: () => runCmd('togglePreview'),
@@ -1689,6 +1765,7 @@ document.addEventListener('input', (e) => {
     refreshSelection(i);
     return;
   }
+  if (el.classList.contains('vpop-range')) { applyStop(+el.dataset.pane, +el.value); return; }
   if (el.classList.contains('viewslide')) {
     const i = +el.dataset.pane;
     const t = tabOf(paneAt(i));
@@ -1733,7 +1810,7 @@ document.addEventListener('focusout', (e) => {
 });
 
 // ── 입력: 키 ───────────────────────────────────────────
-const KEYNAME = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backspace: '⌫', Enter: '↩', Escape: 'Esc', Space: 'Space', Tab: 'Tab', BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Slash: '/' };
+const KEYNAME = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backspace: '⌫', Enter: '↩', Escape: 'Esc', Space: 'Space', Tab: 'Tab', BracketLeft: '[', BracketRight: ']', Comma: ',', Period: '.', Slash: '/', Equal: '+', Minus: '−' };
 function keyId(e) {
   let k = '';
   if (e.ctrlKey) k += '⌃';
@@ -1864,8 +1941,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ── 시안 도구: A/B, 테마, 규격 패널, 기능 지도, 가리키기 ─────
-// 정한 조합: A 뼈대 + 이어진 탭 + 보기 막대 하나 (2026-12-08 결정)
-const PICKED = { dir: 'a', tabStyle: 'folder', viewAt: 'slider' };
+// 정한 조합: A 뼈대 + 이어진 탭 + 누르면 뜨는 보기 조절바 (2026-12-08 결정)
+const PICKED = { dir: 'a', tabStyle: 'folder', viewAt: 'pop' };
 const isPicked = () => S.dir === PICKED.dir && tabStyle() === PICKED.tabStyle && viewAt() === PICKED.viewAt;
 function setDir(v) {
   if (v === 'pick') {
@@ -1972,7 +2049,7 @@ function renderSpec() {
         ['단추', '알약 36'],
         ['파일 줄', '24'],
         ['탭', '이어진 탭 (고른 탭이 아래 내용과 붙음)'],
-        ['보기 방식', '칸 아래 막대 하나: 간단히 → 목록 → 아이콘 작게 → 크게'],
+        ['보기 방식', '칸 아래 단추 → 누르면 조절바 (간단히 → 목록 → 아이콘 작게 → 크게)'],
       ].map(([a, b]) => `<div class="mac-note"><b>${a}</b><span>${b}</span></div>`).join('')}
       <h4>A안과 B안의 차이</h4>${[
         ['작업 공간', 'A: 사이드바 맨 위 메뉴 · B: 왼쪽 레일'],
@@ -2098,6 +2175,7 @@ if (TAB_STYLES.some(([k]) => k === PARAMS.get('tabs'))) S.tabStyle = PARAMS.get(
 if (VIEW_AT.some(([k]) => k === PARAMS.get('viewat'))) S.viewAt = PARAMS.get('viewat');
 if (PARAMS.get('theme') === 'light' || PARAMS.get('theme') === 'dark') { S.theme = PARAMS.get('theme'); S.themeMode = S.theme; }
 const DEMOS = {
+  vpop: () => { const b = $('#win .vbtn[data-pane="' + (+PARAMS.get('pane') || 0) + '"]'); if (b) openVPop(b); },
   photo: () => demoPhoto(),
   search: () => FEATURES[0].demo(),
   palette: () => { openPalette(); const p = $('#pq'); p.value = 'ㅎㅁ'; p.dispatchEvent(new Event('input', { bubbles: true })); },

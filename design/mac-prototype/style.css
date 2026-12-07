@@ -721,3 +721,22 @@ html[data-theme='dark'] .badge.no { background: #4A1E1B; color: #F4A39C; }
 .vslide input[type='range'] { width: 112px; accent-color: var(--c-dim); }
 .vslide .vs-name { min-width: 3em; text-align: right; color: var(--c-text); }
 .path .vslide { font: var(--t-small); padding-right: var(--sp-xs); }
+
+/* E안: 누르면 뜨는 단계 조절바 */
+.vbtn { height: 20px; display: flex; align-items: center; gap: 1px; padding: 0 var(--sp-xs); border-radius: var(--r-row); color: var(--c-dim); flex: none; }
+.vbtn:hover:not(:disabled) { background: var(--c-hover); color: var(--c-text); }
+.vbtn:disabled { opacity: 0.4; }
+.path .vbtn { height: 24px; min-width: 28px; }
+.menu.vpop { min-width: 0; width: 232px; height: var(--head); padding: 0 var(--sp-m); display: flex; align-items: center; gap: var(--sp-m); border-radius: var(--r-card); color: var(--c-dim); }
+.vp-track { --p: 0; position: relative; flex: 1; height: 24px; }
+.vp-rail, .vp-fill { position: absolute; left: 0; top: 10px; height: 4px; border-radius: 2px; }
+.vp-rail { right: 0; background: var(--c-sep-strong); }
+.vp-fill { width: calc((100% - 16px) * var(--p) + 8px); background: var(--c-accent); }
+.vp-ticks { position: absolute; left: 8px; right: 8px; top: 18px; height: 4px; pointer-events: none; }
+.vp-ticks i { position: absolute; top: 0; width: 2px; height: 4px; margin-left: -1px; border-radius: 1px; background: var(--c-faint); }
+.vp-knob { position: absolute; top: 4px; left: calc((100% - 16px) * var(--p)); width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 1px 3px rgba(0, 0, 0, 0.22); pointer-events: none; transition: left 0.1s ease-out; }
+.vpop-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.vp-track.kb:has(.vpop-range:focus-visible) .vp-knob { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 45%, transparent), 0 1px 3px rgba(0, 0, 0, 0.22); }
+@media (prefers-reduced-motion: reduce) { .vp-knob { transition: none; } }
+
+.vbtn { width: 24px; justify-content: center; padding: 0; }
