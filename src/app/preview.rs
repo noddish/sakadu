@@ -710,7 +710,8 @@ impl App {
         let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
         let page_px = self.body_at(s).map(|b| self.px_at(s, b));
-        let muted = self.quick_muted();
+        // 옮겨 간 직후 본 창을 내려 훑어보기가 숨었으면, 그사이 늦게 여는 재생기는 멈춘 채로 둔다
+        let media = media::Opts { muted: self.quick_muted(), play: self.quick_shown() };
         let App { preview, quick, thumb_failed, .. } = self;
         let Some(pv) = pick(preview, quick, s) else { return };
         let Some(mut t) = pv.target.clone() else { return };
@@ -765,7 +766,7 @@ impl App {
             Content::Waiting
         } else if s == Spot::Quick && media::is_media_ext(e) {
             // 훑어보기의 동영상·소리는 바로 튼다 (열지 못하면 on_media가 셸 썸네일로 넘긴다)
-            Content::Media(media::Player::start(hwnd, pv.seq, path, muted))
+            Content::Media(media::Player::start(hwnd, pv.seq, path, media))
         } else if let Some(clsid) = handler_for(e) {
             spawn_zone(hwnd, pv.seq, path, clsid);
             Content::Waiting

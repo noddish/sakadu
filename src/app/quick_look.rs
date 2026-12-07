@@ -117,6 +117,11 @@ impl App {
         self.quick.as_ref().is_some_and(|q| q.muted)
     }
 
+    /// 훑어보기 창이 열려 화면에 보인다 (본 창을 내리면 같이 숨는다)
+    pub(super) fn quick_shown(&self) -> bool {
+        self.quick.as_ref().is_some_and(|q| q.pv.is_some() && unsafe { IsWindowVisible(q.hwnd) }.as_bool())
+    }
+
     pub(super) fn quick_seeking(&self) -> bool {
         self.quick.as_ref().is_some_and(|q| q.seeking)
     }

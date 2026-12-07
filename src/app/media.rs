@@ -65,6 +65,14 @@ pub(super) enum Cmd {
     Stop,
 }
 
+/// 여는 방식
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Opts {
+    pub(super) muted: bool,
+    /// 열자마자 튼다. 훑어보기 창이 숨어 있으면(본 창을 내렸다) false: 멈춘 채 첫 장면만 준비한다
+    pub(super) play: bool,
+}
+
 /// 재생 스레드가 알려 주는 지금 상태
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct State {
@@ -120,16 +128,16 @@ pub(super) struct Player {
 
 impl Player {
     /// 재생 스레드를 띄운다. 상태가 바뀌거나 새 장면이 나오면 owner에 WM_APP_MEDIA(wparam = seq)를 보낸다
-    pub(super) fn start(owner: HWND, seq: u64, path: String, muted: bool) -> Player {
+    pub(super) fn start(owner: HWND, seq: u64, path: String, opts: Opts) -> Player {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { muted, paused: true, ..Default::default() }),
+            state: Mutex::new(State { muted: opts.muted, paused: true, ..Default::default() }),
             frame: Mutex::new(Frame { w: 0, h: 0, pixels: Vec::new(), serial: 0 }),
             posted: AtomicBool::new(false),
         });
         let owner = shell::SendHwnd(owner);
         let (events, worker_shared) = (tx.clone(), shared.clone());
-        std::thread::spawn(move || run(owner, seq, &path, muted, rx, events, worker_shared));
+        std::thread::spawn(move || run(owner, seq, &path, opts, rx, events, worker_shared));
         Player {
             tx,
             shared,
@@ -296,7 +304,7 @@ fn make_d3d(mf: &Mf) -> Option<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDevice
 }
 
 impl Engine {
-    fn new(mf: &Mf, path: &str, muted: bool, events: Sender<Cmd>) -> windows::core::Result<Engine> {
+    fn new(mf: &Mf, path: &str, opts: Opts, events: Sender<Cmd>) -> windows::core::Result<Engine> {
         unsafe {
             let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
             let mut raw = std::ptr::null_mut();
@@ -313,9 +321,13 @@ impl Engine {
                 attr.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, mgr)?;
             }
             let engine = factory.CreateInstance(0, &attr)?;
-            engine.SetMuted(muted)?;
+            engine.SetMuted(opts.muted)?;
             engine.SetSource(&BSTR::from(path))?;
-            engine.Play()?;
+            if opts.play {
+                engine.Play()?;
+            } else {
+                engine.Load()?;
+            }
             crate::diag::log(|| format!("media: open (gpu = {})", d3d.is_some()));
             let wic = if d3d.is_none() { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() } else { None };
             Ok(Engine { engine, d3d: d3d.map(|(dev, ctx, _)| (dev, ctx)), wic, out: None })
@@ -436,7 +448,7 @@ fn finite(v: f64) -> f64 {
 }
 
 /// 재생 스레드: 엔진을 만들고, 일과 알림을 받아 처리하며, 새 장면을 받아 둔다. Stop이 오면 엔진을 끄고 끝난다
-fn run(owner: shell::SendHwnd, seq: u64, path: &str, muted: bool, rx: Receiver<Cmd>, events: Sender<Cmd>, shared: Arc<Shared>) {
+fn run(owner: shell::SendHwnd, seq: u64, path: &str, opts: Opts, rx: Receiver<Cmd>, events: Sender<Cmd>, shared: Arc<Shared>) {
     let _com = shell::ComInit::mta();
     let notify = || {
         if !shared.posted.swap(true, Ordering::AcqRel) {
@@ -446,7 +458,7 @@ fn run(owner: shell::SendHwnd, seq: u64, path: &str, muted: bool, rx: Receiver<C
         }
     };
     let opened = match mf() {
-        Some(mf) => Engine::new(mf, path, muted, events),
+        Some(mf) => Engine::new(mf, path, opts, events),
         None => Err(windows::core::Error::empty()),
     };
     let mut e = match opened {
