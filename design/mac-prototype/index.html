@@ -30,6 +30,7 @@
 
   <nav class="review" aria-label="시안 도구">
     <div class="rv-seg">
+      <button data-act="dir" data-v="pick">정한 조합</button>
       <button data-act="dir" data-v="a">A안 · Finder 뼈대</button>
       <button data-act="dir" data-v="b">B안 · 사카두 고유</button>
     </div>
@@ -37,6 +38,8 @@
       <button data-act="theme" data-v="light">밝게</button>
       <button data-act="theme" data-v="dark">어둡게</button>
     </div>
+    <label class="rv-sel">탭 <select id="rvTabs" aria-label="탭 모양"></select></label>
+    <label class="rv-sel">보기 단추 <select id="rvView" aria-label="보기 방식 단추 자리"></select></label>
     <button class="rv-btn" data-act="spec" data-v="spec">규격</button>
     <button class="rv-btn" data-act="spec" data-v="map">기능 지도</button>
     <span class="rv-hint">⌘K 명령 · ⌘F 찾기 · Space 훑어보기</span>

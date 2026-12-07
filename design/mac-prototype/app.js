@@ -86,6 +86,8 @@ const ACCENTS = { blue: null, green: '#1E9E5A', orange: '#D9731A', pink: '#D6457
 
 const S = {
   dir: localStorage.getItem('sk.dir') || 'a',
+  tabStyle: localStorage.getItem('sk.tabs') ?? (localStorage.getItem('sk.dir') ? '' : 'folder'), // 빈 값 = 방향 기본값, 처음 열면 정한 조합
+  viewAt: localStorage.getItem('sk.viewat') ?? (localStorage.getItem('sk.dir') ? '' : 'slider'),
   theme: localStorage.getItem('sk.theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   themeMode: 'system',
   wsi: 0,
@@ -300,9 +302,30 @@ function fixTabs() {
 // ── 그리기: 창 ─────────────────────────────────────────
 const traffic = () => '<div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>';
 
+// 섞어 고르기: 탭 모양, 보기 단추 자리
+const TAB_STYLES = [['equal', '같은 너비'], ['chip', '칩'], ['line', '밑줄'], ['track', '캡슐 묶음'], ['folder', '이어진 탭']];
+const VIEW_AT = [['toolbar', '도구 막대'], ['pane', '칸 머리'], ['bar', '칸 아래 막대'], ['slider', '막대 하나로']];
+// 막대 칸: 0 간단히, 1 목록, 2~8 아이콘 48~144
+const vStop = (t) => (t.view === 'compact' ? 0 : t.view === 'list' ? 1 : 2 + Math.round((t.iconSize - 48) / 16));
+const vStopName = (k) => (k === 0 ? '간단히' : k === 1 ? '목록' : '아이콘');
+const viewSlider = (t, i) => {
+  const k = vStop(t);
+  return `<span class="vslide" title="보기: ${vStopName(k)} (⌘1·⌘2·⌘3)"><span class="vs-name">${vStopName(k)}</span>${icon('compact', 's')}<input type="range" min="0" max="8" step="1" value="${k}" data-pane="${i}" class="viewslide" aria-label="보기 방식과 크기" aria-valuetext="${vStopName(k)}" ${t.start ? 'disabled' : ''}>${icon('sizeL', 's')}</span>`;
+};
+const tabStyle = () => S.tabStyle || (S.dir === 'a' ? 'equal' : 'chip');
+const viewAt = () => S.viewAt || (S.dir === 'a' ? 'toolbar' : 'pane');
+const VIEW_IC = { icon: 'grid', list: 'list', compact: 'compact' };
+const viewSeg = (t, i, cls = 'group') => {
+  const v = (k, ic, label) => `<button data-act="view" data-v="${k}" ${i == null ? '' : `data-pane="${i}"`} aria-pressed="${!t.start && t.view === k}" title="${label}" aria-label="${label}" ${t.start ? 'disabled' : ''}>${icon(ic, cls === 'vseg' ? 's' : '')}</button>`;
+  return `<div class="${cls}" role="group" aria-label="보기 방식">${v('icon', 'grid', '아이콘 (⌘1)')}${v('list', 'list', '목록 (⌘2)')}${v('compact', 'compact', '간단히 (⌘3)')}</div>`;
+};
+const viewMenuBtn = (t, i) => `<button class="tool" data-act="viewMenu" data-pane="${i}" title="보기 방식" aria-label="보기 방식" ${t.start ? 'disabled' : ''}>${icon(VIEW_IC[t.view])}${icon('chevD', 's')}</button>`;
+
 function render() {
   const win = $('#win');
   win.dataset.dir = S.dir;
+  win.dataset.tabs = tabStyle();
+  win.dataset.viewat = viewAt();
   win.classList.toggle('roomy', S.roomy);
   win.classList.toggle('dense', S.dense);
   panesShown();
@@ -351,12 +374,11 @@ function toolbar() {
   const search = `<label class="search ${S.search.open ? 'open' : ''}">${icon('search')}<input id="q" type="text" placeholder="이름으로 찾기" value="${esc(S.search.q)}" autocomplete="off" spellcheck="false" aria-label="디스크 전체에서 이름으로 찾기 (⌘F)">${S.search.q ? `<button class="clear" data-act="searchClear" aria-label="지우기">${icon('x', 's')}</button>` : ''}</label>`;
   const lead = S.sidebar ? '' : `${traffic()}<div class="group"><button data-act="toggleSidebar" title="사이드바 보기 (⌃⌘S)" aria-label="사이드바 보기">${icon('sidebar')}</button></div>`;
   if (S.dir === 'a') {
-    const v = (k, ic, label) => `<button data-act="view" data-v="${k}" aria-pressed="${!t.start && t.view === k}" title="${label}" aria-label="${label}" ${t.start ? 'disabled' : ''}>${icon(ic)}</button>`;
     const title = t.start ? '새 탭' : n ? displayName(n) : '';
-    return `<div class="toolbar">${lead}<div class="group">${navBack}${navFwd}</div><div class="tb-title ell"><b class="ell">${esc(title)}</b></div><div class="spacer"></div><div class="group" role="group" aria-label="보기 방식">${v('icon', 'grid', '아이콘 (⌘1)')}${v('list', 'list', '목록 (⌘2)')}${v('compact', 'compact', '간단히 (⌘3)')}</div>${layoutBtn}${inspBtn}${search}</div>`;
+    return `<div class="toolbar">${lead}<div class="group">${navBack}${navFwd}</div><div class="tb-title ell"><b class="ell">${esc(title)}</b></div><div class="spacer"></div>${viewAt() === 'toolbar' ? viewSeg(t) : ''}${layoutBtn}${inspBtn}${search}</div>`;
   }
   const navUp = `<button data-act="up" title="위 폴더 (⌘↑)" aria-label="위 폴더" ${n && n !== FS.home && n.parent ? '' : 'disabled'}>${icon('chevU')}</button>`;
-  return `<div class="toolbar">${lead ? `<div style="display:flex;gap:var(--sp-s);align-items:center;padding-left:var(--sp-l)">${lead}</div>` : ''}<div class="group">${navBack}${navFwd}${navUp}</div><div class="spacer"></div>${layoutBtn}${inspBtn}${search}</div>`;
+  return `<div class="toolbar">${lead ? `<div style="display:flex;gap:var(--sp-s);align-items:center;padding-left:var(--sp-l)">${lead}</div>` : ''}<div class="group">${navBack}${navFwd}${navUp}</div><div class="spacer"></div>${viewAt() === 'toolbar' ? viewSeg(t) : ''}${layoutBtn}${inspBtn}${search}</div>`;
 }
 function renderToolbar() {
   const tb = $('#win .toolbar');
@@ -514,10 +536,11 @@ function tabsHTML(p, i) {
   const tabs = p.tabs.map((t, k) => {
     const x = `<button class="x" data-act="closeTab" data-pane="${i}" data-tab="${k}" aria-label="탭 닫기" title="탭 닫기 (⌘W)">${icon('x', 's')}</button>`;
     const lab = `<span class="lab ell">${esc(tabLabel(t))}</span>`;
-    return `<div class="tab ${k === p.cur ? 'cur' : ''}" draggable="true" data-act="tab" data-pane="${i}" data-tab="${k}" title="${esc(tabTitle(t))}">${S.dir === 'a' ? x + lab : lab + x}</div>`;
+    return `<div class="tab ${k === p.cur ? 'cur' : ''}" draggable="true" data-act="tab" data-pane="${i}" data-tab="${k}" title="${esc(tabTitle(t))}">${tabStyle() === 'equal' ? x + lab : lab + x}</div>`;
   }).join('');
   const count = S.dir === 'b' ? `<span class="count num">${esc(statusText(tabOf(p)))}</span>` : '';
-  return `<div class="tabs" data-pane="${i}">${tabs}<button class="tab-add" data-act="newTab" data-pane="${i}" title="새 탭 (⌘T)" aria-label="새 탭">${icon('plus')}</button>${count}</div>`;
+  const vbtn = S.dir === 'a' && viewAt() === 'pane' ? viewMenuBtn(tabOf(p), i) : '';
+  return `<div class="tabs" data-pane="${i}">${tabStyle() === 'track' ? `<div class="tab-track">${tabs}</div>` : tabs}<button class="tab-add" data-act="newTab" data-pane="${i}" title="새 탭 (⌘T)" aria-label="새 탭">${icon('plus')}</button>${count}${vbtn}</div>`;
 }
 function crumbsHTML(t, i, withIcons) {
   if (t.start) return `<span class="crumb"><span class="lab">새 탭</span></span>`;
@@ -536,14 +559,13 @@ function roChip(t) {
 function pathRowB(t, i) {
   const n = nodeOf(t);
   const pinned = n && W().pinned.includes(n.path);
-  const views = { icon: 'grid', list: 'list', compact: 'compact' };
-  return `<div class="path"><div class="crumbs">${crumbsHTML(t, i, false)}</div>${filterChip(t, i)}${roChip(t)}<button class="tool" data-act="viewMenu" data-pane="${i}" title="보기 방식" aria-label="보기 방식" ${t.start ? 'disabled' : ''}>${icon(views[t.view])}${icon('chevD', 's')}</button><button class="tool ${pinned ? 'on' : ''}" data-act="pinHere" data-pane="${i}" title="이 공간에 고정 (⌃⌘T)" aria-label="이 공간에 고정" aria-pressed="${!!pinned}">${icon('pin')}</button></div>`;
+  return `<div class="path"><div class="crumbs">${crumbsHTML(t, i, false)}</div>${filterChip(t, i)}${roChip(t)}${viewAt() === 'pane' ? viewMenuBtn(t, i) : viewAt() === 'bar' ? viewSeg(t, i, 'vseg') : viewAt() === 'slider' ? viewSlider(t, i) : ''}<button class="tool ${pinned ? 'on' : ''}" data-act="pinHere" data-pane="${i}" title="이 공간에 고정 (⌃⌘T)" aria-label="이 공간에 고정" aria-pressed="${!!pinned}">${icon('pin')}</button></div>`;
 }
 function pathbarA(t, i) {
-  const zoom = t.view === 'icon' && !t.start
+  const zoom = viewAt() === 'slider' ? viewSlider(t, i) : t.view === 'icon' && !t.start
     ? `<span class="zoom">${icon('sizeS', 's')}<input type="range" min="48" max="144" step="16" value="${t.iconSize}" data-pane="${i}" class="iconsize" aria-label="아이콘 크기">${icon('sizeL', 's')}</span>`
     : '';
-  return `<div class="pathbar"><div class="crumbs">${crumbsHTML(t, i, true)}</div>${filterChip(t, i)}${roChip(t)}${zoom}<span class="status num">${esc(statusText(t))}</span></div>`;
+  return `<div class="pathbar"><div class="crumbs">${crumbsHTML(t, i, true)}</div>${filterChip(t, i)}${roChip(t)}${viewAt() === 'bar' ? viewSeg(t, i, 'vseg') : ''}${zoom}<span class="status num">${esc(statusText(t))}</span></div>`;
 }
 
 function bodyHTML(t, i) {
@@ -1497,7 +1519,7 @@ document.addEventListener('mousedown', (e) => {
 
 const ACT = {
   back, fwd: forward, up,
-  view: (el) => setView(el.dataset.v),
+  view: (el) => { if (el.dataset.pane != null && +el.dataset.pane !== AP()) setActive(+el.dataset.pane); setView(el.dataset.v); },
   layoutMenu: (el) => { const r = el.getBoundingClientRect(); openMenu([M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')], r.left, r.bottom + 6); },
   toggleInsp: () => runCmd('togglePreview'),
   toggleSidebar: () => runCmd('toggleSidebar'),
@@ -1667,6 +1689,28 @@ document.addEventListener('input', (e) => {
     refreshSelection(i);
     return;
   }
+  if (el.classList.contains('viewslide')) {
+    const i = +el.dataset.pane;
+    const t = tabOf(paneAt(i));
+    const k = +el.value;
+    const view = k === 0 ? 'compact' : k === 1 ? 'list' : 'icon';
+    if (k >= 2) t.iconSize = 48 + (k - 2) * 16;
+    el.setAttribute('aria-valuetext', vStopName(k));
+    const wrap = el.closest('.vslide');
+    wrap.title = `보기: ${vStopName(k)} (⌘1·⌘2·⌘3)`;
+    wrap.querySelector('.vs-name').textContent = vStopName(k);
+    const body = $(`#win .pane-body[data-pane="${i}"]`);
+    if (view !== t.view) {
+      t.view = view;
+      if (body) body.innerHTML = bodyHTML(t, i);
+      renderToolbar();
+      placeCard();
+    } else {
+      const grid = body?.querySelector('.icons');
+      if (grid) { grid.style.setProperty('--thumb', t.iconSize + 'px'); grid.style.setProperty('--tile-w', t.iconSize + 32 + 'px'); }
+    }
+    return;
+  }
   if (el.classList.contains('iconsize')) {
     const t = tabOf(paneAt(+el.dataset.pane));
     t.iconSize = +el.value;
@@ -1820,15 +1864,32 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ── 시안 도구: A/B, 테마, 규격 패널, 기능 지도, 가리키기 ─────
+// 정한 조합: A 뼈대 + 이어진 탭 + 보기 막대 하나 (2026-12-08 결정)
+const PICKED = { dir: 'a', tabStyle: 'folder', viewAt: 'slider' };
+const isPicked = () => S.dir === PICKED.dir && tabStyle() === PICKED.tabStyle && viewAt() === PICKED.viewAt;
 function setDir(v) {
-  S.dir = v;
-  localStorage.setItem('sk.dir', v);
+  if (v === 'pick') {
+    Object.assign(S, PICKED);
+    localStorage.setItem('sk.tabs', PICKED.tabStyle);
+    localStorage.setItem('sk.viewat', PICKED.viewAt);
+  } else {
+    S.dir = v;
+    // A안·B안은 처음 모습 그대로 비교
+    S.tabStyle = '';
+    S.viewAt = '';
+    localStorage.setItem('sk.tabs', '');
+    localStorage.setItem('sk.viewat', '');
+  }
+  localStorage.setItem('sk.dir', S.dir);
   render();
 }
 function syncReview() {
-  $$('.review [data-act="dir"]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === S.dir));
+  $$('.review [data-act="dir"]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === 'pick' ? isPicked() : !isPicked() && b.dataset.v === S.dir));
   $$('.review [data-act="theme"]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.v === S.theme));
   $$('.review [data-act="spec"]').forEach((b) => b.setAttribute('aria-pressed', S.spec && S.specTab === b.dataset.v));
+  const ts = $('#rvTabs'), va = $('#rvView');
+  if (ts) ts.value = tabStyle();
+  if (va) va.value = viewAt();
 }
 function toggleSpec(tab) {
   if (S.spec && S.specTab === tab) { S.spec = false; S.inspect = false; hideInspect(); }
@@ -1902,6 +1963,17 @@ function renderSpec() {
         return `<div class="tok"><span class="tok-sw"><i style="background:${bg};box-shadow:inset 0 0 0 0.5px var(--c-sep-strong)"><b style="display:grid;place-items:center;height:100%;font:var(--t-strong);color:${fg}">가</b></i><span class="tok-name">${k.fg.startsWith('#') ? '흰 글자' : k.fg} / ${k.bg}</span></span><span class="tok-val">${r.toFixed(1)}:1 <span class="badge ${ok ? 'ok' : 'no'}">${ok ? '통과' : '모자람'} ${k.min}:1</span></span><div class="tok-use">${esc(k.use)} · ${Contrast.hex(fg)} on ${Contrast.hex(bg)}</div></div>`;
       }).join('')}
       <h4>맥에 맞춰 바꾼 값</h4>${TOKENS.mac.map((m) => `<div class="mac-note"><b>${esc(m.what)}</b><span>${esc(m.why)}</span></div>`).join('')}
+      <h4>정한 조합 · 12월 8일</h4>${[
+        ['뼈대', 'A안 (Finder 구조)'],
+        ['작업 공간', '사이드바 맨 위 메뉴'],
+        ['경로', '칸 아래 경로 막대'],
+        ['선택', '진한 파랑 + 흰 글자'],
+        ['칸', '가는 선으로 나눔'],
+        ['단추', '알약 36'],
+        ['파일 줄', '24'],
+        ['탭', '이어진 탭 (고른 탭이 아래 내용과 붙음)'],
+        ['보기 방식', '칸 아래 막대 하나: 간단히 → 목록 → 아이콘 작게 → 크게'],
+      ].map(([a, b]) => `<div class="mac-note"><b>${a}</b><span>${b}</span></div>`).join('')}
       <h4>A안과 B안의 차이</h4>${[
         ['작업 공간', 'A: 사이드바 맨 위 메뉴 · B: 왼쪽 레일'],
         ['경로', 'A: 칸 아래 경로 막대 (Finder 자리) · B: 칸 위 경로 줄'],
@@ -2020,7 +2092,10 @@ function clock() {
 // ── 시작 ───────────────────────────────────────────────
 // 주소 뒤에 ?dir=b&theme=dark&demo=search 처럼 붙이면 그 상태로 연다 (검토·화면 찍기용)
 const PARAMS = new URLSearchParams(location.search);
-if (PARAMS.get('dir') === 'a' || PARAMS.get('dir') === 'b') S.dir = PARAMS.get('dir');
+if (PARAMS.get('dir') === 'a' || PARAMS.get('dir') === 'b') { S.dir = PARAMS.get('dir'); S.tabStyle = ''; S.viewAt = ''; }
+if (PARAMS.get('dir') === 'pick') Object.assign(S, PICKED);
+if (TAB_STYLES.some(([k]) => k === PARAMS.get('tabs'))) S.tabStyle = PARAMS.get('tabs');
+if (VIEW_AT.some(([k]) => k === PARAMS.get('viewat'))) S.viewAt = PARAMS.get('viewat');
 if (PARAMS.get('theme') === 'light' || PARAMS.get('theme') === 'dark') { S.theme = PARAMS.get('theme'); S.themeMode = S.theme; }
 const DEMOS = {
   photo: () => demoPhoto(),
@@ -2049,6 +2124,16 @@ clock();
 setInterval(clock, 30000);
 addEventListener('resize', fit);
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => { if (S.themeMode === 'system') setTheme(e.matches ? 'dark' : 'light'); });
+// 시안 도구 막대: 탭 모양·보기 단추 자리 고르기
+for (const [id, list] of [['rvTabs', TAB_STYLES], ['rvView', VIEW_AT]]) {
+  const el = document.getElementById(id);
+  el.innerHTML = list.map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
+  el.addEventListener('change', () => {
+    if (id === 'rvTabs') { S.tabStyle = el.value; localStorage.setItem('sk.tabs', el.value); }
+    else { S.viewAt = el.value; localStorage.setItem('sk.viewat', el.value); }
+    render();
+  });
+}
 fit();
 render();
 if (DEMOS[PARAMS.get('demo')]) setTimeout(() => DEMOS[PARAMS.get('demo')](), 50);

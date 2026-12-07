@@ -15,9 +15,27 @@ uv run --no-project python -m http.server 4178 --bind 127.0.0.1 --directory desi
 
 그다음 브라우저에서 `http://localhost:4178/`를 연다. `file://`로 열면 일부 브라우저에서 스크립트가 막힌다.
 
-## 비교하는 두 방향
+## 정한 조합 (2026-12-08)
 
-화면 아래 시안 도구 막대에서 바꾼다.
+A안 뼈대에 항목별로 골라 섞었다. 시안을 처음 열면 이 조합이 나오고, 시안 도구 막대의 **정한 조합**으로 언제든 돌아온다.
+
+| 항목 | 정한 것 |
+|---|---|
+| 뼈대 | A안 (Finder 구조) |
+| 작업 공간 | 사이드바 맨 위 메뉴 (+ 메뉴 막대 "작업 공간", `⌃1`~`⌃9`) |
+| 경로 | 칸 아래 경로 막대 |
+| 선택 표시 | 진한 파랑 + 흰 글자, 다른 칸은 회색 |
+| 칸 나눔 | 가는 선 |
+| 단추 | 알약 모양 36 |
+| 파일 줄 높이 | 24 |
+| 탭 | 이어진 탭: 고른 탭이 아래 내용과 붙는다 |
+| 보기 방식 | 칸 아래 막대 하나: 간단히 → 목록 → 아이콘 작게 → 크게. `⌘1`·`⌘2`·`⌘3`도 그대로 |
+
+비교해 본 다른 안: 탭은 같은 너비·칩·밑줄·캡슐 묶음, 보기 단추는 도구 막대·칸 머리·단추 셋+크기 막대. 시안 도구 막대의 **탭**, **보기 단추**에서 지금도 바꿔 볼 수 있다.
+
+## 처음 비교한 두 방향
+
+시안 도구 막대에서 바꾼다. A안·B안 단추는 처음 모습 그대로 보여 준다.
 
 | | A안 · Finder 뼈대 | B안 · 사카두 고유 |
 |---|---|---|
@@ -60,7 +78,9 @@ uv run --no-project python -m http.server 4178 --bind 127.0.0.1 --directory desi
 
 | 값 | 뜻 |
 |---|---|
-| `dir=a` / `dir=b` | 방향 고르기 |
+| `dir=pick` / `dir=a` / `dir=b` | 정한 조합 / A안 / B안 |
+| `tabs=…` | 탭 모양: `equal` `chip` `line` `track` `folder` |
+| `viewat=…` | 보기 단추 자리: `toolbar` `pane` `bar` `slider` |
 | `theme=light` / `theme=dark` | 밝게 / 어둡게 |
 | `demo=…` | 상태 바로 띄우기: `search` `palette` `menu` `context` `ql` `insp` `settings` `spec` `map` `start` `zip` `nas` `ws2` `ws3` `extra` `layout4` `photo` |
 | `tab=…` | `demo=settings`일 때 탭: `general` `ws` `search` `look` `keys` |
@@ -77,9 +97,7 @@ uv run --no-project python -m http.server 4178 --bind 127.0.0.1 --directory desi
 | `style.css` | 모든 모양. A/B는 `[data-dir]`로 나뉜다 |
 | `app.js` | 상태, 그리기, 단축키, 메뉴, 규격 패널 |
 
-## 아직 정할 것
+## 다음 단계
 
-- A안과 B안 중 어느 쪽으로 갈지 (섞어도 된다)
-- 파일 줄 높이 24 / 28
-- 작업 공간 바꾸는 자리 (사이드바 메뉴 / 레일)
-- 경로 자리 (칸 아래 / 칸 위)
+- 정한 조합을 기준으로 SwiftUI/AppKit 화면 + Rust 공용 코드로 실제 맥 앱을 만든다.
+- 시안의 값은 `tokens.js`를 기준으로 옮긴다.
