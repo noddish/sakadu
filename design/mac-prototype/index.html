@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>사카두 맥 화면 시안</title>
+  <meta name="description" content="Windows 사카두 0.13.0의 기능을 맥 구조에 맞춘 화면 시안. A안(Finder 뼈대)과 B안(사카두 고유)을 비교한다.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="menubar" aria-label="메뉴 막대">
+    <button class="mb-item app" data-menu="app">Sakadu</button>
+    <button class="mb-item" data-menu="file">파일</button>
+    <button class="mb-item" data-menu="edit">편집</button>
+    <button class="mb-item" data-menu="view">보기</button>
+    <button class="mb-item" data-menu="go">이동</button>
+    <button class="mb-item" data-menu="ws">작업 공간</button>
+    <button class="mb-item" data-menu="window">윈도우</button>
+    <button class="mb-item" data-menu="help">도움말</button>
+    <div class="mb-right">
+      <button class="mb-item" id="mbExtra" data-act="extra" title="사카두 (⌥Space)" aria-label="사카두 메뉴 막대 아이콘"></button>
+      <span class="mb-clock" id="clock"></span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="win-sizer" id="sizer"><div class="window" id="win"></div></div>
+    <aside class="spec" id="spec" hidden aria-label="규격 패널"></aside>
+  </main>
+
+  <nav class="review" aria-label="시안 도구">
+    <div class="rv-seg">
+      <button data-act="dir" data-v="a">A안 · Finder 뼈대</button>
+      <button data-act="dir" data-v="b">B안 · 사카두 고유</button>
+    </div>
+    <div class="rv-seg">
+      <button data-act="theme" data-v="light">밝게</button>
+      <button data-act="theme" data-v="dark">어둡게</button>
+    </div>
+    <button class="rv-btn" data-act="spec" data-v="spec">규격</button>
+    <button class="rv-btn" data-act="spec" data-v="map">기능 지도</button>
+    <span class="rv-hint">⌘K 명령 · ⌘F 찾기 · Space 훑어보기</span>
+  </nav>
+
+  <div id="layer"></div>
+  <div class="ins-box" hidden></div>
+  <div class="ins-tip" hidden></div>
+
+  <script src="tokens.js"></script>
+  <script src="icons.js"></script>
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
