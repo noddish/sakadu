@@ -775,9 +775,12 @@ impl Gfx {
         true
     }
 
-    /// 그 키의 그림이 캐시에 있는지 (그리지 않고, 오래된 순서도 바꾸지 않는다)
-    pub fn has_thumb(&self, key: &str) -> bool {
-        self.thumbs.contains_key(key)
+    /// 그 키의 그림이 캐시에 있으면 방금 쓴 것으로 표시하고 true. 그리지는 않는다
+    /// (미리 만들어 둔 PDF 쪽이 다른 그림보다 먼저 밀려나지 않게)
+    pub fn keep_thumb(&mut self, key: &str) -> bool {
+        self.clock += 1;
+        let clock = self.clock;
+        self.thumbs.get_mut(key).map(|(_, used)| *used = clock).is_some()
     }
 
     /// 썸네일을 r에 꼭 맞게 늘이거나 줄여 그린다 (PDF 쪽: 비율이 같은 그림이라 맞추기만 한다). 캐시에 없으면 false

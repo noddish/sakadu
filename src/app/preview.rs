@@ -92,10 +92,6 @@ const PDF_PAD: f32 = 12.0;
 const PDF_GAP: f32 = 12.0;
 /// 쪽 그림의 긴 변 상한 (아주 길쭉한 쪽은 이보다 작게 그려 늘인다)
 const PDF_PX_MAX: u32 = 6000;
-/// 쪽 그림 하나의 픽셀 상한: 그림 캐시의 3분의 1. 보이는 두 쪽과 미리 읽은 한 쪽이 함께 들어가야
-/// 새 쪽이 들어올 때 보이는 쪽이 밀려나 다시 그리기를 되풀이하지 않는다 (아주 큰 창에서는 조금 늘여 그린다)
-const PDF_PIXELS_MAX: u64 = crate::gfx::MAX_THUMB_PIXELS / 3;
-
 /// 쪽마다 (위, 높이): 폭 w에 맞춰 위에서부터 쌓는다 (바탕 위쪽 기준, 스크롤 전). 둘째 값은 아래 여백까지 친 전체 높이
 fn pdf_rows(pages: &[(f32, f32)], w: f32) -> (Vec<(f32, f32)>, f32) {
     let mut y = PDF_PAD;
@@ -116,11 +112,20 @@ fn pdf_width_px(w: f32, scale: f32) -> u32 {
     (((w * scale) / 64.0).round().max(4.0) * 64.0) as u32
 }
 
-/// 쪽 그림을 요청할 긴 변 픽셀 (폭이 wpx가 되게, 픽셀 수는 PDF_PIXELS_MAX까지)
-fn pdf_px((pw, ph): (f32, f32), wpx: u32) -> u32 {
+/// 쪽 그림 하나의 픽셀 몫: 한꺼번에 보일 수 있는 쪽들과 미리 만드는 한 쪽이 그림 캐시에 함께 들어가야
+/// 새 쪽이 들어올 때 보이는 쪽이 밀려나 다시 그리기를 되풀이하지 않는다 (아주 큰 창에서는 조금 늘여 그린다).
+/// 보일 수 있는 쪽 수는 가장 낮은 쪽으로 어림하고, 쪽 크기를 어림하며 생기는 끝수 몫으로 2%를 남긴다
+fn pdf_share(rows: &[(f32, f32)], view_h: f32) -> u64 {
+    let shortest = rows.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
+    let at_once = (view_h / (shortest + PDF_GAP)).ceil().max(1.0) as u64 + 1;
+    crate::gfx::MAX_THUMB_PIXELS / 50 * 49 / (at_once + 1)
+}
+
+/// 쪽 그림을 요청할 긴 변 픽셀 (폭이 wpx가 되게, 픽셀 수는 share까지)
+fn pdf_px((pw, ph): (f32, f32), wpx: u32, share: u64) -> u32 {
     let ratio = pw.max(ph) / pw.min(ph);
     let long = if ph > pw { wpx as f32 * ratio } else { wpx as f32 };
-    let cap = (PDF_PIXELS_MAX as f32 * ratio).sqrt();
+    let cap = (share as f32 * ratio).sqrt();
     (long.min(cap).round() as u32).clamp(16, PDF_PX_MAX)
 }
 
@@ -1301,7 +1306,8 @@ fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, sour
     v.width = w;
     *scroll = scroll.clamp(0.0, (total - body.h()).max(0.0));
     let wpx = pdf_width_px(w, c.scale);
-    let px_of = |i: usize| pdf_px(v.pages[i], wpx);
+    let share = pdf_share(&rows, body.h());
+    let px_of = |i: usize| pdf_px(v.pages[i], wpx, share);
     let key_of = |i: usize| pdf_key(source, modified, px_of(i), i);
     let request = |i: usize| Request { key: key_of(i), path: source.to_string(), px: px_of(i), only_thumb: false, page: Some(i as u32) };
     let paper = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
@@ -1334,13 +1340,19 @@ fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, sour
     }
     gfx.unclip();
     if let Some((first, last)) = seen {
-        let used: u64 = (first..=last).map(|i| pdf_pixels(v.pages[i], px_of(i))).sum();
+        // 미리 만들 쪽은 아래, 위 차례로 몫을 더해 가며 캐시에 함께 들어갈 때까지만. 이미 만든 쪽도 몫을 차지하고,
+        // 방금 쓴 것으로 표시해 다른 그림보다 먼저 밀려나지 않게 한다 (밀려나면 다시 그리기를 되풀이한다)
+        let mut used: u64 = (first..=last).map(|i| pdf_pixels(v.pages[i], px_of(i))).sum();
         for i in [last + 1, first.wrapping_sub(1)] {
-            if i < v.pages.len()
-                && used + pdf_pixels(v.pages[i], px_of(i)) <= crate::gfx::MAX_THUMB_PIXELS
-                && !gfx.has_thumb(&key_of(i))
-                && !c.thumb_failed.contains(&key_of(i))
-            {
+            if i >= v.pages.len() {
+                continue;
+            }
+            used += pdf_pixels(v.pages[i], px_of(i));
+            if used > crate::gfx::MAX_THUMB_PIXELS {
+                break;
+            }
+            let key = key_of(i);
+            if !gfx.keep_thumb(&key) && !c.thumb_failed.contains(&key) {
                 want.push(request(i));
             }
         }
@@ -1524,6 +1536,36 @@ unsafe fn open_handler(w: &Wanted) -> windows::core::Result<IPreviewHandler> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 어느 자리로 스크롤해도, 보이는 쪽들과 미리 만드는 한 쪽(가장 큰 쪽으로 쳐서)이 그림 캐시에 함께 들어간다
+    #[test]
+    fn visible_pdf_pages_and_one_more_fit_the_picture_cache() {
+        let a4 = (595.0, 842.0);
+        let slide = (960.0, 540.0);
+        let banner = (1000.0, 120.0);
+        let docs: [(&str, Vec<(f32, f32)>); 4] = [
+            ("A4", vec![a4; 30]),
+            ("slides", vec![slide; 30]),
+            ("banners", vec![banner; 60]),
+            ("mixed", (0..40).map(|i| [a4, slide, banner][i % 3]).collect()),
+        ];
+        // (본문 폭, 높이 DIP, 배율): 보통 창, 4K 꽉 찬 창, 5K를 100%로 쓰는 꽉 찬 창
+        for (w, h, scale) in [(860.0, 600.0, 1.0), (3800.0, 2050.0, 1.0), (5100.0, 2800.0, 1.0), (1400.0, 900.0, 2.5)] {
+            for (name, pages) in &docs {
+                let (rows, total) = pdf_rows(pages, w);
+                let share = pdf_share(&rows, h);
+                let wpx = pdf_width_px(w, scale);
+                let px: Vec<u64> = pages.iter().map(|&p| pdf_pixels(p, pdf_px(p, wpx, share))).collect();
+                let biggest = *px.iter().max().unwrap();
+                let mut top = 0.0;
+                while top < total {
+                    let shown: u64 = rows.iter().zip(&px).filter(|((t, ph), _)| t + ph >= top && *t <= top + h).map(|(_, p)| p).sum();
+                    assert!(shown + biggest <= crate::gfx::MAX_THUMB_PIXELS, "{name} {w}x{h}@{scale} at {top}: {shown} + {biggest}");
+                    top += 37.0;
+                }
+            }
+        }
+    }
 
     #[test]
     fn decodes_common_encodings() {
