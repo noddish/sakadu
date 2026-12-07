@@ -22,7 +22,9 @@ pub struct Session {
     pub active: usize,
     pub show_hidden: bool,
     pub preview: bool,
-    /// 자동 미리 보기 카드: 미리 볼 수 있는 파일을 고르면 저절로 뜬다. 설정에서 켜야 뜬다
+    /// 맥 앱의 자동 미리 보기 카드: 끄지 않았으면 켜져 있다 (Windows는 쓰지 않고 auto_card를 쓴다)
+    pub auto_preview: bool,
+    /// Windows의 자동 미리 보기 카드: 미리 볼 수 있는 파일을 고르면 저절로 뜬다. 설정에서 켜야 뜬다
     pub auto_card: bool,
     /// 새 탭(Ctrl+T·+)을 열 위치: NEW_TAB_SAME이면 지금 탭과 같은 폴더, 아니면 탭 경로 형식("::start"·"::computer" 또는 폴더)
     pub new_tab: String,
@@ -110,7 +112,8 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("active={}\n", s.active));
     out.push_str(&format!("hidden={}\n", s.show_hidden as u8));
     out.push_str(&format!("preview={}\n", s.preview as u8));
-    // 0.13.x까지의 "autopreview"는 처음부터 켜져 있던 값이라 사용자가 고른 것인지 알 수 없어, 새 이름으로 쓴다 (예전 줄은 읽지 않는다)
+    out.push_str(&format!("autopreview={}\n", s.auto_preview as u8));
+    // Windows 0.13.x까지의 "autopreview"는 처음부터 켜져 있던 값이라 사용자가 고른 것인지 알 수 없어, Windows는 새 이름으로 쓴다
     out.push_str(&format!("autocard={}\n", s.auto_card as u8));
     // 0.5.x까지의 "newtab"은 내 PC가 기본이라 사용자가 고른 값인지 알 수 없어, 새 이름으로 쓴다
     out.push_str(&format!("newtab2={}\n", s.new_tab));
@@ -169,6 +172,8 @@ pub fn parse(text: &str) -> Option<Session> {
         active: 0,
         show_hidden: false,
         preview: false,
+        // 이 줄이 없는 예전 세션도 켜진 채로 연다 (맥)
+        auto_preview: true,
         auto_card: false,
         new_tab: NEW_TAB_START.to_string(),
         recent: Vec::new(),
@@ -205,6 +210,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "active" => s.active = value.parse().unwrap_or(0),
             "hidden" => s.show_hidden = value == "1",
             "preview" => s.preview = value == "1",
+            "autopreview" => s.auto_preview = value != "0",
             "autocard" => s.auto_card = value == "1",
             // 예전 기본값(내 PC)은 시작 화면으로 옮긴다. 고른 폴더·"지금 탭과 같은 폴더"는 그대로
             "newtab" => s.new_tab = if value == "::computer" { NEW_TAB_START.to_string() } else { value.to_string() },
@@ -275,6 +281,7 @@ mod tests {
             active: 2,
             show_hidden: true,
             preview: true,
+            auto_preview: false,
             auto_card: true,
             new_tab: "D:\\업무".into(),
             recent: vec!["C:\\a=b".into(), "\\\\server\\공유".into()],
@@ -300,6 +307,15 @@ mod tests {
             ],
         };
         assert_eq!(parse(&serialize(&s)), Some(s));
+    }
+
+    #[test]
+    fn old_autopreview_line_does_not_turn_the_windows_card_on() {
+        let s = parse("sakadu-session 1\nautopreview=1").unwrap();
+        assert!(s.auto_preview && !s.auto_card);
+        let s = parse("sakadu-session 1").unwrap();
+        assert!(s.auto_preview, "the Mac card stays on unless it was turned off");
+        assert!(!s.auto_card, "the Windows card starts off");
     }
 
     #[test]

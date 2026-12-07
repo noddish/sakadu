@@ -442,6 +442,8 @@ impl App {
 
     pub(super) fn paint_quick(&mut self) {
         let Some(body) = self.quick_body() else { return };
+        // 고른 gif의 내용이 준비되면 이 창만 다시 그린다 (본 창은 그리지 않을 수 있다): 여기서도 움직임을 맞춘다
+        self.sync_gif();
         let t = self.theme;
         let anim = self.gif_now();
         let px = self.px_at(Spot::Quick, body);
