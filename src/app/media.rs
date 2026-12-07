@@ -4,6 +4,7 @@
 //! 고른 파일이 바뀌거나 창을 닫으면 Player가 버려지며 스레드에 멈추라고 알린다 (엔진은 스레드가 끈다).
 //! 열면 바로 소리와 함께 틀고(맥의 훑어보기처럼), 끝나면 마지막 장면에서 멈춘다. 음소거는 이번 실행 동안 기억한다 (quick_look.rs).
 //! 열지 못한 파일(코덱이 없는 HEVC 등)은 셸 썸네일로 넘어간다 (preview.rs).
+//! Media Foundation(mfplat.dll)은 처음 틀 때 불러온다: 미디어 기능 팩이 없는 Windows N에도 사카두는 뜨고, 재생만 썸네일로 넘어간다.
 
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,8 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmap, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapLockRead, WICRect};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::core::{BSTR, Interface, implement};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::core::{BSTR, HRESULT, Interface, implement, s};
 
 /// 미디어 엔진으로 트는 형식. 열지 못하면 셸 썸네일로 넘어간다 (ts는 TypeScript와 겹쳐 넣지 않는다)
 pub(super) const MEDIA_EXTS: &[&str] = &[
@@ -213,10 +215,32 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
     }
 }
 
-/// Media Foundation을 프로세스에 한 번 켠다 (끄지 않는다)
-fn startup() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.is_ok())
+type FarProc = unsafe extern "system" fn() -> isize;
+type StartupFn = unsafe extern "system" fn(u32, u32) -> HRESULT;
+type CreateAttributesFn = unsafe extern "system" fn(*mut *mut c_void, u32) -> HRESULT;
+type CreateDxgiManagerFn = unsafe extern "system" fn(*mut u32, *mut *mut c_void) -> HRESULT;
+
+/// 엔진을 만들 때 쓰는 Media Foundation 함수. 실행 파일이 mfplat.dll을 직접 가져오면 그것이 없는 Windows N
+/// (미디어 기능 팩을 깔지 않은)에서는 사카두가 아예 뜨지 않아, 시스템 폴더에서 불러와 쓴다 (엔진 자체는 COM으로 만든다)
+struct Mf {
+    create_attributes: CreateAttributesFn,
+    create_dxgi_manager: CreateDxgiManagerFn,
+}
+
+/// Media Foundation을 불러와 켠다 (프로세스에 한 번, 끄거나 놓지 않는다). 없거나 켜지 못했으면 None
+fn mf() -> Option<&'static Mf> {
+    static MF: std::sync::OnceLock<Option<Mf>> = std::sync::OnceLock::new();
+    MF.get_or_init(|| unsafe {
+        let lib = LoadLibraryExW(w!("mfplat.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let startup = std::mem::transmute::<FarProc, StartupFn>(GetProcAddress(lib, s!("MFStartup"))?);
+        let mf = Mf {
+            create_attributes: std::mem::transmute::<FarProc, CreateAttributesFn>(GetProcAddress(lib, s!("MFCreateAttributes"))?),
+            create_dxgi_manager: std::mem::transmute::<FarProc, CreateDxgiManagerFn>(GetProcAddress(lib, s!("MFCreateDXGIDeviceManager"))?),
+        };
+        startup(MF_VERSION, MFSTARTUP_LITE).ok().ok()?;
+        Some(mf)
+    })
+    .as_ref()
 }
 
 /// 장면을 받아 둘 곳: 그래픽 카드의 그림(그다음 CPU로 읽을 사본) 또는 WIC 비트맵
@@ -242,7 +266,7 @@ struct Engine {
 }
 
 /// 그래픽 카드로 풀 장치와 엔진에 넘길 관리자. 하드웨어 장치를 만들지 못하면 None
-fn make_d3d() -> Option<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDeviceManager)> {
+fn make_d3d(mf: &Mf) -> Option<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDeviceManager)> {
     unsafe {
         let (mut dev, mut ctx) = (None, None);
         D3D11CreateDevice(
@@ -260,25 +284,31 @@ fn make_d3d() -> Option<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDeviceManager
         let (dev, ctx) = (dev?, ctx?);
         // 엔진이 자기 스레드에서도 같은 장치를 쓴다
         let _ = ctx.cast::<ID3D11Multithread>().ok()?.SetMultithreadProtected(true);
-        let (mut token, mut mgr) = (0u32, None);
-        MFCreateDXGIDeviceManager(&mut token, &mut mgr).ok()?;
-        let mgr = mgr?;
+        let (mut token, mut raw) = (0u32, std::ptr::null_mut());
+        (mf.create_dxgi_manager)(&mut token, &mut raw).ok().ok()?;
+        if raw.is_null() {
+            return None;
+        }
+        let mgr = IMFDXGIDeviceManager::from_raw(raw);
         mgr.ResetDevice(&dev, token).ok()?;
         Some((dev, ctx, mgr))
     }
 }
 
 impl Engine {
-    fn new(path: &str, muted: bool, events: Sender<Cmd>) -> windows::core::Result<Engine> {
+    fn new(mf: &Mf, path: &str, muted: bool, events: Sender<Cmd>) -> windows::core::Result<Engine> {
         unsafe {
             let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-            let mut attr = None;
-            MFCreateAttributes(&mut attr, 3)?;
-            let attr = attr.ok_or_else(windows::core::Error::empty)?;
+            let mut raw = std::ptr::null_mut();
+            (mf.create_attributes)(&mut raw, 3).ok()?;
+            if raw.is_null() {
+                return Err(windows::core::Error::empty());
+            }
+            let attr = IMFAttributes::from_raw(raw);
             let notify: IMFMediaEngineNotify = Notify(events).into();
             attr.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
             attr.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
-            let d3d = make_d3d();
+            let d3d = make_d3d(mf);
             if let Some((_, _, mgr)) = &d3d {
                 attr.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, mgr)?;
             }
@@ -415,7 +445,10 @@ fn run(owner: shell::SendHwnd, seq: u64, path: &str, muted: bool, rx: Receiver<C
             }
         }
     };
-    let opened = if startup() { Engine::new(path, muted, events) } else { Err(windows::core::Error::empty()) };
+    let opened = match mf() {
+        Some(mf) => Engine::new(mf, path, muted, events),
+        None => Err(windows::core::Error::empty()),
+    };
     let mut e = match opened {
         Ok(e) => e,
         Err(err) => {
