@@ -104,7 +104,7 @@ impl CardArt<Gfx> for WinCardArt<'_> {
         self.drawn = self.frame.is_some_and(|i| g.anim_frame(&self.key, i, r, 1.0)) || g.thumb(&self.key, r, 1.0);
         if !self.drawn && !self.failed {
             // 카드의 그림은 목록보다 먼저 만든다
-            self.missing.insert(0, Request { key: self.key.clone(), path: self.path.to_string(), px: self.px, only_thumb: self.only_thumb });
+            self.missing.insert(0, Request { key: self.key.clone(), path: self.path.to_string(), px: self.px, only_thumb: self.only_thumb, page: None });
         }
         self.drawn
     }

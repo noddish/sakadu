@@ -479,6 +479,9 @@ impl App {
             if let Some((iw, ih)) = pv.dims {
                 sub.push(format!("{iw} × {ih}"));
             }
+            if let Some(n) = pv.pdf_page_count() {
+                sub.push(format!("{n}쪽"));
+            }
             g.text(&sub.join(" · "), R::new(PAD + 28.0, 29.0, text_r, 46.0), Font::Small, t.dim);
             let hot = |hit: QuickHit| hover == hit;
             for (r, hit) in [(open, QuickHit::Open), (close, QuickHit::Close)] {

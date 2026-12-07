@@ -463,7 +463,7 @@ impl EntryArt<Gfx> for WinArt<'_> {
         let key = thumb_key(&path, e.modified, px, false);
         let ok = g.thumb(&key, bx, opacity);
         if !ok && !self.thumb_failed.contains(&key) {
-            self.missing.push(crate::thumbs::Request { key, path, px, only_thumb: false });
+            self.missing.push(crate::thumbs::Request { key, path, px, only_thumb: false, page: None });
         }
         ok
     }

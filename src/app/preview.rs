@@ -9,6 +9,7 @@
 //! 큰 엑셀·PDF를 처리기가 오래 읽어도 창은 멈추지 않는다. 처리기가 다 그리기 전까지는 '불러오는 중…'을 보인다.
 //! Space로 뜨는 훑어보기 창(quick_look.rs)도 같은 Preview를 하나 더 가지고 여기의 읽기·그리기를 쓴다 (Spot으로 가른다).
 //! 처리기는 한 번에 하나라서, 훑어보기가 처리기를 쓰는 동안 이 창의 처리기는 내려 둔다.
+//! 훑어보기의 PDF는 처리기 대신 사카두가 모든 쪽을 직접 그려 스크롤로 본다 (Windows.Data.Pdf, 보이는 쪽만 thumbs.rs에서).
 
 use super::*;
 use crate::thumbs::Request;
@@ -73,6 +74,60 @@ enum Content {
     Info,
     /// 인터넷에서 받은 파일이라 미리 보기 처리기로 열지 않았다
     Blocked,
+    /// PDF 여러 쪽 (훑어보기): 쪽 크기를 먼저 읽고, 보이는 쪽만 그림으로 받는다
+    Pdf(PdfView),
+}
+
+pub(super) struct PdfView {
+    /// 쪽마다 가로×세로 (DIP)
+    pages: Vec<(f32, f32)>,
+    /// 쪽마다 마지막으로 그린 그림 키: 창 크기를 바꿔 새 크기의 그림을 기다리는 동안 이것을 늘려 그린다
+    shown: HashMap<usize, String>,
+    /// 지난번에 쪽을 늘어놓은 폭 (DIP): 폭이 바뀌면 보던 자리를 같은 비율로 옮긴다
+    width: f32,
+}
+
+/// PDF 쪽을 늘어놓을 때 바탕 가장자리와 쪽 사이의 여백 (DIP)
+const PDF_PAD: f32 = 12.0;
+const PDF_GAP: f32 = 12.0;
+/// 쪽 그림의 긴 변 상한 (아주 길쭉한 쪽은 이보다 작게 그려 늘인다)
+const PDF_PX_MAX: u32 = 6000;
+/// 쪽 그림 하나의 픽셀 상한: 그림 캐시의 3분의 1. 보이는 두 쪽과 미리 읽은 한 쪽이 함께 들어가야
+/// 새 쪽이 들어올 때 보이는 쪽이 밀려나 다시 그리기를 되풀이하지 않는다 (아주 큰 창에서는 조금 늘여 그린다)
+const PDF_PIXELS_MAX: u64 = crate::gfx::MAX_THUMB_PIXELS / 3;
+
+/// 쪽마다 (위, 높이): 폭 w에 맞춰 위에서부터 쌓는다 (바탕 위쪽 기준, 스크롤 전). 둘째 값은 아래 여백까지 친 전체 높이
+fn pdf_rows(pages: &[(f32, f32)], w: f32) -> (Vec<(f32, f32)>, f32) {
+    let mut y = PDF_PAD;
+    let rows = pages
+        .iter()
+        .map(|&(pw, ph)| {
+            let h = w * ph / pw;
+            let row = (y, h);
+            y += h + PDF_GAP;
+            row
+        })
+        .collect();
+    (rows, y - PDF_GAP + PDF_PAD)
+}
+
+/// 쪽 그림의 폭(픽셀): 창 폭에 맞추되 64픽셀 단위로 끊어, 창 크기를 조금 바꿀 때마다 다시 그리지 않게 한다
+fn pdf_width_px(w: f32, scale: f32) -> u32 {
+    (((w * scale) / 64.0).round().max(4.0) * 64.0) as u32
+}
+
+/// 쪽 그림을 요청할 긴 변 픽셀 (폭이 wpx가 되게, 픽셀 수는 PDF_PIXELS_MAX까지)
+fn pdf_px((pw, ph): (f32, f32), wpx: u32) -> u32 {
+    let ratio = pw.max(ph) / pw.min(ph);
+    let long = if ph > pw { wpx as f32 * ratio } else { wpx as f32 };
+    let cap = (PDF_PIXELS_MAX as f32 * ratio).sqrt();
+    (long.min(cap).round() as u32).clamp(16, PDF_PX_MAX)
+}
+
+/// 그 긴 변으로 그린 쪽 그림의 픽셀 수 (어림)
+fn pdf_pixels(size: (f32, f32), px: u32) -> u64 {
+    let ratio = size.0.max(size.1) / size.0.min(size.1);
+    (px as f64 * px as f64 / ratio as f64) as u64
 }
 
 /// 고정해 둔 파일. 선택을 바꿔도 target을 바꾸지 않는다
@@ -134,6 +189,14 @@ impl Preview {
     fn content_modified(&self, t: &Target) -> u64 {
         if self.source.is_some() { self.source_modified } else { t.modified }
     }
+
+    /// 쪽 크기를 읽은 PDF면 쪽 수 (훑어보기 머리에 적는다)
+    pub(super) fn pdf_page_count(&self) -> Option<usize> {
+        match &self.content {
+            Content::Pdf(v) => Some(v.pages.len()),
+            _ => None,
+        }
+    }
 }
 
 /// 뒤에서 읽은 미리 보기 결과 (WM_APP_PREVIEW)
@@ -151,6 +214,8 @@ pub enum PreviewMsg {
     /// 미리 보기 처리기가 열려 그렸다 / 열지 못했다 (일꾼 스레드에서)
     HandlerReady { seq: u64 },
     HandlerFailed { seq: u64 },
+    /// PDF 쪽마다의 크기 (훑어보기). 열지 못했으면 None
+    PdfPages { seq: u64, pages: Option<Vec<(f32, f32)>> },
     /// 움직이는 gif의 프레임 (gif.rs). 움직이지 않을 gif면 None
     Gif { key: String, frames: Option<crate::thumbs::GifFrames> },
 }
@@ -213,6 +278,15 @@ fn spawn_dims(hwnd: HWND, seq: u64, path: String) {
         if let Some(dims) = dims {
             post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Dims { seq, dims }));
         }
+    });
+}
+
+/// PDF 쪽마다의 크기를 뒤에서 읽는다 (PDF 프로세스를 한 번 띄운다)
+fn spawn_pdf_pages(hwnd: HWND, seq: u64, path: String) {
+    let owner = shell::SendHwnd(hwnd);
+    std::thread::spawn(move || {
+        let pages = crate::thumbs::pdf_pages(&path);
+        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::PdfPages { seq, pages }));
     });
 }
 
@@ -668,6 +742,10 @@ impl App {
         } else if TEXT_EXTS.contains(&e) {
             spawn_text(hwnd, pv.seq, path);
             Content::Waiting
+        } else if s == Spot::Quick && e == "pdf" {
+            // 훑어보기의 PDF는 처리기(설치된 PDF 앱에 따라 다르다) 대신 직접 그린다. 쪽 크기부터 읽는다
+            spawn_pdf_pages(hwnd, pv.seq, path);
+            Content::Waiting
         } else if let Some(clsid) = handler_for(e) {
             spawn_zone(hwnd, pv.seq, path, clsid);
             Content::Waiting
@@ -686,6 +764,7 @@ impl App {
             Content::Handler(_) => "handler",
             Content::Info => "info",
             Content::Blocked => "blocked",
+            Content::Pdf(_) => "pdf",
             _ => "text",
         }));
         self.invalidate_at(s);
@@ -700,7 +779,8 @@ impl App {
             | PreviewMsg::Zone { seq, .. }
             | PreviewMsg::HwpImage { seq }
             | PreviewMsg::HandlerReady { seq }
-            | PreviewMsg::HandlerFailed { seq } => seq,
+            | PreviewMsg::HandlerFailed { seq }
+            | PreviewMsg::PdfPages { seq, .. } => seq,
         };
         // 자동 미리 보기 카드가 읽어 달라고 한 글이면 카드가 받는다
         if let PreviewMsg::Text { seq, text } = &m
@@ -727,6 +807,15 @@ impl App {
             }
             PreviewMsg::HandlerReady { .. } => pv.handler_ready = true,
             PreviewMsg::HandlerFailed { .. } => pv.content = Content::Info,
+            // 열지 못한 PDF(암호 등)는 셸 썸네일로 (그것도 없으면 '미리 볼 수 없어요')
+            PreviewMsg::PdfPages { pages, .. } => {
+                crate::diag::log(|| format!("preview ({s:?}): pdf pages = {:?}", pages.as_ref().map(Vec::len)));
+                pv.content = match pages {
+                    Some(pages) => Content::Pdf(PdfView { pages, shown: HashMap::new(), width: 0.0 }),
+                    None => Content::Thumb,
+                };
+                pv.scroll = 0.0;
+            }
             _ => return,
         }
         // 훑어보기 창은 본 창이 그릴 때를 기다리지 않고 처리기 창 자리를 바로 맞춘다
@@ -990,12 +1079,16 @@ impl App {
         self.preview_wheel_at(Spot::Pane, dy)
     }
 
-    /// 글 미리 보기를 굴린다. 그 곳이 없으면 false
+    /// 글·PDF 미리 보기를 굴린다. 그 곳이 없으면 false
     pub(super) fn preview_wheel_at(&mut self, s: Spot, dy: f32) -> bool {
         let Some(body) = self.body_at(s) else { return false };
         let Some(pv) = self.pv_mut(s) else { return false };
-        let Some((_, l)) = &pv.layout else { return true };
-        let max = (Gfx::layout_height(l) + 16.0 - body.h()).max(0.0);
+        let height = match (&pv.content, &pv.layout) {
+            (Content::Pdf(v), _) => pdf_rows(&v.pages, body.w() - PDF_PAD * 2.0).1,
+            (_, Some((_, l))) => Gfx::layout_height(l) + 16.0,
+            _ => return true,
+        };
+        let max = (height - body.h()).max(0.0);
         pv.scroll = (pv.scroll + dy).clamp(0.0, max);
         self.invalidate_at(s);
         true
@@ -1087,6 +1180,10 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
     // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
     let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
     let modified = pv.content_modified(target);
+    if let Content::Pdf(v) = &mut pv.content {
+        paint_pdf(gfx, v, &mut pv.scroll, c, &source, modified, missing);
+        return;
+    }
     let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
         let key = thumb_key(&source, modified, px, only_thumb);
         // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
@@ -1095,12 +1192,13 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
         }
         if !thumb_failed.contains(&key) {
             // 미리 보기 그림은 목록보다 먼저 만든다
-            missing.insert(0, Request { key, path: source.clone(), px, only_thumb });
+            missing.insert(0, Request { key, path: source.clone(), px, only_thumb, page: None });
         }
         false
     };
     match &pv.content {
-        Content::Waiting => {}
+        // PDF는 위에서 그렸다
+        Content::Waiting | Content::Pdf(_) => {}
         Content::Handler(_) if pv.handler_ready => {}
         Content::Handler(_) => {
             // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
@@ -1185,6 +1283,86 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             }
         }
     }
+}
+
+/// 훑어보기의 PDF: 쪽을 폭에 맞춰 위에서부터 쌓고 보이는 쪽만 그린다. 그림이 아직 없는 쪽은 흰 종이만 두고 요청한다.
+/// 보이는 쪽을 먼저, 그다음 아래·위 한 쪽씩 그림 캐시에 함께 들어갈 만큼만 미리 만든다. 여러 쪽이면 가운데 아래에 'n / 전체'
+fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, source: &str, modified: u64, missing: &mut Vec<Request>) {
+    let (t, body) = (c.t, c.body);
+    gfx.fill_round(body, R_CTRL, t.field);
+    let w = body.w() - PDF_PAD * 2.0;
+    if w < 16.0 {
+        return;
+    }
+    let (rows, total) = pdf_rows(&v.pages, w);
+    if v.width > 0.0 && v.width != w {
+        *scroll *= total / pdf_rows(&v.pages, v.width).1;
+    }
+    v.width = w;
+    *scroll = scroll.clamp(0.0, (total - body.h()).max(0.0));
+    let wpx = pdf_width_px(w, c.scale);
+    let px_of = |i: usize| pdf_px(v.pages[i], wpx);
+    let key_of = |i: usize| pdf_key(source, modified, px_of(i), i);
+    let request = |i: usize| Request { key: key_of(i), path: source.to_string(), px: px_of(i), only_thumb: false, page: Some(i as u32) };
+    let paper = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let ink = Color { r: 0.45, g: 0.46, b: 0.5, a: 1.0 };
+    let mut want = Vec::new();
+    let mut seen: Option<(usize, usize)> = None;
+    gfx.clip(body.inset(1.0, 1.0));
+    for (i, &(top, h)) in rows.iter().enumerate() {
+        let y = body.t + top - *scroll;
+        if y + h < body.t || y > body.b {
+            continue;
+        }
+        seen = Some(seen.map_or((i, i), |(first, _)| (first, i)));
+        let r = R::new(body.l + PDF_PAD, y, body.r - PDF_PAD, y + h);
+        let key = key_of(i);
+        if gfx.thumb_fill(&key, r) {
+            v.shown.insert(i, key);
+            continue;
+        }
+        // 흰 종이는 그림이 없을 때만 (그림 밑에 깔면 가장자리에 흰 줄이 비친다).
+        // 창 크기를 바꿔 새 크기의 그림을 기다리는 동안에는 앞서 그린 것을 늘려서
+        if !v.shown.get(&i).is_some_and(|old| gfx.thumb_fill(old, r)) {
+            gfx.fill(r, paper);
+        }
+        if c.thumb_failed.contains(&key) {
+            gfx.text("이 쪽은 그리지 못했어요", r, Font::Hint, ink);
+        } else {
+            want.push(request(i));
+        }
+    }
+    gfx.unclip();
+    if let Some((first, last)) = seen {
+        let used: u64 = (first..=last).map(|i| pdf_pixels(v.pages[i], px_of(i))).sum();
+        for i in [last + 1, first.wrapping_sub(1)] {
+            if i < v.pages.len()
+                && used + pdf_pixels(v.pages[i], px_of(i)) <= crate::gfx::MAX_THUMB_PIXELS
+                && !gfx.has_thumb(&key_of(i))
+                && !c.thumb_failed.contains(&key_of(i))
+            {
+                want.push(request(i));
+            }
+        }
+        // 지금 쪽: 보이는 자리의 가운데를 지나는 쪽
+        let n = v.pages.len();
+        if n > 1 {
+            let mid = *scroll + body.h() / 2.0;
+            let now = rows.iter().position(|&(top, h)| mid < top + h + PDF_GAP).unwrap_or(n - 1);
+            let label = format!("{} / {n}", now + 1);
+            let lw = gfx.measure(&label, Font::Hint) + 20.0;
+            let pill = R::new((body.l + body.r - lw) / 2.0, body.b - 36.0, (body.l + body.r + lw) / 2.0, body.b - 12.0);
+            gfx.fill_round(pill, pill.h() / 2.0, Color { r: 0.08, g: 0.08, b: 0.1, a: 0.72 });
+            gfx.text(&label, pill, Font::Hint, paper);
+        }
+    }
+    // 보이는 쪽부터 먼저 만든다
+    missing.splice(0..0, want);
+}
+
+/// PDF 쪽 그림의 캐시 키 (같은 파일의 썸네일과 겹치지 않게 쪽 번호를 넣는다)
+fn pdf_key(path: &str, modified: u64, px: u32, page: usize) -> String {
+    format!("{px}p{page}|{modified}|{path}")
 }
 
 // 썸네일 캐시 키. only_thumb(문서·html: 썸네일만, 없으면 실패)은 따로 둔다: 같은 크기의 목록 아이콘(셸 아이콘으로 대신함)과
