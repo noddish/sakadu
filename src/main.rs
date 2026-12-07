@@ -48,6 +48,8 @@ pub const WM_APP_PLACES: u32 = WM_APP + 8;
 pub const WM_APP_PROBED: u32 = WM_APP + 9;
 /// 검색 결과 줄의 수정한 날짜·크기 (app::palette::PalMeta)
 pub const WM_APP_PALMETA: u32 = WM_APP + 10;
+/// 훑어보기의 재생 스레드: 새 장면이 나왔거나 재생 상태가 바뀌었다 (wparam = 미리 보기 순번)
+pub const WM_APP_MEDIA: u32 = WM_APP + 11;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 패널 번호)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 
