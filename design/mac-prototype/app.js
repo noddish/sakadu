@@ -318,7 +318,7 @@ const pStop = (t) => {
   for (let k = 2; k < VSTOPS.length; k++) if (Math.abs(VSTOPS[k].size - t.iconSize) < Math.abs(VSTOPS[best].size - t.iconSize)) best = k;
   return best;
 };
-const viewPopBtn = (t, i) => `<button class="vbtn" data-act="vpop" data-pane="${i}" title="보기: ${VSTOPS[pStop(t)].name} (⌘− ⌘+)" aria-label="보기 방식과 크기" aria-haspopup="dialog" ${t.start ? 'disabled' : ''}>${icon(VIEW_IC[t.view])}</button>`;
+const viewPopBtn = (t, i) => `<button class="vbtn" data-act="vpop" data-pane="${i}" aria-expanded="${OV.menu?.from === 'vpop' && OV.menu.pane === i}" title="보기: ${VSTOPS[pStop(t)].name} (⌘− ⌘+)" aria-label="보기 방식과 크기" aria-haspopup="dialog" ${t.start ? 'disabled' : ''}>${icon(VIEW_IC[t.view])}</button>`;
 function vpopInner(t, i) {
   const k = pStop(t);
   const p = k / (VSTOPS.length - 1);
@@ -343,6 +343,7 @@ function openVPop(btn) {
   const below = r.top < innerHeight / 2;
   placeFloating(el, r.right + 8, below ? r.bottom + 6 : r.top - h - 6, true);
   OV.menu = { el, items: [], from: 'vpop', pane: i };
+  btn.setAttribute('aria-expanded', 'true');
   // 키보드로 움직일 때만 포커스 테두리 (열자마자 굵은 테두리가 뜨지 않게)
   el.addEventListener('keydown', () => el.querySelector('.vp-track').classList.add('kb'));
   setTimeout(() => el.querySelector('input').focus(), 0);
@@ -442,7 +443,7 @@ function toolbar() {
   const n = nodeOf(t);
   const navBack = `<button data-act="back" title="뒤로 (⌘[)" aria-label="뒤로" ${t.hist.length ? '' : 'disabled'}>${icon('chevL')}</button>`;
   const navFwd = `<button data-act="fwd" title="앞으로 (⌘])" aria-label="앞으로" ${t.fwd.length ? '' : 'disabled'}>${icon('chevR')}</button>`;
-  const layoutBtn = `<div class="group"><button data-act="layoutMenu" title="화면 나누기 (⌥⌘1~5)" aria-label="화면 나누기">${icon(LAYOUT_ICON[W().layout])}${icon('chevD', 's')}</button></div>`;
+  const layoutBtn = `<div class="group"><button data-act="layoutMenu" title="화면 나누기 (⌥⌘1~5)" aria-label="화면 나누기" aria-haspopup="menu" aria-expanded="false">${icon(LAYOUT_ICON[W().layout])}</button></div>`;
   const inspBtn = `<div class="group"><button data-act="toggleInsp" aria-pressed="${S.insp}" title="미리 보기 (⇧⌘P)" aria-label="미리 보기">${icon('inspector')}</button></div>`;
   const search = `<label class="search ${S.search.open ? 'open' : ''}">${icon('search')}<input id="q" type="text" placeholder="이름으로 찾기" value="${esc(S.search.q)}" autocomplete="off" spellcheck="false" aria-label="디스크 전체에서 이름으로 찾기 (⌘F)">${S.search.q ? `<button class="clear" data-act="searchClear" aria-label="지우기">${icon('x', 's')}</button>` : ''}</label>`;
   const lead = S.sidebar ? '' : `${traffic()}<div class="group"><button data-act="toggleSidebar" title="사이드바 보기 (⌃⌘S)" aria-label="사이드바 보기">${icon('sidebar')}</button></div>`;
@@ -1229,6 +1230,7 @@ function closeSub() {
 }
 function closeMenu() {
   closeSub();
+  $$('#win [aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
   if (OV.menu) { OV.menu.el.remove(); OV.menu = null; }
   $$('.mb-item.on').forEach((b) => b.classList.remove('on'));
 }
@@ -1596,7 +1598,7 @@ const ACT = {
   back, fwd: forward, up,
   vpop: (el) => openVPop(el),
   view: (el) => { if (el.dataset.pane != null && +el.dataset.pane !== AP()) setActive(+el.dataset.pane); setView(el.dataset.v); },
-  layoutMenu: (el) => { const r = el.getBoundingClientRect(); openMenu([M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')], r.left, r.bottom + 6); },
+  layoutMenu: (el) => { const r = el.getBoundingClientRect(); openMenu([M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')], r.left, r.bottom + 6); el.setAttribute('aria-expanded', 'true'); },
   toggleInsp: () => runCmd('togglePreview'),
   toggleSidebar: () => runCmd('toggleSidebar'),
   searchClear: () => { S.search.q = ''; runSearch(); render(); $('#q')?.focus(); },
@@ -1940,6 +1942,44 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ── 이름표: 아이콘만 있는 단추에 올리면 이름과 단축키 ─────────
+// 맥 기본 말풍선 대신, 단추 바로 아래 작은 검은 이름표. 한 번 뜬 뒤에는 옆 단추로 옮겨도 바로 뜬다.
+const TIP = { el: null, timer: 0, warm: 0, target: null };
+function showTip(b, raw) {
+  const m = raw.match(/^(.*?)\s*\(([^()]*)\)\s*$/);
+  const name = m ? m[1] : raw;
+  const keys = m ? m[2] : '';
+  if (!TIP.el) { TIP.el = document.createElement('div'); TIP.el.className = 'tip'; TIP.el.setAttribute('role', 'tooltip'); document.body.append(TIP.el); }
+  const el = TIP.el;
+  el.innerHTML = `<span>${esc(name)}</span>${keys ? `<kbd>${esc(keys)}</kbd>` : ''}`;
+  el.hidden = false;
+  const r = b.getBoundingClientRect();
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let top = r.bottom + 6;
+  if (top + h > innerHeight - 8) top = r.top - h - 6;
+  el.style.left = Math.max(8, Math.min(innerWidth - 8 - w, r.left + r.width / 2 - w / 2)) + 'px';
+  el.style.top = top + 'px';
+}
+function hideTip() {
+  clearTimeout(TIP.timer);
+  if (TIP.el && !TIP.el.hidden) { TIP.el.hidden = true; TIP.warm = performance.now(); }
+  TIP.target = null;
+}
+document.addEventListener('mouseover', (e) => {
+  const b = e.target.closest?.('#win button, #layer button');
+  if (b && b === TIP.target) return;
+  hideTip();
+  if (!b || b.closest('.menu') || b.textContent.trim()) return;
+  if (b.hasAttribute('title')) { b.dataset.tip = b.getAttribute('title'); b.removeAttribute('title'); }
+  const raw = b.dataset.tip || b.getAttribute('aria-label');
+  if (!raw) return;
+  TIP.target = b;
+  TIP.timer = setTimeout(() => { if (TIP.target === b && b.isConnected) showTip(b, raw); }, performance.now() - TIP.warm < 800 ? 0 : 450);
+});
+document.addEventListener('mousedown', hideTip, true);
+document.addEventListener('scroll', hideTip, true);
+document.addEventListener('mouseleave', hideTip);
+
 // ── 시안 도구: A/B, 테마, 규격 패널, 기능 지도, 가리키기 ─────
 // 정한 조합: A 뼈대 + 이어진 탭 + 누르면 뜨는 보기 조절바 (2026-12-08 결정)
 const PICKED = { dir: 'a', tabStyle: 'folder', viewAt: 'pop' };
@@ -2046,7 +2086,7 @@ function renderSpec() {
         ['경로', '칸 아래 경로 막대'],
         ['선택', '진한 파랑 + 흰 글자'],
         ['칸', '가는 선으로 나눔'],
-        ['단추', '알약 36'],
+        ['단추', '아이콘만. 올리면 둥근 바탕 + 이름표, 켜져 있으면 바탕 유지'],
         ['파일 줄', '24'],
         ['탭', '이어진 탭 (고른 탭이 아래 내용과 붙음)'],
         ['보기 방식', '칸 아래 단추 → 누르면 조절바 (간단히 → 목록 → 아이콘 작게 → 크게)'],
