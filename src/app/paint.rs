@@ -178,6 +178,7 @@ impl App {
             Hit::LayoutPick => (self.toolbar().layout, "칸 나누기".to_string()),
             // 말풍선에는 이름만 (단축키는 보이지 않는다)
             Hit::View(p) => (geom(self.pane_rect(p)?).view, "보기 방식".to_string()),
+            Hit::CopyPath(p) => (geom(self.pane_rect(p)?).copy, "경로 복사".to_string()),
             Hit::HiddenButton => (self.toolbar().hidden, (if self.show_hidden { "숨김 항목 감추기" } else { "숨김 항목 보기" }).to_string()),
             Hit::NewFolderButton => (self.toolbar().new_folder, "새 폴더".to_string()),
             Hit::Back(_) => (self.toolbar().back, "뒤로".to_string()),
@@ -431,6 +432,7 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::TabClose(q, i) if q == p => PaneHover::TabClose(i),
         Hit::TabAdd(q) if q == p => PaneHover::TabAdd,
         Hit::Star(q) if q == p => PaneHover::Star,
+        Hit::CopyPath(q) if q == p => PaneHover::CopyPath,
         Hit::View(q) if q == p => PaneHover::ViewPick,
         Hit::Crumb(q, i) if q == p => PaneHover::Crumb(i),
         Hit::CrumbEmpty(q) if q == p => PaneHover::CrumbEmpty,

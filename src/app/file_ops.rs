@@ -55,6 +55,15 @@ impl App {
         }
     }
 
+    /// 경로 줄의 복사 단추: 지금 폴더의 경로를 글자로 복사한다 (고른 항목과 상관없이)
+    pub(super) fn copy_folder_path(&mut self, p: usize) {
+        let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else { return };
+        match shell::set_clipboard_text(self.hwnd, &dir) {
+            Ok(()) => self.flash(p, format!("경로를 복사했어요: {dir}")),
+            Err(e) => self.flash(p, format!("경로를 복사할 수 없어요: {e}")),
+        }
+    }
+
     pub(super) fn copy(&mut self, p: usize, cut: bool) {
         if (cut && self.archive_read_only(p)) || self.offline_blocked(p) {
             return;

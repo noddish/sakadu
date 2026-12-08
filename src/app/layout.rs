@@ -273,6 +273,9 @@ impl App {
             if tab.loc.dir().is_some() && self.edit_mode != EditMode::Address(p) && g.star.contains(x, y) {
                 return Hit::Star(p);
             }
+            if tab.loc.dir().is_some() && self.edit_mode != EditMode::Address(p) && g.copy.contains(x, y) {
+                return Hit::CopyPath(p);
+            }
             // 경로 줄의 보기 방식 단추 (시작 화면에는 없다)
             if !start && self.edit_mode != EditMode::Address(p) && g.view.contains(x, y) {
                 return Hit::View(p);

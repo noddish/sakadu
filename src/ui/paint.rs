@@ -18,6 +18,8 @@ pub enum PaneHover {
     TabClose(usize),
     TabAdd,
     Star,
+    /// 경로 줄의 경로 복사 단추
+    CopyPath,
     /// 경로 줄의 보기 방식 단추
     ViewPick,
     Crumb(usize),
@@ -245,6 +247,14 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
                 t.accent
             };
             gfx.glyph(if on { G_BOOKMARK_FILL } else { G_BOOKMARK }, g.star, false, c);
+        }
+        // 경로 복사: 폴더를 보고 있을 때만 (내 PC·새 탭에는 복사할 경로가 없다)
+        if g.copy.w() > 0.0 && tab.loc.dir().is_some() {
+            let hot = p_hover == PaneHover::CopyPath;
+            if hot {
+                gfx.fill_round(g.copy, R_CTRL, t.hover);
+            }
+            gfx.glyph(G_COPY, g.copy, false, if hot { t.text } else { t.dim });
         }
         // 보기 방식: 지금 모양 그림과 작은 아래 화살표. 메뉴가 열려 있으면 옅은 강조 색
         if let Some(open) = s.view_button.filter(|_| g.view.w() > 0.0) {

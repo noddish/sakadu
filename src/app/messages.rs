@@ -619,6 +619,7 @@ impl App {
             }
             Hit::CrumbEmpty(p) => self.begin_address(p),
             Hit::Star(p) => self.toggle_star(p),
+            Hit::CopyPath(p) => self.copy_folder_path(p),
             Hit::Header(p, key) => self.toggle_sort(p, key),
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸

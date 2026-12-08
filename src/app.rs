@@ -179,6 +179,8 @@ enum Hit {
     Set(settings_ui::SetHit),
     /// 경로 오른쪽 끝의 책갈피 (이 공간에 고정)
     Star(usize),
+    /// 경로 바로 오른쪽의 경로 복사 단추
+    CopyPath(usize),
     /// 새 탭 시작 화면의 카드·줄 (칸, 항목)
     Start(usize, usize),
     /// 미리 보기 머리의 핀 (파일 고정·풀기)
@@ -197,7 +199,7 @@ impl Hit {
     fn pane(self) -> Option<usize> {
         use Hit::*;
         match self {
-            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | View(p)
+            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | CopyPath(p) | View(p)
             | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | FilterClear(p) | Pane(p)
             | Start(p, _) => Some(p),
             _ => Option::None,
