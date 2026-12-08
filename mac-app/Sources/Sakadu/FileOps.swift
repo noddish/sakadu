@@ -734,6 +734,13 @@ extension PaneViewController {
             item.isEnabled = on
             menu.addItem(item)
         }
+        // 고정하기·고정 풀기 (지금 작업 공간에. 메인 창이 받는다): 고른 것, 빈 곳이면 지금 폴더
+        func addPin() {
+            guard let main = view.window?.windowController as? MainWindowController else { return }
+            let item = NSMenuItem(title: main.pinTitle, action: #selector(MainWindowController.togglePin(_:)), keyEquivalent: "")
+            item.target = main
+            menu.addItem(item)
+        }
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다 (메뉴 막대와 같다)
         let canChange = canChangeFiles || inArchive
         if n > 0 {
@@ -744,12 +751,15 @@ extension PaneViewController {
             add("복사하기", #selector(copy(_:)))
             add("복제", #selector(duplicate(_:)), on: canChange)
             menu.addItem(.separator())
+            addPin()
+            menu.addItem(.separator())
             add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
         } else {
             add("새 폴더", #selector(menuNewFolder(_:)), on: canChange)
             add("붙여넣기", #selector(paste(_:)), on: canChange && FileClipboard.hasFiles)
             add("여기로 옮기기", #selector(pasteMove(_:)), on: canChange && FileClipboard.hasFiles)
             menu.addItem(.separator())
+            addPin()
             add("다시 읽기", #selector(menuReload(_:)))
         }
         return menu

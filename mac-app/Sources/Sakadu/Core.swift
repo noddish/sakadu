@@ -232,6 +232,19 @@ final class WorkspaceStore {
     @discardableResult
     func add(title: String) -> Int { Int(sakadu_workspaces_add(raw, title)) }
 
+    /// 지금 공간의 고정을 켜고 끈다: 모두 이미 고정돼 있으면 풀고, 아니면 고정한다. 고정했으면 true, 풀었으면 false, 한 일이 없으면 nil
+    func togglePins(_ items: [(path: String, isDir: Bool)]) -> Bool? {
+        let c = items.map { strdup($0.path) }
+        defer { c.forEach { free($0) } }
+        var ptrs = c.map { UnsafePointer<CChar>($0) }
+        var dirs = items.map(\.isDir)
+        let r = sakadu_workspaces_toggle_pins(raw, &ptrs, &dirs, items.count)
+        return r < 0 ? nil : r == 1
+    }
+
+    /// 지금 공간에 그 경로가 고정돼 있는지
+    func isPinned(_ path: String) -> Bool { sakadu_workspaces_pinned(raw, path) }
+
     /// i번 공간의 이름을 고친다 (비었거나 그대로면 두고, 겹치면 번호가 붙는다). 고쳤으면 true
     func rename(_ i: Int, to name: String) -> Bool { i >= 0 && sakadu_workspaces_rename(raw, i, name) }
 

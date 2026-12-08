@@ -331,6 +331,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
+        sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
@@ -361,6 +362,34 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
         onWorkspacesChange?()
+    }
+
+    // ── 고정하기 (지금 작업 공간의 '고정한 곳') ──
+
+    /// 고정을 켜고 끌 것: 지금 칸에서 고른 것, 고른 것이 없으면 지금 폴더. 앱 같은 패키지는 파일로 고정한다 (누르면 열린다)
+    private var pinTargets: [(path: String, isDir: Bool)] {
+        let p = panes.active
+        let chosen = p.selectedItems
+        return chosen.isEmpty ? [(p.tab.path, true)] : chosen.map { ($0.path, $0.isDir && !$0.isPackage) }
+    }
+
+    /// 메뉴에 보일 이름: 모두 고정돼 있으면 "고정 풀기"
+    var pinTitle: String { pinTargets.allSatisfy { store.isPinned($0.path) } ? "고정 풀기" : "고정하기" }
+
+    /// ⌃⌘T: 고른 것(없으면 지금 폴더)을 지금 작업 공간에 고정하거나 푼다
+    @objc func togglePin(_ sender: Any?) { togglePins(pinTargets) }
+
+    func togglePins(_ items: [(path: String, isDir: Bool)]) {
+        // 압축 파일 안은 디스크의 자리가 아니라 고정하지 않는다
+        guard !items.contains(where: { Archive.of($0.path) != nil }) else {
+            panes.active.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
+            return
+        }
+        guard let pinned = store.togglePins(items) else { return }
+        syncWorkspaces()
+        saveNow()
+        let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(items.count)개"
+        panes.active.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
     }
 
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
@@ -752,6 +781,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.state = item.tag == currentWorkspace ? .on : .off
             return workspaces.indices.contains(item.tag)
         case #selector(deleteWorkspace(_:)): return store.count > 1
+        case #selector(togglePin(_:)):
+            item.title = pinTitle
+            return true
         default: return true
         }
     }

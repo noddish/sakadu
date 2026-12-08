@@ -33,6 +33,8 @@ final class SidebarViewController: NSViewController {
     var onOpenInTab: ((String) -> Void)?
     /// 알릴 말 (디스크를 꺼내지 못했을 때)
     var onNote: ((String) -> Void)?
+    /// 고정한 곳 줄의 우클릭 › 고정 풀기
+    var onUnpin: ((String) -> Void)?
     /// 폴더 줄 위에 파일 놓기 (창이 지금 칸에 잇는다): 놓으면 무엇을 할지(경로들, ⌥로 복사만인지, 놓을 폴더), 놓기
     var dropOperation: (([String], Bool, String) -> NSDragOperation)?
     var performDrop: (([String], Bool, String) -> Bool)?
@@ -171,9 +173,11 @@ final class SidebarViewController: NSViewController {
 
     func reload(pins: [SideItem], favorites: [SideItem]) {
         // 고정한 곳이 없으면 구역을 보이지 않는다: 고정하기(⌃⌘T)가 아직 없어서, 없는 단축키를 약속하는 안내 글을 두지 않는다
-        let pinRows = pins.map { Row(title: $0.name, path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
+        // 이름을 따로 붙이지 않은 줄(저장된 이름이 경로 끝 그대로)은 탭·경로 막대와 같은 맥의 표시 이름으로 보인다 ("Library" → "라이브러리")
+        func title(_ item: SideItem) -> String { item.name == (item.path as NSString).lastPathComponent ? Fmt.displayName(item.path) : item.name }
+        let pinRows = pins.map { Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
         let favs = favorites.isEmpty ? Self.defaultFavorites() : favorites.filter { !$0.isGroup }.map {
-            Row(title: $0.name, path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir))
+            Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir))
         }
         sections = (pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]) + [
             Section(key: "favs", title: "즐겨찾기", rows: favs),
@@ -254,6 +258,10 @@ final class SidebarViewController: NSViewController {
         }
         add("열기", #selector(menuOpen(_:)))
         add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
+        if box.section.key == "pinned" {
+            menu.addItem(.separator())
+            add("고정 풀기", #selector(menuUnpin(_:)))
+        }
         if row.ejectable {
             menu.addItem(.separator())
             add("꺼내기", #selector(menuEject(_:)))
@@ -263,6 +271,10 @@ final class SidebarViewController: NSViewController {
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
         if let path = sender.representedObject as? String { onOpen?(path) }
+    }
+
+    @objc private func menuUnpin(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { onUnpin?(path) }
     }
 
     @objc private func menuOpenInTab(_ sender: NSMenuItem) {

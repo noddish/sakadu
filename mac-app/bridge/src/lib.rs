@@ -641,6 +641,37 @@ pub unsafe extern "C" fn sakadu_workspaces_add(w: *mut SakaduWorkspaces, title: 
     i as isize
 }
 
+/// 지금 작업 공간의 고정을 켜고 끈다: 모두 이미 고정돼 있으면 풀고, 아니면 고정한다. 1 고정했다, 0 풀었다, -1 한 일이 없다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `paths`는 `n`개의 NUL로 끝나는 UTF-8 문자열, `is_dirs`는 `n`개의 값
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_toggle_pins(w: *mut SakaduWorkspaces, paths: *const *const c_char, is_dirs: *const bool, n: usize) -> i32 {
+    // SAFETY: 부르는 쪽이 유효한 목록과 n개의 값들을 넘긴다
+    let (Some(w), paths) = (unsafe { w.as_mut() }, unsafe { texts(paths, n) }) else { return -1 };
+    if is_dirs.is_null() || paths.len() != n {
+        return -1;
+    }
+    // SAFETY: is_dirs는 n개
+    let items: Vec<(String, bool)> = paths.into_iter().enumerate().map(|(i, p)| (p, unsafe { *is_dirs.add(i) })).collect();
+    match w.list.current_mut().and_then(|ws| ws.toggle_pins(&items)) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+/// 지금 작업 공간에 그 경로가 고정돼 있는지
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_pinned(w: *const SakaduWorkspaces, path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_ref() }, unsafe { str_of(path) }) else { return false };
+    w.list.current().is_some_and(|ws| ws.pin_index(path).is_some())
+}
+
 /// i번 작업 공간의 이름을 고친다. 비었거나 그대로면 두고, 다른 공간과 겹치면 번호를 붙인다. 고쳤으면 true
 ///
 /// # Safety
@@ -1385,6 +1416,17 @@ mod tests {
             assert_eq!((sakadu_workspaces_add(w, name.as_ptr()), sakadu_workspaces_current(w)), (1, 1));
             assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "기본 2");
             assert!(sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 5));
+            // 고정: 켜고 끄기 (지금 공간에)
+            let (folder, file) = (c_string("/tmp/가"), c_string("/tmp/가/메모.txt"));
+            let (pins, dirs) = ([folder.as_ptr(), file.as_ptr()], [true, false]);
+            assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 2), 1);
+            assert!(sakadu_workspaces_pinned(w, file.as_ptr()));
+            let r = sakadu_workspace_pins(w, 0);
+            assert_eq!(sakadu_rows_count(r), 2);
+            sakadu_rows_free(r);
+            assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 2), 0);
+            assert!(!sakadu_workspaces_pinned(w, file.as_ptr()));
+            assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 0), -1);
             let new_name = c_string(" 일 ");
             assert!(sakadu_workspaces_rename(w, 1, new_name.as_ptr()) && !sakadu_workspaces_rename(w, 1, new_name.as_ptr()));
             assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "일");

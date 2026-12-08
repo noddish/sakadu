@@ -143,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.1), side: 16)
         }
         ws.addItem(.separator())
+        add(ws, "고정하기", #selector(MainWindowController.togglePin(_:)), "t", [.control, .command])
+        ws.addItem(.separator())
         for (title, action) in WorkspaceCommands.items { add(ws, title, action, "", []) }
     }
 
@@ -700,7 +702,7 @@ extension SelfTest {
         func barTitles() -> [String] { NSApp.mainMenu?.items.first { $0.title == "작업 공간" }?.submenu?.items.map(\.title) ?? [] }
         let commands = ["새 작업 공간", "이름 바꾸기…", "작업 공간 지우기…"]
         check("작업 공간 메뉴: 공간들 아래에 만들기·이름 바꾸기·지우기 (사이드바와 메뉴 막대)",
-              w.sidebar.workspaceMenu().items.map(\.title) == ["기본", ""] + commands && barTitles() == ["기본", ""] + commands)
+              w.sidebar.workspaceMenu().items.map(\.title) == ["기본", ""] + commands && barTitles() == ["기본", "", "고정하기", ""] + commands)
         let remove = NSMenuItem(title: "", action: #selector(MainWindowController.deleteWorkspace(_:)), keyEquivalent: "")
         check("작업 공간: 하나뿐이면 지우기는 꺼짐", !w.validateMenuItem(remove))
         let here = w.panes.screen
@@ -711,7 +713,7 @@ extension SelfTest {
         check("새 작업 공간: 이름 자리에서 바로 고칠 수 있음", w.sidebar.isRenamingWorkspace)
         w.sidebar.debugCommitRename("  월말 정산 ")
         check("이름 바꾸기: 고친 이름이 사이드바·메뉴 막대·파일에 남음", !w.sidebar.isRenamingWorkspace && w.sidebar.debugWorkspaceName == "월말 정산"
-                  && barTitles() == ["기본", "월말 정산", ""] + commands && fileText().contains("workspace=월말 정산"))
+                  && barTitles() == ["기본", "월말 정산", "", "고정하기", ""] + commands && fileText().contains("workspace=월말 정산"))
         w.renameWorkspace(nil)
         w.sidebar.debugCommitRename("기본")
         check("이름 바꾸기: 다른 공간과 겹치면 번호를 붙임", w.workspaceNames.map(\.0) == ["기본", "기본 2"])
@@ -732,8 +734,38 @@ extension SelfTest {
         w.deleteWorkspace(nil)
         await wait(0.4)
         check("지우기: 지우면 남은 공간의 화면이 열리고 파일에서도 빠짐", w.workspaceNames.map(\.0) == ["기본"] && w.currentWorkspaceIndex == 0 && w.panes.screen == here
-                  && !fileText().contains("기본 2") && barTitles() == ["기본", ""] + commands)
+                  && !fileText().contains("기본 2") && barTitles() == ["기본", "", "고정하기", ""] + commands)
         w.confirmDelete = ask
+
+        // 고정하기 ⌃⌘T: 지금 작업 공간의 '고정한 곳'에 넣고 뺀다
+        let pane = w.panes.active
+        pane.go("/Library")
+        await wait(0.4)
+        pane.select(rows: [])
+        let pin = NSApp.mainMenu?.items.first { $0.title == "작업 공간" }?.submenu?.items.first { $0.action == #selector(MainWindowController.togglePin(_:)) }
+        check("고정하기: 메뉴 막대에 ⌃⌘T", pin?.keyEquivalent == "t" && pin?.keyEquivalentModifierMask == [.control, .command])
+        check("고정하기: 고정한 것이 없으면 구역이 없음", !w.sidebar.debugTitles.contains("고정한 곳"))
+        w.togglePin(nil)
+        check("고정하기: 고른 것이 없으면 지금 폴더를 고정 (사이드바에 구역이 생김)", Array(w.sidebar.debugTitles.prefix(2)) == ["고정한 곳", Fmt.displayName("/Library")] && fileText().contains("wspin=dir\t"))
+        check("고정하기: 알림", pane.toast.text == "‘\(Fmt.displayName("/Library"))’ 고정했어요")
+        if let pin { check("고정하기: 고정돼 있으면 메뉴가 '고정 풀기'", w.validateMenuItem(pin) && pin.title == "고정 풀기") }
+        pane.selectFirstRows(2)
+        let picked = pane.selectedItems.map(\.path)
+        check("고정하기: 우클릭 메뉴에도 있음", pane.contextMenu(row: 0)?.items.contains { $0.title == "고정하기" } == true)
+        pane.selectFirstRows(2)
+        w.togglePin(nil)
+        check("고정하기: 고른 것들을 고정", w.sidebar.debugTitles.prefix(4).dropFirst().map { $0 } == [Fmt.displayName("/Library")] + picked.map(Fmt.displayName))
+        let reopenedPins = MainWindowController(persists: false)
+        check("고정하기: 다시 켜도 남음", Array(reopenedPins.sidebar.debugTitles.prefix(4)) == Array(w.sidebar.debugTitles.prefix(4)))
+        reopenedPins.window?.close()
+        check("고정 풀기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/Library") == ["열기", "새 탭에서 열기", "", "고정 풀기"])
+        w.togglePin(nil)
+        check("고정 풀기: 고른 것이 모두 고정돼 있으면 푼다", Array(w.sidebar.debugTitles.prefix(3)) == ["고정한 곳", Fmt.displayName("/Library"), "즐겨찾기"])
+        w.sidebar.onUnpin?("/Library")
+        check("고정 풀기: 다 풀면 구역이 사라지고 파일에서도 빠짐", !w.sidebar.debugTitles.contains("고정한 곳") && !fileText().contains("wspin="))
+        pane.select(rows: [])
+        pane.go(home)
+        await wait(0.4)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)

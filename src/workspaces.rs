@@ -49,6 +49,22 @@ impl Workspace {
             self.pins.len() - 1
         })
     }
+
+    /// 고정을 켜고 끈다 (⌃⌘T): 모두 이미 고정돼 있으면 모두 풀고, 아니면 아직 고정하지 않은 것을 고정한다.
+    /// 고정했으면 Some(true), 풀었으면 Some(false), 넘긴 것이 없으면 None
+    pub fn toggle_pins(&mut self, items: &[(String, bool)]) -> Option<bool> {
+        if items.is_empty() {
+            return None;
+        }
+        if items.iter().all(|(p, _)| self.pin_index(p).is_some()) {
+            self.pins.retain(|f| !items.iter().any(|(p, _)| util::eq_path(&f.path, p)));
+            return Some(false);
+        }
+        for (path, is_dir) in items {
+            self.pin(path, *is_dir);
+        }
+        Some(true)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -454,6 +470,21 @@ mod tests {
         assert_eq!((s.panes[0].tabs.as_slice(), s.panes[0].cols, s.panes[0].sort_key, s.panes[0].view), (["/z".to_string()].as_slice(), [111.0, 122.0, 133.0], 3, 1));
         assert_eq!((s.split, s.preview, s.pin.as_deref(), w.list[0].pins.len()), ((0.3, 0.6), true, Some("/x/p.pdf"), 1));
         assert_eq!(w.list[1], home);
+    }
+
+    /// 고정 켜고 끄기: 하나라도 고정하지 않은 것이 있으면 고정하고(이미 있는 것은 그대로), 모두 고정돼 있으면 푼다
+    #[test]
+    fn pins_toggle_together() {
+        let mut w = Workspace::new("일".into(), state(0, &["/x"], "main", "", None));
+        let items = |v: &[(&str, bool)]| v.iter().map(|(p, d)| (p.to_string(), *d)).collect::<Vec<_>>();
+        assert_eq!(w.toggle_pins(&[]), None);
+        assert_eq!(w.toggle_pins(&items(&[("/x/자료", true)])), Some(true));
+        assert_eq!(w.toggle_pins(&items(&[("/x/자료", true), ("/x/견적.pdf", false)])), Some(true));
+        assert_eq!(w.pins.iter().map(|f| (f.name.as_str(), f.is_dir)).collect::<Vec<_>>(), [("자료", true), ("견적.pdf", false)]);
+        assert_eq!(w.toggle_pins(&items(&[("/x/견적.pdf", false)])), Some(false));
+        assert_eq!(w.pins.len(), 1);
+        assert_eq!(w.toggle_pins(&items(&[("/x/자료", true)])), Some(false));
+        assert!(w.pins.is_empty());
     }
 
     /// 새 공간은 지금 화면을 들고 생기고 그리로 옮겨 간다. 이름은 겹치지 않게, 색은 아직 쓰지 않은 것
