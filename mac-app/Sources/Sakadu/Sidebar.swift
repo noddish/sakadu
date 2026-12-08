@@ -33,6 +33,9 @@ final class SidebarViewController: NSViewController {
     var onOpenInTab: ((String) -> Void)?
     /// 알릴 말 (디스크를 꺼내지 못했을 때)
     var onNote: ((String) -> Void)?
+    /// 폴더 줄 위에 파일 놓기 (창이 지금 칸에 잇는다): 놓으면 무엇을 할지(경로들, ⌥로 복사만인지, 놓을 폴더), 놓기
+    var dropOperation: (([String], Bool, String) -> NSDragOperation)?
+    var performDrop: (([String], Bool, String) -> Bool)?
     var onWorkspace: ((Int) -> Void)?
     /// 지금 칸의 폴더: 그 줄에 옅은 바탕
     var currentPath = "" { didSet { if currentPath != oldValue { outline.needsDisplay = true; outline.reloadData(); expandAll() } } }
@@ -79,6 +82,7 @@ final class SidebarViewController: NSViewController {
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
         outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        outline.registerForDraggedTypes([.fileURL])
         outline.focusRingType = .none
         outline.setAccessibilityLabel("사이드바")
 
@@ -284,6 +288,49 @@ final class SidebarViewController: NSViewController {
         expandAll()
     }
 
+    // ── 끌어 놓기: 폴더 줄 위에 놓으면 그 폴더로 ──
+
+    /// 그 줄에 놓을 수 있으면 그 폴더. 구역 이름, 안내 글, 파일 줄, 압축 파일에는 놓지 못한다
+    private func dropFolder(_ item: Any?) -> String? {
+        guard let box = item as? RowBox else { return nil }
+        let row = box.section.rows[box.index]
+        var isDir: ObjCBool = false
+        guard !row.isPlaceholder, !row.path.isEmpty, Archive.of(row.path) == nil,
+              FileManager.default.fileExists(atPath: row.path, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return row.path
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
+        // 줄 사이(끼워 넣기)는 받지 않는다: 즐겨찾기에 더하는 일은 즐겨찾기 편집의 몫이다
+        guard index == NSOutlineViewDropOnItemIndex, let dest = dropFolder(item) else { return [] }
+        return dropOperation?(FileDrag.paths(info), FileDrag.copyOnly(info), dest) ?? []
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        guard index == NSOutlineViewDropOnItemIndex, let dest = dropFolder(item) else { return false }
+        return performDrop?(FileDrag.paths(info), FileDrag.copyOnly(info), dest) ?? false
+    }
+
+    /// 확인용: r번째 줄 위로 끌고 온 것처럼 / 놓은 것처럼 (줄 번호는 구역 이름도 센다)
+    func debugDragOver(_ paths: [String], row r: Int) -> NSDragOperation {
+        guard let dest = dropFolder(outline.item(atRow: r)) else { return [] }
+        return dropOperation?(paths, false, dest) ?? []
+    }
+    func debugDrop(_ paths: [String], row r: Int) -> Bool {
+        guard let dest = dropFolder(outline.item(atRow: r)) else { return false }
+        return performDrop?(paths, false, dest) ?? false
+    }
+    /// 확인용: 그 경로의 줄 번호
+    func debugRow(path: String) -> Int? {
+        (0..<outline.numberOfRows).first { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }
+    }
+    /// 확인용: r번째 줄을 놓을 곳으로 켜거나 끄고, 그 줄의 글자가 강조 꼴인지 돌려준다
+    func debugDropLit(row r: Int, on: Bool) -> Bool {
+        guard let back = outline.rowView(atRow: r, makeIfNecessary: true) as? SidebarRowBackground else { return false }
+        back.isTargetForDropOperation = on
+        return (back.view(atColumn: 0) as? SidebarRowView)?.dropLit == true
+    }
+
     /// 키보드로 고른 줄을 연다 (Return)
     private func openSelected() { openRow(outline.selectedRow) }
 
@@ -480,7 +527,12 @@ final class SidebarRowView: NSView {
 
     private var trailing: NSLayoutConstraint!
 
+    private var row: SidebarViewController.Row?
+    /// 놓을 곳으로 강조한 줄: 선택 색 바탕 위라 글자와 아이콘을 밝게
+    var dropLit = false { didSet { if dropLit != oldValue, let row { configure(row) } } }
+
     func configure(_ row: SidebarViewController.Row) {
+        self.row = row
         withIcon.isActive = !row.isPlaceholder
         withoutIcon.isActive = row.isPlaceholder
         // 디스크 사용량 막대 자리를 비워 둔다
@@ -490,8 +542,8 @@ final class SidebarRowView: NSView {
             label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.small.attrs(Pal.dim))
         } else {
             icon.image = .symbol(row.symbol, row.title, size: 14)
-            icon.contentTintColor = .controlAccentColor
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(Pal.text))
+            icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : .controlAccentColor
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? .alternateSelectedControlTextColor : Pal.text))
         }
         usage = row.usage
         needsDisplay = true
@@ -512,6 +564,18 @@ final class SidebarRowView: NSView {
 final class SidebarRowBackground: NSTableRowView {
     var isCurrent = false
     override var isSelected: Bool { didSet { needsDisplay = true } }
+    /// 놓을 줄: 목록의 놓을 줄과 같은 선택 색 바탕, 글자는 밝게
+    override var isTargetForDropOperation: Bool {
+        didSet {
+            needsDisplay = true
+            (numberOfColumns > 0 ? view(atColumn: 0) as? SidebarRowView : nil)?.dropLit = isTargetForDropOperation
+        }
+    }
+
+    override func drawDraggingDestinationFeedback(in dirtyRect: NSRect) {
+        Pal.selFill.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: Tok.spS, dy: 0), xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+    }
 
     override func drawBackground(in dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: Tok.spS, dy: 0)

@@ -254,6 +254,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         sidebar.onOpen = { [weak self] path in self?.open(path) }
         sidebar.onOpenInTab = { [weak self] path in self?.openInNewTab(path) }
         sidebar.onNote = { [weak self] note in self?.panes.active.toast.show(note, sticky: true) }
+        // 사이드바의 폴더 줄에 놓은 것은 지금 칸이 맡는다 (알림도 그 칸에 뜬다)
+        sidebar.dropOperation = { [weak self] paths, copyOnly, dest in self?.panes.active.dropOperation(paths: paths, copyOnly: copyOnly, to: dest) ?? [] }
+        sidebar.performDrop = { [weak self] paths, copyOnly, dest in self?.panes.active.performDrop(paths: paths, copyOnly: copyOnly, to: dest) ?? false }
         sidebar.setSearchPanel(search.panel)
         search.onShow = { [weak self] on in self?.showSearch(on) }
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
@@ -507,6 +510,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func newFolder(_ sender: Any?) { panes.active.newFolder() }
     @objc func renameSelection(_ sender: Any?) { panes.active.renameSelection() }
     @objc func moveToTrash(_ sender: Any?) { panes.active.trashSelection() }
+
+    /// 확인용: 사이드바의 고정한 곳을 시험 줄로 바꾼다 (nil이면 지금 작업 공간의 것으로 되돌린다)
+    func debugSetPins(_ pins: [SideItem]?) {
+        let own = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : []
+        sidebar.reload(pins: pins ?? own, favorites: Core.favorites())
+    }
     @objc func duplicateSelection(_ sender: Any?) { panes.active.duplicateSelection() }
 
     /// 보기 › 정렬 기준 (아이콘·간단히 보기에는 열 머리가 없다). 같은 기준을 다시 고르면 차례를 뒤집는다 (열 머리와 같다)

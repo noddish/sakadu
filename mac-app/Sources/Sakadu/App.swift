@@ -647,6 +647,22 @@ extension SelfTest {
         check("경로 막대에 놓기: 놓으면 위 폴더로 옮김", barTook && barMoved && p.tab.path == docs)
         p.undoFileOp()
         check("경로 막대에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: lifted) })
+
+        // 사이드바 줄 위에 놓기: 시험 폴더의 업무 폴더와 파일 하나를 고정한 곳에 둔다 (실제 폴더는 건드리지 않는다)
+        let sheet = at("문서/2026 주간보고.xlsx")
+        w.debugSetPins([SideItem(name: "업무", path: work, isDir: true), SideItem(name: "주간보고", path: sheet, isDir: false)])
+        let side = w.sidebar
+        let workSide = side.debugRow(path: work) ?? -1, fileSide = side.debugRow(path: sheet) ?? -1
+        check("사이드바에 놓기: 폴더 줄 위는 옮기기", workSide > 0 && side.debugDragOver([memo], row: workSide) == .move)
+        check("사이드바에 놓기: 구역 이름·파일 줄·제 폴더에는 놓지 못함",
+              side.debugDragOver([memo], row: 0).isEmpty && fileSide > 0 && side.debugDragOver([memo], row: fileSide).isEmpty && side.debugDragOver([work], row: workSide).isEmpty)
+        check("사이드바에 놓기: 놓을 줄을 강조하고, 벗어나면 꺼짐", side.debugDropLit(row: workSide, on: true) && !side.debugDropLit(row: workSide, on: false))
+        let sideTook = side.debugDrop([memo], row: workSide)
+        let sideMoved = await settle { fm.fileExists(atPath: moved) && !fm.fileExists(atPath: memo) }
+        check("사이드바에 놓기: 놓으면 그 폴더로 옮기고 지금 칸에 알림", sideTook && sideMoved && p.toast.text == "1개를 옮겼어요" && p.tab.path == docs)
+        p.undoFileOp()
+        check("사이드바에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: moved) })
+        w.debugSetPins(nil)
         p.go(NSHomeDirectory())
         await wait(0.3)
     }
