@@ -160,6 +160,39 @@ impl Setting {
         s.save()
     }
 
+    /// 처음 검색을 썼을 때만 켠다 (맥 앱의 ⌘F): 설정 파일이 아직 없을 때만 on=1로 적는다.
+    /// 파일이 있으면 건드리지 않는다: 사용자가 설정 창에서 끈 것(on=0)을 ⌘F가 다시 켜지 않는다
+    pub fn remember_first_use() -> std::io::Result<()> {
+        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        Setting::remember_first_use_at(&path)
+    }
+
+    fn remember_first_use_at(path: &std::path::Path) -> std::io::Result<()> {
+        if path.exists() {
+            return Ok(());
+        }
+        Setting { on: true, ..Setting::default() }.save_at(path)
+    }
+
+    /// 설정 창: 앱이 시작할 때 미리 훑을지를 적는다 (다른 값은 그대로 둔다)
+    pub fn set_on(on: bool) -> std::io::Result<()> {
+        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        Setting::set_on_at(&path, on)
+    }
+
+    fn set_on_at(path: &std::path::Path, on: bool) -> std::io::Result<()> {
+        let mut s = std::fs::read_to_string(path).ok().map_or_else(Setting::default, |t| Setting::parse(&t));
+        s.on = on;
+        s.save_at(path)
+    }
+
+    fn save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.text())
+    }
+
     fn parse(text: &str) -> Setting {
         let mut lines = text.lines();
         let mut s = Setting::default();
@@ -1060,6 +1093,21 @@ mod tests {
     fn search_setting_is_off_unless_turned_on() {
         assert_eq!(Setting::parse(""), Setting::default());
         assert_eq!(Setting::parse("other\non=1"), Setting::default());
+        // 처음 쓸 때만 켠다. 설정 창에서 끈 뒤에는 다시 켜지 않고, 끄고 켜도 다른 값은 그대로다
+        let dir = std::env::temp_dir().join(format!("sakadu-search-setting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("search.txt");
+        let read = || Setting::parse(&std::fs::read_to_string(&file).unwrap());
+        Setting::remember_first_use_at(&file).unwrap();
+        assert!(read().on, "first use turns it on");
+        std::fs::write(&file, "sakadu-search 1\non=1\nicloud=1\nfolder=/Volumes/NAS\n").unwrap();
+        Setting::set_on_at(&file, false).unwrap();
+        assert_eq!(read(), Setting { on: false, icloud: true, folders: vec!["/Volumes/NAS".to_string()] });
+        Setting::remember_first_use_at(&file).unwrap();
+        assert!(!read().on, "using search again does not undo the user's choice");
+        Setting::set_on_at(&file, true).unwrap();
+        assert!(read().on && read().icloud);
+        std::fs::remove_dir_all(&dir).unwrap();
         let s = Setting { on: true, icloud: true, folders: Vec::new() };
         assert_eq!(Setting::parse(&s.text()), s);
         assert_eq!(Setting::parse("sakadu-search 1\non=1\n"), Setting { on: true, icloud: false, folders: Vec::new() });

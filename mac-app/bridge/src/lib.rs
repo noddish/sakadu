@@ -532,11 +532,23 @@ pub extern "C" fn sakadu_search_wanted() -> bool {
     search::Setting::load().on
 }
 
-/// 검색을 쓰기 시작했다고 적는다 (다음 실행부터 시작할 때 훑는다). 적지 못해도 검색은 된다
+/// 검색을 처음 썼다고 적는다 (다음 실행부터 시작할 때 훑는다). 설정 창에서 끈 뒤에는 다시 켜지 않는다. 적지 못해도 검색은 된다
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_search_remember() {
-    if let Err(e) = search::Setting::remember_on() {
+    if let Err(e) = search::Setting::remember_first_use() {
         sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+    }
+}
+
+/// 설정 창: 앱이 시작할 때 미리 훑을지를 적는다. 적지 못하면 false
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_set_wanted(on: bool) -> bool {
+    match search::Setting::set_on(on) {
+        Ok(()) => true,
+        Err(e) => {
+            sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+            false
+        }
     }
 }
 

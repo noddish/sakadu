@@ -48,6 +48,19 @@ final class SearchController {
         if SearchIndex.wanted { startIndex() }
     }
 
+    /// 설정 창에서 '앱을 켤 때 미리 모으기'를 바꿨다: 켜면 바로 모으기 시작하고,
+    /// 끄면 모아 둔 것을 버린다 (찾기를 열어 둔 동안은 그대로 두고, 다음에 ⌘F를 누르면 다시 모은다)
+    func startupIndexingChanged(_ on: Bool) {
+        if on {
+            startIndex()
+        } else if !isOpen {
+            index = nil
+        }
+    }
+
+    /// 확인용
+    var debugHasIndex: Bool { index != nil }
+
     private func startIndex() {
         guard index == nil else { return }
         let idx = SearchIndex(roots: roots) { [weak self] in

@@ -96,7 +96,8 @@ typedef struct {
 } SakaduHit;
 
 bool sakadu_search_wanted(void);    // 전에 검색을 쓴 적이 있다: 시작할 때 미리 훑어 둔다
-void sakadu_search_remember(void);  // 검색을 쓰기 시작했다고 적는다
+void sakadu_search_remember(void);  // 검색을 처음 썼다고 적는다 (설정 창에서 끈 뒤에는 다시 켜지 않는다)
+bool sakadu_search_set_wanted(bool on);  // 설정 창: 시작할 때 미리 훑을지를 적는다. 적지 못하면 false
 // n이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더), 아니면 roots만 훑는다
 SakaduSearch *sakadu_search_start(const char *const *roots, size_t n, SakaduSearchChanged on_change, void *ctx);
 size_t sakadu_search_root_count(const SakaduSearch *s);

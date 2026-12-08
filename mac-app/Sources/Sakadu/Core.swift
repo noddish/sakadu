@@ -272,6 +272,9 @@ nonisolated final class SearchIndex: @unchecked Sendable {
     /// 검색을 쓰기 시작했다고 적는다 (다음 실행부터 시작할 때 훑는다)
     static func remember() { sakadu_search_remember() }
 
+    /// 설정 창: 앱을 켤 때 미리 훑을지를 적는다 (search.txt). 적지 못하면 false
+    static func setWanted(_ on: Bool) -> Bool { sakadu_search_set_wanted(on) }
+
     var status: SearchStatus {
         let s = sakadu_search_status(raw)
         return SearchStatus(ready: s.ready, entries: Int(s.entries), denied: Int(s.denied))

@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let app = submenu(bar, "사카두")
         app.addItem(withTitle: "사카두에 관하여", action: #selector(showAbout(_:)), keyEquivalent: "").target = self
         app.addItem(.separator())
+        app.addItem(withTitle: "설정…", action: #selector(showSettings(_:)), keyEquivalent: ",").target = self
+        app.addItem(.separator())
         let services = NSMenu()
         app.addItem(withTitle: "서비스", action: nil, keyEquivalent: "").submenu = services
         NSApp.servicesMenu = services
@@ -137,6 +139,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.tag = tag
         menu.addItem(item)
         return item
+    }
+
+    let settings = SettingsWindow()
+
+    /// 설정… ⌘,
+    @objc func showSettings(_ sender: Any?) {
+        settings.show {
+            SettingsModel(indexAtStartup: SearchIndex.wanted, save: { SearchIndex.setWanted($0) },
+                          onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) })
+        }
     }
 
     @objc private func showAbout(_ sender: Any?) {
@@ -400,6 +412,7 @@ enum SelfTest {
             check("지금 칸만 바탕이 밝고 다른 칸은 가라앉음",
                   w.panes.active.debugFill == Pal.pane && !others.isEmpty && others.allSatisfy { $0.debugFill == Pal.paneSunk })
             await keyboardChecks(w, first: p, check: check, wait: wait)
+            settingsChecks(check: check)
 
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
             await wait(0.3)
@@ -465,6 +478,26 @@ extension SelfTest {
     }
 
     /// 칸·탭 키보드: ⌥⌘→/← 메뉴, 목록의 Tab/⇧Tab, ⌃Tab 탭, ⌘W로 칸 접기, 작업 공간을 오가도 탭이 남는지. 4칸에서 시작한다
+    /// 설정 창. 사용자의 search.txt는 건드리지 않는다: 저장하는 길을 가짜로 바꿔서 본다
+    /// (파일에 적는 규칙은 Rust 시험 `search::tests`가 본다)
+    static func settingsChecks(check: (String, Bool) -> Void) {
+        let item = NSApp.mainMenu?.items.first?.submenu?.items.first { $0.keyEquivalent == "," }
+        check("설정: 앱 메뉴에 설정… ⌘,", item?.title == "설정…" && item?.keyEquivalentModifierMask == .command && item?.action != nil)
+        guard let app = NSApp.delegate as? AppDelegate else { return check("설정: 창 띄우기", false) }
+        var saved: [Bool] = [], told: [Bool] = [], canSave = true
+        let model = SettingsModel(indexAtStartup: false, save: { saved.append($0); return canSave }, onChange: { told.append($0) })
+        app.settings.show { model }
+        check("설정: 창이 뜸 (제목 '설정')", app.settings.isVisible && app.settings.model === model)
+        model.indexAtStartup = true
+        check("설정: 켜면 저장하고 찾기에 알림", saved == [true] && told == [true] && !model.failed)
+        canSave = false
+        model.indexAtStartup = false
+        check("설정: 저장하지 못하면 스위치를 되돌리고 알림", model.indexAtStartup && model.failed && told == [true])
+        app.settings.close()
+        check("설정: 창 닫기", !app.settings.isVisible)
+        app.settings.forget()
+    }
+
     static func keyboardChecks(_ w: MainWindowController, first: PaneViewController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         func key(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: w.window?.windowNumber ?? 0,
