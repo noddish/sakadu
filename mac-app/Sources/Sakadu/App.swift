@@ -683,6 +683,20 @@ extension SelfTest {
         p.select(rows: [])
         check("복제: 고른 것이 없으면 꺼짐", dupItem.map { w.validateMenuItem($0) } == false)
 
+        // 다시 실행 ⇧⌘Z: 방금 되돌린 복제를 다시 하고, 다시 되돌린다
+        let redoItem = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.keyEquivalent == "z" && $0.keyEquivalentModifierMask == [.command, .shift] } }.first
+        check("다시 실행: 편집 메뉴에 ⇧⌘Z, 무엇을 다시 하는지 말함", redoItem.map { p.validateMenuItem($0) } == true && redoItem?.title == "복제 실행 복귀" && redoItem?.action == #selector(PaneViewController.redo(_:)))
+        p.redo(nil)
+        check("다시 실행: 복제를 다시 하고 고름", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text == "1개를 복제했어요")
+        check("다시 실행: 더 할 것이 없으면 꺼지고 이름이 빠짐", redoItem.map { p.validateMenuItem($0) } == false && redoItem?.title == "실행 복귀")
+        p.undo(nil)
+        check("다시 실행한 것도 되돌림", await settle { !names().contains("앨범 2") } && FileDesk.shared.redoName == "복제")
+        w.newFolder(nil)
+        check("새 일을 하면 다시 실행할 것이 없음", await settle { p.renaming != nil } && FileDesk.shared.redoName == nil)
+        p.renaming?.end(nil)
+        p.undo(nil)
+        _ = await settle { !names().contains("새 폴더") }
+
         p.go(NSHomeDirectory())
         _ = await settle()
     }

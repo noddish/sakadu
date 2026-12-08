@@ -911,6 +911,27 @@ pub unsafe extern "C" fn sakadu_desk_undo_name(d: *const SakaduDesk) -> *mut c_c
     name.map_or(ptr::null_mut(), |n| c_string(n).into_raw())
 }
 
+/// 다음에 다시 실행할 일의 이름 ("휴지통으로 이동"). 다시 실행할 것이 없으면 null. `sakadu_string_free`로 푼다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_redo_name(d: *const SakaduDesk) -> *mut c_char {
+    // SAFETY: 위와 같다
+    let name = unsafe { d.as_ref() }.and_then(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).redo_name());
+    name.map_or(ptr::null_mut(), |n| c_string(n).into_raw())
+}
+
+/// 가장 나중에 되돌린 작업을 다시 한다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_redo(d: *const SakaduDesk) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.redo())) }
+}
+
 /// dir 안에 새 폴더를 만든다
 ///
 /// # Safety

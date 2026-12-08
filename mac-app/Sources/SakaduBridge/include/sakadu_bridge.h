@@ -146,6 +146,8 @@ SakaduOutcome *sakadu_desk_paste(const SakaduDesk *d, const char *dir, const cha
 // dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로: "사진 2")
 SakaduOutcome *sakadu_desk_duplicate(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
 SakaduOutcome *sakadu_desk_undo(const SakaduDesk *d);
+char *sakadu_desk_redo_name(const SakaduDesk *d);  // 다음에 다시 실행할 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
+SakaduOutcome *sakadu_desk_redo(const SakaduDesk *d);  // 가장 나중에 되돌린 작업을 다시 한다
 const char *sakadu_outcome_note(const SakaduOutcome *o);  // 알릴 말 (없으면 NULL)
 bool sakadu_outcome_failed(const SakaduOutcome *o);  // 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
 size_t sakadu_outcome_select_count(const SakaduOutcome *o);

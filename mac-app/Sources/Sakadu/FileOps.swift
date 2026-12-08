@@ -25,6 +25,8 @@ nonisolated final class FileDesk: @unchecked Sendable {
     @MainActor private(set) var canUndo = false
     /// 다음에 되돌릴 일의 이름 (되돌리기 메뉴: "휴지통으로 이동 실행 취소")
     @MainActor private(set) var undoName: String?
+    /// 다음에 다시 실행할 일의 이름 (되돌린 바로 뒤에만 있다. 없으면 다시 실행할 것이 없다)
+    @MainActor private(set) var redoName: String?
 
     private init() { raw = sakadu_desk_new() }
 
@@ -46,11 +48,15 @@ nonisolated final class FileDesk: @unchecked Sendable {
             let namePtr = sakadu_desk_undo_name(raw)
             let name = namePtr.map { String(cString: $0) }
             sakadu_string_free(namePtr)
+            let redoPtr = sakadu_desk_redo_name(raw)
+            let redo = redoPtr.map { String(cString: $0) }
+            sakadu_string_free(redoPtr)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.busy -= 1
                     self.canUndo = can
                     self.undoName = name
+                    self.redoName = redo
                     done(out)
                 }
             }
@@ -83,6 +89,10 @@ nonisolated final class FileDesk: @unchecked Sendable {
 
     @MainActor func undo(done: @escaping @MainActor (JobOutcome) -> Void) {
         run({ sakadu_desk_undo($0) }, done: done)
+    }
+
+    @MainActor func redo(done: @escaping @MainActor (JobOutcome) -> Void) {
+        run({ sakadu_desk_redo($0) }, done: done)
     }
 
     private static func withCStrings<R>(_ list: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?) -> R) -> R {
@@ -376,6 +386,12 @@ extension PaneViewController {
         FileDesk.shared.undo { [weak self] o in self?.apply(o, in: dir) }
     }
 
+    func redoFileOp() {
+        endRename()
+        let dir = tab.path
+        FileDesk.shared.redo { [weak self] o in self?.apply(o, in: dir) }
+    }
+
     /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
     func apply(_ o: JobOutcome, in dir: String) {
         if let note = o.note { toast.show(note, sticky: o.failed) }
@@ -580,6 +596,7 @@ extension PaneViewController {
     // ── 메뉴 ──
 
     @objc func undo(_ sender: Any?) { undoFileOp() }
+    @objc func redo(_ sender: Any?) { redoFileOp() }
     @objc func copy(_ sender: Any?) { copySelection() }
     @objc func duplicate(_ sender: Any?) { duplicateSelection() }
     @objc func paste(_ sender: Any?) { pasteFiles(move: false) }
@@ -591,6 +608,10 @@ extension PaneViewController {
             // 무엇을 되돌리는지 메뉴에 보인다 (맥의 관례: "휴지통으로 이동 실행 취소")
             item.title = FileDesk.shared.undoName.map { "\($0) 실행 취소" } ?? "실행 취소"
             return FileDesk.shared.canUndo
+        case #selector(redo(_:)):
+            // 맥의 관례: "휴지통으로 이동 실행 복귀"
+            item.title = FileDesk.shared.redoName.map { "\($0) 실행 복귀" } ?? "실행 복귀"
+            return FileDesk.shared.redoName != nil
         case #selector(copy(_:)): return !selectedItems.isEmpty
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
         case #selector(duplicate(_:)): return (canChangeFiles || inArchive) && !selectedItems.isEmpty
