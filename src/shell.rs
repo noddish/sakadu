@@ -168,6 +168,8 @@ pub fn forward_menu_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
 pub struct Picked {
     pub id: u32,
     pub verb: String,
+    /// 고른 줄의 글 (밑줄 글자·단축키를 뺀 것)
+    pub label: String,
 }
 
 pub struct ShellMenu {
@@ -232,7 +234,11 @@ impl ShellMenu {
             return None;
         }
         let verb = if cmd >= MENU_CUSTOM { String::new() } else { self.verb(cmd - MENU_FIRST) };
-        Some(Picked { id: cmd, verb })
+        // 하위 메뉴 안의 줄도 명령 번호로 찾는다
+        let mut buf = [0u16; 256];
+        let n = unsafe { GetMenuStringW(self.menu, cmd, Some(&mut buf), MF_BYCOMMAND) }.max(0) as usize;
+        let label = crate::popup::plain(&String::from_utf16_lossy(&buf[..n.min(buf.len())]));
+        Some(Picked { id: cmd, verb, label })
     }
 
     /// 아직 채우지 않은 하위 메뉴를 모두 채운다 (예열: 하위 메뉴의 셸 확장까지 미리 불러 둔다)
@@ -684,14 +690,21 @@ pub fn system_imagelist() -> HIMAGELIST {
 
 /// "내 PC": 주요 사용자 폴더 + 드라이브. 네트워크·광학 드라이브 때문에 느릴 수 있어 백그라운드에서 호출한다
 pub fn list_computer() -> Vec<Entry> {
+    let mut out: Vec<Entry> = known_places().into_iter().map(|(_, e)| e).collect();
+    out.extend(list_drives());
+    out
+}
+
+/// 내 PC의 주요 사용자 폴더와 그 설정 이름 (session의 places 값). 없는 폴더는 빠진다
+pub fn known_places() -> Vec<(&'static str, Entry)> {
     let mut out = Vec::new();
-    for id in [
-        FOLDERID_Desktop,
-        FOLDERID_Downloads,
-        FOLDERID_Documents,
-        FOLDERID_Pictures,
-        FOLDERID_Music,
-        FOLDERID_Videos,
+    for (key, id) in [
+        ("desktop", FOLDERID_Desktop),
+        ("downloads", FOLDERID_Downloads),
+        ("documents", FOLDERID_Documents),
+        ("pictures", FOLDERID_Pictures),
+        ("music", FOLDERID_Music),
+        ("videos", FOLDERID_Videos),
     ] {
         if let Some(path) = known_folder(&id) {
             let (name, icon) = display_info(&path);
@@ -699,10 +712,9 @@ pub fn list_computer() -> Vec<Entry> {
             e.attrs = ATTR_DIR;
             e.icon = icon;
             e.target = Some(path.into());
-            out.push(e);
+            out.push((key, e));
         }
     }
-    out.extend(list_drives());
     out
 }
 

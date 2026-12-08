@@ -59,6 +59,10 @@ const PAGES: [(Page, &str, u16); 6] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ctl {
     NewTab,
+    SideNewTab,
+    ReuseTab,
+    /// '모든 공간'에 늘 보일 곳 하나 (place_choices 번호)
+    Place(u8),
     Hidden,
     Preview,
     AutoCard,
@@ -259,6 +263,30 @@ impl App {
                                 row("미리 보기 창", "고른 파일을 오른쪽에서 바로 봐요", Widget::Toggle(self.preview.is_some(), Ctl::Preview)),
                                 row("자동 미리 보기 카드", "그림·글 파일을 고르면 다른 칸 아래쪽에 작게 띄워요", Widget::Toggle(self.auto_card, Ctl::AutoCard)),
                             ],
+                        },
+                        Card {
+                            header: "사이드바".into(),
+                            rows: vec![
+                                row(
+                                    "폴더를 새 탭에서 열기",
+                                    "고정한 곳과 모든 공간의 폴더를 새 탭으로 열어요 · Ctrl+클릭은 반대로",
+                                    Widget::Toggle(self.look.side_new_tab, Ctl::SideNewTab),
+                                ),
+                                row(
+                                    "열려 있는 폴더는 그 탭으로",
+                                    "보이는 칸에 이미 열린 폴더면 새로 열지 않고 그 탭으로 가요",
+                                    Widget::Toggle(self.look.reuse_tab, Ctl::ReuseTab),
+                                ),
+                            ],
+                        },
+                        Card {
+                            header: "모든 공간에 늘 보일 곳".into(),
+                            rows: self
+                                .place_choices()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, (key, name, path))| row(&name, &path, Widget::Toggle(self.place_on(&key), Ctl::Place(i as u8))))
+                                .collect(),
                         },
                         Card {
                             header: "Windows와 함께".into(),
@@ -628,11 +656,40 @@ impl App {
         self.invalidate();
     }
 
+    /// '모든 공간'에 늘 보이게 할 수 있는 곳: (설정 이름, 보일 이름, 경로). 사용자 폴더, 그다음 지금 있는 드라이브 (#96)
+    fn place_choices(&self) -> Vec<(String, String, String)> {
+        let known = self.places.known.iter().map(|(k, d)| (k.to_string(), d.name.clone(), d.path.clone()));
+        known.chain(self.places.drives.iter().map(|d| (d.path.clone(), d.name.clone(), d.path.clone()))).take(u8::MAX as usize).collect()
+    }
+
+    fn place_on(&self, key: &str) -> bool {
+        self.look.places.iter().any(|k| k.eq_ignore_ascii_case(key))
+    }
+
     fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
             Ctl::Preview => self.toggle_preview(),
             Ctl::AutoCard => self.toggle_auto_card(),
+            Ctl::SideNewTab => {
+                self.look.side_new_tab = !self.look.side_new_tab;
+                self.save_session();
+            }
+            Ctl::ReuseTab => {
+                self.look.reuse_tab = !self.look.reuse_tab;
+                self.save_session();
+            }
+            Ctl::Place(n) => {
+                let Some((key, _, _)) = self.place_choices().into_iter().nth(n as usize) else { return };
+                if self.place_on(&key) {
+                    self.look.places.retain(|k| !k.eq_ignore_ascii_case(&key));
+                } else {
+                    self.look.places.push(key);
+                }
+                // 사이드바 줄 수가 바뀐다: 스크롤을 맞춘다
+                self.side_clamp_scroll();
+                self.save_session();
+            }
             Ctl::Theme => {
                 self.look.theme = THEMES[i.min(THEMES.len() - 1)].0.to_string();
                 self.apply_look(LookPart::Colors);
