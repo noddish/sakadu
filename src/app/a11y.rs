@@ -29,11 +29,14 @@ thread_local! {
     static SELS: RefCell<Vec<Sel>> = const { RefCell::new(Vec::new()) };
 }
 
-/// 한 칸의 고른 상태를 가리키는 표: 어느 목록(tab·rev)의 몇 번째 고르기(sel)인가
+/// 한 칸의 목록 상태를 가리키는 표: 어느 목록(tab·rev)의 몇 번째 줄 세우기(view)·몇 번째 고르기(sel)인가
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Sel {
     tab: u64,
     rev: u64,
+    view: u64,
+    /// 줄 수. 줄 세우기 번호를 올리지 않고 줄을 비우는 길(읽기 실패)도 잡는다
+    rows: usize,
     sel: u64,
 }
 
@@ -48,7 +51,7 @@ pub(super) struct Focus {
     selected: bool,
 }
 
-/// 메시지를 처리한 뒤마다: 키보드 자리가 다른 줄로 옮겨 갔거나 고른 것이 바뀌었으면 화면 읽기 프로그램에 알린다.
+/// 메시지를 처리한 뒤마다: 목록의 줄이 바뀌었거나, 키보드 자리가 다른 줄로 옮겨 갔거나, 고른 것이 바뀌었으면 화면 읽기 프로그램에 알린다.
 /// 알리는 동안 화면 읽기 프로그램이 요소를 되물으므로 App 빌림 밖에서 부른다 (crate::run_deferred)
 pub fn sync(hwnd: HWND) {
     if !ON.get() {
@@ -63,8 +66,16 @@ pub fn sync(hwnd: HWND) {
     let old = SELS.replace(sels.clone());
     let picked: Vec<usize> =
         (0..sels.len()).filter(|&p| Some(p) != moved_pane && selection_changed(old.get(p).copied(), sels[p])).collect();
-    if (moved.is_none() && picked.is_empty()) || !unsafe { UiaClientsAreListening() }.as_bool() {
+    // 줄이 바뀐 칸 (다른 탭·다른 폴더·다시 읽기·정렬·필터)
+    let rebuilt: Vec<usize> = (0..sels.len()).filter(|&p| structure_changed(old.get(p).copied(), sels[p])).collect();
+    if (moved.is_none() && picked.is_empty() && rebuilt.is_empty()) || !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
+    }
+    // 먼저 "이 목록의 줄을 다시 물어보라"고 알린다: 쥐고 있던 줄 요소는 이제 없는 요소다. 그 뒤에 새 키보드 자리를 알린다
+    for pane in rebuilt {
+        let el: IRawElementProviderSimple = List { hwnd, pane }.into();
+        let mut id = [UiaAppendRuntimeId as i32, ID_LIST, pane as i32];
+        let _ = unsafe { UiaRaiseStructureChangedEvent(&el, StructureChangeType_ChildrenInvalidated, id.as_mut_ptr(), id.len() as i32) };
     }
     if let Some((f, event)) = moved {
         let el: IRawElementProviderSimple = match f.row {
@@ -80,9 +91,14 @@ pub fn sync(hwnd: HWND) {
     }
 }
 
-/// 같은 목록에서 고른 것만 바뀌었는가. 목록이 바뀌었으면(다른 탭·다른 폴더·다시 읽기) 줄들이 새로 생긴 것이라 따로 알리지 않는다
+/// 같은 목록에서 고른 것만 바뀌었는가. 목록이 바뀌었으면(다른 탭·다른 폴더·다시 읽기) 줄들이 새로 생긴 것이라 structure_changed가 알린다
 fn selection_changed(before: Option<Sel>, now: Sel) -> bool {
     before.is_some_and(|b| b.tab == now.tab && b.rev == now.rev && b.sel != now.sel)
+}
+
+/// 그 칸의 줄이 바뀌었는가: 다른 목록이 되었거나(탭·폴더·다시 읽기) 같은 목록의 줄을 다시 세웠다(정렬·필터). 처음 본 칸은 알릴 것이 없다
+fn structure_changed(before: Option<Sel>, now: Sel) -> bool {
+    before.is_some_and(|b| (b.tab, b.rev, b.view, b.rows) != (now.tab, now.rev, now.view, now.rows))
 }
 
 /// 키보드 자리가 before에서 now로 바뀌었을 때 알릴 것. 알릴 것이 없으면 None
@@ -264,7 +280,10 @@ impl App {
 
     /// 보이는 칸마다의 고른 상태 (칸 순서)
     fn a11y_sels(&self) -> Vec<Sel> {
-        (0..self.layout.count()).map(|p| self.panes[p].tab()).map(|t| Sel { tab: t.id, rev: t.rev, sel: t.sel_rev }).collect()
+        (0..self.layout.count())
+            .map(|p| self.panes[p].tab())
+            .map(|t| Sel { tab: t.id, rev: t.rev, view: t.view_rev, rows: t.view.len(), sel: t.sel_rev })
+            .collect()
     }
 
     fn a11y_selected(&self, k: RowKey, hint: usize) -> Option<bool> {
@@ -683,12 +702,31 @@ mod tests {
     /// 고른 것이 바뀌면 알리되, 목록이 통째로 바뀐 것(다른 탭·다시 읽기)과 처음 본 칸은 알리지 않는다
     #[test]
     fn selection_changes_are_announced_for_the_same_list_only() {
-        let s = |tab, rev, sel| Sel { tab, rev, sel };
+        let s = |tab, rev, sel| Sel { tab, rev, view: 1, rows: 3, sel };
         assert!(!selection_changed(None, s(1, 1, 0)), "a pane seen for the first time");
         assert!(!selection_changed(Some(s(1, 1, 3)), s(1, 1, 3)));
         assert!(selection_changed(Some(s(1, 1, 3)), s(1, 1, 4)));
         assert!(!selection_changed(Some(s(1, 1, 3)), s(2, 1, 4)), "another tab");
         assert!(!selection_changed(Some(s(1, 1, 3)), s(1, 2, 4)), "reloaded list");
+    }
+
+    /// 줄이 바뀌면(다른 탭·다시 읽기·정렬·필터·비워짐) 알리고, 고르기만 바뀐 것과 처음 본 칸은 알리지 않는다
+    #[test]
+    fn row_changes_are_announced() {
+        let base = Sel { tab: 1, rev: 1, view: 1, rows: 3, sel: 0 };
+        assert!(!structure_changed(None, base), "a pane seen for the first time");
+        assert!(!structure_changed(Some(base), base));
+        assert!(!structure_changed(Some(base), Sel { sel: 1, ..base }), "only the selection changed");
+        assert!(structure_changed(Some(base), Sel { tab: 2, ..base }), "another tab");
+        assert!(structure_changed(Some(base), Sel { rev: 2, ..base }), "reloaded list");
+        assert!(structure_changed(Some(base), Sel { view: 2, ..base }), "sorted or filtered");
+        assert!(structure_changed(Some(base), Sel { rows: 0, ..base }), "emptied");
+        // 정렬과 필터는 줄 세우기 번호를 올린다
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(["a", "b"].iter().map(|n| Entry::from_str(n, Kind::File)).collect(), Sort::default(), false);
+        let at = t.view_rev;
+        t.rebuild_view(Sort { key: SortKey::Name, desc: true }, false);
+        assert!(t.view_rev > at);
     }
 
     /// 고르기 번호(sel_rev)는 고른 것이 정말 바뀔 때만 오른다

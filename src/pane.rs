@@ -135,6 +135,8 @@ pub struct Tab {
     pub rev: u64,
     /// 고른 항목이 바뀔 때마다 오른다 (사용자가 고르거나 풀 때). 화면 읽기 창구가 목록을 훑지 않고 바뀐 것을 안다
     pub sel_rev: u64,
+    /// 보이는 줄(view)을 다시 만들 때마다 오른다 (새 목록·정렬·필터). 화면 읽기 창구가 줄이 바뀐 것을 안다
+    pub view_rev: u64,
     pub restore: Option<Restore>,
     pub message: Option<String>,
     /// 읽기(처음 열기·새로 고침)를 시작한 때. 다 읽으면 None. 오래 걸리면 목록 자리에 기다린다는 글을 보인다
@@ -212,6 +214,7 @@ impl Tab {
             generation: 0,
             rev: 0,
             sel_rev: 0,
+            view_rev: 0,
             restore: None,
             message: None,
             loading_since: None,
@@ -294,6 +297,7 @@ impl Tab {
             }
         }
         self.view = view;
+        self.view_rev += 1;
         self.cursor = keep.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(0);
         // 범위 고르기(Shift+방향키)의 기준도 같은 항목을 따라간다: 번호만 남기면 정렬·필터 뒤에 엉뚱한 항목부터 고른다
         self.anchor = keep_anchor.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(self.cursor);
