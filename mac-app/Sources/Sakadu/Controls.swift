@@ -166,3 +166,36 @@ final class HairlineView: NSView {
         bounds.fill()
     }
 }
+
+/// 직접 그린 컨트롤의 한 조각(탭, 닫기 단추, 경로 조각)을 VoiceOver·키보드 탐색에 내놓는 손쉬운 사용 요소.
+/// 자리는 물을 때마다 그 뷰의 좌표에서 다시 잰다 (창을 옮기거나 칸 크기가 바뀌어도 맞는다).
+nonisolated final class PressElement: NSAccessibilityElement {
+    private let screenRect: @MainActor () -> NSRect
+    private let press: @MainActor () -> Void
+
+    @MainActor
+    init(in view: NSView, role: NSAccessibility.Role, label: String, help: String? = nil, rect: @escaping @MainActor () -> NSRect, press: @escaping @MainActor () -> Void) {
+        screenRect = { [weak view] in
+            guard let view else { return .zero }
+            return NSAccessibility.screenRect(fromView: view, rect: rect())
+        }
+        self.press = press
+        super.init()
+        setAccessibilityParent(view)
+        setAccessibilityRole(role)
+        setAccessibilityLabel(label)
+        if let help { setAccessibilityHelp(help) }
+    }
+
+    // 손쉬운 사용은 늘 주 스레드에서 묻는다
+    override func accessibilityFrame() -> NSRect {
+        let f = screenRect
+        return MainActor.assumeIsolated { f() }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        let f = press
+        MainActor.assumeIsolated { f() }
+        return true
+    }
+}

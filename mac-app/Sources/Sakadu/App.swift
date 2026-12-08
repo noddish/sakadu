@@ -286,6 +286,13 @@ enum SelfTest {
             await wait(0.3)
             check("새 탭", p.tabs.count == 2 && p.current == 1)
             check("탭이 둘이면 지금 탭에 ×", p.debugShowsClose)
+            // 손쉬운 사용: 탭 2 + 닫기 2 + 새 탭 1
+            let els = p.debugTabElements
+            check("손쉬운 사용: 탭·닫기·새 탭 요소", els.count == 5 && els.filter { $0.accessibilityRole() == .radioButton }.count == 2
+                      && els.last?.accessibilityLabel() == "새 탭" && els[2].accessibilityValue() as? Int == 1)
+            check("손쉬운 사용: 탭 요소를 누르면 그 탭으로", els[0].accessibilityPerformPress() && p.current == 0)
+            check("손쉬운 사용: 요소의 자리가 화면 위에 있음", els.allSatisfy { $0.accessibilityFrame().width > 0 })
+            p.selectTab(1)
             p.closeTab()
             check("탭 닫기", p.tabs.count == 1)
             check("탭이 하나면 × 없음", !p.debugShowsClose)
@@ -293,6 +300,17 @@ enum SelfTest {
             p.goUp()
             await wait()
             check("위 폴더로 가면 온 폴더를 고름", p.selectedItems.first?.path == home)
+            let crumbs = p.debugCrumbElements
+            check("손쉬운 사용: 경로 조각 요소", crumbs.count >= 2 && crumbs.last?.accessibilityLabel() == p.tab.title)
+            check("손쉬운 사용: 사이드바 구역 이름은 고를 수 없음", !w.sidebar.debugCanSelectHeader)
+            check("손쉬운 사용: 사이드바 줄을 고르고 Return으로 열기", w.sidebar.debugSelectAndOpen(path: home))
+            await wait()
+            check("사이드바에서 연 폴더로 감", p.tab.path == home)
+            p.goUp()
+            await wait()
+            check("손쉬운 사용: 경로 조각 요소를 누르면 그 폴더로", p.debugCrumbElements.first?.accessibilityPerformPress() == true)
+            await wait()
+            check("경로 조각으로 간 폴더", p.tab.path == "/")
 
             p.go(home)
             await wait()
@@ -616,6 +634,7 @@ extension SelfTest {
         check("여러 결과", s.panel.hits.count == 2)
         await press(#selector(NSResponder.moveDown(_:)))
         check("↓로 다음 결과", s.hot == 1)
+        check("손쉬운 사용: 표의 선택이 고른 결과를 따라감", s.panel.debugSelectedRow == 1)
 
         await type("제주")
         await press(#selector(NSResponder.insertNewline(_:)))

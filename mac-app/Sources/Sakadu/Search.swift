@@ -313,7 +313,11 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var hot = 0 {
         didSet {
             restyleRows()
-            if hits.indices.contains(hot) { table.scrollRowToVisible(hot) }
+            if hits.indices.contains(hot) {
+                table.scrollRowToVisible(hot)
+                // 그리기는 그대로 두고, 표의 선택도 맞춘다: VoiceOver가 고른 줄을 읽는다
+                if table.selectedRow != hot { table.selectRowIndexes([hot], byExtendingSelection: false) }
+            }
         }
     }
 
@@ -508,6 +512,14 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         cell.restyle(hot: row == hot, emphasized: isEmphasized?() ?? false)
         return cell
     }
+
+    /// VoiceOver 등이 표의 선택을 옮기면 고른 줄도 따라간다
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let r = table.selectedRow
+        if r >= 0, r != hot { onClick?(r, false) }
+    }
+
+    var debugSelectedRow: Int { table.selectedRow }
 
     /// 확인용: 보이는 결과 이름들 (--selftest)
     var debugNames: [String] { hits.map(\.name) }

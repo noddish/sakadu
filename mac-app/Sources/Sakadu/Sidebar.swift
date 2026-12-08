@@ -69,6 +69,7 @@ final class SidebarViewController: NSViewController {
         outline.delegate = self
         outline.target = self
         outline.action = #selector(clicked)
+        outline.onActivate = { [weak self] in self?.openSelected() }
         outline.focusRingType = .none
         outline.setAccessibilityLabel("사이드바")
 
@@ -199,11 +200,36 @@ final class SidebarViewController: NSViewController {
     // ── 동작 ──
 
     @objc private func clicked() {
-        let r = outline.clickedRow
+        openRow(outline.clickedRow)
+        outline.deselectAll(nil)  // 마우스로 누른 줄에 키보드 선택 표시를 남기지 않는다
+    }
+
+    /// 키보드로 고른 줄을 연다 (Return)
+    private func openSelected() { openRow(outline.selectedRow) }
+
+    private func openRow(_ r: Int) {
         guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return }
         let row = box.section.rows[box.index]
         guard !row.isPlaceholder, !row.path.isEmpty else { return }
         onOpen?(row.path)
+    }
+
+    /// 확인용: 줄을 키보드로 고르고 Return을 누른 것처럼
+    func debugSelectAndOpen(path: String) -> Bool {
+        for r in 0..<outline.numberOfRows {
+            guard let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].path == path else { continue }
+            guard outlineView(outline, shouldSelectItem: box) else { return false }
+            outline.selectRowIndexes([r], byExtendingSelection: false)
+            guard outline.selectedRow == r else { return false }
+            outline.onActivate?()
+            return true
+        }
+        return false
+    }
+    /// 확인용: 첫 줄(구역 이름)을 고를 수 있는지 (사용자가 고를 때 묻는 규칙 그대로)
+    var debugCanSelectHeader: Bool {
+        guard let item = outline.item(atRow: 0) else { return false }
+        return outlineView(outline, shouldSelectItem: item)
     }
 
     @objc private func showWorkspaceMenu() {
@@ -239,7 +265,32 @@ final class RowBox {
 }
 
 final class SidebarOutline: NSOutlineView {
+    /// Return·Enter·Space: 고른 줄 열기
+    var onActivate: (() -> Void)?
+
     override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }  // 펼침 삼각형을 그리지 않는다
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods.isEmpty, selectedRow >= 0,
+           event.specialKey == .carriageReturn || event.specialKey == .enter || event.charactersIgnoringModifiers == " " {
+            onActivate?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { enumerateAvailableRowViews { v, _ in v.needsDisplay = true } }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { enumerateAvailableRowViews { v, _ in v.needsDisplay = true } }
+        return ok
+    }
 }
 
 extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate {
@@ -259,7 +310,12 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
 
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { item is Section }
 
-    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { false }
+    /// 열 수 있는 줄은 고를 수 있다 (키보드·VoiceOver로 옮겨 다니고 Return으로 연다). 구역 이름과 안내 글은 고르지 않는다
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        guard let box = item as? RowBox else { return false }
+        let row = box.section.rows[box.index]
+        return !row.isPlaceholder && !row.path.isEmpty
+    }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
         if let s = item as? Section { return s === sections.first ? Tok.spS + TypeStyle.label.line + Tok.spXS : Tok.spL + TypeStyle.label.line + Tok.spXS }
@@ -362,10 +418,21 @@ final class SidebarRowView: NSView {
 /// 지금 폴더 줄의 옅은 바탕 (시안 .sb-row.cur: press 색)
 final class SidebarRowBackground: NSTableRowView {
     var isCurrent = false
+    override var isSelected: Bool { didSet { needsDisplay = true } }
+
     override func drawBackground(in dirtyRect: NSRect) {
-        guard isCurrent else { return }
-        Pal.press.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: Tok.spS, dy: 0), xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+        let r = bounds.insetBy(dx: Tok.spS, dy: 0)
+        if isCurrent {
+            Pal.press.setFill()
+            NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+        }
+        // 키보드로 고른 줄: 사이드바에 키보드가 있을 때만 강조 색 테두리
+        if isSelected, let table = superview as? NSTableView, table.window?.firstResponder === table {
+            NSColor.controlAccentColor.setStroke()
+            let ring = NSBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), xRadius: Tok.rRow - 1, yRadius: Tok.rRow - 1)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
     }
 }
 

@@ -9,7 +9,7 @@ final class PathBar: NSView {
         var icon: NSImage
     }
 
-    var crumbs: [Crumb] = [] { didSet { needsLayout = true; needsDisplay = true } }
+    var crumbs: [Crumb] = [] { didSet { rebuildElements(); needsLayout = true; needsDisplay = true } }
     /// 칸 바탕 (다른 칸은 한 단계 가라앉힌다)
     var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
     /// 지금 칸이면 마지막 조각을 진하게
@@ -31,7 +31,28 @@ final class PathBar: NSView {
         statusLabel.lineBreakMode = .byClipping
         addSubview(viewButton)
         addSubview(statusLabel)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("경로 막대")
     }
+
+    // ── 손쉬운 사용: 경로 조각을 하나씩 내놓는다 (누르면 그 폴더로) ──
+
+    private var elements: [PressElement] = []
+
+    private func rebuildElements() {
+        elements = crumbs.enumerated().map { k, c in
+            PressElement(in: self, role: .button, label: c.title, help: c.path,
+                         rect: { [weak self] in self.flatMap { $0.frames.indices.contains(k) ? $0.frames[k] : nil } ?? .zero },
+                         press: { [weak self] in self?.onCrumb?(c.path) })
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    override func accessibilityChildren() -> [Any]? { elements + [viewButton, statusLabel] }
+
+    /// 확인용
+    var debugElements: [PressElement] { elements }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }

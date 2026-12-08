@@ -10,8 +10,8 @@ final class FolderTabStrip: NSView {
         var path: String
     }
 
-    var items: [Item] = [] { didSet { rebuildTips(); needsDisplay = true } }
-    var current = 0 { didSet { needsDisplay = true } }
+    var items: [Item] = [] { didSet { rebuildTips(); rebuildElements(); needsDisplay = true } }
+    var current = 0 { didSet { rebuildElements(); needsDisplay = true } }
     /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵고 진하게. 다른 칸의 지금 탭은 흐리게)
     var paneActive = true { didSet { needsDisplay = true } }
     /// 칸이 여럿일 때 지금 칸 표시 (지금 탭 위 끝 안쪽의 강조 색 선)
@@ -60,6 +60,34 @@ final class FolderTabStrip: NSView {
         let r = tabRect(i)
         return NSRect(x: r.maxX - Tok.spXS - closeSide, y: r.midY - closeSide / 2, width: closeSide, height: closeSide)
     }
+
+    // ── 손쉬운 사용: 탭, 탭 닫기, 새 탭을 하나씩 내놓는다 ──
+
+    private var elements: [PressElement] = []
+
+    private func rebuildElements() {
+        var list: [PressElement] = []
+        for (i, it) in items.enumerated() {
+            let tab = PressElement(in: self, role: .radioButton, label: it.title, help: it.path,
+                                   rect: { [weak self] in self?.tabRect(i) ?? .zero }, press: { [weak self] in self?.onSelect?(i) })
+            tab.setAccessibilityValue(i == current ? 1 : 0)
+            tab.setAccessibilitySubrole(.tabButtonSubrole)
+            list.append(tab)
+            if canClose {
+                list.append(PressElement(in: self, role: .button, label: "\(it.title) 탭 닫기",
+                                         rect: { [weak self] in self?.closeRect(i) ?? .zero }, press: { [weak self] in self?.onClose?(i) }))
+            }
+        }
+        list.append(PressElement(in: self, role: .button, label: "새 탭", help: "⌘T",
+                                 rect: { [weak self] in self?.addRect ?? .zero }, press: { [weak self] in self?.onAdd?() }))
+        elements = list
+        NSAccessibility.post(element: self, notification: .layoutChanged)
+    }
+
+    override func accessibilityChildren() -> [Any]? { elements }
+
+    /// 확인용
+    var debugElements: [PressElement] { elements }
 
     /// 탭이 하나면 닫을 수 없다 (× 없음)
     private var canClose: Bool { items.count > 1 }

@@ -112,6 +112,8 @@ final class PaneViewController: NSViewController {
     }
 
     /// 확인용
+    var debugTabElements: [PressElement] { strip.debugElements }
+    var debugCrumbElements: [PressElement] { pathBar.debugElements }
     var debugShowsClose: Bool { strip.debugShowsClose(current) }
     var debugFill: NSColor { table.backgroundColor }
 
