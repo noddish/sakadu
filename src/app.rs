@@ -31,6 +31,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
+pub(crate) mod a11y;
 mod fav_ui;
 mod palette;
 mod gif;

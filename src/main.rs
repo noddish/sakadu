@@ -213,7 +213,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 with_app(|a| a.on_taskbar_created());
                 return LRESULT(0);
             }
+            // 화면 읽기 프로그램이 창 안에 무엇이 있는지 묻는다. App 빌림 밖에서 답한다 (답하는 동안 요소가 App을 다시 읽는다)
+            WM_GETOBJECT => {
+                if let Some(r) = app::a11y::get_object(hwnd, wp, lp) {
+                    return r;
+                }
+            }
             WM_DESTROY => {
+                app::a11y::shutdown(hwnd);
                 with_app(|a| a.shutdown());
                 // 다른 프로세스에 있는 미리 보기 처리기는 App 빌림 밖에서 닫는다
                 app::unload_handler();
