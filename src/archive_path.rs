@@ -1,7 +1,7 @@
 //! 압축 파일(zip·7z 등)을 폴더처럼 다루는 공통 규칙 (Win32·AppKit 없음): 어떤 이름이 압축 파일인지, 경로의 어디까지가
 //! 압축 파일인지, 압축 파일 안 항목 이름을 다듬어 폴더 목록으로 엮는 법, 손상된 압축 파일을 가리는 표식, 미리 보기 글.
 //! 경로는 "…\자료.zip\폴더"(맥은 "…/자료.zip/폴더")처럼 압축 파일 이름 뒤로 이어 쓴다.
-//! 읽기는 운영 체제마다 따로 있다 (Windows는 셸의 압축 폴더: src/archive.rs, 맥은 libarchive: src/mac/archive.rs)
+//! 읽기는 운영 체제마다 따로 있다 (Windows는 셸의 압축 폴더: src/archive.rs, 맥은 libarchive: src/archive_mac.rs)
 
 use crate::hangul;
 use crate::listing::{ATTR_DIR, ATTR_HIDDEN, Entry, Kind, format_size};

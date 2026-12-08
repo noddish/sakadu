@@ -25,8 +25,10 @@ pub mod util;
 pub mod workspaces;
 pub mod ws_icon;
 
-// 맥 전용: 붙어 있는 디스크 목록, 이름 검색 색인(폴더 훑기 + FSEvents), 폴더 감시(kqueue), 파일 작업 실행.
+// 맥 전용: 압축 파일 읽기(libarchive), 붙어 있는 디스크 목록, 이름 검색 색인(폴더 훑기 + FSEvents), 폴더 감시(kqueue), 파일 작업 실행.
 // 맥 앱(mac-app/)과 예전 맥 시제품(src/mac/)이 함께 쓴다
+#[cfg(target_os = "macos")]
+pub mod archive_mac;
 #[cfg(target_os = "macos")]
 pub mod disks;
 #[cfg(target_os = "macos")]

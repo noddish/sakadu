@@ -145,8 +145,11 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
             guard(dir);
             move_item(src, dir, *file_id, *or_copy)
         }
-        // 압축 파일 읽기는 아직 공용 코드에 없다: 예전 시제품은 이 작업을 여기로 보내지 않고 제 압축 엔진(src/mac/archive.rs)으로 한다
-        Job::Extract { .. } => Err(Fail::Other("압축 파일에서 꺼내기는 아직 할 수 없어요".to_string())),
+        // 압축 파일은 읽기만 하고, 꺼낸 것은 임시 폴더 안의 새 폴더에만 쓴다 (crate::archive_mac::extract)
+        Job::Extract { archive, items, .. } => {
+            guard(archive);
+            crate::archive_mac::extract(archive, items).map(|paths| Done::Extracted { paths }).map_err(Fail::Other)
+        }
         // 옮기기를 되돌린다: 옮긴 곳의 그것이 그때 그 항목일 때만, 원래 자리가 비어 있을 때만 하나씩 되돌린다.
         // 되돌리지 못한 것은 원래 전체 경로로 돌려준다 (서로 다른 폴더에서 온 같은 이름의 항목을 가릴 수 있게)
         Job::Undo(Undo::Move { to, items }) => {
