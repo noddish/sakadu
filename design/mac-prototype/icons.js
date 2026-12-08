@@ -16,7 +16,6 @@ const ICON_PATHS = {
   l2v: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M1.75 8h12.5"/>',
   l3: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M5.9 2.75v10.5M10.1 2.75v10.5"/>',
   l4: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M8 2.75v10.5M1.75 8h12.5"/>',
-  inspector: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M10 2.75v10.5"/>',
   sidebar: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M6 2.75v10.5"/>',
   plus: '<path d="M8 3.5v9M3.5 8h9"/>',
   x: '<path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/>',

@@ -123,8 +123,6 @@ const S = {
     { group: '프로젝트', open: true, items: [{ path: '~/프로젝트/sakadu', icon: 'folder' }, { path: '~/프로젝트/포트폴리오', icon: 'folder' }] },
   ],
   sidebar: true,
-  insp: false,
-  refs: [],
   search: { open: false, q: '', hot: 0, hits: [], ms: 0 },
   cardOff: null,
   roomy: false,
@@ -405,7 +403,6 @@ function render() {
   panesShown();
   win.innerHTML = S.dir === 'a' ? shellA() : shellB();
   renderPanes();
-  if (S.insp) renderInsp();
   placeCard();
   renderToast();
   syncReview();
@@ -420,13 +417,13 @@ function shellA() {
   const side = S.sidebar
     ? `<div class="a-side"><div class="a-sb"><div class="sb-top">${traffic()}</div>${wsSwitch()}<div class="sb-body" id="sbbody">${sidebarBody()}</div></div></div>`
     : '';
-  return `${side}<section class="content">${toolbar()}<div class="content-row"><div class="panes layout-${W().layout}" id="panes"></div>${S.insp ? '<aside class="insp" id="insp" aria-label="미리 보기"></aside>' : ''}</div></section>`;
+  return `${side}<section class="content">${toolbar()}<div class="content-row"><div class="panes layout-${W().layout}" id="panes"></div></div></section>`;
 }
 function shellB() {
   const side = S.sidebar
     ? `<aside class="b-side"><div class="b-top">${traffic()}</div><div class="b-cols"><nav class="rail" aria-label="작업 공간">${railHTML()}</nav><div class="b-sb"><div class="sb-body" id="sbbody">${sidebarBody()}</div></div></div></aside>`
     : '';
-  return `${side}<section class="content">${toolbar()}<div class="content-row"><div class="panes layout-${W().layout}" id="panes"></div>${S.insp ? '<aside class="insp" id="insp" aria-label="미리 보기"></aside>' : ''}</div></section>`;
+  return `${side}<section class="content">${toolbar()}<div class="content-row"><div class="panes layout-${W().layout}" id="panes"></div></div></section>`;
 }
 
 function wsSwitch() {
@@ -444,7 +441,7 @@ function toolbar() {
   const navBack = `<button data-act="back" title="뒤로 (⌘[)" aria-label="뒤로" ${t.hist.length ? '' : 'disabled'}>${icon('chevL')}</button>`;
   const navFwd = `<button data-act="fwd" title="앞으로 (⌘])" aria-label="앞으로" ${t.fwd.length ? '' : 'disabled'}>${icon('chevR')}</button>`;
   const layoutBtn = `<div class="group"><button data-act="layoutMenu" title="화면 나누기 (⌥⌘1~5)" aria-label="화면 나누기" aria-haspopup="menu" aria-expanded="false">${icon(LAYOUT_ICON[W().layout])}</button></div>`;
-  // 미리 보기 단추는 두지 않음: 훑어보기(Space)를 쓴다. 미리 보기 창은 보기 메뉴와 ⇧⌘P로만 (2026-12-08)
+  // 미리 보기 단추·미리 보기 창은 두지 않음: 훑어보기(Space)를 쓴다 (2026-12-08)
   const search = `<label class="search ${S.search.open ? 'open' : ''}">${icon('search')}<input id="q" type="text" placeholder="이름으로 찾기" value="${esc(S.search.q)}" autocomplete="off" spellcheck="false" aria-label="디스크 전체에서 이름으로 찾기 (⌘F)">${S.search.q ? `<button class="clear" data-act="searchClear" aria-label="지우기">${icon('x', 's')}</button>` : ''}</label>`;
   const lead = S.sidebar ? '' : `${traffic()}<div class="group"><button data-act="toggleSidebar" title="사이드바 보기 (⌃⌘S)" aria-label="사이드바 보기">${icon('sidebar')}</button></div>`;
   if (S.dir === 'a') {
@@ -698,7 +695,6 @@ function refreshSelection(i = AP()) {
   const st = el.querySelector('.status, .count');
   if (st) st.textContent = statusText(t);
   placeCard();
-  if (S.insp) renderInsp();
 }
 function setActive(i) {
   if (i === AP()) return;
@@ -707,7 +703,6 @@ function setActive(i) {
   renderToolbar();
   if (!S.search.open) renderSidebar();
   placeCard();
-  if (S.insp) renderInsp();
 }
 function focusSink() {
   const a = document.activeElement;
@@ -716,7 +711,7 @@ function focusSink() {
   if (f && a !== f) f.focus({ preventScroll: true });
 }
 
-// ── 미리 보기 카드, 미리 보기 패널, 훑어보기 ───────────────
+// ── 미리 보기 카드, 훑어보기 ─────────────────────
 function mediaHTML(n, big = false) {
   const pk = FS.previewKind(n);
   if (n.thumb) return { cls: '', html: `<img src="${n.thumb}" alt="">` };
@@ -733,7 +728,7 @@ function placeCard() {
   const host = $('#panes');
   if (!host) return;
   host.querySelector('.pcard')?.remove();
-  if (S.insp || S.renaming) return;
+  if (S.renaming) return;
   const i = AP();
   const t = curTab();
   if (t.start || t.sel.length !== 1) return;
@@ -751,29 +746,6 @@ function placeCard() {
   const c = host.lastElementChild;
   c.style.right = host.clientWidth - (left + w) + SPL + 'px';
   c.style.bottom = host.clientHeight - (top + h) + SPL + 'px';
-}
-
-function renderInsp() {
-  const el = $('#insp');
-  if (!el) return;
-  const t = curTab();
-  const sel = selItems(t);
-  const n = sel.length === 1 ? sel[0] : nodeOf(t);
-  const refs = S.refs.map((id) => FS.byId.get(id)).filter(Boolean);
-  const refsHTML = `<div class="refs"><h3>고정한 참고 파일</h3>${refs.length ? refs.map((r) => `<div class="sb-row" data-act="ref" data-id="${r.id}">${fileIcon(r)}<span class="lab ell">${esc(r.name)}</span></div>`).join('') : '<p>보면서 일할 파일을 여기에 고정해요.</p>'}</div>`;
-  if (!n) { el.innerHTML = `<p class="dim t-small">고른 것이 없어요</p>${refsHTML}`; return; }
-  if (sel.length > 1) {
-    const bytes = sel.reduce((s, x) => s + (x.size || 0), 0);
-    el.innerHTML = `<div class="insp-media">${fileIcon(sel[0])}</div><h2>${sel.length}개 항목</h2><div class="kind">합계 ${fmtBytes(bytes)}</div>${refsHTML}`;
-    return;
-  }
-  const m = mediaHTML(n);
-  const where = n.parent ? pathText(n.parent) : '—';
-  const isFile = n.type !== 'folder' && n.type !== 'drive' && n.type !== 'nas';
-  const pinnedRef = S.refs.includes(n.id);
-  el.innerHTML = `<div class="insp-media ${m.cls}">${m.html}</div><h2 class="ell">${esc(displayName(n))}</h2><div class="kind">${esc(FS.kindOf(n))}${isFile ? ' · ' + fmtSize(n) : ''}</div>
-    <dl><dt>종류</dt><dd>${esc(FS.kindOf(n))}</dd>${isFile ? `<dt>크기</dt><dd class="num">${fmtSize(n)}</dd>` : `<dt>항목</dt><dd class="num">${(n.children || []).length}개</dd>`}<dt>수정한 날짜</dt><dd>${fmtDate(n.mtime)}</dd><dt>위치</dt><dd>${esc(where)}</dd></dl>
-    <div class="acts"><button class="btn" data-act="inspOpen">열기</button>${isFile ? `<button class="btn" data-act="inspPin">${icon('pin', 's')}${pinnedRef ? '고정 풀기' : '참고로 고정'}</button>` : ''}</div>${refsHTML}`;
 }
 
 const OV = { menu: null, sub: null, palette: null, ql: null, set: null, goto: null };
@@ -1076,7 +1048,6 @@ const COMMANDS = {
   open: { label: '열기', keys: '⌘O', run: () => { const n = selItems(curTab())[0]; if (n) openItem(n); }, pal: false },
   openDown: { label: '열기', keys: '⌘↓', run: () => { const n = selItems(curTab())[0]; if (n) openItem(n); }, pal: false },
   quickLook: { label: '훑어보기', keys: 'Space', run: quickLook },
-  getInfo: { label: '정보 가져오기', keys: '⌘I', run: () => { S.insp = true; render(); } },
   trash: { label: '휴지통으로 이동', keys: '⌘⌫', run: trashSelected },
   find: { label: '디스크 전체에서 찾기', keys: '⌘F', run: openSearch, kw: '검색 search' },
   undo: { label: '실행 취소', keys: '⌘Z', run: undo, kw: '되돌리기' },
@@ -1095,7 +1066,6 @@ const COMMANDS = {
   layout2v: { label: '화면 2칸 위아래', keys: '⌥⌘3', run: () => setLayout('2v'), check: () => W().layout === '2v', kw: '나누기' },
   layout3: { label: '화면 3칸', keys: '⌥⌘4', run: () => setLayout('3'), check: () => W().layout === '3', kw: '나누기' },
   layout4: { label: '화면 4칸', keys: '⌥⌘5', run: () => setLayout('4'), check: () => W().layout === '4', kw: '나누기' },
-  togglePreview: { label: () => (S.insp ? '미리 보기 숨기기' : '미리 보기 보기'), keys: '⇧⌘P', run: () => { S.insp = !S.insp; render(); } },
   toggleSidebar: { label: () => (S.sidebar ? '사이드바 숨기기' : '사이드바 보기'), keys: '⌃⌘S', run: () => { S.sidebar = !S.sidebar; if (!S.sidebar) S.search.open = false; render(); } },
   palette: { label: '명령 메뉴', keys: '⌘K', run: () => openPalette(), pal: false },
   back: { label: '뒤로', keys: '⌘[', run: back },
@@ -1125,9 +1095,9 @@ for (let k = 0; k < 9; k++) COMMANDS['ws' + (k + 1)] = { label: () => `작업 �
 const KEYMAP = {};
 for (const [id, c] of Object.entries(COMMANDS)) if (c.keys) KEYMAP[c.keys] = id;
 const CMD_IC = {
-  newTab: 'plus', closeTab: 'x', newFolder: 'folder', quickLook: 'expand', getInfo: 'inspector', trash: 'trash', find: 'search', undo: 'undo', copyPath: 'doc',
+  newTab: 'plus', closeTab: 'x', newFolder: 'folder', quickLook: 'expand', trash: 'trash', find: 'search', undo: 'undo', copyPath: 'doc',
   viewIcon: 'grid', viewList: 'list', viewCompact: 'compact', layout1: 'l1', layout2h: 'l2h', layout2v: 'l2v', layout3: 'l3', layout4: 'l4',
-  togglePreview: 'inspector', toggleSidebar: 'sidebar', back: 'chevL', fwd: 'chevR', up: 'chevU', home: 'house', desktop: 'desktop', downloads: 'download', docs: 'doc',
+  toggleSidebar: 'sidebar', back: 'chevL', fwd: 'chevR', up: 'chevU', home: 'house', desktop: 'desktop', downloads: 'download', docs: 'doc',
   goto: 'folder', nextPane: 'layout', prevPane: 'layout', nextTab: 'layers', prevTab: 'layers', pin: 'pin', newWs: 'layers', settings: 'gear', theme: 'mark',
   showHidden: 'filter', viewBigger: 'sizeL', viewSmaller: 'sizeS', keysHelp: 'apps', standby: 'search',
 };
@@ -1142,9 +1112,9 @@ const SEP = '-';
 const M = (cmd, extra = {}) => ({ cmd, ...extra });
 const MENUS = {
   app: { label: 'Sakadu', items: () => [{ label: 'Sakadu에 관하여', run: () => toast('사카두 맥 화면 시안 · Windows 0.13.0 기능 기준') }, SEP, M('settings'), SEP, { label: '서비스', sub: [{ label: '사카두에서 열기', dis: true }] }, SEP, { label: 'Sakadu 가리기', keys: '⌘H', dis: true }, SEP, { label: 'Sakadu 종료', keys: '⌘Q', run: () => toast(S.set.standby ? '메뉴 막대에서 기다려요. ⌥Space로 다시 불러요' : '시안이라 끝나지 않아요') }] },
-  file: { label: '파일', items: () => [{ label: '새 창', keys: '⌘N', dis: true }, M('newTab'), M('newFolder'), SEP, M('open'), M('quickLook'), M('getInfo'), SEP, M('duplicate'), { label: '압축하기', run: compress }, SEP, M('closeTab'), SEP, M('trash'), SEP, M('find')] },
+  file: { label: '파일', items: () => [{ label: '새 창', keys: '⌘N', dis: true }, M('newTab'), M('newFolder'), SEP, M('open'), M('quickLook'), SEP, M('duplicate'), { label: '압축하기', run: compress }, SEP, M('closeTab'), SEP, M('trash'), SEP, M('find')] },
   edit: { label: '편집', items: () => [M('undo'), { label: '실행 복귀', keys: '⇧⌘Z', dis: true }, SEP, M('copy'), M('paste'), M('moveHere'), M('selectAll'), SEP, M('copyPath'), M('rename')] },
-  view: { label: '보기', items: () => [M('viewIcon'), M('viewList'), M('viewCompact'), SEP, M('viewBigger'), M('viewSmaller'), SEP, { label: '화면 나누기', sub: [M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')] }, SEP, M('toggleSidebar'), M('togglePreview'), SEP, M('palette'), SEP, M('showHidden')] },
+  view: { label: '보기', items: () => [M('viewIcon'), M('viewList'), M('viewCompact'), SEP, M('viewBigger'), M('viewSmaller'), SEP, { label: '화면 나누기', sub: [M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')] }, SEP, M('toggleSidebar'), SEP, M('palette'), SEP, M('showHidden')] },
   go: { label: '이동', items: () => [M('back'), M('fwd'), M('up'), SEP, M('home'), M('desktop'), M('docs'), M('downloads'), SEP, M('goto'), SEP, M('nextPane'), M('prevPane'), M('nextTab'), M('prevTab')] },
   ws: { label: '작업 공간', items: () => [...S.ws.map((w, k) => ({ cmd: 'ws' + (k + 1), label: w.name, ws: w.color })), SEP, M('newWs'), M('pin'), SEP, { label: '작업 공간 설정…', run: () => openSettings('ws') }] },
   window: { label: '윈도우', items: () => [{ label: '최소화', keys: '⌘M', dis: true }, { label: '확대/축소', dis: true }, SEP, { label: '모두 앞으로 가져오기', dis: true }] },
@@ -1252,7 +1222,6 @@ function itemMenu(n) {
     SEP,
     { label: '휴지통으로 이동', keys: '⌘⌫', run: trashSelected, dis: ro },
     SEP,
-    M('getInfo'),
     { label: '이름 변경', keys: '↩', run: () => startRename(n.id), dis: ro || multi },
     { label: multi ? `${t.sel.length}개 항목 압축하기` : `‘${n.name}’ 압축하기`, run: compress, dis: ro },
     { label: '복제', keys: '⌘D', run: duplicate, dis: ro },
@@ -1279,7 +1248,6 @@ function folderMenu() {
     { label: '보기', sub: [M('viewIcon'), M('viewList'), M('viewCompact')] },
     { label: '정렬', sub: [sortItem('name', '이름'), sortItem('date', '수정한 날짜'), sortItem('size', '크기'), sortItem('kind', '종류')] },
     SEP,
-    M('getInfo'),
     { label: n && W().pinned.includes(n.path) ? '고정 풀기' : '이 폴더를 이 공간에 고정', keys: '⌃⌘T', run: togglePin },
     { label: '터미널에서 열기', run: () => toast('터미널에서 이 폴더를 열어요') },
   ];
@@ -1431,10 +1399,10 @@ const SET_TABS = [['general', '일반', 'gear'], ['ws', '작업 공간', 'layers
 const KEY_TABLE = [
   ['디스크 전체에서 찾기', 'Ctrl+F', '⌘F'], ['어디서든 찾기 (대기 중)', '트레이 단축키', '⌥Space'], ['명령 메뉴', 'Ctrl+K', '⌘K'],
   ['화면 나누기', 'Ctrl+1 ~ Ctrl+5', '⌥⌘1 ~ ⌥⌘5'], ['보기 방식', '칸 머리 단추', '⌘1 · ⌘2 · ⌘3'], ['다음 칸 / 이전 칸', 'Tab / Shift+Tab', 'Tab / ⇧Tab'],
-  ['새 탭 / 탭 닫기', 'Ctrl+T / Ctrl+W', '⌘T / ⌘W'], ['다음 탭 / 이전 탭', '—', '⌃Tab / ⌃⇧Tab'], ['미리 보기 창', 'Alt+P', '⇧⌘P'], ['훑어보기', '—', 'Space'],
+  ['새 탭 / 탭 닫기', 'Ctrl+T / Ctrl+W', '⌘T / ⌘W'], ['다음 탭 / 이전 탭', '—', '⌃Tab / ⌃⇧Tab'], ['미리 보기 (맥은 훑어보기)', 'Alt+P', 'Space'],
   ['이 공간에 고정', 'Ctrl+D', '⌃⌘T'], ['작업 공간 바꾸기', '레일', '⌃1 ~ ⌃9'], ['되돌리기', 'Ctrl+Z', '⌘Z'], ['휴지통으로', '탐색기와 같음', '⌘⌫'],
   ['이름 바꾸기', '탐색기와 같음', '↩'], ['열기', '탐색기와 같음', '⌘O · ⌘↓'], ['위 폴더', '탐색기와 같음', '⌘↑'], ['뒤로 / 앞으로', '탐색기와 같음', '⌘[ / ⌘]'],
-  ['폴더로 이동', '주소 줄', '⇧⌘G · ⌘L'], ['복사 / 붙여넣기 / 옮기기', 'Ctrl+C / V / X', '⌘C / ⌘V / ⌥⌘V'], ['정보 가져오기', '—', '⌘I'], ['설정', '톱니', '⌘,'], ['사이드바 보기·숨기기', '—', '⌃⌘S'],
+  ['폴더로 이동', '주소 줄', '⇧⌘G · ⌘L'], ['복사 / 붙여넣기 / 옮기기', 'Ctrl+C / V / X', '⌘C / ⌘V / ⌥⌘V'], ['설정', '톱니', '⌘,'], ['사이드바 보기·숨기기', '—', '⌃⌘S'],
 ];
 function openSettings(tab) {
   closeMenu();
@@ -1599,7 +1567,6 @@ const ACT = {
   vpop: (el) => openVPop(el),
   view: (el) => { if (el.dataset.pane != null && +el.dataset.pane !== AP()) setActive(+el.dataset.pane); setView(el.dataset.v); },
   layoutMenu: (el) => { const r = el.getBoundingClientRect(); openMenu([M('layout1'), M('layout2h'), M('layout2v'), M('layout3'), M('layout4')], r.left, r.bottom + 6); el.setAttribute('aria-expanded', 'true'); },
-  toggleInsp: () => runCmd('togglePreview'),
   toggleSidebar: () => runCmd('toggleSidebar'),
   searchClear: () => { S.search.q = ''; runSearch(); render(); $('#q')?.focus(); },
   searchClose: closeSearch,
@@ -1636,9 +1603,6 @@ const ACT = {
   quickLook,
   qlClose: closeQL,
   qlOpen: () => { const n = FS.byId.get(curTab().sel[0]); closeQL(); if (n) openItem(n); },
-  inspOpen: () => { const n = selItems(curTab())[0]; if (n) openItem(n); },
-  inspPin: () => { const n = selItems(curTab())[0]; if (!n) return; S.refs = S.refs.includes(n.id) ? S.refs.filter((x) => x !== n.id) : [...S.refs, n.id]; renderInsp(); },
-  ref: (el) => { const n = FS.byId.get(el.dataset.id); if (n) openPath(n.path); },
   undo,
   palClose: closePalette,
   gotoClose: closeGoto,
@@ -1826,7 +1790,7 @@ function keyId(e) {
   else key = KEYNAME[c] || KEYNAME[e.key] || e.key;
   return k + key;
 }
-const TEXT_OK = new Set(['⌘K', '⌘F', '⌘T', '⌘,', '⇧⌘P', '⌃⌘S', '⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4', '⌥⌘5', '⌥Space', '⇧⌘G']);
+const TEXT_OK = new Set(['⌘K', '⌘F', '⌘T', '⌘,', '⌃⌘S', '⌥⌘1', '⌥⌘2', '⌥⌘3', '⌥⌘4', '⌥⌘5', '⌥Space', '⇧⌘G']);
 
 function moveSel(dir, extend) {
   const i = AP();
@@ -2023,10 +1987,10 @@ const FEATURES = [
   { name: '칸마다 탭, 탭 끌어 옮기기', win: 'Ctrl+T·W, 끌기', mac: '<em>⌘T·⌘W</em>, <em>⌃Tab</em>, 탭을 끌어 순서·칸 옮기기', demo: () => runCmd('newTab') },
   { name: '칸마다 보기 방식', win: '칸 머리 단추', mac: 'A: 도구 막대가 지금 칸에 적용, <em>⌘1~3</em> · B: 칸 머리 단추', demo: () => runCmd('viewIcon') },
   { name: '명령 메뉴', win: 'Ctrl+K, 초성', mac: '<em>⌘K</em>, 초성 그대로 (ㅎㅁ → 화면)', demo: () => openPalette() },
-  { name: '우클릭 메뉴, 되돌리기', win: '탐색기 메뉴, Ctrl+Z', mac: '맥 메뉴(<em>정보 가져오기, 태그</em>), <em>⌘⌫</em> 휴지통, <em>⌘Z</em>', demo: () => demoPhoto(() => { const el = $('#win .pane.on .it.sel'); if (el) { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 20, clientY: r.top + 20 })); } }) },
+  { name: '우클릭 메뉴, 되돌리기', win: '탐색기 메뉴, Ctrl+Z', mac: '맥 메뉴(<em>태그</em>), <em>⌘⌫</em> 휴지통, <em>⌘Z</em>', demo: () => demoPhoto(() => { const el = $('#win .pane.on .it.sel'); if (el) { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 20, clientY: r.top + 20 })); } }) },
   { name: '미리 보기 카드', win: '옆 칸 오른쪽 아래', mac: '같아요. 사진·글·문서 첫 장', demo: () => demoPhoto() },
   { name: '훑어보기', win: '—', mac: '<em>Space</em> (맥 기본 습관)', demo: () => demoPhoto(quickLook) },
-  { name: '미리 보기 창, 참고 파일 고정', win: 'Alt+P', mac: '<em>⇧⌘P</em> 오른쪽 패널', demo: () => demoPhoto(() => { S.insp = true; render(); }) },
+  { name: '미리 보기 창, 참고 파일 고정', win: 'Alt+P', mac: '두지 않아요. <em>Space</em> 훑어보기로 봐요', demo: null },
   { name: '압축 파일 안 보기', win: 'zip·7z·tar', mac: '같아요. 경로에 <em>읽기 전용</em> 표시', demo: () => openPath('~/다운로드/sakadu-0.13.0-mac.zip') },
   { name: '작업 공간', win: '레일, 위치 바꾸기', mac: 'A: 사이드바 맨 위 메뉴 + 메뉴 막대 <em>작업 공간</em> · B: 레일 · <em>⌃1~9</em>', demo: () => switchWs((S.wsi + 1) % S.ws.length) },
   { name: '고정한 곳, 즐겨찾기 그룹', win: 'Ctrl+D', mac: '<em>⌃⌘T</em> (Finder ‘사이드바에 추가’와 같은 키)', demo: () => runCmd('pin') },
@@ -2090,6 +2054,7 @@ function renderSpec() {
         ['파일 줄', '24'],
         ['탭', '이어진 탭 (고른 탭이 아래 내용과 붙음)'],
         ['보기 방식', '칸 아래 단추 → 누르면 조절바 (간단히 → 목록 → 아이콘 작게 → 크게)'],
+        ['미리 보기', '창 없음. Space 훑어보기와 옆 칸 미리 보기 카드'],
       ].map(([a, b]) => `<div class="mac-note"><b>${a}</b><span>${b}</span></div>`).join('')}
       <h4>A안과 B안의 차이</h4>${[
         ['작업 공간', 'A: 사이드바 맨 위 메뉴 · B: 왼쪽 레일'],
@@ -2222,7 +2187,6 @@ const DEMOS = {
   menu: () => openBarMenu('view', $('.mb-item[data-menu="view"]')),
   context: () => FEATURES[6].demo(),
   ql: () => demoPhoto(quickLook),
-  insp: () => FEATURES[9].demo(),
   settings: () => openSettings(PARAMS.get('tab') || 'general'),
   spec: () => toggleSpec('spec'),
   map: () => toggleSpec('map'),
