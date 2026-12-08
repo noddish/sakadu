@@ -2,7 +2,7 @@ import AppKit
 
 /// 사이드바 (A안, Finder 구조): 맨 위에 작업 공간 메뉴, 그 아래 구역 셋.
 /// - 고정한 곳: 지금 작업 공간에만 보이는 폴더·파일
-/// - 즐겨찾기 · 모든 공간: 어느 공간에서나 보이는 것
+/// - 즐겨찾기: 어느 공간에서나 보이는 것
 /// - 위치: 붙어 있는 디스크
 final class SidebarViewController: NSViewController {
     struct Row {
@@ -113,6 +113,9 @@ final class SidebarViewController: NSViewController {
 
     var isShowingSearch: Bool { searchPanel?.isHidden == false }
 
+    /// 시험용: 구역 이름과 줄 이름들
+    var debugTitles: [String] { sections.flatMap { [$0.title] + $0.rows.map(\.title) } }
+
     /// 시험용: 줄마다 (윗줄 끝과 이 줄 시작 사이 틈, 구역 머리인가)
     var debugRowGaps: [(gap: CGFloat, header: Bool)] {
         (1..<max(1, outline.numberOfRows)).map { r in
@@ -140,15 +143,13 @@ final class SidebarViewController: NSViewController {
     }
 
     func reload(pins: [SideItem], favorites: [SideItem]) {
-        let pinRows = pins.isEmpty
-            ? [Row(title: "⌃⌘T로 지금 폴더를 고정해요", path: "", symbol: "", isPlaceholder: true)]
-            : pins.map { Row(title: $0.name, path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
+        // 고정한 곳이 없으면 구역을 보이지 않는다: 고정하기(⌃⌘T)가 아직 없어서, 없는 단축키를 약속하는 안내 글을 두지 않는다
+        let pinRows = pins.map { Row(title: $0.name, path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
         let favs = favorites.isEmpty ? Self.defaultFavorites() : favorites.filter { !$0.isGroup }.map {
             Row(title: $0.name, path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir))
         }
-        sections = [
-            Section(key: "pinned", title: "고정한 곳", rows: pinRows),
-            Section(key: "favs", title: "즐겨찾기 · 모든 공간", rows: favs),
+        sections = (pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]) + [
+            Section(key: "favs", title: "즐겨찾기", rows: favs),
             Section(key: "places", title: "위치", rows: Self.places()),
         ]
         boxes = sections.flatMap { s in s.rows.indices.map { RowBox(section: s, index: $0) } }

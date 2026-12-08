@@ -117,6 +117,8 @@ final class PaneViewController: NSViewController {
     }
     var debugViewValue: String? { pathBar.viewButton.accessibilityValue() as? String }
 
+    var debugMessage: String? { message.isHidden ? nil : message.stringValue }
+
     /// 확인용
     var debugTabElements: [PressElement] { strip.debugElements }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
@@ -159,6 +161,11 @@ final class PaneViewController: NSViewController {
 
         message.translatesAutoresizingMaskIntoConstraints = false
         message.alignment = .center
+        // 긴 안내(권한을 어디서 허락하는지)는 잘리지 않게 여러 줄로
+        message.maximumNumberOfLines = 0
+        message.lineBreakMode = .byWordWrapping
+        message.preferredMaxLayoutWidth = 360
+        message.widthAnchor.constraint(lessThanOrEqualToConstant: 360).isActive = true
         message.isHidden = true
 
         pathBar.translatesAutoresizingMaskIntoConstraints = false
@@ -487,7 +494,7 @@ final class PaneViewController: NSViewController {
     }
 
     private func showMessage(_ text: String) {
-        message.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.body.attrs(Pal.dim, align: .center))
+        message.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.body.attrs(Pal.dim, align: .center, truncate: .byWordWrapping))
         message.isHidden = false
     }
 

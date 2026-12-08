@@ -283,12 +283,27 @@ pub fn filetime_of(t: std::time::SystemTime) -> u64 {
     }
 }
 
+/// 맥의 개인정보 보호가 막은 폴더(데스크탑·문서·다운로드 등)를 읽을 때 덧붙이는 안내: 어디서 허락하는지
+#[cfg(not(windows))]
+pub const PRIVACY_HINT: &str = "시스템 설정 › 개인정보 보호 및 보안 › 파일 및 폴더에서 사카두를 허락해 주세요";
+
+/// 폴더를 읽지 못한 까닭을 화면에 쓸 말로 (시스템이 준 영어 글 대신 파일 작업 알림과 같은 말).
+/// 맥의 개인정보 보호가 막으면(EPERM) 어디서 허락하는지 덧붙인다. 파일 권한이 없는 것(EACCES)에는 붙이지 않는다
+#[cfg(not(windows))]
+fn read_error(e: &std::io::Error) -> String {
+    let why = crate::fileops::reason(e);
+    if cfg!(target_os = "macos") && e.raw_os_error() == Some(1) {
+        return format!("{why}\n{PRIVACY_HINT}");
+    }
+    why
+}
+
 /// 폴더 열거 (맥·리눅스). 심볼릭 링크는 가리키는 대상의 종류·크기를 쓰고, 대상이 없으면 링크 자체를 쓴다.
 /// 파일 번호(file_id)만은 늘 항목 자체의 것이다 (이름 바꾸기 같은 작업은 링크 자체에 한다).
 /// 숨김: 이름이 점으로 시작하거나, 맥 Finder의 '숨김' 표시(UF_HIDDEN)가 있는 항목
 #[cfg(not(windows))]
 pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
-    let items = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
+    let items = std::fs::read_dir(dir).map_err(|e| read_error(&e))?;
     let mut out = Vec::with_capacity(128);
     for item in items.flatten() {
         let path = item.path();
@@ -597,6 +612,16 @@ mod tests {
         assert!(entries.iter().any(|e| e.kind == Kind::Dir && e.name_string() == "sub" && !e.is_hidden()));
         assert!(entries.iter().any(|e| e.name_string() == ".숨김" && e.is_hidden()));
         assert!(list_dir("/__sakadu_does_not_exist__").is_err());
+        // 시스템의 영어 글이 아니라 파일 작업 알림과 같은 말로 알린다
+        assert_eq!(list_dir("/__sakadu_does_not_exist__").unwrap_err(), "항목을 찾을 수 없어요");
+        let denied = read_error(&std::io::Error::from_raw_os_error(13));
+        assert_eq!(denied, "권한이 없어요");
+        let blocked = read_error(&std::io::Error::from_raw_os_error(1));
+        if cfg!(target_os = "macos") {
+            assert_eq!(blocked, format!("권한이 없어요\n{PRIVACY_HINT}"));
+        } else {
+            assert_eq!(blocked, "권한이 없어요");
+        }
     }
 
     /// 파일 번호: 항목마다 다르고, 그 경로를 따로 읽은 번호와 같다. 폴더를 가리키는 링크는 폴더로 보이되 번호는 링크 자체의 것이다

@@ -19,12 +19,20 @@ enum Fmt {
         return "\(Int(v.rounded())) \(units[i])"
     }
 
-    /// 시안의 날짜 꼴: 오늘, 어제, 올해는 "11월 2일", 그 전은 "2025. 3. 4."
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ko_KR")
+        f.dateStyle = .none
+        f.timeStyle = .short
+        return f
+    }()
+
+    /// 날짜 꼴: 오늘·어제는 시각까지 "오늘 오후 2:32" (같은 날 고친 파일을 가릴 수 있게), 올해는 "11월 2일", 그 전은 "2025. 3. 4."
     static func date(_ d: Date?, now: Date = Date()) -> String {
         guard let d else { return "" }
         let cal = Calendar.current
-        if cal.isDate(d, inSameDayAs: now) { return "오늘" }
-        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "어제" }
+        if cal.isDate(d, inSameDayAs: now) { return "오늘 " + clock.string(from: d) }
+        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "어제 " + clock.string(from: d) }
         let c = cal.dateComponents([.year, .month, .day], from: d)
         if c.year == cal.component(.year, from: now) { return "\(c.month!)월 \(c.day!)일" }
         return "\(c.year!). \(c.month!). \(c.day!)."

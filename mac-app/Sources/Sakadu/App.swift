@@ -348,6 +348,21 @@ enum SelfTest {
             p.toggleQuickLook()
             await wait(0.5)
 
+            // 말: 읽지 못한 폴더, 날짜의 시각, 없는 단축키를 약속하지 않기
+            let locked = (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-locked-\(getpid())")
+            try? FileManager.default.createDirectory(atPath: locked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o000])
+            p.go(locked)
+            await wait()
+            check("읽지 못한 폴더는 한국어로 알림", p.debugMessage == "권한이 없어요")
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked)
+            try? FileManager.default.removeItem(atPath: locked)
+            p.go(home)
+            await wait()
+            let today = Fmt.date(Date()), yesterday = Fmt.date(Date().addingTimeInterval(-86400))
+            check("오늘·어제에 시각을 붙임", (today.hasPrefix("오늘 오전 ") || today.hasPrefix("오늘 오후 ")) && yesterday.hasPrefix("어제 오") && today.contains(":"))
+            check("사이드바: 없는 단축키(⌃⌘T) 안내가 없고 구역 이름은 '즐겨찾기'",
+                  !w.sidebar.debugTitles.contains { $0.contains("⌃⌘T") } && w.sidebar.debugTitles.contains("즐겨찾기"))
+
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.four.rawValue; return i }())
             await wait()
             check("4칸 나누기", w.panes.panes.count == 4 && w.panes.layout == .four)
