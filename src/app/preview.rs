@@ -10,6 +10,7 @@
 //! Space로 뜨는 훑어보기 창(quick_look.rs)도 같은 Preview를 하나 더 가지고 여기의 읽기·그리기를 쓴다 (Spot으로 가른다).
 //! 처리기는 한 번에 하나라서, 훑어보기가 처리기를 쓰는 동안 이 창의 처리기는 내려 둔다.
 //! 훑어보기의 PDF는 처리기 대신 사카두가 모든 쪽을 직접 그려 스크롤로 본다 (Windows.Data.Pdf, 보이는 쪽만 thumbs.rs에서).
+//! 훑어보기의 동영상·소리는 바로 튼다 (Media Foundation, media.rs).
 
 use super::*;
 use crate::thumbs::Request;
@@ -76,6 +77,8 @@ enum Content {
     Blocked,
     /// PDF 여러 쪽 (훑어보기): 쪽 크기를 먼저 읽고, 보이는 쪽만 그림으로 받는다
     Pdf(PdfView),
+    /// 동영상·소리 (훑어보기): 재생 스레드가 튼다 (media.rs). 버리면 멈춘다
+    Media(media::Player),
 }
 
 pub(super) struct PdfView {
@@ -199,6 +202,14 @@ impl Preview {
     pub(super) fn pdf_page_count(&self) -> Option<usize> {
         match &self.content {
             Content::Pdf(v) => Some(v.pages.len()),
+            _ => None,
+        }
+    }
+
+    /// 트는 동영상·소리 (훑어보기)
+    pub(super) fn player(&self) -> Option<&media::Player> {
+        match &self.content {
+            Content::Media(p) => Some(p),
             _ => None,
         }
     }
@@ -699,6 +710,8 @@ impl App {
         let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
         let page_px = self.body_at(s).map(|b| self.px_at(s, b));
+        // 옮겨 간 직후 본 창을 내려 훑어보기가 숨었으면, 그사이 늦게 여는 재생기는 멈춘 채로 둔다
+        let media = media::Opts { muted: self.quick_muted(), play: self.quick_shown() };
         let App { preview, quick, thumb_failed, .. } = self;
         let Some(pv) = pick(preview, quick, s) else { return };
         let Some(mut t) = pv.target.clone() else { return };
@@ -751,6 +764,9 @@ impl App {
             // 훑어보기의 PDF는 처리기(설치된 PDF 앱에 따라 다르다) 대신 직접 그린다. 쪽 크기부터 읽는다
             spawn_pdf_pages(hwnd, pv.seq, path);
             Content::Waiting
+        } else if s == Spot::Quick && media::is_media_ext(e) {
+            // 훑어보기의 동영상·소리는 바로 튼다 (열지 못하면 on_media가 셸 썸네일로 넘긴다)
+            Content::Media(media::Player::start(hwnd, pv.seq, path, media))
         } else if let Some(clsid) = handler_for(e) {
             spawn_zone(hwnd, pv.seq, path, clsid);
             Content::Waiting
@@ -770,6 +786,7 @@ impl App {
             Content::Info => "info",
             Content::Blocked => "blocked",
             Content::Pdf(_) => "pdf",
+            Content::Media(_) => "media",
             _ => "text",
         }));
         self.invalidate_at(s);
@@ -828,6 +845,25 @@ impl App {
             self.sync_quick_host();
         }
         self.invalidate_at(s);
+    }
+
+    /// 재생 스레드의 알림 (WM_APP_MEDIA): 다시 그리고, 열지 못했으면 셸 썸네일로 넘어간다
+    pub(super) fn on_media(&mut self, seq: u64) {
+        let seeking = self.quick_seeking();
+        let Some(pv) = self.pv_mut(Spot::Quick).filter(|pv| pv.seq == seq) else { return };
+        let Content::Media(p) = &pv.content else { return };
+        p.ack();
+        let st = p.state();
+        if !seeking {
+            p.settle_scrub(st.time);
+        }
+        if st.failed {
+            crate::diag::log(|| "preview (Quick): media failed -> thumbnail".to_string());
+            pv.content = Content::Thumb;
+        } else if st.video.is_some() {
+            pv.dims = st.video;
+        }
+        self.invalidate_quick();
     }
 
     // ---------- 고정 ----------
@@ -1154,7 +1190,7 @@ impl App {
         };
         gfx.text(&sub, sub_r, Font::Small, t.dim);
 
-        let ctx = BodyCtx { t, body, px, scale, redraw: hwnd, anim, thumb_failed, large: false };
+        let ctx = BodyCtx { t, body, px, scale, redraw: hwnd, anim, thumb_failed, large: false, media_hover: None };
         paint_body(gfx, pv, &ctx, missing);
     }
 }
@@ -1174,6 +1210,8 @@ pub(super) struct BodyCtx<'a> {
     pub(super) thumb_failed: &'a HashSet<String>,
     /// 훑어보기 창: 정보만 보일 때 그림을 크게, 그 아래 종류·크기·날짜·위치를 적는다
     pub(super) large: bool,
+    /// 마우스가 올라간 재생 조작 (훑어보기)
+    pub(super) media_hover: Option<media::MediaHit>,
 }
 
 /// 미리 보기 내용 (머리 아래). 그림이 아직 없으면 missing에 넣는다
@@ -1185,6 +1223,10 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
     // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
     let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
     let modified = pv.content_modified(target);
+    // 동영상이 아니면 앞서 튼 장면 비트맵을 놓는다
+    if !matches!(pv.content, Content::Media(_)) {
+        gfx.clear_video();
+    }
     if let Content::Pdf(v) = &mut pv.content {
         paint_pdf(gfx, v, &mut pv.scroll, c, &source, modified, missing);
         return;
@@ -1204,6 +1246,18 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
     match &pv.content {
         // PDF는 위에서 그렸다
         Content::Waiting | Content::Pdf(_) => {}
+        Content::Media(p) => {
+            media::paint(gfx, p, c, target.icon, &mut image);
+            // 네트워크의 큰 파일처럼 여는 데 오래 걸리면 0.3초 뒤에 알린다
+            if !p.state().ready {
+                let waited = pv.since.elapsed().as_millis();
+                if waited >= 300 {
+                    gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
+                } else {
+                    unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
+                }
+            }
+        }
         Content::Handler(_) if pv.handler_ready => {}
         Content::Handler(_) => {
             // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다

@@ -5,8 +5,10 @@
 //! 무엇으로 보일지·읽기·그리기는 미리 보기 창과 같다 (preview.rs의 Preview를 하나 더 가진다).
 //! 그리기 판(Gfx)은 창마다 따로라서 그림은 이 창의 판에 올리고, 그림 요청은 본 창의 목록 그림과 한 대기열로 보낸다 (tabs.rs).
 //! 창은 처음 열 때 만들고, 닫으면 숨기기만 한다 (그리기 판은 놓는다). 자리와 크기는 이번 실행 동안 기억한다.
+//! 동영상·소리는 내용 아래의 조작 막대로 틀고 멈추고 옮겨 가고 소리를 끈다 (media.rs). 창이 숨으면(본 창을 내리는 등) 멈춘다.
 
 use super::*;
+use super::media::{self, MediaHit};
 use super::preview::{BodyCtx, Preview, Spot, paint_body};
 use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,6 +32,7 @@ enum QuickHit {
     None,
     Open,
     Close,
+    Media(MediaHit),
 }
 
 pub(super) struct QuickLook {
@@ -49,6 +52,10 @@ pub(super) struct QuickLook {
     /// 그리기 판에 맞춰 둔 글꼴·글자 그리기 방식 (본 창의 설정을 따른다)
     font: String,
     text_look: String,
+    /// 동영상·소리의 음소거 (이번 실행 동안 다음 파일에도)
+    muted: bool,
+    /// 진행 막대를 누른 채 끌고 있다 (마우스를 잡아 둔다)
+    seeking: bool,
 }
 
 /// 내용 자리: 머리 아래, 가장자리에서 PAD만큼 안쪽 (DIP)
@@ -103,6 +110,32 @@ impl App {
 
     pub(super) fn quick_host(&self) -> Option<HWND> {
         self.quick.as_ref().map(|q| q.host)
+    }
+
+    /// 새로 트는 동영상·소리를 소리 없이 시작할지
+    pub(super) fn quick_muted(&self) -> bool {
+        self.quick.as_ref().is_some_and(|q| q.muted)
+    }
+
+    /// 훑어보기 창이 열려 화면에 보인다 (본 창을 내리면 같이 숨는다)
+    pub(super) fn quick_shown(&self) -> bool {
+        self.quick.as_ref().is_some_and(|q| q.pv.is_some() && unsafe { IsWindowVisible(q.hwnd) }.as_bool())
+    }
+
+    pub(super) fn quick_seeking(&self) -> bool {
+        self.quick.as_ref().is_some_and(|q| q.seeking)
+    }
+
+    /// 훑어보기에서 트는 동영상·소리
+    pub(super) fn quick_player(&self) -> Option<&media::Player> {
+        self.quick.as_ref()?.pv.as_ref()?.player()
+    }
+
+    /// 훑어보기 창이 숨었다 (본 창을 내렸다 등): 틀던 것을 멈춘다
+    pub(super) fn quick_hidden(&mut self) {
+        if let Some(p) = self.quick_player() {
+            p.send(media::Cmd::Pause);
+        }
     }
 
     /// 내용 자리 (훑어보기 창의 DIP). 닫혀 있으면 None
@@ -199,6 +232,11 @@ impl App {
         q.hover = QuickHit::None;
         q.pressed = QuickHit::None;
         q.tracking = false;
+        if std::mem::take(&mut q.seeking) {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         self.quick_missing.clear();
         crate::diag::log(|| "quick: close".to_string());
         // 처리기를 내리고, 내려 두었던 미리 보기 창의 처리기를 다시 띄운다
@@ -264,6 +302,8 @@ impl App {
                 placed: None,
                 font: self.look.font.clone(),
                 text_look: self.look.text.clone(),
+                muted: false,
+                seeking: false,
             })
         }
     }
@@ -340,8 +380,45 @@ impl App {
             QuickHit::Open
         } else if close.contains(x, y) {
             QuickHit::Close
+        } else if let (Some(body), Some(_)) = (self.quick_body(), self.quick_player()) {
+            media::hit(&media::bar(body), x, y).map_or(QuickHit::None, QuickHit::Media)
         } else {
             QuickHit::None
+        }
+    }
+
+    /// 진행 막대의 x 자리로 옮겨 간다 (길이를 모르면 그대로)
+    fn quick_seek(&mut self, x: f32) {
+        let (Some(body), Some(p)) = (self.quick_body(), self.quick_player()) else { return };
+        let st = p.state();
+        if st.duration > 0.0 {
+            p.scrub_to(media::time_at(media::bar(body).track, x, st.duration));
+            self.invalidate_quick();
+        }
+    }
+
+    /// 진행 막대 끌기를 마친다
+    fn end_quick_seek(&mut self) {
+        let Some(q) = self.quick.as_mut() else { return };
+        if !std::mem::take(&mut q.seeking) {
+            return;
+        }
+        q.pressed = QuickHit::None;
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        if let Some(p) = self.quick_player() {
+            p.release_scrub();
+        }
+        self.invalidate_quick();
+    }
+
+    fn toggle_quick_mute(&mut self) {
+        let Some(q) = self.quick.as_mut() else { return };
+        q.muted = !q.muted;
+        let muted = q.muted;
+        if let Some(p) = self.quick_player() {
+            p.send(media::Cmd::Mute(muted));
         }
     }
 
@@ -377,6 +454,7 @@ impl App {
         let s = self.quick_scale();
         let (x, y) = (loword(lp.0 as usize) as i16 as f32 / s, hiword(lp.0 as usize) as i16 as f32 / s);
         match msg {
+            WM_MOUSEMOVE if self.quick_seeking() => self.quick_seek(x),
             WM_MOUSEMOVE => {
                 let hit = self.quick_hit(x, y);
                 let Some(q) = self.quick.as_mut() else { return };
@@ -401,8 +479,15 @@ impl App {
                 let hit = self.quick_hit(x, y);
                 if let Some(q) = self.quick.as_mut() {
                     q.pressed = hit;
+                    // 진행 막대는 누른 자리로 바로 가고, 끌면 따라간다
+                    if hit == QuickHit::Media(MediaHit::Seek) {
+                        q.seeking = true;
+                        unsafe { SetCapture(hwnd) };
+                        self.quick_seek(x);
+                    }
                 }
             }
+            WM_LBUTTONUP if self.quick_seeking() => self.end_quick_seek(),
             WM_LBUTTONUP => {
                 let hit = self.quick_hit(x, y);
                 let pressed = self.quick.as_mut().map_or(QuickHit::None, |q| std::mem::replace(&mut q.pressed, QuickHit::None));
@@ -416,7 +501,14 @@ impl App {
                         self.close_quick();
                     }
                     QuickHit::Close => self.close_quick(),
-                    QuickHit::None => {}
+                    // 단추나 동영상을 누르면 틀기·멈추기 (끝났으면 처음부터)
+                    QuickHit::Media(MediaHit::Play | MediaHit::Stage) => {
+                        if let Some(p) = self.quick_player() {
+                            p.send(media::Cmd::Toggle);
+                        }
+                    }
+                    QuickHit::Media(MediaHit::Mute) => self.toggle_quick_mute(),
+                    QuickHit::Media(MediaHit::Seek) | QuickHit::None => {}
                 }
             }
             WM_MOUSEWHEEL => {
@@ -482,6 +574,9 @@ impl App {
             if let Some(n) = pv.pdf_page_count() {
                 sub.push(format!("{n}쪽"));
             }
+            if let Some(st) = pv.player().map(|p| p.state()).filter(|st| st.duration > 0.0) {
+                sub.push(media::clock(st.duration));
+            }
             g.text(&sub.join(" · "), R::new(PAD + 28.0, 29.0, text_r, 46.0), Font::Small, t.dim);
             let hot = |hit: QuickHit| hover == hit;
             for (r, hit) in [(open, QuickHit::Open), (close, QuickHit::Close)] {
@@ -497,7 +592,11 @@ impl App {
         }
         g.fill(R::new(0.0, HEAD_H - 1.0, w, HEAD_H), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
         let mut missing = Vec::new();
-        let ctx = BodyCtx { t, body, px, scale, redraw: q.hwnd, anim, thumb_failed, large: true };
+        let media_hover = match hover {
+            QuickHit::Media(h) => Some(h),
+            _ => None,
+        };
+        let ctx = BodyCtx { t, body, px, scale, redraw: q.hwnd, anim, thumb_failed, large: true, media_hover };
         paint_body(&mut q.gfx, pv, &ctx, &mut missing);
         if q.gfx.end() {
             self.invalidate_quick();
@@ -569,6 +668,14 @@ unsafe extern "system" fn quick_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with_app(|a| a.quick_mouse(msg, wp, lp));
                 after();
                 return LRESULT(0);
+            }
+            // 진행 막대를 끄는 중에 마우스를 빼앗겼다 (다른 창이 떴다 등)
+            WM_CAPTURECHANGED => {
+                with_app(|a| a.end_quick_seek());
+            }
+            // 숨으면(본 창을 내리면 같이 숨는다) 틀던 것을 멈춘다. 숨기는 쪽이 App을 쓰는 중일 수 있어 본 창에 맡긴다
+            WM_SHOWWINDOW if wp.0 == 0 && !main.is_invalid() => {
+                let _ = PostMessageW(Some(main), crate::WM_APP_MEDIA, WPARAM(0), LPARAM(1));
             }
             WM_DPICHANGED => {
                 with_app(|a| a.quick_dpi((wp.0 & 0xFFFF) as f32));

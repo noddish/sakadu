@@ -119,6 +119,8 @@ pub struct Gfx {
     thumbs: HashMap<String, (ID2D1Bitmap, u64)>,
     /// 움직이는 gif 한 개의 프레임들 (썸네일 키, 프레임). 썸네일 캐시와 따로 두어 오래 안 그린 것으로 밀려나지 않게 한다
     anim: Option<(String, Vec<ID2D1Bitmap>)>,
+    /// 훑어보기에서 트는 동영상의 지금 장면 (재생기 번호, 비트맵). 새 장면은 같은 비트맵에 덮어쓴다
+    video: Option<(u64, ID2D1Bitmap)>,
     clock: u64,
     imagelist: HIMAGELIST,
     pub dpi: f32,
@@ -224,6 +226,7 @@ impl Gfx {
                 app_icon: None,
                 thumbs: HashMap::new(),
                 anim: None,
+                video: None,
                 clock: 0,
                 imagelist,
                 dpi,
@@ -452,6 +455,7 @@ impl Gfx {
         self.app_icon = None;
         self.thumbs.clear();
         self.anim = None;
+        self.video = None;
         self.brush = None;
         self.rt = None;
     }
@@ -863,6 +867,49 @@ impl Gfx {
     pub fn anim_frame(&self, key: &str, i: usize, r: R, opacity: f32) -> bool {
         let Some(bmp) = self.anim.as_ref().filter(|(k, _)| k == key).and_then(|(_, f)| f.get(i)) else { return false };
         self.draw_fit(bmp, r, opacity);
+        true
+    }
+
+    /// 그 재생기의 장면을 올려 두었는지
+    pub fn has_video(&self, id: u64) -> bool {
+        self.video.as_ref().is_some_and(|(k, _)| *k == id)
+    }
+
+    /// 동영상 장면(BGRA, 알파는 쓰지 않는다)을 올린다. 같은 재생기의 같은 크기면 있던 비트맵에 덮어쓴다. 렌더 타깃이 없으면 false
+    pub fn set_video(&mut self, id: u64, w: u32, h: u32, pixels: &[u8]) -> bool {
+        let Some(rt) = &self.rt else { return false };
+        if w == 0 || h == 0 || (pixels.len() as u64) < u64::from(w) * u64::from(h) * 4 {
+            return false;
+        }
+        if let Some((k, bmp)) = &self.video
+            && *k == id
+            && unsafe { bmp.GetPixelSize() } == (D2D_SIZE_U { width: w, height: h })
+        {
+            return unsafe { bmp.CopyFromMemory(None, pixels.as_ptr() as *const _, w * 4) }.is_ok();
+        }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let Ok(bmp) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), w * 4, &props) }) else {
+            self.video = None;
+            return false;
+        };
+        self.video = Some((id, bmp));
+        true
+    }
+
+    pub fn clear_video(&mut self) {
+        self.video = None;
+    }
+
+    /// 올려 둔 동영상 장면을 r에 꼭 맞게 그린다. 그 재생기의 장면이 없으면 false
+    pub fn draw_video(&self, id: u64, r: R) -> bool {
+        let Some((_, bmp)) = self.video.as_ref().filter(|(k, _)| *k == id) else { return false };
+        unsafe {
+            self.rt().DrawBitmap(bmp, Some(&d2d(r)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
         true
     }
 

@@ -34,6 +34,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, w};
 mod fav_ui;
 mod palette;
 mod gif;
+mod media;
 mod preview;
 mod preview_card;
 mod quick_look;
