@@ -394,7 +394,7 @@ final class SidebarRowView: NSView {
         trailing.constant = row.usage == nil ? -Tok.spM : -(Tok.spL + 32 + Tok.spS)
         if row.isPlaceholder {
             icon.image = nil
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.small.attrs(Pal.faint))
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.small.attrs(Pal.dim))
         } else {
             icon.image = .symbol(row.symbol, row.title, size: 14)
             icon.contentTintColor = .controlAccentColor

@@ -78,12 +78,14 @@ enum Pal {
     static let strip = dyn(0xF4F5F7, 0x18191C)
     static let field = dyn(0xEEF0F3, 0x2A2C31)
     static let text = dyn(0x1B1C1F, 0xECEDEF)
-    static let dim = dyn(0x5F636B, 0xA3A6AD)
-    static let faint = dyn(0x8A8E96, 0x7E828A)
-    static let sep = dynA((0, 0, 0, 0.08), (255, 255, 255, 0.08))
-    static let sepStrong = dynA((0, 0, 0, 0.14), (255, 255, 255, 0.14))
-    static let hover = dynA((27, 28, 31, 0.06), (255, 255, 255, 0.06))
-    static let press = dynA((27, 28, 31, 0.10), (255, 255, 255, 0.10))
+    // 뒤의 두 값은 맥 설정 '대비 높이기'를 켰을 때 (tokens.js에는 없고 맥 앱에서만 쓴다: 글자는 더 진하게, 선과 바탕은 더 뚜렷하게)
+    static let dim = dyn(0x5F636B, 0xA3A6AD, hc: (0x3A3D43, 0xD2D4D9))
+    /// 글자에는 쓰지 않는다 (작은 글자의 대비가 모자란다). 경로 꺾쇠처럼 글자가 아닌 것에만
+    static let faint = dyn(0x8A8E96, 0x7E828A, hc: (0x5F636B, 0xA3A6AD))
+    static let sep = dynA((0, 0, 0, 0.08), (255, 255, 255, 0.08), hc: ((0, 0, 0, 0.35), (255, 255, 255, 0.40)))
+    static let sepStrong = dynA((0, 0, 0, 0.14), (255, 255, 255, 0.14), hc: ((0, 0, 0, 0.50), (255, 255, 255, 0.55)))
+    static let hover = dynA((27, 28, 31, 0.06), (255, 255, 255, 0.06), hc: ((27, 28, 31, 0.12), (255, 255, 255, 0.14)))
+    static let press = dynA((27, 28, 31, 0.10), (255, 255, 255, 0.10), hc: ((27, 28, 31, 0.20), (255, 255, 255, 0.22)))
     static let accent = dyn(0x0A72EF, 0x4C9BFF)
     static let accentSoft = dyn(0xDCE8FD, 0x1F3354)
     static let selInactive = dyn(0xE2E4E8, 0x34373E)
@@ -109,20 +111,34 @@ enum Pal {
         NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: a)
     }
 
-    static func dyn(_ light: UInt32, _ dark: UInt32) -> NSColor {
+    /// `hc`: '대비 높이기'를 켰을 때의 (밝게, 어둡게) 값. 없으면 평소 값
+    static func dyn(_ light: UInt32, _ dark: UInt32, hc: (UInt32, UInt32)? = nil) -> NSColor {
         let l = hex(light), d = hex(dark)
-        return NSColor(name: nil) { $0.isDark ? d : l }
+        let hl = hc.map { hex($0.0) } ?? l, hd = hc.map { hex($0.1) } ?? d
+        return NSColor(name: nil) { $0.isHighContrast ? ($0.isDark ? hd : hl) : ($0.isDark ? d : l) }
     }
 
-    static func dynA(_ light: (CGFloat, CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> NSColor {
-        let l = NSColor(srgbRed: light.0 / 255, green: light.1 / 255, blue: light.2 / 255, alpha: light.3)
-        let d = NSColor(srgbRed: dark.0 / 255, green: dark.1 / 255, blue: dark.2 / 255, alpha: dark.3)
-        return NSColor(name: nil) { $0.isDark ? d : l }
+    typealias RGBA = (CGFloat, CGFloat, CGFloat, CGFloat)
+
+    static func dynA(_ light: RGBA, _ dark: RGBA, hc: (RGBA, RGBA)? = nil) -> NSColor {
+        func c(_ v: RGBA) -> NSColor { NSColor(srgbRed: v.0 / 255, green: v.1 / 255, blue: v.2 / 255, alpha: v.3) }
+        let l = c(light), d = c(dark)
+        let hl = hc.map { c($0.0) } ?? l, hd = hc.map { c($0.1) } ?? d
+        return NSColor(name: nil) { $0.isHighContrast ? ($0.isDark ? hd : hl) : ($0.isDark ? d : l) }
     }
 }
 
 extension NSAppearance {
-    var isDark: Bool { bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+    private static let four: [NSAppearance.Name] = [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]
+    var isDark: Bool {
+        let m = bestMatch(from: Self.four)
+        return m == .darkAqua || m == .accessibilityHighContrastDarkAqua
+    }
+    /// 맥 설정 › 손쉬운 사용 › 디스플레이 › 대비 높이기
+    var isHighContrast: Bool {
+        let m = bestMatch(from: Self.four)
+        return m == .accessibilityHighContrastAqua || m == .accessibilityHighContrastDarkAqua
+    }
 }
 
 extension NSImage {

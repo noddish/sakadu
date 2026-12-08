@@ -377,7 +377,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scopeLabel.lineBreakMode = .byTruncatingTail
         scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         timeLabel.font = .monospacedDigitSystemFont(ofSize: TypeStyle.small.size, weight: .regular)
-        timeLabel.textColor = Pal.faint
+        timeLabel.textColor = Pal.dim
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -614,8 +614,8 @@ final class SearchCell: NSTableCellView {
     func restyle(hot: Bool, emphasized: Bool) {
         guard let h = hit else { return }
         let onFill = hot && emphasized
-        let text: NSColor = onFill ? .white : Pal.text
-        let dim: NSColor = onFill ? NSColor.white.withAlphaComponent(0.82) : Pal.dim
+        let text: NSColor = onFill ? .alternateSelectedControlTextColor : Pal.text
+        let dim: NSColor = onFill ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.82) : Pal.dim
         let s = NSMutableAttributedString(string: h.name, attributes: TypeStyle.body.attrs(text, truncate: .byTruncatingMiddle))
         let len = (h.name as NSString).length
         for r in marks where r.location + r.length <= len { s.addAttribute(.font, value: TypeStyle.strong.font, range: r) }

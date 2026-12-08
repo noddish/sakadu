@@ -324,6 +324,23 @@ enum SelfTest {
             p.stepStop(-10)
             p.setStop(.list)
 
+            p.selectFirstRows(3)
+            await wait(0.2)
+            let ends = (0..<3).compactMap { p.debugRowEnds($0) }
+            check("여러 줄을 고르면 한 덩어리 (맨 위·맨 아래만 둥글게)",
+                  ends.count == 3 && ends[0] == (true, false) && ends[1] == (false, false) && ends[2] == (false, true))
+            check("보기 단추의 손쉬운 사용 값", p.debugViewValue == p.tab.stop.name)
+            // 대비 높이기 모양은 맥 설정에서 켜야만 생긴다 (코드로 강제하면 보통 모양이 온다): 켜져 있을 때만 본다
+            var dimNow: NSColor?
+            (w.window?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance { dimNow = Pal.dim.usingColorSpace(.sRGB) }
+            let dark = w.window?.effectiveAppearance.isDark == true
+            if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                check("대비 높이기를 켜면 흐린 글자가 더 진해짐", dimNow == Pal.hex(dark ? 0xD2D4D9 : 0x3A3D43).usingColorSpace(.sRGB))
+            } else {
+                check("흐린 글자 색 (평소)", dimNow == Pal.hex(dark ? 0xA3A6AD : 0x5F636B).usingColorSpace(.sRGB))
+                print("건너뜀  대비 높이기를 켜면 흐린 글자가 더 진해짐 (맥 설정에서 대비 높이기가 꺼져 있음)")
+            }
+
             p.selectFirstRows(1)
             p.toggleQuickLook()
             await wait(1.2)

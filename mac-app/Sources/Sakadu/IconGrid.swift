@@ -184,7 +184,7 @@ final class IconItem: NSCollectionViewItem {
         iconBack.layer?.backgroundColor = isSelected ? Pal.press.resolved(in: appearance).cgColor : nil
         let fill: NSColor? = isSelected ? (on ? Pal.selFill : .unemphasizedSelectedContentBackgroundColor) : nil
         nameBack.layer?.backgroundColor = fill?.resolved(in: appearance).cgColor
-        let color: NSColor = isSelected && on ? .white : Pal.text
+        let color: NSColor = isSelected && on ? .alternateSelectedControlTextColor : Pal.text
         name.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.small.attrs(color, align: .center, truncate: .byTruncatingMiddle))
         view.needsLayout = true
     }

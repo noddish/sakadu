@@ -111,6 +111,12 @@ final class PaneViewController: NSViewController {
         (viewIfLoaded as? PaneRootView)?.fill = fill
     }
 
+    /// 확인용: 그 줄 선택 바탕의 둥근 끝 (위, 아래)
+    func debugRowEnds(_ row: Int) -> (top: Bool, bottom: Bool)? {
+        (table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.roundedEnds
+    }
+    var debugViewValue: String? { pathBar.viewButton.accessibilityValue() as? String }
+
     /// 확인용
     var debugTabElements: [PressElement] { strip.debugElements }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
@@ -491,6 +497,7 @@ final class PaneViewController: NSViewController {
         pathBar.crumbs = Self.crumbs(for: tab.path)
         pathBar.viewButton.setSymbol(tab.stop.symbol, pointSize: 12)
         pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
+        pathBar.viewButton.setAccessibilityValue(tab.stop.name)
         updateStatus()
     }
 

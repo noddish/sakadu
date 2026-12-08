@@ -46,12 +46,44 @@ final class FileTableView: NSTableView {
     }
 }
 
-/// 선택 줄: 양옆 8 띄우고 둥글기 6 (시안 .row 여백)
+/// 선택 줄: 양옆 8 띄우고 둥글기 6 (시안 .row 여백).
+/// 이어진 줄을 여럿 고르면 한 덩어리로 보인다: 덩어리의 맨 위 줄만 위 모서리를, 맨 아래 줄만 아래 모서리를 둥글린다
 final class FileRowView: NSTableRowView {
+    override var isPreviousRowSelected: Bool { didSet { needsDisplay = true } }
+    override var isNextRowSelected: Bool { didSet { needsDisplay = true } }
+
+    /// 둥글릴 모서리 (위, 아래)
+    var roundedEnds: (top: Bool, bottom: Bool) { (!isPreviousRowSelected, !isNextRowSelected) }
+
     override func drawSelection(in dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: Tok.spS, dy: 0)
         (isEmphasized ? Pal.selFill : NSColor.unemphasizedSelectedContentBackgroundColor).setFill()
-        NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+        let ends = roundedEnds
+        // 줄 보기는 뒤집힌 좌표다: minY가 위
+        let top = isFlipped ? ends.top : ends.bottom, bottom = isFlipped ? ends.bottom : ends.top
+        let rad = Tok.rRow
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: r.minX, y: r.midY))
+        if top {
+            p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
+            p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+            p.line(to: NSPoint(x: r.maxX - rad, y: r.minY))
+            p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
+        } else {
+            p.line(to: NSPoint(x: r.minX, y: r.minY))
+            p.line(to: NSPoint(x: r.maxX, y: r.minY))
+        }
+        if bottom {
+            p.line(to: NSPoint(x: r.maxX, y: r.maxY - rad))
+            p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.maxY - rad), radius: rad, startAngle: 0, endAngle: 90)
+            p.line(to: NSPoint(x: r.minX + rad, y: r.maxY))
+            p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.maxY - rad), radius: rad, startAngle: 90, endAngle: 180)
+        } else {
+            p.line(to: NSPoint(x: r.maxX, y: r.maxY))
+            p.line(to: NSPoint(x: r.minX, y: r.maxY))
+        }
+        p.close()
+        p.fill()
     }
 
     override var interiorBackgroundStyle: NSView.BackgroundStyle {
@@ -117,7 +149,8 @@ final class FileCell: NSTableCellView {
     private func restyle() {
         let selected = backgroundStyle == .emphasized
         let style: TypeStyle = role == .name ? .body : .small
-        let color: NSColor = role == .name ? (selected ? .white : Pal.text) : (selected ? NSColor.white.withAlphaComponent(0.82) : Pal.dim)
+        let onFill = NSColor.alternateSelectedControlTextColor
+        let color: NSColor = role == .name ? (selected ? onFill : Pal.text) : (selected ? onFill.withAlphaComponent(0.82) : Pal.dim)
         var a = style.attrs(color, align: role == .size ? .right : .natural, truncate: role == .name ? .byTruncatingMiddle : .byTruncatingTail)
         if role != .name { a[.font] = NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: style.weight) }
         label.attributedStringValue = NSAttributedString(string: text, attributes: a)

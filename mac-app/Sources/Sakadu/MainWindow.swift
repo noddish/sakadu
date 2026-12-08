@@ -37,7 +37,8 @@ enum PaneLayout: Int, CaseIterable {
 /// 칸 나눔: 가는 선 (시안 '칸 나눔: 가는 선')
 final class HairSplitView: NSSplitView {
     override var dividerThickness: CGFloat { 1 }
-    override var dividerColor: NSColor { Pal.sep }
+    // 시스템 구분선 색: 밝게·어둡게·대비 높이기를 따라 늘 보인다 (Pal.sep 8%는 칸 사이에서 거의 안 보였다)
+    override var dividerColor: NSColor { .separatorColor }
 }
 
 /// 칸들을 화면 나누기에 맞춰 놓는다. 지금 칸이 사이드바·도구 막대·메뉴의 대상이다
