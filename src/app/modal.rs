@@ -211,11 +211,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     };
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
     let custom: Vec<(u32, &str)> = if single_dir {
-        vec![(ID_OPEN_TAB, "새 탭에서 열기"), (ID_ADD_FAV, "즐겨찾기에 추가")]
+        vec![(ID_OPEN_TAB, "새 탭에서 열기"), (ID_ADD_FAV, "모든 공간에 추가")]
     } else if paths.len() == 1 {
-        vec![(ID_ADD_FAV, "즐겨찾기에 추가")]
+        vec![(ID_ADD_FAV, "모든 공간에 추가")]
     } else if paths.is_empty() {
-        vec![(ID_ADD_FAV, "이 폴더를 즐겨찾기에 추가")]
+        vec![(ID_ADD_FAV, "이 폴더를 모든 공간에 추가")]
     } else {
         Vec::new()
     };
@@ -303,10 +303,9 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     }
 }
 
-/// 빈 곳 메뉴에서 고른 줄이 새 폴더를 만드는 줄인가: Windows의 새로 만들기 > 폴더(동사 NewFolder), 또는 다른 프로그램이 넣은
-/// 이름이 꼭 '새 폴더'·'New folder'인 줄 (반디집은 동사 이름이 없거나 Windows 11 메뉴 확장의 GUID다)
+/// 빈 곳 메뉴에서 고른 줄이 새 폴더를 만드는 줄인가 (shell::is_new_folder)
 fn is_new_folder_line(p: &shell::Picked) -> bool {
-    p.verb == "newfolder" || p.label.trim() == "새 폴더" || p.label.trim().eq_ignore_ascii_case("new folder")
+    shell::is_new_folder(&p.verb, &p.label)
 }
 
 /// 입력 상자 색. 입력 상자는 App이 다른 메시지를 처리하는 도중에도 다시 그려지며 색을 물으므로

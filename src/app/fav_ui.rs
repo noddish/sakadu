@@ -599,7 +599,7 @@ impl App {
             self.fav_flash = Some(row);
             unsafe { SetTimer(Some(self.hwnd), super::TIMER_FAV_FLASH, 1500, None) };
             let p = self.active;
-            self.flash(p, "이미 즐겨찾기에 있어요");
+            self.flash(p, "이미 모든 공간에 있어요");
             return;
         }
         let target = if self.fav_focus {
@@ -635,7 +635,7 @@ impl App {
         }
         let p = self.active;
         let Some(row) = last else {
-            self.flash(p, "이미 즐겨찾기에 있어요");
+            self.flash(p, "이미 모든 공간에 있어요");
             return;
         };
         match favorites::save(&self.favs) {
@@ -644,7 +644,7 @@ impl App {
                 self.side_clamp_scroll();
                 self.refresh_hover();
                 self.layout_edits();
-                self.flash(p, format!("즐겨찾기에 {added}개를 넣었어요"));
+                self.flash(p, format!("모든 공간에 {added}개를 넣었어요"));
             }
             Err(e) => {
                 self.favs = before;
