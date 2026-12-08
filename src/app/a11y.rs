@@ -14,7 +14,7 @@
 use super::*;
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
-use windows::Win32::System::Variant::{VARIANT, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
 use windows::core::{Error, HRESULT, IUnknown, IUnknownImpl, Interface, Result, implement};
 
@@ -23,6 +23,63 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// 창의 뿌리 요소. 물을 때마다 같은 것을 돌려준다
     static ROOT: RefCell<Option<IRawElementProviderSimple>> = const { RefCell::new(None) };
+    /// 마지막으로 알린 키보드 자리. 메시지를 처리할 때마다 견줘 바뀌었으면 알린다 (sync)
+    static LAST: Cell<Option<Focus>> = const { Cell::new(None) };
+}
+
+/// 키보드가 있는 자리: 지금 칸의 커서 줄 (줄이 없으면 그 칸의 목록)
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Focus {
+    pane: usize,
+    row: Option<RowKey>,
+    /// 보이는 순서의 자리 (요소를 만들 때의 힌트)
+    vi: usize,
+    /// 그 줄이 골라져 있는가
+    selected: bool,
+}
+
+/// 메시지를 처리한 뒤마다: 키보드 자리가 다른 줄로 옮겨 갔으면 화면 읽기 프로그램에 알린다.
+/// 알리는 동안 화면 읽기 프로그램이 요소를 되물으므로 App 빌림 밖에서 부른다 (crate::run_deferred)
+pub fn sync(hwnd: HWND) {
+    if !ON.get() {
+        return;
+    }
+    // App이 처리 중이면(재진입) 다음 메시지 때 본다
+    let Some(now) = with_app(|a| a.a11y_focus()) else { return };
+    let before = LAST.replace(now);
+    let Some(f) = now else { return };
+    let Some(event) = what_changed(before, f) else { return };
+    if !unsafe { UiaClientsAreListening() }.as_bool() {
+        return;
+    }
+    let el: IRawElementProviderSimple = match f.row {
+        Some(key) => Row::new(hwnd, key, f.vi).into(),
+        None => List { hwnd, pane: f.pane }.into(),
+    };
+    let _ = unsafe { UiaRaiseAutomationEvent(&el, event) };
+}
+
+/// 키보드 자리가 before에서 now로 바뀌었을 때 알릴 것. 알릴 것이 없으면 None
+fn what_changed(before: Option<Focus>, now: Focus) -> Option<UIA_EVENT_ID> {
+    match before.filter(|b| b.pane == now.pane && b.row == now.row) {
+        // 다른 줄(이나 다른 칸, 다른 폴더)로 옮겨 갔다
+        None => Some(UIA_AutomationFocusChangedEventId),
+        // 같은 줄에서 고르기만 바뀌었다 (Ctrl+Space)
+        Some(b) if now.row.is_some() && b.selected != now.selected => {
+            Some(if now.selected { UIA_SelectionItem_ElementAddedToSelectionEventId } else { UIA_SelectionItem_ElementRemovedFromSelectionEventId })
+        }
+        // 같은 줄이 자리만 바뀌었다 (정렬·필터)
+        Some(_) => None,
+    }
+}
+
+/// 화면 읽기 프로그램이 줄에 시키는 일
+#[derive(Clone, Copy)]
+enum Act {
+    Select,
+    Add,
+    Remove,
+    Focus,
 }
 
 /// WM_GETOBJECT: UI Automation이 창의 뿌리 요소를 물으면 답한다. 다른 질문(MSAA)은 Windows 기본 처리에 맡긴다
@@ -162,6 +219,56 @@ impl App {
         UiaRect { left: a.x as f64, top: a.y as f64, width: (b.x - a.x) as f64, height: (b.y - a.y) as f64 }
     }
 
+    /// 키보드가 파일 목록에 있으면 그 자리. 다른 곳(이름 상자·검색·사이드바·설정·메뉴)이나 다른 앱에 있으면 None.
+    /// 키보드 포커스는 화면 밖에 둔 필터 상자가 쥐고 있고(목록에서 바로 글자를 치면 걸러지게), 화살표는 목록을 움직인다.
+    /// 화면 밖에 따로 띄운 시험 창은 활성 창이 될 수 없어, 그때는 포커스가 있는 것으로 본다
+    fn a11y_focus(&self) -> Option<Focus> {
+        if self.view_menu.is_some() || self.focus_target() != self.filter_edit {
+            return None;
+        }
+        if unsafe { GetFocus() } != self.filter_edit && !crate::isolated() {
+            return None;
+        }
+        let p = self.active;
+        let tab = self.a11y_tab(p)?;
+        let row = self.a11y_key(p, tab.cursor);
+        Some(Focus { pane: p, row, vi: tab.cursor, selected: row.is_some() && tab.is_selected(tab.cursor) })
+    }
+
+    fn a11y_selected(&self, k: RowKey, hint: usize) -> Option<bool> {
+        let (tab, vi) = self.a11y_find(k, hint)?;
+        Some(tab.is_selected(vi))
+    }
+
+    /// 칸 p에서 고른 줄들 (보이는 순서)
+    fn a11y_selection(&self, p: usize) -> Option<Vec<(RowKey, usize)>> {
+        let tab = self.a11y_tab(p)?;
+        if tab.loc == Location::Start {
+            return Some(Vec::new());
+        }
+        Some((0..tab.view.len()).filter(|&vi| tab.is_selected(vi)).filter_map(|vi| Some((self.a11y_key(p, vi)?, vi))).collect())
+    }
+
+    /// 화면 읽기 프로그램이 시킨 고르기·포커스 옮기기. 그 줄이 사라졌으면 false
+    fn a11y_act(&mut self, k: RowKey, hint: usize, act: Act) -> bool {
+        let Some(vi) = self.a11y_find(k, hint).map(|(_, vi)| vi) else { return false };
+        if matches!(act, Act::Focus) {
+            self.activate_pane(k.pane);
+        }
+        let tab = self.panes[k.pane].tab_mut();
+        match act {
+            Act::Select => tab.select_only(vi),
+            Act::Add if !tab.is_selected(vi) => tab.toggle(vi),
+            Act::Remove if tab.is_selected(vi) => tab.toggle(vi),
+            Act::Add | Act::Remove => {}
+            // 고른 것은 그대로 두고 커서만 옮긴다 (Ctrl+화살표와 같다)
+            Act::Focus => tab.move_cursor(vi, false, true),
+        }
+        self.ensure_visible(k.pane);
+        self.invalidate();
+        true
+    }
+
     /// 화면 자리(픽셀)에 있는 것: 줄, 아니면 그 칸의 목록
     fn a11y_at(&self, x: f64, y: f64) -> Option<(usize, Option<(RowKey, usize)>)> {
         let mut pt = POINT { x: x as i32, y: y as i32 };
@@ -248,14 +355,19 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
         }
     }
 
+    /// 창이 키보드를 쥐고 있을 때 그 안의 어느 요소에 있는지
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-        none()
+        match with_app(|a| a.a11y_focus()).flatten() {
+            Some(Focus { row: Some(key), vi, .. }) => Ok(Row::new(self.hwnd, key, vi).into()),
+            Some(f) => Ok(List { hwnd: self.hwnd, pane: f.pane }.into()),
+            None => none(),
+        }
     }
 }
 
 // ---------- 칸의 파일 목록 ----------
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, Agile = false)]
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, ISelectionProvider, Agile = false)]
 struct List {
     hwnd: HWND,
     pane: usize,
@@ -275,13 +387,15 @@ impl IRawElementProviderSimple_Impl for List_Impl {
         Ok(OPTIONS)
     }
 
-    fn GetPatternProvider(&self, _pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-        none()
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        if pattern == UIA_SelectionPatternId { Ok(self.to_interface::<ISelectionProvider>().into()) } else { none() }
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match property {
             UIA_ControlTypePropertyId => UIA_ListControlTypeId.0.into(),
+            // 줄이 없는 목록(빈 폴더)에서는 목록이 키보드 자리다
+            UIA_HasKeyboardFocusPropertyId => with_app(|a| a.a11y_focus()).flatten().is_some_and(|f| f.pane == self.pane && f.row.is_none()).into(),
             UIA_NamePropertyId => match ask(|a| a.a11y_list_name(self.pane)) {
                 Some(name) => name.as_str().into(),
                 None => return gone(),
@@ -336,9 +450,35 @@ impl IRawElementProviderFragment_Impl for List_Impl {
     }
 }
 
+impl ISelectionProvider_Impl for List_Impl {
+    fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
+        let Some(rows) = ask(|a| a.a11y_selection(self.pane)) else { return gone() };
+        unsafe {
+            let sa = SafeArrayCreateVector(VT_UNKNOWN, 0, rows.len() as u32);
+            if sa.is_null() {
+                return Err(E_OUTOFMEMORY.into());
+            }
+            for (i, (key, vi)) in rows.into_iter().enumerate() {
+                let el: IRawElementProviderSimple = Row::new(self.hwnd, key, vi).into();
+                // 넣을 때 배열이 요소를 하나 더 쥔다 (AddRef)
+                SafeArrayPutElement(sa, &(i as i32), el.as_raw())?;
+            }
+            Ok(sa)
+        }
+    }
+
+    fn CanSelectMultiple(&self) -> Result<BOOL> {
+        Ok(true.into())
+    }
+
+    fn IsSelectionRequired(&self) -> Result<BOOL> {
+        Ok(false.into())
+    }
+}
+
 // ---------- 파일 줄 ----------
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, Agile = false)]
+#[implement(IRawElementProviderSimple, IRawElementProviderFragment, ISelectionItemProvider, Agile = false)]
 struct Row {
     hwnd: HWND,
     key: RowKey,
@@ -353,6 +493,15 @@ impl Row {
 }
 
 impl Row_Impl {
+    fn act(&self, act: Act) -> Result<()> {
+        if with_app(|a| a.a11y_act(self.key, self.hint, act)) != Some(true) {
+            return gone();
+        }
+        // 미뤄 둔 일을 하고, 옮겨 간 키보드 자리를 알린다
+        crate::run_deferred(self.hwnd);
+        Ok(())
+    }
+
     fn info(&self) -> Result<RowInfo> {
         match ask(|a| a.a11y_row(self.key, self.hint)) {
             Some(info) => Ok(info),
@@ -366,13 +515,14 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
         Ok(OPTIONS)
     }
 
-    fn GetPatternProvider(&self, _pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
-        none()
+    fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
+        if pattern == UIA_SelectionItemPatternId { Ok(self.to_interface::<ISelectionItemProvider>().into()) } else { none() }
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match property {
             UIA_ControlTypePropertyId => UIA_ListItemControlTypeId.0.into(),
+            UIA_HasKeyboardFocusPropertyId => with_app(|a| a.a11y_focus()).flatten().is_some_and(|f| f.row == Some(self.key)).into(),
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId | UIA_IsEnabledPropertyId | UIA_IsKeyboardFocusablePropertyId => true.into(),
             UIA_NamePropertyId => self.info()?.name.as_str().into(),
             UIA_IsOffscreenPropertyId => self.info()?.offscreen.into(),
@@ -418,8 +568,9 @@ impl IRawElementProviderFragment_Impl for Row_Impl {
         Ok(std::ptr::null_mut())
     }
 
+    /// 화면 읽기 프로그램이 이 줄로 가라고 한다: 그 칸을 지금 칸으로 하고 커서를 옮긴다
     fn SetFocus(&self) -> Result<()> {
-        Ok(())
+        self.act(Act::Focus)
     }
 
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
@@ -427,10 +578,55 @@ impl IRawElementProviderFragment_Impl for Row_Impl {
     }
 }
 
+impl ISelectionItemProvider_Impl for Row_Impl {
+    fn Select(&self) -> Result<()> {
+        self.act(Act::Select)
+    }
+
+    fn AddToSelection(&self) -> Result<()> {
+        self.act(Act::Add)
+    }
+
+    fn RemoveFromSelection(&self) -> Result<()> {
+        self.act(Act::Remove)
+    }
+
+    fn IsSelected(&self) -> Result<BOOL> {
+        match ask(|a| a.a11y_selected(self.key, self.hint)) {
+            Some(v) => Ok(v.into()),
+            None => gone(),
+        }
+    }
+
+    fn SelectionContainer(&self) -> Result<IRawElementProviderSimple> {
+        Ok(List { hwnd: self.hwnd, pane: self.key.pane }.into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::listing::{Entry, Kind};
+
+    /// 다른 줄로 가면 포커스가 옮겨 갔다고, 같은 줄에서 고르기만 바뀌면 그것만 알린다. 정렬로 자리만 바뀐 줄은 알리지 않는다
+    #[test]
+    fn only_real_moves_are_announced() {
+        let key = |entry| RowKey { pane: 0, tab: 1, generation: 1, entry };
+        let at = |entry, vi, selected| Focus { pane: 0, row: Some(key(entry)), vi, selected };
+        assert_eq!(what_changed(None, at(0, 0, false)), Some(UIA_AutomationFocusChangedEventId), "the window got the keyboard");
+        assert_eq!(what_changed(Some(at(0, 0, true)), at(1, 1, true)), Some(UIA_AutomationFocusChangedEventId));
+        assert_eq!(what_changed(Some(at(0, 0, true)), at(0, 5, true)), None, "same file, new place after a sort");
+        assert_eq!(what_changed(Some(at(0, 0, false)), at(0, 0, true)), Some(UIA_SelectionItem_ElementAddedToSelectionEventId));
+        assert_eq!(what_changed(Some(at(0, 0, true)), at(0, 0, false)), Some(UIA_SelectionItem_ElementRemovedFromSelectionEventId));
+        // 다른 칸의 줄, 다시 읽은 목록의 줄은 다른 줄이다
+        assert_eq!(what_changed(Some(at(0, 0, true)), Focus { pane: 1, ..at(0, 0, true) }), Some(UIA_AutomationFocusChangedEventId));
+        let reloaded = Focus { row: Some(RowKey { generation: 2, ..key(0) }), ..at(0, 0, true) };
+        assert_eq!(what_changed(Some(at(0, 0, true)), reloaded), Some(UIA_AutomationFocusChangedEventId));
+        // 빈 폴더: 목록이 키보드 자리다
+        let empty = Focus { pane: 0, row: None, vi: 0, selected: false };
+        assert_eq!(what_changed(Some(at(0, 0, true)), empty), Some(UIA_AutomationFocusChangedEventId));
+        assert_eq!(what_changed(Some(empty), empty), None);
+    }
 
     /// 줄은 정렬이 바뀌어도 같은 파일을 가리키고, 필터로 가려지면 없는 줄이 된다
     #[test]

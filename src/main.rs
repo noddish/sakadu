@@ -97,12 +97,14 @@ pub fn run_deferred(hwnd: HWND) {
     loop {
         let actions = with_app(|a| std::mem::take(&mut a.pending)).unwrap_or_default();
         if actions.is_empty() {
-            return;
+            break;
         }
         for act in actions {
             app::execute(hwnd, act);
         }
     }
+    // 키보드 자리가 다른 줄로 옮겨 갔으면 화면 읽기 프로그램에 알린다 (묻는 프로그램이 없으면 아무것도 하지 않는다)
+    app::a11y::sync(hwnd);
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
