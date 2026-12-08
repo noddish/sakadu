@@ -241,7 +241,7 @@ impl App {
                     TopSel::Pin(i) => Side::Pin(i),
                     TopSel::Computer => Side::Computer,
                 };
-                self.side_open(side, ctrl);
+                self.side_click_open(side, ctrl);
                 return true;
             }
             (VK_F2, TopSel::Pin(i)) => {
@@ -817,7 +817,7 @@ impl App {
             },
             VK_RETURN => {
                 if let Some(row) = rows.get(s) {
-                    self.fav_open_row(*row, ctrl);
+                    self.side_click_open(Side::Fav(*row), ctrl);
                 }
                 return true;
             }
@@ -931,13 +931,13 @@ impl App {
             Drag::FavPress { row, .. } => {
                 self.drag = Drag::None;
                 self.release_capture();
-                self.fav_open_row(row, ctrl);
+                self.side_click_open(Side::Fav(row), ctrl);
             }
             // 고정한 줄: 그대로 떼면 열고, 끌었으면 놓은 자리로 옮긴다
             Drag::PinPress { index, .. } => {
                 self.drag = Drag::None;
                 self.release_capture();
-                self.pin_open(index, ctrl);
+                self.side_click_open(Side::Pin(index), ctrl);
             }
             // 끌어서 놓았다: 보이던 빈자리 그대로 옮긴다 (side_flow.rs). 카드는 놓은 자리로 미끄러져 들어간다
             Drag::PinMove { .. } | Drag::FavMove { .. } => {
