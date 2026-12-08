@@ -7,7 +7,7 @@
 - Windows 디자인 값: `docs/design-rules.md`, `docs/sakadu-style-sheet.md`.
 - 새 맥 앱은 `mac-app/`(Swift 화면 + Rust 연결부)에 있다. 빌드·확인은 `mac-app/README.md`.
 - `src/mac/`은 예전 Rust 맥 시제품이다. 새 맥 앱에 화면 코드는 쓰지 않는다 (아래 Decisions).
-- 맥 전용 공용 엔진: 검색 색인 `src/search.rs`(+ `src/search/`), 디스크 목록 `src/disks.rs`. 새 맥 앱과 예전 시제품이 함께 쓴다.
+- 맥 전용 공용 엔진: 검색 색인 `src/search.rs`(+ `src/search/`), 디스크 목록 `src/disks.rs`, 폴더 감시 `src/watch.rs`, 파일 작업 `src/jobs.rs`(+ 창구 `src/jobs/desk.rs`). 새 맥 앱과 예전 시제품이 함께 쓴다.
 
 ## Decisions
 
@@ -54,7 +54,21 @@
 - 언제 훑나: 처음 `⌘F`를 누를 때. 그때 `search.txt`에 `on=1`을 적어, 다음 실행부터는 시작할 때 미리 훑는다 (예전 시제품의 "검색 켜기"와 같은 값). 끄는 곳은 설정 창을 만들 때 둔다.
 - 확인: `--selftest`에 찾기 15개(임시 폴더만 훑는다: 홈을 훑으면 권한 창이 뜬다), `--snapshot … --search 검색어`.
 
+### 2026-12-08 맥 앱 폴더 감시·파일 작업 (`claude/mac-app-80dfad` 브랜치, 아직 push 안 함)
+
+- 예전 시제품의 엔진을 **복사하지 않고 공용 코드로 옮겼다**: 폴더 감시 `src/mac/watch.rs` → `src/watch.rs`, 파일 작업 실행 `src/mac/fileops.rs` → `src/jobs.rs`.
+  예전 시제품은 옮긴 것을 쓰고, 압축 파일에서 꺼내기만 제 엔진(`src/mac/archive.rs`)으로 한다 (`src/mac/fileops.rs`는 얇은 감싸개).
+- 공용 코드의 맥 의존성: `objc2`, `objc2-foundation`이 맥에서 늘 쓰는 의존성이 됐다 (휴지통으로 보내기·복사, NSFileManager. 원래 받던 것이라 새로 받는 것은 없다).
+- 알림 문구·고를 이름·되돌리기 기록은 공용 창구 `sakadu::jobs::desk::Desk`가 정한다 (예전 시제품 `on_op_done`·`finish_batch`와 같은 말). 화면은 뒷줄 하나에서 하나씩 부른다.
+  예전 시제품은 아직 제 처리(`src/mac/app.rs`)를 쓴다: 공용 창구로 바꾸는 것은 남은 일.
+- 시험 장치: `jobs::testing::enable()`을 켜면 휴지통 대신 임시 폴더 안의 가짜 휴지통으로 보내고, 임시 폴더 밖을 건드리려 하면 멈춘다.
+  공용 코드의 시험에서는 늘 켜져 있고, 예전 시제품의 시험(감싸개)과 앱의 `--selftest`(`sakadu_jobs_testing`)가 켠다. 앱 시험은 사용자 클립보드 대신 따로 둔 클립보드를 쓴다.
+- 감시: 모든 칸의 모든 탭이 연 폴더를 본다. 읽기 전에 그 폴더의 감시가 걸리기를 기다린다 (`sakadu_watch_wait`). 이름을 고치는 동안 바뀌면 끝난 뒤에 읽는다.
+- 단축키: 새 폴더 `⇧⌘N`, 이름 바꾸기 `Return` (Finder와 같다), 휴지통 `⌘⌫`, 복사 `⌘C`, 붙여넣기 `⌘V`, 여기로 옮기기 `⌥⌘V`, 되돌리기 `⌘Z`.
+  `⌘X` 오려두기는 두지 않았다 (Finder처럼 `⌥⌘V`로 옮긴다).
+- 탭 줄: 첫 탭을 칸 왼쪽·위 끝에 붙였다 (사용자 결정: 시안의 탭 옆·위 회색 띠가 거슬린다).
+
 ### 남은 일
 
-- 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (폴더 감시·파일 작업 엔진 옮기기, 작업 공간 저장 …).
+- 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (압축 파일 엔진 옮기기, 작업 공간 저장 …).
 - 시안과 맥 앱을 GitHub에 올릴지(push/PR)는 사용자가 아직 정하지 않았다.

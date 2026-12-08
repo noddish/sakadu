@@ -1,4 +1,3 @@
-| `Sources/Sakadu/Search.swift` | 찾기: 도구 막대 입력 칸, 사이드바 자리의 결과, Rust 색인과 잇기 |
 # 사카두 맥 앱
 
 맥 버전 사카두. 화면은 Swift(AppKit)로 새로 만들고, 속 기능은 Windows판과 같은 Rust 공용 코드(`src/lib.rs`)를 쓴다.
@@ -12,7 +11,8 @@ Swift 화면 (mac-app/Sources/Sakadu)      AppKit: 창, 사이드바, 칸·탭, 
 Rust 연결부 (mac-app/bridge)             얇은 C 연결부. 규칙을 새로 두지 않고 잇기만 한다
         │
 Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공간·즐겨찾기 저장 형식, 검색어 규칙 …
-                                         맥 전용 엔진: 검색 색인(src/search.rs), 디스크 목록(src/disks.rs)
+                                         맥 전용 엔진: 검색 색인(src/search.rs), 디스크 목록(src/disks.rs),
+                                         폴더 감시(src/watch.rs), 파일 작업(src/jobs.rs, 창구 src/jobs/desk.rs)
 ```
 
 - 폴더 항목은 Rust 메모리에 둔 채 Swift가 보이는 줄만 빌려 읽는다 (큰 폴더도 복사하지 않는다).
@@ -28,6 +28,8 @@ Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공�
 | `Sources/Sakadu/MainWindow.swift` | 창, 도구 막대, 화면 나누기 |
 | `Sources/Sakadu/Sidebar.swift` | 작업 공간 메뉴와 사이드바 구역 |
 | `Sources/Sakadu/Pane.swift` | 칸 하나: 이어진 탭, 목록, 경로 막대, 보기 조절바, 훑어보기 |
+| `Sources/Sakadu/Search.swift` | 찾기: 도구 막대 입력 칸, 사이드바 자리의 결과, Rust 색인과 잇기 |
+| `Sources/Sakadu/FileOps.swift` | 파일 작업: 창구(Rust)와 잇기, 이름 고치기 칸, 알림, 클립보드 |
 | `Sources/Sakadu/App.swift` | 시작, 메뉴 막대, 확인용 `--snapshot`·`--selftest` |
 | `Info.plist` | 앱 묶음 정보 (판 번호는 Cargo.toml에서 넣는다) |
 | `scripts/build.sh` | Rust → Swift → `Sakadu.app` 묶기, 애드혹 서명 |
@@ -49,7 +51,8 @@ mac-app/scripts/build.sh debug --open
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest
 ```
 
-실제 창에서 이동·탭·정렬·아이콘 보기·Space 훑어보기·화면 나누기를 해 보고 결과를 찍는다.
+실제 창에서 이동·탭·정렬·아이콘 보기·Space 훑어보기·화면 나누기·폴더 감시·파일 작업·찾기를 해 보고 결과를 찍는다.
+파일 작업 시험은 임시 폴더에서만 하고, 진짜 휴지통 대신 가짜 휴지통, 사용자 클립보드 대신 따로 둔 클립보드를 쓴다.
 
 ```bash
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot shot.png --layout 2 --stop 3 --dark --select
@@ -63,6 +66,7 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --sear
 ```
 
 찾기를 연 모습. 임시 폴더에 시험 파일을 만들어 그 폴더만 훑는다 (`--search-root 폴더`로 바꿀 수 있다. 빈 검색어면 안내 글).
+`--rename`은 첫 줄의 이름 고치기 칸을, `--note 말`은 알림을 띄운 모습이다.
 
 ## 지금 되는 것 (첫 단계)
 
@@ -83,9 +87,21 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --sear
 - 처음 `⌘F`를 누를 때 훑기 시작하고, 그 뒤로는 앱을 켤 때 미리 훑는다 (`search.txt`에 `on=1`로 적는다. 예전 맥 시제품과 같은 파일)
 - 데스크탑·문서·다운로드는 맨 나중에 하나씩 읽는다: 맥이 접근을 물으면 그동안에도 다른 곳은 찾을 수 있다
 
+## 폴더 감시와 파일 작업
+
+- 탭에 열린 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 목록이 저절로 다시 읽힌다 (kqueue). 숨은 탭은 고를 때 읽는다.
+  하위 폴더 안의 일과 파일 내용만 바뀐 것은 따라가지 않는다 (`⌘R` 다시 읽기)
+- 새 폴더 `⇧⌘N` (만들고 바로 이름 고치기), 이름 바꾸기 `Return` (파일은 확장자 앞까지 골라 둔다. `Esc`는 그만두기),
+  휴지통으로 이동 `⌘⌫`, 복사 `⌘C`, 붙여넣기 `⌘V`, 여기로 옮기기 `⌥⌘V`, 되돌리기 `⌘Z`
+- 덮어쓰지 않는다: 같은 이름이 있으면 번호를 붙인다 (`사진 2`). 지우기는 휴지통으로만 보낸다
+- 실행 직전에 목록에서 본 그 항목인지(파일 번호) 다시 본다. 다른 디스크로 옮기면 복사하고 견줘 본 뒤 원본을 휴지통으로 보낸다
+- 결과는 칸 아래쪽 알림으로 알린다. 알림 문구와 되돌리기 규칙은 공용 창구(`src/jobs/desk.rs`)가 정한다 (예전 맥 시제품과 같은 말)
+
 ## 다음 단계
 
-- 폴더 감시(kqueue)·압축 파일 안 보기·파일 작업(복사·이동·휴지통·되돌리기)도 찾기 색인처럼 공용 코드로 옮기기
+- 압축 파일 안 보기를 공용 코드로 옮기기 (그 뒤 압축 파일에서 꺼내기)
+- 파일 작업 더하기: 복제 `⌘D`, 끌어 놓기, 우클릭 메뉴, 오래 걸리는 복사의 진행 표시와 그만두기
+- 예전 맥 시제품의 알림·되돌리기 처리(`src/mac/app.rs`)를 공용 창구로 바꾸기
 - 찾기 더하기: 지금 폴더로 좁히기, 읽지 못한 폴더(권한) 알리기, 설정 창의 찾을 곳
 - 작업 공간 저장(지금 화면 따라가기), 세션 복원, 즐겨찾기 편집
 - 명령 메뉴 `⌘K`(초성 검색), 옆 칸 미리 보기 카드, 설정 창, 우클릭 메뉴, 끌어 놓기
