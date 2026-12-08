@@ -33,6 +33,8 @@ pub struct Request {
     pub px: u32,
     /// 썸네일만 (문서·동영상 미리 보기): 썸네일이 없으면 큰 아이콘을 주지 않고 실패로 알린다
     pub only_thumb: bool,
+    /// PDF의 이 쪽(0부터)을 긴 변 px로 그린다 (훑어보기의 PDF). None이면 파일에 맞는 썸네일
+    pub page: Option<u32>,
 }
 
 pub struct Image {
@@ -83,7 +85,11 @@ fn worker() {
                 q = WAKE.wait(q).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let (w, h, pixels) = render(&req.path, req.px, req.only_thumb).unwrap_or_default();
+        let made = match req.page {
+            Some(page) => pdf_page_image(&req.path, req.px, page),
+            None => render(&req.path, req.px, req.only_thumb),
+        };
+        let (w, h, pixels) = made.unwrap_or_default();
         shell::post_box(owner.get(), WM_APP_THUMB, Box::new(Image { key: req.key, w, h, pixels }));
     }
 }
@@ -267,7 +273,7 @@ fn psd_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
 fn ai_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let head = read_head(path, 1024)?;
     let pdf = head.windows(5).any(|w| w == b"%PDF-");
-    pdf.then(|| pdf_page_image(path, px)).flatten().or_else(|| xmp_thumbnail(path, px))
+    pdf.then(|| pdf_page_image(path, px, 0)).flatten().or_else(|| xmp_thumbnail(path, px))
 }
 
 /// 파일 앞부분 (n바이트까지)
@@ -278,53 +284,91 @@ fn read_head(path: &str, n: usize) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// PDF 첫 장을 다른 프로세스에서 그릴 때 이 실행 파일에 넘기는 인자: `sakadu.exe --pdf-page <px> <원본> <결과.png>`
-pub const PDF_ARG: &str = "--pdf-page";
+/// PDF를 다른 프로세스에서 다룰 때 이 실행 파일에 넘기는 인자:
+/// `sakadu.exe --pdf-page <px> <원본> <결과.png> [쪽]` (쪽은 0부터, 없으면 첫 장), `sakadu.exe --pdf-info <원본> <결과.txt>`
+const PDF_ARG: &str = "--pdf-page";
+const PDF_INFO_ARG: &str = "--pdf-info";
+/// 쪽 크기를 읽는 상한. 이보다 많으면 앞쪽만 보인다
+const PDF_PAGES_MAX: u32 = 5000;
 
-/// PDF의 첫 장을 긴 변 px로 그린다. Windows의 PDF 그리기(Windows.Data.Pdf)를 Direct2D와 한 프로세스에서 함께 쓰면
+/// PDF의 한 쪽(0부터)을 긴 변 px로 그린다. Windows의 PDF 그리기(Windows.Data.Pdf)를 Direct2D와 한 프로세스에서 함께 쓰면
 /// 프로세스가 끝날 때 죽는다(시험에서 늘 그랬다). 그래서 이 실행 파일을 PDF만 그리는 짧은 프로세스로 한 번 더 띄워
-/// 그린 PNG를 받는다. 15초가 넘으면 끝낸다
-fn pdf_page_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(1);
-    let out = std::env::temp_dir().join(format!("sakadu-pdf-{}-{}.png", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut cmd = pdf_command(path, px, &out)?;
-    let done = run_hidden(&mut cmd, std::time::Duration::from_secs(15));
-    let r = done.then(|| image_file(&out.to_string_lossy(), px)).flatten();
+/// 그린 PNG를 받는다
+fn pdf_page_image(path: &str, px: u32, page: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let out = pdf_temp("png");
+    let args = [PDF_ARG.to_string(), px.to_string(), path.to_string(), out.display().to_string(), page.to_string()];
+    let r = run_pdf_job(&args).then(|| image_file(&out.to_string_lossy(), px)).flatten();
     let _ = std::fs::remove_file(&out);
     r
 }
 
+/// PDF 쪽마다의 가로×세로 (DIP, 돌림을 반영한 것). 열지 못하면(암호 등) None. 쪽이 아주 많으면 앞의 PDF_PAGES_MAX쪽까지
+pub fn pdf_pages(path: &str) -> Option<Vec<(f32, f32)>> {
+    let out = pdf_temp("txt");
+    let args = [PDF_INFO_ARG.to_string(), path.to_string(), out.display().to_string()];
+    let r = run_pdf_job(&args).then(|| std::fs::read_to_string(&out).ok()).flatten().map(|s| parse_pdf_pages(&s));
+    let _ = std::fs::remove_file(&out);
+    r.filter(|p| !p.is_empty())
+}
+
+/// --pdf-info가 쓴 "가로 세로" 줄들. 숫자가 아니거나 0 이하인 줄은 건너뛴다
+fn parse_pdf_pages(s: &str) -> Vec<(f32, f32)> {
+    s.lines()
+        .filter_map(|l| {
+            let (w, h) = l.split_once(' ')?;
+            let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+        })
+        .collect()
+}
+
+/// PDF 프로세스가 결과를 쓸 임시 파일 (이 프로세스 안에서 겹치지 않게 번호를 붙인다)
+fn pdf_temp(ext: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    std::env::temp_dir().join(format!("sakadu-pdf-{}-{}.{ext}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// 이 실행 파일을 PDF 일만 하는 짧은 프로세스로 띄워 끝나기를 기다린다. 15초가 넘으면 끝낸다
+fn run_pdf_job(args: &[String]) -> bool {
+    pdf_command(args).is_some_and(|mut c| run_hidden(&mut c, std::time::Duration::from_secs(15)))
+}
+
 #[cfg(not(test))]
-fn pdf_command(path: &str, px: u32, out: &std::path::Path) -> Option<std::process::Command> {
+fn pdf_command(args: &[String]) -> Option<std::process::Command> {
     let mut c = std::process::Command::new(std::env::current_exe().ok()?);
-    c.arg(PDF_ARG).arg(px.to_string()).arg(path).arg(out);
+    c.args(args);
     Some(c)
 }
 
-/// 시험에서는 시험 실행 파일의 pdf_child 시험을 PDF 그리는 프로세스로 띄운다 (인자 대신 환경 변수로 넘긴다)
+/// 시험에서는 시험 실행 파일의 pdf_child 시험을 PDF 프로세스로 띄운다 (인자 대신 환경 변수로 넘긴다)
 #[cfg(test)]
-fn pdf_command(path: &str, px: u32, out: &std::path::Path) -> Option<std::process::Command> {
+fn pdf_command(args: &[String]) -> Option<std::process::Command> {
     let mut c = std::process::Command::new(std::env::current_exe().ok()?);
     c.args(["--exact", "thumbs::tests::pdf_child", "--nocapture", "--test-threads=1"]);
-    c.env("SAKADU_PDF_CHILD", format!("{px}\n{path}\n{}", out.display()));
+    c.env("SAKADU_PDF_CHILD", args.join("\n"));
     Some(c)
 }
 
-/// 이 실행 파일이 PDF를 그리는 프로세스로 떴으면 그려서 쓰고 바로 끝낸다 (main이 맨 처음 부른다). 아니면 돌아온다
+/// 이 실행 파일이 PDF 프로세스로 떴으면 일을 하고 바로 끝낸다 (main이 맨 처음 부른다). 아니면 돌아온다
 pub fn run_pdf_child() {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    if args.len() != 4 || args[0].to_str() != Some(PDF_ARG) {
-        return;
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if args.first().is_some_and(|a| a == PDF_ARG || a == PDF_INFO_ARG) {
+        end_now(pdf_child(&args));
     }
-    let px = args[1].to_str().and_then(|s| s.parse().ok());
-    end_now(px.is_some_and(|px| pdf_child(&args[2].to_string_lossy(), px, std::path::Path::new(&args[3]))));
 }
 
-/// PDF 그리는 프로세스의 일: 그린 PNG를 out에 쓴다
-fn pdf_child(path: &str, px: u32, out: &std::path::Path) -> bool {
+/// PDF 프로세스의 일: 한 쪽을 그린 PNG를 쓰거나(--pdf-page), 쪽마다의 크기를 한 줄씩 쓴다(--pdf-info)
+fn pdf_child(args: &[String]) -> bool {
     let _com = shell::ComInit::mta();
-    pdf_page_png(path, px).is_some_and(|png| std::fs::write(out, png).is_ok())
+    match args {
+        [a, px, src, out, page @ ..] if a == PDF_ARG && page.len() <= 1 => {
+            let (Ok(px), Ok(page)) = (px.parse(), page.first().map_or(Ok(0), |p| p.parse())) else { return false };
+            pdf_page_png(src, px, page).is_some_and(|png| std::fs::write(out, png).is_ok())
+        }
+        [a, src, out] if a == PDF_INFO_ARG => pdf_page_sizes(src).is_some_and(|s| std::fs::write(out, s).is_ok()),
+        _ => false,
+    }
 }
 
 /// 정리 없이 바로 끝낸다 (PDF 그리기가 남긴 것을 정리하다 죽지 않게)
@@ -336,15 +380,30 @@ fn end_now(ok: bool) -> ! {
     std::process::exit(if ok { 0 } else { 1 })
 }
 
-/// PDF 첫 장을 긴 변 px로 그린 PNG (Windows.Data.Pdf, 흰 바탕). WinRT 비동기 호출을 기다리므로 다중 스레드 아파트에서 부른다
-fn pdf_page_png(path: &str, px: u32) -> Option<Vec<u8>> {
-    use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
-    use windows::Storage::StorageFile;
+/// PDF 문서를 연다 (Windows.Data.Pdf). WinRT 비동기 호출을 기다리므로 다중 스레드 아파트에서 부른다
+fn pdf_open(path: &str) -> Option<windows::Data::Pdf::PdfDocument> {
+    let file = windows::Storage::StorageFile::GetFileFromPathAsync(&HSTRING::from(path)).ok()?.join().ok()?;
+    windows::Data::Pdf::PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()
+}
+
+/// 쪽마다 "가로 세로" 한 줄 (DIP)
+fn pdf_page_sizes(path: &str) -> Option<String> {
+    let doc = pdf_open(path)?;
+    let mut out = String::new();
+    for i in 0..doc.PageCount().ok()?.min(PDF_PAGES_MAX) {
+        let size = doc.GetPage(i).ok()?.Size().ok()?;
+        out.push_str(&format!("{} {}\n", size.Width, size.Height));
+    }
+    Some(out)
+}
+
+/// PDF의 한 쪽(0부터)을 긴 변 px로 그린 PNG (흰 바탕)
+fn pdf_page_png(path: &str, px: u32, page: u32) -> Option<Vec<u8>> {
+    use windows::Data::Pdf::PdfPageRenderOptions;
     use windows::Storage::Streams::InMemoryRandomAccessStream;
     use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path)).ok()?.join().ok()?;
-    let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?;
-    let page = doc.GetPage(0).ok()?;
+    let doc = pdf_open(path)?;
+    let page = doc.GetPage(page).ok()?;
     let size = page.Size().ok()?;
     let opts = PdfPageRenderOptions::new().ok()?;
     if size.Width >= size.Height {
@@ -706,15 +765,19 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// 200×100pt 한 장에 파란 사각형 하나인 PDF (xref 자리를 맞춰 만든다)
+    /// 200×100pt 한 장에 파란 사각형 하나인 PDF
     fn tiny_pdf() -> Vec<u8> {
-        let content = "0 0.4 0.9 rg 0 0 200 100 re f";
-        let objs = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_string(),
-            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        ];
+        pdf_of(&[(200, 100, "0 0.4 0.9 rg 0 0 200 100 re f")])
+    }
+
+    /// 쪽마다 (가로, 세로 pt, 그리기 명령)인 PDF (xref 자리를 맞춰 만든다)
+    fn pdf_of(pages: &[(u32, u32, &str)]) -> Vec<u8> {
+        let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
+        let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len())];
+        for (i, (w, h, content)) in pages.iter().enumerate() {
+            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents {} 0 R >>", 4 + i * 2));
+            objs.push(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()));
+        }
         let mut out = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {
@@ -747,6 +810,35 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// 훑어보기의 PDF: 쪽마다 크기를 읽고(가로 장 다음 세로 장), 둘째 쪽만 따로 그린다. PDF가 아니면 둘 다 없다
+    #[test]
+    fn reads_page_sizes_and_draws_any_page_of_a_pdf() {
+        let _com = shell::ComInit::sta();
+        let d = temp_dir("pdf-pages");
+        let f = d.join("두 쪽.pdf");
+        std::fs::write(&f, pdf_of(&[(200, 100, "0 0.4 0.9 rg 0 0 200 100 re f"), (100, 200, "0.9 0.1 0.1 rg 0 0 100 200 re f")])).unwrap();
+        let path = f.to_string_lossy();
+        let sizes = pdf_pages(&path).expect("page sizes");
+        assert_eq!(sizes.len(), 2);
+        assert!(sizes[0].0 > sizes[0].1 && sizes[1].0 < sizes[1].1, "landscape then portrait: {sizes:?}");
+        assert!((sizes[0].0 / sizes[0].1 - 2.0).abs() < 0.01, "{sizes:?}");
+        let (w, h, px) = pdf_page_image(&path, 96, 1).expect("second page");
+        assert_eq!((w, h), (48, 96));
+        let mid = ((h / 2 * w + w / 2) * 4) as usize;
+        assert!(px[mid + 2] > 150 && px[mid] < 60, "red fill (BGRA): {:?}", &px[mid..mid + 4]);
+        assert!(pdf_page_image(&path, 96, 2).is_none(), "no third page");
+        let not_pdf = d.join("가짜.pdf");
+        std::fs::write(&not_pdf, b"hello").unwrap();
+        assert!(pdf_pages(&not_pdf.to_string_lossy()).is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn parses_page_size_lines() {
+        assert_eq!(parse_pdf_pages("595.5 842\n960 540\n"), vec![(595.5, 842.0), (960.0, 540.0)]);
+        assert_eq!(parse_pdf_pages("0 842\nNaN 1\nabc\n100 200"), vec![(100.0, 200.0)]);
+    }
+
     /// 포토샵 파일: 합친 그림을 그대로 (4×2, 왼쪽 반 빨강·오른쪽 반 파랑, 압축 없는 RGB). 깨진 파일은 썸네일만 달라면 실패
     #[test]
     fn renders_the_merged_image_of_a_photoshop_file() {
@@ -774,13 +866,12 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// PDF를 그리는 프로세스 노릇. 위 시험이 이 시험 실행 파일을 다시 띄울 때만(환경 변수로 일을 받았을 때만) 일한다
+    /// PDF 프로세스 노릇. 위 시험이 이 시험 실행 파일을 다시 띄울 때만(환경 변수로 인자를 받았을 때만) 일한다
     #[test]
     fn pdf_child() {
         let Ok(job) = std::env::var("SAKADU_PDF_CHILD") else { return };
-        let mut it = job.lines();
-        let (px, path, out) = (it.next().and_then(|s| s.parse().ok()), it.next(), it.next());
-        end_now(matches!((px, path, out), (Some(px), Some(path), Some(out)) if super::pdf_child(path, px, std::path::Path::new(out))));
+        let args: Vec<String> = job.lines().map(str::to_string).collect();
+        end_now(super::pdf_child(&args));
     }
 
     /// XMP 썸네일: base64를 풀고(엔티티로 적힌 줄바꿈은 건너뛴다) JPEG일 때만 준다

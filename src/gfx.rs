@@ -80,8 +80,9 @@ fn d2c(c: Color) -> D2D1_COLOR_F {
 
 /// 썸네일 비트맵 캐시 상한. 96 DIP 썸네일(150%에서 약 80KB)이 이 개수까지
 const MAX_THUMBS: usize = 360;
-/// 썸네일 캐시 픽셀 상한 (4바이트씩, 약 64MB). 아주 큰 아이콘(256 DIP)은 100%에서 250장쯤
-const MAX_THUMB_PIXELS: u64 = 16 * 1024 * 1024;
+/// 썸네일 캐시 픽셀 상한 (4바이트씩, 약 64MB). 아주 큰 아이콘(256 DIP)은 100%에서 250장쯤.
+/// 훑어보기의 PDF는 이 안에 들어갈 만큼만 미리 읽는다
+pub const MAX_THUMB_PIXELS: u64 = 16 * 1024 * 1024;
 /// 시스템 이미지 목록 아이콘을 비트맵으로 바꿔 둔 것의 상한 (16~32px라 1~4KB씩)
 const MAX_ICONS: usize = 2048;
 
@@ -771,6 +772,27 @@ impl Gfx {
         });
         self.clock += 1;
         self.thumbs.insert(key, (bmp, self.clock));
+        true
+    }
+
+    /// 그 키의 그림이 캐시에 있으면 방금 쓴 것으로 표시하고 true. 그리지는 않는다
+    /// (미리 만들어 둔 PDF 쪽이 다른 그림보다 먼저 밀려나지 않게)
+    pub fn keep_thumb(&mut self, key: &str) -> bool {
+        self.clock += 1;
+        let clock = self.clock;
+        self.thumbs.get_mut(key).map(|(_, used)| *used = clock).is_some()
+    }
+
+    /// 썸네일을 r에 꼭 맞게 늘이거나 줄여 그린다 (PDF 쪽: 비율이 같은 그림이라 맞추기만 한다). 캐시에 없으면 false
+    pub fn thumb_fill(&mut self, key: &str, r: R) -> bool {
+        self.clock += 1;
+        let clock = self.clock;
+        let Some((bmp, used)) = self.thumbs.get_mut(key) else { return false };
+        *used = clock;
+        let bmp = bmp.clone();
+        unsafe {
+            self.rt().DrawBitmap(&bmp, Some(&d2d(r)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
         true
     }
 
