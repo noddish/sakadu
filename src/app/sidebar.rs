@@ -14,6 +14,7 @@ use super::*;
 use crate::favorites::Row;
 use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, paint_rail_lifted, rail_geom, rail_image_rect};
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
+use sakadu::ui::start::{drive_used, paint_gauge};
 use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
 
 pub(super) use sakadu::ui::{BAR_W, SIDE_ROW_H, draw_pin, hover_fill, seg_on, seg_track, well};
@@ -23,6 +24,9 @@ const G_COLLAPSE_RIGHT: u16 = 0xE89F;
 const ROW_L: f32 = SP_S;
 /// 줄 안: 왼쪽 여백 → 16px 아이콘 → 간격 → 이름
 const ROW_PAD: f32 = SP_S;
+/// 늘 보이는 드라이브 줄의 용량 막대 (오른쪽 끝)
+const PLACE_GAUGE_W: f32 = 40.0;
+const PLACE_GAUGE_H: f32 = 4.0;
 const LABEL_L: f32 = SIDE_LABEL_L;
 /// 이름 바꾸기 상자: 줄(28)보다 위아래로 3씩 작다. 4면 13px 글자가 입력 상자 안에서 위아래가 빠듯하다 (단계 밖 값)
 const EDIT_INSET_Y: f32 = 3.0;
@@ -93,6 +97,8 @@ pub enum Side {
     /// 끌어 놓을 때의 '모든 공간' 쪽 (놓으면 즐겨찾기에 넣는다)
     FavEmpty,
     Computer,
+    /// 내 PC 아래에 늘 보이는 곳 (설정에서 고른 사용자 폴더·드라이브, side_places 번호) (#96)
+    Place(usize),
 }
 
 /// 가운데 목록의 한 자리 (스크롤 전, 목록 맨 위·왼쪽이 0인 좌표)
@@ -102,6 +108,7 @@ pub(super) enum Slot {
 }
 
 /// 드라이브 한 개
+#[derive(Clone)]
 pub(super) struct Drive {
     pub(super) name: String,
     pub(super) path: String,
@@ -115,11 +122,13 @@ pub struct Places {
     /// 시스템 이미지 목록의 "내 PC" 아이콘. 읽기 전이나 없으면 -1 (글리프로 대신)
     pub(super) computer_icon: i32,
     pub(super) drives: Vec<Drive>,
+    /// 내 PC의 주요 사용자 폴더와 그 설정 이름 (용량은 0)
+    pub(super) known: Vec<(&'static str, Drive)>,
 }
 
 impl Default for Places {
     fn default() -> Places {
-        Places { computer_icon: -1, drives: Vec::new() }
+        Places { computer_icon: -1, drives: Vec::new(), known: Vec::new() }
     }
 }
 
@@ -128,11 +137,10 @@ pub(super) fn spawn_places(hwnd: HWND) {
     let owner = shell::SendHwnd(hwnd);
     std::thread::spawn(move || {
         let _com = shell::ComInit::sta();
-        let drives = shell::list_drives()
-            .into_iter()
-            .map(|e| Drive { name: e.name_string(), path: e.target.as_deref().unwrap_or_default().to_string(), icon: e.icon, free: e.free, total: e.size })
-            .collect();
-        shell::post_box(owner.get(), crate::WM_APP_PLACES, Box::new(Places { computer_icon: shell::computer_icon(), drives }));
+        let drive = |e: crate::listing::Entry| Drive { name: e.name_string(), path: e.target.as_deref().unwrap_or_default().to_string(), icon: e.icon, free: e.free, total: e.size };
+        let drives = shell::list_drives().into_iter().map(drive).collect();
+        let known = shell::known_places().into_iter().map(|(k, e)| (k, drive(e))).collect();
+        shell::post_box(owner.get(), crate::WM_APP_PLACES, Box::new(Places { computer_icon: shell::computer_icon(), drives, known }));
     });
 }
 
@@ -304,14 +312,19 @@ impl App {
             out.push((row(y, HINT_H), Slot::Item(Side::PinEmpty)));
             y += HINT_H;
         }
-        // 아래쪽 '모든 공간': 구역 이름 줄, 내 PC, 즐겨찾기. 위쪽이 짧으면 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
+        // 아래쪽 '모든 공간': 구역 이름 줄, 내 PC와 늘 보이는 곳, 즐겨찾기. 위쪽이 짧으면 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
         let rows = self.favs.rows();
-        let common_h = SIDE_LABEL_H + SIDE_ROW_H * (rows.len() + 1) as f32 + 4.0;
+        let places = self.side_places().len();
+        let common_h = SIDE_LABEL_H + SIDE_ROW_H * (rows.len() + 1 + places) as f32 + 4.0;
         let mut y = side_common_top(y, common_h, self.side_list().h(), COMMON_GAP);
         out.push((row(y, SIDE_LABEL_H), Slot::Item(Side::CommonHead)));
         y += SIDE_LABEL_H;
         out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Computer)));
         y += SIDE_ROW_H;
+        for i in 0..places {
+            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Place(i))));
+            y += SIDE_ROW_H;
+        }
         for r in rows {
             out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Fav(r))));
             y += SIDE_ROW_H;
@@ -633,9 +646,20 @@ impl App {
         Some(if y >= head.t { Side::FavEmpty } else { Side::PinEmpty })
     }
 
-    /// 내 PC 줄의 위치
+    /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 설정에서 고른 사용자 폴더, 그다음 드라이브 (지금 없는 드라이브는 빠진다) (#96)
+    pub(super) fn side_places(&self) -> Vec<&Drive> {
+        let on = |key: &str| self.look.places.iter().any(|k| k.eq_ignore_ascii_case(key));
+        let known = self.places.known.iter().filter(|(k, _)| on(k)).map(|(_, d)| d);
+        known.chain(self.places.drives.iter().filter(|d| on(&d.path))).collect()
+    }
+
+    /// 내 PC·늘 보이는 곳 줄의 위치
     fn side_path(&self, s: Side) -> Option<Location> {
-        (s == Side::Computer).then_some(Location::Computer)
+        match s {
+            Side::Computer => Some(Location::Computer),
+            Side::Place(i) => self.side_places().get(i).map(|d| Location::Dir(util::normalize(&d.path))),
+            _ => None,
+        }
     }
 
     /// 사이드바 줄을 누르거나 Enter로 연다 (#97). 폴더가 이미 보이는 칸의 탭에 열려 있으면(설정) 새로 열지 않고 그 탭으로 가고,
@@ -656,7 +680,7 @@ impl App {
     /// 사이드바 줄이 여는 폴더 (파일·그룹 줄은 None: 파일은 실행하고 그룹은 접고 펼친다)
     fn side_target(&self, s: Side) -> Option<Location> {
         let f = match s {
-            Side::Computer => return Some(Location::Computer),
+            Side::Computer | Side::Place(_) => return self.side_path(s),
             Side::Pin(i) => self.pins().get(i)?,
             Side::Fav(Row::Item { group, index }) => self.favs.item(group, index)?,
             _ => return None,
@@ -715,7 +739,7 @@ impl App {
             Side::Fav(row) => self.fav_mouse_down(row, y, dbl),
             Side::FavEmpty | Side::PinEmpty | Side::CommonHead => {}
             Side::Pin(i) => self.pin_mouse_down(i, y),
-            Side::Computer => self.side_click_open(s, key_down(VK_CONTROL)),
+            Side::Computer | Side::Place(_) => self.side_click_open(s, key_down(VK_CONTROL)),
         }
     }
 
@@ -728,7 +752,7 @@ impl App {
         slots.into_iter().find(|(_, x)| matches!(x, Slot::Item(v) if *v == s)).map(|(r, _)| self.side_at(r))
     }
 
-    /// 오른쪽 버튼: 즐겨찾기는 즐겨찾기 메뉴, 고정한 것은 고정 메뉴, 내 PC는 열기 메뉴
+    /// 오른쪽 버튼: 즐겨찾기는 즐겨찾기 메뉴, 고정한 것은 고정 메뉴, 내 PC·늘 보이는 곳은 열기 메뉴
     pub(super) fn side_context_menu(&mut self, s: Side, x: f32, y: f32) {
         let pt = self.to_screen(x, y);
         match s {
@@ -739,7 +763,7 @@ impl App {
                 self.pending.push(Deferred::FavMenu { row, pt });
             }
             Side::Pin(index) => self.pending.push(Deferred::PinMenu { index, pt }),
-            Side::Computer => self.pending.push(Deferred::SideMenu { side: s, pt }),
+            Side::Computer | Side::Place(_) => self.pending.push(Deferred::SideMenu { side: s, pt }),
             _ => {}
         }
         self.invalidate();
@@ -753,6 +777,11 @@ impl App {
             Side::FavNewGroup => "새 그룹".to_string(),
             Side::Fav(Row::Item { group, index }) => self.favs.item(group, index)?.path.clone(),
             Side::Pin(i) => self.pins().get(i)?.path.clone(),
+            // 드라이브는 남은·전체 용량도
+            Side::Place(i) => {
+                let d = self.side_places().get(i).copied()?;
+                if d.total > 0 { format!("{} · {}", d.path, sakadu::ui::paint::drive_capacity(d.free, d.total)) } else { d.path.clone() }
+            }
             _ => return None,
         };
         let r = self.side_item_rect(s)?;
@@ -983,6 +1012,7 @@ impl App {
         let rr = self.side_w_shown() - 8.0;
         let cur_dir = self.panes[self.active].tab().loc.dir().map(str::to_string);
         let at_computer = self.panes[self.active].tab().loc == Location::Computer;
+        let side_places: Vec<Drive> = self.side_places().into_iter().cloned().collect();
         let is_current = |path: &str| cur_dir.as_deref().is_some_and(|d| util::eq_path(d, path));
         let hover = self.hover;
         let fav_rows = self.favs.rows();
@@ -1206,6 +1236,23 @@ impl App {
                         g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
                     }
                 }
+                Side::Place(i) => {
+                    let Some(d) = side_places.get(i) else { continue };
+                    side_row_bg(g, &t, r, is_current(&d.path), hover == Hit::Side(s));
+                    g.icon(d.icon, icon_at(r, r.l + ROW_PAD));
+                    // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 전체 용량을 모르면 막대도 없다
+                    let mut name_r = r.r - SP_S;
+                    if let Some(used) = drive_used(d.free, d.total) {
+                        let cy = (r.t + r.b) / 2.0;
+                        let bar = R::new(r.r - SP_S - PLACE_GAUGE_W, cy - PLACE_GAUGE_H / 2.0, r.r - SP_S, cy + PLACE_GAUGE_H / 2.0);
+                        paint_gauge(g, &t, bar, used);
+                        name_r = bar.l - SP_S;
+                    }
+                    g.text(&d.name, R::new(r.l + LABEL_L, r.t, name_r, r.b), Font::Normal, t.text);
+                    if sel_top == Some(fav_ui::TopSel::Place(i)) {
+                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                    }
+                }
             }
         }
         // 파일을 끌어 놓으려 할 때: 놓일 쪽(이 공간에 고정하는 위쪽, 또는 '모든 공간')의 줄 전체를 강조
@@ -1217,7 +1264,7 @@ impl App {
         };
         let drop_area = match side_drop {
             Some(Side::PinEmpty) => area_of(|s| matches!(s, Side::Pin(_) | Side::PinEmpty)),
-            Some(Side::FavEmpty) => area_of(|s| matches!(s, Side::Computer | Side::Fav(_))),
+            Some(Side::FavEmpty) => area_of(|s| matches!(s, Side::Computer | Side::Place(_) | Side::Fav(_))),
             _ => None,
         };
         if let Some(area) = drop_area {
@@ -1239,7 +1286,7 @@ impl App {
     }
 }
 
-/// 내 PC 줄의 오른쪽 버튼 메뉴
+/// 내 PC·늘 보이는 곳 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
     let Some(loc) = with_app(|a| a.side_path(side)).flatten() else { return };
     let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기"), (2, "새 탭에서 열기")]);

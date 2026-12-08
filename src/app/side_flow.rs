@@ -26,13 +26,13 @@ pub(super) struct DropPlan {
     pub gap_group: Option<usize>,
 }
 
-/// 사이드바 줄이 공통 끌기 계산에서 맡는 몫: 내 PC는 즐겨찾기 바로 위 줄이다
+/// 사이드바 줄이 공통 끌기 계산에서 맡는 몫: 내 PC와 늘 보이는 곳은 즐겨찾기 위의 움직이지 않는 줄이다 (마지막 줄 아래가 즐겨찾기의 시작)
 pub(super) fn flow_kind(s: Side) -> FlowKind {
     match s {
         Side::Pin(i) => FlowKind::Pin(i),
         Side::PinEmpty => FlowKind::PinHint,
         Side::Fav(row) => FlowKind::Fav(row),
-        Side::Computer => FlowKind::FavAnchor,
+        Side::Computer | Side::Place(_) => FlowKind::FavAnchor,
         Side::CommonHead | Side::FavNewGroup | Side::FavSort | Side::FavAdd | Side::FavEmpty => FlowKind::Other,
     }
 }

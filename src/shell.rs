@@ -690,14 +690,21 @@ pub fn system_imagelist() -> HIMAGELIST {
 
 /// "내 PC": 주요 사용자 폴더 + 드라이브. 네트워크·광학 드라이브 때문에 느릴 수 있어 백그라운드에서 호출한다
 pub fn list_computer() -> Vec<Entry> {
+    let mut out: Vec<Entry> = known_places().into_iter().map(|(_, e)| e).collect();
+    out.extend(list_drives());
+    out
+}
+
+/// 내 PC의 주요 사용자 폴더와 그 설정 이름 (session의 places 값). 없는 폴더는 빠진다
+pub fn known_places() -> Vec<(&'static str, Entry)> {
     let mut out = Vec::new();
-    for id in [
-        FOLDERID_Desktop,
-        FOLDERID_Downloads,
-        FOLDERID_Documents,
-        FOLDERID_Pictures,
-        FOLDERID_Music,
-        FOLDERID_Videos,
+    for (key, id) in [
+        ("desktop", FOLDERID_Desktop),
+        ("downloads", FOLDERID_Downloads),
+        ("documents", FOLDERID_Documents),
+        ("pictures", FOLDERID_Pictures),
+        ("music", FOLDERID_Music),
+        ("videos", FOLDERID_Videos),
     ] {
         if let Some(path) = known_folder(&id) {
             let (name, icon) = display_info(&path);
@@ -705,10 +712,9 @@ pub fn list_computer() -> Vec<Entry> {
             e.attrs = ATTR_DIR;
             e.icon = icon;
             e.target = Some(path.into());
-            out.push(e);
+            out.push((key, e));
         }
     }
-    out.extend(list_drives());
     out
 }
 
