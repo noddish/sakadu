@@ -297,6 +297,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private func syncChrome() {
         let p = panes.active
         window?.title = p.tab.title
+        // 제목을 ⌘-누르면 위 폴더들이 메뉴로 뜬다 (맥의 관례). 압축 파일 안은 디스크의 경로가 아니라 뺀다
+        window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
         backItem?.isEnabled = p.canGoBack
         forwardItem?.isEnabled = p.canGoForward
         layoutItem?.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
@@ -493,6 +495,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func renameSelection(_ sender: Any?) { panes.active.renameSelection() }
     @objc func moveToTrash(_ sender: Any?) { panes.active.trashSelection() }
 
+    /// 보기 › 정렬 기준 (아이콘·간단히 보기에는 열 머리가 없다). 같은 기준을 다시 고르면 차례를 뒤집는다 (열 머리와 같다)
+    @objc func sortBy(_ sender: NSMenuItem) {
+        guard let key = SortKey(rawValue: UInt8(sender.tag)) else { return }
+        panes.active.sort(by: key)
+    }
+
     @objc func goPlace(_ sender: NSMenuItem) {
         let home = NSHomeDirectory()
         let path = switch sender.tag {
@@ -559,6 +567,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return true
         case #selector(setLayout(_:)):
             item.state = panes.layout.rawValue == item.tag ? .on : .off
+            return true
+        case #selector(sortBy(_:)):
+            item.state = Int(p.tab.sort.key.rawValue) == item.tag ? .on : .off
             return true
         case #selector(pickWorkspace(_:)):
             item.state = item.tag == currentWorkspace ? .on : .off

@@ -23,11 +23,18 @@ pub struct Outcome {
     pub select: Vec<String>,
     /// 다시 읽은 뒤 이름 고치기를 시작할 이름 (새 폴더)
     pub rename: Option<String>,
+    /// 하지 못한 것이 있다 (전부든 일부든): 화면은 이 알림을 사용자가 닫을 때까지 남긴다
+    pub failed: bool,
 }
 
 impl Outcome {
     fn note(note: impl Into<String>) -> Outcome {
         Outcome { note: Some(note.into()), ..Outcome::default() }
+    }
+
+    /// 하지 못했다는 알림
+    fn fail(note: impl Into<String>) -> Outcome {
+        Outcome { note: Some(note.into()), failed: true, ..Outcome::default() }
     }
 }
 
@@ -55,6 +62,11 @@ impl Desk {
         !self.undos.is_empty()
     }
 
+    /// 다음에 되돌릴 일의 이름 (되돌리기 메뉴에 붙인다: "휴지통으로 이동 실행 취소"). 되돌릴 것이 없으면 None
+    pub fn undo_name(&self) -> Option<&'static str> {
+        self.undos.last().map(Undo::action)
+    }
+
     /// dir 안에 새 폴더를 만든다 ("새 폴더", 있으면 번호). 만든 폴더를 고르고 이름 고치기를 시작한다
     pub fn new_folder(&mut self, dir: &str) -> Outcome {
         match run(&Job::NewFolder { dir: dir.to_string() }) {
@@ -64,10 +76,10 @@ impl Desk {
                 }
                 // 번호를 읽지 못하면 이름 고치기를 시작하지 않는다 (고친 이름이 그 폴더인지 알 수 없다)
                 let rename = (file_id != 0).then(|| name.clone());
-                Outcome { note: None, select: vec![name], rename }
+                Outcome { note: None, select: vec![name], rename, failed: false }
             }
             Ok(_) => Outcome::default(),
-            Err(fail) => Outcome::note(format!("폴더를 만들지 못했어요: {}", why(fail))),
+            Err(fail) => Outcome::fail(format!("폴더를 만들지 못했어요: {}", why(fail))),
         }
     }
 
@@ -78,15 +90,15 @@ impl Desk {
             return Outcome { select: vec![from.to_string()], ..Outcome::default() };
         }
         if let Some(problem) = fileops::mac_name_problem(to, show_hidden) {
-            return Outcome { note: Some(problem), select: vec![from.to_string()], rename: None };
+            return Outcome { note: Some(problem), select: vec![from.to_string()], rename: None, failed: true };
         }
         match run(&Job::Rename { dir: dir.to_string(), from: from.to_string(), to: to.to_string(), file_id }) {
             Ok(_) => {
                 self.undos.push(Undo::Rename { dir: dir.to_string(), from: from.to_string(), to: to.to_string(), file_id });
                 Outcome { select: vec![to.to_string()], ..Outcome::default() }
             }
-            Err(Fail::Exists) => Outcome { note: Some("같은 이름이 이미 있어요".to_string()), select: vec![from.to_string()], rename: None },
-            Err(fail) => Outcome::note(format!("이름을 바꾸지 못했어요: {}", why(fail))),
+            Err(Fail::Exists) => Outcome { note: Some("같은 이름이 이미 있어요".to_string()), select: vec![from.to_string()], rename: None, failed: true },
+            Err(fail) => Outcome::fail(format!("이름을 바꾸지 못했어요: {}", why(fail))),
         }
     }
 
@@ -103,13 +115,14 @@ impl Desk {
                     (0, Some((name, why))) => format!("휴지통으로 옮기지 못했어요: {name} · {why}"),
                     (n, Some((name, why))) => format!("{n}개를 휴지통으로 옮겼고 {}개는 그대로 뒀어요: {name} · {why}", failed.len()),
                 };
+                let some_failed = !failed.is_empty();
                 if !moved.is_empty() {
                     self.undos.push(Undo::Trash { dir: dir.to_string(), items: moved });
                 }
-                Outcome::note(note)
+                Outcome { failed: some_failed, ..Outcome::note(note) }
             }
             Ok(_) => Outcome::default(),
-            Err(fail) => Outcome::note(format!("휴지통으로 옮기지 못했어요: {}", why(fail))),
+            Err(fail) => Outcome::fail(format!("휴지통으로 옮기지 못했어요: {}", why(fail))),
         }
     }
 
@@ -190,22 +203,29 @@ impl Desk {
         } else if let Some(one) = records.pop() {
             self.undos.push(one);
         }
-        Outcome { note: Some(note), select: made, rename: None }
+        Outcome { note: Some(note), select: made, rename: None, failed: !failed.is_empty() || !kept.is_empty() }
     }
 
     /// 가장 나중에 한 작업을 되돌린다. 되돌리지 못한 것은 그 까닭을 알린다
     pub fn undo(&mut self) -> Outcome {
         let Some(undo) = self.undos.pop() else { return Outcome::note("되돌릴 작업이 없어요") };
+        let mut failed = true;
         let note = match run(&Job::Undo(undo.clone())) {
             Ok(Done::Undone { left }) => match (&undo, left.as_slice()) {
-                (_, []) => undo.label(),
+                (_, []) => {
+                    failed = false;
+                    undo.label()
+                }
                 (Undo::Copy { .. }, [(name, why), ..]) => format!("복사본 {}개는 그대로 뒀어요: {name} · {why}", left.len()),
                 (Undo::Move { .. }, [(path, why), ..]) => format!("{}개는 옮긴 자리에 그대로 있어요: {} · {why}", left.len(), util::file_name(path)),
                 (Undo::Across { .. } | Undo::Group(_), [(name, why), ..]) => format!("{}개는 되돌리지 못했어요: {} · {why}", left.len(), util::file_name(name)),
                 (_, [(name, why)]) => format!("‘{name}’은(는) 휴지통에 그대로 있어요: {why}"),
                 (_, [(_, why), ..]) => format!("{}개는 휴지통에 그대로 있어요: {why}", left.len()),
             },
-            Ok(_) => undo.label(),
+            Ok(_) => {
+                failed = false;
+                undo.label()
+            }
             Err(fail) => {
                 let why = match (&undo, fail) {
                     (Undo::Rename { .. }, Fail::Exists) => "원래 이름을 다른 항목이 쓰고 있어요".to_string(),
@@ -219,7 +239,7 @@ impl Desk {
             Undo::Rename { from, .. } => vec![from.clone()],
             _ => Vec::new(),
         };
-        Outcome { note: Some(note), select, rename: None }
+        Outcome { note: Some(note), select, rename: None, failed }
     }
 }
 
@@ -247,7 +267,8 @@ mod tests {
         let dir = temp("folder");
         let mut d = Desk::new();
         let out = d.new_folder(&dir);
-        assert_eq!(out, Outcome { note: None, select: vec!["새 폴더".to_string()], rename: Some("새 폴더".to_string()) });
+        assert_eq!(out, Outcome { note: None, select: vec!["새 폴더".to_string()], rename: Some("새 폴더".to_string()), failed: false });
+        assert_eq!(d.undo_name(), Some("새 폴더"));
         let made = util::join(&dir, "새 폴더");
         let out = d.rename(&dir, "새 폴더", "사진", id(&made), false);
         assert_eq!((out.note, out.select), (None, vec!["사진".to_string()]));
@@ -271,6 +292,8 @@ mod tests {
         let mut d = Desk::new();
         assert_eq!(d.rename(&dir, "a.txt", "x/y", a, false).note.as_deref(), Some("이름에는 / 문자를 쓸 수 없어요"));
         assert_eq!(d.rename(&dir, "a.txt", "b.txt", a, false).note.as_deref(), Some("같은 이름이 이미 있어요"));
+        assert!(d.rename(&dir, "a.txt", "b.txt", a, false).failed && d.rename(&dir, "a.txt", "x/y", a, false).failed, "하지 못한 알림은 남긴다");
+        assert_eq!(d.undo_name(), None);
         assert_eq!(d.rename(&dir, "a.txt", "a.txt", a, false), Outcome { select: vec!["a.txt".to_string()], ..Outcome::default() });
         assert!(!d.can_undo(), "nothing was done");
         assert_eq!(std::fs::read(util::join(&dir, "b.txt")).unwrap(), b"b");
@@ -285,7 +308,9 @@ mod tests {
         let mut d = Desk::new();
         assert_eq!(d.trash(&dir, vec![("a.txt".to_string(), id(&a))]).note.as_deref(), Some("1개를 휴지통으로 옮겼어요"));
         assert!(!exists(&a));
-        assert_eq!(d.undo().note.as_deref(), Some("1개를 휴지통에서 되돌려 놓았어요"));
+        assert_eq!(d.undo_name(), Some("휴지통으로 이동"));
+        let back = d.undo();
+        assert_eq!((back.note.as_deref(), back.failed), (Some("1개를 휴지통에서 되돌려 놓았어요"), false));
         assert_eq!(std::fs::read(&a).unwrap(), b"a");
         std::fs::remove_dir_all(&dir).unwrap();
     }

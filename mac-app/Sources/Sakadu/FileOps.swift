@@ -9,6 +9,8 @@ nonisolated struct JobOutcome: Sendable {
     var select: [String] = []
     /// 다시 읽은 뒤 이름 고치기를 시작할 이름 (새 폴더)
     var rename: String?
+    /// 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
+    var failed = false
 }
 
 /// 파일 작업 창구 (Rust: sakadu::jobs::desk). 덮어쓰지 않고, 지우기는 휴지통으로만 보낸다. 되돌리기 기록을 지닌다.
@@ -21,6 +23,8 @@ nonisolated final class FileDesk: @unchecked Sendable {
     /// 아직 끝나지 않은 작업 수와 되돌릴 것이 있는지 (메인 줄에서만 읽고 쓴다)
     @MainActor private(set) var busy = 0
     @MainActor private(set) var canUndo = false
+    /// 다음에 되돌릴 일의 이름 (되돌리기 메뉴: "휴지통으로 이동 실행 취소")
+    @MainActor private(set) var undoName: String?
 
     private init() { raw = sakadu_desk_new() }
 
@@ -37,11 +41,16 @@ nonisolated final class FileDesk: @unchecked Sendable {
             var out = JobOutcome(note: sakadu_outcome_note(o).map { String(cString: $0) })
             out.select = (0..<sakadu_outcome_select_count(o)).compactMap { sakadu_outcome_select(o, $0).map { String(cString: $0) } }
             out.rename = sakadu_outcome_rename(o).map { String(cString: $0) }
+            out.failed = sakadu_outcome_failed(o)
             let can = sakadu_desk_can_undo(raw)
+            let namePtr = sakadu_desk_undo_name(raw)
+            let name = namePtr.map { String(cString: $0) }
+            sakadu_string_free(namePtr)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.busy -= 1
                     self.canUndo = can
+                    self.undoName = name
                     done(out)
                 }
             }
@@ -100,10 +109,16 @@ enum FileClipboard {
     }
 }
 
-/// 알림: 칸 아래쪽 가운데에 잠깐 떴다가 사라진다
+/// 알림: 칸 아래쪽 가운데에 잠깐 떴다가 사라진다.
+/// 하지 못했다는 알림(sticky)은 사라지지 않고, 누르거나 다음 알림이 올 때까지 남는다 (오른쪽에 × 표시)
 final class ToastView: NSView {
     private let label = NSTextField(labelWithString: "")
+    private let closeMark = NSImageView()
+    private var trailingPlain: NSLayoutConstraint!
+    private var trailingSticky: NSLayoutConstraint!
     private var timer: Timer?
+    /// 닫을 때까지 남는 알림인지 (시험)
+    private(set) var isSticky = false
     /// 지금 보이는 말 (시험)
     private(set) var text = ""
 
@@ -116,14 +131,31 @@ final class ToastView: NSView {
         label.maximumNumberOfLines = 2
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(label)
+        closeMark.translatesAutoresizingMaskIntoConstraints = false
+        closeMark.image = NSImage.symbol("xmark", "알림 닫기", size: 9, weight: .bold)
+        closeMark.contentTintColor = NSColor.white.withAlphaComponent(0.7)
+        closeMark.isHidden = true
+        addSubview(closeMark)
+        trailingPlain = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spM)
+        trailingSticky = label.trailingAnchor.constraint(equalTo: closeMark.leadingAnchor, constant: -Tok.spS)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spM),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spM),
+            trailingPlain,
             label.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS + 2),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -(Tok.spXS + 2)),
+            closeMark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spM),
+            closeMark.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         isHidden = true
         setAccessibilityRole(.staticText)
+    }
+
+    /// 누르면 닫는다 (남는 알림을 닫는 길)
+    override func mouseDown(with event: NSEvent) { hide() }
+
+    override func accessibilityPerformPress() -> Bool {
+        hide()
+        return true
     }
 
     @available(*, unavailable)
@@ -133,14 +165,21 @@ final class ToastView: NSView {
         layer?.backgroundColor = Pal.tip.resolved(in: effectiveAppearance).cgColor
     }
 
-    func show(_ note: String) {
+    func show(_ note: String, sticky: Bool = false) {
         text = note
+        isSticky = sticky
+        closeMark.isHidden = !sticky
+        trailingPlain.isActive = !sticky
+        trailingSticky.isActive = sticky
         label.attributedStringValue = NSAttributedString(string: note, attributes: TypeStyle.small.attrs(.white, align: .center, truncate: .byTruncatingMiddle))
         setAccessibilityLabel(note)
         isHidden = false
         alphaValue = 1
         NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: note])
         timer?.invalidate()
+        timer = nil
+        // 하지 못했다는 알림은 읽기 전에 사라지지 않게 남긴다
+        if sticky { return }
         // 긴 말은 조금 더 오래 둔다
         timer = Timer.scheduledTimer(withTimeInterval: note.count > 40 ? 6 : 4, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.hide() }
@@ -274,7 +313,7 @@ extension PaneViewController {
                 if let self, self.toast.text == note { self.toast.hide() }
                 then(out)
             case .failure(let e):
-                self?.toast.show(e.message)
+                self?.toast.show(e.message, sticky: true)
             }
         }
     }
@@ -323,7 +362,7 @@ extension PaneViewController {
 
     /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
     func apply(_ o: JobOutcome, in dir: String) {
-        if let note = o.note { toast.show(note) }
+        if let note = o.note { toast.show(note, sticky: o.failed) }
         guard tab.path == dir else { return }
         if !o.select.isEmpty { tab.selection = o.select }
         pendingRename = o.rename
@@ -414,7 +453,10 @@ extension PaneViewController {
 
     func validateFileMenu(_ item: NSMenuItem) -> Bool? {
         switch item.action {
-        case #selector(undo(_:)): return FileDesk.shared.canUndo
+        case #selector(undo(_:)):
+            // 무엇을 되돌리는지 메뉴에 보인다 (맥의 관례: "휴지통으로 이동 실행 취소")
+            item.title = FileDesk.shared.undoName.map { "\($0) 실행 취소" } ?? "실행 취소"
+            return FileDesk.shared.canUndo
         case #selector(copy(_:)): return !selectedItems.isEmpty
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
         case #selector(paste(_:)), #selector(pasteMove(_:)): return (canChangeFiles || inArchive) && FileClipboard.hasFiles

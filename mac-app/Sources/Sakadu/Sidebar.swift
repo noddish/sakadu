@@ -11,6 +11,8 @@ final class SidebarViewController: NSViewController {
         var symbol: String
         var isPlaceholder = false
         var usage: Double?
+        /// 디스크의 남은 자리 글 ("494 GB 중 312 GB 남음"): 이름표와 VoiceOver로 알린다
+        var detail: String?
     }
 
     final class Section {
@@ -113,6 +115,9 @@ final class SidebarViewController: NSViewController {
 
     var isShowingSearch: Bool { searchPanel?.isHidden == false }
 
+    /// 시험용: 디스크 줄의 남은 자리 글
+    var debugDiskDetails: [String] { sections.flatMap { $0.rows.compactMap(\.detail) } }
+
     /// 시험용: 구역 이름과 줄 이름들
     var debugTitles: [String] { sections.flatMap { [$0.title] + $0.rows.map(\.title) } }
 
@@ -178,10 +183,14 @@ final class SidebarViewController: NSViewController {
             let v = try? u.resourceValues(forKeys: Set(keys))
             let name = v?.volumeLocalizedName ?? u.lastPathComponent
             var usage: Double?
+            var detail: String?
             // Finder처럼 지울 수 있는 캐시까지 남은 자리로 센다
-            if let total = v?.volumeTotalCapacity, let free = v?.volumeAvailableCapacityForImportantUsage, total > 0 { usage = 1 - Double(free) / Double(total) }
+            if let total = v?.volumeTotalCapacity, let free = v?.volumeAvailableCapacityForImportantUsage, total > 0 {
+                usage = 1 - Double(free) / Double(total)
+                detail = "\(Fmt.bytes(UInt64(total))) 중 \(Fmt.bytes(UInt64(max(0, free)))) 남음"
+            }
             let symbol = v?.volumeIsLocal == false ? "server.rack" : (v?.volumeIsRemovable == true ? "externaldrive" : "internaldrive")
-            return Row(title: name, path: u.path, symbol: symbol, usage: usage)
+            return Row(title: name, path: u.path, symbol: symbol, usage: usage, detail: detail)
         }
     }
 
@@ -193,7 +202,7 @@ final class SidebarViewController: NSViewController {
         case home + "/Documents": return "doc"
         case home + "/Downloads": return "arrow.down.circle"
         case home + "/Pictures": return "photo"
-        case "/Applications": return "square.grid.2x2"
+        case "/Applications": return "app"  // square.grid.2x2는 아이콘 보기의 기호다
         default: return isDir ? "folder" : "doc"
         }
     }
@@ -333,7 +342,13 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         let row = box.section.rows[box.index]
         let v = SidebarRowView()
         v.configure(row)
-        v.toolTip = row.path.isEmpty ? nil : row.path
+        // 디스크 줄은 막대만으로는 값을 알 수 없다: 남은 자리를 이름표와 VoiceOver로 알린다
+        v.toolTip = row.detail ?? (row.path.isEmpty ? nil : row.path)
+        if let d = row.detail {
+            v.setAccessibilityElement(true)
+            v.setAccessibilityRole(.staticText)
+            v.setAccessibilityLabel("\(row.title), \(d)")
+        }
         return v
     }
 
@@ -461,7 +476,7 @@ final class WorkspaceSwitch: NSControl {
             color.setFill()
             NSBezierPath(roundedRect: r, xRadius: side * 0.3, yRadius: side * 0.3).fill()
             let config = NSImage.SymbolConfiguration(pointSize: side * 0.55, weight: .semibold).applying(.init(paletteColors: [.white]))
-            if let g = NSImage(systemSymbolName: "square.split.2x1", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+            if let g = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
                 g.draw(in: NSRect(x: r.midX - g.size.width / 2, y: r.midY - g.size.height / 2, width: g.size.width, height: g.size.height))
             }
             return true

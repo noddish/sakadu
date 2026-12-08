@@ -74,6 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         zoomInAlt.allowsKeyEquivalentWhenHidden = true
         add(view, "작게", #selector(MainWindowController.zoomOut(_:)), "-")
         view.addItem(.separator())
+        let sort = NSMenu(title: "정렬 기준")
+        view.addItem(withTitle: "정렬 기준", action: nil, keyEquivalent: "").submenu = sort
+        for (title, key) in [("이름", SortKey.name), ("수정한 날짜", .modified), ("크기", .size), ("종류", .kind)] {
+            add(sort, title, #selector(MainWindowController.sortBy(_:)), "", [], tag: Int(key.rawValue))
+        }
+        view.addItem(.separator())
         for l in PaneLayout.allCases {
             add(view, l.name, #selector(MainWindowController.setLayout(_:)), "\(l.rawValue)", [.command, .option], tag: l.rawValue)
         }
@@ -317,6 +323,17 @@ enum SelfTest {
             p.sort(by: .modified)
             check("정렬 바꾸기 (고친 날짜, 새것 먼저)", p.tab.sort == SortOrder(key: .modified, desc: true))
             p.sort(by: .name)
+            // 보기 › 정렬 기준 (아이콘 보기에서도 바꿀 수 있다)
+            let sortMenu = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.title == "정렬 기준" }?.submenu }.first
+            let bySize = sortMenu?.items.first { $0.title == "크기" }
+            p.setStop(.iconM)
+            if let bySize { w.sortBy(bySize) }
+            check("정렬 기준 메뉴로 아이콘 보기에서 정렬", sortMenu?.items.count == 4 && p.tab.sort == SortOrder(key: .size, desc: true)
+                      && bySize.map { w.validateMenuItem($0) && $0.state == .on } == true)
+            p.setStop(.list)
+            p.sort(by: .name)
+            check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
+            check("제목 막대에 지금 폴더 경로", w.window?.representedURL?.path == home)
 
             p.setStop(.iconL)
             await wait(0.3)
@@ -524,6 +541,10 @@ extension SelfTest {
         check("Return: 고른 항목의 이름 고치기 칸", p.renaming?.item.name.precomposedStringWithCanonicalMapping == "앨범")
         p.renaming?.end("a/b")
         check("쓸 수 없는 이름은 알리고 그대로 둠", await settle { p.toast.text.contains("/") } && names().contains("앨범"))
+        check("하지 못한 알림은 닫을 때까지 남음", p.toast.isSticky && !p.toast.isHidden)
+        _ = p.toast.accessibilityPerformPress()
+        await wait(0.4)
+        check("알림을 누르면 닫힘", p.toast.isHidden)
 
         p.copy(nil)
         p.paste(nil)
@@ -531,6 +552,9 @@ extension SelfTest {
 
         w.moveToTrash(nil)
         check("휴지통으로 이동 (시험은 가짜 휴지통)", await settle { !names().contains("앨범 2") } && p.toast.text == "1개를 휴지통으로 옮겼어요")
+        check("잘된 알림은 저절로 사라지는 것", !p.toast.isSticky)
+        let undoItem = NSMenuItem(title: "실행 취소", action: #selector(PaneViewController.undo(_:)), keyEquivalent: "z")
+        check("되돌리기 메뉴가 무엇을 되돌리는지 말함", p.validateMenuItem(undoItem) && undoItem.title == "휴지통으로 이동 실행 취소")
         check("되돌릴 수 있음", FileDesk.shared.canUndo)
         p.undo(nil)
         check("되돌리기: 휴지통에서 다시 꺼냄", await settle { names().contains("앨범 2") })
@@ -653,6 +677,7 @@ extension SelfTest {
         }
 
         await type("보고 2026")
+        check("찾는 곳이 머리 줄에 있음", s.panel.debugScopeInHead)
         check("치는 대로 찾음 (나뉜 꼴로 저장된 한글)", s.panel.debugNames == ["2026 주간보고.xlsx"] && s.panel.debugHead == "결과 1개")
         let marks = SearchIndex.marks(query: "보고 2026", name: "2026 주간보고.xlsx")
         check("맞은 곳을 굵게 (2026, 보고)", marks == [NSRange(location: 0, length: 4), NSRange(location: 7, length: 2)])

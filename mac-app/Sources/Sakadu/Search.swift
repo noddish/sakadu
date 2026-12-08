@@ -343,6 +343,8 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         head.font = TypeStyle.label.font
         head.textColor = Pal.dim
         head.lineBreakMode = .byTruncatingTail
+        head.setContentHuggingPriority(.required, for: .horizontal)
+        head.setContentCompressionResistancePriority(.required, for: .horizontal)
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
 
@@ -393,15 +395,18 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         addSubview(help)
         addSubview(foot)
         foot.addSubview(line)
-        foot.addSubview(scopeLabel)
+        // 찾는 곳은 결과 수 옆 머리 줄에 둔다: 맨 아래에 있으면 결과가 어디서 나왔는지 놓치기 쉽다
+        addSubview(scopeLabel)
         foot.addSubview(timeLabel)
         foot.addSubview(spinner)
         NSLayoutConstraint.activate([
             closeButton.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spS),
             head.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
-            head.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -Tok.spS),
             head.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            scopeLabel.leadingAnchor.constraint(equalTo: head.trailingAnchor, constant: Tok.spS),
+            scopeLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -Tok.spS),
+            scopeLabel.firstBaselineAnchor.constraint(equalTo: head.firstBaselineAnchor),
 
             scroll.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: Tok.spXS),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -420,14 +425,11 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             line.leadingAnchor.constraint(equalTo: foot.leadingAnchor),
             line.trailingAnchor.constraint(equalTo: foot.trailingAnchor),
             line.heightAnchor.constraint(equalToConstant: 1),
-            scopeLabel.leadingAnchor.constraint(equalTo: foot.leadingAnchor, constant: Tok.spL),
-            scopeLabel.topAnchor.constraint(equalTo: foot.topAnchor, constant: Tok.spS),
-            timeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: scopeLabel.trailingAnchor, constant: Tok.spS),
             timeLabel.trailingAnchor.constraint(equalTo: foot.trailingAnchor, constant: -Tok.spL),
-            timeLabel.firstBaselineAnchor.constraint(equalTo: scopeLabel.firstBaselineAnchor),
-            spinner.centerYAnchor.constraint(equalTo: scopeLabel.centerYAnchor),
+            timeLabel.topAnchor.constraint(equalTo: foot.topAnchor, constant: Tok.spS),
+            spinner.centerYAnchor.constraint(equalTo: timeLabel.centerYAnchor),
             spinner.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -Tok.spXS),
-            spinner.leadingAnchor.constraint(greaterThanOrEqualTo: scopeLabel.trailingAnchor, constant: Tok.spS),
+            spinner.leadingAnchor.constraint(greaterThanOrEqualTo: foot.leadingAnchor, constant: Tok.spL),
         ])
     }
 
@@ -524,6 +526,8 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// 확인용: 보이는 결과 이름들 (--selftest)
     var debugNames: [String] { hits.map(\.name) }
     var debugHead: String { head.stringValue }
+    /// 확인용: 찾는 곳이 머리 줄(결과 수 옆)에 있는지
+    var debugScopeInHead: Bool { layoutSubtreeIfNeeded(); return !scopeLabel.stringValue.isEmpty && abs(scopeLabel.frame.midY - head.frame.midY) < 4 }
 }
 
 /// 결과 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄, 두 번 누르면 연다

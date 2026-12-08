@@ -135,6 +135,7 @@ typedef struct SakaduOutcome SakaduOutcome;
 SakaduDesk *sakadu_desk_new(void);
 void sakadu_desk_free(SakaduDesk *d);
 bool sakadu_desk_can_undo(const SakaduDesk *d);
+char *sakadu_desk_undo_name(const SakaduDesk *d);  // 다음에 되돌릴 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
 SakaduOutcome *sakadu_desk_new_folder(const SakaduDesk *d, const char *dir);
 SakaduOutcome *sakadu_desk_rename(const SakaduDesk *d, const char *dir, const char *from, const char *to, uint64_t file_id, bool show_hidden);
 // names: dir 안의 이름 n개, ids: 목록에서 본 파일 번호 n개
@@ -143,6 +144,7 @@ SakaduOutcome *sakadu_desk_trash(const SakaduDesk *d, const char *dir, const cha
 SakaduOutcome *sakadu_desk_paste(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n, bool move_items);
 SakaduOutcome *sakadu_desk_undo(const SakaduDesk *d);
 const char *sakadu_outcome_note(const SakaduOutcome *o);  // 알릴 말 (없으면 NULL)
+bool sakadu_outcome_failed(const SakaduOutcome *o);  // 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
 size_t sakadu_outcome_select_count(const SakaduOutcome *o);
 const char *sakadu_outcome_select(const SakaduOutcome *o, size_t i);  // 다시 읽은 뒤 고를 이름
 const char *sakadu_outcome_rename(const SakaduOutcome *o);  // 다시 읽은 뒤 이름 고치기를 시작할 이름 (없으면 NULL)

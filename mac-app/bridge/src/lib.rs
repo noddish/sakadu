@@ -148,7 +148,8 @@ pub unsafe extern "C" fn sakadu_list_dir(path: *const c_char, show_hidden: bool,
             l.sort(sort_of(sort_key, sort_desc));
             Box::into_raw(Box::new(l))
         }
-        Err(e) => fail(&e),
+        // 화면에 보일 말로 푼다 (시스템의 영어 글 대신. 규칙은 공용 코드 listing::explain)
+        Err(e) => fail(&sakadu::listing::explain(&e)),
     }
 }
 
@@ -820,6 +821,7 @@ pub struct SakaduOutcome {
     note: Option<CString>,
     select: Vec<CString>,
     rename: Option<CString>,
+    failed: bool,
 }
 
 fn give_outcome(o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
@@ -827,6 +829,7 @@ fn give_outcome(o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
         note: o.note.as_deref().map(c_string),
         select: o.select.iter().map(|n| c_string(n)).collect(),
         rename: o.rename.as_deref().map(c_string),
+        failed: o.failed,
     }))
 }
 
@@ -883,6 +886,17 @@ pub unsafe extern "C" fn sakadu_desk_free(d: *mut SakaduDesk) {
 pub unsafe extern "C" fn sakadu_desk_can_undo(d: *const SakaduDesk) -> bool {
     // SAFETY: 위와 같다
     unsafe { d.as_ref() }.is_some_and(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).can_undo())
+}
+
+/// 다음에 되돌릴 일의 이름 ("휴지통으로 이동"). 되돌릴 것이 없으면 null. `sakadu_string_free`로 푼다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_undo_name(d: *const SakaduDesk) -> *mut c_char {
+    // SAFETY: 위와 같다
+    let name = unsafe { d.as_ref() }.and_then(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).undo_name());
+    name.map_or(ptr::null_mut(), |n| c_string(n).into_raw())
 }
 
 /// dir 안에 새 폴더를 만든다
@@ -961,6 +975,16 @@ pub extern "C" fn sakadu_jobs_testing() {
 pub unsafe extern "C" fn sakadu_outcome_note(o: *const SakaduOutcome) -> *const c_char {
     // SAFETY: 위와 같다
     unsafe { o.as_ref() }.and_then(|o| o.note.as_ref()).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// 하지 못한 것이 있는지 (알림을 닫을 때까지 남긴다)
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_failed(o: *const SakaduOutcome) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.is_some_and(|o| o.failed)
 }
 
 /// 고를 이름 수
