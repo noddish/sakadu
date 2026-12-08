@@ -1530,33 +1530,102 @@ pub fn unload_handler() {
     let (ack, done) = std::sync::mpsc::channel();
     send_handler(HandlerCmd::Quit(ack));
     WORKER.with(|w| *w.borrow_mut() = None);
-    let _ = done.recv_timeout(std::time::Duration::from_secs(2));
+    // 처리기 창은 이 스레드의 창에 붙은 다른 프로세스의 자식 창이라, 닫히면서 이 스레드로 보내는 메시지를 받아 줘야 닫기가 끝난다
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, QS_SENDMESSAGE};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while let Err(std::sync::mpsc::TryRecvError::Empty) = done.try_recv() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        unsafe {
+            MsgWaitForMultipleObjects(None, false, left.as_millis().min(20) as u32, QS_SENDMESSAGE);
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+    }
+}
+
+/// 처리기를 다 쓴 뒤에도 그 종류의 빈 처리기를 쥐고 있는 시간.
+/// Office 처리기는 열 때마다 Word·Excel·PowerPoint를 새로 띄워 0.6초(처음엔 몇 초)가 더 걸리는데, 빈 처리기 하나가 그 프로세스를 살려 둔다
+const SPARE_KEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 다음 열기에 쓸 빈 처리기 (종류마다 하나)
+struct Spare {
+    clsid: GUID,
+    handler: IPreviewHandler,
+    /// 이 종류를 마지막으로 다 쓴 때
+    used: std::time::Instant,
+}
+
+/// 열려 있는 처리기를 닫는다. 그 종류의 빈 처리기는 지금부터 SPARE_KEEP 동안 둔다
+fn unload(loaded: &mut Option<(u64, GUID, IPreviewHandler)>, spares: &mut [Spare]) {
+    if let Some((_, clsid, h)) = loaded.take() {
+        unsafe {
+            let _ = h.Unload();
+        }
+        for s in spares.iter_mut().filter(|s| s.clsid == clsid) {
+            s.used = std::time::Instant::now();
+        }
+    }
 }
 
 /// 처리기 일꾼: 밀린 일은 마지막 열기(또는 닫기)부터만 한다 (파일을 빠르게 옮겨 다니면 지나간 파일은 열지 않는다)
 fn handler_worker(rx: std::sync::mpsc::Receiver<HandlerCmd>) {
+    use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
     let _com = shell::ComInit::sta();
-    let mut loaded: Option<(u64, IPreviewHandler)> = None;
-    let unload = |loaded: &mut Option<(u64, IPreviewHandler)>| {
-        if let Some((_, h)) = loaded.take() {
-            unsafe {
-                let _ = h.Unload();
+    let mut loaded: Option<(u64, GUID, IPreviewHandler)> = None;
+    let mut spares: Vec<Spare> = Vec::new();
+    // 방금 연 종류: 밀린 일이 없을 때 빈 처리기를 하나 만들어 둔다 (그 프로세스가 떠 있어 몇 ms면 된다)
+    let mut refill: Option<GUID> = None;
+    loop {
+        let first = match rx.try_recv() {
+            Ok(c) => c,
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                if let Some(clsid) = refill.take()
+                    && let Ok(handler) = unsafe { CoCreateInstance::<_, IPreviewHandler>(&clsid, None, CLSCTX_LOCAL_SERVER) }
+                {
+                    spares.push(Spare { clsid, handler, used: std::time::Instant::now() });
+                }
+                // 열려 있는 종류는 그대로, 다 쓴 지 오래된 종류는 놓는다 (그 프로세스가 끝난다)
+                let in_use = loaded.as_ref().map(|l| l.1);
+                let now = std::time::Instant::now();
+                spares.retain(|s| Some(s.clsid) == in_use || now.duration_since(s.used) < SPARE_KEEP);
+                let next = spares.iter().filter(|s| Some(s.clsid) != in_use).map(|s| SPARE_KEEP.saturating_sub(now.duration_since(s.used))).min();
+                match next {
+                    Some(wait) => match rx.recv_timeout(wait) {
+                        Ok(c) => c,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match rx.recv() {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    },
+                }
             }
-        }
-    };
-    while let Ok(first) = rx.recv() {
+        };
         let mut cmds: Vec<HandlerCmd> = std::iter::once(first).chain(rx.try_iter()).collect();
         let start = cmds.iter().rposition(|c| !matches!(c, HandlerCmd::Resize(..))).unwrap_or(0);
         for cmd in cmds.drain(start..) {
             match cmd {
                 HandlerCmd::Show(w) => {
-                    unload(&mut loaded);
+                    unload(&mut loaded, &mut spares);
                     let t = std::time::Instant::now();
-                    crate::diag::log(|| format!("preview handler: opening seq {}", w.seq));
-                    let msg = match unsafe { open_handler(&w) } {
+                    let spare = spares.iter().position(|s| s.clsid == w.clsid).map(|i| spares.swap_remove(i).handler);
+                    crate::diag::log(|| format!("preview handler: opening seq {} (spare {})", w.seq, spare.is_some()));
+                    let had_spare = spare.is_some();
+                    let mut opened = unsafe { open_handler(&w, spare) };
+                    if had_spare && opened.is_err() {
+                        // 빈 처리기의 프로세스가 그사이 끝났을 수 있다: 새로 만들어 한 번 더
+                        opened = unsafe { open_handler(&w, None) };
+                    }
+                    let msg = match opened {
                         Ok(h) => {
                             crate::diag::log(|| format!("preview handler: opened in {:?}", t.elapsed()));
-                            loaded = Some((w.seq, h));
+                            loaded = Some((w.seq, w.clsid, h));
+                            refill = Some(w.clsid);
                             PreviewMsg::HandlerReady { seq: w.seq }
                         }
                         Err(e) => {
@@ -1567,28 +1636,36 @@ fn handler_worker(rx: std::sync::mpsc::Receiver<HandlerCmd>) {
                     shell::post_box(w.owner.get(), WM_APP_PREVIEW, Box::new(msg));
                 }
                 HandlerCmd::Resize(seq, rect) => {
-                    if let Some((_, h)) = loaded.as_ref().filter(|(s, _)| *s == seq) {
+                    if let Some((_, _, h)) = loaded.as_ref().filter(|(s, _, _)| *s == seq) {
                         unsafe {
                             let _ = h.SetRect(&rect);
                         }
                     }
                 }
-                HandlerCmd::Unload => unload(&mut loaded),
+                HandlerCmd::Unload => unload(&mut loaded, &mut spares),
                 HandlerCmd::Quit(ack) => {
-                    unload(&mut loaded);
+                    // 빈 처리기부터 놓는다 (열린 처리기를 닫다가 기다림이 끝나도 그 프로세스들은 남지 않게)
+                    let t = std::time::Instant::now();
+                    spares.clear();
+                    unload(&mut loaded, &mut spares);
+                    crate::diag::log(|| format!("preview handler: closed for quit in {:?}", t.elapsed()));
                     let _ = ack.send(());
                     return;
                 }
             }
         }
     }
-    unload(&mut loaded);
+    unload(&mut loaded, &mut spares);
 }
 
-unsafe fn open_handler(w: &Wanted) -> windows::core::Result<IPreviewHandler> {
+/// 처리기를 열어 그린다. `spare`가 있으면 새로 만들지 않고 그것을 쓴다
+unsafe fn open_handler(w: &Wanted, spare: Option<IPreviewHandler>) -> windows::core::Result<IPreviewHandler> {
     unsafe {
         // 처리기가 죽어도 이 앱은 살아 있도록 별도 프로세스(prevhost)에서만 연다
-        let h: IPreviewHandler = CoCreateInstance(&w.clsid, None, CLSCTX_LOCAL_SERVER)?;
+        let h: IPreviewHandler = match spare {
+            Some(h) => h,
+            None => CoCreateInstance(&w.clsid, None, CLSCTX_LOCAL_SERVER)?,
+        };
         let path = HSTRING::from(w.path.as_str());
         if let Ok(i) = h.cast::<IInitializeWithFile>() {
             i.Initialize(&path, STGM_READ.0)?;
