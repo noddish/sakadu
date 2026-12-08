@@ -1,5 +1,5 @@
-# 훑어보기에서 Word·PowerPoint 문서를 직접 그리는 도우미 (sakadu-office.exe).
-# Craft(storytold/wordcraft·deckcraft, MIT OR Apache-2.0)로 문서를 읽어 쪽마다 그림을 만든다.
+# 훑어보기에서 Word·PowerPoint·Excel 문서를 직접 그리는 도우미 (sakadu-office.exe).
+# Craft(storytold/wordcraft·deckcraft·gridcraft, MIT OR Apache-2.0)로 문서를 읽어 쪽마다 그림을 만든다.
 # 큰 의존성을 본체 빌드와 떼어 두려고 따로 된 작업 공간이다: 본체(sakadu.exe)는 이 파일이 옆에 있을 때만 쓴다
 [package]
 name = "sakadu-office"
@@ -21,6 +21,11 @@ deckcraft-fonts = { git = "https://github.com/storytold/deckcraft", rev = "e4647
 deckcraft-pptx = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
 deckcraft-format = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
 deckcraft-render = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+# 엑셀: gridcraft로 읽어 칸 모양(표·조건부 서식 포함)과 표시 글자를 얻고, 칸 글자는 deckcraft로 놓아 vello_cpu로 그린다
+deckcraft-text = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+gridcraft-xlsx = { git = "https://github.com/storytold/gridcraft", rev = "a00dfeda7e5f1098ec353a427d96b4fcb335c215" }
+gridcraft-engine = { git = "https://github.com/storytold/gridcraft", rev = "a00dfeda7e5f1098ec353a427d96b4fcb335c215" }
+vello_cpu = "0.2"
 
 [profile.release]
 opt-level = 3
