@@ -741,6 +741,201 @@ pub unsafe extern "C" fn sakadu_watch_free(w: *mut SakaduWatch) {
     drop(w.watcher.take());
 }
 
+// ── 파일 작업 ──────────────────────────────────────────
+
+/// 파일 작업 창구 (sakadu::jobs::desk). 되돌리기 기록을 지닌다. 화면은 뒷줄 하나에서 한 번에 하나씩 부른다
+pub struct SakaduDesk {
+    desk: Mutex<sakadu::jobs::desk::Desk>,
+}
+
+/// 한 일의 결과: 알릴 말, 고를 이름들, 이름 고치기를 시작할 이름
+pub struct SakaduOutcome {
+    note: Option<CString>,
+    select: Vec<CString>,
+    rename: Option<CString>,
+}
+
+fn give_outcome(o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
+    Box::into_raw(Box::new(SakaduOutcome {
+        note: o.note.as_deref().map(c_string),
+        select: o.select.iter().map(|n| c_string(n)).collect(),
+        rename: o.rename.as_deref().map(c_string),
+    }))
+}
+
+/// 창구로 일을 한다 (창구가 없거나 경로가 글자가 아니면 null)
+///
+/// # Safety
+/// `d`는 null이거나 sakadu_desk_new가 돌려준, 아직 풀지 않은 창구
+unsafe fn with_desk(d: *const SakaduDesk, f: impl FnOnce(&mut sakadu::jobs::desk::Desk) -> Option<sakadu::jobs::desk::Outcome>) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    let Some(d) = (unsafe { d.as_ref() }) else { return ptr::null_mut() };
+    let mut desk = d.desk.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut desk).map_or(ptr::null_mut(), give_outcome)
+}
+
+/// n개의 (경로 또는 이름, 파일 번호). ids가 null이면 번호는 모두 0
+///
+/// # Safety
+/// `names`는 n개의 NUL로 끝나는 UTF-8 글자, `ids`는 null이거나 n개의 수
+unsafe fn pairs(names: *const *const c_char, ids: *const u64, n: usize) -> Vec<(String, u64)> {
+    if names.is_null() {
+        return Vec::new();
+    }
+    (0..n)
+        .filter_map(|k| {
+            // SAFETY: 부르는 쪽이 n개를 넘긴다
+            let name = unsafe { str_of(*names.add(k)) }?;
+            // SAFETY: 위와 같다
+            let id = if ids.is_null() { 0 } else { unsafe { *ids.add(k) } };
+            Some((name.to_string(), id))
+        })
+        .collect()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_desk_new() -> *mut SakaduDesk {
+    Box::into_raw(Box::new(SakaduDesk { desk: Mutex::new(sakadu::jobs::desk::Desk::new()) }))
+}
+
+/// # Safety
+/// `d`는 null이거나 sakadu_desk_new가 돌려준 창구이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_free(d: *mut SakaduDesk) {
+    if !d.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(d) });
+    }
+}
+
+/// 되돌릴 작업이 있는지
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_can_undo(d: *const SakaduDesk) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { d.as_ref() }.is_some_and(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).can_undo())
+}
+
+/// dir 안에 새 폴더를 만든다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_new_folder(d: *const SakaduDesk, dir: *const c_char) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.new_folder(str_of(dir)?))) }
+}
+
+/// dir 안의 from을 to로 이름을 바꾼다 (file_id는 목록에서 본 번호)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, 글자는 NUL로 끝나는 UTF-8
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_rename(d: *const SakaduDesk, dir: *const c_char, from: *const c_char, to: *const c_char, file_id: u64, show_hidden: bool) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.rename(str_of(dir)?, str_of(from)?, str_of(to)?, file_id, show_hidden))) }
+}
+
+/// dir 안의 n개 항목(이름, 번호)을 휴지통으로 보낸다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `names`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_trash(d: *const SakaduDesk, dir: *const c_char, names: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.trash(str_of(dir)?, pairs(names, ids, n)))) }
+}
+
+/// n개 항목(전체 경로, 번호. 모르면 0)을 dir로 복사하거나 (move면) 옮긴다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `paths`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_paste(d: *const SakaduDesk, dir: *const c_char, paths: *const *const c_char, ids: *const u64, n: usize, move_items: bool) -> *mut SakaduOutcome {
+    use sakadu::jobs::desk::Paste;
+    let how = if move_items { Paste::Move } else { Paste::Copy };
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), how))) }
+}
+
+/// 가장 나중에 한 작업을 되돌린다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_undo(d: *const SakaduDesk) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.undo())) }
+}
+
+/// 이름을 고칠 때 미리 골라 둘 앞부분의 길이 (UTF-16 단위). 파일은 확장자 앞까지, 폴더와 확장자 없는 이름은 전체
+///
+/// # Safety
+/// `name`은 NUL로 끝나는 UTF-8
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_stem_units(name: *const c_char, is_dir: bool) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { str_of(name) }.map_or(0, |n| sakadu::fileops::stem_units(n, is_dir))
+}
+
+/// 시험 모드를 켠다 (앱의 --selftest만): 휴지통 대신 임시 폴더 안의 가짜 휴지통으로 보내고, 임시 폴더 밖을 건드리려 하면 멈춘다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_jobs_testing() {
+    sakadu::jobs::testing::enable();
+}
+
+/// 알릴 말 (없으면 null). 결과를 풀 때까지 유효
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_note(o: *const SakaduOutcome) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.and_then(|o| o.note.as_ref()).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// 고를 이름 수
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_select_count(o: *const SakaduOutcome) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.map_or(0, |o| o.select.len())
+}
+
+/// 고를 이름 하나 (범위 밖이면 null). 결과를 풀 때까지 유효
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_select(o: *const SakaduOutcome, i: usize) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.and_then(|o| o.select.get(i)).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// 이름 고치기를 시작할 이름 (없으면 null). 결과를 풀 때까지 유효
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_rename(o: *const SakaduOutcome) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.and_then(|o| o.rename.as_ref()).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// # Safety
+/// `o`는 null이거나 돌려받은 결과이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
+    if !o.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(o) });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,6 +7,7 @@ final class IconGrid: NSCollectionView {
     var onSpace: (() -> Void)?
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
+    var onRename: (() -> Void)?
     var iconSize: CGFloat = 80 { didSet { relayout() } }
 
     private let flow = NSCollectionViewFlowLayout()
@@ -62,6 +63,11 @@ final class IconGrid: NSCollectionView {
         }
         if mods.contains(.command), event.specialKey == .downArrow {
             onOpen?()
+            return
+        }
+        // Return: 이름 고치기 (Finder와 같다)
+        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]).isEmpty {
+            onRename?()
             return
         }
         super.keyDown(with: event)
@@ -142,6 +148,9 @@ final class IconItem: NSCollectionViewItem {
     }
 
     override var isSelected: Bool { didSet { restyle() } }
+
+    /// 이름 자리 (이름 고치기 칸을 겹쳐 띄울 곳)
+    var nameFrame: NSRect { nameBack.frame }
 
     override func viewDidLayout() {
         super.viewDidLayout()

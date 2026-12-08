@@ -119,6 +119,30 @@ void sakadu_watch_set(const SakaduWatch *w, const char *const *dirs, size_t n); 
 void sakadu_watch_wait(const SakaduWatch *w, const char *dir, uint64_t ms);  // 감시가 걸리기를 기다린다 (뒷줄에서, 읽기 전에)
 void sakadu_watch_free(SakaduWatch *w);  // 돌아온 뒤로는 알림이 오지 않는다
 
+// ── 파일 작업 ──
+// 창구가 작업을 실행하고 알릴 말·고를 이름과 되돌리기 기록을 정한다. 덮어쓰지 않고, 지우기는 휴지통으로만.
+// 오래 걸릴 수 있다: 뒷줄 하나에서 한 번에 하나씩 부른다. 결과는 sakadu_outcome_free로 푼다
+typedef struct SakaduDesk SakaduDesk;
+typedef struct SakaduOutcome SakaduOutcome;
+
+SakaduDesk *sakadu_desk_new(void);
+void sakadu_desk_free(SakaduDesk *d);
+bool sakadu_desk_can_undo(const SakaduDesk *d);
+SakaduOutcome *sakadu_desk_new_folder(const SakaduDesk *d, const char *dir);
+SakaduOutcome *sakadu_desk_rename(const SakaduDesk *d, const char *dir, const char *from, const char *to, uint64_t file_id, bool show_hidden);
+// names: dir 안의 이름 n개, ids: 목록에서 본 파일 번호 n개
+SakaduOutcome *sakadu_desk_trash(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
+// paths: 전체 경로 n개, ids: 파일 번호 n개 (모르면 NULL). move면 옮기고, 아니면 복사한다
+SakaduOutcome *sakadu_desk_paste(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n, bool move_items);
+SakaduOutcome *sakadu_desk_undo(const SakaduDesk *d);
+const char *sakadu_outcome_note(const SakaduOutcome *o);  // 알릴 말 (없으면 NULL)
+size_t sakadu_outcome_select_count(const SakaduOutcome *o);
+const char *sakadu_outcome_select(const SakaduOutcome *o, size_t i);  // 다시 읽은 뒤 고를 이름
+const char *sakadu_outcome_rename(const SakaduOutcome *o);  // 다시 읽은 뒤 이름 고치기를 시작할 이름 (없으면 NULL)
+void sakadu_outcome_free(SakaduOutcome *o);
+size_t sakadu_stem_units(const char *name, bool is_dir);  // 이름을 고칠 때 미리 골라 둘 앞부분 (UTF-16 단위)
+void sakadu_jobs_testing(void);  // 시험 모드: 가짜 휴지통, 임시 폴더 밖은 멈춤 (--selftest만)
+
 #ifdef __cplusplus
 }
 #endif

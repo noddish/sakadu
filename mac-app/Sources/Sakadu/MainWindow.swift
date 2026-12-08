@@ -392,6 +392,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func openSelection(_ sender: Any?) { panes.active.openSelection() }
     @objc func quickLook(_ sender: Any?) { panes.active.toggleQuickLook() }
     @objc func reloadFolder(_ sender: Any?) { panes.active.reload() }
+    @objc func newFolder(_ sender: Any?) { panes.active.newFolder() }
+    @objc func renameSelection(_ sender: Any?) { panes.active.renameSelection() }
+    @objc func moveToTrash(_ sender: Any?) { panes.active.trashSelection() }
 
     @objc func goPlace(_ sender: NSMenuItem) {
         let home = NSHomeDirectory()
@@ -439,6 +442,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case #selector(goForward(_:)): return p.canGoForward
         case #selector(goUp(_:)): return p.canGoUp
         case #selector(openSelection(_:)), #selector(quickLook(_:)): return !p.selectedItems.isEmpty
+        case #selector(newFolder(_:)): return p.canChangeFiles
+        case #selector(renameSelection(_:)): return p.canChangeFiles && p.selectedItems.count == 1
+        case #selector(moveToTrash(_:)): return p.canChangeFiles && !p.selectedItems.isEmpty
         case #selector(setViewStop(_:)):
             item.state = p.tab.stop.rawValue == item.tag ? .on : .off
             return true

@@ -21,6 +21,8 @@ nonisolated struct FileItem {
     let modified: Date?
     let isDir: Bool
     let isHidden: Bool
+    /// 파일 번호 (inode). 파일 작업이 실행 직전에 그 항목인지 다시 본다. 모르면 0
+    let fileID: UInt64
 
     var ext: String { (name as NSString).pathExtension.lowercased() }
     /// 폴더처럼 생겼지만 파일 하나로 다루는 것 (.app 등). 확장자로만 판단한다 (디스크에 묻지 않는다)
@@ -83,7 +85,8 @@ nonisolated final class Listing: @unchecked Sendable {
             size: e.size,
             modified: e.modified == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.modified)),
             isDir: dir,
-            isHidden: e.flags & SAKADU_ENTRY_HIDDEN != 0
+            isHidden: e.flags & SAKADU_ENTRY_HIDDEN != 0,
+            fileID: e.file_id
         )
     }
 

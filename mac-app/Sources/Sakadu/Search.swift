@@ -592,7 +592,7 @@ final class SearchCell: NSTableCellView {
     func set(hit h: SearchHit, marks m: [NSRange]) {
         hit = h
         marks = m
-        icon.image = Kinds.icon(FileItem(name: h.name, path: h.path, size: 0, modified: nil, isDir: h.isDir, isHidden: false))
+        icon.image = Kinds.icon(FileItem(name: h.name, path: h.path, size: 0, modified: nil, isDir: h.isDir, isHidden: false, fileID: 0))
         setAccessibilityLabel("\(h.name), \(Fmt.displayPath(h.parent))")
         toolTip = h.path
     }

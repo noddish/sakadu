@@ -1,0 +1,388 @@
+import AppKit
+import SakaduBridge
+
+/// 파일 작업 한 번의 결과 (Rust: sakadu::jobs::desk::Outcome)
+nonisolated struct JobOutcome: Sendable {
+    /// 알릴 말
+    var note: String?
+    /// 다시 읽은 뒤 고를 이름들
+    var select: [String] = []
+    /// 다시 읽은 뒤 이름 고치기를 시작할 이름 (새 폴더)
+    var rename: String?
+}
+
+/// 파일 작업 창구 (Rust: sakadu::jobs::desk). 덮어쓰지 않고, 지우기는 휴지통으로만 보낸다. 되돌리기 기록을 지닌다.
+/// 작업은 뒷줄 하나에서 맡긴 차례대로 하나씩 하고, 끝나면 메인 줄에서 done을 부른다. 앱에 하나
+nonisolated final class FileDesk: @unchecked Sendable {
+    static let shared = FileDesk()
+
+    private let raw: OpaquePointer
+    private let queue = DispatchQueue(label: "sakadu.file-ops", qos: .userInitiated)
+    /// 아직 끝나지 않은 작업 수와 되돌릴 것이 있는지 (메인 줄에서만 읽고 쓴다)
+    @MainActor private(set) var busy = 0
+    @MainActor private(set) var canUndo = false
+
+    private init() { raw = sakadu_desk_new() }
+
+    /// 시험 모드 (앱의 --selftest만): 가짜 휴지통, 임시 폴더 밖은 멈춤
+    static func testing() { sakadu_jobs_testing() }
+
+    @MainActor
+    private func run(_ work: @escaping @Sendable (OpaquePointer) -> OpaquePointer?, done: @escaping @MainActor (JobOutcome) -> Void) {
+        busy += 1
+        queue.async {
+            let raw = self.raw
+            let o = work(raw)
+            defer { sakadu_outcome_free(o) }
+            var out = JobOutcome(note: sakadu_outcome_note(o).map { String(cString: $0) })
+            out.select = (0..<sakadu_outcome_select_count(o)).compactMap { sakadu_outcome_select(o, $0).map { String(cString: $0) } }
+            out.rename = sakadu_outcome_rename(o).map { String(cString: $0) }
+            let can = sakadu_desk_can_undo(raw)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.busy -= 1
+                    self.canUndo = can
+                    done(out)
+                }
+            }
+        }
+    }
+
+    @MainActor func newFolder(in dir: String, done: @escaping @MainActor (JobOutcome) -> Void) {
+        run({ sakadu_desk_new_folder($0, dir) }, done: done)
+    }
+
+    @MainActor func rename(in dir: String, from: String, to: String, fileID: UInt64, showHidden: Bool, done: @escaping @MainActor (JobOutcome) -> Void) {
+        run({ sakadu_desk_rename($0, dir, from, to, fileID, showHidden) }, done: done)
+    }
+
+    @MainActor func trash(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) {
+        let names = items.map(\.name), ids = items.map(\.id)
+        run({ d in Self.withCStrings(names) { sakadu_desk_trash(d, dir, $0, ids, names.count) } }, done: done)
+    }
+
+    /// paths(전체 경로)를 dir로 복사하거나 (move면) 옮긴다. ids는 목록에서 본 번호 (모르면 0)
+    @MainActor func paste(into dir: String, paths: [String], ids: [UInt64], move: Bool, done: @escaping @MainActor (JobOutcome) -> Void) {
+        run({ d in Self.withCStrings(paths) { sakadu_desk_paste(d, dir, $0, ids, paths.count, move) } }, done: done)
+    }
+
+    @MainActor func undo(done: @escaping @MainActor (JobOutcome) -> Void) {
+        run({ sakadu_desk_undo($0) }, done: done)
+    }
+
+    private static func withCStrings<R>(_ list: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?) -> R) -> R {
+        let copies = list.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        return ptrs.withUnsafeMutableBufferPointer { body(UnsafePointer($0.baseAddress)) }
+    }
+
+    /// 이름을 고칠 때 미리 골라 둘 앞부분 (파일은 확장자 앞까지)
+    static func stemLength(_ name: String, isDir: Bool) -> Int { sakadu_stem_units(name, isDir) }
+}
+
+/// 파일 복사·붙여넣기에 쓰는 클립보드 (시험은 따로 둔 것을 써서 사용자의 클립보드를 건드리지 않는다)
+enum FileClipboard {
+    nonisolated(unsafe) static var board = NSPasteboard.general
+
+    static func write(_ urls: [URL]) {
+        board.clearContents()
+        board.writeObjects(urls as [NSURL])
+    }
+
+    static func read() -> [String] {
+        let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return urls.map(\.path)
+    }
+
+    static var hasFiles: Bool {
+        board.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+    }
+}
+
+/// 알림: 칸 아래쪽 가운데에 잠깐 떴다가 사라진다
+final class ToastView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var timer: Timer?
+    /// 지금 보이는 말 (시험)
+    private(set) var text = ""
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Tok.rRow
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingMiddle
+        label.maximumNumberOfLines = 2
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spM),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spM),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS + 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -(Tok.spXS + 2)),
+        ])
+        isHidden = true
+        setAccessibilityRole(.staticText)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() {
+        layer?.backgroundColor = Pal.tip.resolved(in: effectiveAppearance).cgColor
+    }
+
+    func show(_ note: String) {
+        text = note
+        label.attributedStringValue = NSAttributedString(string: note, attributes: TypeStyle.small.attrs(.white, align: .center, truncate: .byTruncatingMiddle))
+        setAccessibilityLabel(note)
+        isHidden = false
+        alphaValue = 1
+        NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: note])
+        timer?.invalidate()
+        // 긴 말은 조금 더 오래 둔다
+        timer = Timer.scheduledTimer(withTimeInterval: note.count > 40 ? 6 : 4, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hide() }
+        }
+    }
+
+    func hide() {
+        timer?.invalidate()
+        timer = nil
+        NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; animator().alphaValue = 0 }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.alphaValue == 0 else { return }
+                self.isHidden = true
+                self.text = ""
+            }
+        })
+    }
+}
+
+/// 이름 고치기 칸: 항목 이름 자리에 겹쳐 띄운다. Return으로 정하고, Esc로 그만두고, 다른 곳을 누르면 정한다 (Finder와 같다)
+final class RenameEditor: NSObject, NSTextFieldDelegate {
+    let item: FileItem
+    let dir: String
+    let field = NSTextField()
+    /// 정했으면 새 이름, 그만뒀으면 nil
+    private let finish: (RenameEditor, String?) -> Void
+    private var done = false
+    private let style: TypeStyle
+    private let center: Bool
+    /// 칸이 넓어질 수 있는 끝 (목록: 줄 끝, 아이콘: 처음 너비 그대로)
+    private let maxWidth: CGFloat
+
+    init(item: FileItem, dir: String, frame: NSRect, style: TypeStyle, center: Bool, in host: NSView, finish: @escaping (RenameEditor, String?) -> Void) {
+        self.item = item
+        self.dir = dir
+        self.finish = finish
+        self.style = style
+        self.center = center
+        maxWidth = frame.width
+        super.init()
+        field.stringValue = item.name
+        field.font = style.font
+        field.alignment = center ? .center : .natural
+        field.isBezeled = true
+        field.bezelStyle = .squareBezel
+        field.focusRingType = .exterior
+        field.lineBreakMode = .byClipping
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = self
+        field.frame = frame
+        field.setAccessibilityLabel("새 이름")
+        host.addSubview(field)
+        fit()
+    }
+
+    /// 목록에서는 칸을 글자 길이에 맞춘다 (치는 대로 늘어나고, 줄 끝을 넘지 않는다)
+    private func fit() {
+        guard !center else { return }
+        let text = (field.stringValue as NSString).size(withAttributes: [.font: style.font]).width
+        var f = field.frame
+        f.size.width = min(maxWidth, max(80, ceil(text) + 24))
+        field.frame = f
+    }
+
+    func controlTextDidChange(_ obj: Notification) { fit() }
+
+    /// 칸을 띄우고 이름의 앞부분(확장자 앞)을 골라 둔다
+    func begin() {
+        field.window?.makeFirstResponder(field)
+        let stem = FileDesk.stemLength(item.name, isDir: item.isDir)
+        field.currentEditor()?.selectedRange = NSRange(location: 0, length: min(stem, (item.name as NSString).length))
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.insertNewline(_:)):
+            end(field.stringValue)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            end(nil)
+            return true
+        default:
+            return false
+        }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        end(field.stringValue)
+    }
+
+    func end(_ name: String?) {
+        guard !done else { return }
+        done = true
+        field.delegate = nil
+        field.removeFromSuperview()
+        finish(self, name)
+    }
+}
+
+// ── 칸의 파일 작업 ──
+
+extension PaneViewController {
+    /// 파일을 바꿀 수 있는 폴더를 보고 있다 (읽지 못한 폴더는 아니다)
+    var canChangeFiles: Bool { tab.listing != nil && tab.error == nil }
+
+    func newFolder() {
+        guard canChangeFiles else { NSSound.beep(); return }
+        endRename()
+        let dir = tab.path
+        FileDesk.shared.newFolder(in: dir) { [weak self] o in self?.apply(o, in: dir) }
+    }
+
+    func trashSelection() {
+        let items = selectedItems
+        guard canChangeFiles, !items.isEmpty else { NSSound.beep(); return }
+        endRename()
+        let dir = tab.path
+        FileDesk.shared.trash(in: dir, items: items.map { ($0.name, $0.fileID) }) { [weak self] o in self?.apply(o, in: dir) }
+    }
+
+    func copySelection() {
+        let items = selectedItems
+        guard !items.isEmpty else { NSSound.beep(); return }
+        FileClipboard.write(items.map(\.url))
+    }
+
+    /// 클립보드의 파일을 이 폴더로 복사하거나 (move면) 옮긴다
+    func pasteFiles(move: Bool) {
+        guard canChangeFiles else { NSSound.beep(); return }
+        endRename()
+        let dir = tab.path
+        let paths = FileClipboard.read()
+        FileDesk.shared.paste(into: dir, paths: paths, ids: paths.map { _ in 0 }, move: move) { [weak self] o in self?.apply(o, in: dir) }
+    }
+
+    func undoFileOp() {
+        endRename()
+        let dir = tab.path
+        FileDesk.shared.undo { [weak self] o in self?.apply(o, in: dir) }
+    }
+
+    /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
+    func apply(_ o: JobOutcome, in dir: String) {
+        if let note = o.note { toast.show(note) }
+        guard tab.path == dir else { return }
+        if !o.select.isEmpty { tab.selection = o.select }
+        pendingRename = o.rename
+        if o.select.isEmpty && o.rename == nil { rememberSelection() }
+        loadCurrent()
+    }
+
+    // ── 이름 고치기 ──
+
+    /// 고른 항목 하나의 이름 고치기를 시작한다 (Return)
+    func renameSelection() {
+        let rows = selectedRows
+        guard canChangeFiles, rows.count == 1, let l = tab.listing, rows[0] < l.count else { NSSound.beep(); return }
+        beginRename(row: rows[0])
+    }
+
+    /// 이름이 name인 항목의 이름 고치기를 시작한다 (다시 읽은 뒤: 새 폴더)
+    func beginRename(named name: String) {
+        guard let l = tab.listing, let row = l.index(of: name) else { return }
+        beginRename(row: row)
+    }
+
+    private func beginRename(row: Int) {
+        guard let l = tab.listing, row < l.count else { return }
+        endRename()
+        let item = l[row]
+        let host: NSView, frame: NSRect, style: TypeStyle, center: Bool
+        if tab.stop.isIcons {
+            let path = IndexPath(item: row, section: 0)
+            grid.selectionIndexPaths = [path]
+            grid.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
+            grid.layoutSubtreeIfNeeded()
+            guard let cell = grid.item(at: path) as? IconItem else { return }
+            let r = cell.view.convert(cell.nameFrame, to: grid)
+            let w = max(r.width, min(cell.view.frame.width + Tok.spL, 220))
+            host = grid
+            frame = NSRect(x: r.midX - w / 2, y: r.minY, width: w, height: TypeStyle.small.line + 6)
+            style = .small
+            center = true
+        } else {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            table.scrollRowToVisible(row)
+            guard let col = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == "name" }),
+                  let cell = table.view(atColumn: col, row: row, makeIfNecessary: true) as? FileCell,
+                  let label = cell.textField else { return }
+            let r = label.convert(label.bounds, to: table)
+            let cellR = cell.convert(cell.bounds, to: table)
+            host = table
+            frame = NSRect(x: r.minX - 3, y: cellR.midY - (TypeStyle.body.line + 4) / 2, width: cellR.maxX - r.minX - Tok.spXS, height: TypeStyle.body.line + 4)
+            style = .body
+            center = false
+        }
+        let dir = tab.path
+        let editor = RenameEditor(item: item, dir: dir, frame: frame, style: style, center: center, in: host) { [weak self] ed, name in
+            self?.renameEnded(ed, name)
+        }
+        renaming = editor
+        editor.begin()
+    }
+
+    /// 이름 고치기 칸이 있으면 지금 글자로 정한다
+    func endRename() {
+        renaming?.end(renaming?.field.stringValue)
+    }
+
+    private func renameEnded(_ ed: RenameEditor, _ name: String?) {
+        if renaming === ed { renaming = nil }
+        // 칸에 키보드를 돌려준다 (다른 곳을 눌러 끝났으면 그대로 둔다)
+        if view.window?.firstResponder == nil || view.window?.firstResponder === view.window { focus() }
+        let deferred = reloadAfterRename
+        reloadAfterRename = false
+        guard let name, name != ed.item.name else {
+            if deferred { reload() }
+            return
+        }
+        FileDesk.shared.rename(in: ed.dir, from: ed.item.name, to: name, fileID: ed.item.fileID, showHidden: showHidden) { [weak self] o in
+            self?.apply(o, in: ed.dir)
+        }
+    }
+
+    // ── 메뉴 ──
+
+    @objc func undo(_ sender: Any?) { undoFileOp() }
+    @objc func copy(_ sender: Any?) { copySelection() }
+    @objc func paste(_ sender: Any?) { pasteFiles(move: false) }
+    @objc func pasteMove(_ sender: Any?) { pasteFiles(move: true) }
+
+    func validateFileMenu(_ item: NSMenuItem) -> Bool? {
+        switch item.action {
+        case #selector(undo(_:)): return FileDesk.shared.canUndo
+        case #selector(copy(_:)): return !selectedItems.isEmpty
+        case #selector(paste(_:)), #selector(pasteMove(_:)): return canChangeFiles && FileClipboard.hasFiles
+        default: return nil
+        }
+    }
+}
+
+extension PaneViewController: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool { validateFileMenu(item) ?? true }
+}

@@ -44,6 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "열기", #selector(MainWindowController.openSelection(_:)), "o")
         add(file, "훑어보기", #selector(MainWindowController.quickLook(_:)), "y")
         file.addItem(.separator())
+        add(file, "새 폴더", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
+        add(file, "이름 바꾸기", #selector(MainWindowController.renameSelection(_:)), "")
+        add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
+        file.addItem(.separator())
         add(file, "탭 닫기", #selector(MainWindowController.closeTabOrWindow(_:)), "w")
 
         let edit = submenu(bar, "편집")
@@ -53,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(edit, "오려두기", #selector(NSText.cut(_:)), "x")
         add(edit, "복사하기", #selector(NSText.copy(_:)), "c")
         add(edit, "붙여넣기", #selector(NSText.paste(_:)), "v")
+        add(edit, "여기로 옮기기", #selector(PaneViewController.pasteMove(_:)), "v", [.command, .option])
         add(edit, "전체 선택", #selector(NSText.selectAll(_:)), "a")
         edit.addItem(.separator())
         add(edit, "찾기", #selector(MainWindowController.find(_:)), "f")
@@ -131,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// 확인용 그림: `--snapshot <PNG> [--stop <0-5>] [--layout <1-5>]`이면 창을 그려 PNG로 남기고 끝낸다 (화면 녹화 권한 없이 창만 그린다).
+/// 확인용 그림: `--snapshot <PNG> [--stop <0-5>] [--layout <1-5>] [--rename] [--note 말]`이면 창을 그려 PNG로 남기고 끝낸다 (화면 녹화 권한 없이 창만 그린다).
 /// 유리 효과(사이드바 바탕)는 실제 화면과 조금 다를 수 있다.
 /// `--real`을 더하면 화면에 실제로 보이는 창을 찍는다 (화면 녹화 권한이 있고 맥이 잠기지 않았을 때). 유리 효과·창 테두리까지 실제와 같다
 enum Snapshot {
@@ -164,6 +169,12 @@ enum Snapshot {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
+            // --rename: 첫 줄의 이름 고치기 칸, --note 말: 알림
+            if args.contains("--rename") {
+                w.panes.active.selectFirstRows(1)
+                w.panes.active.renameSelection()
+            }
+            if let note = value("--note") { w.panes.active.toast.show(note) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let win = w.window, let frame = win.contentView?.superview else { exit(1) }
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
@@ -224,6 +235,9 @@ nonisolated enum RealShot {
 enum SelfTest {
     static func runIfAsked(window w: MainWindowController) {
         guard CommandLine.arguments.contains("--selftest") else { return }
+        // 파일 작업 시험은 가짜 휴지통과 따로 둔 클립보드만 쓴다 (임시 폴더 밖을 건드리려 하면 멈춘다)
+        FileDesk.testing()
+        FileClipboard.board = NSPasteboard(name: .init("io.github.noddish.sakadu.selftest"))
         Task { @MainActor in
             var failed = 0
             func check(_ name: String, _ ok: Bool) {
@@ -291,6 +305,7 @@ enum SelfTest {
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
             await wait(0.3)
             await watchChecks(w, check: check, wait: wait)
+            await fileOpsChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
 
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -346,6 +361,55 @@ extension SelfTest {
         p.closeTab(p.current + 1)
         p.go(NSHomeDirectory())
         await wait(0.3)
+    }
+
+    /// 파일 작업: 새 폴더와 이름 고치기 칸, 이름 바꾸기, 복사·붙여넣기(번호 붙이기), 휴지통(가짜), 되돌리기, 쓸 수 없는 이름 알림
+    static func fileOpsChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("ops")
+        defer {
+            try? FileManager.default.removeItem(atPath: demo)
+            try? FileManager.default.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-fake-trash-\(getpid())"))
+        }
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func selected() -> [String] { p.selectedItems.map { $0.name.precomposedStringWithCanonicalMapping } }
+        /// 작업이 끝나고 다시 읽을 때까지 (길어도 3초)
+        func settle(_ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        p.go(demo)
+        _ = await settle()
+
+        w.newFolder(nil)
+        check("새 폴더: 만들고 이름 고치기 칸이 뜸", await settle { p.renaming != nil } && names().contains("새 폴더") && p.renaming?.field.stringValue == "새 폴더")
+        p.renaming?.field.currentEditor()?.selectAll(nil)
+        p.renaming?.field.currentEditor()?.insertText("앨범")
+        p.renaming?.end(p.renaming?.field.stringValue)
+        check("이름 고치기: 바꾸고 고름", await settle { names().contains("앨범") } && !names().contains("새 폴더") && selected() == ["앨범"])
+
+        p.renameSelection()
+        check("Return: 고른 항목의 이름 고치기 칸", p.renaming?.item.name.precomposedStringWithCanonicalMapping == "앨범")
+        p.renaming?.end("a/b")
+        check("쓸 수 없는 이름은 알리고 그대로 둠", await settle { p.toast.text.contains("/") } && names().contains("앨범"))
+
+        p.copy(nil)
+        p.paste(nil)
+        check("복사·붙여넣기: 같은 이름에는 번호", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text.contains("1개를 복사했어요"))
+
+        w.moveToTrash(nil)
+        check("휴지통으로 이동 (시험은 가짜 휴지통)", await settle { !names().contains("앨범 2") } && p.toast.text == "1개를 휴지통으로 옮겼어요")
+        check("되돌릴 수 있음", FileDesk.shared.canUndo)
+        p.undo(nil)
+        check("되돌리기: 휴지통에서 다시 꺼냄", await settle { names().contains("앨범 2") })
+        p.undo(nil)
+        check("되돌리기: 복사본을 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
+
+        p.go(NSHomeDirectory())
+        _ = await settle()
     }
 
     /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다

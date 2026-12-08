@@ -6,6 +6,7 @@ final class FileTableView: NSTableView {
     var onSpace: (() -> Void)?
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
+    var onRename: (() -> Void)?
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -21,6 +22,11 @@ final class FileTableView: NSTableView {
         }
         if mods.contains(.command), event.specialKey == .downArrow {
             onOpen?()
+            return
+        }
+        // Return: 이름 고치기 (Finder와 같다)
+        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]).isEmpty {
+            onRename?()
             return
         }
         super.keyDown(with: event)

@@ -70,6 +70,14 @@ final class PaneViewController: NSViewController {
     weak var delegate: PaneDelegate?
     /// 폴더 감시 (없으면 감시 없이). 읽기 전에 그 폴더의 감시가 걸리기를 기다린다
     var watch: FolderWatch?
+    /// 이름 고치기 칸 (FileOps.swift)
+    var renaming: RenameEditor?
+    /// 이름을 고치는 동안 폴더가 바뀌었다: 끝나면 다시 읽는다
+    var reloadAfterRename = false
+    /// 다시 읽은 뒤 이름 고치기를 시작할 이름 (새 폴더)
+    var pendingRename: String?
+    /// 파일 작업의 알림
+    let toast = ToastView()
     private(set) var tabs: [PaneTab]
     private(set) var current = 0
     var showHidden = false
@@ -81,9 +89,9 @@ final class PaneViewController: NSViewController {
     }
 
     private let strip = FolderTabStrip()
-    private let table = FileTableView()
+    let table = FileTableView()
     private let tableScroll = NSScrollView()
-    private let grid = IconGrid()
+    let grid = IconGrid()
     private let gridScroll = NSScrollView()
     private let message = NSTextField(labelWithString: "")
     private let pathBar = PathBar()
@@ -123,7 +131,8 @@ final class PaneViewController: NSViewController {
         pathBar.viewButton.target = self
         pathBar.viewButton.action = #selector(showViewStops(_:))
 
-        for v in [strip, tableScroll, gridScroll, message, pathBar] as [NSView] { root.addSubview(v) }
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        for v in [strip, tableScroll, gridScroll, message, pathBar, toast] as [NSView] { root.addSubview(v) }
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -136,6 +145,9 @@ final class PaneViewController: NSViewController {
             message.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
             message.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spL),
+            toast.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            toast.bottomAnchor.constraint(equalTo: pathBar.topAnchor, constant: -Tok.spS),
+            toast.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spM),
         ])
         for s in [tableScroll, gridScroll] {
             s.translatesAutoresizingMaskIntoConstraints = false
@@ -169,6 +181,7 @@ final class PaneViewController: NSViewController {
         table.onSpace = { [weak self] in self?.toggleQuickLook() }
         table.onFocus = { [weak self] in self?.becameActive() }
         table.onOpen = { [weak self] in self?.openSelection() }
+        table.onRename = { [weak self] in self?.renameSelection() }
         table.setAccessibilityLabel("파일 목록")
 
         func col(_ id: String, _ title: String, width: CGFloat, align: NSTextAlignment = .natural, lead: CGFloat = Tok.spS, trail: CGFloat = Tok.spXS) {
@@ -202,6 +215,7 @@ final class PaneViewController: NSViewController {
         grid.onSpace = { [weak self] in self?.toggleQuickLook() }
         grid.onFocus = { [weak self] in self?.becameActive() }
         grid.onOpen = { [weak self] in self?.openSelection() }
+        grid.onRename = { [weak self] in self?.renameSelection() }
         gridScroll.documentView = grid
         gridScroll.hasVerticalScroller = true
         gridScroll.autohidesScrollers = true
@@ -341,7 +355,9 @@ final class PaneViewController: NSViewController {
     /// 폴더 dir이 바뀌었다 (폴더 감시): 그 폴더를 연 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
     func folderChanged(_ dir: String) {
         for (i, t) in tabs.enumerated() where t.path == dir {
-            if i == current {
+            if i == current && renaming != nil {
+                reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
+            } else if i == current {
                 reload()
             } else if !t.loading {
                 t.listing = nil
@@ -351,7 +367,7 @@ final class PaneViewController: NSViewController {
 
     // ── 읽기 ──
 
-    private func loadCurrent() {
+    func loadCurrent() {
         let t = tab
         t.gen += 1
         let gen = t.gen
@@ -384,6 +400,10 @@ final class PaneViewController: NSViewController {
         guard t === tab else { return }
         showBody()
         refreshChrome()
+        if let name = pendingRename {
+            pendingRename = nil
+            beginRename(named: name)
+        }
     }
 
     // ── 보이기 ──
@@ -461,8 +481,9 @@ final class PaneViewController: NSViewController {
         return selectedRows.filter { $0 < l.count }.map { l[$0] }
     }
 
-    private func rememberSelection() {
-        guard let l = tab.listing else { return }
+    func rememberSelection() {
+        // 읽는 중이면 보이는 줄이 낡았다: 읽기를 맡길 때 정해 둔 것을 그대로 둔다
+        guard let l = tab.listing, !tab.loading else { return }
         tab.selection = selectedRows.filter { $0 < l.count }.map { l.name(at: $0) }
     }
 
