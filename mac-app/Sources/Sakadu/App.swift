@@ -405,6 +405,7 @@ enum SelfTest {
             await wait(0.3)
             await watchChecks(w, check: check, wait: wait)
             await fileOpsChecks(w, check: check, wait: wait)
+            await dragDropChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
 
@@ -520,6 +521,45 @@ extension SelfTest {
         check("작업 공간을 다녀와도 탭이 남음", w.panes.active.tabs.map(\.path) == before && w.panes.active.tab.path == "/Applications")
         w.panes.active.closeTab()
         if added { w.debugRemoveLastWorkspace() }
+    }
+
+    /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)
+    static func dragDropChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("drop")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let fm = FileManager.default
+        let p = w.panes.active
+        func at(_ rel: String) -> String { (demo as NSString).appendingPathComponent(rel.decomposedStringWithCanonicalMapping) }
+        let memo = at("문서/회의록.md"), docs = at("문서"), work = at("업무"), photos = at("사진")
+        typealias Plan = PaneViewController
+        check("끌어 놓기: 같은 디스크의 다른 폴더로는 옮기기", Plan.dropPlan(paths: [memo], to: work, copyOnly: false).map { $0.move && $0.paths == [memo] } == true)
+        check("끌어 놓기: ⌥를 누르면 복사", Plan.dropPlan(paths: [memo], to: work, copyOnly: true).map { !$0.move } == true)
+        check("끌어 놓기: 제자리에 옮기기는 하지 않음 (⌥ 복사는 됨)",
+              Plan.dropPlan(paths: [memo], to: docs, copyOnly: false) == nil && Plan.dropPlan(paths: [memo], to: docs, copyOnly: true) != nil)
+        check("끌어 놓기: 폴더를 자기 자신이나 자기 안에 넣지 않음",
+              Plan.dropPlan(paths: [photos], to: photos, copyOnly: true) == nil && Plan.dropPlan(paths: [photos], to: at("사진/제주"), copyOnly: false) == nil)
+
+        p.go(demo)
+        await wait(0.5)
+        let names = p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? []
+        let workRow = names.firstIndex(of: "업무")
+        check("끌어 놓기: 줄을 끌 수 있고, 폴더 줄 위는 그 폴더·그 밖은 지금 폴더",
+              p.dragItem(row: 0) != nil && workRow.map { p.dropFolder(onRow: $0) == work } == true && p.dropFolder(onRow: nil) == demo)
+        func settle(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        let moved = (work as NSString).appendingPathComponent("회의록.md")
+        p.drop(paths: [memo], to: work, move: true)
+        check("끌어 놓기: 폴더 줄 위에 놓으면 그 폴더로 옮김", await settle { fm.fileExists(atPath: moved) && !fm.fileExists(atPath: memo) } && p.tab.path == demo)
+        check("끌어 놓기: 되돌리기 메뉴는 '옮기기 실행 취소'", FileDesk.shared.undoName == "옮기기")
+        p.undoFileOp()
+        check("끌어 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: moved) })
+        p.go(NSHomeDirectory())
+        await wait(0.3)
     }
 
     /// 파일 작업: 새 폴더와 이름 고치기 칸, 이름 바꾸기, 복사·붙여넣기(번호 붙이기), 휴지통(가짜), 되돌리기, 쓸 수 없는 이름 알림

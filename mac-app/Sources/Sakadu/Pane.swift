@@ -228,6 +228,10 @@ final class PaneViewController: NSViewController {
         table.onOpen = { [weak self] in self?.openSelection() }
         table.onRename = { [weak self] in self?.renameSelection() }
         table.setAccessibilityLabel("파일 목록")
+        // 끌어 놓기: 칸끼리, Finder와 주고받는다
+        table.registerForDraggedTypes([.fileURL])
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: false)
 
         func col(_ id: String, _ title: String, width: CGFloat, align: NSTextAlignment = .natural, lead: CGFloat = Tok.spS, trail: CGFloat = Tok.spXS) {
             let c = NSTableColumn(identifier: .init(id))
@@ -764,6 +768,25 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         FileRowView()
+    }
+
+    // 끌어 놓기 (목록)
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        dragItem(row: row)
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
+        // 폴더 줄 위가 아니면 줄 사이가 아니라 목록 전체(지금 폴더)에 놓는다
+        let onFolder = dropOperation == .on && (tab.listing.map { row < $0.count && $0[row].isFolder } ?? false)
+        guard let dest = dropFolder(onRow: onFolder ? row : nil) else { return [] }
+        if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
+        return self.dropOperation(info, to: dest)
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+        guard let dest = dropFolder(onRow: row >= 0 && dropOperation == .on ? row : nil) else { return false }
+        return performDrop(info, to: dest)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

@@ -33,6 +33,10 @@ final class IconGrid: NSCollectionView {
         source.grid = self
         register(IconItem.self, forItemWithIdentifier: Self.itemID)
         setAccessibilityLabel("파일 아이콘")
+        // 끌어 놓기: 칸끼리, Finder와 주고받는다
+        registerForDraggedTypes([.fileURL])
+        setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        setDraggingSourceOperationMask([.copy, .move], forLocal: false)
     }
 
     @available(*, unavailable)
@@ -119,6 +123,33 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
             if let g = grid { item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g) }
         }
         return item
+    }
+
+    // 끌어 놓기 (아이콘 보기)
+
+    func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
+        grid?.pane?.dragItem(row: indexPath.item)
+    }
+
+    /// 폴더 아이콘 위면 그 폴더, 아니면 지금 폴더
+    private func dropRow(_ indexPath: IndexPath, _ op: NSCollectionView.DropOperation) -> Int? {
+        guard op == .on, let l = grid?.pane?.tab.listing, indexPath.item < l.count, l[indexPath.item].isFolder else { return nil }
+        return indexPath.item
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
+                        dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+        guard let pane = grid?.pane else { return [] }
+        let row = dropRow(proposedDropIndexPath.pointee as IndexPath, proposedDropOperation.pointee)
+        guard let dest = pane.dropFolder(onRow: row) else { return [] }
+        // 폴더 위가 아니면 아이콘 사이에 끼우는 표시를 하지 않는다 (차례는 정렬이 정한다)
+        if row == nil { proposedDropOperation.pointee = .before }
+        return pane.dropOperation(draggingInfo, to: dest)
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
+        guard let pane = grid?.pane, let dest = pane.dropFolder(onRow: dropRow(indexPath, dropOperation)) else { return false }
+        return pane.performDrop(draggingInfo, to: dest)
     }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {

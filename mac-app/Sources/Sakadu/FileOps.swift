@@ -444,6 +444,75 @@ extension PaneViewController {
         }
     }
 
+    // ── 끌어 놓기 ──
+
+    /// 끌기 시작할 때 실을 것: 그 줄의 파일 (압축 파일 안의 항목은 디스크에 없어 끌 수 없다)
+    func dragItem(row: Int) -> NSPasteboardWriting? {
+        guard let l = tab.listing, row < l.count, !inArchive, tab.error == nil else { return nil }
+        return NSURL(fileURLWithPath: l[row].path)
+    }
+
+    /// 놓을 폴더: 폴더 줄 위에 놓으면 그 폴더, 그 밖에는 지금 폴더. 놓을 수 없으면 nil (읽지 못한 폴더, 압축 파일 안)
+    func dropFolder(onRow row: Int?) -> String? {
+        guard let l = tab.listing, canChangeFiles else { return nil }
+        if let row, row < l.count, l[row].isFolder { return l[row].path }
+        return tab.path
+    }
+
+    /// 끌어 온 파일들을 dest에 놓으면 할 일. 맥의 관례대로: 같은 디스크면 옮기고 다른 디스크면 복사한다. ⌥를 누르면 늘 복사.
+    /// 할 것이 없으면 nil: 제자리에 옮기기, 폴더를 자기 자신이나 자기 안으로 넣기
+    static func dropPlan(paths: [String], to dest: String, copyOnly: Bool) -> (paths: [String], move: Bool)? {
+        guard !paths.isEmpty else { return nil }
+        // 폴더를 자기 자신이나 자기 안에 넣을 수는 없다
+        if paths.contains(where: { dest == $0 || dest.hasPrefix($0 + "/") }) { return nil }
+        func volume(_ p: String) -> NSObject? {
+            (try? URL(fileURLWithPath: p).resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
+        }
+        let sameDisk = volume(paths[0]).map { $0.isEqual(volume(dest)) } ?? false
+        let move = !copyOnly && sameDisk
+        if move {
+            // 이미 그 폴더에 있는 것은 옮길 것이 없다
+            let rest = paths.filter { ($0 as NSString).deletingLastPathComponent != dest }
+            return rest.isEmpty ? nil : (rest, true)
+        }
+        return (paths, false)
+    }
+
+    private static func droppedPaths(_ info: NSDraggingInfo) -> [String] {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return urls.map(\.path)
+    }
+
+    /// 끌고 있는 것을 dest에 놓으면 무엇을 할지 (맥이 커서 모양으로 보인다). 놓을 수 없으면 빈 값
+    func dropOperation(_ info: NSDraggingInfo, to dest: String) -> NSDragOperation {
+        // ⌥를 누르면 맥이 허락하는 동작을 복사 하나로 좁혀 준다
+        let copyOnly = info.draggingSourceOperationMask == .copy
+        guard let plan = Self.dropPlan(paths: Self.droppedPaths(info), to: dest, copyOnly: copyOnly) else { return [] }
+        return plan.move ? .move : .copy
+    }
+
+    /// 놓았다: 창구에 맡긴다 (덮어쓰지 않고 번호를 붙이고, ⌘Z로 되돌릴 수 있다. 붙여넣기와 같은 길)
+    func performDrop(_ info: NSDraggingInfo, to dest: String) -> Bool {
+        let copyOnly = info.draggingSourceOperationMask == .copy
+        guard let plan = Self.dropPlan(paths: Self.droppedPaths(info), to: dest, copyOnly: copyOnly) else { return false }
+        drop(paths: plan.paths, to: dest, move: plan.move)
+        return true
+    }
+
+    func drop(paths: [String], to dest: String, move: Bool) {
+        endRename()
+        FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: move) { [weak self] o in
+            guard let self else { return }
+            // 폴더 줄 위에 놓았으면 보고 있는 폴더는 그대로다: 알리기만 하고 다시 읽는다
+            if dest == self.tab.path {
+                self.apply(o, in: dest)
+            } else {
+                if let note = o.note { self.toast.show(note, sticky: o.failed) }
+                self.reload()
+            }
+        }
+    }
+
     // ── 우클릭 메뉴 ──
 
     /// 누른 줄의 메뉴. 고르지 않은 줄을 누르면 그 줄만 고르고, 고른 것 가운데 하나를 누르면 고른 것 모두에 한다 (Finder와 같다).
