@@ -202,6 +202,7 @@ enum Snapshot {
                 w.panes.active.renameSelection()
             }
             if let note = value("--note") { w.panes.active.toast.show(note) }
+            if let note = value("--progress") { w.panes.active.toast.showProgress(note) {} }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let win = w.window, let frame = win.contentView?.superview else { exit(1) }
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
@@ -746,6 +747,39 @@ extension SelfTest {
         p.renaming?.end(nil)
         p.undo(nil)
         _ = await settle { !names().contains("새 폴더") }
+
+        // 오래 걸리는 복사: 진행을 보이고, Esc로 그만두면 한 것만 남는다 (작은 파일 2000개. 시험은 기다리지 않고 바로 보인다)
+        let (many, into) = ((demo as NSString).appendingPathComponent("many"), (demo as NSString).appendingPathComponent("into"))
+        try? FileManager.default.createDirectory(atPath: many, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(atPath: into, withIntermediateDirectories: true)
+        let total = 2000
+        let srcs = (0..<total).map { (many as NSString).appendingPathComponent("\($0).txt") }
+        for s in srcs { FileManager.default.createFile(atPath: s, contents: Data("x".utf8)) }
+        p.go(into)
+        _ = await settle()
+        let delay = FileDesk.progressDelay
+        FileDesk.progressDelay = 0
+        FileClipboard.write(srcs.map { URL(fileURLWithPath: $0) })
+        p.paste(nil)
+        var sawProgress = false
+        for _ in 0..<200 where !sawProgress && FileDesk.shared.busy > 0 {
+            sawProgress = p.toast.isProgress
+            if !sawProgress { await wait(0.02) }
+        }
+        let shownText = p.toast.text
+        check("진행: 오래 걸리는 복사는 몇 개째인지 보임", sawProgress && shownText.hasPrefix("복사하는 중 ") && shownText.hasSuffix("/\(total)") && !p.toast.isHidden)
+        w.cancelOperation(nil)
+        _ = await settle()
+        let copied = (try? FileManager.default.contentsOfDirectory(atPath: into).count) ?? -1
+        check("진행: Esc로 그만두면 한 것만 남고 알림", copied > 0 && copied < total && p.toast.text.contains("\(copied)개를 복사했어요 · 그만둬서 남은 \(total - copied)개는 하지 않았어요") && !p.toast.isProgress)
+        p.undo(nil)
+        let undone = await settle { ((try? FileManager.default.contentsOfDirectory(atPath: into).count) ?? -1) == 0 }
+        check("진행: 그만둔 복사도 한 번에 되돌림", undone)
+        FileDesk.progressDelay = delay
+        FileClipboard.write([URL(fileURLWithPath: srcs[0])])
+        p.paste(nil)
+        _ = await settle { names().contains("0.txt") }
+        check("진행: 금방 끝나는 일에는 진행을 보이지 않음", !p.toast.isProgress && p.toast.text == "1개를 복사했어요" && !w.panes.active.cancelFileOp())
 
         p.go(NSHomeDirectory())
         _ = await settle()

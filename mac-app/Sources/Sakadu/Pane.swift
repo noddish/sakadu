@@ -128,6 +128,8 @@ final class PaneViewController: NSViewController {
     var debugFill: NSColor { table.backgroundColor }
 
     private let strip = FolderTabStrip()
+    /// 오래 걸리는 파일 작업의 진행 보기 (하나만. FileOps.swift의 watch가 쓴다)
+    var progressWatch: ProgressWatch?
     let table = FileTableView()
     private let tableScroll = NSScrollView()
     let grid = IconGrid()

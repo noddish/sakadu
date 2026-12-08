@@ -27,17 +27,36 @@ nonisolated final class FileDesk: @unchecked Sendable {
     @MainActor private(set) var undoName: String?
     /// 다음에 다시 실행할 일의 이름 (되돌린 바로 뒤에만 있다. 없으면 다시 실행할 것이 없다)
     @MainActor private(set) var redoName: String?
+    /// 지금 뒷줄에서 하고 있는 작업의 번호 (run이 돌려준 것). 하는 것이 없으면 nil
+    @MainActor private(set) var running: Int?
+    @MainActor private var lastID = 0
+    /// 이만큼 넘게 걸릴 때만 진행을 보인다 (시험은 0으로 둔다)
+    @MainActor static var progressDelay: TimeInterval = 0.5
 
     private init() { raw = sakadu_desk_new() }
 
     /// 시험 모드 (앱의 --selftest만): 가짜 휴지통, 임시 폴더 밖은 멈춤
     static func testing() { sakadu_jobs_testing() }
 
-    @MainActor
-    private func run(_ work: @escaping @Sendable (OpaquePointer) -> OpaquePointer?, done: @escaping @MainActor (JobOutcome) -> Void) {
+    /// 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행: (한 개수, 전체 개수). 하는 일이 없으면 nil.
+    /// 뒷줄이 일하는 동안 메인 줄에서 읽는다
+    func progress() -> (done: Int, total: Int)? {
+        var done = 0, total = 0
+        return sakadu_desk_progress(raw, &done, &total) ? (done, total) : nil
+    }
+
+    /// 지금 하는 일을 그만둔다: 하던 하나까지만 하고 남은 것은 하지 않는다
+    func cancel() { sakadu_desk_cancel(raw) }
+
+    /// 맡긴 작업의 번호를 돌려준다 (running과 견준다)
+    @MainActor @discardableResult
+    private func run(_ work: @escaping @Sendable (OpaquePointer) -> OpaquePointer?, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         busy += 1
+        lastID += 1
+        let id = lastID
         queue.async {
             let raw = self.raw
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.running = id } }
             let o = work(raw)
             defer { sakadu_outcome_free(o) }
             var out = JobOutcome(note: sakadu_outcome_note(o).map { String(cString: $0) })
@@ -54,6 +73,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.busy -= 1
+                    if self.running == id { self.running = nil }
                     self.canUndo = can
                     self.undoName = name
                     self.redoName = redo
@@ -61,6 +81,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
                 }
             }
         }
+        return id
     }
 
     @MainActor func newFolder(in dir: String, done: @escaping @MainActor (JobOutcome) -> Void) {
@@ -77,21 +98,24 @@ nonisolated final class FileDesk: @unchecked Sendable {
     }
 
     /// paths(전체 경로)를 dir로 복사하거나 (move면) 옮긴다. ids는 목록에서 본 번호 (모르면 0)
-    @MainActor func paste(into dir: String, paths: [String], ids: [UInt64], move: Bool, done: @escaping @MainActor (JobOutcome) -> Void) {
+    @MainActor @discardableResult
+    func paste(into dir: String, paths: [String], ids: [UInt64], move: Bool, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         run({ d in Self.withCStrings(paths) { sakadu_desk_paste(d, dir, $0, ids, paths.count, move) } }, done: done)
     }
 
     /// dir 안의 항목들을 그 폴더에 복제한다 (번호를 붙인 이름으로)
-    @MainActor func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) {
+    @MainActor @discardableResult
+    func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         let names = items.map(\.name), ids = items.map(\.id)
-        run({ d in Self.withCStrings(names) { sakadu_desk_duplicate(d, dir, $0, ids, names.count) } }, done: done)
+        return run({ d in Self.withCStrings(names) { sakadu_desk_duplicate(d, dir, $0, ids, names.count) } }, done: done)
     }
 
     @MainActor func undo(done: @escaping @MainActor (JobOutcome) -> Void) {
         run({ sakadu_desk_undo($0) }, done: done)
     }
 
-    @MainActor func redo(done: @escaping @MainActor (JobOutcome) -> Void) {
+    @MainActor @discardableResult
+    func redo(done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         run({ sakadu_desk_redo($0) }, done: done)
     }
 
@@ -166,12 +190,42 @@ final class ToastView: NSView {
         setAccessibilityRole(.staticText)
     }
 
-    /// 누르면 닫는다 (남는 알림을 닫는 길)
-    override func mouseDown(with event: NSEvent) { hide() }
+    /// 진행을 보이는 중인지 (오래 걸리는 복사: "복사하는 중 3/12"). 이때 누르면 닫는 대신 그만둔다
+    private(set) var isProgress = false
+    private var onStop: (() -> Void)?
+
+    /// 누르면 닫는다 (남는 알림을 닫는 길). 진행 알림이면 그 일을 그만둔다
+    private func press() {
+        if isProgress { onStop?() } else { hide() }
+    }
+
+    override func mouseDown(with event: NSEvent) { press() }
 
     override func accessibilityPerformPress() -> Bool {
-        hide()
+        press()
         return true
+    }
+
+    /// 진행 알림: 일이 끝날 때까지 남고, × 표시(누르면 stop)가 붙는다. 글자만 바뀔 때는 다시 읽어 주지 않는다
+    func showProgress(_ note: String, stop: @escaping () -> Void) {
+        let first = !isProgress
+        onStop = stop
+        if first {
+            show(note, sticky: true)
+            isProgress = true
+            closeMark.image = NSImage.symbol("xmark", "그만두기", size: 9, weight: .bold)
+            setAccessibilityHelp("누르면 그만둬요")
+        } else if note != text {
+            text = note
+            label.attributedStringValue = NSAttributedString(string: note, attributes: TypeStyle.small.attrs(.white, align: .center, truncate: .byTruncatingMiddle))
+            setAccessibilityLabel(note)
+        }
+    }
+
+    /// 진행 알림을 내린다 (일이 끝났다. 결과 알림이 바로 이어진다)
+    func endProgress() {
+        guard isProgress else { return }
+        hide()
     }
 
     @available(*, unavailable)
@@ -182,6 +236,12 @@ final class ToastView: NSView {
     }
 
     func show(_ note: String, sticky: Bool = false) {
+        if isProgress {
+            isProgress = false
+            onStop = nil
+            closeMark.image = NSImage.symbol("xmark", "알림 닫기", size: 9, weight: .bold)
+            setAccessibilityHelp(nil)
+        }
         text = note
         isSticky = sticky
         closeMark.isHidden = !sticky
@@ -205,6 +265,8 @@ final class ToastView: NSView {
     func hide() {
         timer?.invalidate()
         timer = nil
+        isProgress = false
+        onStop = nil
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; animator().alphaValue = 0 }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.alphaValue == 0 else { return }
@@ -293,6 +355,44 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
         field.delegate = nil
         field.removeFromSuperview()
         finish(self, name)
+    }
+}
+
+/// 오래 걸리는 일의 진행 보기: 맡긴 일이 뒷줄에서 돌기 시작하고 조금 지나도 안 끝나면, 그 칸의 알림 자리에
+/// "복사하는 중 3/12"를 띄우고 끝날 때까지 고쳐 쓴다. 금방 끝나는 일에는 아무것도 보이지 않는다
+@MainActor final class ProgressWatch {
+    let id: Int
+    private let doing: String
+    private weak var toast: ToastView?
+    private var timer: Timer?
+    private var since: Date?
+    /// 진행 알림을 띄웠는지 (띄운 뒤에만 Esc로 그만둔다)
+    private(set) var shown = false
+
+    init(id: Int, doing: String, toast: ToastView) {
+        self.id = id
+        self.doing = doing
+        self.toast = toast
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    private func tick() {
+        // 앞선 작업이 끝나 이 일이 돌기 시작한 때부터 잰다
+        guard FileDesk.shared.running == id else { return }
+        let start = since ?? Date()
+        since = start
+        guard Date().timeIntervalSince(start) >= FileDesk.progressDelay, let p = FileDesk.shared.progress() else { return }
+        shown = true
+        toast?.showProgress(p.total > 1 ? "\(doing) \(p.done)/\(p.total)" : "\(doing)…") { FileDesk.shared.cancel() }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if shown { toast?.endProgress() }
+        shown = false
     }
 }
 
@@ -395,7 +495,28 @@ extension PaneViewController {
         if refuseChange() { return }
         endRename()
         let dir = tab.path
-        FileDesk.shared.duplicate(in: dir, items: items.map { ($0.name, $0.fileID) }) { [weak self] o in self?.apply(o, in: dir) }
+        watch("복제하는 중") { FileDesk.shared.duplicate(in: dir, items: items.map { ($0.name, $0.fileID) }, done: $0) } then: { [weak self] o in self?.apply(o, in: dir) }
+    }
+
+    /// 여러 개를 하는 일을 맡기고, 오래 걸리면 진행을 보인다 (doing: "복사하는 중"). 끝나면 진행을 내리고 then
+    func watch(_ doing: String, _ start: (@escaping @MainActor (JobOutcome) -> Void) -> Int, then: @escaping @MainActor (JobOutcome) -> Void) {
+        var id = 0
+        id = start { [weak self] o in
+            if let self, self.progressWatch?.id == id {
+                self.progressWatch?.stop()
+                self.progressWatch = nil
+            }
+            then(o)
+        }
+        progressWatch?.stop()
+        progressWatch = ProgressWatch(id: id, doing: doing, toast: toast)
+    }
+
+    /// Esc: 진행을 보이고 있는 일을 그만둔다. 그런 일이 없으면 false
+    func cancelFileOp() -> Bool {
+        guard let w = progressWatch, w.shown else { return false }
+        FileDesk.shared.cancel()
+        return true
     }
 
     /// 고른 것을 클립보드에 담는다. 압축 파일 안이면 임시 폴더에 꺼낸 것을 담는다
@@ -415,7 +536,7 @@ extension PaneViewController {
         endRename()
         let dir = tab.path
         let paths = FileClipboard.read()
-        FileDesk.shared.paste(into: dir, paths: paths, ids: paths.map { _ in 0 }, move: move) { [weak self] o in self?.apply(o, in: dir) }
+        watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dir, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in self?.apply(o, in: dir) }
     }
 
     func undoFileOp() {
@@ -427,7 +548,7 @@ extension PaneViewController {
     func redoFileOp() {
         endRename()
         let dir = tab.path
-        FileDesk.shared.redo { [weak self] o in self?.apply(o, in: dir) }
+        watch("다시 하는 중") { FileDesk.shared.redo(done: $0) } then: { [weak self] o in self?.apply(o, in: dir) }
     }
 
     /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
@@ -583,7 +704,7 @@ extension PaneViewController {
 
     func drop(paths: [String], to dest: String, move: Bool) {
         endRename()
-        FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: move) { [weak self] o in
+        watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in
             guard let self else { return }
             // 폴더 줄 위에 놓았으면 보고 있는 폴더는 그대로다: 알리기만 하고 다시 읽는다
             if dest == self.tab.path {
