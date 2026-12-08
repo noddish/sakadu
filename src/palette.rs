@@ -71,7 +71,7 @@ impl Theme {
         field: hex(0xF0F2F5),
         text: hex(0x1B1C1F),
         dim: hex(0x5F636B),
-        faint: hex(0x70757E),
+        faint: hex(0x6B7079),
         border: hex(0xDCDFE4),
         hover: hex(0xF0F1F3),
         sel: hex(0xD5E4FD),

@@ -1,7 +1,8 @@
 //! 작업 공간 아이콘: 사용자가 고른 PNG를 설정 폴더의 icons\<식별자>.png로 넣어 두고, workspaces.txt에는 식별자만 적는다 (wsicon=).
 //! 고른 원본 파일은 넣을 때 한 번만 읽는다: 옮기거나 지워도 아이콘은 남는다. 그릴 때는 넣어 둔 사본에서 미리 풀어 둔 그림만 쓴다.
 //! 식별자는 파일 내용의 해시라, 같은 그림을 여러 공간에 쓰면 사본은 하나다.
-//! 그림을 푸는 일(decode)은 앱이 넘긴다 (Windows는 WIC). 풀리지 않는 파일은 넣지 않고, 사본이 없거나 풀리지 않으면 기본 그림(칸 나누기 모양)으로 보인다
+//! 그림을 푸는 일(decode)은 앱이 넘긴다 (Windows는 WIC). 풀리지 않는 파일은 넣지 않고, 사본이 없거나 풀리지 않으면 기본 그림(칸 나누기 모양)으로 보인다.
+//! 고를 수 있는 기본 아이콘(BUILTIN)은 사본 없이 wsicon=에 그 이름만 적는다. 이 이름을 모르는 예전 빌드에서는 기본 그림으로 보인다
 
 use crate::workspaces::Workspaces;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,38 @@ use std::path::{Path, PathBuf};
 /// 고를 수 있는 파일의 크기와 한 변의 길이: 시작할 때마다 푸는 그림이라 작게 묶어 둔다
 pub const MAX_BYTES: u64 = 1024 * 1024;
 pub const MAX_SIDE: u32 = 1024;
+
+/// 직접 만드는 그림의 규격 (메뉴에 그대로 보인다). 레일에는 24×24로 보이고, 400% 배율까지 또렷하려면 96×96이면 된다.
+/// 그림은 색을 바꾸지 않고 공간 색 판 위에 그대로 올리므로 배경은 투명하게 둔다
+pub const CUSTOM_SPEC: &str = "정사각형 PNG · 96×96 권장 · 투명 배경";
+
+/// 고를 수 있는 기본 아이콘: (wsicon=에 적는 이름, 메뉴에 보이는 이름, 아이콘 글꼴 번호).
+/// 이름은 직접 고른 그림의 식별자(16진수 16자)와 겹치지 않는다
+pub const BUILTIN: [(&str, &str, u16); 18] = [
+    ("home", "집", 0xE80F),
+    ("work", "업무", 0xE821),
+    ("document", "문서", 0xE8A5),
+    ("picture", "사진", 0xE8B9),
+    ("music", "음악", 0xE8D6),
+    ("video", "영상", 0xE714),
+    ("download", "다운로드", 0xE896),
+    ("code", "코드", 0xE943),
+    ("game", "게임", 0xE7FC),
+    ("globe", "웹", 0xE774),
+    ("people", "사람", 0xE716),
+    ("mail", "메일", 0xE715),
+    ("calendar", "일정", 0xE787),
+    ("shop", "쇼핑", 0xE719),
+    ("study", "공부", 0xE7BE),
+    ("heart", "하트", 0xEB51),
+    ("star", "별", 0xE734),
+    ("cloud", "구름", 0xE753),
+];
+
+/// 기본 아이콘의 글꼴 번호. 기본 아이콘의 이름이 아니면 None
+pub fn builtin(id: &str) -> Option<u16> {
+    BUILTIN.iter().find(|b| b.0 == id).map(|b| b.2)
+}
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -108,6 +141,17 @@ pub fn assign<T>(ws: &mut Workspaces, i: usize, dir: &Path, src: &Path, decode: 
     Ok((id, image))
 }
 
+/// 작업 공간 i의 아이콘을 기본 아이콘 id로 바꾼다. 모르는 이름이거나 이미 그 아이콘이면 false
+pub fn assign_builtin(ws: &mut Workspaces, i: usize, id: &str) -> bool {
+    match ws.list.get_mut(i) {
+        Some(w) if builtin(id).is_some() && w.icon != id => {
+            w.icon = id.to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
 /// 작업 공간 i를 기본 그림으로 되돌린다. 바뀌었으면 true
 pub fn reset(ws: &mut Workspaces, i: usize) -> bool {
     ws.list.get_mut(i).is_some_and(|w| !std::mem::take(&mut w.icon).is_empty())
@@ -131,6 +175,18 @@ mod tests {
     use super::*;
     use crate::session;
     use crate::workspaces::{self, Workspace};
+
+    /// 기본 아이콘의 이름은 wsicon=에 적을 수 있는 글자이고 서로 겹치지 않으며, 직접 고른 그림의 식별자(16진수 16자)와 헷갈리지 않는다
+    #[test]
+    fn builtin_icon_names_are_valid_and_distinct_from_file_ids() {
+        for (k, (id, name, glyph)) in BUILTIN.iter().enumerate() {
+            assert!(valid_id(id) && id.len() < 16 && !name.is_empty(), "{id}");
+            assert_eq!(builtin(id), Some(*glyph));
+            assert!(BUILTIN[..k].iter().all(|b| b.0 != *id && b.1 != *name && b.2 != *glyph), "{id} is listed twice");
+        }
+        assert_eq!(builtin(&content_id(b"x")), None);
+        assert_eq!(builtin(""), None);
+    }
 
     /// 시험용 폴더 (끝나면 지운다)
     struct Temp(PathBuf);

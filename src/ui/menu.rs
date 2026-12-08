@@ -18,6 +18,10 @@ pub const MENU_MIN_W: f32 = 180.0;
 const CHECK_W: f32 = 26.0;
 const ICON_W: f32 = 26.0;
 const RIGHT_PAD: f32 = 14.0;
+/// 여러 열로 놓는 줄(MenuLine::cols)이 있는 메뉴의 가장 큰 높이. 넘는 만큼은 스크롤한다
+pub const MENU_COLS_MAX_H: f32 = 320.0;
+/// 여러 열로 놓는 줄의 이름 오른쪽 여백
+const COL_PAD: f32 = 10.0;
 
 /// 줄 이름 앞의 그림
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -51,6 +55,8 @@ pub struct MenuLine {
     pub sep_before: bool,
     /// 하위 메뉴가 있다 (오른쪽 끝에 화살표)
     pub sub: bool,
+    /// 2 이상이면 이어지는 같은 값의 줄들과 한 줄을 그 수의 열로 나눠 쓴다 (아이콘 고르기처럼 짧은 것이 많을 때)
+    pub cols: u8,
 }
 
 impl MenuLine {
@@ -77,11 +83,38 @@ impl MenuLine {
         self.sep_before = before;
         self
     }
+
+    pub fn cols(mut self, n: u8) -> MenuLine {
+        self.cols = n;
+        self
+    }
+}
+
+/// 줄마다의 자리: (안쪽 여백 아래에서의 위쪽, 몇째 열, 그 줄의 열 수)와 줄들을 다 놓은 높이.
+/// 여러 열로 놓는 줄은 같은 열 수의 줄이 이어지는 동안 왼쪽부터 채우고, 구분선이 끼면 새 줄에서 시작한다
+fn slots(lines: &[MenuLine]) -> (Vec<(f32, usize, usize)>, f32) {
+    let mut out = Vec::with_capacity(lines.len());
+    let (mut y, mut top, mut run) = (0.0, 0.0, 0usize);
+    for (i, l) in lines.iter().enumerate() {
+        let n = l.cols.max(1) as usize;
+        let joins = n > 1 && i > 0 && lines[i - 1].cols == l.cols && !l.sep_before && run % n != 0;
+        if !joins {
+            if l.sep_before {
+                y += MENU_SEP_H;
+            }
+            top = y;
+            y += MENU_ROW_H;
+            run = 0;
+        }
+        out.push((top, run % n, n));
+        run += 1;
+    }
+    (out, y)
 }
 
 /// 줄들을 다 담는 높이 (안쪽 여백 포함)
 pub fn menu_height(lines: &[MenuLine]) -> f32 {
-    MENU_PAD * 2.0 + lines.iter().map(|l| MENU_ROW_H + if l.sep_before { MENU_SEP_H } else { 0.0 }).sum::<f32>()
+    MENU_PAD * 2.0 + slots(lines).1
 }
 
 /// 줄 앞 그림의 자리 (16×16, 체크 자리 다음)
@@ -97,14 +130,17 @@ fn label_x(lines: &[MenuLine]) -> f32 {
 
 /// 가장 긴 줄이 들어가는 폭 (MENU_MIN_W보다 좁지 않게, max_w보다 넓지 않게)
 pub fn menu_width(g: &impl Canvas, lines: &[MenuLine], max_w: f32) -> f32 {
+    // 여러 열로 놓는 줄은 가장 긴 것이 들어가는 칸을 열 수만큼 놓은 폭
+    let cells = lines.iter().filter(|l| l.cols > 1).map(|l| (label_x(lines) + g.measure(&l.label, Font::Normal).ceil() + COL_PAD) * l.cols as f32 - label_x(lines) - RIGHT_PAD).fold(0.0, f32::max);
     let widest = lines
         .iter()
+        .filter(|l| l.cols <= 1)
         .map(|l| {
             let hint = if l.hint.is_empty() { 0.0 } else { g.measure(&l.hint, Font::Small) + 16.0 };
             let sub = if l.sub { 16.0 } else { 0.0 };
             g.measure(&l.label, Font::Normal) + hint + sub
         })
-        .fold(0.0, f32::max);
+        .fold(cells, f32::max);
     (MENU_PAD * 2.0 + label_x(lines) + widest + RIGHT_PAD).clamp(MENU_MIN_W.min(max_w), max_w.max(MENU_MIN_W.min(max_w)))
 }
 
@@ -131,16 +167,14 @@ pub fn menu_place(anchor: R, w: f32, h: f32, bounds: R) -> R {
 
 /// 줄마다의 자리. 줄이 메뉴보다 길면 scroll만큼 위로 밀린다 (보이지 않는 줄도 자리는 있다)
 pub fn menu_rows(menu: R, lines: &[MenuLine], scroll: f32) -> Vec<R> {
-    let mut y = menu.t + MENU_PAD - scroll;
-    lines
-        .iter()
-        .map(|l| {
-            if l.sep_before {
-                y += MENU_SEP_H;
-            }
-            let r = R::new(menu.l + MENU_PAD, y, menu.r - MENU_PAD, y + MENU_ROW_H);
-            y += MENU_ROW_H;
-            r
+    let (l, t) = (menu.l + MENU_PAD, menu.t + MENU_PAD - scroll);
+    let w = menu.w() - MENU_PAD * 2.0;
+    slots(lines)
+        .0
+        .into_iter()
+        .map(|(y, col, n)| {
+            let cw = w / n as f32;
+            R::new(l + cw * col as f32, t + y, l + cw * (col + 1) as f32, t + y + MENU_ROW_H)
         })
         .collect()
 }
@@ -225,7 +259,7 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
         }
         if line.sep_before {
             let y = ir.t - MENU_SEP_H / 2.0;
-            g.fill(R::new(ir.l + 8.0, y - 0.5, ir.r - 8.0, y + 0.5), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+            g.fill(R::new(r.l + MENU_PAD + 8.0, y - 0.5, r.r - MENU_PAD - 8.0, y + 0.5), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
         }
         let picked = s.sel == Some(i) && !line.disabled;
         // 가리킨 줄: 창 바탕과 같은 빛의 회색 (고대비는 선택 색)
@@ -266,6 +300,14 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
             right -= w + 16.0;
         }
         g.text(&line.label, R::new(ir.l + x0, ir.t, right, ir.b), Font::Normal, ink);
+    }
+    // 줄이 메뉴보다 길면 오른쪽 끝에 가는 스크롤 막대 (더 있다는 표시)
+    let max = menu_max_scroll(r, s.lines);
+    if max > 0.0 {
+        let track = r.h() - MENU_PAD * 2.0;
+        let len = (track * r.h() / (r.h() + max)).max(16.0);
+        let top = r.t + MENU_PAD + (track - len) * (s.scroll / max).clamp(0.0, 1.0);
+        g.fill_round(R::new(r.r - 5.0, top, r.r - 2.0, top + len), 1.5, alpha(t.text, if t.high_contrast { 0.9 } else { 0.28 }));
     }
     g.unclip();
 }
@@ -315,6 +357,29 @@ mod tests {
         assert_eq!(menu_step(&l, Some(0), false), Some(2));
         assert_eq!(menu_step(&l, None, false), Some(2));
         assert_eq!(menu_step(&[], None, true), None);
+    }
+
+    /// 여러 열로 놓는 줄은 한 줄을 나눠 쓰고, 그만큼 메뉴가 낮아진다. 구분선 뒤나 열 수가 다른 줄은 새 줄에서 시작한다
+    #[test]
+    fn column_lines_share_a_row() {
+        let mut l = lines(9);
+        for line in &mut l[1..8] {
+            line.cols = 3;
+        }
+        l[1].sep_before = true;
+        l[8].sep_before = true;
+        // 줄 0 / (구분선) 1 2 3 / 4 5 6 / 7 / (구분선) 8
+        assert_eq!(menu_height(&l), MENU_PAD * 2.0 + MENU_ROW_H * 5.0 + MENU_SEP_H * 2.0);
+        let menu = R::new(0.0, 0.0, 312.0, menu_height(&l));
+        let rows = menu_rows(menu, &l, 0.0);
+        assert_eq!((rows[0].l, rows[0].r), (MENU_PAD, 312.0 - MENU_PAD));
+        assert_eq!((rows[1].t, rows[2].t, rows[3].t), (rows[1].t, rows[1].t, rows[1].t));
+        assert_eq!((rows[1].w(), rows[2].l, rows[3].r), (100.0, rows[1].r, rows[0].r));
+        assert_eq!((rows[4].t, rows[4].l), (rows[1].b, rows[1].l));
+        assert_eq!((rows[7].t, rows[7].l), (rows[4].b, rows[1].l));
+        assert_eq!(rows[8].t, rows[7].b + MENU_SEP_H);
+        assert_eq!(menu_hit(menu, &l, 0.0, rows[5].l + 4.0, rows[5].t + 4.0), Some(5));
+        assert_eq!(menu_reveal(R::new(0.0, 0.0, 312.0, 80.0), &l, 0.0, 6), rows[6].b - (80.0 - MENU_PAD));
     }
 
     /// 메뉴보다 긴 목록은 스크롤하고, 키로 옮긴 줄이 보이게 맞춘다

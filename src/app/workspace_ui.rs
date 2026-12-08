@@ -301,6 +301,14 @@ impl App {
         Ok(())
     }
 
+    /// 작업 공간 i의 아이콘을 고를 수 있는 기본 아이콘(ws_icon::BUILTIN의 이름)으로 바꾼다
+    pub(super) fn set_workspace_builtin_icon(&mut self, i: usize, id: &str) {
+        let Some(dir) = ws_icon::dir() else { return };
+        if ws_icon::assign_builtin(&mut self.workspaces, i, id) {
+            self.ws_icons_changed(&dir);
+        }
+    }
+
     /// 작업 공간 i를 기본 그림(칸 나누기 모양)으로 되돌린다
     pub(super) fn reset_workspace_icon(&mut self, i: usize) {
         let Some(dir) = ws_icon::dir() else { return };
@@ -427,10 +435,14 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     const ICON_RESET: u32 = 5;
     const COLOR_NONE: u32 = 10;
     const COLOR: u32 = 11;
+    const ICON_BUILTIN: u32 = 100;
     use crate::popup::Entry;
     use sakadu::ui::menu::{MenuIcon, MenuLine};
-    let Some((color, has_icon, is_current, count, dark)) = with_app(|a| {
-        a.workspaces.list.get(index).map(|w| (w.color.clone(), !w.icon.is_empty(), a.workspaces.current == Some(index), a.workspaces.list.len(), a.theme.dark))
+    let Some((color, icon, own_image, is_current, count, dark)) = with_app(|a| {
+        a.workspaces
+            .list
+            .get(index)
+            .map(|w| (w.color.clone(), w.icon.clone(), a.ws_icons.contains_key(&w.icon), a.workspaces.current == Some(index), a.workspaces.list.len(), a.theme.dark))
     })
     .flatten() else {
         return;
@@ -450,14 +462,18 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
         .collect();
     colors.push(Entry::Sep);
     colors.push(Entry::check(COLOR_NONE, "설정의 강조 색 따르기", color.is_empty()));
-    // 기본 그림으로 되돌리기는 고른 아이콘이 있을 때만 고를 수 있다
-    let mut reset = MenuLine::new("기본 아이콘으로 복원");
-    reset.disabled = !has_icon;
+    // 아이콘: 칸 나누기 모양(기본), 고를 수 있는 아이콘들, 직접 만든 그림. 지금 것에 체크.
+    // 그림 규격은 고르기 전에 보이게 그 아래에 누를 수 없는 줄로 적는다. 고르는 아이콘은 세로로 길어지지 않게 세 열로 놓는다
+    let chosen = ws_icon::builtin(&icon).is_some();
+    let mut icons = vec![Entry::check(ICON_RESET, "칸 나누기 모양 (기본)", !chosen && !own_image), Entry::Sep];
+    icons.extend(ws_icon::BUILTIN.iter().enumerate().map(|(k, (id, name, glyph))| Entry::Item(ICON_BUILTIN + k as u32, MenuLine::new(*name).icon(MenuIcon::Glyph(*glyph)).checked(icon == *id).cols(3))));
+    let mut spec = MenuLine::new(ws_icon::CUSTOM_SPEC);
+    spec.disabled = true;
+    icons.extend([Entry::Sep, Entry::check(ICON, "내 그림 고르기…", own_image), Entry::Item(0, spec)]);
     let mut entries = vec![
         if is_current { Entry::item(RENAME, "이름 바꾸기") } else { Entry::item(SWITCH, "이 공간으로 바꾸기") },
         Entry::sub("색", colors),
-        Entry::item(ICON, "아이콘 바꾸기…"),
-        Entry::Item(ICON_RESET, reset),
+        Entry::sub("아이콘", icons),
     ];
     if count > 1 {
         entries.push(Entry::Sep);
@@ -480,6 +496,9 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
         }
         ICON_RESET => {
             with_app(|a| a.reset_workspace_icon(index));
+        }
+        c if c >= ICON_BUILTIN && ((c - ICON_BUILTIN) as usize) < ws_icon::BUILTIN.len() => {
+            with_app(|a| a.set_workspace_builtin_icon(index, ws_icon::BUILTIN[(c - ICON_BUILTIN) as usize].0));
         }
         DELETE => {
             if confirm_delete_workspace(hwnd, index) {

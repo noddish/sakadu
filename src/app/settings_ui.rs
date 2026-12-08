@@ -952,7 +952,9 @@ impl App {
                         }
                         knob(r.r - radius, t.accent);
                     } else {
+                        // 끈 것: 옅은 면만으로는 바탕과 잘 구분되지 않아 테두리를 두른다
                         g.fill_round(*r, radius, alpha(t.text, if h { 0.16 } else { 0.10 }));
+                        g.stroke_round(r.inset(0.5, 0.5), radius, t.faint, 1.0);
                         knob(r.l + radius, if t.dark { t.dim } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } });
                     }
                 }

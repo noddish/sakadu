@@ -8,7 +8,7 @@
 use crate::gfx::{Gfx, TextLook};
 use crate::theme::{Theme, colorref};
 use sakadu::draw::R;
-use sakadu::ui::menu::{MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
+use sakadu::ui::menu::{MENU_COLS_MAX_H, MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -604,7 +604,9 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
     let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);
     let w = menu_width(&gfx, &lines, (work_w as f32 / scale).min(480.0));
     let (wpx, full_h) = ((w * scale).ceil() as i32, (menu_height(&lines) * scale).ceil() as i32);
-    let hpx = full_h.min(work_h);
+    // 여러 열로 놓는 줄이 있는 메뉴(아이콘 고르기)는 길어져도 정한 높이까지만 키우고 스크롤한다
+    let cap = if lines.iter().any(|l| l.cols > 1) { (MENU_COLS_MAX_H * scale) as i32 } else { i32::MAX };
+    let hpx = full_h.min(work_h).min(cap);
     let (x, y) = match place {
         Place::At(pt, above) => {
             let x = pt.x.min(work.right - wpx).max(work.left);

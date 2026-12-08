@@ -943,11 +943,12 @@ impl App {
             .map(|(i, w)| {
                 // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 칸 나누기 모양)
                 let custom = self.ws_icons.contains_key(&w.icon);
+                let glyph = sakadu::ws_icon::builtin(&w.icon);
                 // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
                 if i == current {
-                    RailSpace { color: t.accent, layout: self.layout, custom }
+                    RailSpace { color: t.accent, layout: self.layout, custom, glyph }
                 } else {
-                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom }
+                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom, glyph }
                 }
             })
             .collect();

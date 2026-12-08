@@ -5535,7 +5535,7 @@ impl App {
         let current = self.workspaces.current.unwrap_or(0);
         let saved_layout = |w: &Workspace| Layout::ALL[(w.state.layout as usize).min(4)];
         let spaces: Vec<RailSpace> =
-            self.workspaces.list.iter().enumerate().map(|(i, w)| RailSpace { color: self.space_color(w), layout: if i == current { self.layout } else { saved_layout(w) }, custom: false }).collect();
+            self.workspaces.list.iter().enumerate().map(|(i, w)| RailSpace { color: self.space_color(w), layout: if i == current { self.layout } else { saved_layout(w) }, custom: false, glyph: None }).collect();
         let hover = match self.hover {
             Hit::Space(i) => RailHover::Space(i),
             Hit::SpaceAdd => RailHover::Add,
