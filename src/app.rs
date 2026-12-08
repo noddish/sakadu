@@ -526,6 +526,8 @@ pub struct App {
     ws_icons: HashMap<String, (u32, u32, Vec<u8>)>,
     /// 닫은 탭 (칸, 위치, 뒤로 기록, 앞으로 기록). 마지막 것부터 Ctrl+Shift+T로 다시 연다
     closed_tabs: Vec<(usize, Location, Vec<Location>, Vec<Location>)>,
+    /// 빈 곳 메뉴의 셸 확장 줄을 실행한 뒤 잠깐: 그 탭에 새로 생긴 항목을 골라 보여 준다 (load::MenuWatch)
+    menu_watch: Option<load::MenuWatch>,
     /// 뒤에서 확인 중인 경로 (번호, 칸, 경로)와 다음 번호
     probes: Vec<(u64, usize, String)>,
     probe_next: u64,
@@ -1048,6 +1050,7 @@ impl App {
             ws_restore: false,
             ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),
+            menu_watch: None,
             probes: Vec::new(),
             probe_next: 0,
             probe_seq: [0; 4],

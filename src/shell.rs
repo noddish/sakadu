@@ -168,6 +168,8 @@ pub fn forward_menu_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
 pub struct Picked {
     pub id: u32,
     pub verb: String,
+    /// 고른 줄의 글 (밑줄 글자·단축키를 뺀 것)
+    pub label: String,
 }
 
 pub struct ShellMenu {
@@ -232,7 +234,11 @@ impl ShellMenu {
             return None;
         }
         let verb = if cmd >= MENU_CUSTOM { String::new() } else { self.verb(cmd - MENU_FIRST) };
-        Some(Picked { id: cmd, verb })
+        // 하위 메뉴 안의 줄도 명령 번호로 찾는다
+        let mut buf = [0u16; 256];
+        let n = unsafe { GetMenuStringW(self.menu, cmd, Some(&mut buf), MF_BYCOMMAND) }.max(0) as usize;
+        let label = crate::popup::plain(&String::from_utf16_lossy(&buf[..n.min(buf.len())]));
+        Some(Picked { id: cmd, verb, label })
     }
 
     /// 아직 채우지 않은 하위 메뉴를 모두 채운다 (예열: 하위 메뉴의 셸 확장까지 미리 불러 둔다)
