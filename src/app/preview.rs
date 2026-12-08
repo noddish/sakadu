@@ -313,7 +313,8 @@ fn spawn_pdf_pages(hwnd: HWND, seq: u64, path: String) {
 fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
     let owner = shell::SendHwnd(hwnd);
     std::thread::spawn(move || {
-        let pages = crate::office::pages(&path);
+        // 엑셀 문서의 그림·차트·도형은 도우미가 그리지 않는다: 미리 보기 처리기가 있으면 그쪽으로
+        let pages = crate::office::pages(&path).filter(|i| !(i.drawings && clsid.is_some())).map(|i| i.sizes);
         let clsid = clsid.filter(|_| pages.is_none() && crate::office::looks_like_office(&path));
         let msg = match (pages, clsid) {
             (Some(pages), _) => PreviewMsg::PdfPages { seq, pages: Some(pages) },
@@ -785,8 +786,8 @@ impl App {
         } else if s == Spot::Quick && media::is_media_ext(e) {
             // 훑어보기의 동영상·소리는 바로 튼다 (열지 못하면 on_media가 셸 썸네일로 넘긴다)
             Content::Media(media::Player::start(hwnd, pv.seq, path, media))
-        } else if s == Spot::Quick && crate::office::is_office_ext(e) && crate::office::available() && t.size <= crate::office::SIZE_MAX {
-            // 훑어보기의 Word·PowerPoint는 도우미가 쪽마다 그린다. 쪽 크기부터 읽는다 (읽지 못하면 처리기로)
+        } else if s == Spot::Quick && crate::office::handles(e, t.size) {
+            // 훑어보기의 Word·PowerPoint·Excel은 도우미가 쪽마다 그린다. 쪽 크기부터 읽는다 (읽지 못하면 처리기로)
             spawn_office_pages(hwnd, pv.seq, path, handler_for(e));
             Content::Waiting
         } else if let Some(clsid) = handler_for(e) {

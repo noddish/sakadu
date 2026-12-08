@@ -1,5 +1,6 @@
-//! 훑어보기의 Office 문서(Word·PowerPoint): 실행 파일 옆의 도우미 sakadu-office.exe(office/ 폴더)를 띄워 두고
+//! 훑어보기의 Office 문서(Word·PowerPoint·Excel): 실행 파일 옆의 도우미 sakadu-office.exe(office/ 폴더)를 띄워 두고
 //! 쪽마다의 크기와 쪽 그림을 받는다. 그 뒤는 PDF와 같이 쪽을 늘어놓고 보이는 쪽만 그린다 (preview.rs).
+//! 엑셀 시트는 도우미가 쓰인 범위를 쪽 크기로 잘라 그린다 (그림·차트·도형은 빼고).
 //!
 //! 도우미는 한 번 띄우면 일이 없어도 IDLE 동안 살려 둔다: 처음 그릴 때 시스템 글꼴을 읽느라 1–2초가 걸리고,
 //! 그 뒤로는 쪽 하나가 수십 ms다. 도우미가 없으면(직접 빌드했거나 지웠으면) 쓰지 않고 미리 보기 처리기·셸 썸네일로 본다.
@@ -14,15 +15,19 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// 도우미가 읽는 형식 (Office Open XML 문서·서식·매크로 문서. 매크로는 읽기만 하고 돌리지 않는다)
-const EXTS: &[&str] = &["docx", "docm", "dotx", "dotm", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm"];
+const EXTS: &[&str] = &["docx", "docm", "dotx", "dotm", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "xlsx", "xlsm", "xltx", "xltm"];
 /// 슬라이드 문서 (훑어보기 머리에 'N장'으로 적는다)
 const SLIDE_EXTS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm"];
+/// 엑셀 통합 문서 (쪽은 도우미가 나눈 것이라 머리에 쪽 수를 적지 않는다)
+const SHEET_EXTS: &[&str] = &["xlsx", "xlsm", "xltx", "xltm"];
 /// 요청 하나를 기다리는 상한. 넘으면 도우미를 끝내고 실패로 친다 (아주 큰 문서 등)
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// 이만큼 일이 없으면 도우미를 끝낸다 (메모리를 돌려준다. 다시 띄우면 글꼴을 다시 읽는다)
 const IDLE: Duration = Duration::from_secs(300);
 /// 이보다 큰 파일은 도우미에 맡기지 않는다 (읽는 데 오래 걸리고 메모리를 많이 쓴다)
-pub const SIZE_MAX: u64 = 100 << 20;
+const SIZE_MAX: u64 = 100 << 20;
+/// 엑셀은 압축된 xlsx가 작아도 풀면 크다 (12MB를 읽는 데 6초쯤): 이보다 크면 미리 보기 처리기로
+const SHEET_SIZE_MAX: u64 = 10 << 20;
 /// 받는 그림의 긴 변 상한 (도우미와 같다)
 const MAX_PX: u32 = 8192;
 
@@ -32,6 +37,15 @@ pub fn is_office_ext(ext: &str) -> bool {
 
 pub fn is_slide_ext(ext: &str) -> bool {
     SLIDE_EXTS.contains(&ext)
+}
+
+pub fn is_sheet_ext(ext: &str) -> bool {
+    SHEET_EXTS.contains(&ext)
+}
+
+/// 훑어보기에서 이 파일을 도우미에 맡길지: 도우미가 있고, 읽는 형식이고, 너무 크지 않다
+pub fn handles(ext: &str, size: u64) -> bool {
+    is_office_ext(ext) && available() && size <= if is_sheet_ext(ext) { SHEET_SIZE_MAX } else { SIZE_MAX }
 }
 
 /// Office 문서의 겉모양인지: zip(Office Open XML) 또는 OLE 복합 파일(암호를 건 문서)로 시작한다
@@ -66,8 +80,16 @@ pub fn warm_up() {
     }
 }
 
-/// 문서의 쪽(슬라이드)마다 가로×세로 (DIP). 읽지 못하면 None
-pub fn pages(path: &str) -> Option<Vec<(f32, f32)>> {
+/// 도우미가 읽은 문서
+pub struct Info {
+    /// 쪽(슬라이드)마다 가로×세로 (DIP)
+    pub sizes: Vec<(f32, f32)>,
+    /// 도우미가 그리지 않는 그림·차트·도형이 있다 (엑셀)
+    pub drawings: bool,
+}
+
+/// 문서를 읽어 쪽 크기를 받는다. 읽지 못하면 None
+pub fn pages(path: &str) -> Option<Info> {
     ask(|tx| Job::Info(path.to_string(), tx)).flatten()
 }
 
@@ -79,7 +101,7 @@ pub fn page_image(path: &str, px: u32, page: u32) -> Option<(u32, u32, Vec<u8>)>
 enum Job {
     /// 도우미만 띄운다
     Warm,
-    Info(String, Sender<Option<Vec<(f32, f32)>>>),
+    Info(String, Sender<Option<Info>>),
     Page(String, u32, u32, Sender<Option<(u32, u32, Vec<u8>)>>),
 }
 
@@ -151,7 +173,7 @@ fn host_thread(rx: Receiver<Job>) {
             Job::Info(path, tx) => {
                 let r = h.info(&path);
                 let ok = r.is_ok();
-                crate::diag::log(|| format!("office: info {:?} in {:?}", r.as_ref().map(|r| r.as_ref().map(Vec::len)), t.elapsed()));
+                crate::diag::log(|| format!("office: info {:?} in {:?}", r.as_ref().map(|r| r.as_ref().map(|i| (i.sizes.len(), i.drawings))), t.elapsed()));
                 let _ = tx.send(r.ok().flatten());
                 ok
             }
@@ -215,9 +237,9 @@ impl Host {
     }
 
     /// Ok(None)은 도우미가 그 문서를 읽지 못했다는 답, Err는 주고받기가 끊긴 것
-    fn info(&mut self, path: &str) -> std::io::Result<Option<Vec<(f32, f32)>>> {
+    fn info(&mut self, path: &str) -> std::io::Result<Option<Info>> {
         let line = self.exchange(&format!("info\t{path}"))?;
-        Ok(line.strip_prefix("ok\t").map(parse_sizes).filter(|s| !s.is_empty()))
+        Ok(parse_info(&line))
     }
 
     fn page(&mut self, path: &str, page: u32, px: u32) -> std::io::Result<Option<(u32, u32, Vec<u8>)>> {
@@ -235,6 +257,14 @@ impl Drop for Host {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// `ok<TAB>쪽 크기들[<TAB>표시…]`. 모르는 표시는 넘긴다 (도우미가 새 표시를 더해도 읽게)
+fn parse_info(line: &str) -> Option<Info> {
+    let mut f = line.strip_prefix("ok\t")?.split('\t');
+    let sizes = parse_sizes(f.next()?);
+    let drawings = f.any(|flag| flag == "drawings");
+    (!sizes.is_empty()).then_some(Info { sizes, drawings })
 }
 
 /// `가로 세로;가로 세로;…` (DIP). 숫자가 아니거나 0 이하인 것이 하나라도 있으면 빈 목록 (쪽 번호가 어긋나지 않게)
@@ -270,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_drawings_flag() {
+        let i = parse_info("ok\t1032 900;1032 400\tdrawings").unwrap();
+        assert_eq!((i.sizes.len(), i.drawings), (2, true));
+        let i = parse_info("ok\t800 600").unwrap();
+        assert_eq!((i.sizes.len(), i.drawings), (1, false));
+        assert!(parse_info("ok\t800 600\tsomething-new").is_some_and(|i| !i.drawings));
+        assert!(parse_info("err\tbad").is_none());
+        assert!(parse_info("ok\t").is_none());
+    }
+
+    #[test]
     fn image_head_is_bounded() {
         assert_eq!(parse_img_head("800\t600"), Some((800, 600)));
         assert_eq!(parse_img_head("0\t600"), None);
@@ -296,8 +337,9 @@ mod tests {
 
     #[test]
     fn knows_office_documents() {
-        assert!(is_office_ext("docx") && is_office_ext("pptx") && is_office_ext("potm"));
-        assert!(!is_office_ext("xlsx") && !is_office_ext("doc") && !is_office_ext("pdf"));
+        assert!(is_office_ext("docx") && is_office_ext("pptx") && is_office_ext("potm") && is_office_ext("xlsx"));
+        assert!(!is_office_ext("xls") && !is_office_ext("xlsb") && !is_office_ext("doc") && !is_office_ext("pdf"));
         assert!(is_slide_ext("ppsx") && !is_slide_ext("docx"));
+        assert!(is_sheet_ext("xlsm") && !is_sheet_ext("docx"));
     }
 }

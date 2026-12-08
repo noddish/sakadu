@@ -575,9 +575,10 @@ impl App {
             if let Some((iw, ih)) = pv.dims {
                 sub.push(format!("{iw} × {ih}"));
             }
-            if let Some(n) = pv.pdf_page_count() {
-                let slides = crate::office::is_slide_ext(&super::preview::ext_of(&target.name));
-                sub.push(if slides { format!("{n}장") } else { format!("{n}쪽") });
+            let ext = super::preview::ext_of(&target.name);
+            // 엑셀의 쪽은 도우미가 시트를 나눈 것이라 적지 않는다
+            if let Some(n) = pv.pdf_page_count().filter(|_| !crate::office::is_sheet_ext(&ext)) {
+                sub.push(if crate::office::is_slide_ext(&ext) { format!("{n}장") } else { format!("{n}쪽") });
             }
             if let Some(st) = pv.player().map(|p| p.state()).filter(|st| st.duration > 0.0) {
                 sub.push(media::clock(st.duration));

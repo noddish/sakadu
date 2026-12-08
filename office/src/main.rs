@@ -1,7 +1,8 @@
 //! Sakadu 훑어보기의 Office 문서 도우미 (sakadu-office.exe).
 //!
 //! sakadu.exe가 띄워 두고 표준 입출력으로 일을 맡긴다. 한 줄에 한 요청, 칸은 탭으로 나눈다:
-//! - `info<TAB>경로` → `ok<TAB>가로 세로;가로 세로;…` (쪽마다의 크기, DIP) 또는 `err<TAB>까닭`
+//! - `info<TAB>경로` → `ok<TAB>가로 세로;가로 세로;…` (쪽마다의 크기, DIP) 또는 `err<TAB>까닭`.
+//!   엑셀 문서에 이 도우미가 그리지 않는 그림·차트·도형이 있으면 끝에 `<TAB>drawings`가 붙는다
 //! - `page<TAB>경로<TAB>쪽(0부터)<TAB>긴 변 px` → `img<TAB>가로<TAB>세로` 줄 뒤에 가로×세로×4 바이트(BGRA, 흰 바탕) 또는 `err<TAB>까닭`
 //!
 //! 입력이 닫히면 끝낸다 (sakadu.exe가 끝났거나 놓았다). 읽은 문서 하나는 다음 요청을 위해 쥐고 있다.
@@ -9,6 +10,8 @@
 
 use std::io::{BufRead, Write};
 use std::path::Path;
+
+mod sheet;
 
 /// 그림의 긴 변 상한 (sakadu.exe도 이보다 크게 달라지 않는다)
 const MAX_PX: u32 = 8192;
@@ -18,6 +21,7 @@ const PT_TO_DIP: f32 = 96.0 / 72.0;
 enum Doc {
     Word { doc: Box<wordcraft_doc::Document>, pages: Vec<wordcraft_layout::Page> },
     Deck(Box<deckcraft_model::Presentation>),
+    Sheet(Box<sheet::Book>),
 }
 
 impl Doc {
@@ -41,6 +45,7 @@ impl Doc {
                 }
                 Ok(Doc::Deck(Box::new(p)))
             }
+            "xlsx" | "xlsm" | "xltx" | "xltm" => Ok(Doc::Sheet(Box::new(sheet::Book::open(&bytes)?))),
             e => Err(format!("not an Office document: .{e}")),
         }
     }
@@ -53,6 +58,8 @@ impl Doc {
                 let s = (p.slide_size.width as f32, p.slide_size.height as f32);
                 vec![s; p.slides.len()]
             }
+            // 시트는 픽셀(DIP)로 잰다
+            Doc::Sheet(b) => b.sizes().into_iter().map(|(w, h)| (w / PT_TO_DIP, h / PT_TO_DIP)).collect(),
         }
     }
 
@@ -74,6 +81,7 @@ impl Doc {
                 let r = deckcraft_render::render_slide(p, index, &opts);
                 Some((r.width, r.height, r.pixels))
             }
+            Doc::Sheet(b) => b.render(index, px),
         }
     }
 }
@@ -128,7 +136,8 @@ fn reply(out: &mut impl Write, cache: &mut Cache, line: &str) -> std::io::Result
         ["info", path] => match cache.get(path) {
             Ok(doc) => {
                 let sizes: Vec<String> = doc.sizes().iter().map(|(w, h)| format!("{} {}", w * PT_TO_DIP, h * PT_TO_DIP)).collect();
-                writeln!(out, "ok\t{}", sizes.join(";"))
+                let drawings = if matches!(doc, Doc::Sheet(b) if b.drawings) { "\tdrawings" } else { "" };
+                writeln!(out, "ok\t{}{drawings}", sizes.join(";"))
             }
             Err(e) => writeln!(out, "err\t{}", one_line(&e)),
         },
