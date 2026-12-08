@@ -6,6 +6,61 @@
 use super::{Done, Fail, Job, run};
 use crate::fileops::{self, Crossed, UNDO_MAX, Undo};
 use crate::util;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행. 일하는 뒷줄이 적고, 화면이 다른 줄에서 읽고 그만두라고 알린다
+/// (창구는 일하는 동안 잠겨 있어 따로 둔다). 개수로 센다: 하나를 하는 도중에는 멈추지 않는다
+#[derive(Debug, Default)]
+pub struct Progress {
+    done: AtomicUsize,
+    /// 0이면 하고 있는 일이 없다
+    total: AtomicUsize,
+    stop: AtomicBool,
+    /// 시험: 이만큼 하고 나면 그만두라는 신호가 온 것으로 친다 (0이면 쓰지 않는다)
+    #[cfg(test)]
+    stop_after: AtomicUsize,
+}
+
+impl Progress {
+    /// 지금 하는 일의 (한 개수, 전체 개수). 하는 일이 없으면 None
+    pub fn get(&self) -> Option<(usize, usize)> {
+        match self.total.load(Ordering::Relaxed) {
+            0 => None,
+            total => Some((self.done.load(Ordering::Relaxed).min(total), total)),
+        }
+    }
+
+    /// 지금 하는 일을 그만두라고 알린다: 하던 하나까지만 하고 남은 것은 하지 않는다. 하는 일이 없으면 아무 일도 없다
+    pub fn cancel(&self) {
+        if self.total.load(Ordering::Relaxed) != 0 {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn begin(&self, total: usize) {
+        self.stop.store(false, Ordering::Relaxed);
+        self.done.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    fn step(&self) {
+        let _done = self.done.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(test)]
+        if _done == self.stop_after.load(Ordering::Relaxed) {
+            self.cancel();
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn end(&self) {
+        self.total.store(0, Ordering::Relaxed);
+        self.stop.store(false, Ordering::Relaxed);
+    }
+}
 
 /// 붙여넣기: 복사(⌘V)인지 옮기기(⌥⌘V)인지
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +99,7 @@ pub struct Desk {
     undos: std::collections::VecDeque<Record>,
     /// 되돌린 일들: 다시 실행할 수 있다 (가장 나중에 되돌린 것부터). 새 일을 하면 비운다
     redos: Vec<Redo>,
+    progress: Arc<Progress>,
 }
 
 /// 되돌리기 기록 하나: 되돌릴 것, 메뉴에 붙일 그 일의 이름 ("복제 실행 취소"), 되돌린 뒤 다시 하는 법
@@ -85,6 +141,11 @@ fn why(fail: Fail) -> String {
 impl Desk {
     pub fn new() -> Desk {
         Desk::default()
+    }
+
+    /// 여러 개를 하는 일의 진행을 읽고 그만두게 하는 손잡이 (다른 줄에서 쓴다)
+    pub fn progress(&self) -> Arc<Progress> {
+        self.progress.clone()
     }
 
     /// 되돌릴 것이 있는지
@@ -234,7 +295,15 @@ impl Desk {
         let (mut made, mut failed, mut renamed) = (Vec::new(), Vec::new(), 0);
         // 다시 할 때는 한 것만 다시 한다
         let mut did = Vec::new();
-        for (src, file_id) in items {
+        // 그만두라고 하면 하던 하나까지만 하고 남은 것(rest)은 하지 않는다. 한 것은 그대로 두고 함께 되돌릴 수 있다
+        let total = items.len();
+        self.progress.begin(total);
+        let mut rest = 0;
+        for (i, (src, file_id)) in items.into_iter().enumerate() {
+            if self.progress.stopped() {
+                rest = total - i;
+                break;
+            }
             let job = match how {
                 Paste::Copy => Job::Copy { src: src.clone(), dir: dir.to_string(), file_id },
                 Paste::Move => Job::Move { src: src.clone(), dir: dir.to_string(), file_id, or_copy: false },
@@ -268,7 +337,9 @@ impl Desk {
                 Ok(_) => {}
                 Err(fail) => failed.push((src, why(fail))),
             }
+            self.progress.step();
         }
+        self.progress.end();
         let done = match (moved.len() + crossed.len(), copied.len()) {
             (0, 0) => None,
             (m, 0) => Some(format!("{m}개를 옮겼")),
@@ -290,6 +361,9 @@ impl Desk {
         // 다른 디스크로 옮기며 복사는 했는데 원본을 휴지통으로 보내지 못했다: 원본도 그대로 있다
         if let Some((src, why)) = kept.first() {
             note.push_str(&format!(" · 원본 {}개는 휴지통으로 보내지 못해 그대로 뒀어요: {} · {why}", kept.len(), util::file_name(src)));
+        }
+        if rest > 0 {
+            note.push_str(&format!(" · 그만둬서 남은 {rest}개는 하지 않았어요"));
         }
         let mut records = Vec::new();
         if !copied.is_empty() {
@@ -539,6 +613,51 @@ mod tests {
         assert!(!d.can_redo() && exists(&a), "the move above it is forgotten too");
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    /// 진행과 그만두기: 그만두면 하던 하나까지만 하고, 한 것만 남고, 한 번에 되돌린다
+    #[test]
+    fn paste_counts_progress_and_stops_when_cancelled() {
+        let (from, to) = (temp("stop-from"), temp("stop-to"));
+        let items: Vec<(String, u64)> = (1..=5).map(|i| {
+            let p = util::join(&from, &format!("{i}.txt"));
+            std::fs::write(&p, b"x").unwrap();
+            (p, 0)
+        }).collect();
+        let mut d = Desk::new();
+        let progress = d.progress();
+        assert_eq!(progress.get(), None);
+        progress.cancel();
+        // 일하지 않을 때 누른 그만두기는 다음 일에 남지 않는다
+        assert_eq!(d.paste(&to, items[..1].to_vec(), Paste::Copy).note.as_deref(), Some("1개를 복사했어요"));
+        d.undo();
+        // 둘을 하고 나서 그만두라는 신호가 온다
+        progress.stop_after.store(2, Ordering::Relaxed);
+        let out = d.paste(&to, items.clone(), Paste::Copy);
+        assert_eq!((out.note.as_deref(), out.failed), (Some("2개를 복사했어요 · 그만둬서 남은 3개는 하지 않았어요"), false), "그만둔 것은 실패가 아니다");
+        assert_eq!(out.select, vec!["1.txt".to_string(), "2.txt".to_string()]);
+        assert!(exists(&util::join(&to, "2.txt")) && !exists(&util::join(&to, "3.txt")));
+        assert_eq!(progress.get(), None, "끝나면 하는 일이 없다");
+        assert_eq!(d.undo().note.as_deref(), Some("복사본 2개를 휴지통으로 보냈어요"));
+        assert!(!exists(&util::join(&to, "1.txt")));
+        // 다시 실행은 한 것만 다시 한다. 그만두기 신호는 남아 있지 않다
+        progress.stop_after.store(0, Ordering::Relaxed);
+        assert_eq!(d.redo().note.as_deref(), Some("2개를 복사했어요"));
+        std::fs::remove_dir_all(&from).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    /// 진행은 일하는 동안 다른 줄에서 읽힌다
+    #[test]
+    fn progress_reads_done_and_total_while_working() {
+        let p = Progress::default();
+        p.begin(3);
+        assert_eq!(p.get(), Some((0, 3)));
+        p.step();
+        p.cancel();
+        assert_eq!((p.get(), p.stopped()), (Some((1, 3)), true));
+        p.end();
+        assert_eq!((p.get(), p.stopped()), (None, false));
     }
 
     #[test]

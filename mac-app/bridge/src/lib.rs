@@ -826,6 +826,8 @@ pub unsafe extern "C" fn sakadu_watch_free(w: *mut SakaduWatch) {
 /// 파일 작업 창구 (sakadu::jobs::desk). 되돌리기 기록을 지닌다. 화면은 뒷줄 하나에서 한 번에 하나씩 부른다
 pub struct SakaduDesk {
     desk: Mutex<sakadu::jobs::desk::Desk>,
+    /// 진행을 읽고 그만두게 하는 손잡이: 창구가 일하느라 잠겨 있는 동안에도 다른 줄에서 쓴다
+    progress: std::sync::Arc<sakadu::jobs::desk::Progress>,
 }
 
 /// 한 일의 결과: 알릴 말, 고를 이름들, 이름 고치기를 시작할 이름
@@ -877,7 +879,42 @@ unsafe fn pairs(names: *const *const c_char, ids: *const u64, n: usize) -> Vec<(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_desk_new() -> *mut SakaduDesk {
-    Box::into_raw(Box::new(SakaduDesk { desk: Mutex::new(sakadu::jobs::desk::Desk::new()) }))
+    let desk = sakadu::jobs::desk::Desk::new();
+    let progress = desk.progress();
+    Box::into_raw(Box::new(SakaduDesk { desk: Mutex::new(desk), progress }))
+}
+
+/// 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행: 하고 있으면 true이고 한 개수와 전체 개수를 적는다.
+/// 창구가 일하는 동안 다른 줄에서 불러도 된다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구, `done`·`total`은 null이거나 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_progress(d: *const SakaduDesk, done: *mut usize, total: *mut usize) -> bool {
+    // SAFETY: 위와 같다
+    let Some((n, of)) = unsafe { d.as_ref() }.and_then(|d| d.progress.get()) else { return false };
+    // SAFETY: 위와 같다
+    unsafe {
+        if let Some(done) = done.as_mut() {
+            *done = n;
+        }
+        if let Some(total) = total.as_mut() {
+            *total = of;
+        }
+    }
+    true
+}
+
+/// 지금 하는 일을 그만두라고 알린다 (하던 하나까지만 한다). 하는 일이 없으면 아무 일도 없다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_cancel(d: *const SakaduDesk) {
+    // SAFETY: 위와 같다
+    if let Some(d) = unsafe { d.as_ref() } {
+        d.progress.cancel();
+    }
 }
 
 /// # Safety

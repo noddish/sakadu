@@ -135,6 +135,9 @@ typedef struct SakaduOutcome SakaduOutcome;
 
 SakaduDesk *sakadu_desk_new(void);
 void sakadu_desk_free(SakaduDesk *d);
+// 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행. 하고 있으면 true, 한 개수와 전체 개수를 적는다. 일하는 동안 다른 줄에서 불러도 된다
+bool sakadu_desk_progress(const SakaduDesk *d, size_t *done, size_t *total);
+void sakadu_desk_cancel(const SakaduDesk *d);  // 지금 하는 일을 그만둔다 (하던 하나까지만 한다)
 bool sakadu_desk_can_undo(const SakaduDesk *d);
 char *sakadu_desk_undo_name(const SakaduDesk *d);  // 다음에 되돌릴 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
 SakaduOutcome *sakadu_desk_new_folder(const SakaduDesk *d, const char *dir);
