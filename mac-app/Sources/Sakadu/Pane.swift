@@ -360,11 +360,37 @@ final class PaneViewController: NSViewController {
     func closeTab(_ i: Int? = nil) {
         let i = i ?? current
         guard tabs.count > 1, tabs.indices.contains(i) else { NSSound.beep(); return }
-        tabs.remove(at: i)
+        if i == current { rememberSelection() }
+        let gone = tabs.remove(at: i)
+        // 다시 열 수 있게 둔다 (방문 기록·정렬·보기는 그대로, 읽은 목록은 버린다)
+        gone.listing = nil
+        gone.loading = false
+        gone.gen += 1
+        closed.append((gone, i))
+        if closed.count > Self.closedKeep { closed.removeFirst() }
         if current >= tabs.count || i < current { current = max(0, current - 1) }
         refreshChrome()
         showBody()
         if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+    }
+
+    /// 닫은 탭들 (앱이 켜 있는 동안, 이 칸에서. 최근 것이 뒤)과 그 탭이 있던 자리
+    private var closed: [(tab: PaneTab, index: Int)] = []
+    private static let closedKeep = 20
+
+    var canReopenTab: Bool { !closed.isEmpty }
+
+    /// ⇧⌘T: 방금 닫은 탭을 있던 자리에 다시 연다 (방문 기록·정렬·보기까지). 폴더는 다시 읽는다
+    func reopenClosedTab() {
+        guard let last = closed.popLast() else { NSSound.beep(); return }
+        rememberSelection()
+        let at = min(last.index, tabs.count)
+        tabs.insert(last.tab, at: at)
+        current = at
+        refreshChrome()
+        loadCurrent()
+        focus()
         delegate?.paneDidNavigate(self)
     }
 

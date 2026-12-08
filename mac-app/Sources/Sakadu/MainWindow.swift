@@ -680,6 +680,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
     }
 
+    @objc func reopenClosedTab(_ sender: Any?) { panes.active.reopenClosedTab() }
     @objc func closeWindow(_ sender: Any?) { window?.performClose(sender) }
     @objc func nextTab(_ sender: Any?) { panes.active.cycleTab(1) }
     @objc func previousTab(_ sender: Any?) { panes.active.cycleTab(-1) }
@@ -781,6 +782,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.state = item.tag == currentWorkspace ? .on : .off
             return workspaces.indices.contains(item.tag)
         case #selector(deleteWorkspace(_:)): return store.count > 1
+        case #selector(reopenClosedTab(_:)): return p.canReopenTab
         case #selector(togglePin(_:)):
             item.title = pinTitle
             return true

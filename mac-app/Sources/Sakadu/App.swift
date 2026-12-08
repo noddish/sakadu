@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let file = submenu(bar, "파일")
         add(file, "새 탭", #selector(MainWindowController.newTab(_:)), "t")
+        add(file, "닫은 탭 다시 열기", #selector(MainWindowController.reopenClosedTab(_:)), "t", [.command, .shift])
         add(file, "열기", #selector(MainWindowController.openSelection(_:)), "o")
         add(file, "훑어보기", #selector(MainWindowController.quickLook(_:)), "y")
         file.addItem(.separator())
@@ -766,6 +767,34 @@ extension SelfTest {
         pane.select(rows: [])
         pane.go(home)
         await wait(0.4)
+
+        // 닫은 탭 다시 열기 ⇧⌘T: 이 칸에서 닫은 탭을 최근 것부터, 있던 자리에
+        let reopen = NSApp.mainMenu?.items.first { $0.title == "파일" }?.submenu?.items.first { $0.action == #selector(MainWindowController.reopenClosedTab(_:)) }
+        check("닫은 탭 다시 열기: 메뉴 막대에 ⇧⌘T", reopen?.keyEquivalent == "t" && reopen?.keyEquivalentModifierMask == [.command, .shift])
+        let fresh = MainWindowController(persists: false)
+        if let reopen { check("닫은 탭 다시 열기: 닫은 탭이 없으면 꺼짐", !fresh.validateMenuItem(reopen)) }
+        fresh.window?.close()
+        pane.newTab(path: "/Applications")
+        pane.go("/Library")
+        pane.setStop(.compact)
+        pane.newTab(path: "/System")
+        await wait(0.4)
+        check("닫은 탭 다시 열기: 준비 (홈, 라이브러리, 시스템)", pane.tabs.map(\.path) == [home, "/Library", "/System"])
+        pane.closeTab(1)
+        pane.closeTab(1)
+        check("닫은 탭 다시 열기: 둘을 닫음", pane.tabs.map(\.path) == [home])
+        if let reopen { check("닫은 탭 다시 열기: 닫은 탭이 있으면 켜짐", w.validateMenuItem(reopen)) }
+        w.reopenClosedTab(nil)
+        await wait(0.4)
+        check("닫은 탭 다시 열기: 마지막에 닫은 것부터", pane.tabs.map(\.path) == [home, "/System"] && pane.current == 1 && (pane.tab.listing?.count ?? 0) > 0)
+        w.reopenClosedTab(nil)
+        await wait(0.4)
+        check("닫은 탭 다시 열기: 있던 자리에, 보기와 방문 기록까지", pane.tabs.map(\.path) == [home, "/Library", "/System"] && pane.current == 1
+                  && pane.tab.stop == .compact && pane.tab.back == ["/Applications"] && (pane.tab.listing?.count ?? 0) > 0)
+        check("닫은 탭 다시 열기: 다 열면 다시 꺼짐", !pane.canReopenTab)
+        pane.closeTab(2)
+        pane.closeTab(1)
+        await wait(0.3)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)
