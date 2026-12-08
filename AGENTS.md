@@ -7,7 +7,7 @@
 - Windows 디자인 값: `docs/design-rules.md`, `docs/sakadu-style-sheet.md`.
 - 새 맥 앱은 `mac-app/`(Swift 화면 + Rust 연결부)에 있다. 빌드·확인은 `mac-app/README.md`.
 - `src/mac/`은 예전 Rust 맥 시제품이다. 새 맥 앱에 화면 코드는 쓰지 않는다 (아래 Decisions).
-- 맥 전용 공용 엔진: 검색 색인 `src/search.rs`(+ `src/search/`), 디스크 목록 `src/disks.rs`, 폴더 감시 `src/watch.rs`, 파일 작업 `src/jobs.rs`(+ 창구 `src/jobs/desk.rs`). 새 맥 앱과 예전 시제품이 함께 쓴다.
+- 맥 전용 공용 엔진: 검색 색인 `src/search.rs`(+ `src/search/`), 디스크 목록 `src/disks.rs`, 폴더 감시 `src/watch.rs`, 파일 작업 `src/jobs.rs`(+ 창구 `src/jobs/desk.rs`), 압축 파일 읽기 `src/archive_mac.rs`. 새 맥 앱과 예전 시제품이 함께 쓴다.
 
 ## Decisions
 
@@ -68,7 +68,20 @@
   `⌘X` 오려두기는 두지 않았다 (Finder처럼 `⌥⌘V`로 옮긴다).
 - 탭 줄: 첫 탭을 칸 왼쪽·위 끝에 붙였다 (사용자 결정: 시안의 탭 옆·위 회색 띠가 거슬린다).
 
+### 2026-12-08 맥 앱 압축 파일 (`claude/mac-app-80dfad` 브랜치, 아직 push 안 함)
+
+- 예전 시제품의 압축 파일 엔진(libarchive)을 **복사하지 않고 공용 코드로 옮겼다**: `src/mac/archive.rs` → `src/archive_mac.rs`. 예전 시제품은 옮긴 것을 쓴다.
+  파일 작업 엔진의 꺼내기(`Job::Extract`)도 공용 코드에서 한다. 이름·경로 규칙은 Windows와 함께 쓰는 `src/archive_path.rs`.
+- 폴더 읽기는 `archive_mac::list_dir` 한 곳이 가른다: 경로가 압축 파일 자체나 그 안이면 압축 파일에서, 아니면 디스크에서.
+- 알림 문구(읽기만 해요, 꺼내는 중, 훑어볼 수 없어요)는 공용 코드 `archive_mac`에 두고 앱과 예전 시제품이 같이 쓴다.
+- 화면: 압축 파일을 열면(두 번 누르기, `⌘↓`) 폴더처럼 들어간다. 안은 읽기만 한다. 안의 파일 열기와 `⌘C`는 임시 폴더(`$TMPDIR/Sakadu/archive-…`)에 꺼낸 뒤에 한다. `Space` 훑어보기는 막고 알린다.
+  - 새 폴더·이름 바꾸기·휴지통·붙여넣기 메뉴는 압축 파일 안에서도 **켜 둔다**: 누르면 "읽기만 해요"라고 알린다 (꺼 두면 단축키를 눌러도 아무 말이 없어서. 예전 시제품과 같다).
+  - 압축 파일 안의 경로는 폴더 감시에서 뺀다 (디스크의 폴더가 아니다. 예전 시제품·Windows와 같다).
+- 꺼내는 곳은 실제 경로(`/private/var/…`)로 돌려준다: 시험 보호 장치(임시 폴더 밖이면 멈춤)가 `/var/…`를 밖으로 보아 멈췄다.
+- 확인: `--selftest`에 압축 시험 12개 (임시 폴더에 맥의 `ditto`로 zip을 만든다). 맥이 잠겨 있으면 훑어보기 판이 닫히지 않아 "Space 막기"는 건너뛴다.
+  `--snapshot … --open 경로`로 압축 파일 안을 연 모습을 찍는다.
+
 ### 남은 일
 
-- 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (압축 파일 엔진 옮기기, 작업 공간 저장 …).
+- 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (파일 작업 더하기, 작업 공간 저장 …).
 - 시안과 맥 앱을 GitHub에 올릴지(push/PR)는 사용자가 아직 정하지 않았다.

@@ -467,7 +467,13 @@ final class PaneViewController: NSViewController {
     }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
-        Fmt.crumbPaths(path).map { .init(title: Fmt.displayName($0), path: $0, icon: Kinds.fileIcon($0)) }
+        let archive = Archive.of(path)
+        return Fmt.crumbPaths(path).map { p in
+            // 압축 파일 안의 마디는 디스크에 없는 폴더다: 맥에 묻지 않고 폴더 아이콘을 쓴다
+            let inside = archive.map { p.count > $0.count } ?? false
+            let folder = FileItem(name: (p as NSString).lastPathComponent, path: p, size: 0, modified: nil, isDir: true, isHidden: false, fileID: 0)
+            return .init(title: Fmt.displayName(p), path: p, icon: inside ? Kinds.icon(folder) : Kinds.fileIcon(p))
+        }
     }
 
     // ── 선택 ──

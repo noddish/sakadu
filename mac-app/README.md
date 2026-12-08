@@ -12,7 +12,8 @@ Rust 연결부 (mac-app/bridge)             얇은 C 연결부. 규칙을 새로
         │
 Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공간·즐겨찾기 저장 형식, 검색어 규칙 …
                                          맥 전용 엔진: 검색 색인(src/search.rs), 디스크 목록(src/disks.rs),
-                                         폴더 감시(src/watch.rs), 파일 작업(src/jobs.rs, 창구 src/jobs/desk.rs)
+                                         폴더 감시(src/watch.rs), 파일 작업(src/jobs.rs, 창구 src/jobs/desk.rs),
+                                         압축 파일 읽기(src/archive_mac.rs)
 ```
 
 - 폴더 항목은 Rust 메모리에 둔 채 Swift가 보이는 줄만 빌려 읽는다 (큰 폴더도 복사하지 않는다).
@@ -51,8 +52,9 @@ mac-app/scripts/build.sh debug --open
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest
 ```
 
-실제 창에서 이동·탭·정렬·아이콘 보기·Space 훑어보기·화면 나누기·폴더 감시·파일 작업·찾기를 해 보고 결과를 찍는다.
+실제 창에서 이동·탭·정렬·아이콘 보기·Space 훑어보기·화면 나누기·폴더 감시·파일 작업·압축 파일·찾기를 해 보고 결과를 찍는다.
 파일 작업 시험은 임시 폴더에서만 하고, 진짜 휴지통 대신 가짜 휴지통, 사용자 클립보드 대신 따로 둔 클립보드를 쓴다.
+압축 파일 시험은 임시 폴더에 맥의 `ditto`로 zip을 만들고, 파일을 앱으로 여는 대신 열려던 것만 적는다.
 
 ```bash
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot shot.png --layout 2 --stop 3 --dark --select
@@ -66,7 +68,7 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --sear
 ```
 
 찾기를 연 모습. 임시 폴더에 시험 파일을 만들어 그 폴더만 훑는다 (`--search-root 폴더`로 바꿀 수 있다. 빈 검색어면 안내 글).
-`--rename`은 첫 줄의 이름 고치기 칸을, `--note 말`은 알림을 띄운 모습이다.
+`--rename`은 첫 줄의 이름 고치기 칸을, `--note 말`은 알림을 띄운 모습이다. `--open 경로`는 그 폴더(압축 파일 안도)를 연 모습이다.
 
 ## 지금 되는 것 (첫 단계)
 
@@ -97,9 +99,18 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --sear
 - 실행 직전에 목록에서 본 그 항목인지(파일 번호) 다시 본다. 다른 디스크로 옮기면 복사하고 견줘 본 뒤 원본을 휴지통으로 보낸다
 - 결과는 칸 아래쪽 알림으로 알린다. 알림 문구와 되돌리기 규칙은 공용 창구(`src/jobs/desk.rs`)가 정한다 (예전 맥 시제품과 같은 말)
 
+## 압축 파일
+
+- zip·7z·rar·tar.gz 등을 두 번 누르거나 `⌘↓`로 열면 폴더처럼 들어간다. 목록·정렬·경로 막대·`⌘↑`가 폴더와 같다.
+  읽기는 맥에 들어 있는 libarchive(`/usr/lib/libarchive.2.dylib`)로 한다 (따로 설치할 것 없음). 읽지 못하는 압축 파일은 기본 앱으로 연다
+- 안은 읽기만 한다: 새 폴더·이름 바꾸기·휴지통·붙여넣기를 누르면 "압축 파일 안은 읽기만 해요"라고 알린다
+- 안의 파일 열기와 `⌘C` 복사는 임시 폴더(`$TMPDIR/Sakadu/archive-…`)에 꺼낸 뒤에 한다 (꺼내는 동안 "압축 파일에서 꺼내는 중…").
+  복사한 것을 다른 폴더에 `⌘V`로 붙여넣으면 꺼내기가 된다. 압축 파일 안의 압축 파일은 꺼내서 기본 앱으로 연다
+- `Space` 훑어보기는 막고 알린다 (디스크에 없는 파일이라 훑어보기 판이 보일 수 없다)
+- 읽기·꺼내기는 뒷줄에서 한다. 규칙과 알림 문구는 공용 코드(`src/archive_mac.rs`, `src/archive_path.rs`)에 있다
+
 ## 다음 단계
 
-- 압축 파일 안 보기를 공용 코드로 옮기기 (그 뒤 압축 파일에서 꺼내기)
 - 파일 작업 더하기: 복제 `⌘D`, 끌어 놓기, 우클릭 메뉴, 오래 걸리는 복사의 진행 표시와 그만두기
 - 예전 맥 시제품의 알림·되돌리기 처리(`src/mac/app.rs`)를 공용 창구로 바꾸기
 - 찾기 더하기: 지금 폴더로 좁히기, 읽지 못한 폴더(권한) 알리기, 설정 창의 찾을 곳

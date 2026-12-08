@@ -157,6 +157,8 @@ enum Snapshot {
         }
         if let s = value("--stop").flatMap(Int.init).flatMap(ViewStop.init(rawValue:)) { w.panes.active.setStop(s) }
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        // --open 경로: 그 폴더(압축 파일 안도)를 연 모습
+        if let path = value("--open") { w.panes.active.go(path) }
         // --search 검색어: 시험 폴더를 훑게 하고 찾기를 연 모습 (--search-root 폴더를 주면 그 폴더를). 빈 검색어면 안내
         var demo: String?
         if let q = value("--search") {
