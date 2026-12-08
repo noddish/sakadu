@@ -248,8 +248,10 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
             };
             gfx.glyph(if on { G_BOOKMARK_FILL } else { G_BOOKMARK }, g.star, false, c);
         }
-        // 경로 복사: 폴더를 보고 있을 때만 (내 PC·새 탭에는 복사할 경로가 없다)
-        if g.copy.w() > 0.0 && tab.loc.dir().is_some() {
+        // 경로 복사: 폴더를 보고 있을 때만 (내 PC·새 탭에는 복사할 경로가 없다). 평소에는 숨기고 경로 줄에
+        // 마우스를 올리면 보인다. 자리는 늘 비워 두어 단추가 나타나도 경로 글자가 밀리지 않는다
+        let near = matches!(p_hover, PaneHover::Crumb(_) | PaneHover::CrumbEmpty | PaneHover::CopyPath | PaneHover::Star | PaneHover::ViewPick);
+        if g.copy.w() > 0.0 && tab.loc.dir().is_some() && near {
             let hot = p_hover == PaneHover::CopyPath;
             if hot {
                 gfx.fill_round(g.copy, R_CTRL, t.hover);
