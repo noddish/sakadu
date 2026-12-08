@@ -165,7 +165,7 @@ impl App {
     pub(super) fn filter_edit_rect(&self) -> R {
         let popup = self.view_menu.is_some() || self.settings.is_some();
         match self.pane_rect(self.active) {
-            Some(r) if !popup && !self.panes[self.active].tab().filter.is_empty() => {
+            Some(r) if !popup && self.filter_shown(self.active) => {
                 let b = self.filter_parts(self.active, filter_chip(&geom(r))).0;
                 // 떠 있는 패널이 그 자리를 덮으면 입력 상자(자식 창은 늘 그림 위에 보인다)도 숨긴다
                 if self.side_floating() && self.side_panel_rect().is_some_and(|p| p.l < b.r && p.r > b.l && p.t < b.b && p.b > b.t) {
@@ -234,8 +234,32 @@ impl App {
     }
 
     pub(super) fn clear_filter(&mut self) {
+        // 돋보기로 연 빈 칩도 함께 닫는다 (× 단추, 글자가 있을 때의 Esc)
+        self.find_open = None;
         self.set_filter_edit_text("");
         self.sync_filter_from_edit();
+    }
+
+    /// 칩 줄의 돋보기: 지금 칸에 빈 필터 칩을 열고 키보드를 그 입력 상자로 보낸다. 치는 대로 지금 폴더가 걸러진다
+    pub(super) fn open_find(&mut self, p: usize) {
+        self.activate_pane(p);
+        let tab = self.panes[p].tab();
+        let cue = if tab.loc.dir().is_some() { "이 폴더에서 찾기" } else { "여기서 찾기" };
+        self.find_open = Some((p, tab.id, tab.loc.clone()));
+        unsafe {
+            let cue = HSTRING::from(cue);
+            SendMessageW(self.filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        }
+        self.layout_edits();
+        self.focus();
+        self.invalidate();
+    }
+
+    /// 돋보기로 연 빈 칩을 닫는다 (빈 칩에서 Esc)
+    pub(super) fn close_find(&mut self) {
+        self.find_open = None;
+        self.layout_edits();
+        self.invalidate();
     }
 
     pub fn begin_rename(&mut self, p: usize) {

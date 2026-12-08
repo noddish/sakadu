@@ -528,7 +528,7 @@ impl App {
             && matches!(
                 hit,
                 Hit::Rail(_) | Hit::RailAdd | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
-                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::CardExpand | Hit::CardClose | Hit::Card
+                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
@@ -688,6 +688,7 @@ impl App {
                 capture(self, Drag::MarqueeArm { pane: p, x, y, additive: ctrl });
             }
             Hit::FilterClear(_) => self.clear_filter(),
+            Hit::FindButton(p) => self.open_find(p),
             Hit::ToastUndo(p) => self.toast_undo_click(p),
             Hit::NetFix(p) => self.net_fix_click(p),
             Hit::Toast(_) => {}
@@ -1224,6 +1225,11 @@ impl App {
                     }
                     VK_ESCAPE if !empty => {
                         self.clear_filter();
+                        return true;
+                    }
+                    // 돋보기로 연 빈 칩: Esc는 칩만 닫는다 (고른 것은 그대로)
+                    VK_ESCAPE if self.filter_shown(self.active) => {
+                        self.close_find();
                         return true;
                     }
                     // 필터가 비어 있으면 Space는 훑어보기를 열고 닫는다 (빈 필터를 공백으로 시작하지 않는다).
