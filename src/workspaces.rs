@@ -173,6 +173,16 @@ impl Workspaces {
         self.list.len() - 1
     }
 
+    /// 공간 i의 이름을 고친다 (예전 맥 시제품의 commit_rename과 같다). 비었거나 그대로면 두고, 다른 공간과 겹치면 번호를 붙인다. 고쳤으면 true
+    pub fn rename(&mut self, i: usize, text: &str) -> bool {
+        let name = clean_name(text);
+        if i >= self.list.len() || name.is_empty() || self.list[i].name == name {
+            return false;
+        }
+        self.list[i].name = self.unique_name(&name, Some(i));
+        true
+    }
+
     /// 시작할 때 (예전 맥 시제품의 open_saved와 같은 규칙): 지난번 화면(세션)이 지금 공간의 것이면 그 화면이 마지막으로 본 모습이다.
     /// 공간이 하나도 없으면 지난번 화면이 '기본' 공간이 된다. 숨김 항목 보기는 작업 공간과 상관없이 지난번 값을 따른다
     pub fn opening(&mut self, session: Option<&Session>) {
@@ -459,6 +469,10 @@ mod tests {
         assert_eq!(w.current, Some(0));
         let mut empty = Workspaces::default();
         assert_eq!((empty.add("홈", "system"), empty.current_name()), (0, Some("홈")));
+        // 이름 고치기: 비었거나 그대로면 두고, 겹치면 번호를 붙인다
+        assert!(w.rename(1, "  사진\n선별 ") && w.list[1].name == "사진 선별");
+        assert!(!w.rename(1, "   ") && !w.rename(1, "사진 선별") && !w.rename(9, "가"));
+        assert!(w.rename(2, "일") && w.list[2].name == "일 2");
     }
 
     /// 시작할 때: 세션이 지금 공간의 것이면 그 화면으로, 다른 공간의 것이면 숨김 항목 보기만, 공간이 없으면 세션이 '기본' 공간이 된다

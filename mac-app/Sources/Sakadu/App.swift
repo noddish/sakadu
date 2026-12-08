@@ -14,6 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let w = MainWindowController(persists: !args.contains("--snapshot"))
         main = w
         NSApp.mainMenu = buildMenu(workspaces: w.workspaceNames)
+        w.onWorkspacesChange = { [weak self, weak w] in
+            guard let self, let w else { return }
+            fillWorkspaceMenu(w.workspaceNames)
+        }
         w.showWindow(nil)
         NSApp.activate()
         Snapshot.runIfAsked(window: w)
@@ -109,12 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(go, "응용 프로그램", #selector(MainWindowController.goPlace(_:)), "a", [.command, .shift], tag: 3)
         add(go, "문서", #selector(MainWindowController.goPlace(_:)), "o", [.command, .shift], tag: 4)
 
-        let ws = submenu(bar, "작업 공간")
-        let names = workspaces.isEmpty ? [("기본", "")] : workspaces
-        for (i, w) in names.enumerated() {
-            let item = add(ws, w.0, #selector(MainWindowController.pickWorkspace(_:)), i < 9 ? "\(i + 1)" : "", [.control], tag: i)
-            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.1), side: 16)
-        }
+        workspaceMenu = submenu(bar, "작업 공간")
+        fillWorkspaceMenu(workspaces)
 
         let window = submenu(bar, "윈도우")
         window.addItem(withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
@@ -129,6 +129,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let help = submenu(bar, "도움말")
         NSApp.helpMenu = help
         return bar
+    }
+
+    private var workspaceMenu: NSMenu?
+
+    /// 메뉴 막대의 작업 공간 메뉴: 공간들(⌃1~9), 그 아래에 만들기·이름 바꾸기·지우기. 목록이 바뀔 때마다 다시 채운다
+    private func fillWorkspaceMenu(_ workspaces: [(String, String)]) {
+        guard let ws = workspaceMenu else { return }
+        ws.removeAllItems()
+        let names = workspaces.isEmpty ? [("기본", "")] : workspaces
+        for (i, w) in names.enumerated() {
+            let item = add(ws, w.0, #selector(MainWindowController.pickWorkspace(_:)), i < 9 ? "\(i + 1)" : "", [.control], tag: i)
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.1), side: 16)
+        }
+        ws.addItem(.separator())
+        for (title, action) in WorkspaceCommands.items { add(ws, title, action, "", []) }
     }
 
     private func submenu(_ bar: NSMenu, _ title: String) -> NSMenu {
@@ -208,6 +223,8 @@ enum Snapshot {
                 w.panes.active.renameSelection()
             }
             if let note = value("--note") { w.panes.active.toast.show(note) }
+            // --rename-space: 작업 공간 이름을 고치는 모습
+            if args.contains("--rename-space") { w.renameWorkspace(nil) }
             if let note = value("--progress") { w.panes.active.toast.showProgress(note) {} }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let win = w.window, let frame = win.contentView?.superview else { exit(1) }
@@ -677,6 +694,46 @@ extension SelfTest {
         w.setLayout(one)
         w.debugRemoveLastWorkspace()
         await wait(0.3)
+
+        // 작업 공간 만들기·이름 바꾸기·지우기
+        func fileText() -> String { (try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "" }
+        func barTitles() -> [String] { NSApp.mainMenu?.items.first { $0.title == "작업 공간" }?.submenu?.items.map(\.title) ?? [] }
+        let commands = ["새 작업 공간", "이름 바꾸기…", "작업 공간 지우기…"]
+        check("작업 공간 메뉴: 공간들 아래에 만들기·이름 바꾸기·지우기 (사이드바와 메뉴 막대)",
+              w.sidebar.workspaceMenu().items.map(\.title) == ["기본", ""] + commands && barTitles() == ["기본", ""] + commands)
+        let remove = NSMenuItem(title: "", action: #selector(MainWindowController.deleteWorkspace(_:)), keyEquivalent: "")
+        check("작업 공간: 하나뿐이면 지우기는 꺼짐", !w.validateMenuItem(remove))
+        let here = w.panes.screen
+        let folder = w.panes.active.tab.title
+        w.newWorkspace(nil)
+        await wait(0.3)
+        check("새 작업 공간: 지금 화면 그대로 새 공간으로 옮김 (이름은 지금 폴더)", w.workspaceNames.map(\.0) == ["기본", folder] && w.currentWorkspaceIndex == 1 && w.panes.screen == here)
+        check("새 작업 공간: 이름 자리에서 바로 고칠 수 있음", w.sidebar.isRenamingWorkspace)
+        w.sidebar.debugCommitRename("  월말 정산 ")
+        check("이름 바꾸기: 고친 이름이 사이드바·메뉴 막대·파일에 남음", !w.sidebar.isRenamingWorkspace && w.sidebar.debugWorkspaceName == "월말 정산"
+                  && barTitles() == ["기본", "월말 정산", ""] + commands && fileText().contains("workspace=월말 정산"))
+        w.renameWorkspace(nil)
+        w.sidebar.debugCommitRename("기본")
+        check("이름 바꾸기: 다른 공간과 겹치면 번호를 붙임", w.workspaceNames.map(\.0) == ["기본", "기본 2"])
+        w.renameWorkspace(nil)
+        w.sidebar.debugCommitRename("   ")
+        w.renameWorkspace(nil)
+        w.sidebar.debugCancelRename()
+        check("이름 바꾸기: 빈 이름과 Esc는 그대로 둠", w.workspaceNames.map(\.0) == ["기본", "기본 2"] && !w.sidebar.isRenamingWorkspace)
+        w.panes.active.go("/Library")
+        await wait(0.3)
+        check("작업 공간: 둘이면 지우기가 켜짐", w.validateMenuItem(remove))
+        var asked: [String] = []
+        let ask = w.confirmDelete
+        w.confirmDelete = { asked.append($0); return false }
+        w.deleteWorkspace(nil)
+        check("지우기: 먼저 묻고, 취소하면 그대로", asked == ["기본 2"] && w.workspaceNames.count == 2 && w.currentWorkspaceIndex == 1)
+        w.confirmDelete = { _ in true }
+        w.deleteWorkspace(nil)
+        await wait(0.4)
+        check("지우기: 지우면 남은 공간의 화면이 열리고 파일에서도 빠짐", w.workspaceNames.map(\.0) == ["기본"] && w.currentWorkspaceIndex == 0 && w.panes.screen == here
+                  && !fileText().contains("기본 2") && barTitles() == ["기본", ""] + commands)
+        w.confirmDelete = ask
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)

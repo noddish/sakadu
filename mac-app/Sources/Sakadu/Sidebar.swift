@@ -360,7 +360,8 @@ final class SidebarViewController: NSViewController {
         return outlineView(outline, shouldSelectItem: item)
     }
 
-    @objc private func showWorkspaceMenu() {
+    /// 작업 공간 메뉴: 공간들, 그 아래에 만들기·이름 바꾸기·지우기 (아래 셋은 메인 창이 받는다)
+    func workspaceMenu() -> NSMenu {
         let menu = NSMenu()
         let list = workspaces.isEmpty ? [WorkspaceInfo(name: "기본", color: "", pins: [])] : workspaces
         for (i, w) in list.enumerated() {
@@ -372,6 +373,64 @@ final class SidebarViewController: NSViewController {
             item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16)
             menu.addItem(item)
         }
+        menu.addItem(.separator())
+        for (title, action) in WorkspaceCommands.items { menu.addItem(NSMenuItem(title: title, action: action, keyEquivalent: "")) }
+        return menu
+    }
+
+    // ── 작업 공간 이름 고치기 (이름 자리에서 바로) ──
+
+    private var nameField: NSTextField?
+    private var nameCommit: ((String) -> Void)?
+
+    /// 작업 공간 이름 자리에 입력 칸을 띄운다. Return이나 다른 곳을 누르면 그 이름으로 commit을 부르고, Esc면 그만둔다
+    func beginWorkspaceRename(commit: @escaping (String) -> Void) {
+        endWorkspaceRename(commit: false)
+        let f = NSTextField(string: switcher.name)
+        f.font = TypeStyle.title.font
+        f.isBordered = false
+        f.drawsBackground = true
+        f.backgroundColor = .textBackgroundColor
+        f.focusRingType = .exterior
+        f.usesSingleLineMode = true
+        f.lineBreakMode = .byTruncatingTail
+        f.delegate = self
+        f.setAccessibilityLabel("작업 공간 이름")
+        f.frame = switcher.convert(switcher.nameRect, to: view).insetBy(dx: -2, dy: -2)
+        view.addSubview(f)
+        nameField = f
+        nameCommit = commit
+        switcher.isEditing = true
+        view.window?.makeFirstResponder(f)
+        f.currentEditor()?.selectAll(nil)
+    }
+
+    /// 이름 고치기를 끝낸다 (commit이면 적힌 이름을 넘긴다)
+    func endWorkspaceRename(commit: Bool) {
+        guard let f = nameField else { return }
+        let (text, done) = (f.stringValue, nameCommit)
+        nameField = nil
+        nameCommit = nil
+        f.delegate = nil
+        let hadFocus = f.currentEditor() != nil
+        f.removeFromSuperview()
+        switcher.isEditing = false
+        if hadFocus { view.window?.makeFirstResponder(outline) }
+        if commit { done?(text) }
+    }
+
+    var isRenamingWorkspace: Bool { nameField != nil }
+
+    /// 확인용: 이름 칸에 글을 넣고 Return을 누른 것처럼 / Esc를 누른 것처럼
+    func debugCommitRename(_ text: String) {
+        nameField?.stringValue = text
+        endWorkspaceRename(commit: true)
+    }
+    func debugCancelRename() { endWorkspaceRename(commit: false) }
+
+    @objc private func showWorkspaceMenu() {
+        endWorkspaceRename(commit: true)
+        let menu = workspaceMenu()
         switcher.isOpen = true
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: switcher.bounds.height + Tok.spXS), in: switcher)
         switcher.isOpen = false
@@ -379,6 +438,34 @@ final class SidebarViewController: NSViewController {
 
     @objc private func pickWorkspace(_ sender: NSMenuItem) {
         onWorkspace?(sender.tag)
+    }
+}
+
+extension SidebarViewController: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            endWorkspaceRename(commit: false)
+            return true
+        }
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            endWorkspaceRename(commit: true)
+            return true
+        }
+        return false
+    }
+
+    /// 다른 곳을 눌러 입력이 끝났다: 적힌 이름으로 고친다 (Finder의 이름 바꾸기와 같다)
+    func controlTextDidEndEditing(_ obj: Notification) {
+        if (obj.object as? NSTextField) === nameField { endWorkspaceRename(commit: true) }
+    }
+}
+
+/// 작업 공간 만들기·이름 바꾸기·지우기 메뉴 항목 (사이드바의 작업 공간 메뉴와 메뉴 막대가 같이 쓴다. 메인 창이 받는다)
+enum WorkspaceCommands {
+    static var items: [(String, Selector)] {
+        [("새 작업 공간", #selector(MainWindowController.newWorkspace(_:))),
+         ("이름 바꾸기…", #selector(MainWindowController.renameWorkspace(_:))),
+         ("작업 공간 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
     }
 }
 
@@ -599,7 +686,16 @@ final class WorkspaceSwitch: NSControl {
     var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
     var color: NSColor = .controlAccentColor { didSet { needsDisplay = true } }
     var isOpen = false { didSet { needsDisplay = true } }
+    /// 이름을 고치는 중: 이름은 그 자리의 입력 칸이 보인다
+    var isEditing = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
+
+    /// 이름을 그리는 자리 (고칠 때 입력 칸이 여기에 뜬다)
+    var nameRect: NSRect {
+        let chevronW: CGFloat = 12
+        let tx = Tok.spS + 20 + Tok.spS
+        return NSRect(x: tx, y: bounds.midY - TypeStyle.title.line / 2, width: bounds.width - tx - Tok.spS - chevronW - Tok.spS, height: TypeStyle.title.line)
+    }
 
     override var isFlipped: Bool { true }
 
@@ -633,9 +729,9 @@ final class WorkspaceSwitch: NSControl {
         let t = Self.tile(color: color, side: 20)
         t.draw(in: NSRect(x: Tok.spS, y: bounds.midY - 10, width: 20, height: 20), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         let chevronW: CGFloat = 12
-        let tx = Tok.spS + 20 + Tok.spS
-        let tr = NSRect(x: tx, y: bounds.midY - TypeStyle.title.line / 2, width: bounds.width - tx - Tok.spS - chevronW - Tok.spS, height: TypeStyle.title.line)
-        (name as NSString).draw(with: tr, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: TypeStyle.title.attrs(Pal.text))
+        if !isEditing {
+            (name as NSString).draw(with: nameRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: TypeStyle.title.attrs(Pal.text))
+        }
         let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold).applying(.init(paletteColors: [Pal.dim]))
         if let c = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
             c.draw(in: NSRect(x: bounds.width - Tok.spS - chevronW / 2 - c.size.width / 2, y: bounds.midY - c.size.height / 2, width: c.size.width, height: c.size.height),

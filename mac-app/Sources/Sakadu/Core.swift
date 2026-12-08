@@ -232,6 +232,9 @@ final class WorkspaceStore {
     @discardableResult
     func add(title: String) -> Int { Int(sakadu_workspaces_add(raw, title)) }
 
+    /// i번 공간의 이름을 고친다 (비었거나 그대로면 두고, 겹치면 번호가 붙는다). 고쳤으면 true
+    func rename(_ i: Int, to name: String) -> Bool { i >= 0 && sakadu_workspaces_rename(raw, i, name) }
+
     /// i번 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true
     @discardableResult
     func remove(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_remove(raw, i) }

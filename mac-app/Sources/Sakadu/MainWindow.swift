@@ -351,12 +351,56 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     // ── 작업 공간 저장 ──
 
+    /// 작업 공간 목록이 바뀌었다 (메뉴 막대의 작업 공간 메뉴를 다시 채운다)
+    var onWorkspacesChange: (() -> Void)?
+
     /// 작업 공간 목록이 바뀌었다: 사이드바의 작업 공간 메뉴와 고정한 곳을 맞춘다
     private func syncWorkspaces() {
         workspaces = store.list
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
+        onWorkspacesChange?()
+    }
+
+    // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
+
+    /// 지금 화면으로 새 공간을 만들어 그리로 옮기고, 이름을 바로 고칠 수 있게 한다 (이름은 지금 폴더 이름, 겹치면 번호가 붙는다)
+    @objc func newWorkspace(_ sender: Any?) {
+        sidebar.endWorkspaceRename(commit: true)
+        store.follow(panes.screen)
+        store.add(title: panes.active.tab.title)
+        syncWorkspaces()
+        saveNow()
+        renameWorkspace(sender)
+    }
+
+    /// 지금 공간의 이름을 사이드바의 이름 자리에서 고친다
+    @objc func renameWorkspace(_ sender: Any?) {
+        if let side = split.splitViewItems.first, side.isCollapsed { side.isCollapsed = false }
+        sidebar.beginWorkspaceRename { [weak self] text in
+            guard let self, store.rename(store.current, to: text) else { return }
+            syncWorkspaces()
+            saveNow()
+        }
+    }
+
+    /// 지울지 묻는다 (시험에서는 바꿔 끼운다)
+    var confirmDelete: (String) -> Bool = { name in
+        let a = NSAlert()
+        a.messageText = "‘\(name)’ 작업 공간을 지울까요?"
+        a.informativeText = "이 공간에 고정한 곳과 열어 둔 탭이 목록에서 사라져요. 파일과 폴더는 그대로 있어요."
+        a.addButton(withTitle: "지우기").hasDestructiveAction = true
+        a.addButton(withTitle: "취소")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
+    /// 지금 공간을 지운다 (마지막 하나는 지우지 않는다). 그 자리의 다음 공간을 연다
+    @objc func deleteWorkspace(_ sender: Any?) {
+        sidebar.endWorkspaceRename(commit: true)
+        guard store.count > 1, workspaces.indices.contains(currentWorkspace) else { NSSound.beep(); return }
+        guard confirmDelete(workspaces[currentWorkspace].name), store.remove(store.current) else { return }
+        openCurrentWorkspace()
     }
 
     /// 화면이 바뀌었다: 지금 공간에 적고, 잇따른 변화를 잠깐 모아 한 번에 저장한다
@@ -433,6 +477,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     /// 공간 i로 바꾼다: 떠나는 공간에 지금 화면을 적어 두고, 고른 공간의 화면(칸 나누기·칸·탭)을 연다.
     /// 숨김 항목 보기는 작업 공간과 상관없어 그대로 둔다 (예전 시제품·Windows와 같다)
     func switchWorkspace(_ i: Int) {
+        sidebar.endWorkspaceRename(commit: true)
         store.follow(panes.screen)
         guard store.switchTo(i) else { return }
         openCurrentWorkspace()
@@ -706,6 +751,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case #selector(pickWorkspace(_:)):
             item.state = item.tag == currentWorkspace ? .on : .off
             return workspaces.indices.contains(item.tag)
+        case #selector(deleteWorkspace(_:)): return store.count > 1
         default: return true
         }
     }

@@ -641,6 +641,19 @@ pub unsafe extern "C" fn sakadu_workspaces_add(w: *mut SakaduWorkspaces, title: 
     i as isize
 }
 
+/// i번 작업 공간의 이름을 고친다. 비었거나 그대로면 두고, 다른 공간과 겹치면 번호를 붙인다. 고쳤으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `name`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_rename(w: *mut SakaduWorkspaces, i: usize, name: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(name)) = (unsafe { w.as_mut() }, unsafe { str_of(name) }) else { return false };
+    let done = w.list.rename(i, name);
+    w.refresh();
+    done
+}
+
 /// i번 작업 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true. 지금 공간이 바뀌었는지는 sakadu_workspaces_current로 본다
 ///
 /// # Safety
@@ -1372,6 +1385,9 @@ mod tests {
             assert_eq!((sakadu_workspaces_add(w, name.as_ptr()), sakadu_workspaces_current(w)), (1, 1));
             assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "기본 2");
             assert!(sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 5));
+            let new_name = c_string(" 일 ");
+            assert!(sakadu_workspaces_rename(w, 1, new_name.as_ptr()) && !sakadu_workspaces_rename(w, 1, new_name.as_ptr()));
+            assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "일");
             assert!(sakadu_workspaces_remove(w, 1) && !sakadu_workspaces_remove(w, 0));
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다
