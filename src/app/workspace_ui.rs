@@ -92,7 +92,9 @@ impl App {
             active: self.active,
             show_hidden: self.show_hidden,
             preview: self.preview.is_some(),
-            auto_preview: self.auto_preview,
+            // 맥 앱의 값이라 Windows에는 없다: 기본값(켜짐)을 그대로 둔다
+            auto_preview: true,
+            auto_card: self.auto_card,
             new_tab: self.new_tab_home.clone(),
             recent: self.recent.clone(),
             side: self.side_pinned.map_or("none", Panel::key).to_string(),

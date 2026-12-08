@@ -134,6 +134,8 @@ impl App {
                         }
                     } else if id == TIMER_PREVIEW {
                         self.start_preview();
+                    } else if id == quick_look::TIMER_QUICK {
+                        self.start_preview_at(preview::Spot::Quick);
                     } else if id == preview_card::TIMER_CARD {
                         self.start_card();
                     } else if id == gif::TIMER_GIF {
@@ -257,6 +259,7 @@ impl App {
                     return Some(LRESULT(1));
                 }
                 WM_CLOSE => {
+                    self.close_quick();
                     self.save_session();
                     let to_tray = self.tray.is_some();
                     crate::diag::log(|| format!("close: {}", if to_tray { "hide to tray" } else { "destroy window" }));
@@ -522,7 +525,7 @@ impl App {
             && matches!(
                 hit,
                 Hit::Rail(_) | Hit::RailAdd | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
-                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::PreviewButton | Hit::HiddenButton | Hit::CardExpand | Hit::CardClose | Hit::Card
+                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
@@ -572,7 +575,6 @@ impl App {
             Hit::PalClose => self.close_palette(),
             Hit::SearchField => self.pal_focus_input(),
             Hit::HiddenButton => self.toggle_hidden(),
-            Hit::PreviewButton => self.toggle_auto_preview(),
             Hit::CardExpand | Hit::Card => self.toggle_card_large(),
             Hit::CardClose => self.close_card(),
             Hit::PreviewPin => self.toggle_preview_pin(),
@@ -1209,12 +1211,23 @@ impl App {
                 };
                 let text_key = !list_key && matches!(vk, VK_BACK | VK_DELETE | VK_HOME | VK_END | VK_LEFT | VK_RIGHT);
                 let forward = match vk {
+                    // 훑어보기가 떠 있으면 Esc는 그것만 닫는다 (고른 것과 필터는 그대로)
+                    VK_ESCAPE if self.quick_open() => {
+                        self.close_quick();
+                        return true;
+                    }
                     VK_ESCAPE if !empty => {
                         self.clear_filter();
                         return true;
                     }
-                    // 빈 필터를 공백으로 시작하지 않는다
-                    VK_SPACE if empty && !ctrl && !alt => return true,
+                    // 필터가 비어 있으면 Space는 훑어보기를 열고 닫는다 (빈 필터를 공백으로 시작하지 않는다).
+                    // 누르고 있어 반복되는 Space는 무시한다 (열렸다 닫혔다 하지 않게)
+                    VK_SPACE if empty && !ctrl && !alt => {
+                        if !self.key_repeat {
+                            self.toggle_quick();
+                        }
+                        return true;
+                    }
                     _ if list_key && !alt => true,
                     _ if text_key && !empty && !alt => false,
                     // 필터를 건 채로도 Ctrl+A·Z는 목록(전체 고르기·되돌리기)에 쓴다. Ctrl+C·X는 필터 글자를 골랐을 때만 글자에,

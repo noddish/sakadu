@@ -7,6 +7,8 @@
 //! 이름이 바뀌거나 옮겨지면 새 경로를 따라가고 지워지면 고정을 푼다 (확인은 뒤에서).
 //! 미리 보기 처리기는 다른 프로세스(prevhost)에서 돈다. 열기·크기 맞추기·닫기는 따로 도는 일꾼 스레드가 해서,
 //! 큰 엑셀·PDF를 처리기가 오래 읽어도 창은 멈추지 않는다. 처리기가 다 그리기 전까지는 '불러오는 중…'을 보인다.
+//! Space로 뜨는 훑어보기 창(quick_look.rs)도 같은 Preview를 하나 더 가지고 여기의 읽기·그리기를 쓴다 (Spot으로 가른다).
+//! 처리기는 한 번에 하나라서, 훑어보기가 처리기를 쓰는 동안 이 창의 처리기는 내려 둔다.
 
 use super::*;
 use crate::thumbs::Request;
@@ -40,15 +42,22 @@ pub(super) use sakadu::ui::preview_card::{IMAGE_EXTS, TEXT_EXTS};
 /// 셸이 그리지 못해 사카두가 직접 그리는 그림 형식 (thumbs.rs): SVG, 한글 문서의 미리 보기 그림, 포토샵의 합친 그림, 일러스트레이터 안의 PDF
 pub(super) const DRAWN_EXTS: &[&str] = &["svg", "hwp", "psd", "psb", "ai"];
 
+/// 미리 보기가 놓인 곳: 오른쪽 미리 보기 창(Alt+P), 따로 뜬 훑어보기 창(Space, quick_look.rs)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Spot {
+    Pane,
+    Quick,
+}
+
 #[derive(Clone)]
-struct Target {
-    path: String,
-    name: String,
-    kind: Kind,
-    size: u64,
-    modified: u64,
-    type_name: String,
-    icon: i32,
+pub(super) struct Target {
+    pub(super) path: String,
+    pub(super) name: String,
+    pub(super) kind: Kind,
+    pub(super) size: u64,
+    pub(super) modified: u64,
+    pub(super) type_name: String,
+    pub(super) icon: i32,
 }
 
 enum Content {
@@ -79,10 +88,10 @@ struct Pin {
 }
 
 pub(super) struct Preview {
-    target: Option<Target>,
+    pub(super) target: Option<Target>,
     pin: Option<Pin>,
     /// 그림 파일의 가로×세로 (픽셀). 뒤에서 읽어 채운다
-    dims: Option<(u32, u32)>,
+    pub(super) dims: Option<(u32, u32)>,
     content: Content,
     /// 늦게 도착한 이전 결과를 버리기 위한 순번
     seq: u64,
@@ -360,10 +369,93 @@ fn spawn_zone(hwnd: HWND, seq: u64, path: String, clsid: GUID) {
 
 /// 그림 요청 크기를 단계로 맞춰, 창 크기를 바꾸는 동안 매번 새로 만들지 않게 한다
 pub(super) fn image_px(longest_dip: f32, scale: f32) -> u32 {
-    (((longest_dip * scale) / 256.0).ceil() as u32 * 256).clamp(256, 1536)
+    image_px_up_to(longest_dip, scale, 1536)
+}
+
+/// 훑어보기 창은 화면의 큰 부분을 차지하니 더 크게 받는다. 셸 썸네일 캐시의 가장 큰 크기(2560)까지
+fn image_px_up_to(longest_dip: f32, scale: f32, max: u32) -> u32 {
+    (((longest_dip * scale) / 256.0).ceil() as u32 * 256).clamp(256, max)
+}
+
+const QUICK_MAX_PX: u32 = 2560;
+
+/// 그 곳의 처리기 타이머 (고른 직후 잠깐 기다렸다 읽기 시작한다)
+fn timer_of(s: Spot) -> usize {
+    match s {
+        Spot::Pane => TIMER_PREVIEW,
+        Spot::Quick => quick_look::TIMER_QUICK,
+    }
+}
+
+/// 그 곳의 Preview (App을 나눠 빌릴 때)
+fn pick<'a>(preview: &'a mut Option<Preview>, quick: &'a mut Option<quick_look::QuickLook>, s: Spot) -> Option<&'a mut Preview> {
+    match s {
+        Spot::Pane => preview.as_mut(),
+        Spot::Quick => quick.as_mut()?.pv.as_mut(),
+    }
 }
 
 impl App {
+    pub(super) fn pv(&self, s: Spot) -> Option<&Preview> {
+        match s {
+            Spot::Pane => self.preview.as_ref(),
+            Spot::Quick => self.quick.as_ref()?.pv.as_ref(),
+        }
+    }
+
+    fn pv_mut(&mut self, s: Spot) -> Option<&mut Preview> {
+        pick(&mut self.preview, &mut self.quick, s)
+    }
+
+    /// 내용 자리 (그 창의 DIP)
+    fn body_at(&self, s: Spot) -> Option<R> {
+        match s {
+            Spot::Pane => self.preview_body(),
+            Spot::Quick => self.quick_body(),
+        }
+    }
+
+    /// 그 곳이 그려지는 창의 배율
+    fn scale_at(&self, s: Spot) -> f32 {
+        match s {
+            Spot::Pane => self.scale(),
+            Spot::Quick => self.quick_scale(),
+        }
+    }
+
+    /// 내용 자리에 맞춘 그림 요청 크기
+    pub(super) fn px_at(&self, s: Spot, body: R) -> u32 {
+        let longest = body.w().max(body.h());
+        match s {
+            Spot::Pane => image_px(longest, self.scale()),
+            Spot::Quick => image_px_up_to(longest, self.quick_scale(), QUICK_MAX_PX),
+        }
+    }
+
+    fn invalidate_at(&self, s: Spot) {
+        match s {
+            Spot::Pane => self.invalidate(),
+            Spot::Quick => self.invalidate_quick(),
+        }
+    }
+
+    /// 처리기가 그려 넣을 자식 창
+    fn host_of(&self, s: Spot) -> Option<HWND> {
+        match s {
+            Spot::Pane => Some(self.preview_host),
+            Spot::Quick => self.quick_host(),
+        }
+    }
+
+    /// 뒤에서 읽은 결과(순번)가 어느 곳의 것인지
+    fn spot_of_seq(&self, seq: u64) -> Option<Spot> {
+        [Spot::Quick, Spot::Pane].into_iter().find(|s| self.pv(*s).is_some_and(|pv| pv.seq == seq))
+    }
+
+    /// 그 곳이 처리기를 쓰는 중인지
+    fn uses_handler(&self, s: Spot) -> bool {
+        self.pv(s).is_some_and(|pv| matches!(pv.content, Content::Handler(_)))
+    }
     pub(super) fn preview_w(&self) -> f32 {
         PREVIEW_W.min(self.w * 0.4)
     }
@@ -401,15 +493,26 @@ impl App {
 
     /// 그리기 전에: 대상이 바뀌었으면 새로 읽을 준비, 처리기 창 자리 맞추기
     pub(super) fn sync_preview(&mut self) {
-        let hwnd = self.hwnd;
+        let Some(pinned) = self.preview.as_ref().map(|pv| pv.pin.is_some()) else { return };
+        // 고정했으면 선택을 따라가지 않는다
+        let target = if pinned { None } else { self.preview_target() };
+        let changed = self.retarget(Spot::Pane, target);
+        // 설정 화면이 덮고 있거나 훑어보기가 떠 있는 동안은 처리기를 내린다 (처리기는 하나뿐이라, 훑어보기가 파일을 옮겨 다닐 때
+        // 이 창이 그사이 처리기를 가져갔다 뺏기지 않게 훑어보기를 닫을 때까지 내려 둔다).
+        // 명령 메뉴·보기 메뉴는 이 창 안에 그리므로 위에 놓인 처리기 창(자식 창)이 가리고 클릭을 가로챈다.
+        // 그동안은 숨기기만 하고 자리(host_rect)는 그대로 두어, 메뉴를 열 때마다 처리기를 내렸다 다시 올리지 않는다
+        let park = self.settings.is_some() || self.quick_open();
+        let hide = self.cmd.is_some() || self.view_menu.is_some();
+        self.sync_host(Spot::Pane, park, hide, changed);
+    }
+
+    /// 미리 볼 대상: 검색 패널에서 고르고 있는 결과가 있으면 그것, 아니면 지금 칸의 커서에 있는 고른 항목
+    pub(super) fn preview_target(&mut self) -> Option<Target> {
         let p = self.active;
-        // 검색 패널에서 결과를 고르고 있으면 칸의 선택 대신 그 결과
-        let search = if self.preview.is_some() { self.search_preview_pick() } else { None };
-        let App { panes, types, preview, .. } = self;
-        let Some(pv) = preview.as_mut() else { return };
+        let search = self.search_preview_pick();
+        let App { panes, types, .. } = self;
         let tab = panes[p].tab();
-        let pinned = pv.pin.is_some();
-        let from_search = search.filter(|_| !pinned).map(|(path, name, is_dir, size, modified, type_name, icon)| Target {
+        let from_search = search.map(|(path, name, is_dir, size, modified, type_name, icon)| Target {
             path,
             name,
             kind: if is_dir { Kind::Dir } else { Kind::File },
@@ -418,53 +521,66 @@ impl App {
             type_name,
             icon,
         });
-        let target = from_search.or_else(|| tab.entry_at(tab.cursor).filter(|e| e.selected && !pinned).and_then(|e| {
-            let (type_name, icon) = type_info(types, e);
-            Some(Target {
-                path: tab.path_of(e)?,
-                name: e.name_string(),
-                kind: e.kind,
-                size: e.size,
-                modified: e.modified,
-                type_name: if e.kind == Kind::Drive { drive_type_label(e.drive_type).to_string() } else { type_name },
-                icon: if e.icon >= 0 { e.icon } else { icon },
+        from_search.or_else(|| {
+            tab.entry_at(tab.cursor).filter(|e| e.selected).and_then(|e| {
+                let (type_name, icon) = type_info(types, e);
+                Some(Target {
+                    path: tab.path_of(e)?,
+                    name: e.name_string(),
+                    kind: e.kind,
+                    size: e.size,
+                    modified: e.modified,
+                    type_name: if e.kind == Kind::Drive { drive_type_label(e.drive_type).to_string() } else { type_name },
+                    icon: if e.icon >= 0 { e.icon } else { icon },
+                })
             })
-        }));
-        let same = pinned
+        })
+    }
+
+    /// 대상이 바뀌었으면 새로 읽을 준비를 하고 잠깐 기다린다 (키를 누르고 있을 때 하나하나 열지 않게). 고정해 두었으면 그대로.
+    /// 바뀌었으면 true
+    pub(super) fn retarget(&mut self, s: Spot, target: Option<Target>) -> bool {
+        let hwnd = self.hwnd;
+        let Some(pv) = self.pv_mut(s) else { return false };
+        let same = pv.pin.is_some()
             || match (&pv.target, &target) {
                 (Some(a), Some(b)) => a.path == b.path && a.modified == b.modified && a.size == b.size,
                 (None, None) => true,
                 _ => false,
             };
-        if !same {
-            pv.seq = next_seq();
-            pv.since = std::time::Instant::now();
-            pv.target = target;
-            pv.content = Content::Waiting;
-            pv.scroll = 0.0;
-            pv.layout = None;
-            pv.dims = None;
-            unsafe {
-                if pv.target.is_some() {
-                    SetTimer(Some(hwnd), TIMER_PREVIEW, 120, None);
-                } else {
-                    let _ = KillTimer(Some(hwnd), TIMER_PREVIEW);
-                }
+        if same {
+            return false;
+        }
+        pv.seq = next_seq();
+        pv.since = std::time::Instant::now();
+        pv.target = target;
+        pv.content = Content::Waiting;
+        pv.scroll = 0.0;
+        pv.layout = None;
+        pv.dims = None;
+        unsafe {
+            if pv.target.is_some() {
+                SetTimer(Some(hwnd), timer_of(s), 120, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), timer_of(s));
             }
         }
-        // 처리기 창: 처리기를 쓸 때만, 팝업이 열려 있으면 가리지 않게 숨긴다
-        let want = match (&self.preview, self.settings.is_some()) {
-            (Some(Preview { content: Content::Handler(_), .. }), false) => self.preview_body().map(|b| {
-                let s = self.scale();
-                RECT { left: (b.l * s).round() as i32, top: (b.t * s).round() as i32, right: (b.r * s).round() as i32, bottom: (b.b * s).round() as i32 }
+        true
+    }
+
+    /// 처리기 창 자리 맞추기: 처리기를 쓸 때만 내용 자리에 두고, 처리기가 다 그렸으면 보인다.
+    /// park면 자리를 놓아 처리기를 내리고, hide면 자리는 둔 채 숨기기만 한다. changed: 대상이 바뀌었다
+    pub(super) fn sync_host(&mut self, s: Spot, park: bool, hide: bool, changed: bool) {
+        let want = match (self.uses_handler(s), park) {
+            (true, false) => self.body_at(s).map(|b| {
+                let k = self.scale_at(s);
+                RECT { left: (b.l * k).round() as i32, top: (b.t * k).round() as i32, right: (b.r * k).round() as i32, bottom: (b.b * k).round() as i32 }
             }),
             _ => None,
         };
-        // 명령 메뉴·보기 메뉴는 이 창 안에 그리므로 위에 놓인 처리기 창(자식 창)이 가리고 클릭을 가로챈다.
-        // 그동안은 숨기기만 하고 자리(host_rect)는 그대로 두어, 메뉴를 열 때마다 처리기를 내렸다 다시 올리지 않는다
-        let menu_open = self.cmd.is_some() || self.view_menu.is_some();
-        let Some(pv) = self.preview.as_mut() else { return };
-        let show = want.is_some() && pv.handler_ready && !menu_open;
+        let Some(host) = self.host_of(s) else { return };
+        let Some(pv) = self.pv_mut(s) else { return };
+        let show = want.is_some() && pv.handler_ready && !hide;
         if want != pv.host_rect || show != pv.host_shown {
             let moved = want != pv.host_rect;
             // 자리를 놓으면 처리기를 내린다(설정 화면 등): 다시 열 때 새 처리기가 준비될 때까지 빈 창을 보이지 않게 한다
@@ -477,30 +593,35 @@ impl App {
                 match want {
                     Some(r) => {
                         let vis = if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-                        let _ = SetWindowPos(self.preview_host, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | vis);
+                        let _ = SetWindowPos(host, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | vis);
                     }
                     None => {
-                        let _ = ShowWindow(self.preview_host, SW_HIDE);
+                        let _ = ShowWindow(host, SW_HIDE);
                     }
                 }
             }
-            if moved || !same {
+            if moved || changed {
                 self.pending.push(Deferred::PreviewSync);
             }
-        } else if !same {
+        } else if changed {
             self.pending.push(Deferred::PreviewSync);
         }
     }
 
     /// 잠깐 기다린 뒤: 무엇으로 보여 줄지 정하고 읽기 시작
     pub(super) fn start_preview(&mut self) {
+        self.start_preview_at(Spot::Pane);
+    }
+
+    pub(super) fn start_preview_at(&mut self, s: Spot) {
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_PREVIEW);
+            let _ = KillTimer(Some(self.hwnd), timer_of(s));
         }
         let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
-        let page_px = self.preview_body().map(|b| image_px(b.w().max(b.h()), self.scale()));
-        let Some(pv) = self.preview.as_mut() else { return };
+        let page_px = self.body_at(s).map(|b| self.px_at(s, b));
+        let App { preview, quick, thumb_failed, .. } = self;
+        let Some(pv) = pick(preview, quick, s) else { return };
         let Some(mut t) = pv.target.clone() else { return };
         // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다).
         // 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
@@ -541,7 +662,7 @@ impl App {
         } else if crate::page::is_page_ext(e)
             && crate::page::available()
             // 앞서 찍지 못한 html(인터넷에서 받은 파일 등)은 실패가 다시 오지 않으니 처음부터 코드로
-            && !page_px.is_some_and(|px| self.thumb_failed.contains(&thumb_key(&path, t.modified, px, true)))
+            && !page_px.is_some_and(|px| thumb_failed.contains(&thumb_key(&path, t.modified, px, true)))
         {
             Content::Page
         } else if TEXT_EXTS.contains(&e) {
@@ -558,7 +679,7 @@ impl App {
         } else {
             Content::Info
         };
-        crate::diag::log(|| format!("preview: {} -> {}", t.name, match pv.content {
+        crate::diag::log(|| format!("preview ({s:?}): {} -> {}", t.name, match pv.content {
             Content::Image => "image",
             Content::Thumb => "thumbnail",
             Content::Page => "page",
@@ -567,13 +688,19 @@ impl App {
             Content::Blocked => "blocked",
             _ => "text",
         }));
-        self.invalidate();
+        self.invalidate_at(s);
     }
 
     pub(super) fn on_preview_msg(&mut self, m: PreviewMsg) {
-        let m = match m {
+        let seq = match m {
             PreviewMsg::Gif { key, frames } => return self.on_gif_frames(key, frames),
-            m => m,
+            PreviewMsg::Pin { round, found } => return self.on_pin_checked(round, found),
+            PreviewMsg::Text { seq, .. }
+            | PreviewMsg::Dims { seq, .. }
+            | PreviewMsg::Zone { seq, .. }
+            | PreviewMsg::HwpImage { seq }
+            | PreviewMsg::HandlerReady { seq }
+            | PreviewMsg::HandlerFailed { seq } => seq,
         };
         // 자동 미리 보기 카드가 읽어 달라고 한 글이면 카드가 받는다
         if let PreviewMsg::Text { seq, text } = &m
@@ -581,28 +708,32 @@ impl App {
         {
             return;
         }
-        let Some(pv) = self.preview.as_mut() else { return };
+        let Some(s) = self.spot_of_seq(seq) else { return };
+        let Some(pv) = self.pv_mut(s) else { return };
         match m {
-            PreviewMsg::Text { seq, text } if seq == pv.seq => {
+            PreviewMsg::Text { text, .. } => {
                 pv.content = match text {
                     Some(t) => Content::Text(t),
                     None => Content::Info,
                 };
                 pv.layout = None;
             }
-            PreviewMsg::Dims { seq, dims } if seq == pv.seq => pv.dims = Some(dims),
-            PreviewMsg::HwpImage { seq } if seq == pv.seq => pv.content = Content::Image,
-            PreviewMsg::Zone { seq, clsid, internet } if seq == pv.seq => {
+            PreviewMsg::Dims { dims, .. } => pv.dims = Some(dims),
+            PreviewMsg::HwpImage { .. } => pv.content = Content::Image,
+            PreviewMsg::Zone { clsid, internet, .. } => {
                 crate::diag::log(|| format!("preview: mark of the web = {internet}"));
                 pv.content = if internet { Content::Blocked } else { Content::Handler(clsid) };
                 pv.handler_ready = false;
             }
-            PreviewMsg::HandlerReady { seq } if seq == pv.seq => pv.handler_ready = true,
-            PreviewMsg::HandlerFailed { seq } => return self.handler_failed(seq),
-            PreviewMsg::Pin { round, found } => return self.on_pin_checked(round, found),
+            PreviewMsg::HandlerReady { .. } => pv.handler_ready = true,
+            PreviewMsg::HandlerFailed { .. } => pv.content = Content::Info,
             _ => return,
         }
-        self.invalidate();
+        // 훑어보기 창은 본 창이 그릴 때를 기다리지 않고 처리기 창 자리를 바로 맞춘다
+        if s == Spot::Quick {
+            self.sync_quick_host();
+        }
+        self.invalidate_at(s);
     }
 
     // ---------- 고정 ----------
@@ -751,7 +882,11 @@ impl App {
 
     /// 머리의 열기 단추: 파일은 기본 앱으로, 폴더·드라이브는 지금 칸에서 연다
     pub(super) fn preview_open(&mut self) {
-        let Some(t) = self.preview.as_ref().and_then(|pv| pv.target.clone()) else { return };
+        self.preview_open_at(Spot::Pane);
+    }
+
+    pub(super) fn preview_open_at(&mut self, s: Spot) {
+        let Some(t) = self.pv(s).and_then(|pv| pv.target.clone()) else { return };
         let p = self.active;
         if t.kind == Kind::File {
             self.pending.push(Deferred::Open { pane: p, paths: vec![t.path.clone()], dir: util::parent(&t.path) });
@@ -804,15 +939,19 @@ impl App {
         }
     }
 
-    /// 지금 띄워야 할 처리기 (execute 쪽에서 물어본다)
+    /// 지금 띄워야 할 처리기 (execute 쪽에서 물어본다). 처리기는 하나뿐이라 훑어보기 창이 먼저
     fn handler_wanted(&self) -> Option<Wanted> {
-        let pv = self.preview.as_ref()?;
+        self.handler_wanted_at(Spot::Quick).or_else(|| self.handler_wanted_at(Spot::Pane))
+    }
+
+    fn handler_wanted_at(&self, s: Spot) -> Option<Wanted> {
+        let pv = self.pv(s)?;
         let (Content::Handler(clsid), Some(t), Some(r)) = (&pv.content, &pv.target, pv.host_rect) else { return None };
         Some(Wanted {
             seq: pv.seq,
             path: pv.source.clone().unwrap_or_else(|| t.path.clone()),
             clsid: *clsid,
-            host: shell::SendHwnd(self.preview_host),
+            host: shell::SendHwnd(self.host_of(s)?),
             owner: shell::SendHwnd(self.hwnd),
             rect: RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top },
             bg: colorref(self.theme.pane),
@@ -820,45 +959,45 @@ impl App {
         })
     }
 
-    /// 미리 보기 창에 보이는 gif: (썸네일 키, 경로, 긴 변 px). 그림으로 보이는 gif만 (gif.rs가 움직인다)
-    pub(super) fn pane_gif(&self) -> Option<(String, String, u32)> {
-        let pv = self.preview.as_ref()?;
+    /// 그 곳에 보이는 gif: (썸네일 키, 경로, 긴 변 px). 그림으로 보이는 gif만 (gif.rs가 움직인다)
+    pub(super) fn gif_at(&self, s: Spot) -> Option<(String, String, u32)> {
+        let pv = self.pv(s)?;
         let t = pv.target.as_ref()?;
-        let body = self.preview_body()?;
+        let body = self.body_at(s)?;
         let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
         if !matches!(pv.content, Content::Image) || ext_of(util::file_name(&source)) != "gif" {
             return None;
         }
-        let px = image_px(body.w().max(body.h()), self.scale());
+        let px = self.px_at(s, body);
         Some((thumb_key(&source, pv.content_modified(t), px, false), source, px))
     }
 
-    /// 그림을 만들지 못했다(key): 미리 보기 창이 html 화면을 기다리고 있었으면 지금처럼 글(코드)로 보인다
+    /// 그림을 만들지 못했다(key): html 화면을 기다리던 곳은 지금처럼 글(코드)로 보인다
     pub(super) fn page_shot_failed(&mut self, key: &str) {
         let hwnd = self.hwnd;
-        let Some(pv) = self.preview.as_mut() else { return };
-        let Some(t) = &pv.target else { return };
-        let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
-        if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", pv.content_modified(t))) {
-            spawn_text(hwnd, pv.seq, source);
-            pv.content = Content::Waiting;
-        }
-    }
-
-    fn handler_failed(&mut self, seq: u64) {
-        if let Some(pv) = self.preview.as_mut().filter(|pv| pv.seq == seq) {
-            pv.content = Content::Info;
-            self.invalidate();
+        for s in [Spot::Pane, Spot::Quick] {
+            let Some(pv) = self.pv_mut(s) else { continue };
+            let Some(t) = &pv.target else { continue };
+            let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
+            if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", pv.content_modified(t))) {
+                spawn_text(hwnd, pv.seq, source);
+                pv.content = Content::Waiting;
+            }
         }
     }
 
     pub(super) fn preview_wheel(&mut self, dy: f32) -> bool {
-        let Some(body) = self.preview_body() else { return false };
-        let Some(pv) = self.preview.as_mut() else { return false };
+        self.preview_wheel_at(Spot::Pane, dy)
+    }
+
+    /// 글 미리 보기를 굴린다. 그 곳이 없으면 false
+    pub(super) fn preview_wheel_at(&mut self, s: Spot, dy: f32) -> bool {
+        let Some(body) = self.body_at(s) else { return false };
+        let Some(pv) = self.pv_mut(s) else { return false };
         let Some((_, l)) = &pv.layout else { return true };
         let max = (Gfx::layout_height(l) + 16.0 - body.h()).max(0.0);
         pv.scroll = (pv.scroll + dy).clamp(0.0, max);
-        self.invalidate();
+        self.invalidate_at(s);
         true
     }
 
@@ -869,6 +1008,7 @@ impl App {
         let hover = self.hover;
         let hwnd = self.hwnd;
         let anim = self.gif_now();
+        let px = self.px_at(Spot::Pane, body);
         let App { gfx, preview, thumb_failed, .. } = self;
         let Some(pv) = preview.as_mut() else { return };
         if !t.high_contrast && !t.dark {
@@ -916,80 +1056,132 @@ impl App {
         };
         gfx.text(&sub, sub_r, Font::Small, t.dim);
 
-        // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
-        let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
-        let modified = pv.content_modified(target);
-        let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
-            let key = thumb_key(&source, modified, px, only_thumb);
-            // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
-            if anim.as_ref().is_some_and(|(k, i)| *k == key && gfx.anim_frame(&key, *i, r, 1.0)) || gfx.thumb(&key, r, 1.0) {
-                return true;
+        let ctx = BodyCtx { t, body, px, scale, redraw: hwnd, anim, thumb_failed, large: false };
+        paint_body(gfx, pv, &ctx, missing);
+    }
+}
+
+/// 미리 보기 내용을 그릴 때 필요한 것 (미리 보기 창과 훑어보기 창이 같이 쓴다)
+pub(super) struct BodyCtx<'a> {
+    pub(super) t: Theme,
+    /// 내용 자리 (그 창의 DIP)
+    pub(super) body: R,
+    /// 그림 요청 크기
+    pub(super) px: u32,
+    pub(super) scale: f32,
+    /// '불러오는 중…'을 늦게 띄울 때 다시 그릴 창
+    pub(super) redraw: HWND,
+    /// 움직이는 gif의 지금 프레임 (썸네일 키, 번호)
+    pub(super) anim: Option<(String, usize)>,
+    pub(super) thumb_failed: &'a HashSet<String>,
+    /// 훑어보기 창: 정보만 보일 때 그림을 크게, 그 아래 종류·크기·날짜·위치를 적는다
+    pub(super) large: bool,
+}
+
+/// 미리 보기 내용 (머리 아래). 그림이 아직 없으면 missing에 넣는다
+pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: &mut Vec<Request>) {
+    let (t, body, scale, hwnd) = (c.t, c.body, c.scale, c.redraw);
+    let anim = &c.anim;
+    let thumb_failed = c.thumb_failed;
+    let Some(target) = &pv.target else { return };
+    // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
+    let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
+    let modified = pv.content_modified(target);
+    let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
+        let key = thumb_key(&source, modified, px, only_thumb);
+        // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
+        if anim.as_ref().is_some_and(|(k, i)| *k == key && gfx.anim_frame(&key, *i, r, 1.0)) || gfx.thumb(&key, r, 1.0) {
+            return true;
+        }
+        if !thumb_failed.contains(&key) {
+            // 미리 보기 그림은 목록보다 먼저 만든다
+            missing.insert(0, Request { key, path: source.clone(), px, only_thumb });
+        }
+        false
+    };
+    match &pv.content {
+        Content::Waiting => {}
+        Content::Handler(_) if pv.handler_ready => {}
+        Content::Handler(_) => {
+            // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
+            let waited = pv.since.elapsed().as_millis();
+            if waited >= 300 {
+                gfx.text("불러오는 중…", body, Font::Hint, t.faint);
+            } else {
+                unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
             }
-            if !thumb_failed.contains(&key) {
-                // 미리 보기 그림은 목록보다 먼저 만든다
-                missing.insert(0, Request { key, path: source.clone(), px, only_thumb });
-            }
-            false
-        };
-        match &pv.content {
-            Content::Waiting => {}
-            Content::Handler(_) if pv.handler_ready => {}
-            Content::Handler(_) => {
-                // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
+        }
+        Content::Image | Content::Thumb | Content::Page => {
+            let px = c.px;
+            // 페이지는 위에서부터 읽으니 창의 위쪽에 붙인다 (찍은 화면의 비율로 자리를 잡는다)
+            let r = match pv.content {
+                Content::Page => R::new(body.l, body.t, body.r, (body.t + body.w() * crate::page::VIEW.1 as f32 / crate::page::VIEW.0 as f32).min(body.b)),
+                _ => body,
+            };
+            if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
+                let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
                 let waited = pv.since.elapsed().as_millis();
-                if waited >= 300 {
+                if failed {
+                    gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
+                } else if waited >= 300 {
                     gfx.text("불러오는 중…", body, Font::Hint, t.faint);
                 } else {
+                    // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
                     unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
                 }
             }
-            Content::Image | Content::Thumb | Content::Page => {
-                let px = image_px(body.w().max(body.h()), scale);
-                // 페이지는 위에서부터 읽으니 창의 위쪽에 붙인다 (찍은 화면의 비율로 자리를 잡는다)
-                let r = match pv.content {
-                    Content::Page => R::new(body.l, body.t, body.r, (body.t + body.w() * crate::page::VIEW.1 as f32 / crate::page::VIEW.0 as f32).min(body.b)),
-                    _ => body,
-                };
-                if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
-                    let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
-                    let waited = pv.since.elapsed().as_millis();
-                    if failed {
-                        gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
-                    } else if waited >= 300 {
-                        gfx.text("불러오는 중…", body, Font::Hint, t.faint);
-                    } else {
-                        // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
-                        unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
-                    }
-                }
+        }
+        Content::Text(s) => {
+            gfx.fill_round(body, R_CTRL, t.field);
+            let w = body.w() - 24.0;
+            if pv.layout.as_ref().is_none_or(|(lw, _)| (*lw - w).abs() > 0.5) {
+                pv.layout = gfx.layout(s, Font::Mono, w).map(|l| (w, l));
             }
-            Content::Text(s) => {
-                gfx.fill_round(body, R_CTRL, t.field);
-                let w = body.w() - 24.0;
-                if pv.layout.as_ref().is_none_or(|(lw, _)| (*lw - w).abs() > 0.5) {
-                    pv.layout = gfx.layout(s, Font::Mono, w).map(|l| (w, l));
-                }
-                if let Some((_, l)) = &pv.layout {
-                    gfx.clip(body.inset(1.0, 1.0));
-                    gfx.draw_layout(l, body.l + 12.0, body.t + 10.0 - pv.scroll, t.text);
-                    gfx.unclip();
-                }
+            if let Some((_, l)) = &pv.layout {
+                gfx.clip(body.inset(1.0, 1.0));
+                gfx.draw_layout(l, body.l + 12.0, body.t + 10.0 - pv.scroll, t.text);
+                gfx.unclip();
             }
-            Content::Blocked => {
-                gfx.text(
-                    "인터넷에서 받은 파일이라 미리 보기를 막았어요\n바깥 주소를 숨긴 파일은 미리 보기만으로도 Windows 로그인 정보를 보낼 수 있어요\n믿을 수 있는 파일이면 파일 속성에서 ‘차단 해제’를 누르세요",
-                    body,
-                    Font::Hint,
-                    t.faint,
-                );
+        }
+        Content::Blocked => {
+            gfx.text(
+                "인터넷에서 받은 파일이라 미리 보기를 막았어요\n바깥 주소를 숨긴 파일은 미리 보기만으로도 Windows 로그인 정보를 보낼 수 있어요\n믿을 수 있는 파일이면 파일 속성에서 ‘차단 해제’를 누르세요",
+                body,
+                Font::Hint,
+                t.faint,
+            );
+        }
+        // 훑어보기 창: 그림을 크게, 그 아래에 종류·크기, 수정한 날짜, 위치 (머리에는 이름만 있다)
+        Content::Info if c.large => {
+            let img = INFO_IMG * 2.0;
+            let mut lines = vec![match target.kind {
+                Kind::File => format!("{} · {}", target.type_name, format_size(target.size)),
+                _ => target.type_name.clone(),
+            }];
+            let modified = format_time(target.modified);
+            if target.kind != Kind::Drive && !modified.is_empty() {
+                lines.push(modified);
             }
-            // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
-            Content::Info => {
-                let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
-                let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
-                if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
-                    gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
-                }
+            lines.extend(util::parent(&target.path));
+            const LINE_H: f32 = 22.0;
+            let total = img + 16.0 + LINE_H * lines.len() as f32;
+            let cx = (body.l + body.r) / 2.0;
+            let top = ((body.t + body.b) / 2.0 - total / 2.0).max(body.t);
+            let ir = R::new(cx - img / 2.0, top, cx + img / 2.0, top + img);
+            if !image(gfx, ir, (img * scale).round() as u32, false) {
+                gfx.icon(target.icon, R::new(cx - 16.0, top + img / 2.0 - 16.0, cx + 16.0, top + img / 2.0 + 16.0));
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let y = top + img + 16.0 + LINE_H * i as f32;
+                gfx.text(line, R::new(body.l, y, body.r, y + LINE_H), Font::Caption, t.dim);
+            }
+        }
+        // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
+        Content::Info => {
+            let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
+            let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
+            if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
+                gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
             }
         }
     }

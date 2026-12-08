@@ -3065,6 +3065,8 @@ impl App {
             show_hidden: self.show_hidden,
             preview: self.preview.is_some(),
             auto_preview: self.auto_preview,
+            // Windows의 카드 스위치라 맥에는 없다
+            auto_card: false,
             new_tab: self.new_tab_pref.clone(),
             recent: self.recent.clone(),
             side: "main".to_string(),

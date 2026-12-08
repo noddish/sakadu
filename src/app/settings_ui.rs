@@ -65,6 +65,7 @@ pub enum Ctl {
     Place(u8),
     Hidden,
     Preview,
+    AutoCard,
     DefaultFm,
     Tray,
     Theme,
@@ -260,6 +261,7 @@ impl App {
                                 row("새 탭을 열 위치", "새 탭(+)을 열 때 처음 보여 줄 곳", Widget::Drop(new_tab, Ctl::NewTab)),
                                 row("숨김 항목 보기", "숨김 파일과 폴더도 목록에 보여요", Widget::Toggle(self.show_hidden, Ctl::Hidden)),
                                 row("미리 보기 창", "고른 파일을 오른쪽에서 바로 봐요", Widget::Toggle(self.preview.is_some(), Ctl::Preview)),
+                                row("자동 미리 보기 카드", "그림·글 파일을 고르면 다른 칸 아래쪽에 작게 띄워요", Widget::Toggle(self.auto_card, Ctl::AutoCard)),
                             ],
                         },
                         Card {
@@ -406,7 +408,8 @@ impl App {
                                 tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
                                 tip("작업 공간", "왼쪽 레일의 공간 아이콘 · 공간마다 화면(칸·탭·패널·미리 보기·검색어)과 고정한 곳, 색을 따로 기억해요 · +로 새 공간, 우클릭으로 이름·색 바꾸기".into()),
-                                tip("자동 미리 보기", format!("그림이나 글 파일을 고르면 다른 칸 아래쪽에 카드로 보여요 · 도구 막대의 눈으로 끄고 켜기 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
+                                tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
+                                tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
                                 tip("미리 보기 고정", format!("{}로 연 미리 보기의 핀 · 다른 파일을 골라도 그 파일을 계속 보고, 같은 드라이브 안에서 이름이 바뀌거나 옮겨져도 따라가요", k(Action::Preview))),
                             ],
                         },
@@ -667,6 +670,7 @@ impl App {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
             Ctl::Preview => self.toggle_preview(),
+            Ctl::AutoCard => self.toggle_auto_card(),
             Ctl::SideNewTab => {
                 self.look.side_new_tab = !self.look.side_new_tab;
                 self.save_session();

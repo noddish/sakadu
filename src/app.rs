@@ -36,6 +36,7 @@ mod palette;
 mod gif;
 mod preview;
 mod preview_card;
+mod quick_look;
 mod settings_ui;
 mod view_menu;
 mod caption;
@@ -170,7 +171,6 @@ enum Hit {
     PalClose,
     /// 검색 범위 칩 (false: PC 전체, true: 현재 폴더)
     PalScope(bool),
-    PreviewButton,
     SettingsButton,
     /// 설정 창 안
     Set(settings_ui::SetHit),
@@ -486,14 +486,19 @@ pub struct App {
     thumb_failed: HashSet<String>,
     /// 미리 보기 창. 닫혀 있으면 None
     preview: Option<Preview>,
+    /// 훑어보기 창 (Space). 처음 열 때 만들고 닫아도 숨겨 둔다 (quick_look.rs)
+    quick: Option<quick_look::QuickLook>,
+    /// 마지막으로 그릴 때 없던 그림: 본 창(목록·카드·미리 보기 창)과 훑어보기 창. 한 대기열로 함께 요청한다 (훑어보기가 먼저)
+    list_missing: Vec<crate::thumbs::Request>,
+    quick_missing: Vec<crate::thumbs::Request>,
     /// 자동 미리 보기 카드 (그림·글 파일을 고르면 저절로 뜬다)
     card: preview_card::Card,
     /// 카드나 미리 보기 창에서 움직이는 gif (gif.rs)
     gif: Option<gif::GifPlay>,
     /// 마지막 누름(두 번 클릭의 첫 누름)이 미리 보기 카드 위였는가. 그랬으면 이어지는 둘째 누름은 버리고, 아니었으면 카드 아래 것이 받는다
     press_on_card: bool,
-    /// 자동 미리 보기가 켜져 있는가 (도구 막대의 눈). 세션에 저장
-    auto_preview: bool,
+    /// 자동 미리 보기 카드를 띄우는가 (설정 → 일반, 처음에는 꺼져 있다). 세션에 저장
+    auto_card: bool,
     /// 미리 보기 처리기(PDF 등)가 그려 넣을 자식 창
     preview_host: HWND,
     /// 트레이 대기 중이면 알림 영역 아이콘. 이때 창을 닫으면 끝내지 않고 숨긴다
@@ -1020,10 +1025,13 @@ impl App {
             thumb_wanted: HashSet::new(),
             thumb_failed: HashSet::new(),
             preview: sess.as_ref().is_some_and(|s| s.preview).then(Preview::new),
+            quick: None,
+            list_missing: Vec::new(),
+            quick_missing: Vec::new(),
             card: preview_card::Card::new(),
             gif: None,
             press_on_card: false,
-            auto_preview: sess.as_ref().is_none_or(|s| s.auto_preview),
+            auto_card: sess.as_ref().is_some_and(|s| s.auto_card),
             preview_host,
             tray: None,
             stale: [false; 4],
