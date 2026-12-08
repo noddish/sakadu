@@ -363,6 +363,12 @@ enum SelfTest {
             p.setStop(.iconL)
             await wait(0.3)
             check("아이콘 보기", p.tab.stop == .iconL)
+            // 보기 조절바: 단계 막대가 조절바 너비를 채우고 세로 가운데에 있다 (왼쪽 아래로 쪼그라들지 않는다)
+            let stops = ViewStopController(stop: .list) { _ in }
+            stops.view.layoutSubtreeIfNeeded()
+            let bar = stops.debugSliderFrame
+            check("보기 조절바: 단계 막대가 조절바를 채움",
+                  stops.view.frame.size == ViewStopController.size && bar.width > ViewStopController.size.width * 0.6 && abs(bar.midY - ViewStopController.size.height / 2) < 4)
             p.stepStop(-10)
             p.setStop(.list)
 

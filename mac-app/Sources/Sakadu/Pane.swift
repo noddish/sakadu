@@ -868,6 +868,9 @@ final class ViewStopController: NSViewController {
     private let stop: ViewStop
     private let onChange: (ViewStop) -> Void
     private let slider = NSSlider()
+    static let size = NSSize(width: 232, height: Tok.head)
+    /// 확인용: 단계 막대의 틀 (조절바 안에서)
+    var debugSliderFrame: NSRect { slider.convert(slider.bounds, to: view) }
 
     init(stop: ViewStop, onChange: @escaping (ViewStop) -> Void) {
         self.stop = stop
@@ -879,7 +882,7 @@ final class ViewStopController: NSViewController {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let v = NSView(frame: NSRect(x: 0, y: 0, width: 232, height: Tok.head))
+        let v = NSView(frame: NSRect(origin: .zero, size: Self.size))
         let left = NSImageView(image: .symbol("text.justify.leading", "간단히", size: 11) ?? NSImage())
         let right = NSImageView(image: .symbol("square.grid.2x2", "아이콘", size: 14) ?? NSImage())
         for i in [left, right] { i.contentTintColor = Pal.dim }
@@ -900,9 +903,13 @@ final class ViewStopController: NSViewController {
         row.spacing = Tok.spM
         row.alignment = .centerY
         row.edgeInsets = NSEdgeInsets(top: 0, left: Tok.spM, bottom: 0, right: Tok.spM)
-        row.frame = v.bounds
-        row.autoresizingMask = [.width, .height]
+        // NSStackView(views:)는 틀 크기 지정을 따르지 않는다 (제약으로만 놓인다): 네 변에 붙이지 않으면 왼쪽 아래로 쪼그라든다
         v.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: v.leadingAnchor), row.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+            row.topAnchor.constraint(equalTo: v.topAnchor), row.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+        ])
+        preferredContentSize = Self.size
         view = v
     }
 
