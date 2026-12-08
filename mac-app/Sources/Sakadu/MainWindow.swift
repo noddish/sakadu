@@ -141,7 +141,10 @@ final class PanesController: NSViewController, PaneDelegate {
 
     private func setActive(_ i: Int) {
         activeIndex = i
-        for (k, p) in panes.enumerated() { p.isActive = k == i }
+        for (k, p) in panes.enumerated() {
+            p.isSplit = layout.count > 1
+            p.isActive = k == i
+        }
         onChange?()
     }
 

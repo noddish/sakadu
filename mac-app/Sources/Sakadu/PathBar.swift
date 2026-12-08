@@ -10,6 +10,10 @@ final class PathBar: NSView {
     }
 
     var crumbs: [Crumb] = [] { didSet { needsLayout = true; needsDisplay = true } }
+    /// 칸 바탕 (다른 칸은 한 단계 가라앉힌다)
+    var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
+    /// 지금 칸이면 마지막 조각을 진하게
+    var paneActive = true { didSet { needsDisplay = true } }
     var status = "" { didSet { statusLabel.attributedStringValue = NSAttributedString(string: status, attributes: TypeStyle.small.attrs(Pal.dim)); needsLayout = true } }
     var onCrumb: ((String) -> Void)?
 
@@ -72,7 +76,7 @@ final class PathBar: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Pal.pane.setFill()
+        fill.setFill()
         bounds.fill()
         Pal.sep.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
@@ -89,7 +93,7 @@ final class PathBar: NSView {
             let tr = NSRect(x: tx, y: r.midY - TypeStyle.small.line / 2, width: max(0, r.maxX - Tok.spXS - tx), height: TypeStyle.small.line)
             if tr.width > 8 {
                 (c.title as NSString).draw(with: tr, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                           attributes: TypeStyle.small.attrs(last || hover == k ? Pal.text : Pal.dim))
+                                           attributes: TypeStyle.small.attrs((last && paneActive) || hover == k ? Pal.text : Pal.dim))
             }
             if !last {
                 let sx = r.maxX + gap

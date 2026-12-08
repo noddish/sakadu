@@ -85,8 +85,33 @@ final class PaneViewController: NSViewController {
     var tab: PaneTab { tabs[current] }
 
     var isActive = false {
-        didSet { strip.paneActive = isActive }
+        didSet { showActive() }
     }
+    /// 칸이 여럿으로 나뉘었는지 (그때만 다른 칸을 가라앉히고 지금 칸에 강조 선을 긋는다)
+    var isSplit = false {
+        didSet { showActive() }
+    }
+
+    /// 지금 칸 표시: 다른 칸은 바탕을 한 단계 가라앉히고(시안 B안 paneSunk) 지금 탭·경로 끝 글자를 흐리게 한다
+    private func showActive() {
+        let sunk = isSplit && !isActive
+        let fill = sunk ? Pal.paneSunk : Pal.pane
+        strip.paneActive = isActive
+        strip.marksActive = isSplit
+        strip.fill = fill
+        pathBar.paneActive = isActive
+        pathBar.fill = fill
+        table.backgroundColor = fill
+        table.headerView?.needsDisplay = true
+        tableScroll.backgroundColor = fill
+        grid.backgroundColors = [fill]
+        gridScroll.backgroundColor = fill
+        (viewIfLoaded as? PaneRootView)?.fill = fill
+    }
+
+    /// 확인용
+    var debugShowsClose: Bool { strip.debugShowsClose(current) }
+    var debugFill: NSColor { table.backgroundColor }
 
     private let strip = FolderTabStrip()
     let table = FileTableView()
@@ -158,6 +183,7 @@ final class PaneViewController: NSViewController {
                 s.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
             ])
         }
+        showActive()
         refreshChrome()
         loadCurrent()
     }
@@ -657,9 +683,10 @@ final class PaneViewController: NSViewController {
 
 /// 칸 바탕 (pane 색)
 final class PaneRootView: NSView {
+    var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
-        Pal.pane.setFill()
+        fill.setFill()
         dirtyRect.fill()
     }
 }

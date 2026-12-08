@@ -123,7 +123,7 @@ final class FileHeaderCell: NSTableHeaderCell {
     var sortedAscending: Bool?
 
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-        Pal.pane.setFill()
+        ((controlView as? NSTableHeaderView)?.tableView?.backgroundColor ?? Pal.pane).setFill()
         cellFrame.fill()
         Pal.sep.setFill()
         NSRect(x: cellFrame.minX, y: cellFrame.maxY - 1, width: cellFrame.width, height: 1).fill()
@@ -161,7 +161,7 @@ final class FileHeaderView: NSTableHeaderView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        Pal.pane.setFill()
+        (tableView?.backgroundColor ?? Pal.pane).setFill()
         bounds.fill()
         super.draw(dirtyRect)
         Pal.sep.setFill()

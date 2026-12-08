@@ -274,8 +274,10 @@ enum SelfTest {
             p.newTab()
             await wait(0.3)
             check("새 탭", p.tabs.count == 2 && p.current == 1)
+            check("탭이 둘이면 지금 탭에 ×", p.debugShowsClose)
             p.closeTab()
             check("탭 닫기", p.tabs.count == 1)
+            check("탭이 하나면 × 없음", !p.debugShowsClose)
 
             p.goUp()
             await wait()
@@ -303,6 +305,9 @@ enum SelfTest {
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.four.rawValue; return i }())
             await wait()
             check("4칸 나누기", w.panes.panes.count == 4 && w.panes.layout == .four)
+            let others = w.panes.panes.filter { $0 !== w.panes.active }
+            check("지금 칸만 바탕이 밝고 다른 칸은 가라앉음",
+                  w.panes.active.debugFill == Pal.pane && !others.isEmpty && others.allSatisfy { $0.debugFill == Pal.paneSunk })
 
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
             await wait(0.3)

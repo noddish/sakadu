@@ -12,8 +12,12 @@ final class FolderTabStrip: NSView {
 
     var items: [Item] = [] { didSet { rebuildTips(); needsDisplay = true } }
     var current = 0 { didSet { needsDisplay = true } }
-    /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵게)
+    /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵고 진하게. 다른 칸의 지금 탭은 흐리게)
     var paneActive = true { didSet { needsDisplay = true } }
+    /// 칸이 여럿일 때 지금 칸 표시 (지금 탭 위 끝 안쪽의 강조 색 선)
+    var marksActive = false { didSet { needsDisplay = true } }
+    /// 지금 탭 바탕 (아래 내용과 이어지므로 칸 바탕과 같은 색)
+    var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
 
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
@@ -57,6 +61,9 @@ final class FolderTabStrip: NSView {
         return NSRect(x: r.maxX - Tok.spXS - closeSide, y: r.midY - closeSide / 2, width: closeSide, height: closeSide)
     }
 
+    /// 탭이 하나면 닫을 수 없다 (× 없음)
+    private var canClose: Bool { items.count > 1 }
+
     private var addRect: NSRect {
         let x = padX + CGFloat(items.count) * tabWidth + Tok.spXS
         return NSRect(x: x, y: (bounds.height - addSide) / 2, width: addSide, height: addSide)
@@ -91,12 +98,16 @@ final class FolderTabStrip: NSView {
             let cur = i == current
             if cur {
                 let path = topRounded(r.insetBy(dx: 0, dy: 0), extendBottom: 1)
-                Pal.pane.setFill()
+                fill.setFill()
                 path.fill()
                 Pal.sepStrong.setStroke()
                 let edge = topRoundedOpen(r)
                 edge.lineWidth = 0.5
                 edge.stroke()
+                if paneActive && marksActive {
+                    NSColor.controlAccentColor.setFill()
+                    NSRect(x: r.minX + Tok.spS, y: r.minY, width: max(0, r.width - Tok.spS * 2), height: 2).fill()
+                }
             } else {
                 if hoverTab == i {
                     Pal.hover.setFill()
@@ -108,9 +119,9 @@ final class FolderTabStrip: NSView {
                     NSRect(x: r.minX - 0.5, y: r.minY + 9, width: 1, height: r.height - 18).fill()
                 }
             }
-            let showClose = cur || hoverTab == i
+            let showClose = canClose && (cur || hoverTab == i)
             let style: TypeStyle = cur && paneActive ? .strong : .body
-            let color = cur ? Pal.text : Pal.dim
+            let color = cur && paneActive ? Pal.text : Pal.dim
             let textRight = showClose ? closeRect(i).minX - Tok.spXS : r.maxX - Tok.spXS
             let textRect = NSRect(x: r.minX + Tok.spM, y: r.midY - style.line / 2, width: max(0, textRight - r.minX - Tok.spM), height: style.line)
             (items[i].title as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(color))
@@ -188,7 +199,7 @@ final class FolderTabStrip: NSView {
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         let t = tabAt(p)
-        let c = t.map { closeRect($0).insetBy(dx: -2, dy: -2).contains(p) } ?? false
+        let c = canClose && (t.map { closeRect($0).insetBy(dx: -2, dy: -2).contains(p) } ?? false)
         let a = addRect.contains(p)
         if t != hoverTab || c != hoverClose || a != hoverAdd {
             hoverTab = t
@@ -210,7 +221,7 @@ final class FolderTabStrip: NSView {
         if addRect.contains(p) {
             onAdd?()
         } else if let t = tabAt(p) {
-            if closeRect(t).insetBy(dx: -2, dy: -2).contains(p), current == t || hoverTab == t {
+            if canClose, closeRect(t).insetBy(dx: -2, dy: -2).contains(p), current == t || hoverTab == t {
                 onClose?(t)
             } else {
                 onSelect?(t)
@@ -222,8 +233,11 @@ final class FolderTabStrip: NSView {
 
     override func otherMouseDown(with event: NSEvent) {
         // 가운데 단추로 누르면 닫기
-        if let t = tabAt(convert(event.locationInWindow, from: nil)) { onClose?(t) }
+        if canClose, let t = tabAt(convert(event.locationInWindow, from: nil)) { onClose?(t) }
     }
 
     override var mouseDownCanMoveWindow: Bool { false }
+
+    /// 확인용: 그 탭에 ×가 보이는지
+    func debugShowsClose(_ i: Int) -> Bool { canClose && (i == current || hoverTab == i) }
 }
