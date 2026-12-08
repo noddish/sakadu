@@ -531,17 +531,41 @@ final class PaneViewController: NSViewController {
         openSelection()
     }
 
+    /// 파일을 기본 앱으로 연다 (시험은 바꿔 끼워 앱을 띄우지 않는다)
+    static var openFiles: ([URL]) -> Void = { urls in urls.forEach { NSWorkspace.shared.open($0) } }
+
+    /// 고른 것을 연다: 폴더와 압축 파일은 들어가고(여럿이면 새 탭), 파일은 기본 앱으로.
+    /// 압축 파일 안의 파일은 임시 폴더에 꺼낸 뒤에 연다
     func openSelection() {
         let items = selectedItems
         guard !items.isEmpty else { return }
-        if items.count == 1, let f = items.first, f.isFolder {
+        if let archive = tab.listing?.archive {
+            let files = items.filter { !$0.isFolder }.map(\.path)
+            openItems(items, enter: [])
+            if !files.isEmpty { extractThen(archive, files) { Self.openFiles($0.map { URL(fileURLWithPath: $0) }) } }
+            return
+        }
+        let files = items.filter { !$0.isFolder }.map(\.path)
+        guard !files.isEmpty else { openItems(items, enter: []); return }
+        // 들어갈 압축 파일인지는 파일을 읽어 본다: 뒷줄에서
+        let dir = tab.path
+        Task { [weak self] in
+            let enter = await Task.detached(priority: .userInitiated) { Set(files.filter { Archive.enterable($0) }) }.value
+            guard let self, self.tab.path == dir else { return }
+            self.openItems(items, enter: enter)
+            let rest = items.filter { !$0.isFolder && !enter.contains($0.path) }.map(\.url)
+            if !rest.isEmpty { Self.openFiles(rest) }
+        }
+    }
+
+    /// 폴더와 들어갈 압축 파일(enter)을 연다: 하나면 이 탭에서, 여럿이면 새 탭으로
+    private func openItems(_ items: [FileItem], enter: Set<String>) {
+        let into = items.filter { $0.isFolder || enter.contains($0.path) }
+        if items.count == 1, let f = into.first {
             go(f.path)
             return
         }
-        // 폴더가 여럿이면 새 탭으로, 파일은 기본 앱으로
-        for f in items where f.isFolder { newTab(path: f.path) }
-        let files = items.filter { !$0.isFolder }.map(\.url)
-        if !files.isEmpty { files.forEach { NSWorkspace.shared.open($0) } }
+        for f in into { newTab(path: f.path) }
     }
 
     // ── 보기 단계 ──
@@ -599,6 +623,9 @@ final class PaneViewController: NSViewController {
         guard let panel = QLPreviewPanel.shared() else { return }
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
+        } else if inArchive {
+            // 압축 파일 안의 항목은 디스크에 없어 훑어볼 수 없다: 열면(꺼내서) 볼 수 있다고 알린다
+            if !selectedItems.isEmpty { toast.show(Archive.noLook) }
         } else if !selectedItems.isEmpty {
             panel.makeKeyAndOrderFront(nil)
         }
@@ -693,7 +720,8 @@ extension PaneViewController: NSPopoverDelegate {
 
 extension PaneViewController: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
     func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
-        selectedItems.count
+        // 압축 파일 안의 항목은 디스크에 없다 (훑어보기 판이 떠 있는 채로 들어왔을 때)
+        inArchive ? 0 : selectedItems.count
     }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {

@@ -31,7 +31,7 @@ typedef struct SakaduEntry {
 
 typedef struct SakaduListing SakaduListing;
 
-// 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다. 실패하면 NULL, error에 까닭 (sakadu_string_free)
+// 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다. 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다. 실패하면 NULL, error에 까닭 (sakadu_string_free)
 SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
 void sakadu_listing_sort(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 size_t sakadu_listing_count(const SakaduListing *l);
@@ -52,6 +52,13 @@ typedef struct SakaduRows SakaduRows;
 size_t sakadu_rows_count(const SakaduRows *r);
 const SakaduRow *sakadu_rows_items(const SakaduRows *r);
 void sakadu_rows_free(SakaduRows *r);
+
+// ── 압축 파일 ──
+char *sakadu_archive_of(const char *path);  // 압축 파일 자체나 그 안이면 그 압축 파일 (sakadu_string_free), 아니면 NULL
+bool sakadu_archive_enterable(const char *path);  // 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서
+// 압축 파일 안의 항목들을 새 임시 폴더에 꺼낸다 (뒷줄에서). 줄의 path가 꺼낸 경로 (같은 차례). 실패하면 NULL, error에 알릴 말
+SakaduRows *sakadu_archive_extract(const char *archive, const char *const *paths, size_t n, char **error);
+const char *sakadu_archive_note(uint32_t which);  // 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요 (풀지 않는다)
 
 // ── 즐겨찾기 ──
 SakaduRows *sakadu_favorites_load(void);

@@ -156,10 +156,10 @@ final class PanesController: NSViewController, PaneDelegate {
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
 
-    /// 감시할 폴더를 탭들이 연 폴더로 맞춘다
+    /// 감시할 폴더를 탭들이 연 폴더로 맞춘다. 압축 파일 안은 디스크의 폴더가 아니라 뺀다 (예전 시제품·Windows와 같다)
     private func syncWatch() {
         var dirs: [String] = []
-        for p in panes { for t in p.tabs where !dirs.contains(t.path) { dirs.append(t.path) } }
+        for p in panes { for t in p.tabs where !dirs.contains(t.path) && Archive.of(t.path) == nil { dirs.append(t.path) } }
         watch?.set(dirs)
     }
 
@@ -442,9 +442,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case #selector(goForward(_:)): return p.canGoForward
         case #selector(goUp(_:)): return p.canGoUp
         case #selector(openSelection(_:)), #selector(quickLook(_:)): return !p.selectedItems.isEmpty
-        case #selector(newFolder(_:)): return p.canChangeFiles
-        case #selector(renameSelection(_:)): return p.canChangeFiles && p.selectedItems.count == 1
-        case #selector(moveToTrash(_:)): return p.canChangeFiles && !p.selectedItems.isEmpty
+        // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
+        case #selector(newFolder(_:)): return p.canChangeFiles || p.inArchive
+        case #selector(renameSelection(_:)): return (p.canChangeFiles || p.inArchive) && p.selectedItems.count == 1
+        case #selector(moveToTrash(_:)): return (p.canChangeFiles || p.inArchive) && !p.selectedItems.isEmpty
         case #selector(setViewStop(_:)):
             item.state = p.tab.stop.rawValue == item.tag ? .on : .off
             return true

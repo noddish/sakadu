@@ -28,6 +28,12 @@ const AE_IFDIR: u32 = 0o040000;
 
 /// 읽지 못한 압축 파일 (Windows와 같은 말, 'PC' 대신 'Mac')
 pub const UNREADABLE: &str = "압축 파일을 읽지 못했어요 · 손상됐거나 이 Mac이 읽지 못하는 형식이에요";
+/// 압축 파일 안에서 바꾸는 일(이름 바꾸기, 새 폴더, 휴지통, 잘라내기, 붙여넣기·놓기)을 막을 때의 알림 (Windows와 같은 글)
+pub const READ_ONLY: &str = "압축 파일 안은 읽기만 해요 · 꺼내려면 복사해서 다른 폴더에 붙여넣으세요";
+/// 압축 파일 안의 항목을 열거나 복사·끌어 내려고 임시 폴더에 꺼내는 동안
+pub const EXTRACTING: &str = "압축 파일에서 꺼내는 중…";
+/// 압축 파일 안에서 훑어보기를 누르면 (디스크에 없는 파일이라 훑어보기 창이 보일 수 없다)
+pub const NO_LOOK: &str = "압축 파일 안은 훑어볼 수 없어요 · ⌘↓로 열면 꺼내서 열어요";
 /// 압축 파일 안에 없는 폴더를 열려고 했다 (경로를 쳤거나, 그 사이 압축 파일이 바뀌었다)
 const NO_FOLDER: &str = "압축 파일 안에 그 폴더가 없어요";
 
@@ -304,6 +310,15 @@ pub fn list(path: &str, archive: &str) -> Result<Vec<Entry>, String> {
     Ok(out)
 }
 
+/// 폴더 하나를 읽는다 (맥 앱의 폴더 읽기): 경로가 압축 파일 자체나 그 안이면 압축 파일에서, 아니면 디스크에서.
+/// 뒷줄에서 부른다
+pub fn list_dir(path: &str) -> Result<Vec<Entry>, String> {
+    match archive_path::archive_of(path) {
+        Some(archive) => list(path, &archive),
+        None => crate::listing::list_dir(path),
+    }
+}
+
 /// 압축 파일 안의 경로가 폴더인지 (없으면 None. 압축 파일을 읽지 못해도 None). 경로 입력에서 뒷줄로 부른다
 pub fn is_folder(path: &str) -> Option<bool> {
     let archive = archive_path::archive_of(path)?;
@@ -311,9 +326,11 @@ pub fn is_folder(path: &str) -> Option<bool> {
     archive_path::kind_of(&items(&archive).ok()?, &inner)
 }
 
-/// 꺼낸 것을 두는 곳: $TMPDIR/Sakadu (맥이 오래 쓰지 않은 것을 치운다). 꺼낼 때마다 그 안에 새 폴더를 만든다
+/// 꺼낸 것을 두는 곳: $TMPDIR/Sakadu (맥이 오래 쓰지 않은 것을 치운다). 꺼낼 때마다 그 안에 새 폴더를 만든다.
+/// 실제 경로로 ($TMPDIR의 /var는 /private/var를 가리키는 링크다): 꺼낸 경로를 다른 경로와 견줘도 맞게
 pub fn cache_dir() -> PathBuf {
-    std::env::temp_dir().join("Sakadu")
+    let temp = std::env::temp_dir();
+    std::fs::canonicalize(&temp).unwrap_or(temp).join("Sakadu")
 }
 
 /// 꺼낼 새 폴더: cache_dir 안의 archive-<프로세스>-<번호>. 남아 있는 것과 겹치지 않는 이름으로 새로 만든다
@@ -606,6 +623,19 @@ pub(crate) mod tests {
         let mut v: Vec<(String, bool)> = entries.iter().filter(|e| !e.is_hidden()).map(|e| (e.name_string(), e.is_dir())).collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn list_dir_reads_the_disk_or_the_archive() {
+        let dir = temp("list-dir");
+        let zip = make_zip(&dir);
+        // 디스크의 폴더: 만든 zip과 원본 폴더
+        assert_eq!(names(&list_dir(&dir).unwrap()), [("원본".to_string(), true), ("자료.zip".to_string(), false)]);
+        // 압축 파일 자체와 그 안은 압축 파일에서
+        assert_eq!(names(&list_dir(&zip).unwrap()), [("자료".to_string(), true)]);
+        assert_eq!(names(&list_dir(&util::join(&zip, "자료/사진")).unwrap()), [("바다.bmp".to_string(), false)]);
+        assert_eq!(list_dir(&util::join(&zip, "없는 폴더")).unwrap_err(), NO_FOLDER);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

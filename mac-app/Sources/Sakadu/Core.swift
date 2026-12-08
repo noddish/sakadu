@@ -40,20 +40,23 @@ nonisolated struct CoreError: Error, Sendable {
 /// 만든 뒤에는 메인 줄에서만 다룬다 (다시 정렬은 메인 줄에서).
 nonisolated final class Listing: @unchecked Sendable {
     let path: String
+    /// 압축 파일 안을 읽었으면 그 압축 파일 (안은 읽기만 한다)
+    let archive: String?
     private let raw: OpaquePointer
     private var base: UnsafePointer<SakaduEntry>?
     private(set) var count: Int
 
-    private init(raw: OpaquePointer, path: String) {
+    private init(raw: OpaquePointer, path: String, archive: String?) {
         self.raw = raw
         self.path = path
+        self.archive = archive
         count = sakadu_listing_count(raw)
         base = sakadu_listing_entries(raw)
     }
 
     deinit { sakadu_listing_free(raw) }
 
-    /// 폴더를 읽는다. 네트워크 폴더면 오래 걸릴 수 있어 메인 줄이 아닌 곳에서 부른다
+    /// 폴더를 읽는다 (압축 파일 자체나 그 안이면 압축 파일 안). 네트워크 폴더면 오래 걸릴 수 있어 메인 줄이 아닌 곳에서 부른다
     static func load(path: String, showHidden: Bool, sort: SortOrder) -> Result<Listing, CoreError> {
         var err: UnsafeMutablePointer<CChar>?
         guard let raw = sakadu_list_dir(path, showHidden, sort.key.rawValue, sort.desc, &err) else {
@@ -61,7 +64,7 @@ nonisolated final class Listing: @unchecked Sendable {
             sakadu_string_free(err)
             return .failure(CoreError(message: msg))
         }
-        return .success(Listing(raw: raw, path: path))
+        return .success(Listing(raw: raw, path: path, archive: Archive.of(path)))
     }
 
     func resort(_ sort: SortOrder) {
@@ -93,6 +96,42 @@ nonisolated final class Listing: @unchecked Sendable {
     /// 이름으로 줄 번호 찾기 (선택 되살리기)
     func index(of name: String) -> Int? {
         (0..<count).first { self.name(at: $0) == name }
+    }
+}
+
+/// 압축 파일 (Rust: sakadu::archive_mac). 안은 폴더처럼 읽고, 파일을 열거나 복사하려면 임시 폴더에 꺼낸다
+nonisolated enum Archive {
+    /// 압축 파일 안의 알림 (공용 코드의 말)
+    static var readOnly: String { String(cString: sakadu_archive_note(0)) }
+    static var extracting: String { String(cString: sakadu_archive_note(1)) }
+    static var noLook: String { String(cString: sakadu_archive_note(2)) }
+
+    /// 경로가 압축 파일 자체나 그 안이면 그 압축 파일
+    static func of(_ path: String) -> String? {
+        guard let s = sakadu_archive_of(path) else { return nil }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
+    }
+
+    /// 열 때 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서 부른다
+    static func enterable(_ path: String) -> Bool { sakadu_archive_enterable(path) }
+
+    /// 압축 파일 안의 항목들(전체 경로)을 새 임시 폴더에 꺼낸다. 꺼낸 경로들 (같은 차례). 오래 걸릴 수 있다: 뒷줄에서 부른다
+    static func extract(_ archive: String, paths: [String]) -> Result<[String], CoreError> {
+        let copies = paths.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        var err: UnsafeMutablePointer<CChar>?
+        let rows = ptrs.withUnsafeMutableBufferPointer { sakadu_archive_extract(archive, UnsafePointer($0.baseAddress), $0.count, &err) }
+        guard let rows else {
+            let msg = err.map { String(cString: $0) } ?? "압축 파일에서 꺼내지 못했어요"
+            sakadu_string_free(err)
+            return .failure(CoreError(message: msg))
+        }
+        defer { sakadu_rows_free(rows) }
+        let n = sakadu_rows_count(rows)
+        guard n > 0, let items = sakadu_rows_items(rows) else { return .success([]) }
+        return .success((0..<n).map { String(cString: items[$0].path) })
     }
 }
 

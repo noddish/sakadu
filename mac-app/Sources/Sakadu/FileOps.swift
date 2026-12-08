@@ -244,11 +244,43 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
 // ── 칸의 파일 작업 ──
 
 extension PaneViewController {
-    /// 파일을 바꿀 수 있는 폴더를 보고 있다 (읽지 못한 폴더는 아니다)
-    var canChangeFiles: Bool { tab.listing != nil && tab.error == nil }
+    /// 파일을 바꿀 수 있는 폴더를 보고 있다 (읽지 못한 폴더도, 압축 파일 안도 아니다)
+    var canChangeFiles: Bool { tab.listing != nil && tab.error == nil && !inArchive }
+
+    /// 압축 파일 안을 보고 있다: 안은 읽기만 한다
+    var inArchive: Bool { tab.listing?.archive != nil }
+
+    /// 바꾸는 일을 할 수 없다: 압축 파일 안이면 읽기만 한다고 알리고, 다른 까닭이면 삑
+    private func refuseChange() -> Bool {
+        if inArchive {
+            toast.show(Archive.readOnly)
+            return true
+        }
+        if !canChangeFiles {
+            NSSound.beep()
+            return true
+        }
+        return false
+    }
+
+    /// 압축 파일 안의 항목들을 임시 폴더에 꺼낸 뒤 then(꺼낸 경로들). 꺼내는 동안 알리고, 못 꺼내면 까닭을 알린다
+    func extractThen(_ archive: String, _ paths: [String], then: @escaping @MainActor ([String]) -> Void) {
+        let note = Archive.extracting
+        toast.show(note)
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { Archive.extract(archive, paths: paths) }.value
+            switch result {
+            case .success(let out):
+                if let self, self.toast.text == note { self.toast.hide() }
+                then(out)
+            case .failure(let e):
+                self?.toast.show(e.message)
+            }
+        }
+    }
 
     func newFolder() {
-        guard canChangeFiles else { NSSound.beep(); return }
+        if refuseChange() { return }
         endRename()
         let dir = tab.path
         FileDesk.shared.newFolder(in: dir) { [weak self] o in self?.apply(o, in: dir) }
@@ -256,21 +288,27 @@ extension PaneViewController {
 
     func trashSelection() {
         let items = selectedItems
-        guard canChangeFiles, !items.isEmpty else { NSSound.beep(); return }
+        guard !items.isEmpty else { NSSound.beep(); return }
+        if refuseChange() { return }
         endRename()
         let dir = tab.path
         FileDesk.shared.trash(in: dir, items: items.map { ($0.name, $0.fileID) }) { [weak self] o in self?.apply(o, in: dir) }
     }
 
+    /// 고른 것을 클립보드에 담는다. 압축 파일 안이면 임시 폴더에 꺼낸 것을 담는다
     func copySelection() {
         let items = selectedItems
         guard !items.isEmpty else { NSSound.beep(); return }
+        if let archive = tab.listing?.archive {
+            extractThen(archive, items.map(\.path)) { FileClipboard.write($0.map { URL(fileURLWithPath: $0) }) }
+            return
+        }
         FileClipboard.write(items.map(\.url))
     }
 
     /// 클립보드의 파일을 이 폴더로 복사하거나 (move면) 옮긴다
     func pasteFiles(move: Bool) {
-        guard canChangeFiles else { NSSound.beep(); return }
+        if refuseChange() { return }
         endRename()
         let dir = tab.path
         let paths = FileClipboard.read()
@@ -298,7 +336,8 @@ extension PaneViewController {
     /// 고른 항목 하나의 이름 고치기를 시작한다 (Return)
     func renameSelection() {
         let rows = selectedRows
-        guard canChangeFiles, rows.count == 1, let l = tab.listing, rows[0] < l.count else { NSSound.beep(); return }
+        guard rows.count == 1, let l = tab.listing, rows[0] < l.count else { NSSound.beep(); return }
+        if refuseChange() { return }
         beginRename(row: rows[0])
     }
 
@@ -377,7 +416,8 @@ extension PaneViewController {
         switch item.action {
         case #selector(undo(_:)): return FileDesk.shared.canUndo
         case #selector(copy(_:)): return !selectedItems.isEmpty
-        case #selector(paste(_:)), #selector(pasteMove(_:)): return canChangeFiles && FileClipboard.hasFiles
+        // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
+        case #selector(paste(_:)), #selector(pasteMove(_:)): return (canChangeFiles || inArchive) && FileClipboard.hasFiles
         default: return nil
         }
     }

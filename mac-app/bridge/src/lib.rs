@@ -9,7 +9,7 @@
 //! 머리 파일: `mac-app/Sources/SakaduBridge/include/sakadu_bridge.h` (함수를 더하거나 바꾸면 함께 고친다)
 
 use sakadu::favorites::{self, Favorite, Row};
-use sakadu::listing::{self, Entry};
+use sakadu::listing::Entry;
 use sakadu::pane::{self, Sort, SortKey};
 use sakadu::search;
 use sakadu::workspaces;
@@ -117,7 +117,8 @@ pub unsafe extern "C" fn sakadu_string_free(s: *mut c_char) {
 
 // ── 폴더 읽기 ──────────────────────────────────────────
 
-/// 폴더를 읽어 정렬한 묶음. 읽지 못하면 null이고, `error`가 null이 아니면 까닭을 담는다 (sakadu_string_free로 푼다).
+/// 폴더를 읽어 정렬한 묶음. 경로가 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다 (sakadu::archive_mac::list_dir).
+/// 읽지 못하면 null이고, `error`가 null이 아니면 까닭을 담는다 (sakadu_string_free로 푼다).
 /// 오래 걸릴 수 있다 (네트워크 폴더): 메인 줄이 아닌 곳에서 부른다
 ///
 /// # Safety
@@ -133,7 +134,7 @@ pub unsafe extern "C" fn sakadu_list_dir(path: *const c_char, show_hidden: bool,
     };
     // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
     let Some(path) = (unsafe { str_of(path) }) else { return fail("경로가 올바르지 않아요") };
-    match listing::list_dir(path) {
+    match sakadu::archive_mac::list_dir(path) {
         Ok(items) => {
             let entries = items
                 .into_iter()
@@ -193,6 +194,72 @@ pub unsafe extern "C" fn sakadu_listing_free(l: *mut SakaduListing) {
         // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
         drop(unsafe { Box::from_raw(l) });
     }
+}
+
+// ── 압축 파일 ──────────────────────────────────────────
+
+/// 경로가 압축 파일 자체이거나 그 안이면 그 압축 파일의 경로 (sakadu_string_free로 푼다), 아니면 null.
+/// 압축 확장자로 끝나는 조각만 디스크에 묻는다
+///
+/// # Safety
+/// `path`는 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_of(path: *const c_char) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let found = unsafe { str_of(path) }.and_then(sakadu::archive_path::archive_of);
+    found.map_or(ptr::null_mut(), |a| give_string(&a))
+}
+
+/// 열 때 폴더처럼 들어갈 압축 파일인지 (압축 파일 이름의 파일이고, 다른 압축 파일 안이 아니고, 읽을 수 있다).
+/// 파일의 앞부분을 읽는다: 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `path`는 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_enterable(path: *const c_char) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { str_of(path) }.is_some_and(sakadu::archive_mac::enterable)
+}
+
+/// 압축 파일 archive 안의 항목들(전체 경로)을 새 임시 폴더에 꺼낸다. 꺼낸 것들의 전체 경로를 같은 차례로 줄 묶음에 담는다
+/// (줄의 path, 이름은 name). 실패하면 null이고, `error`가 null이 아니면 알릴 말을 담는다 (sakadu_string_free).
+/// 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `archive`는 NUL로 끝나는 UTF-8, `paths`는 n개의 그런 글자, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_extract(archive: *const c_char, paths: *const *const c_char, n: usize, error: *mut *mut c_char) -> *mut SakaduRows {
+    let fail = |msg: &str| {
+        if !error.is_null() {
+            // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+            unsafe { *error = give_string(msg) };
+        }
+        ptr::null_mut()
+    };
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(archive) = (unsafe { str_of(archive) }) else { return fail("경로가 올바르지 않아요") };
+    // SAFETY: 위와 같다
+    let paths: Vec<String> = unsafe { pairs(paths, ptr::null(), n) }.into_iter().map(|(p, _)| p).collect();
+    match sakadu::archive_mac::extract(archive, &paths) {
+        Ok(out) => {
+            let mut b = RowsBuilder::default();
+            for p in &out {
+                let is_dir = std::fs::metadata(p).is_ok_and(|m| m.is_dir());
+                b.push(0, false, is_dir, sakadu::util::file_name(p), p);
+            }
+            b.finish()
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// 압축 파일 안의 알림 (공용 코드의 말): 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요. 앱이 끝날 때까지 유효하다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_archive_note(which: u32) -> *const c_char {
+    use sakadu::archive_mac::{EXTRACTING, NO_LOOK, READ_ONLY};
+    static NOTES: std::sync::OnceLock<[CString; 3]> = std::sync::OnceLock::new();
+    let notes = NOTES.get_or_init(|| [READ_ONLY, EXTRACTING, NO_LOOK].map(c_string));
+    notes.get(which as usize).map_or(ptr::null(), |s| s.as_ptr())
 }
 
 // ── 줄 묶음 (작업 공간·즐겨찾기) ─────────────────────────
@@ -939,6 +1006,44 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_and_extracts_inside_a_zip() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src").join("자료");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("메모.txt"), b"memo").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let zip = dir.join("자료.zip");
+        let ok = std::process::Command::new("/usr/bin/ditto").args(["-c", "-k", "--norsrc", "--keepParent"]).arg(dir.join("src").join("자료")).arg(&zip).status().unwrap().success();
+        assert!(ok);
+        let zip_s = zip.to_str().unwrap().to_string();
+        let inner = c_string(&format!("{zip_s}/자료"));
+        let memo = c_string(&format!("{zip_s}/자료/메모.txt"));
+        // SAFETY: 시험에서 만든 유효한 경로와 묶음
+        unsafe {
+            let a = sakadu_archive_of(inner.as_ptr());
+            assert_eq!(CStr::from_ptr(a).to_str().unwrap(), zip_s);
+            sakadu_string_free(a);
+            assert!(sakadu_archive_of(c_string(dir.to_str().unwrap()).as_ptr()).is_null());
+            assert!(sakadu_archive_enterable(c_string(&zip_s).as_ptr()));
+            assert!(!sakadu_archive_enterable(inner.as_ptr()));
+            let l = sakadu_list_dir(inner.as_ptr(), false, 0, false, ptr::null_mut());
+            assert_eq!(sakadu_listing_count(l), 1);
+            assert_eq!(CStr::from_ptr((*sakadu_listing_entries(l)).name).to_str().unwrap(), "메모.txt");
+            sakadu_listing_free(l);
+            let list = [memo.as_ptr()];
+            let r = sakadu_archive_extract(c_string(&zip_s).as_ptr(), list.as_ptr(), 1, ptr::null_mut());
+            assert_eq!(sakadu_rows_count(r), 1);
+            let out = CStr::from_ptr((*sakadu_rows_items(r)).path).to_str().unwrap().to_string();
+            assert_eq!(std::fs::read(&out).unwrap(), b"memo");
+            sakadu_rows_free(r);
+            let _ = std::fs::remove_dir_all(std::path::Path::new(&out).parent().unwrap());
+            assert!(!sakadu_archive_note(0).is_null() && sakadu_archive_note(3).is_null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn lists_sorted_with_dirs_first() {

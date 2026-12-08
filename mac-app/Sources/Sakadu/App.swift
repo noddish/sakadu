@@ -306,6 +306,7 @@ enum SelfTest {
             await wait(0.3)
             await watchChecks(w, check: check, wait: wait)
             await fileOpsChecks(w, check: check, wait: wait)
+            await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
 
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -410,6 +411,94 @@ extension SelfTest {
 
         p.go(NSHomeDirectory())
         _ = await settle()
+    }
+
+    /// 압축 파일: 폴더처럼 들어가 하위 폴더를 열고, 안은 읽기만 하고(붙여넣기·새 폴더는 알림), 훑어보기는 막고,
+    /// 파일 열기와 복사는 임시 폴더에 꺼낸 뒤에 한다. zip은 맥의 ditto로 임시 폴더에 만든다
+    static func archiveChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("archive")
+        let zip = (demo as NSString).appendingPathComponent("자료.zip".decomposedStringWithCanonicalMapping)
+        var extracted: [String] = []
+        defer {
+            try? FileManager.default.removeItem(atPath: demo)
+            for e in extracted { try? FileManager.default.removeItem(atPath: (e as NSString).deletingLastPathComponent) }
+        }
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-c", "-k", "--norsrc", "--keepParent", (demo as NSString).appendingPathComponent("문서".decomposedStringWithCanonicalMapping), zip]
+        try? ditto.run()
+        ditto.waitUntilExit()
+        check("압축: 시험 zip을 만듦 (ditto)", ditto.terminationStatus == 0 && FileManager.default.fileExists(atPath: zip))
+
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func select(_ name: String) {
+            guard let l = p.tab.listing, let i = (0..<l.count).first(where: { l.name(at: $0).precomposedStringWithCanonicalMapping == name }) else { return }
+            p.table.selectRowIndexes([i], byExtendingSelection: false)
+        }
+        func at(_ path: String) -> Bool { p.tab.path.precomposedStringWithCanonicalMapping == path.precomposedStringWithCanonicalMapping }
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<40 {
+                if !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        var opened: [URL] = []
+        let keepOpen = PaneViewController.openFiles
+        PaneViewController.openFiles = { opened += $0 }
+        defer { PaneViewController.openFiles = keepOpen }
+
+        p.go(demo)
+        _ = await until { names().contains("자료.zip") }
+        select("자료.zip")
+        p.openSelection()
+        check("압축: 열면 폴더처럼 들어감", await until { at(zip) && names() == ["문서"] })
+        check("압축: 안은 읽기만 (파일 작업 꺼짐)", p.inArchive && !p.canChangeFiles)
+        select("문서")
+        p.openSelection()
+        check("압축: 안의 폴더 열기", await until { at(zip + "/문서") && names().contains("회의록.md") })
+
+        select("회의록.md")
+        if QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared().orderOut(nil) }
+        await wait(0.3)
+        if QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible {
+            // 맥이 잠겨 있으면 훑어보기 판이 닫히지 않는다: 이때는 막는 것을 볼 수 없다
+            print("건너뜀  압축: Space 훑어보기 막기 (훑어보기 판이 닫히지 않음. 맥이 잠겼을 때)")
+        } else {
+            p.toggleQuickLook()
+            await wait(0.3)
+            let looked = QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
+            check("압축: Space 훑어보기는 막고 알림", !looked && p.toast.text == Archive.noLook)
+        }
+
+        p.openSelection()
+        check("압축: 파일 열기는 꺼낸 뒤 엶", await until { opened.count == 1 })
+        extracted += opened.map(\.path)
+        let out = opened.first?.path ?? ""
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let realTemp = realpath(NSTemporaryDirectory(), &buf) != nil ? buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) } : NSTemporaryDirectory()
+        check("압축: 꺼낸 것은 임시 폴더에, 내용 그대로",
+              out.hasPrefix(realTemp) && out.precomposedStringWithCanonicalMapping.hasSuffix("/회의록.md") && (try? String(contentsOfFile: out, encoding: .utf8)) == "x")
+
+        FileClipboard.board.clearContents()
+        p.copy(nil)
+        check("압축: ⌘C는 꺼낸 것을 클립보드에", await until { FileClipboard.read().first?.precomposedStringWithCanonicalMapping.hasSuffix("/회의록.md") == true })
+        extracted += FileClipboard.read()
+        p.paste(nil)
+        check("압축: 안에 붙여넣기는 막고 알림", p.toast.text == Archive.readOnly && FileDesk.shared.busy == 0)
+        w.newFolder(nil)
+        check("압축: 새 폴더도 막고 알림", p.toast.text == Archive.readOnly && names() == ["2026 주간보고.xlsx", "회의록.md"])
+
+        p.goUp()
+        _ = await until { at(zip) }
+        p.goUp()
+        check("압축: 위로 두 번이면 밖, 압축 파일을 고름", await until { at(demo) } && p.selectedItems.first?.name.precomposedStringWithCanonicalMapping == "자료.zip" && p.canChangeFiles)
+        p.paste(nil)
+        check("압축: 꺼낸 파일을 밖에 붙여넣기", await until { FileDesk.shared.busy == 0 && names().contains("회의록.md") })
+
+        p.go(NSHomeDirectory())
+        _ = await until { true }
     }
 
     /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다
