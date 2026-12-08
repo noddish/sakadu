@@ -407,22 +407,24 @@ fn split(sizes: &[f32], target: f32, limit: f32, merge_start: impl Fn(usize) -> 
             sum += sizes[b];
             b += 1;
         }
-        if b < sizes.len()
+        // 끊는 자리가 병합을 가르면 그 병합 앞으로 당긴다. 당긴 자리가 다른 병합을 가를 수 있어 가르지 않을 때까지 되풀이
+        while b < sizes.len()
             && let Some(s) = merge_start(b)
         {
             if s > a {
                 b = s;
-            } else {
-                // 병합이 이 묶음 첫 줄부터 걸쳐 있다: 상한 안에 들면 병합이 끝나는 데까지 늘린다 (못 들면 가를 수밖에)
-                let (mut e, mut w) = (b, sum);
-                while e < sizes.len() && merge_start(e).is_some() && w + sizes[e] <= limit {
-                    w += sizes[e];
-                    e += 1;
-                }
-                if e == sizes.len() || merge_start(e).is_none() {
-                    b = e;
-                }
+                continue;
             }
+            // 병합이 이 묶음 첫 줄부터 걸쳐 있다: 상한 안에 들면 병합이 끝나는 데까지 늘린다 (못 들면 가를 수밖에)
+            let (mut e, mut w) = (b, sizes[a..b].iter().sum::<f32>());
+            while e < sizes.len() && merge_start(e).is_some() && w + sizes[e] <= limit {
+                w += sizes[e];
+                e += 1;
+            }
+            if e == sizes.len() || merge_start(e).is_none() {
+                b = e;
+            }
+            break;
         }
         out.push(a..b);
         a = b;
@@ -854,6 +856,10 @@ mod tests {
         assert_eq!(split(&[64.0; 30], 960.0, 1800.0, |_| None), vec![0..15, 15..30]);
         // 첫 줄부터의 병합(A:Q, 17줄 1088)이 목표를 넘어도 상한 안이면 병합 끝까지 한 묶음
         assert_eq!(split(&[64.0; 30], 960.0, 1800.0, |i| (i < 17).then_some(0)), vec![0..17, 17..30]);
+        // 겹치는 병합 B:D와 C:E: C 앞으로 당기면 B:D를 가르니 B 앞까지 당기고, 다음 묶음은 B:E
+        let merges = [(1, 3), (2, 4)];
+        let start = |i: usize| merges.iter().filter(|&&(s, e)| s < i && e >= i).map(|&(s, _)| s).min();
+        assert_eq!(split(&[400.0; 8], 1600.0, 1800.0, start), vec![0..1, 1..5, 5..8]);
         // 상한보다 넓은 병합은 가를 수밖에
         assert_eq!(split(&[64.0; 40], 960.0, 1800.0, |i| (i < 35).then_some(0))[0], 0..15);
     }
