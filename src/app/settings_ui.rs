@@ -27,6 +27,8 @@ const THEMES: [(&str, &str); 3] = [("system", "시스템"), ("light", "밝게"),
 /// 글자 표시 (gfx::TextLook의 키)
 const TEXT_LOOKS: [(&str, &str); 3] = [("soft", "부드럽게"), ("sharp", "선명하게 (컬러)"), ("gray", "선명하게 (회색)")];
 const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full", "날짜와 시각")];
+/// 좁은 칸에서 자세히 보기의 열: 가로 스크롤(켜짐) 또는 열 숨기기
+const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 숨기기")];
 /// 작업 공간 아이콘 모음(레일)을 두는 변
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 const G_GEAR: u16 = 0xE713;
@@ -74,6 +76,7 @@ pub enum Ctl {
     Zoom,
     Text,
     Dates,
+    WideCols,
     Rail,
     Service,
     Global,
@@ -311,6 +314,7 @@ impl App {
                 let text = TEXT_LOOKS.iter().position(|t| t.0 == self.look.text).unwrap_or(2);
                 let dates = DATE_STYLES.iter().position(|d| d.0 == self.look.dates).unwrap_or(0);
                 let rail = RAIL_SIDES.iter().position(|s| s.0 == self.rail_side()).unwrap_or(0);
+                let wide = WIDE_COLS.iter().position(|w| w.0 == self.look.wide_cols).unwrap_or(0);
                 (
                     "화면",
                     vec![Card {
@@ -322,6 +326,7 @@ impl App {
                             row("글자 표시", "흐리면 선명하게, 색 번짐이 거슬리면 회색", Widget::Seg(TEXT_LOOKS.iter().map(|t| t.1.to_string()).collect(), text, Ctl::Text)),
                             row("크기", "화면 전체를 크게 또는 작게", Widget::Seg(ZOOMS.iter().map(|z| format!("{z}%")).collect(), zoom, Ctl::Zoom)),
                             row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(DATE_STYLES.iter().map(|d| d.1.to_string()).collect(), dates, Ctl::Dates)),
+                            row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(WIDE_COLS.iter().map(|w| w.1.to_string()).collect(), wide, Ctl::WideCols)),
                             row("작업 공간 아이콘", "작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(RAIL_SIDES.iter().map(|s| s.1.to_string()).collect(), rail, Ctl::Rail)),
                         ],
                     }],
@@ -708,6 +713,12 @@ impl App {
             }
             Ctl::Dates => {
                 self.look.dates = DATE_STYLES[i.min(DATE_STYLES.len() - 1)].0.to_string();
+                self.save_session();
+            }
+            Ctl::WideCols => {
+                self.look.wide_cols = WIDE_COLS[i.min(WIDE_COLS.len() - 1)].0;
+                // 가로 스크롤을 끄면 밀려 있던 칸을 되돌리고, 이름 상자도 새 자리에 맞춘다
+                self.after_resize_drag();
                 self.save_session();
             }
             Ctl::Rail => {
@@ -1122,13 +1133,14 @@ impl App {
             (VK_UP, Some(i)) => (i > 0 && !in_side(i - 1)).then(|| i - 1).or(Some(i)),
             (VK_DOWN, Some(i)) => Some((i + 1).min(stops.len() - 1)),
             // 묶음 안에서는 옆 칸으로, 내용에서 ←는 분류로, 분류에서 →는 내용으로
-            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::Rail, _)) => {
+            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::WideCols | Ctl::Rail, _)) => {
                 let SetHit::Ctl(ctl, k) = stops[i].0 else { return true };
                 let n = match ctl {
                     Ctl::Theme => THEMES.len(),
                     Ctl::Accent => ACCENTS.len(),
                     Ctl::Text => TEXT_LOOKS.len(),
                     Ctl::Dates => DATE_STYLES.len(),
+                    Ctl::WideCols => WIDE_COLS.len(),
                     Ctl::Rail => RAIL_SIDES.len(),
                     _ => ZOOMS.len(),
                 };

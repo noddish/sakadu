@@ -211,7 +211,7 @@ impl App {
         let pane = &self.panes[p];
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
-        let list = geom(self.pane_rect(p)?).list;
+        let list = self.dlist(p, geom(self.pane_rect(p)?).list);
         let cols = self.cols(p);
         let nr = name_rect(list, pane.view, cols, vi, tab.scroll)?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
@@ -357,6 +357,7 @@ impl App {
         let cols = self.cols(p);
         let rename_box = if edit_mode == EditMode::Rename(p) { self.rename_box(p) } else { None };
         let find_button = self.find_button_rect(p, &g);
+        let wide = self.look.wide_cols;
         let find_hot = matches!(self.hover, Hit::FindButton(q) if q == p);
         let App { gfx, panes, types, thumb_failed, places, .. } = self;
         let pane = &panes[p];
@@ -367,6 +368,7 @@ impl App {
             sort: pane.sort,
             cols,
             view: pane.view,
+            wide,
             active,
             multi,
             keyboard_here,
@@ -450,6 +452,7 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::Header(q, key) if q == p => PaneHover::Header(key),
         Hit::Row(q, vi) if q == p => PaneHover::Row(vi),
         Hit::Thumb(q) | Hit::Track(q) if q == p => PaneHover::Scroll,
+        Hit::HThumb(q) | Hit::HTrack(q) if q == p => PaneHover::HScroll,
         Hit::FilterClear(q) if q == p => PaneHover::FilterClear,
         Hit::NetFix(q) if q == p => PaneHover::NetFix,
         _ => PaneHover::None,

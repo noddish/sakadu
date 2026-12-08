@@ -30,7 +30,9 @@ impl App {
         let list = self.list_rect(p)?;
         let pane = &self.panes[p];
         let tab = pane.tab();
-        name_edit_rect(list, pane.view, self.cols(p), tab.cursor, tab.scroll)
+        let r = name_edit_rect(self.dlist(p, list), pane.view, self.cols(p), tab.cursor, tab.scroll)?;
+        // 옆으로 넘겨 이름 자리가 목록 밖으로 나가면 다 보이지 않는 것으로 친다 (세로로 가려진 줄과 같다)
+        (r.l >= list.l - 1.0 && r.r <= list.r + 1.0).then_some(r)
     }
 
     /// 파일 이름 상자의 테두리 자리: 커서 줄의 이름 자리를 고치는 이름이 다 보이게 넓힌 것 (그리기와 입력 상자 놓기가 같이 쓴다).
@@ -291,6 +293,8 @@ impl App {
             _ => name.encode_utf16().count(),
         };
         self.rename = Some(RenameCtx { pane: p, tab: tab.id, path, old: name.clone(), dir });
+        // 옆으로 밀려 있으면 이름 상자가 칸 밖에 놓이니 맨 왼쪽으로 되돌린다
+        self.panes[p].tab_mut().hscroll = 0.0;
         self.edit_mode = EditMode::Rename(p);
         self.ensure_visible(p);
         unsafe {

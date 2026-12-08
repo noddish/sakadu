@@ -5752,6 +5752,7 @@ impl App {
             sort: pane.sort,
             cols: self.cols(p),
             view: pane.view,
+            wide: false,
             active,
             multi: self.layout.count() > 1,
             keyboard_here: active,

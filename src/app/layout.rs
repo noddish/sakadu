@@ -323,7 +323,7 @@ impl App {
                         None => Hit::Pane(p),
                     };
                 }
-                let cols = columns(g.list, self.cols(p));
+                let cols = columns(self.dlist(p, g.list), self.cols(p));
                 for (ci, c) in cols.resizable().iter().enumerate() {
                     if let Some((l, _)) = c {
                         if (x - l).abs() <= 4.0 {
@@ -342,8 +342,15 @@ impl App {
                 };
                 return Hit::Header(p, key);
             }
+            // 자세히 보기의 가로 막대: 목록 아래 여백. 가늘어서 위아래로 조금 넉넉히 잡는다
+            if let Some((track, thumb)) = self.hbar(p) {
+                let band = R::new(track.l, track.t - 4.0, track.r, track.b + 2.0);
+                if band.contains(x, y) {
+                    return if x >= thumb.l && x < thumb.r { Hit::HThumb(p) } else { Hit::HTrack(p) };
+                }
+            }
             if g.list.contains(x, y) {
-                let grid = Grid::of(g.list, pane.view);
+                let grid = Grid::of(self.dlist(p, g.list), pane.view);
                 if let Some((track, thumb)) = grid.bar(g.list, tab.view.len(), tab.scroll) {
                     if if grid.horiz { y >= track.t } else { x >= track.l } {
                         return if thumb.contains(x, y) { Hit::Thumb(p) } else { Hit::Track(p) };

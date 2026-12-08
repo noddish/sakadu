@@ -98,6 +98,8 @@ const UNDO_TOAST_MS: u32 = 7000;
 const TOAST_UNDO: &str = "되돌리기";
 /// 이미 있는 즐겨찾기를 다시 넣으려 할 때 그 줄을 잠깐 강조하는 시간
 const TIMER_FAV_FLASH: usize = 45;
+/// 휠 한 칸에 자세히 보기를 옆으로 넘기는 양 (DIP)
+const H_WHEEL_STEP: f32 = 80.0;
 
 
 
@@ -137,6 +139,9 @@ enum Hit {
     ListEmpty(usize),
     Thumb(usize),
     Track(usize),
+    /// 자세히 보기의 가로 막대: 손잡이, 길
+    HThumb(usize),
+    HTrack(usize),
     /// 칩 줄 필터 칩의 × (필터 지우기)
     FilterClear(usize),
     /// 칩 줄의 돋보기: 이 폴더에서 찾기 (빈 필터 칩을 연다)
@@ -202,7 +207,7 @@ impl Hit {
         use Hit::*;
         match self {
             Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | CopyPath(p) | View(p)
-            | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | FilterClear(p) | FindButton(p) | Pane(p)
+            | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | HThumb(p) | HTrack(p) | FilterClear(p) | FindButton(p) | Pane(p)
             | Start(p, _) => Some(p),
             _ => Option::None,
         }
@@ -217,6 +222,8 @@ enum Drag {
     /// 열 경계를 끄는 중: col은 선 오른쪽 열, prev는 선 왼쪽 열(없으면 이름 칸). start는 누를 때의 세 열 너비
     Col { pane: usize, col: usize, prev: Option<usize>, start_x: f32, start: [f32; 3] },
     Thumb { pane: usize, grab: f32 },
+    /// 자세히 보기의 가로 막대 손잡이를 끄는 중 (grab: 손잡이 왼쪽 끝에서 누른 곳까지)
+    HThumb { pane: usize, grab: f32 },
     Press { pane: usize, vi: usize, x: f32, y: f32, select_on_up: bool },
     /// 사이드바 즐겨찾기 줄을 눌렀다. 조금 움직이면 FavMove
     FavPress { row: crate::favorites::Row, y: f32 },

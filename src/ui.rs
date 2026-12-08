@@ -392,6 +392,52 @@ pub fn columns(list: R, w: [f32; 3]) -> Cols {
     Cols { name: (list.l + SP_M, x.max(list.l + SP_M)), modified, kind, size }
 }
 
+/// 가로 스크롤(wide)일 때 이름 열에 남기는 폭: 이보다 좁아지면 열을 숨기지 않고 옆으로 넘긴다
+pub const NAME_SCROLL_MIN: f32 = 200.0;
+/// 가로 스크롤일 때 내용의 가장 좁은 폭 (columns가 유형 열까지 다 보이는 폭)
+const WIDE_MIN: f32 = 600.0;
+/// 가로 스크롤 막대의 두께
+pub const HBAR_H: f32 = 8.0;
+
+/// 자세히 보기를 가로로 넘겨야 할 때 내용 전체 폭. wide가 아니거나(좁으면 열을 숨긴다) 다 들어가면 None.
+/// w는 지금 쓰는 열 폭(날짜, 유형, 크기)
+pub fn details_overflow(list: R, w: [f32; 3], wide: bool) -> Option<f32> {
+    if !wide {
+        return None;
+    }
+    let need = (SP_M + NAME_SCROLL_MIN + w.iter().sum::<f32>() + LIST_R_INSET).max(WIDE_MIN);
+    (need > list.w() + 0.5).then_some(need)
+}
+
+/// 자세히 보기의 열과 줄을 놓을 자리. 넘치면 내용 폭만큼 넓은 자리를 hscroll만큼 왼쪽으로 민 것 (그리기는 list로 자른다),
+/// 아니면 list 그대로. 위·아래는 list와 같아 세로 스크롤 계산은 바뀌지 않는다
+pub fn details_list(list: R, w: [f32; 3], wide: bool, hscroll: f32) -> R {
+    match details_overflow(list, w, wide) {
+        Some(cw) => {
+            let x = hscroll.clamp(0.0, cw - list.w());
+            R::new(list.l - x, list.t, list.l - x + cw, list.b)
+        }
+        None => list,
+    }
+}
+
+/// 가로로 넘길 수 있는 가장 큰 값 (넘치지 않으면 0)
+pub fn max_hscroll(list: R, w: [f32; 3], wide: bool) -> f32 {
+    details_overflow(list, w, wide).map_or(0.0, |cw| cw - list.w())
+}
+
+/// 자세히 보기의 가로 스크롤 막대 (트랙, 손잡이): 목록 아래 여백(칸 테두리 안 8)에 놓는다. 넘치지 않으면 None
+pub fn hbar(list: R, w: [f32; 3], wide: bool, hscroll: f32) -> Option<(R, R)> {
+    let cw = details_overflow(list, w, wide)?;
+    let track = R::new(list.l + SP_M, list.b + 1.0, list.r - LIST_R_INSET, list.b + 1.0 + HBAR_H - 2.0);
+    if track.w() <= 0.0 {
+        return None;
+    }
+    let tw = (list.w() / cw * track.w()).max(24.0).min(track.w());
+    let x = track.l + (track.w() - tw) * (hscroll / (cw - list.w())).clamp(0.0, 1.0);
+    Some((track, R::new(x, track.t, x + tw, track.b)))
+}
+
 /// 자세히 보기가 아닌 보기의 정렬 버튼 (기준, 이름, 자리). 머리글 줄 왼쪽부터 나란히 둔다.
 /// 열이 없는 격자 위에 자세히 보기의 열 머리글이 떠 있지 않게 한다. 지금 기준에만 화살표 자리가 붙는다
 pub fn sort_chips(gfx: &impl Canvas, header: R, current: SortKey) -> Vec<(SortKey, &'static str, R)> {
@@ -893,6 +939,39 @@ pub fn draw_pin(g: &impl Canvas, r: R, pinned: bool, c: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 좁은 칸의 자세히 보기: 가로 스크롤이면 내용 폭만큼 넓은 자리를 밀어 열을 다 보이고, 끄면(열 숨기기) 그대로 둔다
+    #[test]
+    fn narrow_details_scroll_sideways_and_keep_all_columns() {
+        let w = [140.0, 120.0, 80.0];
+        let list = R::new(100.0, 50.0, 400.0, 500.0);
+        let need = SP_M + NAME_SCROLL_MIN + 340.0 + LIST_R_INSET;
+        assert_eq!(details_overflow(list, w, true), Some(need.max(600.0)));
+        assert_eq!(details_overflow(list, w, false), None);
+        assert_eq!(details_list(list, w, false, 50.0), list);
+        // 넓은 칸은 넘치지 않는다
+        let big = R::new(0.0, 0.0, 1200.0, 500.0);
+        assert_eq!((details_overflow(big, w, true), max_hscroll(big, w, true), hbar(big, w, true, 0.0)), (None, 0.0, None));
+
+        let max = max_hscroll(list, w, true);
+        assert!((max - (need.max(600.0) - list.w())).abs() < 0.01);
+        let at0 = details_list(list, w, true, 0.0);
+        assert_eq!((at0.l, at0.t, at0.b), (list.l, list.t, list.b));
+        // 끝까지 밀면 오른쪽 끝이 칸 끝과 맞고, 그 너머로는 밀리지 않는다
+        let end = details_list(list, w, true, max + 500.0);
+        assert!((end.r - list.r).abs() < 0.01 && end.w() > list.w());
+        // 넓은 자리에서는 열이 숨지 않고 이름 열도 최소 폭을 지킨다
+        let c = columns(at0, w);
+        assert!(c.resizable().iter().all(Option::is_some));
+        assert!(c.name.1 - c.name.0 >= NAME_COL_MIN);
+
+        // 막대: 목록 아래 여백에, 손잡이는 처음엔 왼쪽 끝, 끝까지 밀면 오른쪽 끝
+        let (track, t0) = hbar(list, w, true, 0.0).unwrap();
+        assert!(track.t > list.b && track.b <= list.b + HBAR_H);
+        assert_eq!(t0.l, track.l);
+        let (_, t1) = hbar(list, w, true, max).unwrap();
+        assert!((t1.r - track.r).abs() < 0.01 && t1.w() < track.w());
+    }
 
     /// 넓혀 둔 열 폭이 칸보다 커도 이름 열과 겹치지 않는다: 줄이거나 숨기고, 칸을 다시 넓히면 정해 둔 폭 그대로 돌아온다
     #[test]

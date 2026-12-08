@@ -66,6 +66,7 @@ impl App {
                     return Some(LRESULT(1));
                 }
                 WM_MOUSEWHEEL => self.on_wheel(wp, lp),
+                WM_MOUSEHWHEEL => self.on_hwheel(wp, lp),
                 WM_CAPTURECHANGED => {
                     if !matches!(self.drag, Drag::None) {
                         self.drag = Drag::None;
@@ -337,6 +338,14 @@ impl App {
                     self.scroll_by(pane, 0.0);
                 }
             }
+            Drag::HThumb { pane, grab } => {
+                if let (Some((track, thumb)), Some(list)) = (self.hbar(pane), self.list_rect(pane)) {
+                    let max = max_hscroll(list, self.cols(pane), self.look.wide_cols);
+                    let ratio = (x - grab - track.l) / (track.w() - thumb.w()).max(1.0);
+                    let dx = ratio.clamp(0.0, 1.0) * max - self.panes[pane].tab().hscroll;
+                    self.scroll_x_by(pane, dx);
+                }
+            }
             Drag::Press { pane, x: x0, y: y0, .. } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
                     let paths = self.panes[pane].tab().selected_paths();
@@ -433,7 +442,7 @@ impl App {
 
     /// 자세히 보기에서 이름 칸 밖(날짜·유형·크기)은 끌면 네모 상자로 고른다. 이름 칸은 파일 끌기
     pub(super) fn marquee_column(&self, p: usize, x: f32) -> bool {
-        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= columns(l, self.cols(p)).name.1)
+        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= columns(self.dlist(p, l), self.cols(p)).name.1)
     }
 
     pub(super) fn update_marquee(&mut self, p: usize, x0: f32, y0: f32, x: f32, y: f32) {
@@ -624,7 +633,7 @@ impl App {
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸
                 let Some(r) = self.pane_rect(p) else { return };
-                let fitted = columns(geom(r).list, self.cols(p));
+                let fitted = columns(self.dlist(p, geom(r).list), self.cols(p));
                 let shown = fitted.resizable();
                 let prev = (0..col).rev().find(|&i| shown[i].is_some());
                 // 끌기 시작은 보이는 폭에서 ('자동' 날짜 열은 내용 폭, 칸에 맞춰 줄어든 열은 줄어든 폭). 끌고 나면 그 폭으로 정해진다
@@ -645,6 +654,16 @@ impl App {
                     let (start, ..) = grid.bar_span(track, thumb);
                     let page = grid.page(list);
                     self.scroll_by(p, if grid.along(x, y) < start { -page } else { page });
+                }
+            }
+            Hit::HThumb(p) => {
+                if let Some((_, thumb)) = self.hbar(p) {
+                    capture(self, Drag::HThumb { pane: p, grab: x - thumb.l });
+                }
+            }
+            Hit::HTrack(p) => {
+                if let (Some((_, thumb)), Some(list)) = (self.hbar(p), self.list_rect(p)) {
+                    self.scroll_x_by(p, if x < thumb.l { -list.w() } else { list.w() });
                 }
             }
             Hit::Row(p, vi) if !dbl && self.marquee_column(p, x) => {
@@ -946,6 +965,11 @@ impl App {
             return;
         }
         let p = hit.pane().unwrap_or(self.active);
+        // Shift+휠: 옆으로 넘치는 자세히 보기는 옆으로 (위로 굴리면 왼쪽). 수식키는 메시지에 실려 온다 (MK_SHIFT)
+        if loword(wp.0) & 0x0004 != 0 && self.can_scroll_x(p) {
+            self.scroll_x_by(p, -delta / 120.0 * H_WHEEL_STEP);
+            return;
+        }
         // 아이콘 보기는 한 번에 한 줄, 목록 보기는 한 열(가로), 나머지는 세 줄
         let step = match self.grid(p) {
             _ if self.panes[p].tab().loc == Location::Start => self.wheel_lines * ROW_H,
@@ -971,6 +995,29 @@ impl App {
         self.wheel = Some(Wheel { pane: p, tab: id, target, last: cur });
         unsafe { SetTimer(Some(self.hwnd), TIMER_WHEEL, 15, None) };
         self.on_wheel_timer();
+    }
+
+    /// 가로 휠(터치패드 좌우, 기울이는 휠): 넘치는 자세히 보기와 목록 보기를 옆으로. 오른쪽으로 밀면 delta가 양수
+    pub(super) fn on_hwheel(&mut self, wp: WPARAM, lp: LPARAM) {
+        let delta = hiword(wp.0) as i16 as f32;
+        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        if self.settings.is_some() || self.cmd.is_some() || self.view_menu.is_some() {
+            return;
+        }
+        let Some(p) = self.pane_rects().into_iter().find(|(_, r)| r.contains(x, y)).map(|(p, _)| p) else { return };
+        if self.can_scroll_x(p) {
+            self.scroll_x_by(p, delta / 120.0 * H_WHEEL_STEP);
+        } else if self.panes[p].tab().loc != Location::Start
+            && let Some((_, g)) = self.grid(p)
+            && g.horiz
+        {
+            self.wheel = None;
+            self.scroll_by(p, delta / 120.0 * g.cell_w);
+        }
     }
 
     /// 마우스가 칸 위에 그대로 있을 때도 커서 모양(기다림 표시)을 지금 상태로 맞춘다
