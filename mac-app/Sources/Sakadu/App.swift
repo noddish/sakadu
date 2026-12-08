@@ -276,6 +276,11 @@ enum SelfTest {
             await wait()
             check("뒤로 가면 홈", p.tab.path == home)
             check("앞으로 갈 수 있음", p.canGoForward)
+            let tb = w.debugToolbar
+            check("도구 막대: 시스템 단추에 이름표(이름 + 단축키)", tb.bordered && tb.backTip == "뒤로  ⌘[" && tb.forwardTip == "앞으로  ⌘]" && tb.layoutTip == "화면 나누기  ⌥⌘1~5")
+            check("도구 막대: 뒤로는 꺼지고 앞으로는 켜짐", !tb.backOn && p.canGoForward)
+            check("도구 막대: 화면 나누기 메뉴 5개", tb.layoutMenu == PaneLayout.allCases.map(\.name))
+            check("도구 막대: 사용자가 편집할 수 있음", w.window?.toolbar?.allowsUserCustomization == true)
 
             p.newTab()
             await wait(0.3)

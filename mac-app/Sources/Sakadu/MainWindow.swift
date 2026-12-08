@@ -204,14 +204,16 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 }
 
-/// 메인 창: 사이드바(작업 공간 메뉴 + 구역) | 칸들. 도구 막대는 아이콘만 (뒤로·앞으로, 제목, 화면 나누기, 찾기)
+/// 메인 창: 사이드바(작업 공간 메뉴 + 구역) | 칸들.
+/// 도구 막대는 시스템 단추에 아이콘만 (뒤로·앞으로, 제목, 화면 나누기, 찾기). 이름과 단축키는 시스템 이름표(toolTip)로 알린다
 final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation {
     let split = NSSplitViewController()
     let sidebar = SidebarViewController()
     let panes = PanesController()
-    private let back = IconButton(symbol: "chevron.left", tip: "뒤로", key: "⌘[", weight: .medium)
-    private let forward = IconButton(symbol: "chevron.right", tip: "앞으로", key: "⌘]", weight: .medium)
-    private let layoutButton = IconButton(symbol: PaneLayout.one.symbol, tip: "화면 나누기", key: "⌥⌘1~5")
+    /// 도구 막대에 실제로 들어간 항목 (사용자가 막대에서 빼면 없다)
+    private weak var backItem: NSToolbarItem?
+    private weak var forwardItem: NSToolbarItem?
+    private weak var layoutItem: NSMenuToolbarItem?
     let search = SearchController()
     private var workspaces: [WorkspaceInfo] = []
     private var currentWorkspace = 0
@@ -242,15 +244,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let tb = NSToolbar(identifier: "sakadu.main")
         tb.delegate = self
         tb.displayMode = .iconOnly
-        tb.allowsUserCustomization = false
+        // 사용자가 단추를 빼거나 순서를 바꿀 수 있다 (사용자 결정). 아이콘만 쓰는 꼴은 바꾸지 못하게 둔다
+        tb.allowsUserCustomization = true
+        tb.autosavesConfiguration = true
+        if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
-
-        back.target = self
-        back.action = #selector(goBack(_:))
-        forward.target = self
-        forward.action = #selector(goForward(_:))
-        layoutButton.target = self
-        layoutButton.action = #selector(showLayoutMenu(_:))
 
         sidebar.onOpen = { [weak self] path in self?.open(path) }
         sidebar.setSearchPanel(search.panel)
@@ -298,9 +296,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private func syncChrome() {
         let p = panes.active
         window?.title = p.tab.title
-        back.isEnabled = p.canGoBack
-        forward.isEnabled = p.canGoForward
-        layoutButton.setSymbol(panes.layout.symbol)
+        backItem?.isEnabled = p.canGoBack
+        forwardItem?.isEnabled = p.canGoForward
+        layoutItem?.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
         sidebar.currentPath = p.tab.path
     }
 
@@ -362,44 +360,34 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     // ── 도구 막대 ──
 
-    private static let backID = NSToolbarItem.Identifier("back")
-    private static let forwardID = NSToolbarItem.Identifier("forward")
+    private static let navID = NSToolbarItem.Identifier("nav")
     private static let layoutID = NSToolbarItem.Identifier("layout")
     private static let searchID = NSToolbarItem.Identifier("search")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, Self.backID, Self.forwardID, .flexibleSpace, Self.layoutID, Self.searchID]
+        [.sidebarTrackingSeparator, Self.navID, .flexibleSpace, Self.layoutID, Self.searchID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
+        toolbarDefaultItemIdentifiers(toolbar) + [.toggleSidebar, .space]
     }
 
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: id)
-        item.isBordered = false
-        switch id {
-        case Self.backID:
-            item.view = back
-            item.label = "뒤로"
-            item.isNavigational = true
-        case Self.forwardID:
-            item.view = forward
-            item.label = "앞으로"
-            item.isNavigational = true
-        case Self.layoutID:
-            item.view = layoutButton
-            item.label = "화면 나누기"
-        case Self.searchID:
-            item.view = search.box
-            item.label = "찾기"
-        default:
-            return nil
-        }
+    /// 시스템 단추 하나: 아이콘만, 이름과 단축키는 이름표로 (`뒤로  ⌘[`)
+    private func toolbarButton(_ id: String, symbol: String, name: String, key: String, action: Selector) -> NSToolbarItem {
+        let item = NSToolbarItem(itemIdentifier: .init(id))
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+        item.label = name
+        item.paletteLabel = name
+        item.toolTip = "\(name)  \(key)"
+        item.isBordered = true
+        item.target = self
+        item.action = action
+        item.autovalidates = false  // 켜고 끄기는 syncChrome이 한다
         return item
     }
 
-    @objc private func showLayoutMenu(_ sender: IconButton) {
+    /// 화면 나누기 메뉴 (도구 막대 단추가 편다). 체크는 validateMenuItem이 한다
+    private func layoutMenu() -> NSMenu {
         let menu = NSMenu()
         for l in PaneLayout.allCases {
             let item = NSMenuItem(title: l.name, action: #selector(setLayout(_:)), keyEquivalent: "\(l.rawValue)")
@@ -407,12 +395,63 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.tag = l.rawValue
             item.target = self
             item.image = .symbol(l.symbol, l.name, size: 14)
-            item.state = l == panes.layout ? .on : .off
             menu.addItem(item)
         }
-        sender.isOn = true
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + Tok.spXS), in: sender)
-        sender.isOn = false
+        return menu
+    }
+
+    /// `flag`가 false면 사용자화 판에 보일 견본이다 (막대에 들어간 것만 기억한다)
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch id {
+        case Self.navID:
+            let group = NSToolbarItemGroup(itemIdentifier: id)
+            let b = toolbarButton("back", symbol: "chevron.left", name: "뒤로", key: "⌘[", action: #selector(goBack(_:)))
+            let f = toolbarButton("forward", symbol: "chevron.right", name: "앞으로", key: "⌘]", action: #selector(goForward(_:)))
+            group.subitems = [b, f]
+            group.label = "뒤로/앞으로"
+            group.paletteLabel = "뒤로/앞으로"
+            group.isNavigational = true
+            if flag {
+                backItem = b
+                forwardItem = f
+                b.isEnabled = !panes.panes.isEmpty && panes.active.canGoBack
+                f.isEnabled = !panes.panes.isEmpty && panes.active.canGoForward
+            }
+            return group
+        case Self.layoutID:
+            let item = NSMenuToolbarItem(itemIdentifier: id)
+            item.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
+            item.label = "화면 나누기"
+            item.paletteLabel = "화면 나누기"
+            item.toolTip = "화면 나누기  ⌥⌘1~5"
+            item.isBordered = true
+            item.showsIndicator = false
+            item.menu = layoutMenu()
+            if flag { layoutItem = item }
+            return item
+        case Self.searchID:
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "찾기"
+            item.paletteLabel = "찾기"
+            if flag {
+                // 돋보기에서 그 자리로 펼쳐지는 입력 칸 (시스템 찾기 칸은 설명 글자를 넣는 꼴이라 쓰지 않는다)
+                item.view = search.box
+                let menu = NSMenuItem(title: "찾기", action: #selector(find(_:)), keyEquivalent: "")
+                menu.target = self
+                item.menuFormRepresentation = menu
+            } else {
+                item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "찾기")
+            }
+            return item
+        default:
+            return nil
+        }
+    }
+
+    /// 확인용: 도구 막대 단추의 이름표와 켜짐
+    var debugToolbar: (backTip: String?, backOn: Bool, forwardTip: String?, layoutTip: String?, layoutMenu: [String], bordered: Bool) {
+        (backItem?.toolTip, backItem?.isEnabled ?? false, forwardItem?.toolTip, layoutItem?.toolTip,
+         layoutItem?.menu.items.map(\.title) ?? [], [backItem, forwardItem, layoutItem].allSatisfy { $0?.isBordered == true })
     }
 
     // ── 메뉴 동작 (메뉴 막대에서 응답 사슬로 온다) ──

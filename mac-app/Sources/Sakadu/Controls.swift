@@ -52,7 +52,8 @@ final class IconButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         hovering = isEnabled
-        Tip.shared.schedule(for: self, name: tipName, key: tipKey)
+        // 시스템 이름표(toolTip)를 준 단추는 직접 그린 이름표를 띄우지 않는다 (도구 막대)
+        if toolTip == nil { Tip.shared.schedule(for: self, name: tipName, key: tipKey) }
     }
 
     override func mouseExited(with event: NSEvent) {

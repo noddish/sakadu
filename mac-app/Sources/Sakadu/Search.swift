@@ -201,6 +201,8 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
         translatesAutoresizingMaskIntoConstraints = false
         button.target = self
         button.action = #selector(expandClicked)
+        // 도구 막대의 다른 단추처럼 시스템 이름표를 쓴다
+        button.toolTip = "찾기  ⌘F"
         field.translatesAutoresizingMaskIntoConstraints = false
         // 빈 칸에 시스템이 넣는 "검색" 글자도 넣지 않는다 (nil이면 시스템 글자가 보인다)
         field.placeholderString = ""
