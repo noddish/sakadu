@@ -444,15 +444,15 @@ function toolbar() {
   const navBack = `<button data-act="back" title="뒤로 (⌘[)" aria-label="뒤로" ${t.hist.length ? '' : 'disabled'}>${icon('chevL')}</button>`;
   const navFwd = `<button data-act="fwd" title="앞으로 (⌘])" aria-label="앞으로" ${t.fwd.length ? '' : 'disabled'}>${icon('chevR')}</button>`;
   const layoutBtn = `<div class="group"><button data-act="layoutMenu" title="화면 나누기 (⌥⌘1~5)" aria-label="화면 나누기" aria-haspopup="menu" aria-expanded="false">${icon(LAYOUT_ICON[W().layout])}</button></div>`;
-  const inspBtn = `<div class="group"><button data-act="toggleInsp" aria-pressed="${S.insp}" title="미리 보기 (⇧⌘P)" aria-label="미리 보기">${icon('inspector')}</button></div>`;
+  // 미리 보기 단추는 두지 않음: 훑어보기(Space)를 쓴다. 미리 보기 창은 보기 메뉴와 ⇧⌘P로만 (2026-12-08)
   const search = `<label class="search ${S.search.open ? 'open' : ''}">${icon('search')}<input id="q" type="text" placeholder="이름으로 찾기" value="${esc(S.search.q)}" autocomplete="off" spellcheck="false" aria-label="디스크 전체에서 이름으로 찾기 (⌘F)">${S.search.q ? `<button class="clear" data-act="searchClear" aria-label="지우기">${icon('x', 's')}</button>` : ''}</label>`;
   const lead = S.sidebar ? '' : `${traffic()}<div class="group"><button data-act="toggleSidebar" title="사이드바 보기 (⌃⌘S)" aria-label="사이드바 보기">${icon('sidebar')}</button></div>`;
   if (S.dir === 'a') {
     const title = t.start ? '새 탭' : n ? displayName(n) : '';
-    return `<div class="toolbar">${lead}<div class="group">${navBack}${navFwd}</div><div class="tb-title ell"><b class="ell">${esc(title)}</b></div><div class="spacer"></div>${viewAt() === 'toolbar' ? viewSeg(t) : ''}${layoutBtn}${inspBtn}${search}</div>`;
+    return `<div class="toolbar">${lead}<div class="group">${navBack}${navFwd}</div><div class="tb-title ell"><b class="ell">${esc(title)}</b></div><div class="spacer"></div>${viewAt() === 'toolbar' ? viewSeg(t) : ''}${layoutBtn}${search}</div>`;
   }
   const navUp = `<button data-act="up" title="위 폴더 (⌘↑)" aria-label="위 폴더" ${n && n !== FS.home && n.parent ? '' : 'disabled'}>${icon('chevU')}</button>`;
-  return `<div class="toolbar">${lead ? `<div style="display:flex;gap:var(--sp-s);align-items:center;padding-left:var(--sp-l)">${lead}</div>` : ''}<div class="group">${navBack}${navFwd}${navUp}</div><div class="spacer"></div>${viewAt() === 'toolbar' ? viewSeg(t) : ''}${layoutBtn}${inspBtn}${search}</div>`;
+  return `<div class="toolbar">${lead ? `<div style="display:flex;gap:var(--sp-s);align-items:center;padding-left:var(--sp-l)">${lead}</div>` : ''}<div class="group">${navBack}${navFwd}${navUp}</div><div class="spacer"></div>${viewAt() === 'toolbar' ? viewSeg(t) : ''}${layoutBtn}${search}</div>`;
 }
 function renderToolbar() {
   const tb = $('#win .toolbar');
