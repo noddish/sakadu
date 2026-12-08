@@ -108,6 +108,8 @@ enum Hit {
     LayoutPick,
     /// 도구 막대의 숨김 항목 단추 (눈)
     HiddenButton,
+    /// 도구 막대의 새 폴더 단추 (지금 칸에 만든다)
+    NewFolderButton,
     SplitX,
     SplitY,
     /// 두 나눔선이 만나는 곳 (4칸 가운데, 3칸 T자): 두 선을 함께 끈다

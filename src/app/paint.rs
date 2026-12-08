@@ -134,6 +134,7 @@ impl App {
             Hit::Fwd(_) => ToolbarHover::Fwd,
             Hit::Up(_) => ToolbarHover::Up,
             Hit::LayoutPick => ToolbarHover::Layout,
+            Hit::NewFolderButton => ToolbarHover::NewFolder,
             Hit::HiddenButton => ToolbarHover::Hidden,
             Hit::SearchButton => ToolbarHover::Search,
             Hit::PalClose => ToolbarHover::SearchClose,
@@ -149,6 +150,7 @@ impl App {
                 can_back: !tab.back.is_empty(),
                 can_fwd: !tab.fwd.is_empty(),
                 can_up: can_go_up(&tab.loc),
+                can_new_folder: self.can_new_folder(p),
                 hidden_on: self.show_hidden,
                 preview_on: false,
                 search_on: self.pal_shown(),
@@ -177,6 +179,7 @@ impl App {
             // 말풍선에는 이름만 (단축키는 보이지 않는다)
             Hit::View(p) => (geom(self.pane_rect(p)?).view, "보기 방식".to_string()),
             Hit::HiddenButton => (self.toolbar().hidden, (if self.show_hidden { "숨김 항목 감추기" } else { "숨김 항목 보기" }).to_string()),
+            Hit::NewFolderButton => (self.toolbar().new_folder, "새 폴더".to_string()),
             Hit::Back(_) => (self.toolbar().back, "뒤로".to_string()),
             Hit::Fwd(_) => (self.toolbar().fwd, "앞으로".to_string()),
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),

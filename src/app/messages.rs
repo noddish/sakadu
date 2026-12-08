@@ -528,7 +528,7 @@ impl App {
             && matches!(
                 hit,
                 Hit::Rail(_) | Hit::RailAdd | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
-                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::CardExpand | Hit::CardClose | Hit::Card
+                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
@@ -578,6 +578,8 @@ impl App {
             Hit::PalClose => self.close_palette(),
             Hit::SearchField => self.pal_focus_input(),
             Hit::HiddenButton => self.toggle_hidden(),
+            // 지금 칸에 만들고 이름 상자를 연다 (Ctrl+Shift+N과 같다)
+            Hit::NewFolderButton => self.new_folder(self.active),
             Hit::CardExpand | Hit::Card => self.toggle_card_large(),
             Hit::CardClose => self.close_card(),
             Hit::PreviewPin => self.toggle_preview_pin(),

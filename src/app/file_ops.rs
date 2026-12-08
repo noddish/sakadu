@@ -79,6 +79,13 @@ impl App {
         }
     }
 
+    /// 칸 p에 새 폴더를 만들 수 있는지 (도구 막대 단추를 흐리게 할지). 알림 없이 묻기만 한다:
+    /// 흐린 단추를 눌러도 new_folder가 압축 파일 안·끊긴 폴더에서는 까닭을 알린다
+    pub(super) fn can_new_folder(&self, p: usize) -> bool {
+        let tab = self.panes[p].tab();
+        !tab.offline && tab.loc.dir().is_some_and(|d| crate::archive::archive_of(d).is_none())
+    }
+
     pub(super) fn new_folder(&mut self, p: usize) {
         if self.archive_read_only(p) || self.offline_blocked(p) {
             return;

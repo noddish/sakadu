@@ -29,7 +29,7 @@ impl App {
         // 검색이 열려 있으면 돋보기 자리가 입력 칸으로 늘어난다
         let search_w = if self.pal_shown() { SEARCH_FIELD_W } else { 0.0 };
         // 자동 미리 보기 단추는 두지 않는다: 미리 보기는 Space(훑어보기), 자동 카드는 설정에서 켠다
-        ToolbarSpec { left, right: self.caption_left() - 8.0, up: true, hidden: true, preview: false, search: true, search_w }
+        ToolbarSpec { left, right: self.caption_left() - 8.0, up: true, new_folder: true, hidden: true, preview: false, search: true, search_w }
     }
 
     pub(super) fn toolbar(&self) -> ToolbarGeom {
@@ -211,6 +211,7 @@ impl App {
                 (m.fwd, Hit::Fwd(p)),
                 (m.up, Hit::Up(p)),
                 (m.layout, Hit::LayoutPick),
+                (m.new_folder, Hit::NewFolderButton),
                 (m.hidden, Hit::HiddenButton),
                 (m.search, Hit::SearchButton),
             ];
