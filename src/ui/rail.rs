@@ -136,6 +136,8 @@ pub struct RailSpace {
     pub layout: Layout,
     /// 사용자가 고른 그림이 있다: 칸 나누기 모양은 그리지 않고 자리(rail_image_rect)를 비워 둔다. 단추판·고리·놓기 표시는 그대로 그린다
     pub custom: bool,
+    /// 고른 기본 아이콘(아이콘 글꼴 번호)이 있다: 칸 나누기 모양 대신 그린다
+    pub glyph: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,10 +183,10 @@ pub fn paint_rail_lifted(g: &impl Canvas, t: &Theme, s: &RailScene, i: usize, r:
 /// 공간 아이콘 하나
 fn paint_rail_space(g: &impl Canvas, t: &Theme, s: &RailScene, i: usize, r: R) {
     let Some(space) = s.spaces.get(i) else { return };
-    let glyph = |ink: Color| {
-        if !space.custom {
-            draw_layout_icon(g, r, space.layout, ink);
-        }
+    let glyph = |ink: Color| match space.glyph {
+        Some(code) if !space.custom => g.glyph(code, r, false, ink),
+        _ if !space.custom => draw_layout_icon(g, r, space.layout, ink),
+        _ => {}
     };
     let hovered = s.hover == RailHover::Space(i);
     let ring = R::new(r.l - RING_GAP, r.t - RING_GAP, r.r + RING_GAP, r.b + RING_GAP);
@@ -355,7 +357,7 @@ mod tests {
         let t = Theme::LIGHT;
         let purple = Color { r: 0.48, g: 0.30, b: 0.88, a: 1.0 };
         let orange = Color { r: 0.85, g: 0.45, b: 0.10, a: 1.0 };
-        let spaces = [RailSpace { color: purple, layout: Layout::TwoV, custom: false }, RailSpace { color: orange, layout: Layout::Three, custom: false }];
+        let spaces = [RailSpace { color: purple, layout: Layout::TwoV, custom: false, glyph: None }, RailSpace { color: orange, layout: Layout::Three, custom: false, glyph: None }];
         let m = left(10.0, 600.0, 2, 1, false);
         let g = Rec::default();
         paint_rail(&g, &t, &RailScene { geom: &m, spaces: &spaces, current: 1, hover: RailHover::None, drop: None });
@@ -379,7 +381,7 @@ mod tests {
         let inside = |outer: R, inner: R| outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
         for t in [Theme::LIGHT, Theme { high_contrast: true, ..Theme::LIGHT }] {
             let paint = |custom: bool, drop: Option<usize>| {
-                let spaces = [RailSpace { color, layout: Layout::Four, custom }; 2];
+                let spaces = [RailSpace { color, layout: Layout::Four, custom, glyph: None }; 2];
                 let g = Rec::default();
                 paint_rail(&g, &t, &RailScene { geom: &m, spaces: &spaces, current: 0, hover: RailHover::None, drop });
                 g
@@ -414,7 +416,7 @@ mod tests {
     fn what_is_hit_is_what_is_drawn() {
         let t = Theme::LIGHT;
         let color = Color { r: 0.48, g: 0.30, b: 0.88, a: 1.0 };
-        let spaces = [RailSpace { color, layout: Layout::One, custom: false }; 3];
+        let spaces = [RailSpace { color, layout: Layout::One, custom: false, glyph: None }; 3];
         for side in RailSide::ALL {
             let m = placed(side, 900.0, 600.0, 3, 1);
             // 설정 단추판은 마우스를 올렸을 때만 그려진다

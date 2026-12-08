@@ -894,6 +894,10 @@ impl App {
     }
 
     pub(super) fn on_places(&mut self, places: Places) {
+        // 사용자 폴더는 탐색기처럼 Windows가 보여 주는 이름으로 (탭 제목과 경로 줄의 "Downloads" → "다운로드").
+        // 이름은 뒤에서 읽은 것을 쓴다: 네트워크로 옮겨 둔 문서 폴더가 느리면 화면 스레드에서 읽다가 시작이 멈춘다
+        crate::pane::set_known_names(places.known.iter().map(|(_, d)| (d.path.clone(), d.name.clone())));
+        self.update_title();
         self.places = places;
         self.places_busy = false;
         if std::mem::take(&mut self.places_again) {
@@ -943,11 +947,12 @@ impl App {
             .map(|(i, w)| {
                 // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 칸 나누기 모양)
                 let custom = self.ws_icons.contains_key(&w.icon);
+                let glyph = sakadu::ws_icon::builtin(&w.icon);
                 // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
                 if i == current {
-                    RailSpace { color: t.accent, layout: self.layout, custom }
+                    RailSpace { color: t.accent, layout: self.layout, custom, glyph }
                 } else {
-                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom }
+                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom, glyph }
                 }
             })
             .collect();

@@ -394,19 +394,43 @@ pub fn columns(list: R, w: [f32; 3]) -> Cols {
 
 /// 가로 스크롤(wide)일 때 이름 열에 남기는 폭: 이보다 좁아지면 열을 숨기지 않고 옆으로 넘긴다
 pub const NAME_SCROLL_MIN: f32 = 200.0;
-/// 가로 스크롤일 때 내용의 가장 좁은 폭 (columns가 유형 열까지 다 보이는 폭)
-const WIDE_MIN: f32 = 600.0;
 /// 가로 스크롤 막대의 두께
 pub const HBAR_H: f32 = 8.0;
 
+/// 가로 스크롤(wide)에서 이 칸에 지금 적용할 열 폭: 넘치기 전에 유형 열을 먼저 줄인다 (COL_FIT_MIN까지).
+/// 유형은 아이콘·확장자로도 알 수 있지만 크기는 끝이 잘리면 단위를 잃어 틀린 값으로 읽힌다 ("66 B" → "66").
+/// 정해 둔 폭은 건드리지 않으므로 칸을 넓히면 그대로 돌아온다
+pub fn wide_fit(list: R, w: [f32; 3], wide: bool) -> [f32; 3] {
+    let over = SP_M + NAME_SCROLL_MIN + w.iter().sum::<f32>() + LIST_R_INSET - list.w();
+    if !wide || over <= 0.0 {
+        return w;
+    }
+    [w[0], (w[1] - over).max(COL_FIT_MIN.min(w[1])), w[2]]
+}
+
 /// 자세히 보기를 가로로 넘겨야 할 때 내용 전체 폭. wide가 아니거나(좁으면 열을 숨긴다) 다 들어가면 None.
-/// w는 지금 쓰는 열 폭(날짜, 유형, 크기)
+/// w는 지금 쓰는 열 폭(날짜, 유형, 크기). 유형 열을 끝까지 줄여도(wide_fit) 모자랄 때만 넘긴다
 pub fn details_overflow(list: R, w: [f32; 3], wide: bool) -> Option<f32> {
     if !wide {
         return None;
     }
-    let need = (SP_M + NAME_SCROLL_MIN + w.iter().sum::<f32>() + LIST_R_INSET).max(WIDE_MIN);
+    let need = SP_M + NAME_SCROLL_MIN + wide_fit(list, w, true).iter().sum::<f32>() + LIST_R_INSET;
     (need > list.w() + 0.5).then_some(need)
+}
+
+/// 자세히 보기의 열 자리 (머리글·줄·열 경계 끌기가 모두 이 결과를 쓴다). 가로 스크롤(wide)이면 열을 숨기지 않고
+/// wide_fit 폭으로 넓은 자리(details_list)에 놓고, 아니면 columns(좁으면 숨긴다)
+pub fn details_cols(list: R, w: [f32; 3], wide: bool, hscroll: f32) -> Cols {
+    if !wide {
+        return columns(list, w);
+    }
+    let fit = wide_fit(list, w, true);
+    let dl = details_list(list, w, true, hscroll);
+    let right = dl.r - LIST_R_INSET;
+    let size = (right - fit[2], right);
+    let kind = (size.0 - fit[1], size.0);
+    let modified = (kind.0 - fit[0], kind.0);
+    Cols { name: (dl.l + SP_M, modified.0.max(dl.l + SP_M)), modified: Some(modified), kind: Some(kind), size: Some(size) }
 }
 
 /// 자세히 보기의 열과 줄을 놓을 자리. 넘치면 내용 폭만큼 넓은 자리를 hscroll만큼 왼쪽으로 민 것 (그리기는 list로 자른다),
@@ -514,7 +538,8 @@ pub fn drop_index(trs: &[R], x: f32) -> usize {
 /// 탭 칩의 이름에 맞춘 폭: 글자 + 양쪽 안쪽 여백 12 (+ 탭이 여럿이면 닫기 단추 자리 20). 그리기(paint_pane_head)의 글자 자리와 같다.
 /// 위로는 막지 않는다: 긴 이름도 자리가 있으면 다 보이고, 모자랄 때 tab_rects가 줄인다
 pub fn tab_natural_w(text_w: f32, tabs: usize) -> f32 {
-    (text_w + SP_M * 2.0 + if tabs > 1 { 20.0 } else { 0.0 }).max(52.0)
+    // 잰 폭 그대로면 소수점 오차로 이름이 다 들어가는데도 "새…"처럼 줄여진다 (150% 같은 배율에서 잦다): 올림하고 1을 더 둔다
+    (text_w.ceil() + 1.0 + SP_M * 2.0 + if tabs > 1 { 20.0 } else { 0.0 }).max(52.0)
 }
 
 /// 탭 칩 안 오른쪽 끝의 닫기 단추
@@ -716,10 +741,15 @@ pub fn icon_name_rect(it: R) -> R {
 
 /// 목록의 줄 vi에서 파일 이름 글자의 자리 (그리기와 같은 자리). 큰 아이콘 보기(그림 아래 두 줄)는 None
 pub fn name_rect(list: R, view: ViewMode, cols: [f32; 3], vi: usize, scroll: f32) -> Option<R> {
+    name_rect_at(list, view, columns(list, cols).name, vi, scroll)
+}
+
+/// name_rect와 같되 이름 열의 범위를 받는다 (가로 스크롤의 details_cols처럼 columns와 다르게 놓인 열)
+pub fn name_rect_at(list: R, view: ViewMode, name: (f32, f32), vi: usize, scroll: f32) -> Option<R> {
     let grid = Grid::of(list, view);
     let it = grid.item(vi, scroll);
     match grid.cell {
-        CellKind::Row => Some(row_name_rect(columns(list, cols).name, it)),
+        CellKind::Row => Some(row_name_rect(name, it)),
         CellKind::Icon => Some(icon_name_rect(it)),
         CellKind::Tile(_) => None,
     }
@@ -731,6 +761,11 @@ pub const NAME_FIT_SLACK: f32 = 1.0;
 /// 목록의 줄 vi에서 이름을 고치는 상자의 자리 (paint_pane_list가 이름 상자를 그리는 자리와 같다).
 /// 그 줄이 목록 안에 다 보이지 않으면 None
 pub fn name_edit_rect(list: R, view: ViewMode, cols: [f32; 3], vi: usize, scroll: f32) -> Option<R> {
+    name_edit_rect_at(list, view, columns(list, cols).name, vi, scroll)
+}
+
+/// name_edit_rect와 같되 이름 열의 범위를 받는다 (name_rect_at과 같은 까닭)
+pub fn name_edit_rect_at(list: R, view: ViewMode, name: (f32, f32), vi: usize, scroll: f32) -> Option<R> {
     let grid = Grid::of(list, view);
     let it = grid.item(vi, scroll);
     // 그림 아래 이름 자리: 이름 줄만 보이면 된다. 칸 전체(아주 큰 아이콘은 300px 넘음)가 보이기를 바라면
@@ -747,10 +782,7 @@ pub fn name_edit_rect(list: R, view: ViewMode, cols: [f32; 3], vi: usize, scroll
     Some(match grid.cell {
         CellKind::Tile(_) => return None, // 위에서 다뤘다
         CellKind::Icon => R::new(it.l + ICON_LABEL_L - SP_XS, it.t + SP_HAIR, it.r - SP_S, it.b - SP_HAIR),
-        CellKind::Row => {
-            let name = columns(list, cols).name;
-            R::new(name.0 + ROW_LABEL_L - SP_XS, it.t + SP_HAIR, name.1 - SP_XS, it.b - SP_HAIR)
-        }
+        CellKind::Row => R::new(name.0 + ROW_LABEL_L - SP_XS, it.t + SP_HAIR, name.1 - SP_XS, it.b - SP_HAIR),
     })
 }
 
@@ -793,13 +825,15 @@ pub struct Crumb {
 
 /// 경로 표시줄 조각. 공간이 모자라면 앞쪽을 "…"로 접는다. root는 맨 앞 조각 이름 (Windows "내 PC", 맥은 없음)
 pub fn crumbs(gfx: &impl Canvas, area: R, loc: &Location, root: Option<&str>) -> Vec<Crumb> {
-    // 시작 화면은 "새 탭" 한 조각
+    // 시작 화면은 조각이 없다: 탭에 이미 "새 탭"이라고 적혀 있고 바로 아래에 화면의 제목이 있다
     let mut items = match loc {
-        Location::Start => vec![(loc.title(), Location::Start)],
+        Location::Start => Vec::new(),
         _ => root.map(|r| vec![(r.to_string(), Location::Computer)]).unwrap_or_default(),
     };
     if let Location::Dir(path) = loc {
         for (label, full) in util::segments(path) {
+            // 운영 체제가 다른 이름으로 보여 주는 폴더는 그 이름으로 ("Downloads" → "다운로드")
+            let label = crate::pane::known_name(&full).unwrap_or(label);
             items.push((label, Location::Dir(full)));
         }
     }
@@ -945,8 +979,9 @@ mod tests {
     fn narrow_details_scroll_sideways_and_keep_all_columns() {
         let w = [140.0, 120.0, 80.0];
         let list = R::new(100.0, 50.0, 400.0, 500.0);
-        let need = SP_M + NAME_SCROLL_MIN + 340.0 + LIST_R_INSET;
-        assert_eq!(details_overflow(list, w, true), Some(need.max(600.0)));
+        // 유형 열(120)이 최소 폭까지 줄어든 뒤에도 모자라야 넘친다
+        let need = SP_M + NAME_SCROLL_MIN + 140.0 + COL_FIT_MIN + 80.0 + LIST_R_INSET;
+        assert_eq!(details_overflow(list, w, true), Some(need));
         assert_eq!(details_overflow(list, w, false), None);
         assert_eq!(details_list(list, w, false, 50.0), list);
         // 넓은 칸은 넘치지 않는다
@@ -954,16 +989,17 @@ mod tests {
         assert_eq!((details_overflow(big, w, true), max_hscroll(big, w, true), hbar(big, w, true, 0.0)), (None, 0.0, None));
 
         let max = max_hscroll(list, w, true);
-        assert!((max - (need.max(600.0) - list.w())).abs() < 0.01);
+        assert!((max - (need - list.w())).abs() < 0.01);
         let at0 = details_list(list, w, true, 0.0);
         assert_eq!((at0.l, at0.t, at0.b), (list.l, list.t, list.b));
         // 끝까지 밀면 오른쪽 끝이 칸 끝과 맞고, 그 너머로는 밀리지 않는다
         let end = details_list(list, w, true, max + 500.0);
         assert!((end.r - list.r).abs() < 0.01 && end.w() > list.w());
         // 넓은 자리에서는 열이 숨지 않고 이름 열도 최소 폭을 지킨다
-        let c = columns(at0, w);
+        let c = details_cols(list, w, true, 0.0);
         assert!(c.resizable().iter().all(Option::is_some));
         assert!(c.name.1 - c.name.0 >= NAME_COL_MIN);
+        assert_eq!(c.name.0, at0.l + SP_M);
 
         // 막대: 목록 아래 여백에, 손잡이는 처음엔 왼쪽 끝, 끝까지 밀면 오른쪽 끝
         let (track, t0) = hbar(list, w, true, 0.0).unwrap();
@@ -971,6 +1007,40 @@ mod tests {
         assert_eq!(t0.l, track.l);
         let (_, t1) = hbar(list, w, true, max).unwrap();
         assert!((t1.r - track.r).abs() < 0.01 && t1.w() < track.w());
+    }
+
+    /// 칸이 좁아지면 옆으로 넘기기 전에 유형 열부터 줄인다: 크기·날짜 열은 정해 둔 폭 그대로 다 보인다
+    #[test]
+    fn narrow_details_shrink_the_type_column_before_scrolling() {
+        let w = [140.0, 120.0, 80.0];
+        let full = SP_M + NAME_SCROLL_MIN + 340.0 + LIST_R_INSET;
+        let at = |width: f32| R::new(100.0, 50.0, 100.0 + width, 500.0);
+        let wd = |c: Option<(f32, f32)>| c.map(|(l, r)| r - l).unwrap();
+
+        // 넉넉하면 정해 둔 폭 그대로
+        assert_eq!(wide_fit(at(full), w, true), w);
+        // 18만큼 모자라면 유형 열만 18 줄고, 넘치지 않으며, 크기 열은 오른쪽 끝에 온전히 있다
+        let list = at(full - 18.0);
+        assert_eq!(details_overflow(list, w, true), None);
+        let c = details_cols(list, w, true, 0.0);
+        assert!((wd(c.kind) - 102.0).abs() < 0.01 && (wd(c.size) - 80.0).abs() < 0.01 && (wd(c.modified) - 140.0).abs() < 0.01);
+        assert!((c.size.unwrap().1 - (list.r - LIST_R_INSET)).abs() < 0.01);
+        assert!((c.name.1 - c.name.0 - NAME_SCROLL_MIN).abs() < 0.01);
+
+        // 유형 열은 최소 폭 아래로는 줄지 않고, 그때부터 옆으로 넘긴다. 넘긴 뒤에도 세 열이 다 있다
+        let min = full - (120.0 - COL_FIT_MIN);
+        assert_eq!(details_overflow(at(min), w, true), None);
+        assert_eq!(wide_fit(at(min - 50.0), w, true), [140.0, COL_FIT_MIN, 80.0]);
+        assert_eq!(details_overflow(at(min - 50.0), w, true), Some(min));
+        let c = details_cols(at(min - 50.0), w, true, 0.0);
+        assert!(c.resizable().iter().all(Option::is_some) && (wd(c.size) - 80.0).abs() < 0.01);
+
+        // 이미 최소보다 좁게 정해 둔 유형 열은 더 넓히지 않는다
+        assert_eq!(wide_fit(at(300.0), [140.0, 40.0, 80.0], true), [140.0, 40.0, 80.0]);
+        // 설정을 끄면 예전처럼 열을 숨긴다
+        assert_eq!(wide_fit(at(300.0), w, false), w);
+        let (a, b) = (details_cols(at(300.0), w, false, 0.0), columns(at(300.0), w));
+        assert_eq!((a.name, a.resizable()), (b.name, b.resizable()));
     }
 
     /// 넓혀 둔 열 폭이 칸보다 커도 이름 열과 겹치지 않는다: 줄이거나 숨기고, 칸을 다시 넓히면 정해 둔 폭 그대로 돌아온다
@@ -1011,7 +1081,7 @@ mod tests {
     fn a_single_tab_uses_the_room_it_has() {
         let strip = R::new(8.0, 8.0, 308.0, 36.0);
         let long = tab_natural_w(230.0, 1);
-        assert_eq!(long, 254.0, "no upper limit on the natural width");
+        assert_eq!(long, 255.0, "no upper limit on the natural width (text, 1 of slack, padding)");
         assert_eq!(tab_rects(strip, &[long], 0)[0].w(), long, "fits: shown whole");
         // 자리가 모자라면 남는 폭을 다 쓴다 (예전에는 없는 이웃 탭 몫 66을 빼고 줄였다)
         let narrow = R::new(8.0, 8.0, 208.0, 36.0);

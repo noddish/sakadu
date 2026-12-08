@@ -323,7 +323,7 @@ impl App {
                         None => Hit::Pane(p),
                     };
                 }
-                let cols = columns(self.dlist(p, g.list), self.cols(p));
+                let cols = self.dcols(p, g.list);
                 for (ci, c) in cols.resizable().iter().enumerate() {
                     if let Some((l, _)) = c {
                         if (x - l).abs() <= 4.0 {

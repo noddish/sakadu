@@ -211,12 +211,13 @@ impl App {
         let pane = &self.panes[p];
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
-        let list = self.dlist(p, geom(self.pane_rect(p)?).list);
-        let cols = self.cols(p);
-        let nr = name_rect(list, pane.view, cols, vi, tab.scroll)?;
+        let raw = geom(self.pane_rect(p)?).list;
+        let list = self.dlist(p, raw);
+        let cols = self.dcols(p, raw);
+        let nr = name_rect_at(list, pane.view, cols.name, vi, tab.scroll)?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
-        let size_cell = if pane.view == ViewMode::Details { columns(list, cols).size.map(|c| size_text_rect(c, nr.t)) } else { None };
+        let size_cell = if pane.view == ViewMode::Details { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
         row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))
     }
 

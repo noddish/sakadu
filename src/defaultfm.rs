@@ -21,13 +21,13 @@ pub(crate) fn set(path: &str, name: &str, data: &str) -> Result<(), String> {
         let mut key = HKEY::default();
         let r = RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None);
         if r != ERROR_SUCCESS {
-            return Err(format!("{path}: {r:?}"));
+            return Err(format!("{path}: {}", sakadu::errtext::win32(r.0)));
         }
         let w = wide(data);
         let bytes = std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2);
         let r = RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(bytes));
         let _ = RegCloseKey(key);
-        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{path}\\{name}: {r:?}")) }
+        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{path}\\{name}: {}", sakadu::errtext::win32(r.0))) }
     }
 }
 
@@ -112,7 +112,7 @@ pub fn install_copy_in_use() -> bool {
 
 /// 설치 위치의 사본을 지금 실행한 버전으로 맞춘다. 사본을 쓰는 설정이 꺼져 있거나 이미 같으면 그대로 두고 false
 pub fn sync_install_copy() -> Result<bool, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
     if !install_copy_in_use() {
         return Ok(false);
     }
@@ -148,18 +148,18 @@ fn copy_helper(me: &Path, target: &Path) {
 /// 옆에 다 복사한 뒤 바꿔 넣어서, 도중에 실패해도 등록된 파일이 반쯤 쓰인 채로 남지 않는다
 pub fn copy_self() -> Result<PathBuf, String> {
     let target = install_path();
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
     if same_build(&me, &target) {
         copy_helper(&me, &target);
         return Ok(target);
     }
     if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {}", dir.display(), sakadu::errtext::io(&e)))?;
     }
     let new = target.with_extension("new.exe");
     if let Err(e) = std::fs::copy(&me, &new) {
         let _ = std::fs::remove_file(&new);
-        return Err(format!("{}: {e}", new.display()));
+        return Err(format!("{}: {}", new.display(), sakadu::errtext::io(&e)));
     }
     // 백신 검사나 방금 끝난 이전 프로세스 때문에 잠깐 잠겨 있을 수 있어 몇 번 다시 해 본다
     let mut tries = 0;
@@ -177,7 +177,7 @@ pub fn copy_self() -> Result<PathBuf, String> {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&new);
-                return Err(format!("{}: {e}", target.display()));
+                return Err(format!("{}: {}", target.display(), sakadu::errtext::io(&e)));
             }
         }
     }

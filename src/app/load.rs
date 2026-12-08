@@ -224,7 +224,7 @@ impl App {
             0 => self.load_at(p, t, true),
             1223 => {}
             e => {
-                let msg = windows::core::Error::from_hresult(windows::Win32::Foundation::WIN32_ERROR(e).to_hresult()).message();
+                let msg = sakadu::errtext::win32(e);
                 self.flash(p, format!("연결하지 못했어요 · {msg}"));
             }
         }
