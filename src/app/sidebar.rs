@@ -663,12 +663,11 @@ impl App {
     }
 
     /// 사이드바 줄을 누르거나 Enter로 연다 (#97). 폴더가 이미 보이는 칸의 탭에 열려 있으면(설정) 새로 열지 않고 그 탭으로 가고,
-    /// 아니면 설정에 따라 새 탭이나 지금 탭에서 연다. Ctrl을 누르고 있으면 반대로. 가운데 클릭과 메뉴의 '새 탭에서 열기'는 여기를 거치지 않는다
+    /// 아니면 설정에 따라 새 탭이나 지금 탭에서 연다. Ctrl을 누르고 있으면 반대로. 가운데 클릭과 메뉴의 '새 탭에서 열기'는 여기를 거치지 않는다.
+    /// 파일·그룹 줄은 예전대로: 파일은 실행하고 Ctrl+클릭은 담은 폴더를 새 탭에 열어 고른다 (open_favorite의 new_tab), 그룹은 접고 펼친다
     pub(super) fn side_click_open(&mut self, s: Side, ctrl: bool) {
-        if self.look.reuse_tab
-            && let Some(loc) = self.side_target(s)
-            && self.focus_open_tab(&loc)
-        {
+        let Some(loc) = self.side_target(s) else { return self.side_open(s, ctrl) };
+        if self.look.reuse_tab && self.focus_open_tab(&loc) {
             self.fav_blur();
             self.close_peek();
             return;
