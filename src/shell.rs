@@ -1590,8 +1590,17 @@ mod tests {
         assert!((4..=12).contains(&labels.len()), "{labels:?}");
         assert_eq!(labels.first(), Some(&"모든 공간에 추가"));
         assert_eq!(labels.last(), Some(&MORE_LABEL));
-        for l in ["잘라내기", "복사", "삭제", "이름 바꾸기", "속성"] {
-            assert!(labels.contains(&l), "{l} stays on top: {labels:?}");
+        // 맨 위에 남는 줄은 동사 이름으로 본다 (줄의 글은 Windows 표시 언어에 따라 다르다)
+        let verbs: Vec<String> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(id, _) if (MENU_FIRST..=MENU_LAST).contains(id) => Some(menu.verb(*id - MENU_FIRST)),
+                _ => None,
+            })
+            .collect();
+        for v in ["cut", "copy", "delete", "rename", "properties"] {
+            assert!(verbs.iter().any(|x| x == v), "{v} stays on top: {verbs:?} {labels:?}");
         }
         let Some(Entry::Sub(_, more)) = menu.entries.last() else { panic!("the last line is the 'more' submenu") };
         assert!(matches!(more.last(), Some(Entry::Item(MENU_NATIVE, l)) if l.label == "Windows 메뉴로 보기"));

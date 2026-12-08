@@ -894,6 +894,10 @@ impl App {
     }
 
     pub(super) fn on_places(&mut self, places: Places) {
+        // 사용자 폴더는 탐색기처럼 Windows가 보여 주는 이름으로 (탭 제목과 경로 줄의 "Downloads" → "다운로드").
+        // 이름은 뒤에서 읽은 것을 쓴다: 네트워크로 옮겨 둔 문서 폴더가 느리면 화면 스레드에서 읽다가 시작이 멈춘다
+        crate::pane::set_known_names(places.known.iter().map(|(_, d)| (d.path.clone(), d.name.clone())));
+        self.update_title();
         self.places = places;
         self.places_busy = false;
         if std::mem::take(&mut self.places_again) {
