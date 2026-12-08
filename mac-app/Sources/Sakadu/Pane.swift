@@ -776,6 +776,21 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
         dragItem(row: row)
     }
 
+    /// 끄는 동안 따라다니는 그림. 맥 기본값(줄 전체 너비)은 놓을 폴더의 이름을 가린다:
+    /// 아이콘과 이름만 담은 작은 조각을 포인터 오른쪽 아래에 두어, 포인터가 가리키는 줄이 통째로 보이게 한다
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+        guard let l = tab.listing, let win = tableView.window else { return }
+        let rows = Array(rowIndexes)
+        let at = tableView.convert(win.convertPoint(fromScreen: screenPoint), from: nil)
+        let look = tableView.effectiveAppearance
+        session.draggingFormation = .none  // 맥이 조각을 포인터 밑으로 다시 모으지 않게
+        session.enumerateDraggingItems(options: [], for: tableView, classes: [NSURL.self], searchOptions: [:]) { drag, i, _ in
+            guard i < rows.count, rows[i] < l.count else { return }
+            let chip = DragChip.image(l[rows[i]], appearance: look)
+            drag.setDraggingFrame(DragChip.frame(size: chip.size, pointer: at, index: i), contents: chip)
+        }
+    }
+
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
         // 폴더 줄 위가 아니면 줄 사이가 아니라 목록 전체(지금 폴더)에 놓는다
         let onFolder = dropOperation == .on && (tab.listing.map { row < $0.count && $0[row].isFolder } ?? false)
@@ -896,5 +911,41 @@ final class ViewStopController: NSViewController {
         slider.toolTip = s.name
         slider.setAccessibilityValueDescription(s.name)
         onChange(s)
+    }
+}
+
+/// 목록에서 끌 때 포인터를 따라다니는 작은 조각 (아이콘 + 이름)
+enum DragChip {
+    static let maxWidth: CGFloat = 240
+    /// 포인터에서 조각까지: 오른쪽 아래. 한 줄 높이만큼 내려, 포인터가 줄의 어디에 있어도 그 줄을 덮지 않는다
+    static let offset = NSPoint(x: Tok.spM, y: Tok.rowMac)
+    /// 여러 개를 끌면 조금씩 어긋나게 겹쳐 쌓는다 (넷째부터는 셋째 뒤에 숨는다. 개수는 맥이 붙이는 숫자가 알린다)
+    static let step: CGFloat = 4
+
+    /// 뒤집힌 좌표(목록)에서 i번째 조각의 자리
+    static func frame(size: NSSize, pointer: NSPoint, index i: Int) -> NSRect {
+        let d = CGFloat(min(i, 2)) * step
+        return NSRect(x: pointer.x + offset.x + d, y: pointer.y + offset.y + d, width: size.width, height: size.height)
+    }
+
+    static func image(_ item: FileItem, appearance: NSAppearance) -> NSImage {
+        let name = NSAttributedString(string: item.name, attributes: TypeStyle.body.attrs(Pal.text))
+        let pad = Tok.spS, gap = Tok.spS - Tok.spHair
+        let textW = min(ceil(name.size().width), maxWidth - pad * 2 - Tok.icon - gap)
+        let size = NSSize(width: pad + Tok.icon + gap + textW + pad, height: Tok.rowMac)
+        let icon = Kinds.icon(item)
+        return NSImage(size: size, flipped: false) { rect in
+            appearance.performAsCurrentDrawingAppearance {
+                let box = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: Tok.rRow, yRadius: Tok.rRow)
+                Pal.pane.setFill()
+                box.fill()
+                Pal.sepStrong.setStroke()
+                box.stroke()
+                icon.draw(in: NSRect(x: pad, y: (rect.height - Tok.icon) / 2, width: Tok.icon, height: Tok.icon))
+                let h = ceil(name.size().height)
+                name.draw(with: NSRect(x: pad + Tok.icon + gap, y: (rect.height - h) / 2, width: textW, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            }
+            return true
+        }
     }
 }

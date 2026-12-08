@@ -578,6 +578,13 @@ extension SelfTest {
         let workRow = names.firstIndex(of: "업무")
         check("끌어 놓기: 줄을 끌 수 있고, 폴더 줄 위는 그 폴더·그 밖은 지금 폴더",
               p.dragItem(row: 0) != nil && workRow.map { p.dropFolder(onRow: $0) == work } == true && p.dropFolder(onRow: nil) == demo)
+        // 끄는 그림은 줄 전체가 아니라 작은 조각이고, 포인터에서 한 줄 아래에 있어 가리키는 줄을 덮지 않는다
+        if let l = p.tab.listing, l.count > 0 {
+            let chip = DragChip.image(l[0], appearance: p.view.effectiveAppearance).size
+            let spot = DragChip.frame(size: chip, pointer: NSPoint(x: 100, y: 100), index: 0)
+            check("끌어 놓기: 끄는 그림은 작은 조각이고 포인터가 가리키는 줄을 덮지 않음",
+                  chip.width <= DragChip.maxWidth && chip.height == Tok.rowMac && spot.minX > 100 && spot.minY >= 100 + Tok.rowMac)
+        }
         func settle(_ ok: () -> Bool) async -> Bool {
             for _ in 0..<30 {
                 if FileDesk.shared.busy == 0 && ok() { return true }
