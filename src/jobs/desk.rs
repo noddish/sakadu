@@ -42,13 +42,36 @@ impl Outcome {
 #[derive(Debug, Default)]
 pub struct Desk {
     undos: std::collections::VecDeque<Record>,
+    /// 되돌린 일들: 다시 실행할 수 있다 (가장 나중에 되돌린 것부터). 새 일을 하면 비운다
+    redos: Vec<Redo>,
 }
 
-/// 되돌리기 기록 하나: 되돌릴 것과, 메뉴에 붙일 그 일의 이름 ("복제 실행 취소")
+/// 되돌리기 기록 하나: 되돌릴 것, 메뉴에 붙일 그 일의 이름 ("복제 실행 취소"), 되돌린 뒤 다시 하는 법
 #[derive(Debug)]
 struct Record {
     undo: Undo,
     name: &'static str,
+    again: Again,
+}
+
+/// 되돌린 일 하나: 다시 하는 법과 메뉴에 붙일 이름 ("복제 다시 실행")
+#[derive(Debug)]
+struct Redo {
+    again: Again,
+    name: &'static str,
+}
+
+/// 되돌린 일을 다시 하는 법: 그때 맡은 일을 그대로 다시 한다. 파일 번호는 적어 두지 않고 다시 할 때 그 이름의 것을 읽는다:
+/// 되돌리고 다시 하는 사이에 번호가 바뀌는 일이 있다 (되돌려 휴지통에 간 폴더를 다시 만들면 새 폴더다).
+/// 다시 실행은 되돌린 바로 뒤에만 할 수 있어 (새 일을 하면 기록을 비운다) 그 이름의 것이 그때 그 항목이다
+#[derive(Debug, Clone, PartialEq)]
+enum Again {
+    NewFolder { dir: String },
+    Rename { dir: String, from: String, to: String },
+    /// dir 안의 이름들을 휴지통으로
+    Trash { dir: String, names: Vec<String> },
+    /// 전체 경로들을 dir로 복사하거나 옮긴다 (dup이면 복제)
+    Put { dir: String, srcs: Vec<String>, how: Paste, dup: bool },
 }
 
 fn why(fail: Fail) -> String {
@@ -74,12 +97,50 @@ impl Desk {
         self.undos.back().map(|r| r.name)
     }
 
-    /// 한 일을 되돌리기 기록에 남긴다 (넘치면 가장 오래된 것부터 잊는다)
-    fn remember(&mut self, undo: Undo, name: &'static str) {
-        self.undos.push_back(Record { undo, name });
+    /// 다시 실행할 것이 있는지 (되돌린 바로 뒤에만 있다)
+    pub fn can_redo(&self) -> bool {
+        !self.redos.is_empty()
+    }
+
+    /// 다음에 다시 실행할 일의 이름 (메뉴에 붙인다: "휴지통으로 이동 다시 실행"). 없으면 None
+    pub fn redo_name(&self) -> Option<&'static str> {
+        self.redos.last().map(|r| r.name)
+    }
+
+    /// 한 일을 되돌리기 기록에 남긴다 (넘치면 가장 오래된 것부터 잊는다). 새 일을 했으니 다시 실행할 것은 비운다
+    fn remember(&mut self, undo: Undo, name: &'static str, again: Again) {
+        self.redos.clear();
+        self.undos.push_back(Record { undo, name, again });
         if self.undos.len() > UNDO_MAX {
             self.undos.pop_front();
         }
+    }
+
+    /// 가장 나중에 되돌린 일을 다시 한다: 그때 맡은 일을 그대로 다시 하고, 다시 되돌릴 수 있다.
+    /// 하나도 하지 못했으면 남은 다시 실행 기록도 버린다 (그 일 위에 쌓인 것들이다)
+    pub fn redo(&mut self) -> Outcome {
+        let mut rest = std::mem::take(&mut self.redos);
+        let Some(Redo { again, .. }) = rest.pop() else { return Outcome::note("다시 실행할 작업이 없어요") };
+        let before = self.undos.len();
+        let out = match again {
+            // 다시 만든 폴더는 고르기만 한다 (이름 고치기를 다시 시작하지 않는다)
+            Again::NewFolder { dir } => Outcome { rename: None, ..self.new_folder(&dir) },
+            Again::Rename { dir, from, to } => match fileops::inode(&util::join(&dir, &from)) {
+                // 숨김 파일 이름 규칙은 처음 할 때 이미 봤다
+                Ok(id) => self.rename(&dir, &from, &to, id, true),
+                Err(_) => Outcome::fail(format!("이름을 바꾸지 못했어요: {}", why(Fail::Changed))),
+            },
+            Again::Trash { dir, names } => {
+                let items = names.into_iter().filter_map(|n| fileops::inode(&util::join(&dir, &n)).ok().map(|id| (n, id))).collect::<Vec<_>>();
+                if items.is_empty() { Outcome::fail(format!("휴지통으로 옮기지 못했어요: {}", why(Fail::Changed))) } else { self.trash(&dir, items) }
+            }
+            Again::Put { dir, srcs, how, dup } => self.put(&dir, srcs.into_iter().map(|s| (s, 0)).collect(), how, dup),
+        };
+        // 한 것이 있으면 (기록이 하나 늘었다) 남은 것을 이어서 다시 실행할 수 있다
+        if self.undos.len() > before || (self.undos.len() == UNDO_MAX && !out.failed) {
+            self.redos = rest;
+        }
+        out
     }
 
     /// dir 안에 새 폴더를 만든다 ("새 폴더", 있으면 번호). 만든 폴더를 고르고 이름 고치기를 시작한다
@@ -88,7 +149,7 @@ impl Desk {
             Ok(Done::NewFolder { name, file_id }) => {
                 if file_id != 0 {
                     let undo = Undo::NewFolder { dir: dir.to_string(), name: name.clone(), file_id };
-                    self.remember(undo, "새 폴더");
+                    self.remember(undo, "새 폴더", Again::NewFolder { dir: dir.to_string() });
                 }
                 // 번호를 읽지 못하면 이름 고치기를 시작하지 않는다 (고친 이름이 그 폴더인지 알 수 없다)
                 let rename = (file_id != 0).then(|| name.clone());
@@ -110,7 +171,8 @@ impl Desk {
         }
         match run(&Job::Rename { dir: dir.to_string(), from: from.to_string(), to: to.to_string(), file_id }) {
             Ok(_) => {
-                self.remember(Undo::Rename { dir: dir.to_string(), from: from.to_string(), to: to.to_string(), file_id }, "이름 바꾸기");
+                let again = Again::Rename { dir: dir.to_string(), from: from.to_string(), to: to.to_string() };
+                self.remember(Undo::Rename { dir: dir.to_string(), from: from.to_string(), to: to.to_string(), file_id }, "이름 바꾸기", again);
                 Outcome { select: vec![to.to_string()], ..Outcome::default() }
             }
             Err(Fail::Exists) => Outcome { note: Some("같은 이름이 이미 있어요".to_string()), select: vec![from.to_string()], rename: None, failed: true },
@@ -133,7 +195,9 @@ impl Desk {
                 };
                 let some_failed = !failed.is_empty();
                 if !moved.is_empty() {
-                    self.remember(Undo::Trash { dir: dir.to_string(), items: moved }, "휴지통으로 이동");
+                    // 다시 할 때는 보낸 것만 다시 보낸다
+                    let again = Again::Trash { dir: dir.to_string(), names: moved.iter().map(|t| t.name.clone()).collect() };
+                    self.remember(Undo::Trash { dir: dir.to_string(), items: moved }, "휴지통으로 이동", again);
                 }
                 Outcome { failed: some_failed, ..Outcome::note(note) }
             }
@@ -168,12 +232,18 @@ impl Desk {
         // 원본을 휴지통으로 보내지 못한 것은 복사한 것이다 (원래 전체 경로, 까닭)
         let (mut moved, mut crossed, mut copied, mut kept) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut made, mut failed, mut renamed) = (Vec::new(), Vec::new(), 0);
+        // 다시 할 때는 한 것만 다시 한다
+        let mut did = Vec::new();
         for (src, file_id) in items {
             let job = match how {
                 Paste::Copy => Job::Copy { src: src.clone(), dir: dir.to_string(), file_id },
                 Paste::Move => Job::Move { src: src.clone(), dir: dir.to_string(), file_id, or_copy: false },
             };
-            match run(&job) {
+            let result = run(&job);
+            if matches!(result, Ok(Done::Copied { .. } | Done::Moved { .. } | Done::Crossed { .. })) {
+                did.push(src.clone());
+            }
+            match result {
                 Ok(Done::Copied { name, file_id, renamed: r }) => {
                     renamed += usize::from(r);
                     copied.push((name.clone(), file_id));
@@ -234,14 +304,14 @@ impl Desk {
         let undo = if records.len() > 1 { Some(Undo::Group(records)) } else { records.pop() };
         if let Some(undo) = undo {
             let name = if dup { "복제" } else { undo.action() };
-            self.remember(undo, name);
+            self.remember(undo, name, Again::Put { dir: dir.to_string(), srcs: did, how, dup });
         }
         Outcome { note: Some(note), select: made, rename: None, failed: !failed.is_empty() || !kept.is_empty() }
     }
 
     /// 가장 나중에 한 작업을 되돌린다. 되돌리지 못한 것은 그 까닭을 알린다
     pub fn undo(&mut self) -> Outcome {
-        let Some(Record { undo, .. }) = self.undos.pop_back() else { return Outcome::note("되돌릴 작업이 없어요") };
+        let Some(Record { undo, name, again }) = self.undos.pop_back() else { return Outcome::note("되돌릴 작업이 없어요") };
         let mut failed = true;
         let note = match run(&Job::Undo(undo.clone())) {
             Ok(Done::Undone { left }) => match (&undo, left.as_slice()) {
@@ -272,6 +342,10 @@ impl Desk {
             Undo::Rename { from, .. } => vec![from.clone()],
             _ => Vec::new(),
         };
+        // 다 되돌렸을 때만 다시 실행할 수 있다 (일부만 되돌린 것을 다시 하면 남은 것과 겹친다)
+        if !failed {
+            self.redos.push(Redo { again, name });
+        }
         Outcome { note: Some(note), select, rename: None, failed }
     }
 }
@@ -394,6 +468,77 @@ mod tests {
         assert_eq!((out.note.as_deref(), out.failed), (Some("복제하지 못했어요: a.txt · 그 사이 항목이 바뀌었어요"), true));
         assert!(!d.can_undo());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 다시 실행: 새 폴더 → 이름 바꾸기를 둘 다 되돌린 뒤 둘 다 다시 하고 (폴더는 새 번호가 된다), 다시 되돌릴 수 있다
+    #[test]
+    fn redo_repeats_undone_work_in_order_and_can_be_undone_again() {
+        let dir = temp("redo");
+        let mut d = Desk::new();
+        assert_eq!(d.redo().note.as_deref(), Some("다시 실행할 작업이 없어요"));
+        d.new_folder(&dir);
+        let made = util::join(&dir, "새 폴더");
+        d.rename(&dir, "새 폴더", "사진", id(&made), false);
+        assert!(!d.can_redo());
+        d.undo();
+        assert_eq!((d.redo_name(), d.undo_name()), (Some("이름 바꾸기"), Some("새 폴더")));
+        d.undo();
+        assert!(!exists(&made) && !d.can_undo());
+        assert_eq!(d.redo_name(), Some("새 폴더"));
+        let out = d.redo();
+        assert_eq!((out.select, out.rename, out.failed), (vec!["새 폴더".to_string()], None, false), "다시 만든 폴더는 고르기만");
+        assert!(exists(&made));
+        assert_eq!((d.redo_name(), d.undo_name()), (Some("이름 바꾸기"), Some("새 폴더")));
+        let out = d.redo();
+        assert_eq!((out.select, out.failed), (vec!["사진".to_string()], false));
+        assert!(exists(&util::join(&dir, "사진")) && !exists(&made) && !d.can_redo());
+        // 다시 한 것도 되돌린다
+        d.undo();
+        d.undo();
+        assert!(!exists(&made) && !exists(&util::join(&dir, "사진")));
+        assert_eq!(d.redo_name(), Some("새 폴더"));
+        // 새 일을 하면 다시 실행할 것은 없다
+        d.new_folder(&dir);
+        assert!(!d.can_redo() && d.redo_name().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 다시 실행: 휴지통·복제·옮기기. 다시 하지 못하면 알리고 남은 기록을 버린다
+    #[test]
+    fn redo_trash_duplicate_and_move() {
+        let (dir, to) = (temp("redo-ops"), temp("redo-to"));
+        let a = util::join(&dir, "a.txt");
+        std::fs::write(&a, b"a").unwrap();
+        let mut d = Desk::new();
+        // 복제 → 복제본을 휴지통으로 → 둘 다 되돌리고 둘 다 다시 (복제본은 새 번호다)
+        d.duplicate(&dir, vec![("a.txt".to_string(), id(&a))]);
+        let copy = util::join(&dir, "a 2.txt");
+        d.trash(&dir, vec![("a 2.txt".to_string(), id(&copy))]);
+        d.undo();
+        d.undo();
+        assert!(!exists(&copy));
+        assert_eq!(d.redo_name(), Some("복제"));
+        assert_eq!(d.redo().note.as_deref(), Some("1개를 복제했어요"));
+        assert_eq!(d.redo_name(), Some("휴지통으로 이동"));
+        assert_eq!(d.redo().note.as_deref(), Some("1개를 휴지통으로 옮겼어요"));
+        assert!(!exists(&copy) && exists(&a) && !d.can_redo());
+        // 옮기기
+        d.paste(&to, vec![(a.clone(), id(&a))], Paste::Move);
+        d.undo();
+        assert!(exists(&a));
+        assert_eq!(d.redo_name(), Some("옮기기"));
+        assert_eq!(d.redo().note.as_deref(), Some("1개를 옮겼어요"));
+        assert!(!exists(&a) && exists(&util::join(&to, "a.txt")));
+        // 되돌린 뒤 원본이 없어지면 다시 하지 못한다: 알리고, 남은 다시 실행 기록도 버린다
+        d.undo();
+        d.undo();
+        assert_eq!(d.redo_name(), Some("휴지통으로 이동"));
+        std::fs::remove_file(&copy).unwrap();
+        let out = d.redo();
+        assert_eq!((out.note.as_deref(), out.failed), (Some("휴지통으로 옮기지 못했어요: 그 사이 항목이 바뀌었어요"), true));
+        assert!(!d.can_redo() && exists(&a), "the move above it is forgotten too");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
     }
 
     #[test]
