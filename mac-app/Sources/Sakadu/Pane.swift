@@ -1,0 +1,740 @@
+import AppKit
+import Quartz
+
+/// 보기 단계 (시안 VSTOPS): 간단히 → 목록 → 아이콘 56·80·112·144. ⌘−·⌘+로 한 단계씩.
+enum ViewStop: Int, CaseIterable {
+    case compact = 0, list, iconS, iconM, iconL, iconXL
+
+    var name: String {
+        switch self {
+        case .compact: "간단히"
+        case .list: "목록"
+        case .iconS: "아이콘 · 작게"
+        case .iconM: "아이콘 · 보통"
+        case .iconL: "아이콘 · 크게"
+        case .iconXL: "아이콘 · 아주 크게"
+        }
+    }
+
+    var iconSize: CGFloat? {
+        switch self {
+        case .iconS: 56
+        case .iconM: 80
+        case .iconL: 112
+        case .iconXL: 144
+        default: nil
+        }
+    }
+
+    var isIcons: Bool { iconSize != nil }
+
+    var symbol: String {
+        switch self {
+        case .compact: "text.justify.leading"
+        case .list: "list.bullet"
+        default: "square.grid.2x2"
+        }
+    }
+}
+
+/// 탭 하나: 지금 폴더, 방문 기록, 정렬, 보기 단계, 읽은 목록
+final class PaneTab {
+    var path: String
+    var back: [String] = []
+    var forward: [String] = []
+    var sort = SortOrder()
+    var stop: ViewStop = .list
+    var listing: Listing?
+    var error: String?
+    var loading = false
+    /// 다시 읽은 뒤 되살릴 선택 (이름)
+    var selection: [String] = []
+    var gen = 0
+
+    init(path: String) {
+        self.path = path
+    }
+
+    var title: String { Fmt.displayName(path) }
+}
+
+@MainActor protocol PaneDelegate: AnyObject {
+    func paneDidNavigate(_ pane: PaneViewController)
+    func paneDidActivate(_ pane: PaneViewController)
+}
+
+/// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
+final class PaneViewController: NSViewController {
+    weak var delegate: PaneDelegate?
+    private(set) var tabs: [PaneTab]
+    private(set) var current = 0
+    var showHidden = false
+
+    var tab: PaneTab { tabs[current] }
+
+    var isActive = false {
+        didSet { strip.paneActive = isActive }
+    }
+
+    private let strip = FolderTabStrip()
+    private let table = FileTableView()
+    private let tableScroll = NSScrollView()
+    private let grid = IconGrid()
+    private let gridScroll = NSScrollView()
+    private let message = NSTextField(labelWithString: "")
+    private let pathBar = PathBar()
+    private var columns: [NSUserInterfaceItemIdentifier: NSTableColumn] = [:]
+    private var popover: NSPopover?
+    private var restoring = false
+
+    init(paths: [String], active: Int = 0) {
+        tabs = (paths.isEmpty ? [NSHomeDirectory()] : paths).map { PaneTab(path: $0) }
+        current = min(max(0, active), tabs.count - 1)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // ── 화면 짜기 ──
+
+    override func loadView() {
+        let root = PaneRootView()
+        view = root
+
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        strip.onSelect = { [weak self] in self?.selectTab($0) }
+        strip.onClose = { [weak self] in self?.closeTab($0) }
+        strip.onAdd = { [weak self] in self?.newTab() }
+
+        setUpTable()
+        setUpGrid()
+
+        message.translatesAutoresizingMaskIntoConstraints = false
+        message.alignment = .center
+        message.isHidden = true
+
+        pathBar.translatesAutoresizingMaskIntoConstraints = false
+        pathBar.onCrumb = { [weak self] in self?.go($0) }
+        pathBar.viewButton.target = self
+        pathBar.viewButton.action = #selector(showViewStops(_:))
+
+        for v in [strip, tableScroll, gridScroll, message, pathBar] as [NSView] { root.addSubview(v) }
+        NSLayoutConstraint.activate([
+            strip.topAnchor.constraint(equalTo: root.topAnchor),
+            strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            strip.heightAnchor.constraint(equalToConstant: Tok.tabStripH),
+            pathBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            pathBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            pathBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            pathBar.heightAnchor.constraint(equalToConstant: Tok.pathBarH),
+            message.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            message.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
+            message.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spL),
+        ])
+        for s in [tableScroll, gridScroll] {
+            s.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                s.topAnchor.constraint(equalTo: strip.bottomAnchor),
+                s.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                s.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                s.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
+            ])
+        }
+        refreshChrome()
+        loadCurrent()
+    }
+
+    private func setUpTable() {
+        table.style = .plain
+        table.rowHeight = Tok.rowMac
+        table.intercellSpacing = .zero
+        table.backgroundColor = Pal.pane
+        table.gridStyleMask = []
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.allowsColumnReordering = false
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac))
+        table.focusRingType = .none
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(openClicked)
+        table.onSpace = { [weak self] in self?.toggleQuickLook() }
+        table.onFocus = { [weak self] in self?.becameActive() }
+        table.onOpen = { [weak self] in self?.openSelection() }
+        table.setAccessibilityLabel("파일 목록")
+
+        func col(_ id: String, _ title: String, width: CGFloat, align: NSTextAlignment = .natural, lead: CGFloat = Tok.spS, trail: CGFloat = Tok.spXS) {
+            let c = NSTableColumn(identifier: .init(id))
+            let h = FileHeaderCell(textCell: title)
+            h.alignment = align
+            h.leadingPad = lead
+            h.trailingPad = trail
+            c.headerCell = h
+            c.width = width
+            c.minWidth = id == "name" ? 120 : 48
+            c.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            table.addTableColumn(c)
+            columns[c.identifier] = c
+        }
+        col("name", "이름", width: 320, lead: Tok.spL + Tok.icon + Tok.spS)
+        col("date", "수정한 날짜", width: Tok.dateColW)
+        col("size", "크기", width: Tok.sizeColW, align: .right, trail: Tok.spL)
+        col("kind", "종류", width: Tok.kindColW)
+
+        tableScroll.documentView = table
+        tableScroll.hasVerticalScroller = true
+        tableScroll.autohidesScrollers = true
+        tableScroll.drawsBackground = true
+        tableScroll.backgroundColor = Pal.pane
+        tableScroll.borderType = .noBorder
+    }
+
+    private func setUpGrid() {
+        grid.pane = self
+        grid.onSpace = { [weak self] in self?.toggleQuickLook() }
+        grid.onFocus = { [weak self] in self?.becameActive() }
+        grid.onOpen = { [weak self] in self?.openSelection() }
+        gridScroll.documentView = grid
+        gridScroll.hasVerticalScroller = true
+        gridScroll.autohidesScrollers = true
+        gridScroll.drawsBackground = true
+        gridScroll.backgroundColor = Pal.pane
+        gridScroll.borderType = .noBorder
+        gridScroll.isHidden = true
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        // 칸이 좁으면 종류 열을 숨긴다 (시안: 560 이하)
+        let narrow = view.bounds.width < 560
+        if columns[.init("kind")]?.isHidden != narrow && tab.stop == .list { columns[.init("kind")]?.isHidden = narrow }
+        fitColumns()
+    }
+
+    /// 이름 열이 남는 너비를 모두 쓴다 (목록이 칸보다 넓어져 오른쪽 열이 가려지지 않게)
+    private func fitColumns() {
+        guard let name = columns[.init("name")] else { return }
+        let avail = tableScroll.contentView.bounds.width
+        guard avail > 0 else { return }
+        let others = table.tableColumns.filter { $0 !== name && !$0.isHidden }.reduce(CGFloat(0)) { $0 + $1.width }
+        let w = max(name.minWidth, floor(avail - others))
+        if abs(name.width - w) > 0.5 { name.width = w }
+    }
+
+    // ── 탭 ──
+
+    func selectTab(_ i: Int) {
+        guard tabs.indices.contains(i), i != current else { return }
+        rememberSelection()
+        current = i
+        refreshChrome()
+        showBody()
+        if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+    }
+
+    func newTab(path: String? = nil) {
+        rememberSelection()
+        let t = PaneTab(path: path ?? tab.path)
+        t.stop = tab.stop
+        t.sort = tab.sort
+        tabs.insert(t, at: current + 1)
+        current += 1
+        refreshChrome()
+        loadCurrent()
+        focus()
+        delegate?.paneDidNavigate(self)
+    }
+
+    func closeTab(_ i: Int? = nil) {
+        let i = i ?? current
+        guard tabs.count > 1, tabs.indices.contains(i) else { NSSound.beep(); return }
+        tabs.remove(at: i)
+        if current >= tabs.count || i < current { current = max(0, current - 1) }
+        refreshChrome()
+        showBody()
+        if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+    }
+
+    /// 작업 공간을 바꿀 때: 그 공간의 탭으로 바꾼다
+    func replaceTabs(_ paths: [String], active: Int) {
+        tabs = (paths.isEmpty ? [NSHomeDirectory()] : paths).map { PaneTab(path: $0) }
+        current = min(max(0, active), tabs.count - 1)
+        refreshChrome()
+        loadCurrent()
+        delegate?.paneDidNavigate(self)
+    }
+
+    // ── 이동 ──
+
+    var canGoBack: Bool { !tab.back.isEmpty }
+    var canGoForward: Bool { !tab.forward.isEmpty }
+    var canGoUp: Bool { tab.path != "/" }
+
+    func go(_ path: String, select: String? = nil) {
+        let t = tab
+        guard path != t.path else { return }
+        rememberSelection()
+        t.back.append(t.path)
+        t.forward.removeAll()
+        t.path = path
+        t.selection = select.map { [$0] } ?? []
+        loadCurrent()
+        delegate?.paneDidNavigate(self)
+    }
+
+    func goBack() {
+        let t = tab
+        guard let to = t.back.popLast() else { return }
+        t.forward.append(t.path)
+        let from = t.path
+        t.path = to
+        t.selection = Self.child(toward: from, from: to).map { [$0] } ?? []
+        loadCurrent()
+        delegate?.paneDidNavigate(self)
+    }
+
+    func goForward() {
+        let t = tab
+        guard let to = t.forward.popLast() else { return }
+        t.back.append(t.path)
+        t.path = to
+        t.selection = []
+        loadCurrent()
+        delegate?.paneDidNavigate(self)
+    }
+
+    func goUp() {
+        guard canGoUp else { return }
+        let from = tab.path
+        go((from as NSString).deletingLastPathComponent, select: (from as NSString).lastPathComponent)
+    }
+
+    /// ancestor 바로 아래에서 current 쪽으로 가는 이름 (pane::child_toward와 같은 규칙)
+    static func child(toward current: String, from ancestor: String) -> String? {
+        let base = ancestor.hasSuffix("/") ? ancestor : ancestor + "/"
+        guard current.hasPrefix(base) else { return nil }
+        return current.dropFirst(base.count).split(separator: "/").first.map(String.init)
+    }
+
+    func reload() {
+        rememberSelection()
+        loadCurrent()
+    }
+
+    // ── 읽기 ──
+
+    private func loadCurrent() {
+        let t = tab
+        t.gen += 1
+        let gen = t.gen
+        t.loading = true
+        let path = t.path, hidden = showHidden, sort = t.sort
+        refreshChrome()
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { Listing.load(path: path, showHidden: hidden, sort: sort) }.value
+            self?.apply(result, to: t, gen: gen)
+        }
+    }
+
+    private func apply(_ result: Result<Listing, CoreError>, to t: PaneTab, gen: Int) {
+        guard t.gen == gen else { return }
+        t.loading = false
+        switch result {
+        case .success(let l):
+            t.listing = l
+            t.error = nil
+        case .failure(let e):
+            t.listing = nil
+            t.error = e.message
+        }
+        guard t === tab else { return }
+        showBody()
+        refreshChrome()
+    }
+
+    // ── 보이기 ──
+
+    private func showBody() {
+        let t = tab
+        let icons = t.stop.isIcons
+        tableScroll.isHidden = icons
+        gridScroll.isHidden = !icons
+        let compact = t.stop == .compact
+        for id in ["date", "size", "kind"] { columns[.init(id)]?.isHidden = compact || (id == "kind" && view.bounds.width < 560) }
+        table.headerView = compact ? nil : (table.headerView ?? FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac)))
+        fitColumns()
+        updateHeaders()
+        restoring = true
+        if icons {
+            grid.iconSize = t.stop.iconSize ?? 80
+            grid.reloadData()
+        } else {
+            table.reloadData()
+        }
+        restoreSelection()
+        restoring = false
+        let count = t.listing?.count ?? 0
+        if let e = t.error {
+            showMessage(e)
+        } else if t.listing != nil && count == 0 {
+            showMessage("폴더가 비어 있어요")
+        } else {
+            message.isHidden = true
+        }
+        updateStatus()
+    }
+
+    private func showMessage(_ text: String) {
+        message.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.body.attrs(Pal.dim, align: .center))
+        message.isHidden = false
+    }
+
+    private func refreshChrome() {
+        strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
+        strip.current = current
+        pathBar.crumbs = Self.crumbs(for: tab.path)
+        pathBar.viewButton.setSymbol(tab.stop.symbol, pointSize: 12)
+        pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
+        updateStatus()
+    }
+
+    private func updateHeaders() {
+        for (id, key) in [("name", SortKey.name), ("date", .modified), ("size", .size), ("kind", .kind)] {
+            (columns[.init(id)]?.headerCell as? FileHeaderCell)?.sortedAscending = tab.sort.key == key ? !tab.sort.desc : nil
+        }
+        table.headerView?.needsDisplay = true
+    }
+
+    private func updateStatus() {
+        guard let l = tab.listing else { pathBar.status = tab.loading ? "읽는 중…" : ""; return }
+        let rows = selectedRows
+        let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
+        pathBar.status = Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+    }
+
+    static func crumbs(for path: String) -> [PathBar.Crumb] {
+        let home = NSHomeDirectory()
+        var base = "/"
+        if path == home || path.hasPrefix(home + "/") {
+            base = home
+        } else if path.hasPrefix("/Volumes/"), let vol = path.split(separator: "/").dropFirst().first {
+            base = "/Volumes/" + vol
+        }
+        var paths = [base]
+        let rest = path == base ? "" : String(path.dropFirst(base == "/" ? 1 : base.count + 1))
+        var cur = base
+        for part in rest.split(separator: "/") {
+            cur = (cur as NSString).appendingPathComponent(String(part))
+            paths.append(cur)
+        }
+        return paths.map { .init(title: Fmt.displayName($0), path: $0, icon: Kinds.fileIcon($0)) }
+    }
+
+    // ── 선택 ──
+
+    var selectedRows: [Int] {
+        tab.stop.isIcons ? grid.selectionIndexPaths.map(\.item).sorted() : Array(table.selectedRowIndexes)
+    }
+
+    var selectedItems: [FileItem] {
+        guard let l = tab.listing else { return [] }
+        return selectedRows.filter { $0 < l.count }.map { l[$0] }
+    }
+
+    private func rememberSelection() {
+        guard let l = tab.listing else { return }
+        tab.selection = selectedRows.filter { $0 < l.count }.map { l.name(at: $0) }
+    }
+
+    private func restoreSelection() {
+        guard let l = tab.listing else { return }
+        let idx = IndexSet(tab.selection.compactMap { l.index(of: $0) })
+        if tab.stop.isIcons {
+            grid.selectionIndexPaths = Set(idx.map { IndexPath(item: $0, section: 0) })
+            if let first = idx.first { grid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .nearestHorizontalEdge) }
+        } else {
+            table.selectRowIndexes(idx, byExtendingSelection: false)
+            if let first = idx.first { table.scrollRowToVisible(first) } else { table.scrollRowToVisible(0) }
+        }
+    }
+
+    /// 확인용: 열 너비와 숨김 (--snapshot)
+    var debugColumns: String {
+        "table \(table.frame.width) clip \(tableScroll.contentView.bounds.width) " + table.tableColumns.map { "\($0.identifier.rawValue)=\(Int($0.width))\($0.isHidden ? "(숨김)" : "")" }.joined(separator: " ")
+    }
+
+    /// 확인용: 앞의 줄 몇 개를 고른다 (--snapshot --select)
+    func selectFirstRows(_ n: Int) {
+        let count = tab.listing?.count ?? 0
+        let idx = IndexSet(0..<min(n, count))
+        if tab.stop.isIcons {
+            grid.selectionIndexPaths = Set(idx.map { IndexPath(item: $0, section: 0) })
+        } else {
+            table.selectRowIndexes(idx, byExtendingSelection: false)
+        }
+        focus()
+    }
+
+    func selectionChanged() {
+        guard !restoring else { return }
+        updateStatus()
+        if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible, (QLPreviewPanel.shared().currentController as AnyObject?) === self {
+            QLPreviewPanel.shared().reloadData()
+        }
+    }
+
+    // ── 열기 ──
+
+    @objc private func openClicked() {
+        guard table.clickedRow >= 0 else { return }
+        openSelection()
+    }
+
+    func openSelection() {
+        let items = selectedItems
+        guard !items.isEmpty else { return }
+        if items.count == 1, let f = items.first, f.isFolder {
+            go(f.path)
+            return
+        }
+        // 폴더가 여럿이면 새 탭으로, 파일은 기본 앱으로
+        for f in items where f.isFolder { newTab(path: f.path) }
+        let files = items.filter { !$0.isFolder }.map(\.url)
+        if !files.isEmpty { files.forEach { NSWorkspace.shared.open($0) } }
+    }
+
+    // ── 보기 단계 ──
+
+    func setStop(_ s: ViewStop) {
+        guard s != tab.stop else { return }
+        rememberSelection()
+        tab.stop = s
+        refreshChrome()
+        showBody()
+        if popover == nil { focus() }
+    }
+
+    func stepStop(_ d: Int) {
+        let next = ViewStop(rawValue: tab.stop.rawValue + d)
+        if let next { setStop(next) } else { NSSound.beep() }
+    }
+
+    @objc private func showViewStops(_ sender: IconButton) {
+        if let p = popover, p.isShown { p.performClose(nil); return }
+        let p = NSPopover()
+        p.behavior = .transient
+        p.animates = true
+        p.contentViewController = ViewStopController(stop: tab.stop) { [weak self] s in self?.setStop(s) }
+        p.delegate = self
+        sender.isOn = true
+        p.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
+        popover = p
+    }
+
+    // ── 정렬 ──
+
+    func sort(by key: SortKey) {
+        rememberSelection()
+        var s = tab.sort
+        if s.key == key { s.desc.toggle() } else { s = SortOrder(key: key, desc: key == .modified || key == .size) }
+        tab.sort = s
+        tab.listing?.resort(s)
+        showBody()
+    }
+
+    // ── 지금 칸 ──
+
+    func focus() {
+        view.window?.makeFirstResponder(tab.stop.isIcons ? grid as NSView : table)
+    }
+
+    private func becameActive() {
+        delegate?.paneDidActivate(self)
+    }
+
+    // ── 훑어보기 (Quick Look) ──
+
+    func toggleQuickLook() {
+        guard let panel = QLPreviewPanel.shared() else { return }
+        if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
+            panel.orderOut(nil)
+        } else if !selectedItems.isEmpty {
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    // 훑어보기 판은 응답 사슬에서 이 칸을 찾는다. AppKit은 메인 줄에서 부른다
+    nonisolated override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+
+    nonisolated override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = self
+            panel.delegate = self
+        }
+    }
+
+    nonisolated override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        MainActor.assumeIsolated {
+            panel.dataSource = nil
+            panel.delegate = nil
+        }
+    }
+}
+
+/// 칸 바탕 (pane 색)
+final class PaneRootView: NSView {
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        Pal.pane.setFill()
+        dirtyRect.fill()
+    }
+}
+
+// ── 목록 ──
+
+extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        tab.listing?.count ?? 0
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let l = tab.listing, let id = tableColumn?.identifier, row < l.count else { return nil }
+        let role: FileCell.Role = switch id.rawValue {
+        case "name": .name
+        case "date": .date
+        case "size": .size
+        default: .kind
+        }
+        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? FileCell) ?? {
+            let c = FileCell(role: role)
+            c.identifier = id
+            return c
+        }()
+        let item = l[row]
+        switch role {
+        case .name: cell.set(text: item.name, image: Kinds.icon(item))
+        case .date: cell.set(text: Fmt.date(item.modified))
+        case .size: cell.set(text: item.isFolder ? "" : Fmt.bytes(item.size))
+        case .kind: cell.set(text: Kinds.kind(item))
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        FileRowView()
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        selectionChanged()
+    }
+
+    func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
+        let key: SortKey = switch tableColumn.identifier.rawValue {
+        case "date": .modified
+        case "size": .size
+        case "kind": .kind
+        default: .name
+        }
+        sort(by: key)
+    }
+
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        tableColumn?.identifier.rawValue == "name" ? tab.listing?.name(at: row) : nil
+    }
+}
+
+extension PaneViewController: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        pathBar.viewButton.isOn = false
+        popover = nil
+    }
+}
+
+extension PaneViewController: @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
+        selectedItems.count
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
+        let items = selectedItems
+        guard items.indices.contains(index) else { return nil }
+        return items[index].url as NSURL
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        // 훑어보기가 떠 있는 동안에도 화살표로 목록을 옮기고, Space로 닫는다
+        guard event.type == .keyDown else { return false }
+        (tab.stop.isIcons ? grid as NSView : table).keyDown(with: event)
+        return true
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: (any QLPreviewItem)!) -> NSRect {
+        guard let url = item as? URL, let l = tab.listing, let win = view.window,
+              let row = l.index(of: url.lastPathComponent), !tab.stop.isIcons else { return .zero }
+        let r = table.frameOfCell(atColumn: 0, row: row)
+        let icon = NSRect(x: r.minX + Tok.spL, y: r.midY - Tok.icon / 2, width: Tok.icon, height: Tok.icon)
+        return win.convertToScreen(table.convert(icon, to: nil))
+    }
+
+    func previewPanel(_ panel: QLPreviewPanel!, transitionImageFor item: (any QLPreviewItem)!, contentRect: UnsafeMutablePointer<NSRect>!) -> Any! {
+        guard let url = item as? URL else { return nil }
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+}
+
+/// 보기 조절바 (시안 E안 '누르면 조절바'): 간단히 아이콘 · 6칸 단계 막대 · 격자 아이콘. 글자 설명은 넣지 않는다
+final class ViewStopController: NSViewController {
+    private let stop: ViewStop
+    private let onChange: (ViewStop) -> Void
+    private let slider = NSSlider()
+
+    init(stop: ViewStop, onChange: @escaping (ViewStop) -> Void) {
+        self.stop = stop
+        self.onChange = onChange
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 232, height: Tok.head))
+        let left = NSImageView(image: .symbol("text.justify.leading", "간단히", size: 11) ?? NSImage())
+        let right = NSImageView(image: .symbol("square.grid.2x2", "아이콘", size: 14) ?? NSImage())
+        for i in [left, right] { i.contentTintColor = Pal.dim }
+        slider.minValue = 0
+        slider.maxValue = Double(ViewStop.allCases.count - 1)
+        slider.numberOfTickMarks = ViewStop.allCases.count
+        slider.allowsTickMarkValuesOnly = true
+        slider.tickMarkPosition = .below
+        slider.isContinuous = true
+        slider.doubleValue = Double(stop.rawValue)
+        slider.target = self
+        slider.action = #selector(changed)
+        slider.toolTip = stop.name
+        slider.setAccessibilityLabel("보기 방식과 크기")
+        slider.setAccessibilityValueDescription(stop.name)
+        let row = NSStackView(views: [left, slider, right])
+        row.orientation = .horizontal
+        row.spacing = Tok.spM
+        row.alignment = .centerY
+        row.edgeInsets = NSEdgeInsets(top: 0, left: Tok.spM, bottom: 0, right: Tok.spM)
+        row.frame = v.bounds
+        row.autoresizingMask = [.width, .height]
+        v.addSubview(row)
+        view = v
+    }
+
+    @objc private func changed() {
+        guard let s = ViewStop(rawValue: Int(slider.doubleValue.rounded())) else { return }
+        slider.toolTip = s.name
+        slider.setAccessibilityValueDescription(s.name)
+        onChange(s)
+    }
+}

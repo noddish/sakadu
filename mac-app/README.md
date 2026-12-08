@@ -1,0 +1,73 @@
+# 사카두 맥 앱
+
+맥 버전 사카두. 화면은 Swift(AppKit)로 새로 만들고, 속 기능은 Windows판과 같은 Rust 공용 코드(`src/lib.rs`)를 쓴다.
+화면 모습은 `design/mac-prototype/`의 시안에서 정한 조합을 따른다 (값의 단일 출처: `design/mac-prototype/tokens.js`).
+
+## 구조
+
+```
+Swift 화면 (mac-app/Sources/Sakadu)      AppKit: 창, 사이드바, 칸·탭, 목록, 메뉴, Quick Look
+        │  C 함수 호출 (sakadu_bridge.h)
+Rust 연결부 (mac-app/bridge)             얇은 C 연결부. 규칙을 새로 두지 않고 잇기만 한다
+        │
+Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공간·즐겨찾기 저장 형식, 검색어 규칙 …
+```
+
+- 폴더 항목은 Rust 메모리에 둔 채 Swift가 보이는 줄만 빌려 읽는다 (큰 폴더도 복사하지 않는다).
+- 설정 파일은 Windows판·예전 맥 시제품과 같은 곳을 읽는다: `~/Library/Application Support/Sakadu/` (지금은 읽기만 한다).
+
+| 파일 | 하는 일 |
+|---|---|
+| `Package.swift` | Swift 패키지. Rust 정적 라이브러리(`target/<프로필>/libsakadu_bridge.a`)를 붙인다 |
+| `bridge/` | Rust 연결부 크레이트(`sakadu-bridge`). 저장소 Cargo 작업 공간에 들어 있다 |
+| `Sources/SakaduBridge/include/sakadu_bridge.h` | C 머리 파일. `bridge/src/lib.rs`와 짝을 맞춘다 |
+| `Sources/Sakadu/Tokens.swift` | 디자인 값 (tokens.js를 옮김) |
+| `Sources/Sakadu/Core.swift` | Rust 연결부를 부르는 유일한 곳 |
+| `Sources/Sakadu/MainWindow.swift` | 창, 도구 막대, 화면 나누기 |
+| `Sources/Sakadu/Sidebar.swift` | 작업 공간 메뉴와 사이드바 구역 |
+| `Sources/Sakadu/Pane.swift` | 칸 하나: 이어진 탭, 목록, 경로 막대, 보기 조절바, 훑어보기 |
+| `Sources/Sakadu/App.swift` | 시작, 메뉴 막대, 확인용 `--snapshot`·`--selftest` |
+| `Info.plist` | 앱 묶음 정보 (판 번호는 Cargo.toml에서 넣는다) |
+| `scripts/build.sh` | Rust → Swift → `Sakadu.app` 묶기, 애드혹 서명 |
+
+## 빌드와 실행
+
+필요한 것: Xcode 27 이상(Swift 6.2 이상), rustup의 `aarch64-apple-darwin`. 따로 설치할 도구는 없다.
+
+```bash
+mac-app/scripts/build.sh debug --open
+```
+
+- 결과: `target/mac-app/debug/Sakadu.app` (`release`면 `target/mac-app/release/`)
+- 최소 macOS: 14
+
+## 확인
+
+```bash
+target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest
+```
+
+실제 창에서 이동·탭·정렬·아이콘 보기·Space 훑어보기·화면 나누기를 해 보고 결과를 찍는다.
+
+```bash
+target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot shot.png --layout 2 --stop 3 --dark --select
+```
+
+창을 PNG로 그리고 끝낸다 (화면 녹화 권한 없이). 사이드바 유리 효과는 실제 화면과 조금 다르게 나온다.
+
+## 지금 되는 것 (첫 단계)
+
+- A안 뼈대: 사이드바 맨 위 작업 공간 메뉴(`⌃1`~`⌃9`), 고정한 곳·즐겨찾기·위치 구역
+- 도구 막대: 아이콘만, 올리면 둥근 바탕과 어두운 이름표(이름 + 단축키). 뒤로·앞으로, 화면 나누기, 찾기(돋보기 → 그 자리에서 입력 칸)
+- 칸: 이어진 탭(`⌘T`·`⌘W`), 목록 24pt 줄, 열 머리로 정렬, 아래 경로 막대와 보기 단추
+- 보기: 간단히·목록·아이콘 56/80/112/144 (`⌘1`·`⌘2`·`⌘3`, `⌘−`·`⌘+`, 조절바)
+- 화면 나누기 1·2·3·4칸 (`⌥⌘1`~`⌥⌘5`), 지금 칸만 파란 선택
+- `Space` 훑어보기 (시스템 Quick Look), 열기 `⌘↓`·`⌘O`·두 번 누르기, 위 폴더 `⌘↑`, 숨김 파일 `⇧⌘.`
+
+## 다음 단계
+
+- 찾기: 기존 Rust 맥 시제품(`src/mac/search`)의 검색 색인을 공용 코드로 옮겨 잇고, 결과를 사이드바에
+- 폴더 감시(kqueue)·압축 파일 안 보기·파일 작업(복사·이동·휴지통·되돌리기)도 같은 방식으로 옮기기
+- 작업 공간 저장(지금 화면 따라가기), 세션 복원, 즐겨찾기 편집
+- 명령 메뉴 `⌘K`(초성 검색), 옆 칸 미리 보기 카드, 설정 창, 우클릭 메뉴, 끌어 놓기
+- Intel 맥까지 한 파일로(유니버설) 묶기, CI에서 빌드·`--selftest`

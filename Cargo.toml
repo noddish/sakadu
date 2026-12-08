@@ -81,6 +81,10 @@ libc = { version = "0.2", optional = true }
 # Quick Look 썸네일 생성기가 끝났을 때 부를 블록. objc2-app-kit이 이미 쓰는 버전이라 새로 받는 것은 없다
 block2 = { version = "0.6.2", optional = true }
 
+# 맥 앱(mac-app/, Swift 화면)이 붙여 쓰는 C 연결부. 뿌리 폴더에서 그냥 `cargo build`·`cargo test`를 하면 이 꾸러미(sakadu)만 빌드된다
+[workspace]
+members = [".", "mac-app/bridge"]
+
 [features]
 # 맥 시제품 실행 파일(sakadu-mac). Windows 빌드에는 쓰지 않는다
 mac-app = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-core-graphics", "dep:objc2-core-text", "dep:objc2-image-io", "dep:dispatch2", "dep:libc", "dep:block2"]

@@ -1,0 +1,174 @@
+import AppKit
+
+/// 아이콘 보기 (56·80·112·144). 칸 너비 = 아이콘 + 32, 이름은 두 줄까지.
+/// 선택: 아이콘 뒤 옅은 바탕, 이름에 선택 색 바탕 + 흰 글자 (시안 A안 .tile.sel). 다른 칸이면 회색.
+final class IconGrid: NSCollectionView {
+    weak var pane: PaneViewController?
+    var onSpace: (() -> Void)?
+    var onFocus: (() -> Void)?
+    var onOpen: (() -> Void)?
+    var iconSize: CGFloat = 80 { didSet { relayout() } }
+
+    private let flow = NSCollectionViewFlowLayout()
+    private let source = IconGridSource()
+    static let itemID = NSUserInterfaceItemIdentifier("icon")
+
+    init() {
+        super.init(frame: .zero)
+        collectionViewLayout = flow
+        flow.minimumInteritemSpacing = Tok.spS
+        flow.minimumLineSpacing = Tok.spS
+        flow.sectionInset = NSEdgeInsets(top: Tok.spL, left: Tok.spL, bottom: Tok.spXL, right: Tok.spL)
+        relayout()
+        isSelectable = true
+        allowsMultipleSelection = true
+        allowsEmptySelection = true
+        backgroundColors = [Pal.pane]
+        // 자료와 알림은 따로 둔 객체가 맡는다 (NSCollectionView 자신을 delegate로 두면 안에서 자기에게 되물어 멈춘다)
+        dataSource = source
+        delegate = source
+        source.grid = self
+        register(IconItem.self, forItemWithIdentifier: Self.itemID)
+        setAccessibilityLabel("파일 아이콘")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func relayout() {
+        flow.itemSize = NSSize(width: iconSize + 32, height: iconSize + Tok.spS + TypeStyle.small.line * 2 + Tok.spS)
+        flow.invalidateLayout()
+    }
+
+    // ── 키·초점 ──
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?(); refreshVisible() }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { refreshVisible() }
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.charactersIgnoringModifiers == " ", mods.subtracting([.function, .numericPad]).isEmpty {
+            onSpace?()
+            return
+        }
+        if mods.contains(.command), event.specialKey == .downArrow {
+            onOpen?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
+        if event.clickCount == 2, !selectionIndexPaths.isEmpty { onOpen?() }
+    }
+
+    var emphasized: Bool { window?.isKeyWindow == true && window?.firstResponder === self }
+
+    func refreshVisible() {
+        for case let item as IconItem in visibleItems() { item.restyle() }
+    }
+
+}
+
+/// 아이콘 보기의 자료와 선택 알림
+final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
+    weak var grid: IconGrid?
+
+
+    func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
+        grid?.pane?.tab.listing?.count ?? 0
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
+        let item = collectionView.makeItem(withIdentifier: IconGrid.itemID, for: indexPath)
+        if let item = item as? IconItem, let l = grid?.pane?.tab.listing, indexPath.item < l.count {
+            let f = l[indexPath.item]
+            if let g = grid { item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g) }
+        }
+        return item
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
+        grid?.pane?.selectionChanged()
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
+        grid?.pane?.selectionChanged()
+    }
+}
+
+final class IconItem: NSCollectionViewItem {
+    private let icon = NSImageView()
+    private let iconBack = NSView()
+    private let name = NSTextField(wrappingLabelWithString: "")
+    private let nameBack = NSView()
+    private weak var grid: IconGrid?
+    private var size: CGFloat = 80
+    private var text = ""
+
+    override func loadView() {
+        let v = NSView()
+        iconBack.wantsLayer = true
+        iconBack.layer?.cornerRadius = Tok.rCtrl
+        nameBack.wantsLayer = true
+        nameBack.layer?.cornerRadius = 4
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        name.maximumNumberOfLines = 2
+        name.alignment = .center
+        name.lineBreakMode = .byTruncatingMiddle
+        name.isSelectable = false
+        for s in [iconBack, icon, nameBack, name] { v.addSubview(s) }
+        view = v
+    }
+
+    func configure(name text: String, image: NSImage, size: CGFloat, grid: IconGrid) {
+        self.text = text
+        self.size = size
+        self.grid = grid
+        icon.image = image
+        restyle()
+        view.needsLayout = true
+    }
+
+    override var isSelected: Bool { didSet { restyle() } }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let w = view.bounds.width
+        let top: CGFloat = 0
+        // NSView는 아래에서 위로 잰다: 위쪽에 아이콘, 그 아래 이름
+        let iconRect = NSRect(x: (w - size - Tok.spS) / 2, y: view.bounds.height - top - size - Tok.spS, width: size + Tok.spS, height: size + Tok.spS)
+        iconBack.frame = iconRect
+        icon.frame = iconRect.insetBy(dx: Tok.spXS, dy: Tok.spXS)
+        // 이름은 두 줄까지: 실제로 그릴 크기를 재서 바탕을 글자에 맞춘다
+        let maxW = w - Tok.spXS
+        let fit = name.sizeThatFits(NSSize(width: maxW - 8, height: TypeStyle.small.line * 2 + 4))
+        let tw = min(maxW, ceil(fit.width) + 8)
+        let th = min(TypeStyle.small.line * 2 + 4, ceil(fit.height))
+        let nameRect = NSRect(x: (w - tw) / 2, y: iconRect.minY - Tok.spXS - th, width: tw, height: th)
+        nameBack.frame = nameRect
+        name.frame = nameRect.insetBy(dx: 4, dy: 0)
+    }
+
+    func restyle() {
+        let on = grid?.emphasized ?? false
+        let appearance = view.effectiveAppearance
+        iconBack.layer?.backgroundColor = isSelected ? Pal.press.resolved(in: appearance).cgColor : nil
+        let fill: NSColor? = isSelected ? (on ? Pal.selFill : .unemphasizedSelectedContentBackgroundColor) : nil
+        nameBack.layer?.backgroundColor = fill?.resolved(in: appearance).cgColor
+        let color: NSColor = isSelected && on ? .white : Pal.text
+        name.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.small.attrs(color, align: .center, truncate: .byTruncatingMiddle))
+        view.needsLayout = true
+    }
+}

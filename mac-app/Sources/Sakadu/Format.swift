@@ -1,0 +1,86 @@
+import AppKit
+import UniformTypeIdentifiers
+
+/// 표시용 형식. 크기는 Finder처럼 1000 단위 (tokens.js `mac`: 같은 파일이 두 앱에서 다른 크기로 보이지 않게)
+enum Fmt {
+    static func bytes(_ b: UInt64) -> String {
+        if b < 1000 { return "\(b) B" }
+        let units = ["KB", "MB", "GB", "TB"]
+        var v = Double(b) / 1000
+        var i = 0
+        while v >= 1000 && i < units.count - 1 {
+            v /= 1000
+            i += 1
+        }
+        if v < 10 {
+            let s = String(format: "%.1f", v)
+            return "\(s.hasSuffix(".0") ? String(s.dropLast(2)) : s) \(units[i])"
+        }
+        return "\(Int(v.rounded())) \(units[i])"
+    }
+
+    /// 시안의 날짜 꼴: 오늘, 어제, 올해는 "11월 2일", 그 전은 "2025. 3. 4."
+    static func date(_ d: Date?, now: Date = Date()) -> String {
+        guard let d else { return "" }
+        let cal = Calendar.current
+        if cal.isDate(d, inSameDayAs: now) { return "오늘" }
+        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "어제" }
+        let c = cal.dateComponents([.year, .month, .day], from: d)
+        if c.year == cal.component(.year, from: now) { return "\(c.month!)월 \(c.day!)일" }
+        return "\(c.year!). \(c.month!). \(c.day!)."
+    }
+
+    /// 칸 아래 경로 막대의 개수·선택 글
+    static func status(total: Int, selected: Int, selectedBytes: UInt64) -> String {
+        if selected == 0 { return "\(total)개" }
+        return "\(total)개 중 \(selected)개 선택" + (selectedBytes > 0 ? " · \(bytes(selectedBytes))" : "")
+    }
+
+    /// Finder에 보이는 이름 (데스크탑, 응용 프로그램 같은 현지화 이름). 디스크에 묻는다: 경로 막대·탭처럼 몇 개만 쓴다
+    static func displayName(_ path: String) -> String {
+        if path == "/" { return FileManager.default.displayName(atPath: "/") }
+        return FileManager.default.displayName(atPath: path)
+    }
+}
+
+/// 종류 이름과 아이콘. 확장자로만 정해 디스크에 묻지 않는다 (네트워크 폴더에서도 멈추지 않게).
+/// 앱(.app)처럼 그 파일만의 아이콘이 있는 것은 그 파일에 묻는다.
+enum Kinds {
+    private static var kindCache: [String: String] = [:]
+    private static var iconCache: [String: NSImage] = [:]
+
+    nonisolated static func isPackageExt(_ ext: String) -> Bool {
+        // 폴더의 확장자로 물어야 한다 (기본값은 '파일'로 보고 묻는다)
+        guard !ext.isEmpty, let t = UTType(filenameExtension: ext, conformingTo: .directory) else { return false }
+        return t.conforms(to: .package)
+    }
+
+    static func kind(_ item: FileItem) -> String {
+        if item.isFolder { return "폴더" }
+        let key = (item.isDir ? "/" : "") + item.ext
+        if let k = kindCache[key] { return k }
+        let type = UTType(filenameExtension: item.ext, conformingTo: item.isDir ? .directory : .data)
+        let k = type?.localizedDescription ?? (item.ext.isEmpty ? "문서" : "\(item.ext.uppercased()) 파일")
+        kindCache[key] = k
+        return k
+    }
+
+    static func icon(_ item: FileItem) -> NSImage {
+        if item.isPackage { return fileIcon(item.path) }
+        let key = item.isFolder ? "/folder" : item.ext
+        if let i = iconCache[key] { return i }
+        let type: UTType = item.isFolder ? .folder : (UTType(filenameExtension: item.ext) ?? .data)
+        let i = NSWorkspace.shared.icon(for: type)
+        iconCache[key] = i
+        return i
+    }
+
+    /// 그 파일 자체의 아이콘 (특별한 폴더, 앱, 디스크)
+    static func fileIcon(_ path: String) -> NSImage {
+        let key = "path:" + path
+        if let i = iconCache[key] { return i }
+        let i = NSWorkspace.shared.icon(forFile: path)
+        iconCache[key] = i
+        return i
+    }
+}

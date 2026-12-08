@@ -1,0 +1,220 @@
+import AppKit
+
+/// 이어진 탭 (시안 `[data-tabs='folder']`): 고른 탭이 아래 내용과 붙는다.
+/// 줄 높이 36, 탭 32(위만 둥글기 10), 탭 너비 최대 176에서 줄어든다. 고르지 않은 탭끼리는 가는 세로선으로 나눈다.
+final class FolderTabStrip: NSView {
+    struct Item {
+        var title: String
+        var path: String
+    }
+
+    var items: [Item] = [] { didSet { rebuildTips(); needsDisplay = true } }
+    var current = 0 { didSet { needsDisplay = true } }
+    /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵게)
+    var paneActive = true { didSet { needsDisplay = true } }
+
+    var onSelect: ((Int) -> Void)?
+    var onClose: ((Int) -> Void)?
+    var onAdd: (() -> Void)?
+
+    private var hoverTab: Int?
+    private var hoverClose = false
+    private var hoverAdd = false
+
+    private let padX = Tok.spS
+    private let addSide: CGFloat = Tok.row  // .tab-add 28
+    private let closeSide = Tok.icon
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Tok.tabStripH) }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.tabGroup)
+        setAccessibilityLabel("탭")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // ── 자리 ──
+
+    private var tabWidth: CGFloat {
+        guard !items.isEmpty else { return 0 }
+        let room = bounds.width - padX * 2 - addSide - Tok.spXS
+        return max(56, min(Tok.tabMaxW, floor(room / CGFloat(items.count))))
+    }
+
+    private func tabRect(_ i: Int) -> NSRect {
+        NSRect(x: padX + CGFloat(i) * tabWidth, y: Tok.spXS, width: tabWidth, height: Tok.tabH)
+    }
+
+    private func closeRect(_ i: Int) -> NSRect {
+        let r = tabRect(i)
+        return NSRect(x: r.maxX - Tok.spXS - closeSide, y: r.midY - closeSide / 2, width: closeSide, height: closeSide)
+    }
+
+    private var addRect: NSRect {
+        let x = padX + CGFloat(items.count) * tabWidth + Tok.spXS
+        return NSRect(x: x, y: (bounds.height - addSide) / 2, width: addSide, height: addSide)
+    }
+
+    private func rebuildTips() {
+        removeAllToolTips()
+        for (i, it) in items.enumerated() { addToolTip(tabRect(i), owner: it.path as NSString, userData: nil) }
+    }
+
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        rebuildTips()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        rebuildTips()
+    }
+
+    // ── 그리기 ──
+
+    override func draw(_ dirtyRect: NSRect) {
+        Pal.strip.setFill()
+        bounds.fill()
+        // 아래 가는 선 (지금 탭이 이 선을 덮어 내용과 이어진다)
+        Pal.sep.setFill()
+        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+
+        for i in items.indices {
+            let r = tabRect(i)
+            let cur = i == current
+            if cur {
+                let path = topRounded(r.insetBy(dx: 0, dy: 0), extendBottom: 1)
+                Pal.pane.setFill()
+                path.fill()
+                Pal.sepStrong.setStroke()
+                let edge = topRoundedOpen(r)
+                edge.lineWidth = 0.5
+                edge.stroke()
+            } else {
+                if hoverTab == i {
+                    Pal.hover.setFill()
+                    topRounded(r, extendBottom: 0).fill()
+                }
+                // 고르지 않은 탭끼리 가는 세로선
+                if i > 0 && i - 1 != current && hoverTab != i && hoverTab != i - 1 {
+                    Pal.sepStrong.setFill()
+                    NSRect(x: r.minX - 0.5, y: r.minY + 9, width: 1, height: r.height - 18).fill()
+                }
+            }
+            let showClose = cur || hoverTab == i
+            let style: TypeStyle = cur && paneActive ? .strong : .body
+            let color = cur ? Pal.text : Pal.dim
+            let textRight = showClose ? closeRect(i).minX - Tok.spXS : r.maxX - Tok.spXS
+            let textRect = NSRect(x: r.minX + Tok.spM, y: r.midY - style.line / 2, width: max(0, textRight - r.minX - Tok.spM), height: style.line)
+            (items[i].title as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(color))
+            if showClose {
+                let c = closeRect(i)
+                if hoverTab == i && hoverClose {
+                    Pal.press.setFill()
+                    NSBezierPath(ovalIn: c).fill()
+                }
+                drawSymbol("xmark", in: c, size: 8, weight: .bold, color: hoverClose && hoverTab == i ? Pal.text : Pal.dim)
+            }
+        }
+        // 새 탭 단추
+        if hoverAdd {
+            Pal.hover.setFill()
+            NSBezierPath(ovalIn: addRect).fill()
+        }
+        drawSymbol("plus", in: addRect, size: 12, weight: .regular, color: hoverAdd ? Pal.text : Pal.dim)
+    }
+
+    private func topRounded(_ r: NSRect, extendBottom: CGFloat) -> NSBezierPath {
+        let rad = Tok.rCtrl
+        let p = NSBezierPath()
+        let bottom = r.maxY + extendBottom
+        p.move(to: NSPoint(x: r.minX, y: bottom))
+        p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
+        p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+        p.line(to: NSPoint(x: r.maxX - rad, y: r.minY))
+        p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
+        p.line(to: NSPoint(x: r.maxX, y: bottom))
+        p.close()
+        return p
+    }
+
+    /// 위·옆 테두리만 (아래는 내용과 이어진다)
+    private func topRoundedOpen(_ r: NSRect) -> NSBezierPath {
+        let rad = Tok.rCtrl
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: r.minX, y: r.maxY))
+        p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
+        p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+        p.line(to: NSPoint(x: r.maxX - rad, y: r.minY))
+        p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
+        p.line(to: NSPoint(x: r.maxX, y: r.maxY))
+        return p
+    }
+
+    private func drawSymbol(_ name: String, in r: NSRect, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(.init(paletteColors: [color]))
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let s = img.size
+        img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    // ── 마우스 ──
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    private func tabAt(_ p: NSPoint) -> Int? {
+        items.indices.first { tabRect($0).contains(p) }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let t = tabAt(p)
+        let c = t.map { closeRect($0).insetBy(dx: -2, dy: -2).contains(p) } ?? false
+        let a = addRect.contains(p)
+        if t != hoverTab || c != hoverClose || a != hoverAdd {
+            hoverTab = t
+            hoverClose = c
+            hoverAdd = a
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverTab = nil
+        hoverClose = false
+        hoverAdd = false
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if addRect.contains(p) {
+            onAdd?()
+        } else if let t = tabAt(p) {
+            if closeRect(t).insetBy(dx: -2, dy: -2).contains(p), current == t || hoverTab == t {
+                onClose?(t)
+            } else {
+                onSelect?(t)
+            }
+        } else if event.clickCount == 2 {
+            onAdd?()  // 빈 곳을 두 번 누르면 새 탭
+        }
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        // 가운데 단추로 누르면 닫기
+        if let t = tabAt(convert(event.locationInWindow, from: nil)) { onClose?(t) }
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+}

@@ -1,0 +1,135 @@
+import AppKit
+
+/// 칸 아래 경로 막대 (시안 `.pathbar`): 위에 가는 선, 높이 28. 왼쪽부터 경로 조각, 오른쪽 끝에 보기 단추와 개수.
+/// 경로 조각은 아이콘 12 + 이름(12pt), 마지막 조각만 진한 글자. 자리가 모자라면 앞 조각부터 이름을 줄인다.
+final class PathBar: NSView {
+    struct Crumb {
+        var title: String
+        var path: String
+        var icon: NSImage
+    }
+
+    var crumbs: [Crumb] = [] { didSet { needsLayout = true; needsDisplay = true } }
+    var status = "" { didSet { statusLabel.attributedStringValue = NSAttributedString(string: status, attributes: TypeStyle.small.attrs(Pal.dim)); needsLayout = true } }
+    var onCrumb: ((String) -> Void)?
+
+    let viewButton = IconButton(symbol: "list.bullet", tip: "보기", key: "⌘− ⌘+", size: NSSize(width: 24, height: 20), pointSize: 12, radius: Tok.rRow)
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var frames: [NSRect] = []
+    private var hover: Int?
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Tok.pathBarH) }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        viewButton.translatesAutoresizingMaskIntoConstraints = true
+        statusLabel.lineBreakMode = .byClipping
+        addSubview(viewButton)
+        addSubview(statusLabel)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private let sepW: CGFloat = 12
+    private let gap = Tok.spHair
+
+    override func layout() {
+        super.layout()
+        let midY = bounds.height / 2
+        let sw = ceil(statusLabel.intrinsicContentSize.width) + 4
+        statusLabel.frame = NSRect(x: bounds.width - Tok.spS - sw, y: midY - 8, width: sw, height: 16)
+        viewButton.frame = NSRect(x: statusLabel.frame.minX - Tok.spS - 24, y: midY - 10, width: 24, height: 20)
+        layoutCrumbs(maxX: viewButton.frame.minX - Tok.spS)
+    }
+
+    private func textWidth(_ s: String) -> CGFloat {
+        ceil((s as NSString).size(withAttributes: TypeStyle.small.attrs(Pal.dim)).width)
+    }
+
+    private func layoutCrumbs(maxX: CGFloat) {
+        let pad = Tok.spXS
+        let iconW = Tok.iconS
+        let minW = pad + iconW + pad
+        var widths = crumbs.map { pad + iconW + Tok.spXS + textWidth($0.title) + pad }
+        let seps = CGFloat(max(0, crumbs.count - 1)) * (sepW + gap * 2)
+        var over = widths.reduce(0, +) + seps - (maxX - Tok.spS)
+        var i = 0
+        while over > 0 && i < widths.count - 1 {
+            let cut = min(over, widths[i] - minW)
+            widths[i] -= cut
+            over -= cut
+            i += 1
+        }
+        if over > 0, !widths.isEmpty { widths[widths.count - 1] = max(minW, widths[widths.count - 1] - over) }
+        var x = Tok.spS
+        frames = widths.enumerated().map { k, w in
+            let r = NSRect(x: x, y: (bounds.height - Tok.crumbH) / 2, width: w, height: Tok.crumbH)
+            x += w + (k < widths.count - 1 ? sepW + gap * 2 : 0)
+            return r
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Pal.pane.setFill()
+        bounds.fill()
+        Pal.sep.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+        for (k, c) in crumbs.enumerated() where k < frames.count {
+            let r = frames[k]
+            if hover == k {
+                Pal.hover.setFill()
+                NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+            }
+            let ir = NSRect(x: r.minX + Tok.spXS, y: r.midY - Tok.iconS / 2, width: Tok.iconS, height: Tok.iconS)
+            c.icon.draw(in: ir, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            let last = k == crumbs.count - 1
+            let tx = ir.maxX + Tok.spXS
+            let tr = NSRect(x: tx, y: r.midY - TypeStyle.small.line / 2, width: max(0, r.maxX - Tok.spXS - tx), height: TypeStyle.small.line)
+            if tr.width > 8 {
+                (c.title as NSString).draw(with: tr, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                           attributes: TypeStyle.small.attrs(last || hover == k ? Pal.text : Pal.dim))
+            }
+            if !last {
+                let sx = r.maxX + gap
+                drawChevron(in: NSRect(x: sx, y: r.midY - 6, width: sepW, height: 12))
+            }
+        }
+    }
+
+    private func drawChevron(in r: NSRect) {
+        let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold).applying(.init(paletteColors: [Pal.faint]))
+        guard let img = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let s = img.size
+        img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let h = frames.firstIndex { $0.contains(p) }
+        if h != hover {
+            hover = h
+            needsDisplay = true
+            removeAllToolTips()
+            if let h { addToolTip(frames[h], owner: crumbs[h].path as NSString, userData: nil) }
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hover = nil
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if let k = frames.firstIndex(where: { $0.contains(p) }) { onCrumb?(crumbs[k].path) }
+    }
+}
