@@ -76,7 +76,6 @@ intptr_t sakadu_workspaces_current(const SakaduWorkspaces *w);  // 비었으면 
 const char *sakadu_workspace_name(const SakaduWorkspaces *w, size_t i);
 const char *sakadu_workspace_color(const SakaduWorkspaces *w, size_t i);
 SakaduRows *sakadu_workspace_pins(const SakaduWorkspaces *w, size_t i);
-SakaduRows *sakadu_workspace_tabs(const SakaduWorkspaces *w, size_t i, size_t *active);
 // 화면 나누기 번호: 0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸
 uint8_t sakadu_workspace_layout(const SakaduWorkspaces *w, size_t i);
 size_t sakadu_workspace_active_pane(const SakaduWorkspaces *w, size_t i);

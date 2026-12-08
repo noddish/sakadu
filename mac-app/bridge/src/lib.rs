@@ -533,32 +533,6 @@ pub unsafe extern "C" fn sakadu_workspace_pins(w: *const SakaduWorkspaces, i: us
     b.finish()
 }
 
-/// i번 작업 공간의 지금 칸에 열려 있던 탭들 (경로, 시작 화면은 "::start", 내 PC는 "::computer").
-/// `active`가 null이 아니면 그 칸의 지금 탭 번호를 담는다
-///
-/// # Safety
-/// `w`는 null이거나 풀지 않은 작업 공간 목록, `active`는 null이거나 쓸 수 있는 포인터
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sakadu_workspace_tabs(w: *const SakaduWorkspaces, i: usize, active: *mut usize) -> *mut SakaduRows {
-    let mut b = RowsBuilder::default();
-    let mut current = 0;
-    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
-    if let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) {
-        let s = &ws.state;
-        if let Some(p) = s.panes.get(s.active).or_else(|| s.panes.first()) {
-            for t in &p.tabs {
-                b.push(0, false, true, t, t);
-            }
-            current = p.active.min(p.tabs.len().saturating_sub(1));
-        }
-    }
-    if !active.is_null() {
-        // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
-        unsafe { *active = current };
-    }
-    b.finish()
-}
-
 /// i번 작업 공간의 화면 나누기 (0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸). 없는 번호면 0
 ///
 /// # Safety
@@ -599,7 +573,7 @@ pub unsafe extern "C" fn sakadu_workspace_pane_count(w: *const SakaduWorkspaces,
     unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.panes.len())
 }
 
-/// i번 작업 공간의 p번 칸에 열려 있던 탭들 (sakadu_workspace_tabs와 같은 꼴).
+/// i번 작업 공간의 p번 칸에 열려 있던 탭들 (경로. 시작 화면은 "::start", 내 PC는 "::computer").
 /// null이 아닌 곳에 그 칸의 지금 탭 번호, 정렬 열(pane::SortKey의 번호)과 내림차순, 보기(pane::ViewMode의 번호)를 담는다
 ///
 /// # Safety
