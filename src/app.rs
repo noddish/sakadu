@@ -98,6 +98,8 @@ const UNDO_TOAST_MS: u32 = 7000;
 const TOAST_UNDO: &str = "되돌리기";
 /// 이미 있는 즐겨찾기를 다시 넣으려 할 때 그 줄을 잠깐 강조하는 시간
 const TIMER_FAV_FLASH: usize = 45;
+/// 휠 한 칸에 자세히 보기를 옆으로 넘기는 양 (DIP)
+const H_WHEEL_STEP: f32 = 80.0;
 
 
 
@@ -108,6 +110,8 @@ enum Hit {
     LayoutPick,
     /// 도구 막대의 숨김 항목 단추 (눈)
     HiddenButton,
+    /// 도구 막대의 새 폴더 단추 (지금 칸에 만든다)
+    NewFolderButton,
     SplitX,
     SplitY,
     /// 두 나눔선이 만나는 곳 (4칸 가운데, 3칸 T자): 두 선을 함께 끈다
@@ -135,8 +139,13 @@ enum Hit {
     ListEmpty(usize),
     Thumb(usize),
     Track(usize),
+    /// 자세히 보기의 가로 막대: 손잡이, 길
+    HThumb(usize),
+    HTrack(usize),
     /// 칩 줄 필터 칩의 × (필터 지우기)
     FilterClear(usize),
+    /// 칩 줄의 돋보기: 이 폴더에서 찾기 (빈 필터 칩을 연다)
+    FindButton(usize),
     /// 칸 아래쪽 알림 (누르면 아무 일도 없다: 그 아래 줄을 누르지 않게)
     Toast(usize),
     /// 열지 못한 네트워크 폴더의 로그인·다시 연결 단추
@@ -177,6 +186,8 @@ enum Hit {
     Set(settings_ui::SetHit),
     /// 경로 오른쪽 끝의 책갈피 (이 공간에 고정)
     Star(usize),
+    /// 경로 바로 오른쪽의 경로 복사 단추
+    CopyPath(usize),
     /// 새 탭 시작 화면의 카드·줄 (칸, 항목)
     Start(usize, usize),
     /// 미리 보기 머리의 핀 (파일 고정·풀기)
@@ -195,8 +206,8 @@ impl Hit {
     fn pane(self) -> Option<usize> {
         use Hit::*;
         match self {
-            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | View(p)
-            | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | FilterClear(p) | Pane(p)
+            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | CopyPath(p) | View(p)
+            | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | HThumb(p) | HTrack(p) | FilterClear(p) | FindButton(p) | Pane(p)
             | Start(p, _) => Some(p),
             _ => Option::None,
         }
@@ -211,6 +222,8 @@ enum Drag {
     /// 열 경계를 끄는 중: col은 선 오른쪽 열, prev는 선 왼쪽 열(없으면 이름 칸). start는 누를 때의 세 열 너비
     Col { pane: usize, col: usize, prev: Option<usize>, start_x: f32, start: [f32; 3] },
     Thumb { pane: usize, grab: f32 },
+    /// 자세히 보기의 가로 막대 손잡이를 끄는 중 (grab: 손잡이 왼쪽 끝에서 누른 곳까지)
+    HThumb { pane: usize, grab: f32 },
     Press { pane: usize, vi: usize, x: f32, y: f32, select_on_up: bool },
     /// 사이드바 즐겨찾기 줄을 눌렀다. 조금 움직이면 FavMove
     FavPress { row: crate::favorites::Row, y: f32 },
@@ -437,6 +450,8 @@ pub struct App {
     pal_close_on_up: bool,
     /// 필터 상자를 마지막으로 둔 자리 (픽셀 x, y, 너비, 높이)
     filter_placed: Cell<(i32, i32, i32, i32)>,
+    /// 칩 줄의 돋보기로 연 빈 필터 칩 (칸, 탭 id, 위치). 그 칸이 지금 칸이고 같은 탭·같은 위치일 때만 보인다
+    find_open: Option<(usize, u64, Location)>,
     /// 잠깐 강조할 즐겨찾기 줄 (이미 있는 것을 다시 넣으려 할 때. 키보드는 옮기지 않는다)
     fav_flash: Option<crate::favorites::Row>,
     search_edit: HWND,
@@ -997,6 +1012,7 @@ impl App {
             swallow_dbl: false,
             pal_close_on_up: false,
             filter_placed: Cell::new((0, 0, 0, 0)),
+            find_open: None,
             fav_flash: None,
             search_edit,
             cmd_edit,
@@ -1072,7 +1088,7 @@ impl App {
             pal_outside: None,
         };
         unsafe {
-            let cue = HSTRING::from("입력하면 바로 필터");
+            let cue = HSTRING::from("이 폴더에서 찾기");
             SendMessageW(filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             let cue = HSTRING::from("파일·폴더 이름");
             SendMessageW(search_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));

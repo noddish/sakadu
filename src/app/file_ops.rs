@@ -55,6 +55,15 @@ impl App {
         }
     }
 
+    /// 경로 줄의 복사 단추: 지금 폴더의 경로를 글자로 복사한다 (고른 항목과 상관없이)
+    pub(super) fn copy_folder_path(&mut self, p: usize) {
+        let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else { return };
+        match shell::set_clipboard_text(self.hwnd, &dir) {
+            Ok(()) => self.flash(p, format!("경로를 복사했어요: {dir}")),
+            Err(e) => self.flash(p, format!("경로를 복사할 수 없어요: {e}")),
+        }
+    }
+
     pub(super) fn copy(&mut self, p: usize, cut: bool) {
         if (cut && self.archive_read_only(p)) || self.offline_blocked(p) {
             return;
@@ -77,6 +86,13 @@ impl App {
         if let Some(dest) = self.panes[p].tab().loc.dir().map(String::from) {
             self.pending.push(Deferred::Paste { pane: p, dest });
         }
+    }
+
+    /// 칸 p에 새 폴더를 만들 수 있는지 (도구 막대 단추를 흐리게 할지). 알림 없이 묻기만 한다:
+    /// 흐린 단추를 눌러도 new_folder가 압축 파일 안·끊긴 폴더에서는 까닭을 알린다
+    pub(super) fn can_new_folder(&self, p: usize) -> bool {
+        let tab = self.panes[p].tab();
+        !tab.offline && tab.loc.dir().is_some_and(|d| crate::archive::archive_of(d).is_none())
     }
 
     pub(super) fn new_folder(&mut self, p: usize) {

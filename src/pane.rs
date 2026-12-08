@@ -124,6 +124,8 @@ pub struct Tab {
     pub cursor: usize,
     pub anchor: usize,
     pub scroll: f32,
+    /// 자세히 보기를 옆으로 넘긴 양 (ui::details_list). 다른 위치로 가면 0
+    pub hscroll: f32,
     pub filter: String,
     pub state: LoadState,
     /// 0이면 아직 한 번도 불러오지 않음
@@ -199,6 +201,7 @@ impl Tab {
             cursor: 0,
             anchor: 0,
             scroll: 0.0,
+            hscroll: 0.0,
             filter: String::new(),
             state: LoadState::Loading,
             generation: 0,
@@ -451,6 +454,7 @@ impl Tab {
         self.cursor = 0;
         self.anchor = 0;
         self.scroll = 0.0;
+        self.hscroll = 0.0;
         self.filter.clear();
         self.message = None;
         self.restore = None;

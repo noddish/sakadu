@@ -71,6 +71,8 @@ pub struct Look {
     pub reuse_tab: bool,
     /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 사용자 폴더 이름("desktop"·"downloads"·…)과 드라이브 루트(C:\) (#96)
     pub places: Vec<String>,
+    /// 좁은 칸의 자세히 보기: 열을 숨기지 않고 옆으로 넘긴다 (ui::details_list). 끄면 유형·크기·날짜 열을 차례로 숨긴다
+    pub wide_cols: bool,
 }
 
 impl Default for Look {
@@ -86,6 +88,7 @@ impl Default for Look {
             side_new_tab: true,
             reuse_tab: true,
             places: Vec::new(),
+            wide_cols: true,
         }
     }
 }
@@ -160,6 +163,7 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("rail={}\n", s.look.rail));
     out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
     out.push_str(&format!("places={}\n", s.look.places.join(",")));
+    out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -253,6 +257,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "rail" => s.look.rail = crate::ui::rail::RailSide::from_key(value.trim()).key().to_string(),
             "sidenewtab" => s.look.side_new_tab = value != "0",
             "reusetab" => s.look.reuse_tab = value != "0",
+            "widecols" => s.look.wide_cols = value != "0",
             "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
             "pane" => {
                 let mut p = PaneState { tabs: Vec::new(), active: 0, cols: crate::pane::DEFAULT_COLS, sort_key: 0, sort_desc: false, view: 0 };
@@ -326,6 +331,7 @@ mod tests {
                 side_new_tab: false,
                 reuse_tab: false,
                 places: vec!["desktop".into(), "C:\\".into()],
+                wide_cols: false,
             },
             panes: vec![
                 PaneState {

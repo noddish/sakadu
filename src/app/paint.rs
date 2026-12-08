@@ -134,6 +134,7 @@ impl App {
             Hit::Fwd(_) => ToolbarHover::Fwd,
             Hit::Up(_) => ToolbarHover::Up,
             Hit::LayoutPick => ToolbarHover::Layout,
+            Hit::NewFolderButton => ToolbarHover::NewFolder,
             Hit::HiddenButton => ToolbarHover::Hidden,
             Hit::SearchButton => ToolbarHover::Search,
             Hit::PalClose => ToolbarHover::SearchClose,
@@ -149,6 +150,7 @@ impl App {
                 can_back: !tab.back.is_empty(),
                 can_fwd: !tab.fwd.is_empty(),
                 can_up: can_go_up(&tab.loc),
+                can_new_folder: self.can_new_folder(p),
                 hidden_on: self.show_hidden,
                 preview_on: false,
                 search_on: self.pal_shown(),
@@ -176,7 +178,10 @@ impl App {
             Hit::LayoutPick => (self.toolbar().layout, "칸 나누기".to_string()),
             // 말풍선에는 이름만 (단축키는 보이지 않는다)
             Hit::View(p) => (geom(self.pane_rect(p)?).view, "보기 방식".to_string()),
+            Hit::CopyPath(p) => (geom(self.pane_rect(p)?).copy, "경로 복사".to_string()),
+            Hit::FindButton(p) => (self.find_button_rect(p, &geom(self.pane_rect(p)?))?, "이 폴더에서 찾기 · 목록에서 바로 글자를 쳐도 돼요".to_string()),
             Hit::HiddenButton => (self.toolbar().hidden, (if self.show_hidden { "숨김 항목 감추기" } else { "숨김 항목 보기" }).to_string()),
+            Hit::NewFolderButton => (self.toolbar().new_folder, "새 폴더".to_string()),
             Hit::Back(_) => (self.toolbar().back, "뒤로".to_string()),
             Hit::Fwd(_) => (self.toolbar().fwd, "앞으로".to_string()),
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
@@ -206,7 +211,7 @@ impl App {
         let pane = &self.panes[p];
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
-        let list = geom(self.pane_rect(p)?).list;
+        let list = self.dlist(p, geom(self.pane_rect(p)?).list);
         let cols = self.cols(p);
         let nr = name_rect(list, pane.view, cols, vi, tab.scroll)?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
@@ -323,7 +328,7 @@ impl App {
         let count_rect = self.head_right_rect(p, &g);
         // 팝업이 열려 있으면 입력 상자(자식 창)는 화면 밖에 있으니 필터 글자를 직접 그린다
         let edit_in_chip = active && !(self.view_menu.is_some() || self.settings.is_some());
-        let filter = (!self.panes[p].tab().filter.is_empty()).then(|| {
+        let filter = self.filter_shown(p).then(|| {
             let chip = filter_chip(&g);
             let (edit, count, clear) = self.filter_parts(p, chip);
             FilterChip { chip, edit, count, clear, count_text: self.filter_count_text(p), draw_text: !edit_in_chip }
@@ -351,6 +356,9 @@ impl App {
         let (short_dates, now) = (self.look.dates != "full", crate::listing::now_filetime());
         let cols = self.cols(p);
         let rename_box = if edit_mode == EditMode::Rename(p) { self.rename_box(p) } else { None };
+        let find_button = self.find_button_rect(p, &g);
+        let wide = self.look.wide_cols;
+        let find_hot = matches!(self.hover, Hit::FindButton(q) if q == p);
         let App { gfx, panes, types, thumb_failed, places, .. } = self;
         let pane = &panes[p];
         let scene = PaneScene {
@@ -360,6 +368,7 @@ impl App {
             sort: pane.sort,
             cols,
             view: pane.view,
+            wide,
             active,
             multi,
             keyboard_here,
@@ -389,6 +398,14 @@ impl App {
             now,
         };
         paint_pane_head(gfx, &t, &scene);
+        // 칩 줄의 돋보기 (이 폴더에서 찾기): 새 탭(+)과 같은 모양. 올리면 옅은 바탕
+        if let Some(fr) = find_button {
+            let hot = find_hot;
+            if hot {
+                gfx.fill_round(fr, fr.h() / 2.0, t.hover);
+            }
+            gfx.glyph(G_SEARCH, fr, false, if hot { t.text } else { t.dim });
+        }
         // 시작 화면: 머리글·목록 자리에 카드와 줄
         if let Some(sv) = &start {
             start::paint_start_view(gfx, &t, places, folder_icon, sv, start_hover, start_focus);
@@ -428,12 +445,14 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::TabClose(q, i) if q == p => PaneHover::TabClose(i),
         Hit::TabAdd(q) if q == p => PaneHover::TabAdd,
         Hit::Star(q) if q == p => PaneHover::Star,
+        Hit::CopyPath(q) if q == p => PaneHover::CopyPath,
         Hit::View(q) if q == p => PaneHover::ViewPick,
         Hit::Crumb(q, i) if q == p => PaneHover::Crumb(i),
         Hit::CrumbEmpty(q) if q == p => PaneHover::CrumbEmpty,
         Hit::Header(q, key) if q == p => PaneHover::Header(key),
         Hit::Row(q, vi) if q == p => PaneHover::Row(vi),
         Hit::Thumb(q) | Hit::Track(q) if q == p => PaneHover::Scroll,
+        Hit::HThumb(q) | Hit::HTrack(q) if q == p => PaneHover::HScroll,
         Hit::FilterClear(q) if q == p => PaneHover::FilterClear,
         Hit::NetFix(q) if q == p => PaneHover::NetFix,
         _ => PaneHover::None,

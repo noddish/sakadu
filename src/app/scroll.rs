@@ -5,11 +5,63 @@ use super::*;
 impl App {
     // ---------- 스크롤 ----------
 
+    /// (목록 자리, 칸 배치). 자세히 보기를 옆으로 넘길 때 배치는 넓은 자리(dlist)에 놓이고, 목록 자리는 칸 안 그대로다
+    /// (세로 스크롤·막대·보이는 범위는 목록 자리로 잰다)
     pub(super) fn grid(&self, p: usize) -> Option<(R, Grid)> {
-        self.list_rect(p).map(|l| (l, Grid::of(l, self.panes[p].view)))
+        self.list_rect(p).map(|l| (l, Grid::of(self.dlist(p, l), self.panes[p].view)))
+    }
+
+    /// 칸 p의 자세히 보기 열·줄을 놓을 자리: 좁은 칸에서 열을 숨기지 않으면(설정) 내용 폭만큼 넓은 자리를 넘긴 만큼 민 것.
+    /// 다른 보기나 다 들어갈 때는 list 그대로
+    pub(super) fn dlist(&self, p: usize, list: R) -> R {
+        if self.panes[p].view != ViewMode::Details || self.panes[p].tab().loc == Location::Start {
+            return list;
+        }
+        details_list(list, self.cols(p), self.look.wide_cols, self.panes[p].tab().hscroll)
+    }
+
+    /// 칸 p의 가로 스크롤 막대 (트랙, 손잡이). 넘치지 않으면 None
+    pub(super) fn hbar(&self, p: usize) -> Option<(R, R)> {
+        let pane = &self.panes[p];
+        if pane.view != ViewMode::Details || pane.tab().loc == Location::Start {
+            return None;
+        }
+        hbar(self.list_rect(p)?, self.cols(p), self.look.wide_cols, pane.tab().hscroll)
+    }
+
+    /// 옆으로 넘길 수 있는 가장 큰 값
+    fn max_hscroll(&self, p: usize) -> f32 {
+        if self.panes[p].view != ViewMode::Details {
+            return 0.0;
+        }
+        self.list_rect(p).map_or(0.0, |l| max_hscroll(l, self.cols(p), self.look.wide_cols))
+    }
+
+    /// 자세히 보기를 옆으로 dx만큼 넘긴다 (Shift+휠, 터치패드 좌우, 가로 막대)
+    pub(super) fn scroll_x_by(&mut self, p: usize, dx: f32) {
+        let max = self.max_hscroll(p);
+        let tab = self.panes[p].tab_mut();
+        let next = (tab.hscroll + dx).clamp(0.0, max);
+        if next == tab.hscroll {
+            return;
+        }
+        tab.hscroll = next;
+        if self.edit_mode == EditMode::Rename(p) {
+            self.layout_edits();
+        }
+        self.invalidate();
+    }
+
+    /// 가로로 넘길 수 있는지 (넘치는 자세히 보기)
+    pub(super) fn can_scroll_x(&self, p: usize) -> bool {
+        self.max_hscroll(p) > 0.0
     }
 
     pub(super) fn clamp_scroll(&mut self, p: usize) {
+        // 칸이 넓어지거나 열이 좁아지면 넘긴 양도 줄인다
+        let max_x = self.max_hscroll(p);
+        let tab = self.panes[p].tab_mut();
+        tab.hscroll = tab.hscroll.clamp(0.0, max_x);
         if let Some(max) = self.start_max_scroll(p) {
             let tab = self.panes[p].tab_mut();
             tab.scroll = tab.scroll.clamp(0.0, max);

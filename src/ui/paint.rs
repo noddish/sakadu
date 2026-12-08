@@ -18,6 +18,8 @@ pub enum PaneHover {
     TabClose(usize),
     TabAdd,
     Star,
+    /// 경로 줄의 경로 복사 단추
+    CopyPath,
     /// 경로 줄의 보기 방식 단추
     ViewPick,
     Crumb(usize),
@@ -26,6 +28,8 @@ pub enum PaneHover {
     Row(usize),
     /// 스크롤 막대(손잡이나 길)
     Scroll,
+    /// 자세히 보기의 가로 스크롤 막대
+    HScroll,
     FilterClear,
     NetFix,
 }
@@ -51,6 +55,8 @@ pub struct PaneScene<'a> {
     pub sort: Sort,
     pub cols: [f32; 3],
     pub view: ViewMode,
+    /// 좁은 자세히 보기에서 열을 숨기지 않고 옆으로 넘긴다 (ui::details_list, 넘긴 양은 탭의 hscroll)
+    pub wide: bool,
     /// 지금 칸, 칸이 여럿인지
     pub active: bool,
     pub multi: bool,
@@ -246,6 +252,16 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
             };
             gfx.glyph(if on { G_BOOKMARK_FILL } else { G_BOOKMARK }, g.star, false, c);
         }
+        // 경로 복사: 폴더를 보고 있을 때만 (내 PC·새 탭에는 복사할 경로가 없다). 평소에는 숨기고 경로 줄에
+        // 마우스를 올리면 보인다. 자리는 늘 비워 두어 단추가 나타나도 경로 글자가 밀리지 않는다
+        let near = matches!(p_hover, PaneHover::Crumb(_) | PaneHover::CrumbEmpty | PaneHover::CopyPath | PaneHover::Star | PaneHover::ViewPick);
+        if g.copy.w() > 0.0 && tab.loc.dir().is_some() && near {
+            let hot = p_hover == PaneHover::CopyPath;
+            if hot {
+                gfx.fill_round(g.copy, R_CTRL, t.hover);
+            }
+            gfx.glyph(G_COPY, g.copy, false, if hot { t.text } else { t.dim });
+        }
         // 보기 방식: 지금 모양 그림과 작은 아래 화살표. 메뉴가 열려 있으면 옅은 강조 색
         if let Some(open) = s.view_button.filter(|_| g.view.w() > 0.0) {
             let hot = p_hover == PaneHover::ViewPick;
@@ -372,8 +388,9 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     // 경로 줄과 열 머리글 사이 가는 선 (열 머리글 아래 선과 같은 폭)
     gfx.fill(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.t + 1.0), t.border);
 
-    // 열 머리글
-    let cols = columns(g.list, s.cols);
+    // 열 머리글. 좁은 자세히 보기를 옆으로 넘길 때는 넓은 자리(dl)에 놓고 목록 폭으로 자른다
+    let dl = if s.view == ViewMode::Details { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
+    let cols = columns(dl, s.cols);
     let header = |gfx: &G, (l, rr): (f32, f32), label: &str, key: SortKey, right: bool| {
         let sorted = s.sort.key == key;
         let color = if sorted || p_hover == PaneHover::Header(key) { t.text } else { t.dim };
@@ -386,6 +403,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         }
     };
     if s.view == ViewMode::Details {
+        gfx.clip(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.b));
         header(gfx, (cols.name.0 - SP_XS, cols.name.1), "이름", SortKey::Name, false);
         if let Some(c) = cols.modified {
             header(gfx, c, DATE_HEADER, SortKey::Modified, false);
@@ -396,6 +414,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if let Some(c) = cols.size {
             header(gfx, c, "크기", SortKey::Size, true);
         }
+        gfx.unclip();
         gfx.fill(R::new(g.list.l + SP_S, g.header.b - 1.0, g.list.r - LIST_R_INSET, g.header.b), t.border);
     } else {
         // 아이콘·목록 보기: 열 대신 정렬 버튼. 지금 기준은 바탕이 있는 버튼으로 보인다
@@ -421,10 +440,10 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 
     // 행·칸: 보이는 부분만 그린다
     gfx.clip(g.list);
-    let grid = Grid::of(g.list, s.view);
+    let grid = Grid::of(dl, s.view);
     // 여러 개를 골랐으면 그중 포커스가 어느 것인지도 보인다
     let many_selected = tab.selection_stats().0 > 1;
-    for vi in grid.visible(g.list, tab.scroll, tab.view.len()) {
+    for vi in grid.visible(dl, tab.scroll, tab.view.len()) {
         let e = &tab.entries[tab.view[vi] as usize];
         let it = grid.item(vi, tab.scroll);
         // 선택(바탕)과 키보드 포커스(테두리)는 따로 보인다. 포커스는 활성 칸에만, 선택한 하나와 겹치면 바탕만으로
@@ -482,7 +501,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             continue;
         }
         let y = it.t;
-        let row = R::new(g.list.l + SP_S, y + 1.0, g.list.r - LIST_R_INSET, y + ROW_H - 1.0);
+        let row = R::new(dl.l + SP_S, y + 1.0, dl.r - LIST_R_INSET, y + ROW_H - 1.0);
         if e.selected {
             gfx.fill_round(row, R_ROW, if active { t.sel } else { t.sel_inactive });
         } else if p_hover == PaneHover::Row(vi) {
@@ -565,6 +584,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let across = thumb.w() > thumb.h();
         let thumb = if hot { thumb } else if across { thumb.inset(0.0, 1.0) } else { thumb.inset(1.0, 0.0) };
         gfx.fill_round(thumb, thumb.w().min(thumb.h()) / 2.0, if hot { t.dim } else { t.thumb });
+    }
+    // 자세히 보기를 옆으로 넘길 수 있으면 목록 아래 여백에 가로 막대
+    if s.view == ViewMode::Details
+        && let Some((_, thumb)) = hbar(g.list, s.cols, s.wide, tab.hscroll)
+    {
+        let hot = p_hover == PaneHover::HScroll;
+        let thumb = if hot { thumb } else { thumb.inset(0.0, 1.0) };
+        gfx.fill_round(thumb, thumb.h() / 2.0, if hot { t.dim } else { t.thumb });
     }
 
     if let Some(m) = s.marquee {
@@ -663,6 +690,7 @@ mod tests {
             sort: Sort::default(),
             cols: DEFAULT_COLS,
             view: ViewMode::Details,
+            wide: false,
             active: true,
             multi: false,
             keyboard_here: true,
