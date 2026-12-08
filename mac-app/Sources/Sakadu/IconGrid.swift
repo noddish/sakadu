@@ -131,6 +131,22 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
         grid?.pane?.dragItem(row: indexPath.item)
     }
 
+    /// 끄는 동안 따라다니는 그림: 목록과 같은 작은 조각 (DragChip). 맥 기본값(아이콘 칸 통째)은 놓을 폴더를 덮는다
+    func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+        guard let l = grid?.pane?.tab.listing, let win = collectionView.window else { return }
+        // 끄는 항목의 차례는 정해져 있지 않다: 실린 경로로 어느 파일인지 찾는다
+        var byPath: [String: Int] = [:]
+        for i in indexPaths.map(\.item) where i < l.count { byPath[l[i].path] = i }
+        let at = collectionView.convert(win.convertPoint(fromScreen: screenPoint), from: nil)
+        let look = collectionView.effectiveAppearance
+        session.draggingFormation = .none
+        session.enumerateDraggingItems(options: [], for: collectionView, classes: [NSURL.self], searchOptions: [:]) { drag, i, _ in
+            guard let path = (drag.item as? URL)?.path, let row = byPath[path] else { return }
+            let chip = DragChip.image(l[row], appearance: look)
+            drag.setDraggingFrame(DragChip.frame(size: chip.size, pointer: at, index: i), contents: chip)
+        }
+    }
+
     /// 폴더 아이콘 위면 그 폴더, 아니면 지금 폴더
     private func dropRow(_ indexPath: IndexPath, _ op: NSCollectionView.DropOperation) -> Int? {
         guard op == .on, let l = grid?.pane?.tab.listing, indexPath.item < l.count, l[indexPath.item].isFolder else { return nil }
