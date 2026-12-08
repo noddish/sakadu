@@ -252,6 +252,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         win.toolbar = tb
 
         sidebar.onOpen = { [weak self] path in self?.open(path) }
+        sidebar.onOpenInTab = { [weak self] path in self?.openInNewTab(path) }
+        sidebar.onNote = { [weak self] note in self?.panes.active.toast.show(note, sticky: true) }
         sidebar.setSearchPanel(search.panel)
         search.onShow = { [weak self] on in self?.showSearch(on) }
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
@@ -311,6 +313,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         if dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) {
             panes.active.go(path)
             panes.active.focus()
+        } else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+    }
+
+    /// 사이드바 우클릭 › 새 탭에서 열기: 폴더는 지금 칸의 새 탭으로, 파일은 그냥 연다
+    private func openInNewTab(_ path: String) {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else { NSSound.beep(); return }
+        if dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) {
+            panes.active.newTab(path: path)
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
         }

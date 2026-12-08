@@ -44,6 +44,15 @@ final class FileTableView: NSTableView {
         window?.makeFirstResponder(self)
         super.mouseDown(with: event)
     }
+
+    /// 우클릭 메뉴: 누른 줄(빈 곳이면 nil)을 알려 주고 메뉴를 받는다
+    var onMenu: ((Int?) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        return onMenu?(r >= 0 ? r : nil)
+    }
 }
 
 /// 선택 줄: 양옆 8 띄우고 둥글기 6 (시안 .row 여백).

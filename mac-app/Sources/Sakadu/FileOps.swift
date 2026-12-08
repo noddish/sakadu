@@ -444,6 +444,53 @@ extension PaneViewController {
         }
     }
 
+    // ── 우클릭 메뉴 ──
+
+    /// 누른 줄의 메뉴. 고르지 않은 줄을 누르면 그 줄만 고르고, 고른 것 가운데 하나를 누르면 고른 것 모두에 한다 (Finder와 같다).
+    /// 빈 곳을 누르면 선택을 풀고 폴더의 메뉴를 보인다. 휴지통은 실수로 누르지 않게 맨 끝에 둔다
+    func contextMenu(row: Int?) -> NSMenu? {
+        guard let l = tab.listing, tab.error == nil else { return nil }
+        if let row, row < l.count {
+            if !selectedRows.contains(row) { select(rows: [row]) }
+        } else {
+            select(rows: [])
+        }
+        let n = selectedItems.count
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector, on: Bool = true) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = on
+            menu.addItem(item)
+        }
+        // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다 (메뉴 막대와 같다)
+        let canChange = canChangeFiles || inArchive
+        if n > 0 {
+            add("열기", #selector(menuOpen(_:)))
+            add("훑어보기", #selector(menuQuickLook(_:)))
+            menu.addItem(.separator())
+            add("이름 바꾸기", #selector(menuRename(_:)), on: canChange && n == 1)
+            add("복사하기", #selector(copy(_:)))
+            menu.addItem(.separator())
+            add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
+        } else {
+            add("새 폴더", #selector(menuNewFolder(_:)), on: canChange)
+            add("붙여넣기", #selector(paste(_:)), on: canChange && FileClipboard.hasFiles)
+            add("여기로 옮기기", #selector(pasteMove(_:)), on: canChange && FileClipboard.hasFiles)
+            menu.addItem(.separator())
+            add("다시 읽기", #selector(menuReload(_:)))
+        }
+        return menu
+    }
+
+    @objc private func menuOpen(_ sender: Any?) { openSelection() }
+    @objc private func menuQuickLook(_ sender: Any?) { toggleQuickLook() }
+    @objc private func menuRename(_ sender: Any?) { renameSelection() }
+    @objc private func menuTrash(_ sender: Any?) { trashSelection() }
+    @objc private func menuNewFolder(_ sender: Any?) { newFolder() }
+    @objc private func menuReload(_ sender: Any?) { reload() }
+
     // ── 메뉴 ──
 
     @objc func undo(_ sender: Any?) { undoFileOp() }

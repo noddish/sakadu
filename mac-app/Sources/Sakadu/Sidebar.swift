@@ -13,6 +13,8 @@ final class SidebarViewController: NSViewController {
         var usage: Double?
         /// 디스크의 남은 자리 글 ("494 GB 중 312 GB 남음"): 이름표와 VoiceOver로 알린다
         var detail: String?
+        /// 꺼낼 수 있는 디스크 (바깥 디스크, 네트워크 디스크)
+        var ejectable = false
     }
 
     final class Section {
@@ -27,6 +29,10 @@ final class SidebarViewController: NSViewController {
     }
 
     var onOpen: ((String) -> Void)?
+    /// 우클릭 › 새 탭에서 열기
+    var onOpenInTab: ((String) -> Void)?
+    /// 알릴 말 (디스크를 꺼내지 못했을 때)
+    var onNote: ((String) -> Void)?
     var onWorkspace: ((Int) -> Void)?
     /// 지금 칸의 폴더: 그 줄에 옅은 바탕
     var currentPath = "" { didSet { if currentPath != oldValue { outline.needsDisplay = true; outline.reloadData(); expandAll() } } }
@@ -72,6 +78,7 @@ final class SidebarViewController: NSViewController {
         outline.target = self
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
+        outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         outline.focusRingType = .none
         outline.setAccessibilityLabel("사이드바")
 
@@ -114,6 +121,16 @@ final class SidebarViewController: NSViewController {
     }
 
     var isShowingSearch: Bool { searchPanel?.isHidden == false }
+
+    /// 시험용: 그 경로 줄의 우클릭 메뉴 항목 이름들
+    func debugMenuTitles(path: String) -> [String] {
+        for r in 0..<outline.numberOfRows {
+            if let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].path == path {
+                return contextMenu(row: r)?.items.map(\.title) ?? []
+            }
+        }
+        return []
+    }
 
     /// 시험용: 디스크 줄의 남은 자리 글
     var debugDiskDetails: [String] { sections.flatMap { $0.rows.compactMap(\.detail) } }
@@ -177,7 +194,7 @@ final class SidebarViewController: NSViewController {
     }
 
     static func places() -> [Row] {
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeIsRemovableKey, .volumeIsLocalKey]
+        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsEjectableKey, .volumeIsInternalKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         return urls.compactMap { u in
             let v = try? u.resourceValues(forKeys: Set(keys))
@@ -190,7 +207,9 @@ final class SidebarViewController: NSViewController {
                 detail = "\(Fmt.bytes(UInt64(total))) 중 \(Fmt.bytes(UInt64(max(0, free)))) 남음"
             }
             let symbol = v?.volumeIsLocal == false ? "server.rack" : (v?.volumeIsRemovable == true ? "externaldrive" : "internaldrive")
-            return Row(title: name, path: u.path, symbol: symbol, usage: usage, detail: detail)
+            // 꺼낼 수 있는 것: 시스템이 꺼낼 수 있다고 한 디스크, 네트워크 디스크, 안에 달리지 않은 디스크. 시동 디스크는 아니다
+            let ejectable = u.path != "/" && (v?.volumeIsEjectable == true || v?.volumeIsLocal == false || v?.volumeIsInternal == false)
+            return Row(title: name, path: u.path, symbol: symbol, usage: usage, detail: detail, ejectable: ejectable)
         }
     }
 
@@ -212,6 +231,57 @@ final class SidebarViewController: NSViewController {
     @objc private func clicked() {
         openRow(outline.clickedRow)
         outline.deselectAll(nil)  // 마우스로 누른 줄에 키보드 선택 표시를 남기지 않는다
+    }
+
+    // ── 우클릭 메뉴 ──
+
+    /// 누른 줄의 메뉴: 열기, 새 탭에서 열기. 꺼낼 수 있는 디스크에는 꺼내기 (맨 끝)
+    func contextMenu(row r: Int) -> NSMenu? {
+        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return nil }
+        let row = box.section.rows[box.index]
+        guard !row.isPlaceholder, !row.path.isEmpty else { return nil }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = row.path
+            menu.addItem(item)
+        }
+        add("열기", #selector(menuOpen(_:)))
+        add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
+        if row.ejectable {
+            menu.addItem(.separator())
+            add("꺼내기", #selector(menuEject(_:)))
+        }
+        return menu
+    }
+
+    @objc private func menuOpen(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { onOpen?(path) }
+    }
+
+    @objc private func menuOpenInTab(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { onOpenInTab?(path) }
+    }
+
+    /// 디스크를 꺼낸다. 쓰는 중이라 꺼내지 못하면 맥이 준 까닭을 알린다
+    @objc private func menuEject(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        do {
+            try NSWorkspace.shared.unmountAndEjectDevice(at: URL(fileURLWithPath: path))
+            reloadPlaces()
+        } catch {
+            onNote?("꺼내지 못했어요: \(error.localizedDescription)")
+        }
+    }
+
+    /// 위치 구역만 다시 읽는다 (디스크를 꺼낸 뒤)
+    private func reloadPlaces() {
+        guard let i = sections.firstIndex(where: { $0.key == "places" }) else { return }
+        sections[i] = Section(key: "places", title: "위치", rows: Self.places())
+        boxes = sections.flatMap { s in s.rows.indices.map { RowBox(section: s, index: $0) } }
+        outline.reloadData()
+        expandAll()
     }
 
     /// 키보드로 고른 줄을 연다 (Return)
@@ -279,6 +349,13 @@ final class SidebarOutline: NSOutlineView {
     var onActivate: (() -> Void)?
 
     override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }  // 펼침 삼각형을 그리지 않는다
+
+    /// 우클릭 메뉴: 누른 줄을 알려 주고 메뉴를 받는다
+    var onMenu: ((Int) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onMenu?(row(at: convert(event.locationInWindow, from: nil)))
+    }
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])

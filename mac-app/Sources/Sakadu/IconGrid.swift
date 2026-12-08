@@ -43,6 +43,14 @@ final class IconGrid: NSCollectionView {
         flow.invalidateLayout()
     }
 
+    /// 우클릭 메뉴: 누른 항목(빈 곳이면 nil)을 알려 주고 메뉴를 받는다
+    var onMenu: ((Int?) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        return onMenu?(indexPathForItem(at: convert(event.locationInWindow, from: nil))?.item)
+    }
+
     // ── 키·초점 ──
 
     override func becomeFirstResponder() -> Bool {

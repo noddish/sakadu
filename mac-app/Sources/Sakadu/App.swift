@@ -332,6 +332,19 @@ enum SelfTest {
                       && bySize.map { w.validateMenuItem($0) && $0.state == .on } == true)
             p.setStop(.list)
             p.sort(by: .name)
+            // 우클릭 메뉴
+            p.select(rows: [])
+            let rowMenu = p.contextMenu(row: 1)?.items.map(\.title) ?? []
+            check("우클릭: 누른 줄을 고르고, 휴지통은 맨 끝", p.selectedRows == [1] && rowMenu.first == "열기" && rowMenu.last == "휴지통으로 이동" && rowMenu.contains("이름 바꾸기"))
+            p.selectFirstRows(3)
+            let many = p.contextMenu(row: 1)
+            check("우클릭: 고른 것 가운데 하나를 누르면 선택을 그대로 (이름 바꾸기는 꺼짐)",
+                  p.selectedRows == [0, 1, 2] && many?.items.first { $0.title == "이름 바꾸기" }?.isEnabled == false)
+            let blank = p.contextMenu(row: nil)?.items.map(\.title) ?? []
+            check("우클릭: 빈 곳은 선택을 풀고 폴더 메뉴", p.selectedRows.isEmpty && blank.first == "새 폴더" && blank.contains("붙여넣기"))
+            let sideMenu = w.sidebar.debugMenuTitles(path: home)
+            check("우클릭: 사이드바 줄은 열기·새 탭에서 열기, 시동 디스크에 꺼내기 없음",
+                  sideMenu == ["열기", "새 탭에서 열기"] && !w.sidebar.debugMenuTitles(path: "/").contains("꺼내기"))
             check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
             check("제목 막대에 지금 폴더 경로", w.window?.representedURL?.path == home)
 

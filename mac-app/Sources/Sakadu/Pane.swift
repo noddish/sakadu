@@ -222,6 +222,7 @@ final class PaneViewController: NSViewController {
         table.target = self
         table.doubleAction = #selector(openClicked)
         table.onSpace = { [weak self] in self?.toggleQuickLook() }
+        table.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         table.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         table.onFocus = { [weak self] in self?.becameActive() }
         table.onOpen = { [weak self] in self?.openSelection() }
@@ -257,6 +258,7 @@ final class PaneViewController: NSViewController {
     private func setUpGrid() {
         grid.pane = self
         grid.onSpace = { [weak self] in self?.toggleQuickLook() }
+        grid.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         grid.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         grid.onFocus = { [weak self] in self?.becameActive() }
         grid.onOpen = { [weak self] in self?.openSelection() }
@@ -567,6 +569,15 @@ final class PaneViewController: NSViewController {
     }
 
     /// 확인용: 앞의 줄 몇 개를 고른다 (--snapshot --select)
+    /// 줄들을 고른다 (보기 방식에 맞춰)
+    func select(rows: IndexSet) {
+        if tab.stop.isIcons {
+            grid.selectionIndexPaths = Set(rows.map { IndexPath(item: $0, section: 0) })
+        } else {
+            table.selectRowIndexes(rows, byExtendingSelection: false)
+        }
+    }
+
     func selectFirstRows(_ n: Int) {
         let count = tab.listing?.count ?? 0
         let idx = IndexSet(0..<min(n, count))
