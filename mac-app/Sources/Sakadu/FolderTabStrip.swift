@@ -22,6 +22,8 @@ final class FolderTabStrip: NSView {
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
     var onAdd: (() -> Void)?
+    /// 탭 위에 파일을 놓으면 그 탭의 폴더로 (칸이 잇는다). 놓을 탭은 선택 색으로 강조한다
+    private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
 
     private var hoverTab: Int?
     private var hoverClose = false
@@ -39,7 +41,31 @@ final class FolderTabStrip: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.tabGroup)
         setAccessibilityLabel("탭")
+        registerForDraggedTypes([.fileURL])
     }
+
+    // ── 끌어 놓기: 탭 위에 놓으면 그 탭의 폴더로 ──
+
+    private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
+        let t = tabAt(convert(info.draggingLocation, from: nil))
+        return drops.over(paths: FileDrag.paths(info), copyOnly: FileDrag.copyOnly(info), index: t, dest: t.map { items[$0].path })
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { drops.leave() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { drops.leave() }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let t = tabAt(convert(sender.draggingLocation, from: nil))
+        return drops.drop(paths: FileDrag.paths(sender), copyOnly: FileDrag.copyOnly(sender), dest: t.map { items[$0].path })
+    }
+
+    /// 확인용: i번째 탭 위로 끌고 온 것처럼 / 놓은 것처럼
+    func debugDragOver(_ paths: [String], tab i: Int?) -> NSDragOperation {
+        drops.over(paths: paths, copyOnly: false, index: i, dest: i.map { items[$0].path })
+    }
+    func debugDrop(_ paths: [String], tab i: Int) -> Bool { drops.drop(paths: paths, copyOnly: false, dest: items[i].path) }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -147,9 +173,15 @@ final class FolderTabStrip: NSView {
                     NSRect(x: r.minX - 0.5, y: r.minY + 9, width: 1, height: r.height - 18).fill()
                 }
             }
-            let showClose = canClose && (cur || hoverTab == i)
+            // 놓을 탭: 목록의 놓을 줄과 같은 선택 색
+            let drop = drops.hot == i
+            if drop {
+                Pal.selFill.setFill()
+                topRounded(r, extendBottom: 0).fill()
+            }
+            let showClose = canClose && (cur || hoverTab == i) && !drop
             let style: TypeStyle = cur && paneActive ? .strong : .body
-            let color = cur && paneActive ? Pal.text : Pal.dim
+            let color: NSColor = drop ? .alternateSelectedControlTextColor : cur && paneActive ? Pal.text : Pal.dim
             let textRight = showClose ? closeRect(i).minX - Tok.spXS : r.maxX - Tok.spXS
             let textRect = NSRect(x: r.minX + Tok.spM, y: r.midY - style.line / 2, width: max(0, textRight - r.minX - Tok.spM), height: style.line)
             (items[i].title as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(color))

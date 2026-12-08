@@ -296,6 +296,44 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
     }
 }
 
+/// 끌어 온 것에서 읽는 것
+enum FileDrag {
+    static func paths(_ info: NSDraggingInfo) -> [String] {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return urls.map(\.path)
+    }
+
+    /// ⌥를 누르면 맥이 허락하는 동작을 복사 하나로 좁혀 준다
+    static func copyOnly(_ info: NSDraggingInfo) -> Bool { info.draggingSourceOperationMask == .copy }
+}
+
+/// 폴더를 뜻하는 자리들(탭, 경로 조각)에 파일 놓기: 어느 자리 위에 있는지(hot)를 지니고, 판단과 실행은 칸에 맡긴다.
+/// 그 자리를 그리는 뷰가 하나씩 지닌다 (hot이 바뀌면 다시 그린다)
+@MainActor final class FolderDropZone {
+    /// 놓으면 무엇을 할지 (경로들, ⌥로 복사만인지, 놓을 폴더). 놓을 수 없으면 빈 값
+    var operation: (([String], Bool, String) -> NSDragOperation)?
+    var perform: (([String], Bool, String) -> Bool)?
+    /// 놓을 곳으로 강조할 자리 (놓을 수 있을 때만)
+    private(set) var hot: Int? { didSet { if hot != oldValue { changed() } } }
+    private let changed: () -> Void
+
+    init(changed: @escaping () -> Void) { self.changed = changed }
+
+    /// index 자리(그 폴더는 dest) 위로 끌고 왔다. 자리 밖이면 nil
+    func over(paths: [String], copyOnly: Bool, index: Int?, dest: String?) -> NSDragOperation {
+        let op = dest.flatMap { operation?(paths, copyOnly, $0) } ?? []
+        hot = op.isEmpty ? nil : index
+        return op
+    }
+
+    func leave() { hot = nil }
+
+    func drop(paths: [String], copyOnly: Bool, dest: String?) -> Bool {
+        hot = nil
+        return dest.map { perform?(paths, copyOnly, $0) ?? false } ?? false
+    }
+}
+
 // ── 칸의 파일 작업 ──
 
 extension PaneViewController {
@@ -510,25 +548,37 @@ extension PaneViewController {
         return (paths, false)
     }
 
-    private static func droppedPaths(_ info: NSDraggingInfo) -> [String] {
-        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        return urls.map(\.path)
-    }
-
     /// 끌고 있는 것을 dest에 놓으면 무엇을 할지 (맥이 커서 모양으로 보인다). 놓을 수 없으면 빈 값
     func dropOperation(_ info: NSDraggingInfo, to dest: String) -> NSDragOperation {
-        // ⌥를 누르면 맥이 허락하는 동작을 복사 하나로 좁혀 준다
-        let copyOnly = info.draggingSourceOperationMask == .copy
-        guard let plan = Self.dropPlan(paths: Self.droppedPaths(info), to: dest, copyOnly: copyOnly) else { return [] }
+        dropOperation(paths: FileDrag.paths(info), copyOnly: FileDrag.copyOnly(info), to: dest)
+    }
+
+    func dropOperation(paths: [String], copyOnly: Bool, to dest: String) -> NSDragOperation {
+        guard let plan = Self.dropPlan(paths: paths, to: dest, copyOnly: copyOnly) else { return [] }
         return plan.move ? .move : .copy
     }
 
     /// 놓았다: 창구에 맡긴다 (덮어쓰지 않고 번호를 붙이고, ⌘Z로 되돌릴 수 있다. 붙여넣기와 같은 길)
     func performDrop(_ info: NSDraggingInfo, to dest: String) -> Bool {
-        let copyOnly = info.draggingSourceOperationMask == .copy
-        guard let plan = Self.dropPlan(paths: Self.droppedPaths(info), to: dest, copyOnly: copyOnly) else { return false }
+        performDrop(paths: FileDrag.paths(info), copyOnly: FileDrag.copyOnly(info), to: dest)
+    }
+
+    func performDrop(paths: [String], copyOnly: Bool, to dest: String) -> Bool {
+        guard let plan = Self.dropPlan(paths: paths, to: dest, copyOnly: copyOnly) else { return false }
         drop(paths: plan.paths, to: dest, move: plan.move)
         return true
+    }
+
+    /// 탭·경로 조각처럼 폴더를 뜻하는 자리에 놓기: 디스크의 폴더일 때만 (압축 파일과 그 안은 읽기만 한다)
+    func wireDrops(_ zone: FolderDropZone) {
+        zone.operation = { [weak self] paths, copyOnly, dest in
+            guard let self, Archive.of(dest) == nil else { return [] }
+            return self.dropOperation(paths: paths, copyOnly: copyOnly, to: dest)
+        }
+        zone.perform = { [weak self] paths, copyOnly, dest in
+            guard let self, Archive.of(dest) == nil else { return false }
+            return self.performDrop(paths: paths, copyOnly: copyOnly, to: dest)
+        }
     }
 
     func drop(paths: [String], to dest: String, move: Bool) {

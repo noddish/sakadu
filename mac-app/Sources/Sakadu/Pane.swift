@@ -121,6 +121,8 @@ final class PaneViewController: NSViewController {
 
     /// 확인용
     var debugTabElements: [PressElement] { strip.debugElements }
+    var debugTabStrip: FolderTabStrip { strip }
+    var debugPathBar: PathBar { pathBar }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
     var debugShowsClose: Bool { strip.debugShowsClose(current) }
     var debugFill: NSColor { table.backgroundColor }
@@ -155,6 +157,8 @@ final class PaneViewController: NSViewController {
         strip.onSelect = { [weak self] in self?.selectTab($0) }
         strip.onClose = { [weak self] in self?.closeTab($0) }
         strip.onAdd = { [weak self] in self?.newTab() }
+        wireDrops(strip.drops)
+        wireDrops(pathBar.drops)
 
         setUpTable()
         setUpGrid()

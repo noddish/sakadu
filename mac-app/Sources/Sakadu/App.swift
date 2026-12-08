@@ -613,6 +613,40 @@ extension SelfTest {
         check("끌어 놓기: 되돌리기 메뉴는 '옮기기 실행 취소'", FileDesk.shared.undoName == "옮기기")
         p.undoFileOp()
         check("끌어 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: moved) })
+
+        // 탭 위에 놓기: 둘째 탭(업무)을 열어 두고 첫 탭(시험 폴더)에서 끌어 온다
+        p.newTab(path: work)
+        await wait(0.4)
+        p.selectTab(0)
+        await wait(0.3)
+        let strip = p.debugTabStrip
+        check("탭에 놓기: 다른 폴더의 탭 위는 옮기기, 그 탭을 강조", strip.debugDragOver([memo], tab: 1) == .move && strip.drops.hot == 1)
+        check("탭에 놓기: 탭 밖으로 나가면 강조가 꺼짐", strip.debugDragOver([memo], tab: nil).isEmpty && strip.drops.hot == nil)
+        check("탭에 놓기: 제 폴더의 탭·자기 안으로는 놓지 못하고 강조도 없음",
+              strip.debugDragOver([docs], tab: 0).isEmpty && strip.debugDragOver([work], tab: 1).isEmpty && strip.drops.hot == nil)
+        _ = strip.debugDragOver([memo], tab: 1)
+        let tabTook = strip.debugDrop([memo], tab: 1)
+        let tabMoved = await settle { fm.fileExists(atPath: moved) && !fm.fileExists(atPath: memo) }
+        check("탭에 놓기: 놓으면 그 탭의 폴더로 옮기고 지금 탭은 그대로", tabTook && tabMoved && p.current == 0 && strip.drops.hot == nil)
+        p.undoFileOp()
+        _ = await settle { fm.fileExists(atPath: memo) }
+        p.closeTab(1)
+
+        // 경로 조각 위에 놓기: 문서 폴더에 들어가 위 폴더(시험 폴더) 조각에 놓는다
+        p.go(docs)
+        await wait(0.5)
+        let bar = p.debugPathBar
+        let upper = bar.crumbs.firstIndex { $0.path == demo } ?? -1
+        let here = bar.crumbs.count - 1
+        let lifted = (demo as NSString).appendingPathComponent("회의록.md")
+        let overUpper = upper >= 0 ? bar.debugDragOver([memo], crumb: upper) : []
+        check("경로 막대에 놓기: 위 폴더 조각은 옮기기, 그 조각을 강조", overUpper == .move && bar.drops.hot == upper)
+        check("경로 막대에 놓기: 지금 폴더 조각은 놓지 못함", bar.debugDragOver([memo], crumb: here).isEmpty && bar.drops.hot == nil)
+        let barTook = upper >= 0 && bar.debugDrop([memo], crumb: upper)
+        let barMoved = await settle { fm.fileExists(atPath: lifted) && !fm.fileExists(atPath: memo) }
+        check("경로 막대에 놓기: 놓으면 위 폴더로 옮김", barTook && barMoved && p.tab.path == docs)
+        p.undoFileOp()
+        check("경로 막대에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: lifted) })
         p.go(NSHomeDirectory())
         await wait(0.3)
     }

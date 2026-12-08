@@ -16,6 +16,8 @@ final class PathBar: NSView {
     var paneActive = true { didSet { needsDisplay = true } }
     var status = "" { didSet { statusLabel.attributedStringValue = NSAttributedString(string: status, attributes: TypeStyle.small.attrs(Pal.dim)); needsLayout = true } }
     var onCrumb: ((String) -> Void)?
+    /// 경로 조각 위에 파일을 놓으면 그 폴더로 (칸이 잇는다). 놓을 조각은 선택 색으로 강조한다
+    private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
 
     let viewButton = IconButton(symbol: "list.bullet", tip: "보기", key: "⌘− ⌘+", size: NSSize(width: 24, height: 20), pointSize: 12, radius: Tok.rRow)
     private let statusLabel = NSTextField(labelWithString: "")
@@ -34,7 +36,35 @@ final class PathBar: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("경로 막대")
+        registerForDraggedTypes([.fileURL])
     }
+
+    // ── 끌어 놓기: 경로 조각 위에 놓으면 그 폴더로 ──
+
+    private func crumbAt(_ info: NSDraggingInfo) -> Int? {
+        let p = convert(info.draggingLocation, from: nil)
+        return frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
+    }
+
+    private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
+        let k = crumbAt(info)
+        return drops.over(paths: FileDrag.paths(info), copyOnly: FileDrag.copyOnly(info), index: k, dest: k.map { crumbs[$0].path })
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { drops.leave() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { drops.leave() }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        drops.drop(paths: FileDrag.paths(sender), copyOnly: FileDrag.copyOnly(sender), dest: crumbAt(sender).map { crumbs[$0].path })
+    }
+
+    /// 확인용: k번째 조각 위로 끌고 온 것처럼 / 놓은 것처럼
+    func debugDragOver(_ paths: [String], crumb k: Int?) -> NSDragOperation {
+        drops.over(paths: paths, copyOnly: false, index: k, dest: k.map { crumbs[$0].path })
+    }
+    func debugDrop(_ paths: [String], crumb k: Int) -> Bool { drops.drop(paths: paths, copyOnly: false, dest: crumbs[k].path) }
 
     // ── 손쉬운 사용: 경로 조각을 하나씩 내놓는다 (누르면 그 폴더로) ──
 
@@ -103,8 +133,10 @@ final class PathBar: NSView {
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
         for (k, c) in crumbs.enumerated() where k < frames.count {
             let r = frames[k]
-            if hover == k {
-                Pal.hover.setFill()
+            // 놓을 조각: 목록의 놓을 줄과 같은 선택 색
+            let drop = drops.hot == k
+            if drop || hover == k {
+                (drop ? Pal.selFill : Pal.hover).setFill()
                 NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
             }
             let ir = NSRect(x: r.minX + Tok.spXS, y: r.midY - Tok.iconS / 2, width: Tok.iconS, height: Tok.iconS)
@@ -114,7 +146,7 @@ final class PathBar: NSView {
             let tr = NSRect(x: tx, y: r.midY - TypeStyle.small.line / 2, width: max(0, r.maxX - Tok.spXS - tx), height: TypeStyle.small.line)
             if tr.width > 8 {
                 (c.title as NSString).draw(with: tr, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                           attributes: TypeStyle.small.attrs((last && paneActive) || hover == k ? Pal.text : Pal.dim))
+                                           attributes: TypeStyle.small.attrs(drop ? .alternateSelectedControlTextColor : (last && paneActive) || hover == k ? Pal.text : Pal.dim))
             }
             if !last {
                 let sx = r.maxX + gap
