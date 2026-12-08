@@ -20,6 +20,14 @@ impl App {
         details_list(list, self.cols(p), self.look.wide_cols, self.panes[p].tab().hscroll)
     }
 
+    /// 칸 p의 자세히 보기 열 자리 (list는 칸 안의 목록 자리 그대로). 가로 스크롤이면 유형 열을 먼저 줄인 폭으로 놓인다
+    pub(super) fn dcols(&self, p: usize, list: R) -> Cols {
+        if self.panes[p].view != ViewMode::Details || self.panes[p].tab().loc == Location::Start {
+            return columns(list, self.cols(p));
+        }
+        details_cols(list, self.cols(p), self.look.wide_cols, self.panes[p].tab().hscroll)
+    }
+
     /// 칸 p의 가로 스크롤 막대 (트랙, 손잡이). 넘치지 않으면 None
     pub(super) fn hbar(&self, p: usize) -> Option<(R, R)> {
         let pane = &self.panes[p];

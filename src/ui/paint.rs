@@ -390,7 +390,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 
     // 열 머리글. 좁은 자세히 보기를 옆으로 넘길 때는 넓은 자리(dl)에 놓고 목록 폭으로 자른다
     let dl = if s.view == ViewMode::Details { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
-    let cols = columns(dl, s.cols);
+    let cols = if s.view == ViewMode::Details { details_cols(g.list, s.cols, s.wide, tab.hscroll) } else { columns(g.list, s.cols) };
     let header = |gfx: &G, (l, rr): (f32, f32), label: &str, key: SortKey, right: bool| {
         let sorted = s.sort.key == key;
         let color = if sorted || p_hover == PaneHover::Header(key) { t.text } else { t.dim };
