@@ -6,6 +6,7 @@ pub mod archive_path;
 pub mod cfb;
 pub mod diag;
 pub mod draw;
+pub mod errtext;
 pub mod favorites;
 pub mod fileops;
 pub mod hangul;

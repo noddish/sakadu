@@ -61,11 +61,11 @@ impl IconError {
     /// 사용자에게 보일 말
     pub fn message(&self) -> String {
         match self {
-            IconError::Read(e) => format!("그림 파일을 읽지 못했어요.\n{e}"),
+            IconError::Read(e) => format!("그림 파일을 읽지 못했어요.\n{}", crate::errtext::io(e)),
             IconError::NotPng => "PNG 그림만 아이콘으로 쓸 수 있어요.".to_string(),
             IconError::TooBig => format!("그림이 너무 커요. 1MB, {MAX_SIDE}×{MAX_SIDE} 픽셀까지 쓸 수 있어요."),
             IconError::Decode => "그림을 열 수 없어요. 파일이 깨졌거나 보이는 부분이 없는 그림일 수 있어요.".to_string(),
-            IconError::Write(e) => format!("아이콘을 저장하지 못했어요.\n{e}"),
+            IconError::Write(e) => format!("아이콘을 저장하지 못했어요.\n{}", crate::errtext::io(e)),
         }
     }
 }

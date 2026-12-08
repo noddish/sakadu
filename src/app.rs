@@ -904,6 +904,8 @@ fn make_edit_font(dpi: f32, family: &str) -> HFONT {
 
 impl App {
     pub fn new(hwnd: HWND, sess: Option<session::Session>) -> windows::core::Result<App> {
+        // 사용자 폴더는 탐색기처럼 Windows가 보여 주는 이름으로 (탭 제목과 경로 줄의 "Downloads" → "다운로드")
+        crate::pane::set_known_names(shell::known_places().into_iter().filter_map(|(_, e)| Some((e.target.clone()?.to_string(), e.name_string()))));
         let look = sess.as_ref().map(|s| s.look.clone()).unwrap_or_default();
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * look.zoom as f32 / 100.0;
         let mut gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;

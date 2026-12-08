@@ -738,7 +738,7 @@ impl App {
                 let Some(path) = self.settings.as_ref().and_then(|s| s.candidates.get(i).cloned()) else { return };
                 let msg = match self.folders.add(&path) {
                     Ok(()) => format!("검색에 넣었어요: {path}"),
-                    Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {e}"),
+                    Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
                 };
                 self.refresh_settings();
                 self.settings_note(msg);
@@ -755,7 +755,7 @@ impl App {
                 self.register_global_hotkey();
                 self.settings_note(match saved {
                     Ok(()) => "단축키를 모두 처음대로 되돌렸어요".to_string(),
-                    Err(e) => format!("단축키를 저장하지 못했어요: {e}"),
+                    Err(e) => format!("단축키를 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
                 });
             }
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
@@ -871,7 +871,7 @@ impl App {
             _ => None,
         };
         if let Err(e) = self.keys.save() {
-            self.settings_note(format!("단축키를 저장하지 못했어요: {e}"));
+            self.settings_note(format!("단축키를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
         if let Some(n) = note {

@@ -150,7 +150,7 @@ pub(super) fn remove_search_folder(hwnd: HWND, folders: &crate::folders::Folders
     }
     let msg = match folders.remove(root) {
         Ok(()) => format!("검색에서 뺐어요: {root}"),
-        Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {e}"),
+        Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
     };
     with_app(|a| a.flash(a.active, msg));
 }

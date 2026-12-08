@@ -558,7 +558,7 @@ impl App {
             if let Err(e) = favorites::save(&self.favs) {
                 self.favs = before;
                 let p = self.active;
-                return self.flash(p, format!("즐겨찾기를 저장하지 못해 옮기지 않았어요: {e}"));
+                return self.flash(p, format!("모든 공간 목록을 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.unpin(i);
@@ -580,7 +580,7 @@ impl App {
                     ws.pins.pop();
                 }
                 let p = self.active;
-                return self.flash(p, format!("작업 공간을 저장하지 못해 옮기지 않았어요: {e}"));
+                return self.flash(p, format!("작업 공간을 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.favs.remove_item(group, index);
@@ -650,7 +650,7 @@ impl App {
                 self.favs = before;
                 self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
                 self.side_clamp_scroll();
-                self.flash(p, format!("즐겨찾기를 저장하지 못해 넣지 않았어요: {e}"));
+                self.flash(p, format!("모든 공간 목록을 저장하지 못해 넣지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.invalidate();
@@ -681,7 +681,7 @@ impl App {
             }
             Err(e) => {
                 self.favs = before;
-                self.flash(p, format!("즐겨찾기를 저장하지 못해 바꾸지 않았어요: {e}"));
+                self.flash(p, format!("모든 공간 목록을 저장하지 못해 바꾸지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
     }
@@ -689,7 +689,7 @@ impl App {
     fn save_favorites(&mut self) {
         if let Err(e) = favorites::save(&self.favs) {
             let p = self.active;
-            self.flash(p, format!("즐겨찾기를 저장하지 못했어요: {e}"));
+            self.flash(p, format!("모든 공간 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
     }
 

@@ -60,7 +60,7 @@ impl App {
         let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else { return };
         match shell::set_clipboard_text(self.hwnd, &dir) {
             Ok(()) => self.flash(p, format!("경로를 복사했어요: {dir}")),
-            Err(e) => self.flash(p, format!("경로를 복사할 수 없어요: {e}")),
+            Err(e) => self.flash(p, format!("경로를 복사할 수 없어요: {}", sakadu::errtext::hresult(e.code().0))),
         }
     }
 
@@ -125,7 +125,7 @@ impl App {
                 tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&name) });
                 self.load(p, true);
             }
-            Err(e) => self.flash(p, format!("폴더를 만들 수 없어요: {e}")),
+            Err(e) => self.flash(p, format!("폴더를 만들 수 없어요: {}", sakadu::errtext::io(&e))),
         }
     }
 

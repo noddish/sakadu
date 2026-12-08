@@ -824,13 +824,15 @@ pub struct Crumb {
 
 /// 경로 표시줄 조각. 공간이 모자라면 앞쪽을 "…"로 접는다. root는 맨 앞 조각 이름 (Windows "내 PC", 맥은 없음)
 pub fn crumbs(gfx: &impl Canvas, area: R, loc: &Location, root: Option<&str>) -> Vec<Crumb> {
-    // 시작 화면은 "새 탭" 한 조각
+    // 시작 화면은 조각이 없다: 탭에 이미 "새 탭"이라고 적혀 있고 바로 아래에 화면의 제목이 있다
     let mut items = match loc {
-        Location::Start => vec![(loc.title(), Location::Start)],
+        Location::Start => Vec::new(),
         _ => root.map(|r| vec![(r.to_string(), Location::Computer)]).unwrap_or_default(),
     };
     if let Location::Dir(path) = loc {
         for (label, full) in util::segments(path) {
+            // 운영 체제가 다른 이름으로 보여 주는 폴더는 그 이름으로 ("Downloads" → "다운로드")
+            let label = crate::pane::known_name(&full).unwrap_or(label);
             items.push((label, Location::Dir(full)));
         }
     }

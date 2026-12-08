@@ -565,7 +565,7 @@ impl App {
         let Some(dir) = self.pal_outside.take() else { return };
         if let Err(e) = self.folders.add(&dir) {
             let p = self.active;
-            self.flash(p, format!("검색 폴더 목록을 저장하지 못했어요: {e}"));
+            self.flash(p, format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
         self.pal_run_query();
     }
@@ -778,7 +778,7 @@ impl App {
         let p = self.active;
         match shell::set_clipboard_files(self.hwnd, &paths, false) {
             Ok(()) => self.flash(p, format!("검색 결과 {n}개를 복사했어요")),
-            Err(e) => self.flash(p, format!("클립보드에 복사하지 못했어요: {}", e.message())),
+            Err(e) => self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::hresult(e.code().0))),
         }
     }
 
@@ -789,7 +789,7 @@ impl App {
         }
         let p = self.active;
         if let Err(e) = shell::set_clipboard_text(self.hwnd, &text) {
-            self.flash(p, format!("클립보드에 복사하지 못했어요: {}", e.message()));
+            self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::hresult(e.code().0)));
         }
     }
 

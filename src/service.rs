@@ -650,13 +650,13 @@ fn remove_existing(scm: &Sc) {
 
 pub fn install() -> Result<(), String> {
     unsafe {
-        let scm = Sc(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS).map_err(|e| format!("서비스 관리자를 열 수 없어요: {e}"))?);
+        let scm = Sc(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS).map_err(|e| format!("서비스 관리자를 열 수 없어요: {}", sakadu::errtext::hresult(e.code().0)))?);
         remove_existing(&scm);
         // SYSTEM으로 실행할 파일은 관리자만 쓸 수 있는 위치에 둔다
         let dir = install_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), sakadu::errtext::io(&e)))?;
         let target = dir.join("sakadu.exe");
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
         // 대소문자·짧은 이름만 다른 같은 파일이면 자기 자신 위로 복사하려다 실패한다 (그때는 옛 서비스를 이미 지운 뒤다)
         if !same_file(&me, &target) {
             // 이전 파일이 아직 잠겨 있을 수 있어 잠시 재시도
@@ -672,7 +672,7 @@ pub fn install() -> Result<(), String> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             if let Some(e) = last {
-                return Err(format!("{}: {e}", target.display()));
+                return Err(format!("{}: {}", target.display(), sakadu::errtext::io(&e)));
             }
         }
         let bin = HSTRING::from(format!("\"{}\" --service", target.display()));
@@ -709,7 +709,7 @@ pub fn install() -> Result<(), String> {
             if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() {
                 "이전 서비스가 아직 지워지는 중이에요. 서비스 창을 닫고 다시 설치해 주세요".to_string()
             } else {
-                format!("서비스를 만들 수 없어요: {e}")
+                format!("서비스를 만들 수 없어요: {}", sakadu::errtext::hresult(e.code().0))
             }
         })?);
         let mut desc = wide("Sakadu 파일 관리자의 빠른 파일 이름 검색(NTFS MFT·USN 저널 인덱스)");
@@ -723,7 +723,7 @@ pub fn install() -> Result<(), String> {
         ];
         let failure = SERVICE_FAILURE_ACTIONSW { dwResetPeriod: 86_400, cActions: actions.len() as u32, lpsaActions: actions.as_mut_ptr(), ..Default::default() };
         let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&failure as *const _ as *const c_void));
-        StartServiceW(svc.0, None).map_err(|e| format!("서비스를 시작할 수 없어요: {e}"))?;
+        StartServiceW(svc.0, None).map_err(|e| format!("서비스를 시작할 수 없어요: {}", sakadu::errtext::hresult(e.code().0)))?;
     }
     Ok(())
 }
@@ -808,7 +808,7 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
     let pipe = match opened {
         Ok(h) => PipeHandle(h),
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Err(SearchError::NotRunning),
-        Err(e) => return Err(SearchError::Other(e.message())),
+        Err(e) => return Err(SearchError::Other(sakadu::errtext::hresult(e.code().0))),
     };
     if check_server {
         let mut pid = 0u32;
@@ -819,7 +819,7 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
         }
     }
     let mode = PIPE_READMODE_MESSAGE;
-    unsafe { SetNamedPipeHandleState(pipe.0, Some(&mode), None, None) }.map_err(|e| SearchError::Other(e.message()))?;
+    unsafe { SetNamedPipeHandleState(pipe.0, Some(&mode), None, None) }.map_err(|e| SearchError::Other(sakadu::errtext::hresult(e.code().0)))?;
     let mut out = vec![0u8; 4 << 20];
     let mut read = 0u32;
     let sent = unsafe { TransactNamedPipe(pipe.0, Some(req.as_ptr() as *const c_void), req.len() as u32, Some(out.as_mut_ptr() as *mut c_void), out.len() as u32, &mut read, None) };
@@ -835,10 +835,10 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
             match more {
                 Ok(()) => break,
                 Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => continue,
-                Err(e) => return Err(SearchError::Other(e.message())),
+                Err(e) => return Err(SearchError::Other(sakadu::errtext::hresult(e.code().0))),
             }
         },
-        Err(e) => return Err(SearchError::Other(e.message())),
+        Err(e) => return Err(SearchError::Other(sakadu::errtext::hresult(e.code().0))),
     }
     Ok(String::from_utf8_lossy(&out[..total]).into_owned())
 }

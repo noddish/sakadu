@@ -3,6 +3,23 @@
 use crate::listing::Entry;
 use crate::util;
 use std::cmp::Ordering;
+use std::sync::RwLock;
+
+/// 운영 체제가 다른 이름으로 보여 주는 폴더: (소문자로 바꾼 경로, 보일 이름). Windows의 사용자 폴더("Downloads" → "다운로드")
+static KNOWN_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+
+/// 보일 이름이 따로 있는 폴더들을 알려 준다 (앱이 시작할 때 한 번). 경로 그대로의 이름과 같은 것은 넣지 않아도 된다
+pub fn set_known_names(names: impl IntoIterator<Item = (String, String)>) {
+    if let Ok(mut known) = KNOWN_NAMES.write() {
+        *known = names.into_iter().filter(|(_, name)| !name.is_empty()).map(|(path, name)| (path.to_lowercase(), name)).collect();
+    }
+}
+
+/// 그 폴더의 보일 이름 (따로 없으면 None). 탭 제목과 경로 줄이 쓴다
+pub fn known_name(path: &str) -> Option<String> {
+    let known = KNOWN_NAMES.read().ok()?;
+    known.iter().find(|(p, _)| p.len() == path.len() && *p == path.to_lowercase()).map(|(_, name)| name.clone())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Location {
@@ -17,7 +34,7 @@ impl Location {
         match self {
             Location::Computer => "내 PC".to_string(),
             Location::Start => "새 탭".to_string(),
-            Location::Dir(p) => util::file_name(p).to_string(),
+            Location::Dir(p) => known_name(p).unwrap_or_else(|| util::file_name(p).to_string()),
         }
     }
 
@@ -579,6 +596,16 @@ impl Pane {
 mod tests {
     use super::*;
     use crate::listing::{ATTR_HIDDEN, Kind};
+
+    /// 보일 이름이 따로 있는 폴더는 탭 제목이 그 이름이다 (대소문자 무시). 그 안의 폴더와 다른 폴더는 경로의 이름 그대로
+    #[test]
+    fn known_folders_are_titled_by_their_shown_name() {
+        set_known_names([("Q:\\Users\\시험\\Downloads".to_string(), "다운로드".to_string()), ("Q:\\빈 이름".to_string(), String::new())]);
+        assert_eq!(Location::Dir("Q:\\users\\시험\\downloads".into()).title(), "다운로드");
+        assert_eq!(Location::Dir("Q:\\Users\\시험\\Downloads\\a".into()).title(), "a");
+        assert_eq!(Location::Dir("Q:\\Users\\시험".into()).title(), "시험");
+        assert_eq!(Location::Dir("Q:\\빈 이름".into()).title(), "빈 이름");
+    }
 
     fn tab_with(names: &[(&str, Kind)]) -> Tab {
         let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
