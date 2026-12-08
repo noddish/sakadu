@@ -361,7 +361,8 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
 /// 오래 걸리는 일의 진행 보기: 맡긴 일이 뒷줄에서 돌기 시작하고 조금 지나도 안 끝나면, 그 칸의 알림 자리에
 /// "복사하는 중 3/12"를 띄우고 끝날 때까지 고쳐 쓴다. 금방 끝나는 일에는 아무것도 보이지 않는다
 @MainActor final class ProgressWatch {
-    let id: Int
+    /// 맡긴 작업의 번호 (맡긴 뒤에 적는다)
+    var id = 0
     private let doing: String
     private weak var toast: ToastView?
     private var timer: Timer?
@@ -369,8 +370,7 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
     /// 진행 알림을 띄웠는지 (띄운 뒤에만 Esc로 그만둔다)
     private(set) var shown = false
 
-    init(id: Int, doing: String, toast: ToastView) {
-        self.id = id
+    init(doing: String, toast: ToastView) {
         self.doing = doing
         self.toast = toast
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -500,16 +500,14 @@ extension PaneViewController {
 
     /// 여러 개를 하는 일을 맡기고, 오래 걸리면 진행을 보인다 (doing: "복사하는 중"). 끝나면 진행을 내리고 then
     func watch(_ doing: String, _ start: (@escaping @MainActor (JobOutcome) -> Void) -> Int, then: @escaping @MainActor (JobOutcome) -> Void) {
-        var id = 0
-        id = start { [weak self] o in
-            if let self, self.progressWatch?.id == id {
-                self.progressWatch?.stop()
-                self.progressWatch = nil
-            }
+        let w = ProgressWatch(doing: doing, toast: toast)
+        w.id = start { [weak self] o in
+            w.stop()
+            if let self, self.progressWatch === w { self.progressWatch = nil }
             then(o)
         }
         progressWatch?.stop()
-        progressWatch = ProgressWatch(id: id, doing: doing, toast: toast)
+        progressWatch = w
     }
 
     /// Esc: 진행을 보이고 있는 일을 그만둔다. 그런 일이 없으면 false
