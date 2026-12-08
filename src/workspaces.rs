@@ -8,7 +8,7 @@
 
 use crate::favorites::{self, Favorite};
 use crate::pane::Location;
-use crate::session::{self, Session};
+use crate::session::{self, PaneState, Session};
 use crate::util;
 use std::path::PathBuf;
 
@@ -56,6 +56,21 @@ pub struct Workspaces {
     pub list: Vec<Workspace>,
     /// 지금 작업 공간. 목록이 비어 있지 않으면 늘 Some
     pub current: Option<usize>,
+}
+
+/// 화면에서 작업 공간이 따라가는 부분 (맥 앱이 넘긴다): 칸 나누기(ui::Layout::ALL의 번호), 지금 칸, 숨김 항목 보기, 칸마다의 탭·정렬·보기.
+/// 칸의 열 너비(cols)는 보지 않는다 (follow가 있던 값을 그대로 둔다)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub layout: u8,
+    pub active: usize,
+    pub show_hidden: bool,
+    pub panes: Vec<PaneState>,
+}
+
+/// 아무것도 열지 않은 화면 (세션 형식의 기본값)
+fn blank() -> Session {
+    session::parse(session::HEADER).expect("세션 머리 줄만 있는 글은 늘 읽힌다")
 }
 
 impl Workspaces {
@@ -120,6 +135,62 @@ impl Workspaces {
         true
     }
 
+    /// 지금 공간에 지금 화면을 적는다 (맥 앱. 공간이 하나도 없으면 '기본'을 만든다).
+    /// 화면이 넘기지 않는 값(열 너비, 칸 나눔 비율, 미리 보기, 검색어)은 그 공간에 있던 그대로 둔다
+    pub fn follow(&mut self, screen: &Screen) {
+        self.ensure_one(blank);
+        if self.current.is_none_or(|c| c >= self.list.len()) {
+            self.current = Some(0);
+        }
+        let Some(w) = self.current_mut() else { return };
+        let s = &mut w.state;
+        let panes: Vec<PaneState> = screen.panes.iter().enumerate().map(|(i, p)| PaneState { cols: s.panes.get(i).map_or(p.cols, |old| old.cols), ..p.clone() }).collect();
+        s.layout = screen.layout.min(4);
+        s.active = screen.active.min(panes.len().saturating_sub(1));
+        s.show_hidden = screen.show_hidden;
+        s.panes = panes;
+    }
+
+    /// 시작할 때 (예전 맥 시제품의 open_saved와 같은 규칙): 지난번 화면(세션)이 지금 공간의 것이면 그 화면이 마지막으로 본 모습이다.
+    /// 공간이 하나도 없으면 지난번 화면이 '기본' 공간이 된다. 숨김 항목 보기는 작업 공간과 상관없이 지난번 값을 따른다
+    pub fn opening(&mut self, session: Option<&Session>) {
+        let Some(s) = session else { return };
+        if self.list.is_empty() {
+            self.ensure_one(|| s.clone());
+            return;
+        }
+        if self.current.is_none_or(|c| c >= self.list.len()) {
+            self.current = Some(0);
+        }
+        let same = s.ws.as_deref() == self.current_name();
+        if let Some(w) = self.current_mut() {
+            if same {
+                w.state = s.clone();
+            } else {
+                w.state.show_hidden = s.show_hidden;
+            }
+        }
+    }
+
+    /// 세션 파일에 적을 지금 화면: 지금 공간의 화면에, 작업 공간과 상관없는 값(창 자리, 모양, 새 탭, 최근 위치, 왼쪽 패널)은 base 그대로
+    pub fn session(&self, base: Option<&Session>) -> Option<Session> {
+        let w = self.current()?;
+        let mut s = w.state.clone();
+        if let Some(b) = base {
+            s.window = b.window;
+            s.maximized = b.maximized;
+            s.auto_preview = b.auto_preview;
+            s.new_tab = b.new_tab.clone();
+            s.recent = b.recent.clone();
+            s.side = b.side.clone();
+            s.side_w = b.side_w;
+            s.folded = b.folded.clone();
+            s.look = b.look.clone();
+        }
+        s.ws = Some(w.name.clone());
+        Some(s)
+    }
+
     /// 겹치지 않는 이름. 같은 이름이 있으면 뒤에 " 2", " 3"…을 붙인다. skip은 이름을 바꾸는 그 작업 공간
     pub fn unique_name(&self, base: &str, skip: Option<usize>) -> String {
         let taken = |n: &str| self.list.iter().enumerate().any(|(i, w)| Some(i) != skip && w.name.eq_ignore_ascii_case(n));
@@ -174,6 +245,23 @@ pub fn load() -> Workspaces {
 pub fn save(w: &Workspaces) -> std::io::Result<()> {
     let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
     crate::util::write_config(&path, &serialize(w))
+}
+
+/// 맥 앱의 저장: 작업 공간 파일과, 지금 공간의 화면을 담은 세션 파일을 함께 쓴다 (예전 맥 시제품이 끝낼 때 하던 것과 같다).
+/// 이 앱이 처음 고쳐 쓰기 전의 두 파일은 한 번만 옆에 남긴다 ("workspaces.before-mac-app.txt")
+pub fn save_with_session(w: &Workspaces, base: Option<&Session>) -> std::io::Result<()> {
+    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    let session_path = session::file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    for p in [&path, &session_path] {
+        if !util::keep_first(p, "before-mac-app") {
+            return Err(std::io::Error::other("전에 쓰던 설정 파일의 사본을 남기지 못했어요"));
+        }
+    }
+    util::write_config(&path, &serialize(w))?;
+    match w.session(base) {
+        Some(s) => util::write_config(&session_path, &session::serialize(&s)),
+        None => Ok(()),
+    }
 }
 
 pub fn serialize(w: &Workspaces) -> String {
@@ -306,6 +394,75 @@ mod tests {
         s.preview = pin.is_some();
         s.pin = pin.map(String::from);
         s
+    }
+
+    fn pane(tabs: &[&str], active: usize, sort: (u8, bool), view: u8) -> PaneState {
+        PaneState { tabs: tabs.iter().map(|t| t.to_string()).collect(), active, cols: crate::pane::DEFAULT_COLS, sort_key: sort.0, sort_desc: sort.1, view }
+    }
+
+    /// 지금 화면을 따라간다: 공간이 없으면 '기본'이 생기고, 화면이 넘기지 않는 값(열 너비, 고정, 미리 보기)과 다른 공간은 그대로다
+    #[test]
+    fn the_current_space_follows_the_screen() {
+        let mut w = Workspaces::default();
+        let screen = Screen { layout: 2, active: 1, show_hidden: true, panes: vec![pane(&["/a", "/b"], 1, (1, true), 5), pane(&["/c"], 0, (0, false), 4)] };
+        w.follow(&screen);
+        assert_eq!((w.list.len(), w.current_name()), (1, Some("기본")));
+        let s = &w.list[0].state;
+        assert_eq!((s.layout, s.active, s.show_hidden, &s.panes), (2, 1, true, &screen.panes));
+        assert_eq!(parse(&serialize(&w)).unwrap(), w, "저장한 것을 읽으면 같다");
+
+        let mut w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", Some("/x/p.pdf"))), Workspace::new("집".into(), state(0, &["/y"], "main", "", None))], current: Some(0) };
+        w.list[0].state.panes[0].cols = [111.0, 122.0, 133.0];
+        w.list[0].state.split = (0.3, 0.6);
+        w.list[0].pin("/x/자료", true);
+        let home = w.list[1].clone();
+        w.follow(&Screen { layout: 9, active: 7, show_hidden: false, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        let s = &w.list[0].state;
+        assert_eq!((s.layout, s.active), (4, 0), "범위를 벗어난 값은 맞춘다");
+        assert_eq!((s.panes[0].tabs.as_slice(), s.panes[0].cols, s.panes[0].sort_key, s.panes[0].view), (["/z".to_string()].as_slice(), [111.0, 122.0, 133.0], 3, 1));
+        assert_eq!((s.split, s.preview, s.pin.as_deref(), w.list[0].pins.len()), ((0.3, 0.6), true, Some("/x/p.pdf"), 1));
+        assert_eq!(w.list[1], home);
+    }
+
+    /// 시작할 때: 세션이 지금 공간의 것이면 그 화면으로, 다른 공간의 것이면 숨김 항목 보기만, 공간이 없으면 세션이 '기본' 공간이 된다
+    #[test]
+    fn opening_takes_the_last_screen_of_the_same_space() {
+        let two = || Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", None)), Workspace::new("집".into(), state(0, &["/y"], "main", "", None))], current: Some(1) };
+        let mut last = state(3, &["/last"], "main", "", None);
+        last.show_hidden = true;
+        last.ws = Some("집".into());
+        let mut w = two();
+        w.opening(Some(&last));
+        assert_eq!(w.list[1].state, last);
+        assert_eq!(w.list[0], two().list[0]);
+
+        last.ws = Some("일".into());
+        let mut w = two();
+        w.opening(Some(&last));
+        assert_eq!((w.list[1].state.layout, w.list[1].state.panes[0].tabs[0].as_str(), w.list[1].state.show_hidden), (0, "/y", true));
+
+        let mut w = Workspaces::default();
+        w.opening(Some(&last));
+        assert_eq!((w.current_name(), w.list[0].state.layout), (Some("기본"), 3));
+        let mut w = two();
+        w.opening(None);
+        assert_eq!(w, two());
+    }
+
+    /// 세션 파일에 적을 화면: 지금 공간의 화면과 그 이름, 작업 공간과 상관없는 값은 전에 있던 세션 그대로
+    #[test]
+    fn the_session_carries_the_current_screen_and_keeps_app_wide_values() {
+        let w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", None))], current: Some(0) };
+        let mut base = state(4, &["/old"], "favorites", "", None);
+        base.window = Some([1, 2, 3, 4]);
+        base.recent = vec!["/r".into()];
+        base.new_tab = session::NEW_TAB_SAME.into();
+        base.look.theme = "dark".into();
+        let s = w.session(Some(&base)).unwrap();
+        assert_eq!((s.layout, s.panes[0].tabs[0].as_str(), s.ws.as_deref()), (1, "/x", Some("일")));
+        assert_eq!((s.window, s.recent.as_slice(), s.new_tab.as_str(), s.look.theme.as_str(), s.side.as_str()), (Some([1, 2, 3, 4]), ["/r".to_string()].as_slice(), session::NEW_TAB_SAME, "dark", "favorites"));
+        assert_eq!(w.session(None).unwrap().ws.as_deref(), Some("일"));
+        assert_eq!(Workspaces::default().session(None), None);
     }
 
     #[test]

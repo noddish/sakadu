@@ -73,7 +73,25 @@ const char *sakadu_workspace_name(const SakaduWorkspaces *w, size_t i);
 const char *sakadu_workspace_color(const SakaduWorkspaces *w, size_t i);
 SakaduRows *sakadu_workspace_pins(const SakaduWorkspaces *w, size_t i);
 SakaduRows *sakadu_workspace_tabs(const SakaduWorkspaces *w, size_t i, size_t *active);
+// 화면 나누기 번호: 0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸
+uint8_t sakadu_workspace_layout(const SakaduWorkspaces *w, size_t i);
+size_t sakadu_workspace_active_pane(const SakaduWorkspaces *w, size_t i);
+bool sakadu_workspace_hidden(const SakaduWorkspaces *w, size_t i);
+size_t sakadu_workspace_pane_count(const SakaduWorkspaces *w, size_t i);
+// p번 칸의 탭들. 지금 탭, 정렬 열과 내림차순, 보기(0 자세히, 1 큰 아이콘, 2 아주 큰 아이콘, 3 보통 아이콘, 4 작은 아이콘, 5 간단히)
+SakaduRows *sakadu_workspace_pane(const SakaduWorkspaces *w, size_t i, size_t p, size_t *active, uint8_t *sort_key, bool *sort_desc, uint8_t *view);
 void sakadu_workspaces_free(SakaduWorkspaces *w);
+
+// 지금 화면을 작업 공간에 적고 저장한다 (화면 줄에서만 부른다)
+typedef struct SakaduScreen SakaduScreen;
+SakaduScreen *sakadu_screen_new(uint8_t layout, size_t active, bool show_hidden);
+void sakadu_screen_pane(SakaduScreen *s, const char *const *tabs, size_t n, size_t active, uint8_t sort_key, bool sort_desc, uint8_t view);
+void sakadu_screen_free(SakaduScreen *s);
+void sakadu_workspaces_follow(SakaduWorkspaces *w, const SakaduScreen *screen);  // 공간이 없으면 '기본'이 생긴다
+bool sakadu_workspaces_save(const SakaduWorkspaces *w, char **error);            // workspaces.txt + session.txt
+
+// 확인용: 설정 폴더를 임시 폴더로 돌린다 (null이면 원래대로)
+void sakadu_config_dir_testing(const char *dir);
 
 // ── 이름 검색 ──
 // 색인: 폴더 이름을 메모리에만 두고 FSEvents로 최신으로 둔다. 찾기·상태는 어느 줄에서나, 기다리기·풀기는 만든 줄에서.

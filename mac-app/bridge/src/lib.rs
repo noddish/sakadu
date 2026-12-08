@@ -12,6 +12,7 @@ use sakadu::favorites::{self, Favorite, Row};
 use sakadu::listing::Entry;
 use sakadu::pane::{self, Sort, SortKey};
 use sakadu::search;
+use sakadu::session::{self, Session};
 use sakadu::workspaces;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
@@ -83,6 +84,18 @@ unsafe fn str_of<'a>(s: *const c_char) -> Option<&'a str> {
 }
 
 /// NUL이 든 글자는 NUL 앞까지만 (맥 파일 이름·경로에는 NUL이 없다)
+/// 문자열 `n`개 (읽지 못한 것은 뺀다)
+///
+/// # Safety
+/// `list`는 null이거나 `n`개의 null 또는 NUL로 끝나는 문자열
+unsafe fn texts(list: *const *const c_char, n: usize) -> Vec<String> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: 부르는 쪽이 n개의 유효한 포인터를 넘긴다
+    (0..n).filter_map(|i| unsafe { str_of(*list.add(i)) }.map(str::to_string)).collect()
+}
+
 fn c_string(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|e| {
         let end = e.nul_position();
@@ -364,20 +377,48 @@ pub extern "C" fn sakadu_favorites_load() -> *mut SakaduRows {
 
 // ── 작업 공간 ──────────────────────────────────────────
 
-/// 작업 공간 목록 (workspaces.txt). 지금 작업 공간 번호는 sakadu_workspaces_current
+/// 확인용: 설정 폴더를 `dir`로 돌린다 (앱의 자체 시험과 그림 찍기가 사용자의 설정 파일을 읽거나 쓰지 않게). null이면 원래 폴더로
+///
+/// # Safety
+/// `dir`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_config_dir_testing(dir: *const c_char) {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    sakadu::util::set_config_dir(unsafe { str_of(dir) }.map(std::path::PathBuf::from));
+}
+
+/// 작업 공간 목록 (workspaces.txt). 지금 작업 공간 번호는 sakadu_workspaces_current.
+/// 앱이 켜 있는 동안 하나를 들고 고쳐 쓴다 (화면 줄에서만 부른다)
 pub struct SakaduWorkspaces {
     list: workspaces::Workspaces,
+    /// 시작할 때 읽은 세션: 작업 공간과 상관없는 값(모양, 최근 위치)을 저장할 때 그대로 돌려 쓴다
+    base: Option<Session>,
     names: Vec<CString>,
     colors: Vec<CString>,
 }
 
-/// 작업 공간을 읽는다 (~/Library/Application Support/Sakadu/workspaces.txt). 없으면 빈 목록
+impl SakaduWorkspaces {
+    fn new(list: workspaces::Workspaces, base: Option<Session>) -> SakaduWorkspaces {
+        let mut w = SakaduWorkspaces { list, base, names: Vec::new(), colors: Vec::new() };
+        w.refresh();
+        w
+    }
+
+    /// 목록을 고친 뒤: 빌려주는 이름·색 글자를 다시 만든다
+    fn refresh(&mut self) {
+        self.names = self.list.list.iter().map(|w| c_string(&w.name)).collect();
+        self.colors = self.list.list.iter().map(|w| c_string(&w.color)).collect();
+    }
+}
+
+/// 작업 공간과 지난번 화면을 읽는다 (~/Library/Application Support/Sakadu/workspaces.txt, session.txt). 없으면 빈 목록.
+/// 지난번 화면이 지금 공간의 것이면 그 화면이 지금 공간의 화면이 된다 (workspaces::opening)
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_workspaces_load() -> *mut SakaduWorkspaces {
-    let list = workspaces::load();
-    let names = list.list.iter().map(|w| c_string(&w.name)).collect();
-    let colors = list.list.iter().map(|w| c_string(&w.color)).collect();
-    Box::into_raw(Box::new(SakaduWorkspaces { list, names, colors }))
+    let mut list = workspaces::load();
+    let base = session::load();
+    list.opening(base.as_ref());
+    Box::into_raw(Box::new(SakaduWorkspaces::new(list, base)))
 }
 
 /// # Safety
@@ -458,6 +499,142 @@ pub unsafe extern "C" fn sakadu_workspace_tabs(w: *const SakaduWorkspaces, i: us
         unsafe { *active = current };
     }
     b.finish()
+}
+
+/// i번 작업 공간의 화면 나누기 (0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸). 없는 번호면 0
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_layout(w: *const SakaduWorkspaces, i: usize) -> u8 {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.layout.min(4))
+}
+
+/// i번 작업 공간의 지금 칸 번호
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_active_pane(w: *const SakaduWorkspaces, i: usize) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.active)
+}
+
+/// i번 작업 공간에 적힌 숨김 항목 보기
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_hidden(w: *const SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).is_some_and(|ws| ws.state.show_hidden)
+}
+
+/// i번 작업 공간에 적힌 칸 수 (화면 나누기의 칸 수보다 많을 수 있다: 접어 둔 칸도 적혀 있다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pane_count(w: *const SakaduWorkspaces, i: usize) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.panes.len())
+}
+
+/// i번 작업 공간의 p번 칸에 열려 있던 탭들 (sakadu_workspace_tabs와 같은 꼴).
+/// null이 아닌 곳에 그 칸의 지금 탭 번호, 정렬 열(pane::SortKey의 번호)과 내림차순, 보기(pane::ViewMode의 번호)를 담는다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, 나머지는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pane(w: *const SakaduWorkspaces, i: usize, p: usize, active: *mut usize, sort_key: *mut u8, sort_desc: *mut bool, view: *mut u8) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    let (mut a, mut key, mut desc, mut v) = (0, 0, false, 0);
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    if let Some(pane) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).and_then(|ws| ws.state.panes.get(p)) {
+        for t in &pane.tabs {
+            b.push(0, false, true, t, t);
+        }
+        (a, key, desc, v) = (pane.active.min(pane.tabs.len().saturating_sub(1)), pane.sort_key, pane.sort_desc, pane.view);
+    }
+    // SAFETY: 부르는 쪽이 null이거나 쓸 수 있는 포인터를 넘긴다
+    unsafe {
+        if !active.is_null() {
+            *active = a;
+        }
+        if !sort_key.is_null() {
+            *sort_key = key;
+        }
+        if !sort_desc.is_null() {
+            *sort_desc = desc;
+        }
+        if !view.is_null() {
+            *view = v;
+        }
+    }
+    b.finish()
+}
+
+/// 지금 화면 (작업 공간이 따라갈 부분). sakadu_screen_pane으로 칸을 차례로 넣는다
+pub struct SakaduScreen(workspaces::Screen);
+
+/// `layout`은 sakadu_workspace_layout과 같은 번호, `active`는 지금 칸
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_screen_new(layout: u8, active: usize, show_hidden: bool) -> *mut SakaduScreen {
+    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, panes: Vec::new() })))
+}
+
+/// 칸 하나를 넣는다: 탭 경로 `n`개, 지금 탭, 정렬, 보기 (sakadu_workspace_pane과 같은 번호)
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면, `tabs`는 `n`개의 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_pane(s: *mut SakaduScreen, tabs: *const *const c_char, n: usize, active: usize, sort_key: u8, sort_desc: bool, view: u8) {
+    // SAFETY: 부르는 쪽이 유효한 화면과 문자열들을 넘긴다
+    let (Some(s), tabs) = (unsafe { s.as_mut() }, unsafe { texts(tabs, n) }) else { return };
+    s.0.panes.push(session::PaneState { tabs, active, cols: sakadu::pane::DEFAULT_COLS, sort_key, sort_desc, view });
+}
+
+/// # Safety
+/// `s`는 null이거나 sakadu_screen_new가 돌려준 화면이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_free(s: *mut SakaduScreen) {
+    if !s.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(s) });
+    }
+}
+
+/// 지금 작업 공간에 지금 화면을 적는다 (파일에는 쓰지 않는다). 공간이 하나도 없으면 '기본'이 생긴다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `screen`은 null이거나 풀지 않은 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_follow(w: *mut SakaduWorkspaces, screen: *const SakaduScreen) {
+    // SAFETY: 부르는 쪽이 유효한 목록과 화면을 넘긴다
+    let (Some(w), Some(screen)) = (unsafe { w.as_mut() }, unsafe { screen.as_ref() }) else { return };
+    w.list.follow(&screen.0);
+    w.refresh();
+}
+
+/// 작업 공간 파일과 세션 파일에 저장한다 (workspaces::save_with_session). 못 했으면 false이고 `error`에 까닭 (sakadu_string_free로 푼다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_save(w: *const SakaduWorkspaces, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_ref() }) else { return false };
+    match workspaces::save_with_session(&w.list, w.base.as_ref()) {
+        Ok(()) => true,
+        Err(e) => {
+            if !error.is_null() {
+                // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+                unsafe { *error = give_string(&e.to_string()) };
+            }
+            false
+        }
+    }
 }
 
 /// 작업 공간 목록을 푼다
@@ -1110,6 +1287,56 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 화면을 적어 저장하고 다시 읽으면 같다. 설정 폴더는 임시 폴더로 돌린다 (사용자의 파일을 건드리지 않는다)
+    #[test]
+    fn the_screen_is_saved_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_c = c_string(dir.to_str().unwrap());
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(dir_c.as_ptr());
+            let w = sakadu_workspaces_load();
+            assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (0, -1));
+            let s = sakadu_screen_new(1, 1, true);
+            let (a, b, c) = (c_string("/tmp/가"), c_string("/tmp/나"), c_string("/tmp/다"));
+            let left = [a.as_ptr(), b.as_ptr()];
+            sakadu_screen_pane(s, left.as_ptr(), 2, 1, 1, true, 5);
+            let right = [c.as_ptr()];
+            sakadu_screen_pane(s, right.as_ptr(), 1, 0, 3, false, 2);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 0)).to_str().unwrap(), "기본");
+            let mut error = ptr::null_mut();
+            assert!(sakadu_workspaces_save(w, &mut error), "저장");
+            assert!(error.is_null());
+            sakadu_workspaces_free(w);
+            assert!(dir.join("workspaces.txt").exists() && dir.join("session.txt").exists());
+            assert!(!dir.join("workspaces.before-mac-app.txt").exists(), "전에 없던 파일은 사본도 없다");
+
+            let w = sakadu_workspaces_load();
+            assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
+            assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
+            let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);
+            let r = sakadu_workspace_pane(w, 0, 0, &mut active, &mut key, &mut desc, &mut view);
+            let tabs: Vec<&str> = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r)).iter().map(|t| CStr::from_ptr(t.path).to_str().unwrap()).collect();
+            assert_eq!((tabs.as_slice(), active, key, desc, view), (["/tmp/가", "/tmp/나"].as_slice(), 1, 1, true, 5));
+            sakadu_rows_free(r);
+            let r = sakadu_workspace_pane(w, 0, 1, &mut active, &mut key, &mut desc, &mut view);
+            assert_eq!((sakadu_rows_count(r), active, key, desc, view), (1, 0, 3, false, 2));
+            sakadu_rows_free(r);
+            let r = sakadu_workspace_pane(w, 0, 7, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            assert_eq!(sakadu_rows_count(r), 0);
+            sakadu_rows_free(r);
+            // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다
+            assert!(sakadu_workspaces_save(w, ptr::null_mut()));
+            assert!(dir.join("workspaces.before-mac-app.txt").exists() && dir.join("session.before-mac-app.txt").exists());
+            sakadu_workspaces_free(w);
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_and_extracts_inside_a_zip() {
