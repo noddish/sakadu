@@ -150,6 +150,7 @@ final class SidebarViewController: NSViewController {
     }
 
     /// 시험용: 작업 공간 메뉴의 창 위에서부터 거리
+    var debugWorkspaceName: String { switcher.name }
     var debugSwitcherTop: CGFloat {
         guard let h = view.window?.contentView?.frame.height else { return -1 }
         return h - switcher.convert(switcher.bounds, to: nil).maxY

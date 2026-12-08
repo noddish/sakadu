@@ -641,6 +641,42 @@ extension SelfTest {
         one.tag = PaneLayout.one.rawValue
         w.setLayout(one)
         await wait(0.3)
+
+        // 작업 공간마다 화면이 따로 남는다: 공간을 바꾸면 떠나는 공간에 지금 화면을 적고, 고른 공간의 화면을 연다
+        w.debugAddWorkspace()
+        let base = w.currentWorkspaceIndex, other = base == 0 ? 1 : 0
+        w.setLayout(two)
+        w.panes.panes[1].go("/System")
+        w.panes.setShowHidden(true)
+        await wait(0.3)
+        let work = w.panes.screen
+        w.switchWorkspace(other)
+        await wait(0.4)
+        check("작업 공간: 바꾸면 그 공간의 화면(한 칸)이 열림", w.currentWorkspaceIndex == other && w.panes.layout == .one && w.panes.panes.allSatisfy { $0.tab.path != "/System" })
+        check("작업 공간: 숨김 항목 보기는 공간과 상관없이 그대로", w.showHidden && w.panes.active.showHidden)
+        check("작업 공간: 바꾸면 바로 저장함", !w.debugSavePending && ((try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "").components(separatedBy: "workspace=").count == 3)
+        w.panes.active.go("/Library")
+        w.panes.active.setStop(.compact)
+        await wait(0.3)
+        let play = w.panes.screen
+        w.switchWorkspace(base)
+        await wait(0.4)
+        check("작업 공간: 돌아오면 떠날 때의 화면(두 칸, 칸마다 탭)", w.panes.screen == work)
+        check("작업 공간: 사이드바의 작업 공간 이름이 따라감", w.sidebar.debugWorkspaceName == w.workspaceNames[base].0)
+
+        // 다시 켠 것처럼: 지금 공간의 화면으로 열리고, 다른 공간의 화면도 파일에 남아 있다
+        let reopened = MainWindowController(persists: false)
+        await wait(0.5)
+        check("작업 공간: 다시 켜면 마지막으로 있던 공간과 그 화면", reopened.currentWorkspaceIndex == base && reopened.panes.screen == work)
+        reopened.switchWorkspace(other)
+        await wait(0.4)
+        check("작업 공간: 다시 켠 뒤에도 다른 공간의 화면이 남아 있음", reopened.panes.screen == play)
+        reopened.window?.close()
+
+        w.panes.setShowHidden(false)
+        w.setLayout(one)
+        w.debugRemoveLastWorkspace()
+        await wait(0.3)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)
