@@ -139,12 +139,13 @@ const OPTIONS: ProviderOptions = ProviderOptions(ProviderOptions_ServerSideProvi
 const ID_LIST: i32 = 1;
 const ID_ROW: i32 = 2;
 
-/// 파일 줄 하나를 가리키는 표. 목록을 다시 읽으면(generation) 다른 줄이고, 정렬·필터가 바뀌어도 같은 줄이다
+/// 파일 줄 하나를 가리키는 표. 목록을 갈아 끼우면(Tab::rev) 다른 줄이고, 정렬·필터가 바뀌어도 같은 줄이다.
+/// 읽기를 시작할 때 오르는 generation으로 가리면, 새 목록이 오기 전에 만든 줄이 갈아 끼운 뒤 딴 파일을 가리킨다
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct RowKey {
     pane: usize,
     tab: u64,
-    generation: u64,
+    rev: u64,
     /// Tab::entries의 번호
     entry: u32,
 }
@@ -183,13 +184,13 @@ impl App {
         if tab.loc == Location::Start {
             return None;
         }
-        Some(RowKey { pane: p, tab: tab.id, generation: tab.generation, entry: *tab.view.get(vi)? })
+        Some(RowKey { pane: p, tab: tab.id, rev: tab.rev, entry: *tab.view.get(vi)? })
     }
 
     /// 그 줄이 아직 있으면 (탭, 보이는 순서의 자리)
     fn a11y_find(&self, k: RowKey, hint: usize) -> Option<(&Tab, usize)> {
         let tab = self.a11y_tab(k.pane)?;
-        if tab.id != k.tab || tab.generation != k.generation || tab.loc == Location::Start {
+        if tab.id != k.tab || tab.rev != k.rev || tab.loc == Location::Start {
             return None;
         }
         Some((tab, view_index(tab, k.entry, hint)?))
@@ -253,7 +254,12 @@ impl App {
     fn a11y_act(&mut self, k: RowKey, hint: usize, act: Act) -> bool {
         let Some(vi) = self.a11y_find(k, hint).map(|(_, vi)| vi) else { return false };
         if matches!(act, Act::Focus) {
+            // 키보드를 파일 목록으로 돌린다: 고치던 이름은 확정하고 경로 입력은 닫는다 (목록을 누를 때와 같다). 사이드바·검색 상자에서도 나온다
+            self.end_edits_for_click();
+            self.fav_focus = false;
+            self.pal_focus = false;
             self.activate_pane(k.pane);
+            self.focus();
         }
         let tab = self.panes[k.pane].tab_mut();
         match act {
@@ -557,7 +563,7 @@ impl IRawElementProviderFragment_Impl for Row_Impl {
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
         let k = self.key;
-        runtime_id(&[UiaAppendRuntimeId as i32, ID_ROW, k.pane as i32, k.tab as i32, k.generation as i32, k.entry as i32])
+        runtime_id(&[UiaAppendRuntimeId as i32, ID_ROW, k.pane as i32, k.tab as i32, k.rev as i32, k.entry as i32])
     }
 
     fn BoundingRectangle(&self) -> Result<UiaRect> {
@@ -611,7 +617,7 @@ mod tests {
     /// 다른 줄로 가면 포커스가 옮겨 갔다고, 같은 줄에서 고르기만 바뀌면 그것만 알린다. 정렬로 자리만 바뀐 줄은 알리지 않는다
     #[test]
     fn only_real_moves_are_announced() {
-        let key = |entry| RowKey { pane: 0, tab: 1, generation: 1, entry };
+        let key = |entry| RowKey { pane: 0, tab: 1, rev: 1, entry };
         let at = |entry, vi, selected| Focus { pane: 0, row: Some(key(entry)), vi, selected };
         assert_eq!(what_changed(None, at(0, 0, false)), Some(UIA_AutomationFocusChangedEventId), "the window got the keyboard");
         assert_eq!(what_changed(Some(at(0, 0, true)), at(1, 1, true)), Some(UIA_AutomationFocusChangedEventId));
@@ -620,7 +626,7 @@ mod tests {
         assert_eq!(what_changed(Some(at(0, 0, true)), at(0, 0, false)), Some(UIA_SelectionItem_ElementRemovedFromSelectionEventId));
         // 다른 칸의 줄, 다시 읽은 목록의 줄은 다른 줄이다
         assert_eq!(what_changed(Some(at(0, 0, true)), Focus { pane: 1, ..at(0, 0, true) }), Some(UIA_AutomationFocusChangedEventId));
-        let reloaded = Focus { row: Some(RowKey { generation: 2, ..key(0) }), ..at(0, 0, true) };
+        let reloaded = Focus { row: Some(RowKey { rev: 2, ..key(0) }), ..at(0, 0, true) };
         assert_eq!(what_changed(Some(at(0, 0, true)), reloaded), Some(UIA_AutomationFocusChangedEventId));
         // 빈 폴더: 목록이 키보드 자리다
         let empty = Focus { pane: 0, row: None, vi: 0, selected: false };
@@ -642,5 +648,17 @@ mod tests {
         t.filter = "c".into();
         t.rebuild_view(Sort::default(), false);
         assert_eq!(view_index(&t, entry_of_a, 0), None);
+    }
+
+    /// 다시 읽기를 시작해도(generation) 예전 항목이 남아 있는 동안은 같은 줄이고, 새 목록을 끼우면 다른 줄이다
+    #[test]
+    fn rows_change_identity_when_the_entries_are_replaced() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(vec![Entry::from_str("a.txt", Kind::File)], Sort::default(), false);
+        let before = t.rev;
+        t.generation += 1;
+        assert_eq!(t.rev, before, "a reload that has only started keeps the old rows");
+        t.set_entries(vec![Entry::from_str("b.txt", Kind::File)], Sort::default(), false);
+        assert_ne!(t.rev, before, "the same entry index is now another file");
     }
 }

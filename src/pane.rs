@@ -130,6 +130,9 @@ pub struct Tab {
     pub state: LoadState,
     /// 0이면 아직 한 번도 불러오지 않음
     pub generation: u64,
+    /// entries를 갈아 끼울 때마다 오른다. generation은 읽기를 시작할 때 오르므로, 새 목록이 오기 전까지는 예전 항목이 그대로 있다.
+    /// 항목 번호로 줄을 기억하는 쪽(화면 읽기 창구)이 갈아 끼운 뒤 딴 파일을 가리키지 않게 한다
+    pub rev: u64,
     pub restore: Option<Restore>,
     pub message: Option<String>,
     /// 읽기(처음 열기·새로 고침)를 시작한 때. 다 읽으면 None. 오래 걸리면 목록 자리에 기다린다는 글을 보인다
@@ -205,6 +208,7 @@ impl Tab {
             filter: String::new(),
             state: LoadState::Loading,
             generation: 0,
+            rev: 0,
             restore: None,
             message: None,
             loading_since: None,
@@ -295,6 +299,7 @@ impl Tab {
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
     pub fn set_entries(&mut self, entries: Vec<Entry>, sort: Sort, show_hidden: bool) -> Option<Restore> {
         self.entries = entries;
+        self.rev += 1;
         self.state = LoadState::Ready;
         self.view.clear();
         self.cursor = 0;
@@ -450,6 +455,7 @@ impl Tab {
     /// 다른 위치로 이동할 때 목록 관련 상태를 비운다
     pub fn reset_view_state(&mut self) {
         self.entries.clear();
+        self.rev += 1;
         self.view.clear();
         self.cursor = 0;
         self.anchor = 0;
