@@ -59,6 +59,8 @@ const PAGES: [(Page, &str, u16); 6] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ctl {
     NewTab,
+    SideNewTab,
+    ReuseTab,
     Hidden,
     Preview,
     DefaultFm,
@@ -256,6 +258,21 @@ impl App {
                                 row("새 탭을 열 위치", "새 탭(+)을 열 때 처음 보여 줄 곳", Widget::Drop(new_tab, Ctl::NewTab)),
                                 row("숨김 항목 보기", "숨김 파일과 폴더도 목록에 보여요", Widget::Toggle(self.show_hidden, Ctl::Hidden)),
                                 row("미리 보기 창", "고른 파일을 오른쪽에서 바로 봐요", Widget::Toggle(self.preview.is_some(), Ctl::Preview)),
+                            ],
+                        },
+                        Card {
+                            header: "사이드바".into(),
+                            rows: vec![
+                                row(
+                                    "폴더를 새 탭에서 열기",
+                                    "고정한 곳과 모든 공간의 폴더를 새 탭으로 열어요 · Ctrl+클릭은 반대로",
+                                    Widget::Toggle(self.look.side_new_tab, Ctl::SideNewTab),
+                                ),
+                                row(
+                                    "열려 있는 폴더는 그 탭으로",
+                                    "보이는 칸에 이미 열린 폴더면 새로 열지 않고 그 탭으로 가요",
+                                    Widget::Toggle(self.look.reuse_tab, Ctl::ReuseTab),
+                                ),
                             ],
                         },
                         Card {
@@ -629,6 +646,14 @@ impl App {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
             Ctl::Preview => self.toggle_preview(),
+            Ctl::SideNewTab => {
+                self.look.side_new_tab = !self.look.side_new_tab;
+                self.save_session();
+            }
+            Ctl::ReuseTab => {
+                self.look.reuse_tab = !self.look.reuse_tab;
+                self.save_session();
+            }
             Ctl::Theme => {
                 self.look.theme = THEMES[i.min(THEMES.len() - 1)].0.to_string();
                 self.apply_look(LookPart::Colors);

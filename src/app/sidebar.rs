@@ -638,6 +638,45 @@ impl App {
         (s == Side::Computer).then_some(Location::Computer)
     }
 
+    /// 사이드바 줄을 누르거나 Enter로 연다 (#97). 폴더가 이미 보이는 칸의 탭에 열려 있으면(설정) 새로 열지 않고 그 탭으로 가고,
+    /// 아니면 설정에 따라 새 탭이나 지금 탭에서 연다. Ctrl을 누르고 있으면 반대로. 가운데 클릭과 메뉴의 '새 탭에서 열기'는 여기를 거치지 않는다.
+    /// 파일·그룹 줄은 예전대로: 파일은 실행하고 Ctrl+클릭은 담은 폴더를 새 탭에 열어 고른다 (open_favorite의 new_tab), 그룹은 접고 펼친다
+    pub(super) fn side_click_open(&mut self, s: Side, ctrl: bool) {
+        let Some(loc) = self.side_target(s) else { return self.side_open(s, ctrl) };
+        if self.look.reuse_tab && self.focus_open_tab(&loc) {
+            self.fav_blur();
+            self.close_peek();
+            return;
+        }
+        // 빈 새 탭(시작 화면)에서 고르면 그 탭을 채운다: 빈 탭이 남지 않게 (시작 화면 안에서 고를 때와 같다)
+        let blank = self.panes[self.active].tab().loc == Location::Start;
+        self.side_open(s, self.look.side_new_tab != ctrl && !blank);
+    }
+
+    /// 사이드바 줄이 여는 폴더 (파일·그룹 줄은 None: 파일은 실행하고 그룹은 접고 펼친다)
+    fn side_target(&self, s: Side) -> Option<Location> {
+        let f = match s {
+            Side::Computer => return Some(Location::Computer),
+            Side::Pin(i) => self.pins().get(i)?,
+            Side::Fav(Row::Item { group, index }) => self.favs.item(group, index)?,
+            _ => return None,
+        };
+        f.is_dir.then(|| Location::Dir(util::normalize(&f.path)))
+    }
+
+    /// 보이는 칸에서 loc을 연 탭을 찾아 그 칸과 탭으로 간다 (지금 칸을 먼저 본다). 찾았으면 true
+    fn focus_open_tab(&mut self, loc: &Location) -> bool {
+        let n = self.layout.count().min(self.panes.len());
+        let order = std::iter::once(self.active).chain((0..n).filter(|&p| p != self.active));
+        let found = order.filter(|&p| p < n).find_map(|p| self.panes[p].tabs.iter().position(|t| same_place(&t.loc, loc)).map(|t| (p, t)));
+        let Some((p, t)) = found else { return false };
+        // 탭을 먼저 바꾸고 칸을 고른다: 칸을 고를 때 그 칸의 지금 탭으로 걸러 보기 상자를 맞춘다
+        self.activate_tab(p, t);
+        self.activate_pane(p);
+        self.invalidate();
+        true
+    }
+
     /// 패널 줄을 연다 (new_tab: 새 탭에서). 떠 있는 패널은 위치를 골랐으니 닫는다
     pub(super) fn side_open(&mut self, s: Side, new_tab: bool) {
         match s {
@@ -676,7 +715,7 @@ impl App {
             Side::Fav(row) => self.fav_mouse_down(row, y, dbl),
             Side::FavEmpty | Side::PinEmpty | Side::CommonHead => {}
             Side::Pin(i) => self.pin_mouse_down(i, y),
-            Side::Computer => self.side_open(s, key_down(VK_CONTROL)),
+            Side::Computer => self.side_click_open(s, key_down(VK_CONTROL)),
         }
     }
 
@@ -1230,3 +1269,12 @@ fn rename_box(r: R, lx: f32) -> R {
     R::new(lx - SP_XS, r.t + EDIT_INSET_Y, r.r - SP_S, r.b - EDIT_INSET_Y)
 }
 
+
+/// 사이드바 줄의 폴더와 탭의 위치가 같은 곳인가 (Windows 경로는 대소문자를 가리지 않는다)
+fn same_place(a: &Location, b: &Location) -> bool {
+    match (a, b) {
+        (Location::Dir(x), Location::Dir(y)) => util::eq_path(x, y),
+        (Location::Computer, Location::Computer) => true,
+        _ => false,
+    }
+}
