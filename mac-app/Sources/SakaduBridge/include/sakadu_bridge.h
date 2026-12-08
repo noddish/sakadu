@@ -62,6 +62,10 @@ const char *sakadu_archive_note(uint32_t which);  // 0 읽기만 해요, 1 꺼�
 
 // ── 즐겨찾기 ──
 SakaduRows *sakadu_favorites_load(void);
+bool sakadu_favorites_exist(void);  // 파일이 없을 때만 앱이 맥의 기본 폴더들을 보인다
+// 넣고 저장한다: 새로 넣은 개수 (저장하지 못했으면 -1, error는 sakadu_string_free로 푼다)
+intptr_t sakadu_favorites_add(const char *const *paths, const bool *is_dirs, size_t n, char **error);
+bool sakadu_favorites_remove(const char *path, char **error);
 
 // ── 작업 공간 ──
 typedef struct SakaduWorkspaces SakaduWorkspaces;

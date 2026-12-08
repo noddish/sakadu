@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "새 폴더", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
         add(file, "이름 바꾸기", #selector(MainWindowController.renameSelection(_:)), "")
         add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
+        add(file, "즐겨찾기에 추가", #selector(MainWindowController.addFavorite(_:)), "", [])
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
         add(file, "탭 닫기", #selector(MainWindowController.closeTabOrWindow(_:)), "w")
@@ -386,8 +387,8 @@ enum SelfTest {
             let blank = p.contextMenu(row: nil)?.items.map(\.title) ?? []
             check("우클릭: 빈 곳은 선택을 풀고 폴더 메뉴", p.selectedRows.isEmpty && blank.first == "새 폴더" && blank.contains("붙여넣기"))
             let sideMenu = w.sidebar.debugMenuTitles(path: home)
-            check("우클릭: 사이드바 줄은 열기·새 탭에서 열기, 시동 디스크에 꺼내기 없음",
-                  sideMenu == ["열기", "새 탭에서 열기"] && !w.sidebar.debugMenuTitles(path: "/").contains("꺼내기"))
+            check("우클릭: 사이드바 줄은 열기·새 탭에서 열기 (즐겨찾기 줄은 빼기도), 시동 디스크에 꺼내기 없음",
+                  sideMenu == ["열기", "새 탭에서 열기", "", "즐겨찾기에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
             check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
             check("제목 막대에 지금 폴더 경로", w.window?.representedURL?.path == home)
 
@@ -795,6 +796,47 @@ extension SelfTest {
         pane.closeTab(2)
         pane.closeTab(1)
         await wait(0.3)
+
+        // 즐겨찾기 넣고 빼기 (임시 설정 폴더의 favorites.txt에만 쓴다)
+        func favText() -> String { (try? String(contentsOfFile: config + "/favorites.txt", encoding: .utf8)) ?? "" }
+        func favTitles() -> [String] {
+            let t = w.sidebar.debugTitles
+            guard let a = t.firstIndex(of: "즐겨찾기"), let b = t.firstIndex(of: "위치") else { return [] }
+            return Array(t[(a + 1)..<b])
+        }
+        let defaults = favTitles()
+        check("즐겨찾기: 파일이 없으면 맥의 기본 폴더들", defaults.first == "홈" && defaults.count >= 5 && favText().isEmpty)
+        check("즐겨찾기: 파일 메뉴와 목록 우클릭에 '즐겨찾기에 추가'",
+              NSApp.mainMenu?.items.first { $0.title == "파일" }?.submenu?.items.contains { $0.action == #selector(MainWindowController.addFavorite(_:)) } == true
+                  && pane.contextMenu(row: nil)?.items.contains { $0.title == "즐겨찾기에 추가" } == true)
+        pane.go("/Library")
+        await wait(0.4)
+        pane.select(rows: [])
+        w.addFavorite(nil)
+        check("즐겨찾기에 추가: 고른 것이 없으면 지금 폴더, 보이던 기본 폴더들도 그대로 남음", favTitles() == defaults + [Fmt.displayName("/Library")]
+                  && favText().components(separatedBy: "\nitem\t").count == defaults.count + 2 && favText().contains("\t/Library\tdir"))
+        check("즐겨찾기에 추가: 알림", pane.toast.text == "‘\(Fmt.displayName("/Library"))’ 즐겨찾기에 넣었어요")
+        w.addFavorite(nil)
+        check("즐겨찾기에 추가: 이미 있으면 그대로", favTitles().count == defaults.count + 1 && pane.toast.text == "이미 즐겨찾기에 있어요")
+        check("즐겨찾기: 구역에 끌어 놓으면 넣음 (압축 파일 안은 안 됨)", w.sidebar.debugDragOverFavorites(["/System"]) && !w.sidebar.debugDragOverFavorites([])
+                  && w.sidebar.debugDropOnFavorites(["/System", "/System/Library/CoreServices/Finder.app"]) && favTitles().count == defaults.count + 3
+                  && favText().contains("\t/System\tdir") && favText().contains("Finder.app\tfile"))
+        let reopenedFavs = MainWindowController(persists: false)
+        check("즐겨찾기: 다시 켜도 남음", reopenedFavs.sidebar.debugTitles == w.sidebar.debugTitles)
+        reopenedFavs.window?.close()
+        check("즐겨찾기에서 빼기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/System") == ["열기", "새 탭에서 열기", "", "즐겨찾기에서 빼기"])
+        w.sidebar.onRemoveFavorite?("/System")
+        w.sidebar.onRemoveFavorite?(home + "/Desktop")
+        check("즐겨찾기에서 빼기: 사이드바와 파일에서 빠짐 (기본 폴더도 뺄 수 있음)", favTitles().count == defaults.count + 1 && !favTitles().contains(Fmt.displayName(home + "/Desktop"))
+                  && !favText().contains("\t/System\tdir") && !favText().contains("/Desktop\t"))
+        for path in w.sidebar.favoritePaths { w.sidebar.onRemoveFavorite?(path) }
+        check("즐겨찾기: 다 빼도 기본 폴더들이 되살아나지 않음", favTitles().isEmpty && w.sidebar.debugTitles.contains("즐겨찾기"))
+        // 다음 시험을 위해 처음 모습으로 (파일이 없는 상태)
+        try? FileManager.default.removeItem(atPath: config + "/favorites.txt")
+        w.debugReloadSidebar()
+        check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
+        pane.go(home)
+        await wait(0.4)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)

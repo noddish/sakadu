@@ -264,11 +264,31 @@ final class WorkspaceStore {
 enum Core {
     static var version: String { String(cString: sakadu_core_version()) }
 
-    /// 즐겨찾기 (어느 공간에서나 보이는 것)
-    static func favorites() -> [SideItem] {
-        guard let r = sakadu_favorites_load() else { return [] }
+    /// 즐겨찾기 (어느 공간에서나 보이는 것). 파일이 아직 없으면 nil (사이드바가 맥의 기본 폴더들을 보인다)
+    static func favorites() -> [SideItem]? {
+        guard sakadu_favorites_exist(), let r = sakadu_favorites_load() else { return nil }
         defer { sakadu_rows_free(r) }
         return rows(r)
+    }
+
+    /// 즐겨찾기에 넣고 저장한다 (이미 있는 것은 그대로). 새로 넣은 개수, 저장하지 못했으면 그 까닭
+    static func addFavorites(_ items: [(path: String, isDir: Bool)]) -> Result<Int, CoreError> {
+        let c = items.map { strdup($0.path) }
+        defer { c.forEach { free($0) } }
+        var ptrs = c.map { UnsafePointer<CChar>($0) }
+        var dirs = items.map(\.isDir)
+        var err: UnsafeMutablePointer<CChar>?
+        let n = sakadu_favorites_add(&ptrs, &dirs, items.count, &err)
+        defer { sakadu_string_free(err) }
+        return n >= 0 ? .success(n) : .failure(CoreError(message: err.map { String(cString: $0) } ?? "저장하지 못했어요"))
+    }
+
+    /// 즐겨찾기에서 빼고 저장한다. 뺐으면 true
+    static func removeFavorite(_ path: String) -> Result<Bool, CoreError> {
+        var err: UnsafeMutablePointer<CChar>?
+        let done = sakadu_favorites_remove(path, &err)
+        defer { sakadu_string_free(err) }
+        return err == nil ? .success(done) : .failure(CoreError(message: String(cString: err!)))
     }
 
     static func rows(_ r: OpaquePointer) -> [SideItem] {

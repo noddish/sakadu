@@ -734,12 +734,15 @@ extension PaneViewController {
             item.isEnabled = on
             menu.addItem(item)
         }
-        // 고정하기·고정 풀기 (지금 작업 공간에. 메인 창이 받는다): 고른 것, 빈 곳이면 지금 폴더
+        // 고정하기·고정 풀기 (지금 작업 공간에)와 즐겨찾기에 추가 (어느 공간에서나). 메인 창이 받는다: 고른 것, 빈 곳이면 지금 폴더
         func addPin() {
             guard let main = view.window?.windowController as? MainWindowController else { return }
             let item = NSMenuItem(title: main.pinTitle, action: #selector(MainWindowController.togglePin(_:)), keyEquivalent: "")
             item.target = main
             menu.addItem(item)
+            let fav = NSMenuItem(title: "즐겨찾기에 추가", action: #selector(MainWindowController.addFavorite(_:)), keyEquivalent: "")
+            fav.target = main
+            menu.addItem(fav)
         }
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다 (메뉴 막대와 같다)
         let canChange = canChangeFiles || inArchive

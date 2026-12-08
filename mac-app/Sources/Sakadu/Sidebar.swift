@@ -33,6 +33,13 @@ final class SidebarViewController: NSViewController {
     var onOpenInTab: ((String) -> Void)?
     /// 알릴 말 (디스크를 꺼내지 못했을 때)
     var onNote: ((String) -> Void)?
+    /// 즐겨찾기 줄의 우클릭 › 즐겨찾기에서 빼기
+    var onRemoveFavorite: ((String) -> Void)?
+    /// 즐겨찾기 구역(구역 이름 위, 줄 사이)에 끌어 놓았다: 즐겨찾기에 넣는다. 넣을 수 있는 것이면 true
+    var canAddFavorites: (([String]) -> Bool)?
+    var addFavorites: (([String]) -> Bool)?
+    /// 지금 보이는 즐겨찾기 줄들의 경로 (기본 폴더들도. 처음 넣거나 뺄 때 보이던 그대로 적어 두려고)
+    var favoritePaths: [String] { sections.first { $0.key == "favs" }?.rows.map(\.path) ?? [] }
     /// 고정한 곳 줄의 우클릭 › 고정 풀기
     var onUnpin: ((String) -> Void)?
     /// 폴더 줄 위에 파일 놓기 (창이 지금 칸에 잇는다): 놓으면 무엇을 할지(경로들, ⌥로 복사만인지, 놓을 폴더), 놓기
@@ -171,14 +178,15 @@ final class SidebarViewController: NSViewController {
         switcher.color = Pal.workspace(ws?.color ?? "")
     }
 
-    func reload(pins: [SideItem], favorites: [SideItem]) {
+    /// favorites가 nil이면(즐겨찾기 파일이 아직 없으면) 맥의 기본 폴더들을 보인다
+    func reload(pins: [SideItem], favorites: [SideItem]?) {
         // 고정한 곳이 없으면 구역을 보이지 않는다: 고정하기(⌃⌘T)가 아직 없어서, 없는 단축키를 약속하는 안내 글을 두지 않는다
         // 이름을 따로 붙이지 않은 줄(저장된 이름이 경로 끝 그대로)은 탭·경로 막대와 같은 맥의 표시 이름으로 보인다 ("Library" → "라이브러리")
         func title(_ item: SideItem) -> String { item.name == (item.path as NSString).lastPathComponent ? Fmt.displayName(item.path) : item.name }
         let pinRows = pins.map { Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
-        let favs = favorites.isEmpty ? Self.defaultFavorites() : favorites.filter { !$0.isGroup }.map {
-            Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir))
-        }
+        let favs = favorites.map { list in
+            list.filter { !$0.isGroup }.map { Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
+        } ?? Self.defaultFavorites()
         sections = (pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]) + [
             Section(key: "favs", title: "즐겨찾기", rows: favs),
             Section(key: "places", title: "위치", rows: Self.places()),
@@ -262,6 +270,10 @@ final class SidebarViewController: NSViewController {
             menu.addItem(.separator())
             add("고정 풀기", #selector(menuUnpin(_:)))
         }
+        if box.section.key == "favs" {
+            menu.addItem(.separator())
+            add("즐겨찾기에서 빼기", #selector(menuRemoveFavorite(_:)))
+        }
         if row.ejectable {
             menu.addItem(.separator())
             add("꺼내기", #selector(menuEject(_:)))
@@ -271,6 +283,10 @@ final class SidebarViewController: NSViewController {
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
         if let path = sender.representedObject as? String { onOpen?(path) }
+    }
+
+    @objc private func menuRemoveFavorite(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { onRemoveFavorite?(path) }
     }
 
     @objc private func menuUnpin(_ sender: NSMenuItem) {
@@ -313,16 +329,32 @@ final class SidebarViewController: NSViewController {
         return row.path
     }
 
+    /// 즐겨찾기 구역 자체에 놓는가 (구역 이름 위나 그 구역의 줄 사이): 그러면 즐겨찾기에 넣는다. 줄 위에 놓는 것은 그 폴더로 옮기기·복사다
+    private func favoritesSection(_ item: Any?) -> Section? {
+        (item as? Section).flatMap { $0.key == "favs" ? $0 : nil }
+    }
+
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
-        // 줄 사이(끼워 넣기)는 받지 않는다: 즐겨찾기에 더하는 일은 즐겨찾기 편집의 몫이다
+        if let favs = favoritesSection(item) {
+            guard canAddFavorites?(FileDrag.paths(info)) == true else { return [] }
+            // 순서는 아직 정하지 못한다 (끝에 넣는다): 줄 사이 대신 구역 전체를 놓을 곳으로 보인다
+            outlineView.setDropItem(favs, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .link
+        }
+        // 다른 구역의 줄 사이(끼워 넣기)는 받지 않는다
         guard index == NSOutlineViewDropOnItemIndex, let dest = dropFolder(item) else { return [] }
         return dropOperation?(FileDrag.paths(info), FileDrag.copyOnly(info), dest) ?? []
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        if favoritesSection(item) != nil { return addFavorites?(FileDrag.paths(info)) ?? false }
         guard index == NSOutlineViewDropOnItemIndex, let dest = dropFolder(item) else { return false }
         return performDrop?(FileDrag.paths(info), FileDrag.copyOnly(info), dest) ?? false
     }
+
+    /// 확인용: 즐겨찾기 구역 위로 끌고 온 것처럼 / 놓은 것처럼
+    func debugDragOverFavorites(_ paths: [String]) -> Bool { canAddFavorites?(paths) == true }
+    func debugDropOnFavorites(_ paths: [String]) -> Bool { addFavorites?(paths) ?? false }
 
     /// 확인용: r번째 줄 위로 끌고 온 것처럼 / 놓은 것처럼 (줄 번호는 구역 이름도 센다)
     func debugDragOver(_ paths: [String], row r: Int) -> NSDragOperation {

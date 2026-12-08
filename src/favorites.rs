@@ -132,6 +132,23 @@ impl Favorites {
         (group, section.len() - 1)
     }
 
+    /// 그 경로를 즐겨찾기에 넣는다 (그룹 없는 자리 끝에, 이름은 경로의 끝). 이미 있으면 그대로 두고 false
+    pub fn add(&mut self, path: &str, is_dir: bool) -> bool {
+        if path.trim().is_empty() || self.find(path).is_some() {
+            return false;
+        }
+        self.push(None, Favorite { name: default_name(path), path: path.to_string(), is_dir });
+        true
+    }
+
+    /// 그 경로를 즐겨찾기에서 뺀다 (그룹 안에 있어도). 뺐으면 true
+    pub fn remove_path(&mut self, path: &str) -> bool {
+        match self.find(path) {
+            Some((group, index)) => self.remove_item(group, index).is_some(),
+            None => false,
+        }
+    }
+
     pub fn remove_item(&mut self, group: Option<usize>, index: usize) -> Option<Favorite> {
         let section = self.section_mut(group)?;
         (index < section.len()).then(|| section.remove(index))
@@ -315,6 +332,26 @@ pub fn save(favs: &Favorites) -> std::io::Result<()> {
     crate::util::write_config(&path, &serialize(favs))
 }
 
+/// 즐겨찾기 파일이 있는지 (맥 앱은 없을 때만 맥의 기본 폴더들을 보인다)
+pub fn exists() -> bool {
+    file_path().is_some_and(|p| p.exists())
+}
+
+/// 맥 앱의 고쳐 쓰기: 읽어서 change로 고치고, 바뀌었으면(true를 돌려주면) 저장한다. 바뀌었는지를 돌려준다.
+/// 이 앱이 처음 고쳐 쓰기 전의 파일은 한 번만 옆에 남긴다 ("favorites.before-mac-app.txt")
+pub fn update(change: impl FnOnce(&mut Favorites) -> bool) -> std::io::Result<bool> {
+    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    let mut favs = load();
+    if !change(&mut favs) {
+        return Ok(false);
+    }
+    if !crate::util::keep_first(&path, "before-mac-app") {
+        return Err(std::io::Error::other("전에 쓰던 즐겨찾기 파일의 사본을 남기지 못했어요"));
+    }
+    crate::util::write_config(&path, &serialize(&favs))?;
+    Ok(true)
+}
+
 /// 표시 이름에 저장 형식을 깨는 문자(탭·줄바꿈)가 들어가지 않게 정리
 pub fn clean_name(name: &str) -> String {
     name.chars().map(|c| if c == '\t' || c == '\r' || c == '\n' { ' ' } else { c }).collect::<String>().trim().to_string()
@@ -389,6 +426,19 @@ mod tests {
     use super::*;
 
     /// 아는 형식(빈 파일 포함)만 그대로 읽고, 모르는 머리 줄은 사본을 남길 대상이다
+    /// 넣기는 그룹 없는 자리 끝에 한 번만, 빼기는 그룹 안의 것도
+    #[test]
+    fn adding_and_removing_by_path() {
+        let mut f = Favorites::default();
+        assert!(f.add("/Users/hong/문서", true) && f.add("/Users/hong/메모.txt", false));
+        assert!(!f.add("/Users/hong/문서", true) && !f.add("  ", true));
+        assert_eq!(f.items.iter().map(|x| (x.name.as_str(), x.is_dir)).collect::<Vec<_>>(), [("문서", true), ("메모.txt", false)]);
+        f.groups.push(Group { name: "일".into(), collapsed: true, items: vec![Favorite { name: "자료".into(), path: "/자료".into(), is_dir: true }] });
+        assert!(f.remove_path("/자료") && f.groups[0].items.is_empty());
+        assert!(f.remove_path("/Users/hong/문서") && !f.remove_path("/Users/hong/문서"));
+        assert_eq!(f.items.len(), 1);
+    }
+
     #[test]
     fn only_known_headers_count_as_a_favorites_file() {
         assert!(known_format(""));

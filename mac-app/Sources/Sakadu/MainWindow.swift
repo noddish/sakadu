@@ -332,6 +332,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
+        sidebar.onRemoveFavorite = { [weak self] path in self?.removeFavorite(path) }
+        sidebar.canAddFavorites = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
+        sidebar.addFavorites = { [weak self] paths in self?.addFavorites(paths.map { ($0, Self.isFolder($0)) }) ?? false }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
@@ -391,6 +394,64 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(items.count)개"
         panes.active.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
     }
+
+    // ── 즐겨찾기 (어느 작업 공간에서나 보이는 것) ──
+
+    /// 폴더인가 (앱 같은 패키지는 파일로 친다: 누르면 열린다)
+    static func isFolder(_ path: String) -> Bool {
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased())
+    }
+
+    /// 즐겨찾기 파일이 아직 없으면, 지금 보이는 기본 폴더들을 먼저 그대로 적어 둔다 (하나를 넣거나 뺐다고 나머지가 사라지지 않게)
+    private func keepShownFavorites() -> CoreError? {
+        guard Core.favorites() == nil else { return nil }
+        if case .failure(let e) = Core.addFavorites(sidebar.favoritePaths.map { ($0, Self.isFolder($0)) }) { return e }
+        return nil
+    }
+
+    /// 파일 › 즐겨찾기에 추가, 목록 우클릭: 고른 것(없으면 지금 폴더)을 즐겨찾기에 넣는다
+    @objc func addFavorite(_ sender: Any?) { addFavorites(pinTargets) }
+
+    @discardableResult
+    func addFavorites(_ items: [(path: String, isDir: Bool)]) -> Bool {
+        let toast = panes.active.toast
+        guard !items.isEmpty, !items.contains(where: { Archive.of($0.path) != nil }) else {
+            toast.show("압축 파일 안은 즐겨찾기에 넣을 수 없어요", sticky: true)
+            return false
+        }
+        if let e = keepShownFavorites() {
+            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            return false
+        }
+        switch Core.addFavorites(items) {
+        case .failure(let e):
+            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            return false
+        case .success(let n):
+            syncWorkspaces()
+            let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(n)개"
+            toast.show(n == 0 ? "이미 즐겨찾기에 있어요" : "\(what) 즐겨찾기에 넣었어요")
+            return true
+        }
+    }
+
+    func removeFavorite(_ path: String) {
+        let toast = panes.active.toast
+        if let e = keepShownFavorites() {
+            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            return
+        }
+        switch Core.removeFavorite(path) {
+        case .failure(let e): toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+        case .success:
+            syncWorkspaces()
+            toast.show("‘\(Fmt.displayName(path))’ 즐겨찾기에서 뺐어요")
+        }
+    }
+
+    /// 확인용: 사이드바를 설정 파일대로 다시 채운다
+    func debugReloadSidebar() { syncWorkspaces() }
 
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
 

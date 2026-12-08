@@ -375,6 +375,64 @@ pub extern "C" fn sakadu_favorites_load() -> *mut SakaduRows {
     b.finish()
 }
 
+/// 즐겨찾기 파일이 있는지 (없을 때만 앱이 맥의 기본 폴더들을 보인다)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_favorites_exist() -> bool {
+    favorites::exists()
+}
+
+fn give_error(error: *mut *mut c_char, e: &std::io::Error) {
+    if !error.is_null() {
+        // SAFETY: 부르는 쪽이 null이거나 쓸 수 있는 포인터를 넘긴다
+        unsafe { *error = give_string(&e.to_string()) };
+    }
+}
+
+/// 즐겨찾기에 넣고 저장한다 (그룹 없는 자리 끝에, 이미 있는 것은 그대로). 새로 넣은 개수, 저장하지 못했으면 -1이고 `error`에 까닭
+///
+/// # Safety
+/// `paths`는 `n`개의 NUL로 끝나는 UTF-8 문자열, `is_dirs`는 `n`개의 값, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_add(paths: *const *const c_char, is_dirs: *const bool, n: usize, error: *mut *mut c_char) -> isize {
+    // SAFETY: 부르는 쪽이 n개의 값들을 넘긴다
+    let paths = unsafe { texts(paths, n) };
+    if is_dirs.is_null() || paths.len() != n {
+        return 0;
+    }
+    // SAFETY: is_dirs는 n개
+    let items: Vec<(String, bool)> = paths.into_iter().enumerate().map(|(i, p)| (p, unsafe { *is_dirs.add(i) })).collect();
+    let mut added = 0;
+    let done = favorites::update(|f| {
+        added = items.iter().filter(|(p, d)| f.add(p, *d)).count();
+        // 파일이 아직 없으면 넣은 것이 없어도 쓴다 (보이던 기본 폴더들을 그대로 적어 둘 때)
+        added > 0 || !favorites::exists()
+    });
+    match done {
+        Ok(_) => added as isize,
+        Err(e) => {
+            give_error(error, &e);
+            -1
+        }
+    }
+}
+
+/// 그 경로를 즐겨찾기에서 빼고 저장한다. 뺐으면 true. 저장하지 못했으면 false이고 `error`에 까닭
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_remove(path: *const c_char, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    match favorites::update(|f| f.remove_path(path)) {
+        Ok(done) => done,
+        Err(e) => {
+            give_error(error, &e);
+            false
+        }
+    }
+}
+
 // ── 작업 공간 ──────────────────────────────────────────
 
 /// 확인용: 설정 폴더를 `dir`로 돌린다 (앱의 자체 시험과 그림 찍기가 사용자의 설정 파일을 읽거나 쓰지 않게). null이면 원래 폴더로
@@ -1436,6 +1494,18 @@ mod tests {
             assert!(sakadu_workspaces_save(w, ptr::null_mut()));
             assert!(dir.join("workspaces.before-mac-app.txt").exists() && dir.join("session.before-mac-app.txt").exists());
             sakadu_workspaces_free(w);
+            // 즐겨찾기: 넣고 빼면 파일에 남는다
+            assert!(!sakadu_favorites_exist());
+            assert_eq!(sakadu_favorites_add(pins.as_ptr(), dirs.as_ptr(), 2, ptr::null_mut()), 2);
+            assert_eq!(sakadu_favorites_add(pins.as_ptr(), dirs.as_ptr(), 2, ptr::null_mut()), 0);
+            assert!(sakadu_favorites_exist());
+            let r = sakadu_favorites_load();
+            assert_eq!(sakadu_rows_count(r), 2);
+            sakadu_rows_free(r);
+            assert!(sakadu_favorites_remove(folder.as_ptr(), ptr::null_mut()) && !sakadu_favorites_remove(folder.as_ptr(), ptr::null_mut()));
+            let r = sakadu_favorites_load();
+            assert_eq!(sakadu_rows_count(r), 1);
+            sakadu_rows_free(r);
             sakadu_config_dir_testing(ptr::null());
         }
         let _ = std::fs::remove_dir_all(&dir);
