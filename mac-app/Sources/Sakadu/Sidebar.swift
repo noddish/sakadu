@@ -31,6 +31,8 @@ final class SidebarViewController: NSViewController {
 
     private let switcher = WorkspaceSwitch()
     private let outline = SidebarOutline()
+    private let listScroll = NSScrollView()
+    private var searchPanel: NSView?
     private var sections: [Section] = []
     private var rowItems: [ObjectIdentifier: (Section, Int)] = [:]
     private var boxes: [RowBox] = []
@@ -41,7 +43,7 @@ final class SidebarViewController: NSViewController {
         switcher.target = self
         switcher.action = #selector(showWorkspaceMenu)
 
-        let scroll = NSScrollView()
+        let scroll = listScroll
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -83,6 +85,30 @@ final class SidebarViewController: NSViewController {
         ])
         view = v
     }
+
+    // ── 찾기 결과 ──
+
+    /// 찾기 결과 자리를 구역 목록과 같은 자리에 둔다 (처음엔 숨긴다)
+    func setSearchPanel(_ p: NSView) {
+        p.translatesAutoresizingMaskIntoConstraints = false
+        p.isHidden = true
+        view.addSubview(p)
+        NSLayoutConstraint.activate([
+            p.topAnchor.constraint(equalTo: listScroll.topAnchor),
+            p.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            p.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            p.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        searchPanel = p
+    }
+
+    /// 찾는 동안은 구역 목록 대신 결과를 보인다 (작업 공간 메뉴는 그대로)
+    func showSearch(_ on: Bool) {
+        listScroll.isHidden = on
+        searchPanel?.isHidden = !on
+    }
+
+    var isShowingSearch: Bool { searchPanel?.isHidden == false }
 
     // ── 채우기 ──
 

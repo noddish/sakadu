@@ -36,6 +36,24 @@ enum Fmt {
         return "\(total)개 중 \(selected)개 선택" + (selectedBytes > 0 ? " · \(bytes(selectedBytes))" : "")
     }
 
+    private static var placeCache: [String: String] = [:]
+
+    /// 폴더 경로를 보일 꼴: 홈 아래는 "~/문서/업무", 그 밖은 "/응용 프로그램"처럼 Finder에 보이는 이름으로 (폴더마다 한 번 묻고 기억한다)
+    static func displayPath(_ path: String) -> String {
+        if let s = placeCache[path] { return s }
+        let s: String
+        if path == NSHomeDirectory() {
+            s = "~"
+        } else if path == "/" || path.isEmpty {
+            s = "/"
+        } else {
+            let up = displayPath((path as NSString).deletingLastPathComponent)
+            s = (up == "/" ? "" : up) + "/" + displayName(path)
+        }
+        placeCache[path] = s
+        return s
+    }
+
     /// Finder에 보이는 이름 (데스크탑, 응용 프로그램 같은 현지화 이름). 디스크에 묻는다: 경로 막대·탭처럼 몇 개만 쓴다
     static func displayName(_ path: String) -> String {
         if path == "/" { return FileManager.default.displayName(atPath: "/") }

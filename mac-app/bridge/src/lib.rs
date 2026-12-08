@@ -11,9 +11,11 @@
 use sakadu::favorites::{self, Favorite, Row};
 use sakadu::listing::{self, Entry};
 use sakadu::pane::{self, Sort, SortKey};
+use sakadu::search;
 use sakadu::workspaces;
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
+use std::sync::{Arc, Mutex};
 
 /// 항목 표시: 폴더
 pub const SAKADU_ENTRY_DIR: u32 = 1;
@@ -402,6 +404,252 @@ pub unsafe extern "C" fn sakadu_workspaces_free(w: *mut SakaduWorkspaces) {
     }
 }
 
+// ── 이름 검색 ──────────────────────────────────────────
+
+/// 색인이 바뀌었다는 알림 (색인의 주인 줄에서 불린다. 메인 줄이 아니다). ctx는 시작할 때 준 그대로
+pub type SakaduSearchChanged = Option<unsafe extern "C" fn(ctx: *mut c_void)>;
+
+/// 알림을 받을 곳. 풀 때 비운다: 푼 뒤에는 부르지 않는다 (부르는 동안에는 풀기가 기다린다)
+struct Notify {
+    call: SakaduSearchChanged,
+    ctx: *mut c_void,
+}
+
+// SAFETY: ctx는 부르는 쪽(Swift)이 넘긴 손잡이로, 알림 줄에서는 그대로 돌려줄 뿐 읽지 않는다.
+// 푼 뒤에 부르지 않는 것은 Mutex가 지킨다
+unsafe impl Send for Notify {}
+
+/// 이름 검색 색인 (sakadu::search). 찾기·상태는 어느 줄에서나, 기다리기·풀기는 만든 줄에서
+pub struct SakaduSearch {
+    search: Option<search::Search>,
+    finder: search::Finder,
+    roots: Vec<CString>,
+    notify: Arc<Mutex<Notify>>,
+}
+
+/// 색인의 지금 상태
+#[repr(C)]
+pub struct SakaduSearchStatus {
+    /// 처음 훑기를 마쳤다 (그 뒤로는 디스크가 바뀐 것을 따라간다)
+    pub ready: bool,
+    /// 색인에 든 이름 수
+    pub entries: u64,
+    /// 권한이 없어 읽지 못한 폴더 수
+    pub denied: u64,
+}
+
+/// 찾은 결과 하나
+#[repr(C)]
+pub struct SakaduHit {
+    /// 전체 경로 (한글은 합친 꼴. 맥 디스크는 이 경로로도 연다)
+    pub path: *const c_char,
+    /// 경로에서 이름이 시작하는 바이트 자리 (마지막 '/' 뒤)
+    pub name_at: u32,
+    pub is_dir: bool,
+}
+
+/// 한 번 찾은 결과 묶음
+pub struct SakaduFound {
+    /// 결과의 경로 포인터가 가리키는 글자 (묶음을 풀 때까지 살려 두기만 한다)
+    #[allow(dead_code)]
+    paths: Vec<CString>,
+    hits: Vec<SakaduHit>,
+    total: u64,
+    micros: u64,
+}
+
+/// 앱이 시작할 때 미리 훑어 둘까: 전에 검색을 쓴 적이 있다 (설정 폴더의 search.txt)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_wanted() -> bool {
+    search::Setting::load().on
+}
+
+/// 검색을 쓰기 시작했다고 적는다 (다음 실행부터 시작할 때 훑는다). 적지 못해도 검색은 된다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_remember() {
+    if let Err(e) = search::Setting::remember_on() {
+        sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+    }
+}
+
+/// 훑기를 시작한다 (바로 돌아온다). `n`이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더)를, 아니면 `roots`의 폴더만 훑는다.
+/// 색인이 바뀔 때마다(훑는 동안은 0.25초마다) 다른 줄에서 `on_change(ctx)`를 부른다. sakadu_search_free로 멈춘다
+///
+/// # Safety
+/// `roots`는 `n`개의 NUL로 끝나는 UTF-8 경로를 가리키거나 (`n`이 0이면) null. `ctx`는 sakadu_search_free를 부를 때까지 유효해야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_start(roots: *const *const c_char, n: usize, on_change: SakaduSearchChanged, ctx: *mut c_void) -> *mut SakaduSearch {
+    let home = std::env::var("HOME").map(|h| sakadu::util::normalize(&h)).unwrap_or_default();
+    let given: Option<Vec<String>> = (n > 0 && !roots.is_null()).then(|| {
+        // SAFETY: 부르는 쪽이 n개의 유효한 문자열을 넘긴다
+        (0..n).filter_map(|k| unsafe { str_of(*roots.add(k)) }.map(str::to_string)).collect()
+    });
+    let opts = search::app_options(&home, &search::Setting::load(), given);
+    let names = opts.roots.iter().map(|r| c_string(r)).collect();
+    let notify = Arc::new(Mutex::new(Notify { call: on_change, ctx }));
+    let n2 = notify.clone();
+    let s = search::Search::start(opts, move || {
+        let n = n2.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(call) = n.call {
+            // SAFETY: 부르는 쪽이 준 함수와 손잡이. 풀면 call이 비어 여기 오지 않는다
+            unsafe { call(n.ctx) };
+        }
+    });
+    let finder = s.finder();
+    Box::into_raw(Box::new(SakaduSearch { search: Some(s), finder, roots: names, notify }))
+}
+
+/// 훑는 맨 위 폴더 수 (찾는 곳을 보여 줄 때)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_root_count(s: *const SakaduSearch) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.map_or(0, |s| s.roots.len())
+}
+
+/// 훑는 맨 위 폴더 하나 (색인을 풀 때까지 유효). 범위 밖이면 null
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_root(s: *const SakaduSearch, i: usize) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.and_then(|s| s.roots.get(i)).map_or(ptr::null(), |r| r.as_ptr())
+}
+
+/// 색인의 지금 상태 (어느 줄에서나)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_status(s: *const SakaduSearch) -> SakaduSearchStatus {
+    // SAFETY: 위와 같다
+    let Some(s) = (unsafe { s.as_ref() }) else { return SakaduSearchStatus { ready: false, entries: 0, denied: 0 } };
+    let st = s.finder.status();
+    SakaduSearchStatus { ready: st.ready, entries: st.entries as u64, denied: st.denied.len() as u64 }
+}
+
+/// 할 일(읽을 폴더, 반영할 변경)이 없어질 때까지 `ms`밀리초까지 기다린다. 없어졌으면 true (시험·창 그림에서 쓴다)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. 만든 줄에서 부른다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_settle(s: *const SakaduSearch, ms: u64) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.and_then(|s| s.search.as_ref()).is_some_and(|s| s.settle(std::time::Duration::from_millis(ms)))
+}
+
+/// 이름으로 찾는다 (검색어 규칙: sakadu::query). `scope`가 null이 아니면 그 폴더 아래만. 위에서부터 `limit`개.
+/// 어느 줄에서나 부를 수 있다 (색인을 읽기만 한다). sakadu_found_free로 푼다
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. `text`는 NUL로 끝나는 UTF-8, `scope`는 null이거나 그렇다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_find(s: *const SakaduSearch, text: *const c_char, scope: *const c_char, limit: usize) -> *mut SakaduFound {
+    // SAFETY: 위와 같다
+    let (Some(s), Some(text)) = (unsafe { s.as_ref() }, unsafe { str_of(text) }) else { return ptr::null_mut() };
+    // SAFETY: 위와 같다
+    let found = s.finder.find(text, unsafe { str_of(scope) }, limit);
+    let paths: Vec<CString> = found.hits.iter().map(|(_, p)| c_string(p)).collect();
+    let hits = found
+        .hits
+        .iter()
+        .zip(&paths)
+        .map(|((is_dir, p), c)| SakaduHit { path: c.as_ptr(), name_at: p.rfind('/').map_or(0, |k| k + 1) as u32, is_dir: *is_dir })
+        .collect();
+    Box::into_raw(Box::new(SakaduFound { paths, hits, total: found.total as u64, micros: found.took.as_micros() as u64 }))
+}
+
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_count(f: *const SakaduFound) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(0, |f| f.hits.len())
+}
+
+/// 결과 배열 (묶음을 풀 때까지 유효)
+///
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_hits(f: *const SakaduFound) -> *const SakaduHit {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(ptr::null(), |f| f.hits.as_ptr())
+}
+
+/// 맞는 것 전체 수 (돌려준 것보다 많을 수 있다)
+///
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_total(f: *const SakaduFound) -> u64 {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(0, |f| f.total)
+}
+
+/// 찾는 데 걸린 시간 (마이크로초)
+///
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_micros(f: *const SakaduFound) -> u64 {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(0, |f| f.micros)
+}
+
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준 묶음이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_free(f: *mut SakaduFound) {
+    if !f.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(f) });
+    }
+}
+
+/// 이름에서 검색어와 맞은 곳 (굵게 보일 곳, sakadu::query::name_marks). `out`에 (시작, 길이)를 UTF-16 단위로 차례로 채운다
+/// (NSString의 범위와 같다). 채운 범위 수를 돌려준다 (`max`개까지)
+///
+/// # Safety
+/// `query`, `name`은 NUL로 끝나는 UTF-8. `out`은 `max * 2`칸을 쓸 수 있다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_name_marks(query: *const c_char, name: *const c_char, out: *mut u32, max: usize) -> usize {
+    // SAFETY: 위와 같다
+    let (Some(q), Some(name)) = (unsafe { str_of(query) }, unsafe { str_of(name) }) else { return 0 };
+    let marks = sakadu::query::name_marks(q, name, '/');
+    let utf16 = |byte: usize| name[..byte].encode_utf16().count() as u32;
+    let mut n = 0;
+    for (s, e) in marks.into_iter().take(max) {
+        let (a, b) = (utf16(s), utf16(e));
+        // SAFETY: n < max이고 out은 max * 2칸
+        unsafe {
+            *out.add(n * 2) = a;
+            *out.add(n * 2 + 1) = b - a;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// 색인을 멈추고 푼다. 돌아온 뒤로는 알림을 부르지 않는다
+///
+/// # Safety
+/// `s`는 null이거나 sakadu_search_start가 돌려준 색인이고, 한 번만 푼다. 만든 줄에서 부른다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_free(s: *mut SakaduSearch) {
+    if s.is_null() {
+        return;
+    }
+    // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+    let mut s = unsafe { Box::from_raw(s) };
+    // 알림부터 끊는다 (지금 부르는 중이면 끝나기를 기다린다)
+    s.notify.lock().unwrap_or_else(|e| e.into_inner()).call = None;
+    drop(s.search.take());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +683,57 @@ mod tests {
             assert_eq!(sakadu_listing_count(l), 4);
             sakadu_listing_free(l);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 이름 검색: 정해 준 폴더를 훑고, 나뉜 꼴로 저장된 한글 이름을 합친 꼴로 찾고, 맞은 곳을 UTF-16으로 알려 준다.
+    /// 디스크가 바뀌면 알림이 오고, 푼 뒤에는 오지 않는다
+    #[test]
+    fn search_finds_names_and_notifies_until_freed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn changed(ctx: *mut c_void) {
+            assert_eq!(ctx as usize, 7);
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("문서")).unwrap();
+        // 주간보고 (맥이 저장하는 나뉜 꼴)
+        std::fs::write(dir.join("문서/2026 \u{110C}\u{116E}\u{1100}\u{1161}\u{11AB}\u{1107}\u{1169}\u{1100}\u{1169}.xlsx"), b"x").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let root = c_string(dir.to_str().unwrap());
+        let roots = [root.as_ptr()];
+        // SAFETY: 시험에서 만든 유효한 경로와 묶음
+        unsafe {
+            let s = sakadu_search_start(roots.as_ptr(), 1, Some(changed), 7 as *mut c_void);
+            assert!(sakadu_search_settle(s, 20_000));
+            assert!(sakadu_search_status(s).ready);
+            assert_eq!(sakadu_search_root_count(s), 1 + search::Setting::load().folders.len());
+            assert_eq!(CStr::from_ptr(sakadu_search_root(s, 0)), root.as_c_str());
+            assert!(CALLS.load(Ordering::SeqCst) > 0);
+            let q = c_string("보고 2026");
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10);
+            assert_eq!((sakadu_found_count(f), sakadu_found_total(f)), (1, 1));
+            let hit = &*sakadu_found_hits(f);
+            let path = CStr::from_ptr(hit.path).to_str().unwrap();
+            assert!(path.ends_with("/문서/2026 주간보고.xlsx") && !hit.is_dir, "{path}");
+            let name = c_string(&path[hit.name_at as usize..]);
+            let mut marks = [0u32; 8];
+            assert_eq!(sakadu_name_marks(q.as_ptr(), name.as_ptr(), marks.as_mut_ptr(), 4), 2);
+            assert_eq!(&marks[..4], [0, 4, 7, 2]);
+            sakadu_found_free(f);
+            // 범위 밖 폴더로 좁히면 없다
+            let other = c_string("/no/such/folder");
+            let f = sakadu_search_find(s, q.as_ptr(), other.as_ptr(), 10);
+            assert_eq!(sakadu_found_count(f), 0);
+            sakadu_found_free(f);
+            sakadu_search_free(s);
+        }
+        let after = CALLS.load(Ordering::SeqCst);
+        std::fs::write(dir.join("푼 뒤.txt"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert_eq!(CALLS.load(Ordering::SeqCst), after, "no notice after free");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

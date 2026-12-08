@@ -164,7 +164,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private let back = IconButton(symbol: "chevron.left", tip: "뒤로", key: "⌘[", weight: .medium)
     private let forward = IconButton(symbol: "chevron.right", tip: "앞으로", key: "⌘]", weight: .medium)
     private let layoutButton = IconButton(symbol: PaneLayout.one.symbol, tip: "화면 나누기", key: "⌥⌘1~5")
-    private let search = SearchBox()
+    let search = SearchController()
     private var workspaces: [WorkspaceInfo] = []
     private var currentWorkspace = 0
     private(set) var showHidden = false
@@ -205,6 +205,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         layoutButton.action = #selector(showLayoutMenu(_:))
 
         sidebar.onOpen = { [weak self] path in self?.open(path) }
+        sidebar.setSearchPanel(search.panel)
+        search.onShow = { [weak self] on in self?.showSearch(on) }
+        search.onReveal = { [weak self] hit in self?.reveal(hit) }
+        search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
@@ -219,6 +223,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         win.setFrameAutosaveName("sakadu.main")
         if !win.setFrameUsingName("sakadu.main") { win.center() }
         syncChrome()
+        // 전에 검색을 쓴 적이 있으면 미리 훑어 둔다 (확인용 실행에서는 홈을 훑지 않는다: 권한 창이 뜬다)
+        if !CommandLine.arguments.contains(where: { $0 == "--selftest" || $0 == "--snapshot" }) { search.startIfWanted() }
     }
 
     @available(*, unavailable)
@@ -271,6 +277,28 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         syncChrome()
     }
 
+    // ── 찾기 ──
+
+    /// 결과 자리를 보이거나 감춘다. 사이드바가 접혀 있으면 편다. 닫으면 키보드를 지금 칸으로
+    private func showSearch(_ on: Bool) {
+        if on, let side = split.splitViewItems.first, side.isCollapsed { side.animator().isCollapsed = false }
+        sidebar.showSearch(on)
+        // 닫으면 키보드를 지금 칸으로 돌려준다
+        if !on { panes.active.focus() }
+    }
+
+    /// 찾은 것을 지금 칸에서 연다: 폴더는 들어가고, 파일(앱 같은 패키지 포함)은 그 폴더에서 고른다. 키보드는 입력 칸에 남는다
+    private func reveal(_ hit: SearchHit) {
+        let p = panes.active
+        if hit.isFolder { p.go(hit.path) } else { p.go(hit.parent, select: hit.name) }
+    }
+
+    /// 파일 자체를 연다 (⌘Return, 두 번 누르기). 폴더는 칸에서 들어간다
+    private func openItem(_ hit: SearchHit) {
+        if hit.isFolder { reveal(hit); return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: hit.path))
+    }
+
     var workspaceNames: [(String, String)] { workspaces.map { ($0.name, $0.color) } }
     var currentWorkspaceIndex: Int { currentWorkspace }
 
@@ -305,7 +333,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.view = layoutButton
             item.label = "화면 나누기"
         case Self.searchID:
-            item.view = search
+            item.view = search.box
             item.label = "찾기"
         default:
             return nil
@@ -382,7 +410,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     @objc func pickWorkspace(_ sender: NSMenuItem) { switchWorkspace(sender.tag) }
 
-    @objc func find(_ sender: Any?) { search.expand() }
+    @objc func find(_ sender: Any?) { search.open() }
+
+    /// Esc가 칸에서 올라오면: 찾기가 열려 있으면 닫는다
+    override func cancelOperation(_ sender: Any?) {
+        if search.isOpen { search.close() }
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let p = panes.active
@@ -411,77 +444,3 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 }
 
-/// 찾기: 평소엔 돋보기 아이콘만. 누르거나 ⌘F면 그 자리에서 입력 칸이 펼쳐지고, 비운 채로 벗어나면 다시 접힌다.
-/// (검색 결과를 사이드바에 보이는 일은 다음 단계에서 Rust 검색 색인과 잇는다)
-final class SearchBox: NSView, NSSearchFieldDelegate {
-    private let button = IconButton(symbol: "magnifyingglass", tip: "찾기", key: "⌘F")
-    private let field = NSSearchField()
-    private var width: NSLayoutConstraint!
-    private(set) var expanded = false
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
-        button.target = self
-        button.action = #selector(expandClicked)
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.placeholderString = "이름으로 찾기"
-        field.delegate = self
-        field.isHidden = true
-        field.sendsSearchStringImmediately = true
-        field.setAccessibilityLabel("디스크 전체에서 이름으로 찾기")
-        addSubview(button)
-        addSubview(field)
-        width = widthAnchor.constraint(equalToConstant: Tok.ctrl)
-        NSLayoutConstraint.activate([
-            width,
-            heightAnchor.constraint(equalToConstant: Tok.ctrl),
-            button.centerYAnchor.constraint(equalTo: centerYAnchor),
-            button.trailingAnchor.constraint(equalTo: trailingAnchor),
-            field.leadingAnchor.constraint(equalTo: leadingAnchor),
-            field.trailingAnchor.constraint(equalTo: trailingAnchor),
-            field.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func expandClicked() { expand() }
-
-    func expand() {
-        guard !expanded else { window?.makeFirstResponder(field); return }
-        expanded = true
-        button.isHidden = true
-        field.isHidden = false
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
-            ctx.allowsImplicitAnimation = true
-            width.animator().constant = 240
-            superview?.layoutSubtreeIfNeeded()
-        }
-        window?.makeFirstResponder(field)
-    }
-
-    private func collapse() {
-        guard expanded else { return }
-        expanded = false
-        field.isHidden = true
-        button.isHidden = false
-        width.constant = Tok.ctrl
-    }
-
-    func controlTextDidEndEditing(_ obj: Notification) {
-        if field.stringValue.isEmpty { collapse() }
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-        if sel == #selector(NSResponder.cancelOperation(_:)) {
-            field.stringValue = ""
-            window?.makeFirstResponder(nil)
-            collapse()
-            return true
-        }
-        return false
-    }
-}

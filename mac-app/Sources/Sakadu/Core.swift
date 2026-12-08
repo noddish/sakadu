@@ -158,3 +158,109 @@ enum Core {
         }
     }
 }
+
+// ── 이름 검색 ──
+
+/// 찾은 결과 하나
+nonisolated struct SearchHit: Sendable, Equatable {
+    /// 전체 경로 (한글은 합친 꼴. 맥 디스크는 이 경로로도 연다)
+    let path: String
+    let name: String
+    let isDir: Bool
+
+    var parent: String { (path as NSString).deletingLastPathComponent }
+    var isPackage: Bool { isDir && Kinds.isPackageExt((name as NSString).pathExtension.lowercased()) }
+    /// 안으로 들어가는 폴더 (패키지는 파일처럼)
+    var isFolder: Bool { isDir && !isPackage }
+}
+
+/// 한 번 찾은 결과
+nonisolated struct SearchResult: Sendable {
+    let query: String
+    let hits: [SearchHit]
+    /// 맞는 것 전체 수 (hits보다 많을 수 있다)
+    let total: Int
+    let micros: UInt64
+}
+
+nonisolated struct SearchStatus: Sendable {
+    var ready = false
+    var entries = 0
+    var denied = 0
+}
+
+/// 이름 검색 색인 (Rust: sakadu::search). 폴더 이름을 메모리에만 두고, 맥의 변경 기록으로 최신으로 둔다.
+/// 앱에 하나만 둔다. 찾기는 어느 줄에서나 (입력할 때마다 뒷줄에서 찾는다)
+nonisolated final class SearchIndex: @unchecked Sendable {
+    /// 색인이 바뀌었다는 알림을 받을 곳. C 쪽에는 손잡이(포인터)만 넘긴다
+    private final class Notice {
+        let call: @Sendable () -> Void
+        init(_ call: @escaping @Sendable () -> Void) { self.call = call }
+    }
+
+    private let raw: OpaquePointer
+    private let notice: Notice
+    /// 훑는 맨 위 폴더들
+    let roots: [String]
+
+    /// 훑기를 시작한다 (바로 돌아온다). roots가 비면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더).
+    /// onChange는 다른 줄에서 불린다 (훑는 동안은 0.25초마다, 그 뒤로는 디스크가 바뀔 때)
+    init(roots: [String] = [], onChange: @escaping @Sendable () -> Void) {
+        let notice = Notice(onChange)
+        self.notice = notice
+        let ctx = Unmanaged.passUnretained(notice).toOpaque()
+        let changed: SakaduSearchChanged = { ctx in
+            guard let ctx else { return }
+            Unmanaged<Notice>.fromOpaque(ctx).takeUnretainedValue().call()
+        }
+        let copies = roots.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        let handle: OpaquePointer = ptrs.withUnsafeMutableBufferPointer { sakadu_search_start($0.baseAddress, $0.count, changed, ctx) }
+        raw = handle
+        self.roots = (0..<sakadu_search_root_count(handle)).compactMap { sakadu_search_root(handle, $0).map { String(cString: $0) } }
+    }
+
+    // 알림을 끊고 멈춘 뒤에 notice를 놓는다 (deinit 본문이 먼저 돈다)
+    deinit { sakadu_search_free(raw) }
+
+    /// 전에 검색을 쓴 적이 있다: 앱이 시작할 때 미리 훑어 둔다
+    static var wanted: Bool { sakadu_search_wanted() }
+
+    /// 검색을 쓰기 시작했다고 적는다 (다음 실행부터 시작할 때 훑는다)
+    static func remember() { sakadu_search_remember() }
+
+    var status: SearchStatus {
+        let s = sakadu_search_status(raw)
+        return SearchStatus(ready: s.ready, entries: Int(s.entries), denied: Int(s.denied))
+    }
+
+    /// 할 일이 없어질 때까지 기다린다 (시험·창 그림)
+    @discardableResult
+    func settle(ms: UInt64) -> Bool { sakadu_search_settle(raw, ms) }
+
+    /// 이름으로 찾는다 (검색어 규칙은 Windows판과 같다). 위에서부터 limit개
+    func find(_ text: String, scope: String? = nil, limit: Int = 200) -> SearchResult {
+        guard let f = sakadu_search_find(raw, text, scope, limit) else { return SearchResult(query: text, hits: [], total: 0, micros: 0) }
+        defer { sakadu_found_free(f) }
+        let n = sakadu_found_count(f)
+        var hits: [SearchHit] = []
+        if n > 0, let base = sakadu_found_hits(f) {
+            hits.reserveCapacity(n)
+            for i in 0..<n {
+                let h = base[i]
+                let path = String(cString: h.path)
+                let name = String(cString: h.path + Int(h.name_at))
+                hits.append(SearchHit(path: path, name: name, isDir: h.is_dir))
+            }
+        }
+        return SearchResult(query: text, hits: hits, total: Int(sakadu_found_total(f)), micros: sakadu_found_micros(f))
+    }
+
+    /// 이름에서 검색어와 맞은 곳 (굵게 보일 곳)
+    static func marks(query: String, name: String) -> [NSRange] {
+        var out = [UInt32](repeating: 0, count: 16)
+        let n = out.withUnsafeMutableBufferPointer { sakadu_name_marks(query, name, $0.baseAddress, 8) }
+        return (0..<n).map { NSRange(location: Int(out[$0 * 2]), length: Int(out[$0 * 2 + 1])) }
+    }
+}

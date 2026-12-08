@@ -68,6 +68,45 @@ SakaduRows *sakadu_workspace_pins(const SakaduWorkspaces *w, size_t i);
 SakaduRows *sakadu_workspace_tabs(const SakaduWorkspaces *w, size_t i, size_t *active);
 void sakadu_workspaces_free(SakaduWorkspaces *w);
 
+// ── 이름 검색 ──
+// 색인: 폴더 이름을 메모리에만 두고 FSEvents로 최신으로 둔다. 찾기·상태는 어느 줄에서나, 기다리기·풀기는 만든 줄에서.
+typedef struct SakaduSearch SakaduSearch;
+typedef struct SakaduFound SakaduFound;
+
+// 색인이 바뀌었다 (다른 줄에서 불린다). sakadu_search_free가 돌아온 뒤로는 불리지 않는다
+typedef void (*SakaduSearchChanged)(void *ctx);
+
+typedef struct {
+    bool ready;        // 처음 훑기를 마쳤다
+    uint64_t entries;  // 색인에 든 이름 수
+    uint64_t denied;   // 권한이 없어 읽지 못한 폴더 수
+} SakaduSearchStatus;
+
+typedef struct {
+    const char *path;  // 전체 경로 (한글은 합친 꼴)
+    uint32_t name_at;  // 경로에서 이름이 시작하는 바이트 자리
+    bool is_dir;
+} SakaduHit;
+
+bool sakadu_search_wanted(void);    // 전에 검색을 쓴 적이 있다: 시작할 때 미리 훑어 둔다
+void sakadu_search_remember(void);  // 검색을 쓰기 시작했다고 적는다
+// n이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더), 아니면 roots만 훑는다
+SakaduSearch *sakadu_search_start(const char *const *roots, size_t n, SakaduSearchChanged on_change, void *ctx);
+size_t sakadu_search_root_count(const SakaduSearch *s);
+const char *sakadu_search_root(const SakaduSearch *s, size_t i);
+SakaduSearchStatus sakadu_search_status(const SakaduSearch *s);
+bool sakadu_search_settle(const SakaduSearch *s, uint64_t ms);
+// scope가 NULL이 아니면 그 폴더 아래만
+SakaduFound *sakadu_search_find(const SakaduSearch *s, const char *text, const char *scope, size_t limit);
+size_t sakadu_found_count(const SakaduFound *f);
+const SakaduHit *sakadu_found_hits(const SakaduFound *f);
+uint64_t sakadu_found_total(const SakaduFound *f);
+uint64_t sakadu_found_micros(const SakaduFound *f);
+void sakadu_found_free(SakaduFound *f);
+// 이름에서 검색어와 맞은 곳: out에 (시작, 길이)를 UTF-16 단위로 max개까지. 채운 수를 돌려준다
+size_t sakadu_name_marks(const char *query, const char *name, uint32_t *out, size_t max);
+void sakadu_search_free(SakaduSearch *s);
+
 #ifdef __cplusplus
 }
 #endif

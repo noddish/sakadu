@@ -10,6 +10,9 @@ use objc2_foundation::{NSArray, NSString, NSURL};
 use std::ffi::{CStr, c_int, c_void};
 use std::sync::OnceLock;
 
+// 디스크 목록은 공용 코드에 있다 (검색 색인도 쓴다)
+pub use sakadu::disks::mounts;
+
 const NETFS: &CStr = c"/System/Library/Frameworks/NetFS.framework/NetFS";
 
 /// NetFSMountURLSync (NetFS.h): 주소, 붙일 자리(비우면 /Volumes 아래), 이름, 암호, 여는 선택지, 붙이는 선택지, 붙은 자리들(CFArray, 받은 쪽이 놓는다)
@@ -19,58 +22,6 @@ type MountSync = unsafe extern "C" fn(*const c_void, *const c_void, *const c_voi
 const USER_CANCELED: c_int = -128;
 /// 서버에 열 수 있는 공유 폴더가 없다 (NetFS.h의 ENETFSNOSHARESAVAIL, NetAuth의 kNetAuthErrorNoSharesAvailable)
 const NO_SHARES: [c_int; 2] = [-5998, -6003];
-
-/// 붙어 있는 디스크 하나 (getfsstat)
-pub struct Mount {
-    /// 붙은 자리 ("/Volumes/USB")
-    pub on: String,
-    /// 어디서 왔나 (디스크 장치 "/dev/disk4s1", 공유 "//hong@nas.local/사진", NFS "nas:/export")
-    pub from: String,
-    /// 남은 바이트, 전체 바이트
-    pub free: u64,
-    pub total: u64,
-    /// 이 맥에 붙은 디스크다 (네트워크 디스크가 아니다)
-    pub local: bool,
-}
-
-/// 지금 붙어 있는 디스크들. 꺼진 네트워크 디스크를 기다리지 않는다 (MNT_NOWAIT: 맥이 알고 있는 값으로)
-pub fn mounts() -> Vec<Mount> {
-    // SAFETY: 받을 곳 없이 개수만 묻는다
-    let n = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
-    if n <= 0 {
-        return Vec::new();
-    }
-    // 그사이 붙은 디스크를 위해 넉넉히
-    let mut list: Vec<libc::statfs> = Vec::with_capacity(n as usize + 16);
-    let bytes = (list.capacity() * std::mem::size_of::<libc::statfs>()) as c_int;
-    // SAFETY: list의 칸만큼만 채운다
-    let got = unsafe { libc::getfsstat(list.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
-    if got <= 0 {
-        return Vec::new();
-    }
-    // SAFETY: getfsstat이 앞의 got칸을 채웠다
-    unsafe { list.set_len(got as usize) };
-    // SAFETY: 이름 칸들은 NUL로 끝나는 C 문자열이다
-    let text = |s: &[std::ffi::c_char]| unsafe { CStr::from_ptr(s.as_ptr()) }.to_string_lossy().into_owned();
-    list.iter()
-        .map(|fs| {
-            let block = u64::from(fs.f_bsize);
-            Mount {
-                on: text(&fs.f_mntonname),
-                from: text(&fs.f_mntfromname),
-                free: fs.f_bavail.saturating_mul(block),
-                total: fs.f_blocks.saturating_mul(block),
-                local: fs.f_flags & libc::MNT_LOCAL as u32 != 0,
-            }
-        })
-        .collect()
-}
-
-/// path가 네트워크 디스크 위에 있는가 (가장 가까운 붙은 자리로 본다). 모르면 false
-pub fn on_network(path: &str) -> bool {
-    let p = std::path::Path::new(path);
-    mounts().into_iter().filter(|m| p.starts_with(&m.on)).max_by_key(|m| m.on.len()).is_some_and(|m| !m.local)
-}
 
 /// 디스크를 꺼낸다 (Finder의 꺼내기와 같다: 같은 장치의 다른 부분도 함께 떼고 장치를 꺼낸다). 쓰는 파일이 있으면 맥이 거절한다.
 /// 실패하면 맥이 준 까닭
@@ -219,15 +170,6 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 붙은 디스크 목록: 시동 디스크가 있고, 이 맥에 붙은 디스크로 보인다
-    #[test]
-    fn mounts_list_the_boot_disk_as_local() {
-        let all = mounts();
-        assert!(all.iter().any(|m| m.on == "/" && m.local && m.total > 0), "{:?}", all.iter().map(|m| &m.on).collect::<Vec<_>>());
-        assert!(!on_network("/"));
-        assert!(!on_network(&std::env::temp_dir().to_string_lossy()));
-    }
 
     /// 이미 붙어 있는 공유를 찾을 때: 서버 이름과 공유 경로(%를 풀고 대소문자 없이)를 통째로 견준다.
     /// 출처의 이름·도메인·암호·포트는 보지 않고, 다른 서버 이름 안에 든 이름이나 다른 공유 안의 폴더는 맞지 않는다

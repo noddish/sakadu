@@ -144,16 +144,28 @@ enum Snapshot {
         }
         if let s = value("--stop").flatMap(Int.init).flatMap(ViewStop.init(rawValue:)) { w.panes.active.setStop(s) }
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        // --search 검색어: 시험 폴더를 훑게 하고 찾기를 연 모습 (--search-root 폴더를 주면 그 폴더를). 빈 검색어면 안내
+        var demo: String?
+        if let q = value("--search") {
+            let root = value("--search-root") ?? SelfTest.makeDemoFolder("snapshot")
+            if value("--search-root") == nil { demo = root }
+            w.search.roots = [root]
+            w.find(nil)
+            w.search.index?.settle(ms: 10_000)
+            if !q.isEmpty, let editor = w.search.box.field.currentEditor() { editor.insertText(q) }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let win = w.window, let frame = win.contentView?.superview else { exit(1) }
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
+                FileHandle.standardError.write("찾기 칸 \(w.search.box.frame) 입력 \(w.search.box.field.frame) 펼침=\(w.search.box.expanded) 바탕=\(String(describing: w.search.box.superview?.className)) \(w.search.box.superview?.frame ?? .zero)\n".data(using: .utf8)!)
                 for x in NSApp.windows { FileHandle.standardError.write("창 \(x.className) \(x.frame) 보임=\(x.isVisible)\n".data(using: .utf8)!) }
                 frame.layoutSubtreeIfNeeded()
                 guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { exit(1) }
                 frame.cacheDisplay(in: frame.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+                if let demo { try? FileManager.default.removeItem(atPath: demo) }
                 exit(0)
             }
         }
@@ -221,8 +233,91 @@ enum SelfTest {
             await wait()
             check("4칸 나누기", w.panes.panes.count == 4 && w.panes.layout == .four)
 
+            w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
+            await wait(0.3)
+            await searchChecks(w, check: check, wait: wait)
+
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
             exit(failed == 0 ? 0 : 1)
         }
+    }
+}
+
+extension SelfTest {
+    /// 시험 폴더를 만든다 (임시 폴더 안. 한글 이름은 맥이 저장하는 나뉜 꼴로). 디스크의 실제 경로를 돌려준다
+    static func makeDemoFolder(_ tag: String) -> String {
+        let fm = FileManager.default
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-\(tag)-\(getpid())")
+        try? fm.removeItem(atPath: root)
+        let files = ["문서/2026 주간보고.xlsx", "문서/회의록.md", "사진/제주/바다.jpg", "사진/제주/오름.heic", "업무/견적서 2026.pdf", "업무/계약서 초안.pages"]
+        for f in files {
+            let path = (root as NSString).appendingPathComponent(f.decomposedStringWithCanonicalMapping)
+            try? fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            fm.createFile(atPath: path, contents: Data("x".utf8))
+        }
+        var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(root, &buf) != nil else { return root }
+        return buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    }
+
+    /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다
+    static func searchChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("selftest")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let s = w.search
+        s.roots = [demo]
+        w.find(nil)
+        await wait(0.3)
+        check("⌘F: 결과 자리가 사이드바에 열림", w.sidebar.isShowingSearch && s.box.expanded && s.box.isEditing)
+        check("검색어가 없으면 안내", s.panel.debugHead == "디스크 전체에서 찾기" && s.panel.hits.isEmpty)
+        check("Rust 색인이 시험 폴더를 다 훑음", s.index?.settle(ms: 10_000) == true && s.index?.status.ready == true)
+
+        func type(_ t: String) async {
+            guard let editor = s.box.field.currentEditor() else { return }
+            editor.selectAll(nil)
+            editor.insertText(t)
+            await wait(0.4)
+        }
+        func press(_ sel: Selector) async {
+            (s.box.field.currentEditor() as? NSTextView)?.doCommand(by: sel)
+            await wait(0.6)
+        }
+
+        await type("보고 2026")
+        check("치는 대로 찾음 (나뉜 꼴로 저장된 한글)", s.panel.debugNames == ["2026 주간보고.xlsx"] && s.panel.debugHead == "결과 1개")
+        let marks = SearchIndex.marks(query: "보고 2026", name: "2026 주간보고.xlsx")
+        check("맞은 곳을 굵게 (2026, 보고)", marks == [NSRange(location: 0, length: 4), NSRange(location: 7, length: 2)])
+
+        await press(#selector(NSResponder.insertNewline(_:)))
+        let p = w.panes.active
+        check("Return: 그 파일의 폴더를 열고 파일을 고름", p.tab.path == demo + "/문서" && p.selectedItems.map(\.name) == ["2026 주간보고.xlsx"])
+        check("키보드는 입력 칸에 남음", s.box.isEditing)
+
+        await type("2026")
+        check("여러 결과", s.panel.hits.count == 2)
+        await press(#selector(NSResponder.moveDown(_:)))
+        check("↓로 다음 결과", s.hot == 1)
+
+        await type("제주")
+        await press(#selector(NSResponder.insertNewline(_:)))
+        check("폴더는 칸에서 들어감", p.tab.path == demo + "/사진/제주")
+
+        FileManager.default.createFile(atPath: demo + "/업무/새 계약서.pdf", contents: Data("x".utf8))
+        await type("계약서")
+        var followed = false
+        for _ in 0..<30 where !followed {
+            await wait(0.2)
+            followed = s.panel.debugNames.contains("새 계약서.pdf")
+        }
+        check("새 파일이 결과에 따라 들어옴 (FSEvents)", followed && s.panel.hits.count == 2)
+
+        await type("없는이름zz")
+        check("맞는 것이 없으면 그렇다고", s.panel.hits.isEmpty && s.panel.debugHead == "결과 0개")
+
+        await press(#selector(NSResponder.cancelOperation(_:)))
+        check("Esc: 글자를 지우고 안내로", s.box.text.isEmpty && s.isOpen && s.panel.debugHead == "디스크 전체에서 찾기")
+        await press(#selector(NSResponder.cancelOperation(_:)))
+        check("Esc 한 번 더: 닫힘", !s.isOpen && !w.sidebar.isShowingSearch && !s.box.expanded)
+        check("닫으면 키보드가 칸으로", (w.window?.firstResponder as? NSView)?.isDescendant(of: p.view) == true)
     }
 }

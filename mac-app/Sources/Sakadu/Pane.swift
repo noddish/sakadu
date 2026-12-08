@@ -278,7 +278,14 @@ final class PaneViewController: NSViewController {
 
     func go(_ path: String, select: String? = nil) {
         let t = tab
-        guard path != t.path else { return }
+        guard path != t.path else {
+            // 같은 폴더면 고르기만 한다 (찾은 파일이 지금 폴더에 있을 때)
+            if let select {
+                t.selection = [select]
+                restoreSelection()
+            }
+            return
+        }
         rememberSelection()
         t.back.append(t.path)
         t.forward.removeAll()

@@ -17,10 +17,10 @@ mod fsevents;
 
 use crawl::{Listed, Rules};
 use fsevents::Change;
-use sakadu::hangul;
-use sakadu::index::Query;
-use sakadu::nametree::{NameTree, Place};
-use sakadu::query::{self, Merged};
+use crate::hangul;
+use crate::index::Query;
+use crate::nametree::{NameTree, Place};
+use crate::query::{self, Merged};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -89,7 +89,7 @@ pub struct Found {
 /// 맥이 접근을 묻는 폴더(데스크탑·문서·다운로드, iCloud Drive)도 함께 돌려준다: 나머지를 다 훑은 뒤 하나씩 읽는다
 pub fn default_scope(home: &str, icloud: bool) -> (Vec<String>, Vec<String>) {
     let mut roots = vec![home.to_string(), "/Applications".to_string(), "/System/Applications".to_string()];
-    let mut protected: Vec<String> = ["Desktop", "Documents", "Downloads"].iter().map(|d| sakadu::util::join(home, d)).collect();
+    let mut protected: Vec<String> = ["Desktop", "Documents", "Downloads"].iter().map(|d| crate::util::join(home, d)).collect();
     if icloud {
         let drive = icloud_drive(home);
         roots.push(drive.clone());
@@ -100,7 +100,26 @@ pub fn default_scope(home: &str, icloud: bool) -> (Vec<String>, Vec<String>) {
 
 /// iCloud Drive 폴더 (홈의 라이브러리 안)
 pub fn icloud_drive(home: &str) -> String {
-    sakadu::util::join(home, "Library/Mobile Documents/com~apple~CloudDocs")
+    crate::util::join(home, "Library/Mobile Documents/com~apple~CloudDocs")
+}
+
+/// 네트워크 디스크 위의 더한 폴더를 다시 훑는 간격 (맥은 다른 컴퓨터가 NAS에서 바꾼 것을 알려 주지 않는다. Windows의 RESCAN_UNWATCHED처럼)
+pub const RESCAN_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// 앱이 쓰는 색인 설정: 처음 정한 범위(default_scope)에 설정에서 더한 폴더를 더한다. 변경 기록을 받고,
+/// 네트워크 디스크 위의 폴더는 RESCAN_EVERY마다 다시 훑는다. roots를 주면 처음 정한 범위 대신 그것만 훑는다
+/// (시험: 러너의 홈 폴더를 훑으면 권한 창 때문에 멈출 수 있다)
+pub fn app_options(home: &str, setting: &Setting, roots: Option<Vec<String>>) -> Options {
+    let (mut roots, protected) = match roots {
+        Some(r) => (r, Vec::new()),
+        None => default_scope(home, setting.icloud),
+    };
+    for f in &setting.folders {
+        if !roots.contains(f) {
+            roots.push(f.clone());
+        }
+    }
+    Options { roots, home: home.to_string(), protected, threads: 3, packages_are_files: true, max_entries: usize::MAX, watch: true, rescan_every: Some(RESCAN_EVERY) }
 }
 
 /// 검색 설정 (설정 폴더의 search.txt): 켰는지, iCloud Drive도 찾는지, 더 찾을 폴더. 기본은 꺼짐
@@ -116,7 +135,7 @@ impl Setting {
     const HEADER: &str = "sakadu-search 1";
 
     fn path() -> Option<std::path::PathBuf> {
-        sakadu::util::config_dir().map(|d| d.join("search.txt"))
+        crate::util::config_dir().map(|d| d.join("search.txt"))
     }
 
     pub fn load() -> Setting {
@@ -129,6 +148,16 @@ impl Setting {
             std::fs::create_dir_all(dir)?;
         }
         std::fs::write(path, self.text())
+    }
+
+    /// 검색을 쓰기 시작했다고 적는다: 다음 실행부터 앱이 시작할 때 훑어 둔다 (색인은 저장하지 않는다). 이미 켜져 있으면 쓰지 않는다
+    pub fn remember_on() -> std::io::Result<()> {
+        let mut s = Setting::load();
+        if s.on {
+            return Ok(());
+        }
+        s.on = true;
+        s.save()
     }
 
     fn parse(text: &str) -> Setting {
@@ -165,7 +194,7 @@ pub struct Finder {
 }
 
 impl Finder {
-    /// 이름으로 찾는다. 검색어 규칙은 Windows 검색과 같다 (sakadu::query): '|'로 나눈 조각은 또는, 띄어 쓰면 모두 포함,
+    /// 이름으로 찾는다. 검색어 규칙은 Windows 검색과 같다 (crate::query): '|'로 나눈 조각은 또는, 띄어 쓰면 모두 포함,
     /// '/'가 든 낱말은 경로에서. scope가 있으면 그 폴더 아래만 남긴다
     pub fn find(&self, text: &str, scope: Option<&str>, limit: usize) -> Found {
         let started = Instant::now();
@@ -205,6 +234,11 @@ impl Finder {
         }
         hits.truncate(limit);
         Found { hits, total, took: started.elapsed() }
+    }
+
+    /// 색인의 지금 상태 (다른 줄에서도 읽는다)
+    pub fn status(&self) -> Status {
+        lock(&self.shared.status).clone()
     }
 
     /// dir이 훑는 범위 안인가 (밖이면 '지금 폴더'로 찾아도 나오지 않는다: 홈의 라이브러리, 패키지 안, 다른 디스크)
@@ -261,7 +295,7 @@ impl Search {
         // 오지 않고, 꺼진 서버면 듣기를 거는 동안 멈출 수 있다) 시간마다 다시 훑는다 (rescan_every)
         let stream = if opts.watch {
             let tx = tx.clone();
-            let local: Vec<String> = opts.roots.iter().filter(|r| !crate::volumes::on_network(r)).cloned().collect();
+            let local: Vec<String> = opts.roots.iter().filter(|r| !crate::disks::on_network(r)).cloned().collect();
             fsevents::Stream::start(&local, LATENCY, move |changes| {
                 let _ = tx.send(Msg::Changes(changes));
             })
@@ -328,7 +362,7 @@ fn rescan_network_roots(roots: Vec<String>, every: Duration, tx: Sender<Msg>) ->
     let (stop, wait) = channel::<()>();
     std::thread::spawn(move || {
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(every) {
-            for root in roots.iter().filter(|r| crate::volumes::on_network(r)) {
+            for root in roots.iter().filter(|r| crate::disks::on_network(r)) {
                 if tx.send(Msg::Rescan(root.clone())).is_err() {
                     return;
                 }
@@ -530,7 +564,7 @@ impl Owner {
                         .filter_map(|s| {
                             let name = tree.name(s)?;
                             let disk = on_disk.get(name).copied().unwrap_or(name);
-                            Some(Job { slot: s, path: sakadu::util::join(&job.path, disk), deep: job.deep })
+                            Some(Job { slot: s, path: crate::util::join(&job.path, disk), deep: job.deep })
                         })
                         .collect()
                 }
@@ -727,7 +761,7 @@ fn peak_memory() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sakadu::nametree::{Item, Kind};
+    use crate::nametree::{Item, Kind};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
@@ -1047,6 +1081,13 @@ mod tests {
         assert_eq!(old, Setting { on: true, icloud: true, folders: Vec::new() });
         let twice = Setting::parse("sakadu-search 1\nfolder=/Volumes/A\nfolder=/Volumes/A\nfolder=상대 경로\n");
         assert_eq!(twice.folders, ["/Volumes/A"]);
+        // 앱의 색인 설정: 처음 정한 범위에 더한 폴더를 한 번씩 더한다. 범위를 정해 주면 그것만 (접근을 묻는 폴더 없이)
+        let s = Setting { on: true, icloud: false, folders: vec!["/Volumes/NAS/사진".to_string(), "/Applications".to_string()] };
+        let opts = app_options("/Users/hong", &s, None);
+        assert_eq!(opts.roots, ["/Users/hong", "/Applications", "/System/Applications", "/Volumes/NAS/사진"]);
+        assert_eq!((opts.protected.len(), opts.watch, opts.rescan_every), (3, true, Some(RESCAN_EVERY)));
+        let opts = app_options("/Users/hong", &s, Some(vec!["/tmp/시험".to_string()]));
+        assert_eq!((opts.roots, opts.protected), (vec!["/tmp/시험".to_string(), "/Volumes/NAS/사진".to_string(), "/Applications".to_string()], Vec::<String>::new()));
     }
 
     /// 더한 폴더는 그 자체가 다른 디스크가 붙은 자리여도 훑는다 (다른 맨 위 폴더 안에 붙어 있어도 막지 않는다).

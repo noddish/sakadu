@@ -1,7 +1,7 @@
 //! 맥 창: NSApplication 위임, NSWindow, 직접 그리는 NSView, 앱 메뉴, 입력 상자(NSTextField: 경로, 작업 공간 이름, 항목 이름)와
 //! 검색 입력 칸(NSTextField 하나 더: 검색하는 동안 늘 보이고, 칸에서 일하는 동안에도 검색어를 지킨다),
 //! 명령 메뉴(⌘K)의 입력 칸(또 하나: 판이 떠 있는 동안 키보드를 갖는다).
-//! 검색은 자체 색인(search.rs)을 이 쪽이 띄우고, 입력할 때마다 뒷줄에서 찾는다.
+//! 검색은 자체 색인(공용 코드 sakadu::search)을 이 쪽이 띄우고, 입력할 때마다 뒷줄에서 찾는다.
 //! 마우스·스크롤·키를 App으로 넘기고, 폴더 읽기·경로 확인·미리 보기 카드의 그림과 글 읽기·아이콘 보기의 썸네일 읽기는
 //! 뒷줄에서 하고 메인 줄(dispatch)로 돌려받는다. 파일 작업(새 폴더, 이름 바꾸기, 휴지통, 복사, 되돌리기)은 뒷줄 하나가 맡긴 순서대로 하나씩 한다.
 //! 클립보드에는 파일 주소로 담고 읽는다 (Finder와 주고받을 수 있다).
@@ -1498,7 +1498,7 @@ fn pump() {
 /// 쌓인 검색은 뒷줄에서 찾아 메인 줄로 돌려받는다
 fn pump_find() {
     if let Some(Some(opts)) = with_app(App::take_index_start) {
-        let index = crate::search::Search::start(opts, || {
+        let index = sakadu::search::Search::start(opts, || {
             DispatchQueue::main().exec_async(|| {
                 with_app(App::index_changed);
                 pump();

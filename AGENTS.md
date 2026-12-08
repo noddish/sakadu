@@ -7,6 +7,7 @@
 - Windows 디자인 값: `docs/design-rules.md`, `docs/sakadu-style-sheet.md`.
 - 새 맥 앱은 `mac-app/`(Swift 화면 + Rust 연결부)에 있다. 빌드·확인은 `mac-app/README.md`.
 - `src/mac/`은 예전 Rust 맥 시제품이다. 새 맥 앱에 화면 코드는 쓰지 않는다 (아래 Decisions).
+- 맥 전용 공용 엔진: 검색 색인 `src/search.rs`(+ `src/search/`), 디스크 목록 `src/disks.rs`. 새 맥 앱과 예전 시제품이 함께 쓴다.
 
 ## Decisions
 
@@ -39,7 +40,17 @@
 - 선택 색은 맥 시스템 색(`selectedContentBackgroundColor`)을 쓴다: 기본값이 tokens의 selFill과 같고 사용자의 강조 색을 따른다.
 - 확인: 앱의 `--selftest`(실제 창에서 동작 시험), `--snapshot`(창 그림). 이 Mac의 Claude 세션에는 화면 녹화 권한이 없어 창 그림은 앱이 스스로 그린다 (사이드바 유리 효과는 실제와 조금 다르다).
 
+### 2026-12-08 맥 앱 찾기 (`claude/mac-app-80dfad` 브랜치, 아직 push 안 함)
+
+- 예전 시제품의 검색 색인(폴더 훑기 + FSEvents)을 **복사하지 않고 공용 코드로 옮겼다**: `src/mac/search*` → `src/search.rs`, `src/search/`. 디스크 목록(`mounts`, `on_network`)은 `src/disks.rs`. 예전 시제품도 옮긴 것을 쓴다 (`sakadu::search`).
+  - 공용 코드의 맥 의존성: `libc`, `dispatch2`가 맥에서 늘 쓰는 의존성이 됐다 (원래 받던 것이라 새로 받는 것은 없다). FSEvents 경로 목록은 Foundation 대신 CoreFoundation으로 만든다.
+  - 앱의 색인 설정(범위, 다시 훑는 간격)은 `search::app_options` 한 곳에 둔다. 결과 이름의 굵게 보일 곳은 `query::name_marks`.
+- 화면은 시안대로: `⌘F`·돋보기 → 도구 막대 입력 칸, 결과는 사이드바 자리. `Return`은 칸에서 열기(파일은 그 폴더에서 고르기), `⌘Return`·두 번 누르기는 파일 자체 열기.
+- 입력 칸에 설명 글자(시스템의 "검색" 포함)를 넣지 않는다. 안내 글은 결과 자리에만 둔다. 초성 검색은 색인이 하지 않아 안내에서 뺐다 (`⌘K` 명령 메뉴의 일).
+- 언제 훑나: 처음 `⌘F`를 누를 때. 그때 `search.txt`에 `on=1`을 적어, 다음 실행부터는 시작할 때 미리 훑는다 (예전 시제품의 "검색 켜기"와 같은 값). 끄는 곳은 설정 창을 만들 때 둔다.
+- 확인: `--selftest`에 찾기 15개(임시 폴더만 훑는다: 홈을 훑으면 권한 창이 뜬다), `--snapshot … --search 검색어`.
+
 ### 남은 일
 
-- 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (찾기 색인 옮기기부터).
+- 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (폴더 감시·파일 작업 엔진 옮기기, 작업 공간 저장 …).
 - 시안과 맥 앱을 GitHub에 올릴지(push/PR)는 사용자가 아직 정하지 않았다.
