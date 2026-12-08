@@ -287,7 +287,9 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
             with_app(|a| a.new_tab(pane, Some(Location::Dir(util::normalize(&paths[0]))), true));
         }
         _ => {
-            let _ = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
+            // 셸 확장의 줄은 결과를 화면에 알리지 않으므로, 아무 일도 없을 때 원인을 찾을 수 있게 남긴다 (#101)
+            let r = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
+            crate::diag::log(|| format!("menu: invoke id {} verb {:?} -> {r:?}", picked.id, picked.verb));
         }
     }
 }
