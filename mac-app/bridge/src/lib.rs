@@ -650,6 +650,97 @@ pub unsafe extern "C" fn sakadu_search_free(s: *mut SakaduSearch) {
     drop(s.search.take());
 }
 
+// ── 폴더 감시 ──────────────────────────────────────────
+
+/// 감시하는 폴더 하나가 바뀌었다는 알림 (감시하는 줄에서 불린다. 메인 줄이 아니다). dir은 sakadu_watch_set으로 준 경로 그대로이고,
+/// 부르는 동안만 유효하다
+pub type SakaduWatchChanged = Option<unsafe extern "C" fn(ctx: *mut c_void, dir: *const c_char)>;
+
+/// 알림을 받을 곳. 풀 때 비운다 (Notify와 같다)
+struct WatchNotify {
+    call: SakaduWatchChanged,
+    ctx: *mut c_void,
+}
+
+// SAFETY: Notify와 같다
+unsafe impl Send for WatchNotify {}
+
+/// 폴더 감시 (sakadu::watch). 감시할 폴더 맞추기·기다리기는 어느 줄에서나, 풀기는 만든 줄에서
+pub struct SakaduWatch {
+    watcher: Option<sakadu::watch::Watcher>,
+    handle: sakadu::watch::Handle,
+    notify: Arc<Mutex<WatchNotify>>,
+}
+
+/// 감시를 시작한다. 감시하는 폴더에 항목이 생기거나 없어지거나 이름이 바뀌면 (모아서) 다른 줄에서 on_change(ctx, 폴더)를 부른다.
+/// 시작하지 못하면 null (그때 앱은 감시 없이 돈다)
+///
+/// # Safety
+/// `ctx`는 sakadu_watch_free를 부를 때까지 유효해야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_start(on_change: SakaduWatchChanged, ctx: *mut c_void) -> *mut SakaduWatch {
+    let notify = Arc::new(Mutex::new(WatchNotify { call: on_change, ctx }));
+    let n2 = notify.clone();
+    let Some(watcher) = sakadu::watch::Watcher::start(move |dir| {
+        let n = n2.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(call) = n.call {
+            let dir = c_string(&dir);
+            // SAFETY: 부르는 쪽이 준 함수와 손잡이. 풀면 call이 비어 여기 오지 않는다
+            unsafe { call(n.ctx, dir.as_ptr()) };
+        }
+    }) else {
+        return ptr::null_mut();
+    };
+    let handle = watcher.handle();
+    Box::into_raw(Box::new(SakaduWatch { watcher: Some(watcher), handle, notify }))
+}
+
+/// 감시할 폴더를 이 n개로 맞춘다 (빠진 것은 그만 보고, 새로 든 것은 보기 시작한다)
+///
+/// # Safety
+/// `w`는 sakadu_watch_start가 돌려준, 아직 풀지 않은 감시. `dirs`는 n개의 NUL로 끝나는 UTF-8 경로 (n이 0이면 null이어도 된다)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_set(w: *const SakaduWatch, dirs: *const *const c_char, n: usize) {
+    // SAFETY: 위와 같다
+    let Some(w) = (unsafe { w.as_ref() }) else { return };
+    let list: Vec<String> = if dirs.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: 부르는 쪽이 n개의 유효한 문자열을 넘긴다
+        (0..n).filter_map(|k| unsafe { str_of(*dirs.add(k)) }.map(str::to_string)).collect()
+    };
+    if let Some(watcher) = &w.watcher {
+        watcher.set(list);
+    }
+}
+
+/// 폴더 dir의 감시가 걸릴 때까지 기다린다 (길어도 ms 밀리초). 폴더는 이 뒤에 읽는다: 그래야 읽는 사이의 변화도 알림으로 온다.
+/// 뒷줄에서 부른다
+///
+/// # Safety
+/// `w`는 sakadu_watch_start가 돌려준, 아직 풀지 않은 감시. `dir`은 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_wait(w: *const SakaduWatch, dir: *const c_char, ms: u64) {
+    // SAFETY: 위와 같다
+    let (Some(w), Some(dir)) = (unsafe { w.as_ref() }, unsafe { str_of(dir) }) else { return };
+    w.handle.wait_watched(dir, std::time::Duration::from_millis(ms));
+}
+
+/// 감시를 멈추고 푼다. 돌아온 뒤로는 알림이 오지 않는다
+///
+/// # Safety
+/// `w`는 null이거나 sakadu_watch_start가 돌려준 감시이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_free(w: *mut SakaduWatch) {
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+    let mut w = unsafe { Box::from_raw(w) };
+    w.notify.lock().unwrap_or_else(|e| e.into_inner()).call = None;
+    drop(w.watcher.take());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

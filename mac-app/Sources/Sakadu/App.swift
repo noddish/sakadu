@@ -290,6 +290,7 @@ enum SelfTest {
 
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
             await wait(0.3)
+            await watchChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
 
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -313,6 +314,38 @@ extension SelfTest {
         var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard realpath(root, &buf) != nil else { return root }
         return buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    }
+
+    /// 폴더 감시: 연 폴더에 파일이 생기거나 이름이 바뀌거나 없어지면 목록이 저절로 따라간다. 숨은 탭은 고를 때 따라간다
+    static func watchChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("watch")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0) } } ?? [] }
+        /// 목록이 그렇게 될 때까지 (길어도 3초) 기다린다
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<30 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        p.go(demo)
+        await wait(0.5)
+        let a = (demo as NSString).appendingPathComponent("새 파일.txt"), b = (demo as NSString).appendingPathComponent("고친 이름.txt")
+        FileManager.default.createFile(atPath: a, contents: Data("x".utf8))
+        check("감시: 새 파일이 목록에 나타남", await until { names().contains { $0.precomposedStringWithCanonicalMapping == "새 파일.txt" } })
+        try? FileManager.default.moveItem(atPath: a, toPath: b)
+        check("감시: 이름 바꾼 것을 따라감", await until { names().contains { $0.precomposedStringWithCanonicalMapping == "고친 이름.txt" } && !names().contains { $0.precomposedStringWithCanonicalMapping == "새 파일.txt" } })
+        p.newTab(path: NSHomeDirectory())
+        await wait(0.5)
+        try? FileManager.default.removeItem(atPath: b)
+        await wait(0.6)
+        p.selectTab(p.current - 1)
+        check("감시: 숨은 탭은 고를 때 따라감", await until { p.tab.path == demo && !p.tab.loading && !names().contains { $0.precomposedStringWithCanonicalMapping == "고친 이름.txt" } })
+        p.closeTab(p.current + 1)
+        p.go(NSHomeDirectory())
+        await wait(0.3)
     }
 
     /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다

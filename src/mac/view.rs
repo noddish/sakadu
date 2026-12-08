@@ -68,7 +68,7 @@ thread_local! {
     /// 파일 작업을 하는 뒷줄로 가는 길 (처음 맡길 때 그 줄을 만든다)
     static OPS: OnceCell<std::sync::mpsc::Sender<crate::fileops::Op>> = const { OnceCell::new() };
     /// 폴더 감시 (처음 쓸 때 띄운다). 띄우지 못했으면 None: 그때는 창이 다시 앞으로 올 때와 파일 작업 뒤에만 다시 읽는다
-    static WATCH: OnceCell<Option<crate::watch::Watcher>> = const { OnceCell::new() };
+    static WATCH: OnceCell<Option<sakadu::watch::Watcher>> = const { OnceCell::new() };
     /// 사이드바 줄의 움직임 때문에 다음 그림을 부탁해 두었다 (schedule_flow)
     static FLOW_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 움직이는 gif의 다음 장 때문에 부탁해 둔 그림의 때 (schedule_frame)
@@ -1462,7 +1462,7 @@ fn pump() {
         });
     }
     for r in reqs {
-        let watch = WATCH.with(|cell| cell.get().and_then(|w| w.as_ref()).map(crate::watch::Watcher::handle));
+        let watch = WATCH.with(|cell| cell.get().and_then(|w| w.as_ref()).map(sakadu::watch::Watcher::handle));
         std::thread::spawn(move || {
             // 감시가 걸린 뒤에 읽는다: 감시보다 먼저 읽으면 읽은 뒤부터 감시가 걸리기까지의 변화를 놓친다.
             // 압축 파일 안은 감시하지 않으므로 기다리지 않는다 (압축 파일 안인지는 여기 뒷줄에서 디스크에 묻는다)
@@ -1563,7 +1563,7 @@ fn watch_dirs() {
     let Some(dirs) = with_app(|a| a.take_watch_dirs()).flatten() else { return };
     WATCH.with(|cell| {
         let watcher = cell.get_or_init(|| {
-            crate::watch::Watcher::start(|dir| {
+            sakadu::watch::Watcher::start(|dir| {
                 DispatchQueue::main().exec_async(move || {
                     with_app(|a| a.on_dir_changed(&dir));
                     pump();

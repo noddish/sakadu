@@ -264,3 +264,48 @@ nonisolated final class SearchIndex: @unchecked Sendable {
         return (0..<n).map { NSRange(location: Int(out[$0 * 2]), length: Int(out[$0 * 2 + 1])) }
     }
 }
+
+/// 폴더 감시 (Rust: sakadu::watch). 탭에 열린 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다.
+/// 하위 폴더 안의 일과 파일 내용만 바뀐 것은 오지 않는다. 맞추기·기다리기는 어느 줄에서나
+nonisolated final class FolderWatch: @unchecked Sendable {
+    private final class Notice {
+        let call: @Sendable (String) -> Void
+        init(_ call: @escaping @Sendable (String) -> Void) { self.call = call }
+    }
+
+    private let raw: OpaquePointer
+    private let notice: Notice
+    private var watched: [String] = []
+    private let lock = NSLock()
+
+    /// onChange(폴더)는 다른 줄에서 불린다. 감시를 시작하지 못하면 nil
+    init?(onChange: @escaping @Sendable (String) -> Void) {
+        let notice = Notice(onChange)
+        let ctx = Unmanaged.passUnretained(notice).toOpaque()
+        let changed: SakaduWatchChanged = { ctx, dir in
+            guard let ctx, let dir else { return }
+            Unmanaged<Notice>.fromOpaque(ctx).takeUnretainedValue().call(String(cString: dir))
+        }
+        guard let handle = sakadu_watch_start(changed, ctx) else { return nil }
+        raw = handle
+        self.notice = notice
+    }
+
+    // 알림을 끊고 멈춘 뒤에 notice를 놓는다
+    deinit { sakadu_watch_free(raw) }
+
+    /// 감시할 폴더를 이것으로 맞춘다 (같으면 그대로)
+    func set(_ dirs: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard dirs != watched else { return }
+        watched = dirs
+        let copies = dirs.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        ptrs.withUnsafeMutableBufferPointer { sakadu_watch_set(raw, $0.baseAddress, $0.count) }
+    }
+
+    /// 폴더의 감시가 걸릴 때까지 기다린다 (길어도 ms). 뒷줄에서, 폴더를 읽기 전에 부른다
+    func wait(_ dir: String, ms: UInt64 = 2000) { sakadu_watch_wait(raw, dir, ms) }
+}

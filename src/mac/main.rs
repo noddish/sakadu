@@ -23,8 +23,6 @@ mod render;
 mod view;
 #[cfg(target_os = "macos")]
 mod volumes;
-#[cfg(target_os = "macos")]
-mod watch;
 
 #[cfg(target_os = "macos")]
 fn main() {

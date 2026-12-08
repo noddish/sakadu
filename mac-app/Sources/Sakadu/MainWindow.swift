@@ -47,6 +47,10 @@ final class PanesController: NSViewController, PaneDelegate {
     private(set) var activeIndex = 0
     var onChange: (() -> Void)?
     private let host = NSView()
+    /// 모든 칸의 모든 탭이 연 폴더를 감시한다 (숨은 탭은 바뀌었다고만 적어 두고, 고를 때 다시 읽는다)
+    private(set) lazy var watch: FolderWatch? = FolderWatch { [weak self] dir in
+        DispatchQueue.main.async { self?.panes.forEach { $0.folderChanged(dir) } }
+    }
 
     var active: PaneViewController { panes[activeIndex] }
 
@@ -80,6 +84,7 @@ final class PanesController: NSViewController, PaneDelegate {
     private func makePane(paths: [String], active: Int = 0) -> PaneViewController {
         let p = PaneViewController(paths: paths, active: active)
         p.delegate = self
+        p.watch = watch
         addChild(p)
         return p
     }
@@ -145,7 +150,17 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func paneDidNavigate(_ pane: PaneViewController) {
+        syncWatch()
         if pane === active { onChange?() }
+    }
+
+    func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
+
+    /// 감시할 폴더를 탭들이 연 폴더로 맞춘다
+    private func syncWatch() {
+        var dirs: [String] = []
+        for p in panes { for t in p.tabs where !dirs.contains(t.path) { dirs.append(t.path) } }
+        watch?.set(dirs)
     }
 
     func setShowHidden(_ on: Bool) {

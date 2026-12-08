@@ -107,6 +107,18 @@ void sakadu_found_free(SakaduFound *f);
 size_t sakadu_name_marks(const char *query, const char *name, uint32_t *out, size_t max);
 void sakadu_search_free(SakaduSearch *s);
 
+// ── 폴더 감시 ──
+// 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.
+typedef struct SakaduWatch SakaduWatch;
+
+// 폴더 하나가 바뀌었다 (다른 줄에서 불린다). dir은 sakadu_watch_set으로 준 경로 그대로, 부르는 동안만 유효하다
+typedef void (*SakaduWatchChanged)(void *ctx, const char *dir);
+
+SakaduWatch *sakadu_watch_start(SakaduWatchChanged on_change, void *ctx);  // 시작하지 못하면 NULL
+void sakadu_watch_set(const SakaduWatch *w, const char *const *dirs, size_t n);  // 감시할 폴더를 이것으로 맞춘다
+void sakadu_watch_wait(const SakaduWatch *w, const char *dir, uint64_t ms);  // 감시가 걸리기를 기다린다 (뒷줄에서, 읽기 전에)
+void sakadu_watch_free(SakaduWatch *w);  // 돌아온 뒤로는 알림이 오지 않는다
+
 #ifdef __cplusplus
 }
 #endif

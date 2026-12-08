@@ -61,11 +61,15 @@ final class PaneTab {
 @MainActor protocol PaneDelegate: AnyObject {
     func paneDidNavigate(_ pane: PaneViewController)
     func paneDidActivate(_ pane: PaneViewController)
+    /// 폴더를 읽기 직전: 감시할 폴더를 맞춘다
+    func paneWillLoad(_ pane: PaneViewController)
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
 final class PaneViewController: NSViewController {
     weak var delegate: PaneDelegate?
+    /// 폴더 감시 (없으면 감시 없이). 읽기 전에 그 폴더의 감시가 걸리기를 기다린다
+    var watch: FolderWatch?
     private(set) var tabs: [PaneTab]
     private(set) var current = 0
     var showHidden = false
@@ -334,6 +338,17 @@ final class PaneViewController: NSViewController {
         loadCurrent()
     }
 
+    /// 폴더 dir이 바뀌었다 (폴더 감시): 그 폴더를 연 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
+    func folderChanged(_ dir: String) {
+        for (i, t) in tabs.enumerated() where t.path == dir {
+            if i == current {
+                reload()
+            } else if !t.loading {
+                t.listing = nil
+            }
+        }
+    }
+
     // ── 읽기 ──
 
     private func loadCurrent() {
@@ -343,8 +358,14 @@ final class PaneViewController: NSViewController {
         t.loading = true
         let path = t.path, hidden = showHidden, sort = t.sort
         refreshChrome()
+        delegate?.paneWillLoad(self)
+        let watch = watch
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { Listing.load(path: path, showHidden: hidden, sort: sort) }.value
+            let result = await Task.detached(priority: .userInitiated) {
+                // 감시가 먼저 걸려야 읽는 사이의 변화도 알림으로 온다
+                watch?.wait(path)
+                return Listing.load(path: path, showHidden: hidden, sort: sort)
+            }.value
             self?.apply(result, to: t, gen: gen)
         }
     }
