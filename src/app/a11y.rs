@@ -25,6 +25,16 @@ thread_local! {
     static ROOT: RefCell<Option<IRawElementProviderSimple>> = const { RefCell::new(None) };
     /// 마지막으로 알린 키보드 자리. 메시지를 처리할 때마다 견줘 바뀌었으면 알린다 (sync)
     static LAST: Cell<Option<Focus>> = const { Cell::new(None) };
+    /// 마지막으로 본 칸마다의 고른 상태 (칸 순서). 메시지를 처리할 때마다 견준다 (sync)
+    static SELS: RefCell<Vec<Sel>> = const { RefCell::new(Vec::new()) };
+}
+
+/// 한 칸의 고른 상태를 가리키는 표: 어느 목록(tab·rev)의 몇 번째 고르기(sel)인가
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Sel {
+    tab: u64,
+    rev: u64,
+    sel: u64,
 }
 
 /// 키보드가 있는 자리: 지금 칸의 커서 줄 (줄이 없으면 그 칸의 목록)
@@ -38,25 +48,41 @@ pub(super) struct Focus {
     selected: bool,
 }
 
-/// 메시지를 처리한 뒤마다: 키보드 자리가 다른 줄로 옮겨 갔으면 화면 읽기 프로그램에 알린다.
+/// 메시지를 처리한 뒤마다: 키보드 자리가 다른 줄로 옮겨 갔거나 고른 것이 바뀌었으면 화면 읽기 프로그램에 알린다.
 /// 알리는 동안 화면 읽기 프로그램이 요소를 되물으므로 App 빌림 밖에서 부른다 (crate::run_deferred)
 pub fn sync(hwnd: HWND) {
     if !ON.get() {
         return;
     }
     // App이 처리 중이면(재진입) 다음 메시지 때 본다
-    let Some(now) = with_app(|a| a.a11y_focus()) else { return };
+    let Some((now, sels)) = with_app(|a| (a.a11y_focus(), a.a11y_sels())) else { return };
     let before = LAST.replace(now);
-    let Some(f) = now else { return };
-    let Some(event) = what_changed(before, f) else { return };
-    if !unsafe { UiaClientsAreListening() }.as_bool() {
+    let moved = now.and_then(|f| Some((f, what_changed(before, f)?)));
+    // 고른 것이 바뀐 칸. 키보드가 옮겨 간 칸은 뺀다: 옮겨 간 줄을 읽을 때 고른 상태도 같이 읽는다
+    let moved_pane = moved.filter(|(_, e)| *e == UIA_AutomationFocusChangedEventId).map(|(f, _)| f.pane);
+    let old = SELS.replace(sels.clone());
+    let picked: Vec<usize> =
+        (0..sels.len()).filter(|&p| Some(p) != moved_pane && selection_changed(old.get(p).copied(), sels[p])).collect();
+    if (moved.is_none() && picked.is_empty()) || !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
-    let el: IRawElementProviderSimple = match f.row {
-        Some(key) => Row::new(hwnd, key, f.vi).into(),
-        None => List { hwnd, pane: f.pane }.into(),
-    };
-    let _ = unsafe { UiaRaiseAutomationEvent(&el, event) };
+    if let Some((f, event)) = moved {
+        let el: IRawElementProviderSimple = match f.row {
+            Some(key) => Row::new(hwnd, key, f.vi).into(),
+            None => List { hwnd, pane: f.pane }.into(),
+        };
+        let _ = unsafe { UiaRaiseAutomationEvent(&el, event) };
+    }
+    // 커서 줄 말고 다른 줄들의 고르기가 바뀌었을 수 있다 (모두 고르기·끌어서 고르기·고르기 풀기): 목록에 "고른 것을 다시 물어보라"고 알린다
+    for pane in picked {
+        let el: IRawElementProviderSimple = List { hwnd, pane }.into();
+        let _ = unsafe { UiaRaiseAutomationEvent(&el, UIA_Selection_InvalidatedEventId) };
+    }
+}
+
+/// 같은 목록에서 고른 것만 바뀌었는가. 목록이 바뀌었으면(다른 탭·다른 폴더·다시 읽기) 줄들이 새로 생긴 것이라 따로 알리지 않는다
+fn selection_changed(before: Option<Sel>, now: Sel) -> bool {
+    before.is_some_and(|b| b.tab == now.tab && b.rev == now.rev && b.sel != now.sel)
 }
 
 /// 키보드 자리가 before에서 now로 바뀌었을 때 알릴 것. 알릴 것이 없으면 None
@@ -236,6 +262,11 @@ impl App {
         Some(Focus { pane: p, row, vi: tab.cursor, selected: row.is_some() && tab.is_selected(tab.cursor) })
     }
 
+    /// 보이는 칸마다의 고른 상태 (칸 순서)
+    fn a11y_sels(&self) -> Vec<Sel> {
+        (0..self.layout.count()).map(|p| self.panes[p].tab()).map(|t| Sel { tab: t.id, rev: t.rev, sel: t.sel_rev }).collect()
+    }
+
     fn a11y_selected(&self, k: RowKey, hint: usize) -> Option<bool> {
         let (tab, vi) = self.a11y_find(k, hint)?;
         Some(tab.is_selected(vi))
@@ -254,12 +285,7 @@ impl App {
     fn a11y_act(&mut self, k: RowKey, hint: usize, act: Act) -> bool {
         let Some(vi) = self.a11y_find(k, hint).map(|(_, vi)| vi) else { return false };
         if matches!(act, Act::Focus) {
-            // 키보드를 파일 목록으로 돌린다: 고치던 이름은 확정하고 경로 입력은 닫는다 (목록을 누를 때와 같다). 사이드바·검색 상자에서도 나온다
-            self.end_edits_for_click();
-            self.fav_focus = false;
-            self.pal_focus = false;
-            self.activate_pane(k.pane);
-            self.focus();
+            self.a11y_to_list(k.pane);
         }
         let tab = self.panes[k.pane].tab_mut();
         match act {
@@ -272,6 +298,20 @@ impl App {
         }
         self.ensure_visible(k.pane);
         self.invalidate();
+        true
+    }
+
+    /// 키보드를 칸 p의 파일 목록으로 돌린다: 고치던 이름은 확정하고 경로 입력은 닫는다 (목록을 누를 때와 같다).
+    /// 사이드바·검색 상자에서도 나온다. 칸이 화면에 없으면 false
+    fn a11y_to_list(&mut self, p: usize) -> bool {
+        if p >= self.layout.count() {
+            return false;
+        }
+        self.end_edits_for_click();
+        self.fav_focus = false;
+        self.pal_focus = false;
+        self.activate_pane(p);
+        self.focus();
         true
     }
 
@@ -447,7 +487,13 @@ impl IRawElementProviderFragment_Impl for List_Impl {
         Ok(std::ptr::null_mut())
     }
 
+    /// 화면 읽기 프로그램이 이 목록으로 가라고 한다 (빈 폴더에는 줄이 없어 목록이 키보드 자리다)
     fn SetFocus(&self) -> Result<()> {
+        if with_app(|a| a.a11y_to_list(self.pane)) != Some(true) {
+            return gone();
+        }
+        // 미뤄 둔 일을 하고, 옮겨 간 키보드 자리를 알린다
+        crate::run_deferred(self.hwnd);
         Ok(())
     }
 
@@ -632,6 +678,34 @@ mod tests {
         let empty = Focus { pane: 0, row: None, vi: 0, selected: false };
         assert_eq!(what_changed(Some(at(0, 0, true)), empty), Some(UIA_AutomationFocusChangedEventId));
         assert_eq!(what_changed(Some(empty), empty), None);
+    }
+
+    /// 고른 것이 바뀌면 알리되, 목록이 통째로 바뀐 것(다른 탭·다시 읽기)과 처음 본 칸은 알리지 않는다
+    #[test]
+    fn selection_changes_are_announced_for_the_same_list_only() {
+        let s = |tab, rev, sel| Sel { tab, rev, sel };
+        assert!(!selection_changed(None, s(1, 1, 0)), "a pane seen for the first time");
+        assert!(!selection_changed(Some(s(1, 1, 3)), s(1, 1, 3)));
+        assert!(selection_changed(Some(s(1, 1, 3)), s(1, 1, 4)));
+        assert!(!selection_changed(Some(s(1, 1, 3)), s(2, 1, 4)), "another tab");
+        assert!(!selection_changed(Some(s(1, 1, 3)), s(1, 2, 4)), "reloaded list");
+    }
+
+    /// 고르기 번호(sel_rev)는 고른 것이 정말 바뀔 때만 오른다
+    #[test]
+    fn the_selection_counter_moves_only_on_real_changes() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(["a", "b", "c"].iter().map(|n| Entry::from_str(n, Kind::File)).collect(), Sort::default(), false);
+        let at = t.sel_rev;
+        t.clear_selection();
+        assert_eq!(t.sel_rev, at, "nothing was selected");
+        t.select_all();
+        let all = t.sel_rev;
+        assert!(all > at);
+        t.select_all();
+        assert_eq!(t.sel_rev, all, "already all selected");
+        t.clear_selection();
+        assert!(t.sel_rev > all);
     }
 
     /// 줄은 정렬이 바뀌어도 같은 파일을 가리키고, 필터로 가려지면 없는 줄이 된다

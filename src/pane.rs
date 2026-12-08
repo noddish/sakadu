@@ -133,6 +133,8 @@ pub struct Tab {
     /// entries를 갈아 끼울 때마다 오른다. generation은 읽기를 시작할 때 오르므로, 새 목록이 오기 전까지는 예전 항목이 그대로 있다.
     /// 항목 번호로 줄을 기억하는 쪽(화면 읽기 창구)이 갈아 끼운 뒤 딴 파일을 가리키지 않게 한다
     pub rev: u64,
+    /// 고른 항목이 바뀔 때마다 오른다 (사용자가 고르거나 풀 때). 화면 읽기 창구가 목록을 훑지 않고 바뀐 것을 안다
+    pub sel_rev: u64,
     pub restore: Option<Restore>,
     pub message: Option<String>,
     /// 읽기(처음 열기·새로 고침)를 시작한 때. 다 읽으면 None. 오래 걸리면 목록 자리에 기다린다는 글을 보인다
@@ -209,6 +211,7 @@ impl Tab {
             state: LoadState::Loading,
             generation: 0,
             rev: 0,
+            sel_rev: 0,
             restore: None,
             message: None,
             loading_since: None,
@@ -342,14 +345,23 @@ impl Tab {
     }
 
     pub fn clear_selection(&mut self) {
+        let mut changed = false;
         for e in &mut self.entries {
+            changed |= e.selected;
             e.selected = false;
+        }
+        if changed {
+            self.sel_rev += 1;
         }
     }
 
     fn set_selected(&mut self, vi: usize, v: bool) {
         if let Some(&i) = self.view.get(vi) {
-            self.entries[i as usize].selected = v;
+            let e = &mut self.entries[i as usize];
+            if e.selected != v {
+                e.selected = v;
+                self.sel_rev += 1;
+            }
         }
     }
 
