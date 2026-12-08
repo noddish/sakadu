@@ -409,9 +409,20 @@ fn split(sizes: &[f32], target: f32, limit: f32, merge_start: impl Fn(usize) -> 
         }
         if b < sizes.len()
             && let Some(s) = merge_start(b)
-            && s > a
         {
-            b = s;
+            if s > a {
+                b = s;
+            } else {
+                // 병합이 이 묶음 첫 줄부터 걸쳐 있다: 상한 안에 들면 병합이 끝나는 데까지 늘린다 (못 들면 가를 수밖에)
+                let (mut e, mut w) = (b, sum);
+                while e < sizes.len() && merge_start(e).is_some() && w + sizes[e] <= limit {
+                    w += sizes[e];
+                    e += 1;
+                }
+                if e == sizes.len() || merge_start(e).is_none() {
+                    b = e;
+                }
+            }
         }
         out.push(a..b);
         a = b;
@@ -841,6 +852,10 @@ mod tests {
         assert_eq!(split(&[3000.0, 10.0], 1000.0, 1000.0, |_| None), vec![0..1, 1..2]);
         // 1920을 1800 안에서 나누면 960씩 둘 (1800 + 120이 아니라)
         assert_eq!(split(&[64.0; 30], 960.0, 1800.0, |_| None), vec![0..15, 15..30]);
+        // 첫 줄부터의 병합(A:Q, 17줄 1088)이 목표를 넘어도 상한 안이면 병합 끝까지 한 묶음
+        assert_eq!(split(&[64.0; 30], 960.0, 1800.0, |i| (i < 17).then_some(0)), vec![0..17, 17..30]);
+        // 상한보다 넓은 병합은 가를 수밖에
+        assert_eq!(split(&[64.0; 40], 960.0, 1800.0, |i| (i < 35).then_some(0))[0], 0..15);
     }
 
     #[test]
