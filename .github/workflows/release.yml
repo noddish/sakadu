@@ -17,12 +17,21 @@ jobs:
         run: cargo test --locked
       - name: Build
         run: cargo build --release --locked
+      # 훑어보기의 Office 도우미 (office/). sakadu.exe 옆에 두면 Word·PowerPoint 문서의 모든 쪽을 직접 그린다
+      - name: Test Office helper
+        working-directory: office
+        run: cargo test --locked
+      - name: Build Office helper
+        working-directory: office
+        run: cargo build --release --locked
       - name: Package
         shell: pwsh
         run: |
           $name = "Sakadu-${{ github.ref_name }}-windows-x64"
           New-Item -ItemType Directory "dist/$name" | Out-Null
-          Copy-Item target/release/sakadu.exe, README.md, LICENSE "dist/$name/"
+          Copy-Item target/release/sakadu.exe, office/target/release/sakadu-office.exe, README.md, LICENSE "dist/$name/"
+          # 도우미에 들어간 꾸러미(Craft, 글꼴 등)의 라이선스 고지
+          ./office/notices.ps1 -Out "dist/$name/sakadu-office-notices.txt"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           # 줄 끝을 LF로 맞춰야 Linux·Git Bash의 sha256sum -c가 파일 이름을 제대로 읽는다

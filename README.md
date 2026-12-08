@@ -14,7 +14,7 @@
 - **한 창에 여러 폴더**: 화면을 2·3·4칸으로 나누고 칸마다 탭을 열어요. 보기 방식(자세히·목록·아이콘)도 칸마다 골라요. 탭은 끌어서 다른 칸으로 옮기고, 칸 사이 가운데를 끌면 가로·세로가 함께 바뀌어요.
 - **Ctrl+K 명령 메뉴**: 열린 탭·고정한 곳·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요.
 - **탐색기와 같은 동작**: 우클릭 메뉴, 복사 진행 창, 끌어서 놓기가 탐색기와 같아요. 잘못 옮기면 알림의 **되돌리기**나 Ctrl+Z.
-- **열지 않고 확인**: 파일을 고르고 Space를 누르면 따로 뜨는 큰 창(훑어보기)으로 보여요. ↑↓로 다른 파일로 넘기고, Space나 Esc로 닫아요. 그림·글뿐 아니라 PDF·파워포인트 첫 장, 동영상 장면, 한글(hwp) 문서, SVG, 포토샵(psd)·일러스트레이터(ai)도 보여요. gif는 움직이고, html은 PC의 Edge로 그린 화면으로 보여요(인터넷에서 받은 html은 코드로). 엑셀·워드처럼 Windows 미리 보기 처리기가 그리는 문서도 처리기가 설치돼 있으면 보여요. 참고할 파일은 미리 보기 창(Alt+P)에 고정해 둬요. 고를 때마다 옆 칸 아래에 작은 카드로 보고 싶으면 설정 → 일반에서 **자동 미리 보기 카드**를 켜요.
+- **열지 않고 확인**: 파일을 고르고 Space를 누르면 따로 뜨는 큰 창(훑어보기)으로 보여요. ↑↓로 다른 파일로 넘기고, Space나 Esc로 닫아요. 그림·글뿐 아니라 PDF·파워포인트 첫 장, 동영상 장면, 한글(hwp) 문서, SVG, 포토샵(psd)·일러스트레이터(ai)도 보여요. gif는 움직이고, html은 PC의 Edge로 그린 화면으로 보여요(인터넷에서 받은 html은 코드로). 워드·파워포인트 문서는 Office가 없어도 모든 쪽을 휠로 넘겨 봐요(함께 든 `sakadu-office.exe`가 그려요). 엑셀처럼 Windows 미리 보기 처리기가 그리는 문서는 처리기가 설치돼 있으면 보여요. 참고할 파일은 미리 보기 창(Alt+P)에 고정해 둬요. 고를 때마다 옆 칸 아래에 작은 카드로 보고 싶으면 설정 → 일반에서 **자동 미리 보기 카드**를 켜요.
 - **압축 파일도 폴더처럼**: zip·7z·tar 파일을 두 번 누르면 폴더처럼 들어가 안을 둘러봐요. 안의 파일은 바로 열거나 끌어서 꺼내고, 안은 읽기만 해요.
 - **작업 공간**: 레일에서 작업 공간을 바꿔요. 레일은 설정에서 왼쪽·오른쪽·위·아래로 옮길 수 있어요. 공간마다 화면(칸·탭)과 고정한 곳, 색, 아이콘(직접 고른 그림도 돼요)을 따로 기억해요. 공간 아이콘과 고정한 곳, '모든 공간'의 즐겨찾기는 끌어서 순서를 바꾸고(즐겨찾기는 그룹에 넣고 서로 옮겨요), 끄는 동안 다른 것이 비켜서 놓일 자리를 보여 줘요. 새 탭에는 고정한 곳과 최근 위치가 바로 보여요.
 - **NAS**: 로그인이 필요한 공유는 Windows 로그인 창으로 열고, 연결이 끊기면 마지막으로 본 목록을 보여 줘요.
@@ -26,7 +26,7 @@
 
 ## 시작하기
 
-1. [Releases](https://github.com/noddish/sakadu/releases/latest)에서 `Sakadu-버전-windows-x64.zip`을 받아 풀어요.
+1. [Releases](https://github.com/noddish/sakadu/releases/latest)에서 `Sakadu-버전-windows-x64.zip`을 받아 풀어요. 함께 든 `sakadu-office.exe`는 `sakadu.exe` 옆에 그대로 두세요(훑어보기에서 워드·파워포인트를 그려요).
 2. `sakadu.exe`를 실행해요. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**(아직 코드 서명이 없어요).
 3. 디스크 전체 검색은 검색(Ctrl+F)을 열면 보이는 **검색 서비스 설치**를 한 번 누르면 켜져요(관리자 승인 한 번).
 
@@ -100,6 +100,7 @@ cargo test
 - 시험용 환경 변수: `SAKADU_THEME=dark|light`, `SAKADU_TRAY=0|1`, `SAKADU_ISOLATED=1`(쓰고 있는 Sakadu와 따로 뜨는 시험 창. `APPDATA`·`LOCALAPPDATA`도 다른 폴더로 돌려 두세요)
 - 릴리스: `Cargo.toml`의 `version`을 올리고 `v0.7.0` 같은 태그를 푸시하면 GitHub Actions가 초안 릴리스를 만들어요.
 - 코드: `app.rs`(레이아웃·입력·그리기)와 `app/`(패널·검색·미리 보기·명령 메뉴·시작 화면·설정), `index.rs`·`service.rs`(검색 인덱스·서비스), `shell.rs`(셸 메뉴·파일 작업), `archive.rs`(압축 파일 안 읽기), `thumbs.rs`·`page.rs`(미리 보기 그림·html 화면 찍기), `listing.rs`(폴더 읽기)
+- Office 도우미: `office/`는 본체와 따로 된 작업 공간이에요(`cd office; cargo build --release`). 만든 `sakadu-office.exe`를 `sakadu.exe` 옆에 두면 훑어보기가 워드·파워포인트 문서를 [Craft](https://github.com/storytold/wordcraft)(MIT OR Apache-2.0)로 직접 그려요(`src/office.rs`가 표준 입출력으로 주고받아요). 없으면 Windows 미리 보기 처리기로 보여요. 릴리스 묶음의 라이선스 고지 `sakadu-office-notices.txt`는 `office/notices.ps1`이 만들어요.
 - 공통 코드: `src/lib.rs`에 묶인 모듈(칸·탭 상태, 저장 형식, 이름 검색과 검색어 규칙, 자연 정렬)은 Windows API 없이도 빌드돼요. macOS 버전을 준비하려고 CI가 macOS에서 `cargo test --lib`로 확인해요.
 - 맥 시제품: `src/mac/` (`cargo build --features mac-app --bin sakadu-mac`). 맥 검색은 자체 색인(`src/mac/search.rs`)이에요: 켜면 홈 폴더와 응용 프로그램 폴더의 이름을 훑어 메모리에만 두고, 맥의 변경 기록(FSEvents)으로 최신으로 둬요.
 
