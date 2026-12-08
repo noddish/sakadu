@@ -222,7 +222,12 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
             return;
         }
         if on {
-            g.fill_round(r.inset(3.0, 3.0), TOOL_R - 3.0, t.accent_soft);
+            // 켠 것: 옅은 강조 색 바탕만으로는 회색 묶음 위에서 잘 드러나지 않아 강조 색을 섞은 테두리를 두른다
+            let on_r = r.inset(3.0, 3.0);
+            g.fill_round(on_r, TOOL_R - 3.0, t.accent_soft);
+            if !t.high_contrast {
+                g.stroke_round(on_r.inset(0.5, 0.5), TOOL_R - 3.5, crate::palette::mix(t.accent_soft, t.accent, 0.45), 1.0);
+            }
             g.glyph(glyph, r, false, t.chip_text);
         } else {
             let c = button(r, true, s.hover == h);

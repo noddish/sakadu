@@ -538,7 +538,8 @@ pub fn drop_index(trs: &[R], x: f32) -> usize {
 /// 탭 칩의 이름에 맞춘 폭: 글자 + 양쪽 안쪽 여백 12 (+ 탭이 여럿이면 닫기 단추 자리 20). 그리기(paint_pane_head)의 글자 자리와 같다.
 /// 위로는 막지 않는다: 긴 이름도 자리가 있으면 다 보이고, 모자랄 때 tab_rects가 줄인다
 pub fn tab_natural_w(text_w: f32, tabs: usize) -> f32 {
-    (text_w + SP_M * 2.0 + if tabs > 1 { 20.0 } else { 0.0 }).max(52.0)
+    // 잰 폭 그대로면 소수점 오차로 이름이 다 들어가는데도 "새…"처럼 줄여진다 (150% 같은 배율에서 잦다): 올림하고 1을 더 둔다
+    (text_w.ceil() + 1.0 + SP_M * 2.0 + if tabs > 1 { 20.0 } else { 0.0 }).max(52.0)
 }
 
 /// 탭 칩 안 오른쪽 끝의 닫기 단추
@@ -1080,7 +1081,7 @@ mod tests {
     fn a_single_tab_uses_the_room_it_has() {
         let strip = R::new(8.0, 8.0, 308.0, 36.0);
         let long = tab_natural_w(230.0, 1);
-        assert_eq!(long, 254.0, "no upper limit on the natural width");
+        assert_eq!(long, 255.0, "no upper limit on the natural width (text, 1 of slack, padding)");
         assert_eq!(tab_rects(strip, &[long], 0)[0].w(), long, "fits: shown whole");
         // 자리가 모자라면 남는 폭을 다 쓴다 (예전에는 없는 이웃 탭 몫 66을 빼고 줄였다)
         let narrow = R::new(8.0, 8.0, 208.0, 36.0);
