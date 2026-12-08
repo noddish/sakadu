@@ -17,8 +17,10 @@ use std::time::Duration;
 const EXTS: &[&str] = &["docx", "docm", "dotx", "dotm", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm"];
 /// 슬라이드 문서 (훑어보기 머리에 'N장'으로 적는다)
 const SLIDE_EXTS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm"];
-/// 요청 하나를 기다리는 상한. 넘으면 도우미를 끝내고 실패로 친다 (아주 큰 문서 등)
+/// 도우미가 요청 하나를 처리하는 상한 (도우미가 그 요청을 받은 때부터). 넘으면 도우미를 끝내고 실패로 친다 (아주 큰 문서 등)
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// 부른 쪽이 기다리는 상한 (앞 요청들 뒤에 줄 선 시간까지). 넘어도 도우미는 끝내지 않는다
+const WAIT_MAX: Duration = Duration::from_secs(60);
 /// 이만큼 일이 없으면 도우미를 끝낸다 (메모리를 돌려준다. 다시 띄우면 글꼴을 다시 읽는다)
 const IDLE: Duration = Duration::from_secs(300);
 /// 이보다 큰 파일은 도우미에 맡기지 않는다 (읽는 데 오래 걸리고 메모리를 많이 쓴다)
@@ -83,30 +85,46 @@ enum Job {
     Page(String, u32, u32, Sender<Option<(u32, u32, Vec<u8>)>>),
 }
 
-/// 도우미를 다루는 스레드에 일을 맡기고 TIMEOUT까지 기다린다. 넘으면 도우미를 끝낸다 (그 스레드는 실패를 받고 다음 일에 새로 띄운다)
+/// 도우미를 다루는 스레드에 일을 맡기고 기다린다. 요청이 오래 걸리면 지킴이(watchdog)가 도우미를 끝내 실패로 돌아온다.
+/// 줄 서서 기다린 시간은 그 요청의 상한에 치지 않는다 (줄 선 요청이 앞 요청을 처리 중인 도우미를 끝내지 않게)
 fn ask<T>(job: impl FnOnce(Sender<T>) -> Job) -> Option<T> {
     helper()?;
     let (tx, rx) = channel();
     jobs().lock().unwrap_or_else(|e| e.into_inner()).send(job(tx)).ok()?;
-    match rx.recv_timeout(TIMEOUT) {
-        Ok(r) => Some(r),
-        Err(RecvTimeoutError::Timeout) => {
-            crate::diag::log(|| "office: helper took too long, ending it".to_string());
-            kill_running();
-            None
-        }
-        Err(RecvTimeoutError::Disconnected) => None,
-    }
+    rx.recv_timeout(WAIT_MAX).ok()
 }
 
-/// 도우미를 다루는 스레드에 일을 넘기는 곳 (처음 쓸 때 스레드를 띄운다)
+/// 도우미를 다루는 스레드에 일을 넘기는 곳 (처음 쓸 때 스레드와 지킴이를 띄운다)
 fn jobs() -> &'static Mutex<Sender<Job>> {
     static JOBS: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
     JOBS.get_or_init(|| {
         let (tx, rx) = channel();
-        std::thread::spawn(move || host_thread(rx));
+        let (watch_tx, watch_rx) = channel();
+        std::thread::spawn(move || watchdog(watch_rx));
+        std::thread::spawn(move || host_thread(rx, watch_tx));
         Mutex::new(tx)
     })
+}
+
+/// 도우미가 요청 하나에 TIMEOUT을 넘기면 끝낸다. `Some(때)`는 그때 요청을 넘겼다, `None`은 답을 받았다.
+/// 일이 없으면 받기만 기다린다 (깨어나지 않는다)
+fn watchdog(rx: Receiver<Option<std::time::Instant>>) {
+    let mut deadline: Option<std::time::Instant> = None;
+    loop {
+        let msg = match deadline {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(d) => rx.recv_timeout(d.saturating_duration_since(std::time::Instant::now())),
+        };
+        match msg {
+            Ok(started) => deadline = started.map(|t| t + TIMEOUT),
+            Err(RecvTimeoutError::Timeout) => {
+                crate::diag::log(|| "office: helper took too long, ending it".to_string());
+                kill_running();
+                deadline = None;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 /// 지금 떠 있는 도우미의 프로세스 번호 (0이면 없다). 오래 걸리는 요청을 다른 스레드에서 끝낼 때 쓴다
@@ -127,7 +145,7 @@ fn kill_running() {
 }
 
 /// 도우미를 띄우고 일을 차례로 넘긴다. IDLE 동안 일이 없으면 도우미를 끝낸다
-fn host_thread(rx: Receiver<Job>) {
+fn host_thread(rx: Receiver<Job>, watch: Sender<Option<std::time::Instant>>) {
     let mut host: Option<Host> = None;
     loop {
         let job = match rx.recv_timeout(IDLE) {
@@ -146,6 +164,8 @@ fn host_thread(rx: Receiver<Job>) {
             continue;
         };
         let t = std::time::Instant::now();
+        // 상한은 도우미에 넘기는 지금부터 (앞에서 줄 선 시간은 빼고)
+        let _ = watch.send(Some(t));
         let ok = match job {
             Job::Warm => true,
             Job::Info(path, tx) => {
@@ -163,6 +183,7 @@ fn host_thread(rx: Receiver<Job>) {
                 ok
             }
         };
+        let _ = watch.send(None);
         // 주고받기가 끊겼으면(도우미가 죽었거나 끝냈다) 다음 일에 새로 띄운다
         if !ok {
             host = None;
