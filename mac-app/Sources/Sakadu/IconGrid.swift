@@ -211,6 +211,10 @@ final class IconItem: NSCollectionViewItem {
     }
 
     override var isSelected: Bool { didSet { restyle() } }
+    /// 끌어 온 것을 이 폴더 위에 놓으려 할 때 (맥이 .asDropTarget으로 바꾼다): 고른 것처럼 강조해 어디에 놓이는지 보인다
+    override var highlightState: NSCollectionViewItem.HighlightState { didSet { restyle() } }
+    /// 확인용: 이름 바탕이 칠해져 있나
+    var debugNameFilled: Bool { nameBack.layer?.backgroundColor != nil }
 
     /// 이름 자리 (이름 고치기 칸을 겹쳐 띄울 곳)
     var nameFrame: NSRect { nameBack.frame }
@@ -234,12 +238,15 @@ final class IconItem: NSCollectionViewItem {
     }
 
     func restyle() {
-        let on = grid?.emphasized ?? false
+        // 놓을 폴더는 지금 칸이 아니어도 진한 강조로 (목록의 놓을 줄과 같다)
+        let drop = highlightState == .asDropTarget
+        let lit = isSelected || drop
+        let on = drop || (grid?.emphasized ?? false)
         let appearance = view.effectiveAppearance
-        iconBack.layer?.backgroundColor = isSelected ? Pal.press.resolved(in: appearance).cgColor : nil
-        let fill: NSColor? = isSelected ? (on ? Pal.selFill : .unemphasizedSelectedContentBackgroundColor) : nil
+        iconBack.layer?.backgroundColor = lit ? Pal.press.resolved(in: appearance).cgColor : nil
+        let fill: NSColor? = lit ? (on ? Pal.selFill : .unemphasizedSelectedContentBackgroundColor) : nil
         nameBack.layer?.backgroundColor = fill?.resolved(in: appearance).cgColor
-        let color: NSColor = isSelected && on ? .alternateSelectedControlTextColor : Pal.text
+        let color: NSColor = lit && on ? .alternateSelectedControlTextColor : Pal.text
         name.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.small.attrs(color, align: .center, truncate: .byTruncatingMiddle))
         view.needsLayout = true
     }

@@ -363,6 +363,14 @@ enum SelfTest {
             p.setStop(.iconL)
             await wait(0.3)
             check("아이콘 보기", p.tab.stop == .iconL)
+            // 아이콘 보기에서 놓을 폴더는 강조된다 (끝나면 풀린다)
+            let cell = IconItem()
+            _ = cell.view
+            let plain = cell.debugNameFilled
+            cell.highlightState = .asDropTarget
+            let lit = cell.debugNameFilled
+            cell.highlightState = .none
+            check("아이콘 보기: 놓을 폴더를 강조하고, 끝나면 풂", !plain && lit && !cell.debugNameFilled)
             // 보기 조절바: 단계 막대가 조절바 너비를 채우고 세로 가운데에 있다 (왼쪽 아래로 쪼그라들지 않는다)
             let stops = ViewStopController(stop: .list) { _ in }
             stops.view.layoutSubtreeIfNeeded()
