@@ -22,10 +22,19 @@ else
 fi
 
 export SAKADU_RUST_PROFILE=$MODE
+# 링크할 때 실제 SDK 판을 찍게 SDK 자리를 넘긴다 (Package.swift의 sdkLink)
+export SAKADU_SDK_PATH=$(xcrun --sdk macosx --show-sdk-path)
 BIN_DIR=$(swift build --package-path "$PKG" -c "$MODE" --show-bin-path)
 # Rust 라이브러리가 바뀌어도 swift build는 다시 링크하지 않는다: 실행 파일을 지워 늘 다시 링크하게 한다
 rm -f "$BIN_DIR/Sakadu"
 swift build --package-path "$PKG" -c "$MODE"
+
+# 실행 파일에 찍힌 SDK 판이 실제 SDK와 다르면 멈춘다: 맥이 앱을 옛 모습(유리 효과 없음)으로 보여 준다
+SDK_VER=$(xcrun --sdk macosx --show-sdk-version)
+if ! otool -l "$BIN_DIR/Sakadu" | grep -A4 LC_BUILD_VERSION | grep -qE "sdk $SDK_VER\$"; then
+  echo "실행 파일의 SDK 판이 $SDK_VER가 아니에요 (Package.swift의 sdkLink 확인)" >&2
+  exit 1
+fi
 
 APP="$ROOT/target/mac-app/$MODE/Sakadu.app"
 rm -rf "$APP"

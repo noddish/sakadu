@@ -1,5 +1,6 @@
 import AppKit
 import Quartz
+import ScreenCaptureKit
 
 /// 앱 시작과 메뉴 막대. 메뉴 동작은 대상 없이(응답 사슬) 보내 메인 창(MainWindowController)이 받는다.
 /// 단축키는 Finder 관례와 시안(app.js)의 키 지도를 따른다.
@@ -131,12 +132,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// 확인용 그림: `--snapshot <PNG> [--stop <0-5>] [--layout <1-5>]`이면 창을 그려 PNG로 남기고 끝낸다 (화면 녹화 권한 없이 창만 그린다).
-/// 유리 효과(사이드바 바탕)는 실제 화면과 조금 다를 수 있다
+/// 유리 효과(사이드바 바탕)는 실제 화면과 조금 다를 수 있다.
+/// `--real`을 더하면 화면에 실제로 보이는 창을 찍는다 (화면 녹화 권한이 있고 맥이 잠기지 않았을 때). 유리 효과·창 테두리까지 실제와 같다
 enum Snapshot {
     static func runIfAsked(window w: MainWindowController) {
         let args = CommandLine.arguments
         func value(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         guard let out = value("--snapshot") else { return }
+        let real = args.contains("--real")
+        if real {
+            // 맨 앞으로 (Stage Manager에서는 가운데로). 뒤에 있으면 옆 줄의 작은 미리 보기가 찍힌다
+            NSApp.activate(ignoringOtherApps: true)
+            w.window?.makeKeyAndOrderFront(nil)
+        }
         if let l = value("--layout").flatMap(Int.init).flatMap(PaneLayout.init(rawValue:)) {
             let item = NSMenuItem()
             item.tag = l.rawValue
@@ -161,6 +169,15 @@ enum Snapshot {
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
                 FileHandle.standardError.write("찾기 칸 \(w.search.box.frame) 입력 \(w.search.box.field.frame) 펼침=\(w.search.box.expanded) 바탕=\(String(describing: w.search.box.superview?.className)) \(w.search.box.superview?.frame ?? .zero)\n".data(using: .utf8)!)
                 for x in NSApp.windows { FileHandle.standardError.write("창 \(x.className) \(x.frame) 보임=\(x.isVisible)\n".data(using: .utf8)!) }
+                if real {
+                    let id = CGWindowID(win.windowNumber), scale = win.backingScaleFactor
+                    Task {
+                        let ok = await RealShot.capture(windowID: id, scale: scale, to: out)
+                        if let demo { try? FileManager.default.removeItem(atPath: demo) }
+                        exit(ok ? 0 : 1)
+                    }
+                    return
+                }
                 frame.layoutSubtreeIfNeeded()
                 guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { exit(1) }
                 frame.cacheDisplay(in: frame.bounds, to: rep)
@@ -168,6 +185,37 @@ enum Snapshot {
                 if let demo { try? FileManager.default.removeItem(atPath: demo) }
                 exit(0)
             }
+        }
+    }
+}
+
+/// 화면에 보이는 창 하나를 찍는다 (ScreenCaptureKit). 그림자는 빼고 창만
+nonisolated enum RealShot {
+    static func capture(windowID: CGWindowID, scale: CGFloat, to out: String) async -> Bool {
+        func say(_ s: String) { FileHandle.standardError.write((s + "\n").data(using: .utf8)!) }
+        guard CGPreflightScreenCaptureAccess() else {
+            say("화면 녹화 권한이 없어요")
+            return false
+        }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let win = content.windows.first(where: { $0.windowID == windowID }) else {
+                say("창이 화면에 없어요 (맥이 잠겼거나 다른 곳에 있음)")
+                return false
+            }
+            let cfg = SCStreamConfiguration()
+            cfg.width = Int(win.frame.width * scale)
+            cfg.height = Int(win.frame.height * scale)
+            cfg.showsCursor = false
+            cfg.ignoreShadowsSingleWindow = true
+            let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg)
+            guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+            try png.write(to: URL(fileURLWithPath: out))
+            say("실제 창 \(Int(win.frame.width))×\(Int(win.frame.height))")
+            return true
+        } catch {
+            say("찍지 못했어요: \(error.localizedDescription)")
+            return false
         }
     }
 }

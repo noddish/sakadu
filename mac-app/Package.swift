@@ -9,6 +9,13 @@ let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let profile = ProcessInfo.processInfo.environment["SAKADU_RUST_PROFILE"] ?? "release"
 let rustLib = here.deletingLastPathComponent().appendingPathComponent("target/\(profile)").path
 
+// 실행 파일에 실제 SDK 판 번호를 찍는다. swift build의 새 빌드 엔진은 링크할 때 clang에 --sysroot만 넘겨,
+// clang이 SDK 판을 못 읽고 최소 판(14.0)을 SDK 판으로 찍는다. 그러면 맥이 옛 SDK 앱으로 보고 새 모습(떠 있는 유리 사이드바 등)을 끈다.
+// 스크립트가 SAKADU_SDK_PATH로 SDK 자리를 넘긴다
+let sdkLink: [LinkerSetting] = ProcessInfo.processInfo.environment["SAKADU_SDK_PATH"].map {
+    [.unsafeFlags(["-Xclang-linker", "-isysroot", "-Xclang-linker", $0])]
+} ?? []
+
 let package = Package(
     name: "Sakadu",
     platforms: [.macOS(.v14)],
@@ -31,7 +38,7 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Quartz"),
                 .linkedFramework("UniformTypeIdentifiers"),
-            ]
+            ] + sdkLink
         ),
     ]
 )

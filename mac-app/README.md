@@ -56,6 +56,7 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot shot.png --layo
 ```
 
 창을 PNG로 그리고 끝낸다 (화면 녹화 권한 없이). 사이드바 유리 효과는 실제 화면과 조금 다르게 나온다.
+`--real`을 더하면 화면에 실제로 보이는 창을 찍는다 (화면 녹화 권한이 있고 맥이 잠기지 않았을 때). 유리 효과까지 실제와 같다.
 
 ```bash
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --search "2026"
