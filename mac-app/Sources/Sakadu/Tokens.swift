@@ -31,7 +31,6 @@ enum Tok {
     static let sidebarWidth: CGFloat = 252  // .a-side
     static let sidebarRange: (CGFloat, CGFloat) = (210, 420)  // session::SIDE_W_RANGE
     static let tabStripH: CGFloat = 36  // 이어진 탭 줄
-    static let tabH: CGFloat = 32
     static let tabMaxW: CGFloat = 176
     static let pathBarH: CGFloat = 28  // 경로 막대 = ROW_H
     static let crumbH: CGFloat = 20

@@ -1,7 +1,9 @@
 import AppKit
 
 /// 이어진 탭 (시안 `[data-tabs='folder']`): 고른 탭이 아래 내용과 붙는다.
-/// 줄 높이 36, 탭 32(위만 둥글기 10), 탭 너비 최대 176에서 줄어든다. 고르지 않은 탭끼리는 가는 세로선으로 나눈다.
+/// 줄 높이 36, 탭 너비 최대 176에서 줄어든다. 고르지 않은 탭끼리는 가는 세로선으로 나눈다.
+/// 시안과 달리 첫 탭은 칸 왼쪽 끝과 줄 위 끝에 붙인다 (사용자 결정: 탭 옆·위에 남는 회색 띠가 거슬린다).
+/// 그래서 탭은 줄 높이를 다 쓰고, 칸 끝에 붙은 모서리는 둥글리지 않는다.
 final class FolderTabStrip: NSView {
     struct Item {
         var title: String
@@ -21,7 +23,7 @@ final class FolderTabStrip: NSView {
     private var hoverClose = false
     private var hoverAdd = false
 
-    private let padX = Tok.spS
+    private let padX: CGFloat = 0
     private let addSide: CGFloat = Tok.row  // .tab-add 28
     private let closeSide = Tok.icon
 
@@ -42,12 +44,12 @@ final class FolderTabStrip: NSView {
 
     private var tabWidth: CGFloat {
         guard !items.isEmpty else { return 0 }
-        let room = bounds.width - padX * 2 - addSide - Tok.spXS
+        let room = bounds.width - Tok.spS - addSide - Tok.spXS
         return max(56, min(Tok.tabMaxW, floor(room / CGFloat(items.count))))
     }
 
     private func tabRect(_ i: Int) -> NSRect {
-        NSRect(x: padX + CGFloat(i) * tabWidth, y: Tok.spXS, width: tabWidth, height: Tok.tabH)
+        NSRect(x: padX + CGFloat(i) * tabWidth, y: 0, width: tabWidth, height: bounds.height)
     }
 
     private func closeRect(_ i: Int) -> NSRect {
@@ -134,8 +136,12 @@ final class FolderTabStrip: NSView {
         let p = NSBezierPath()
         let bottom = r.maxY + extendBottom
         p.move(to: NSPoint(x: r.minX, y: bottom))
-        p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
-        p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+        if r.minX <= 0 {
+            p.line(to: NSPoint(x: r.minX, y: r.minY))  // 칸 왼쪽 끝에 붙은 모서리는 각지게
+        } else {
+            p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
+            p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+        }
         p.line(to: NSPoint(x: r.maxX - rad, y: r.minY))
         p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
         p.line(to: NSPoint(x: r.maxX, y: bottom))
@@ -143,14 +149,17 @@ final class FolderTabStrip: NSView {
         return p
     }
 
-    /// 위·옆 테두리만 (아래는 내용과 이어진다)
+    /// 옆 테두리와 둥근 모서리만 (아래는 내용과 이어지고, 위는 줄 위 끝에 붙어 선을 긋지 않는다.
+    /// 칸 왼쪽 끝에 붙은 쪽도 긋지 않는다)
     private func topRoundedOpen(_ r: NSRect) -> NSBezierPath {
         let rad = Tok.rCtrl
         let p = NSBezierPath()
-        p.move(to: NSPoint(x: r.minX, y: r.maxY))
-        p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
-        p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
-        p.line(to: NSPoint(x: r.maxX - rad, y: r.minY))
+        if r.minX > 0 {
+            p.move(to: NSPoint(x: r.minX, y: r.maxY))
+            p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
+            p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+        }
+        p.move(to: NSPoint(x: r.maxX - rad, y: r.minY))
         p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
         p.line(to: NSPoint(x: r.maxX, y: r.maxY))
         return p
