@@ -63,6 +63,8 @@ final class PaneTab {
     func paneDidActivate(_ pane: PaneViewController)
     /// 폴더를 읽기 직전: 감시할 폴더를 맞춘다
     func paneWillLoad(_ pane: PaneViewController)
+    /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
+    func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
@@ -205,6 +207,7 @@ final class PaneViewController: NSViewController {
         table.target = self
         table.doubleAction = #selector(openClicked)
         table.onSpace = { [weak self] in self?.toggleQuickLook() }
+        table.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         table.onFocus = { [weak self] in self?.becameActive() }
         table.onOpen = { [weak self] in self?.openSelection() }
         table.onRename = { [weak self] in self?.renameSelection() }
@@ -239,6 +242,7 @@ final class PaneViewController: NSViewController {
     private func setUpGrid() {
         grid.pane = self
         grid.onSpace = { [weak self] in self?.toggleQuickLook() }
+        grid.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         grid.onFocus = { [weak self] in self?.becameActive() }
         grid.onOpen = { [weak self] in self?.openSelection() }
         grid.onRename = { [weak self] in self?.renameSelection() }
@@ -281,6 +285,13 @@ final class PaneViewController: NSViewController {
         delegate?.paneDidNavigate(self)
     }
 
+    /// 다음·이전 탭 (끝에서 처음으로 돈다)
+    func cycleTab(_ step: Int) {
+        guard tabs.count > 1 else { return }
+        selectTab((current + step + tabs.count) % tabs.count)
+        focus()
+    }
+
     func newTab(path: String? = nil) {
         rememberSelection()
         let t = PaneTab(path: path ?? tab.path)
@@ -304,6 +315,9 @@ final class PaneViewController: NSViewController {
         if tab.listing == nil && !tab.loading { loadCurrent() }
         delegate?.paneDidNavigate(self)
     }
+
+    /// 작업 공간을 떠날 때 기억해 둘 탭 (경로와 지금 탭)
+    var tabPaths: (paths: [String], active: Int) { (tabs.map(\.path), current) }
 
     /// 작업 공간을 바꿀 때: 그 공간의 탭으로 바꾼다
     func replaceTabs(_ paths: [String], active: Int) {

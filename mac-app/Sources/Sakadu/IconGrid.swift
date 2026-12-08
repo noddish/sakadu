@@ -5,6 +5,8 @@ import AppKit
 final class IconGrid: NSCollectionView {
     weak var pane: PaneViewController?
     var onSpace: (() -> Void)?
+    /// Tab 키 (1: 다음, -1: 이전). 처리했으면 true
+    var onTab: ((Int) -> Bool)?
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
     var onRename: (() -> Void)?
@@ -63,6 +65,12 @@ final class IconGrid: NSCollectionView {
         }
         if mods.contains(.command), event.specialKey == .downArrow {
             onOpen?()
+            return
+        }
+        // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (시안). 하나면 시스템 키보드 탐색에 맡긴다
+        if event.specialKey == .tab || event.specialKey == .backTab,
+           mods.subtracting([.function, .numericPad, .shift]).isEmpty,
+           onTab?(event.specialKey == .backTab || mods.contains(.shift) ? -1 : 1) == true {
             return
         }
         // Return: 이름 고치기 (Finder와 같다)

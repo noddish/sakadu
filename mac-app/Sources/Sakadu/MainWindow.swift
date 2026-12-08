@@ -100,6 +100,34 @@ final class PanesController: NSViewController, PaneDelegate {
         active.focus()
     }
 
+    /// 다음·이전 칸 (끝에서 처음으로 돈다). 칸이 하나면 false
+    @discardableResult
+    func cycle(_ step: Int) -> Bool {
+        let n = layout.count
+        guard n > 1 else { return false }
+        setActive((activeIndex + step + n) % n)
+        active.focus()
+        return true
+    }
+
+    /// 지금 칸을 접는다 (마지막 탭을 닫을 때). 남은 칸으로 한 단계 적은 화면 나누기가 된다
+    func closeActivePane() {
+        guard layout.count > 1 else { return }
+        let gone = panes.remove(at: activeIndex)
+        gone.view.removeFromSuperview()
+        gone.removeFromParent()
+        layout = switch layout {
+        case .four: .three
+        case .three: .twoH
+        default: .one
+        }
+        activeIndex = min(activeIndex, layout.count - 1)
+        rebuild()
+        setActive(activeIndex)
+        syncWatch()
+        active.focus()
+    }
+
     private func rebuild() {
         host.subviews.forEach { $0.removeFromSuperview() }
         let shown = Array(panes.prefix(layout.count))
@@ -158,6 +186,8 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
+
+    func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
 
     /// 감시할 폴더를 탭들이 연 폴더로 맞춘다. 압축 파일 안은 디스크의 폴더가 아니라 뺀다 (예전 시제품·Windows와 같다)
     private func syncWatch() {
@@ -287,6 +317,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     func switchWorkspace(_ i: Int) {
         guard workspaces.indices.contains(i), i != currentWorkspace else { return }
+        // 떠나는 공간의 탭을 기억한다 (앱이 켜 있는 동안만. 파일에 저장하는 것은 작업 공간 저장에서)
+        if workspaces.indices.contains(currentWorkspace) {
+            let kept = panes.active.tabPaths
+            workspaces[currentWorkspace].tabs = kept.paths
+            workspaces[currentWorkspace].activeTab = kept.active
+        }
         currentWorkspace = i
         let w = workspaces[i]
         sidebar.setWorkspaces(workspaces, current: i)
@@ -318,6 +354,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     var workspaceNames: [(String, String)] { workspaces.map { ($0.name, $0.color) } }
+
+    /// 확인용: 작업 공간이 하나뿐일 때 시험용 공간을 잠시 더하고 뺀다 (파일에는 쓰지 않는다)
+    func debugAddWorkspace() { workspaces.append(WorkspaceInfo(name: "시험", color: "", pins: [], tabs: [NSHomeDirectory()], activeTab: 0)) }
+    func debugRemoveLastWorkspace() { if workspaces.count > 1 && currentWorkspace < workspaces.count - 1 { workspaces.removeLast() } }
     var currentWorkspaceIndex: Int { currentWorkspace }
 
     // ── 도구 막대 ──
@@ -385,9 +425,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     @objc func newTab(_ sender: Any?) { panes.active.newTab() }
 
+    /// ⌘W: 탭을 닫는다. 칸의 마지막 탭이면 칸이 여럿일 때는 그 칸만 접고, 하나뿐이면 창을 닫는다
     @objc func closeTabOrWindow(_ sender: Any?) {
-        if panes.active.tabs.count > 1 { panes.active.closeTab() } else { window?.performClose(sender) }
+        if panes.active.tabs.count > 1 {
+            panes.active.closeTab()
+        } else if panes.layout.count > 1 {
+            panes.closeActivePane()
+            syncChrome()
+        } else {
+            window?.performClose(sender)
+        }
     }
+
+    @objc func closeWindow(_ sender: Any?) { window?.performClose(sender) }
+    @objc func nextTab(_ sender: Any?) { panes.active.cycleTab(1) }
+    @objc func previousTab(_ sender: Any?) { panes.active.cycleTab(-1) }
+    @objc func nextPane(_ sender: Any?) { panes.cycle(1) }
+    @objc func previousPane(_ sender: Any?) { panes.cycle(-1) }
 
     @objc func goBack(_ sender: Any?) { panes.active.goBack() }
     @objc func goForward(_ sender: Any?) { panes.active.goForward() }
@@ -457,6 +511,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return true
         case #selector(toggleHidden(_:)):
             item.state = showHidden ? .on : .off
+            return true
+        case #selector(nextTab(_:)), #selector(previousTab(_:)): return p.tabs.count > 1
+        case #selector(nextPane(_:)), #selector(previousPane(_:)): return panes.layout.count > 1
+        case #selector(closeTabOrWindow(_:)):
+            item.title = p.tabs.count == 1 && panes.layout.count > 1 ? "칸 닫기" : "탭 닫기"
             return true
         case #selector(setLayout(_:)):
             item.state = panes.layout.rawValue == item.tag ? .on : .off

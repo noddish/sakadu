@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
         add(file, "탭 닫기", #selector(MainWindowController.closeTabOrWindow(_:)), "w")
+        add(file, "윈도우 닫기", #selector(MainWindowController.closeWindow(_:)), "w", [.command, .shift])
 
         let edit = submenu(bar, "편집")
         add(edit, "실행 취소", Selector(("undo:")), "z")
@@ -103,6 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = submenu(bar, "윈도우")
         window.addItem(withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         window.addItem(withTitle: "확대/축소", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(.separator())
+        add(window, "다음 탭 보기", #selector(MainWindowController.nextTab(_:)), "\t", [.control])
+        add(window, "이전 탭 보기", #selector(MainWindowController.previousTab(_:)), "\t", [.control, .shift])
+        add(window, "다음 칸", #selector(MainWindowController.nextPane(_:)), String(UnicodeScalar(NSRightArrowFunctionKey)!), [.option, .command])
+        add(window, "이전 칸", #selector(MainWindowController.previousPane(_:)), String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.option, .command])
         NSApp.windowsMenu = window
 
         let help = submenu(bar, "도움말")
@@ -308,6 +314,7 @@ enum SelfTest {
             let others = w.panes.panes.filter { $0 !== w.panes.active }
             check("지금 칸만 바탕이 밝고 다른 칸은 가라앉음",
                   w.panes.active.debugFill == Pal.pane && !others.isEmpty && others.allSatisfy { $0.debugFill == Pal.paneSunk })
+            await keyboardChecks(w, first: p, check: check, wait: wait)
 
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
             await wait(0.3)
@@ -369,6 +376,65 @@ extension SelfTest {
         p.closeTab(p.current + 1)
         p.go(NSHomeDirectory())
         await wait(0.3)
+    }
+
+    /// 칸·탭 키보드: ⌥⌘→/← 메뉴, 목록의 Tab/⇧Tab, ⌃Tab 탭, ⌘W로 칸 접기, 작업 공간을 오가도 탭이 남는지. 4칸에서 시작한다
+    static func keyboardChecks(_ w: MainWindowController, first: PaneViewController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        func key(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: w.window?.windowNumber ?? 0,
+                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        }
+        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!), left = String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        let menu = NSApp.mainMenu!
+        /// 그 단축키를 가진 메뉴 항목을 찾아, 켜져 있으면 그 동작을 창에 보낸다.
+        /// (메뉴에 키를 직접 넣으면 키를 받는 창으로만 가서, 맥이 잠겨 있으면 닿지 않는다)
+        func press(_ e: NSEvent) async -> Bool {
+            let want = e.modifierFlags.intersection([.command, .option, .control, .shift])
+            func find(_ m: NSMenu) -> NSMenuItem? {
+                for item in m.items {
+                    if let sub = item.submenu, let hit = find(sub) { return hit }
+                    if item.keyEquivalent == e.charactersIgnoringModifiers, item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]) == want { return item }
+                }
+                return nil
+            }
+            guard let item = find(menu), let action = item.action, w.validateMenuItem(item) else { return false }
+            return NSApp.sendAction(action, to: w, from: item)
+        }
+        check("⌥⌘→ 다음 칸 (메뉴)", await press(key(right, 124, [.option, .command, .numericPad, .function])) && w.panes.activeIndex == 1)
+        check("⌥⌘← 이전 칸 (메뉴)", await press(key(left, 123, [.option, .command, .numericPad, .function])) && w.panes.activeIndex == 0)
+        w.panes.active.table.keyDown(with: key("\t", 48, []))
+        check("목록에서 Tab은 다음 칸", w.panes.activeIndex == 1)
+        w.panes.active.table.keyDown(with: key("\u{19}", 48, [.shift]))
+        check("⇧Tab은 이전 칸", w.panes.activeIndex == 0)
+        w.panes.active.table.keyDown(with: key("\u{19}", 48, [.shift]))
+        check("첫 칸에서 ⇧Tab이면 마지막 칸으로 돈다", w.panes.activeIndex == 3)
+
+        let p = w.panes.active
+        p.newTab()
+        await wait(0.3)
+        check("⌃Tab 다음 탭 (메뉴, 끝에서 처음으로)", await press(key("\t", 48, [.control])) && p.current == 0)
+        check("⌃⇧Tab 이전 탭 (메뉴)", await press(key("\t", 48, [.control, .shift])) && p.current == 1)
+        w.closeTabOrWindow(nil)
+        check("탭이 여럿이면 ⌘W는 탭만 닫음", p.tabs.count == 1 && w.panes.layout == .four)
+        w.closeTabOrWindow(nil)
+        check("칸의 마지막 탭에서 ⌘W는 그 칸만 접음", w.panes.layout == .three && !w.panes.panes.contains { $0 === p } && w.window?.isVisible == true)
+        check("남은 칸이 그대로", w.panes.panes.contains { $0 === first })
+
+        // 작업 공간을 오가도 떠난 공간의 탭이 남는다 (하나뿐이면 시험용 공간을 잠시 더한다)
+        let added = w.workspaceNames.count < 2
+        if added { w.debugAddWorkspace() }
+        let home = w.currentWorkspaceIndex, other = home == 0 ? 1 : 0
+        let a = w.panes.active
+        a.newTab(path: "/Applications")
+        await wait(0.3)
+        let before = a.tabs.map(\.path)
+        w.switchWorkspace(other)
+        await wait(0.3)
+        w.switchWorkspace(home)
+        await wait(0.3)
+        check("작업 공간을 다녀와도 탭이 남음", w.panes.active.tabs.map(\.path) == before && w.panes.active.tab.path == "/Applications")
+        w.panes.active.closeTab()
+        if added { w.debugRemoveLastWorkspace() }
     }
 
     /// 파일 작업: 새 폴더와 이름 고치기 칸, 이름 바꾸기, 복사·붙여넣기(번호 붙이기), 휴지통(가짜), 되돌리기, 쓸 수 없는 이름 알림
