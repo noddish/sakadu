@@ -286,12 +286,27 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         "opennewwindow" if single_dir => {
             with_app(|a| a.new_tab(pane, Some(Location::Dir(util::normalize(&paths[0]))), true));
         }
+        // 빈 곳 메뉴의 '새 폴더'(반디집 등 다른 프로그램이 넣은 줄, 새로 만들기 > 폴더)는 사카두가 직접 만든다: Ctrl+Shift+N과 같이
+        // 걸러 보기를 풀고 이름 상자를 열고 되돌릴 수 있다. 반디집의 Windows 11 메뉴 확장은 탐색기 창 밖에서 실행되면 아무것도 만들지 않았다 (#101)
+        _ if paths.is_empty() && is_new_folder_line(&picked) => {
+            with_app(|a| a.new_folder(pane));
+        }
         _ => {
+            // 빈 곳 메뉴의 줄이 항목을 만들면(반디집 '새 폴더', 새로 만들기) 그 항목을 골라 보여 준다 (load::MenuWatch)
+            if paths.is_empty() {
+                with_app(|a| a.watch_menu_result(pane, &picked.verb));
+            }
             // 셸 확장의 줄은 결과를 화면에 알리지 않으므로, 아무 일도 없을 때 원인을 찾을 수 있게 남긴다 (#101)
             let r = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
             crate::diag::log(|| format!("menu: invoke id {} verb {:?} -> {r:?}", picked.id, picked.verb));
         }
     }
+}
+
+/// 빈 곳 메뉴에서 고른 줄이 새 폴더를 만드는 줄인가: Windows의 새로 만들기 > 폴더(동사 NewFolder), 또는 다른 프로그램이 넣은
+/// 이름이 꼭 '새 폴더'·'New folder'인 줄 (반디집은 동사 이름이 없거나 Windows 11 메뉴 확장의 GUID다)
+fn is_new_folder_line(p: &shell::Picked) -> bool {
+    p.verb == "newfolder" || p.label.trim() == "새 폴더" || p.label.trim().eq_ignore_ascii_case("new folder")
 }
 
 /// 입력 상자 색. 입력 상자는 App이 다른 메시지를 처리하는 도중에도 다시 그려지며 색을 물으므로
@@ -438,5 +453,24 @@ pub unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             _ => {}
         }
         DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picked(verb: &str, label: &str) -> shell::Picked {
+        shell::Picked { id: 1, verb: verb.into(), label: label.into() }
+    }
+
+    #[test]
+    fn new_folder_lines_are_the_windows_verb_or_an_exact_new_folder_label() {
+        assert!(is_new_folder_line(&picked("newfolder", "폴더")));
+        assert!(is_new_folder_line(&picked("", "새 폴더")));
+        assert!(is_new_folder_line(&picked("{0001dead-9bf7-4cfa-8a5c-de8679340002}", "새 폴더")));
+        assert!(is_new_folder_line(&picked("", "New folder")));
+        assert!(!is_new_folder_line(&picked("", "새 폴더로 압축 풀기")));
+        assert!(!is_new_folder_line(&picked(".txt", "텍스트 문서")));
     }
 }
