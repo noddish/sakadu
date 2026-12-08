@@ -617,6 +617,44 @@ pub unsafe extern "C" fn sakadu_workspaces_follow(w: *mut SakaduWorkspaces, scre
     w.refresh();
 }
 
+/// i번 작업 공간으로 바꾼다 (지금 화면은 먼저 sakadu_workspaces_follow로 적어 둔다). 바꿨으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_switch(w: *mut SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_mut() }.is_some_and(|w| w.list.switch(i))
+}
+
+/// 지금 화면으로 새 작업 공간을 만들어 그리로 옮긴다. 이름은 `title`에서 (비면 "작업 공간 N", 겹치면 번호를 붙인다). 그 공간의 번호
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `title`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_add(w: *mut SakaduWorkspaces, title: *const c_char) -> isize {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), title) = (unsafe { w.as_mut() }, unsafe { str_of(title) }.unwrap_or("")) else { return -1 };
+    // 색을 정하지 않은 공간은 맥 설정의 강조 색을 쓴다 (예전 시제품과 같다)
+    let i = w.list.add(title, "system");
+    w.refresh();
+    i as isize
+}
+
+/// i번 작업 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true. 지금 공간이 바뀌었는지는 sakadu_workspaces_current로 본다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_remove(w: *mut SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let n = w.list.list.len();
+    w.list.remove(i);
+    w.refresh();
+    w.list.list.len() < n
+}
+
 /// 작업 공간 파일과 세션 파일에 저장한다 (workspaces::save_with_session). 못 했으면 false이고 `error`에 까닭 (sakadu_string_free로 푼다)
 ///
 /// # Safety
@@ -1329,6 +1367,13 @@ mod tests {
             let r = sakadu_workspace_pane(w, 0, 7, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
             assert_eq!(sakadu_rows_count(r), 0);
             sakadu_rows_free(r);
+            // 새 공간을 만들면 그리로 옮기고, 지우면 남은 공간이 지금 것이 된다
+            let name = c_string("기본");
+            assert_eq!((sakadu_workspaces_add(w, name.as_ptr()), sakadu_workspaces_current(w)), (1, 1));
+            assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "기본 2");
+            assert!(sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 5));
+            assert!(sakadu_workspaces_remove(w, 1) && !sakadu_workspaces_remove(w, 0));
+            assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다
             assert!(sakadu_workspaces_save(w, ptr::null_mut()));
             assert!(dir.join("workspaces.before-mac-app.txt").exists() && dir.join("session.before-mac-app.txt").exists());

@@ -8,7 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var main: MainWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let w = MainWindowController()
+        let args = CommandLine.arguments
+        // 자체 시험은 임시 설정 폴더를 쓰고, 그림 찍기는 사용자의 설정을 읽기만 한다 (둘 다 사용자의 설정 파일에 쓰지 않는다)
+        if args.contains("--selftest") { WorkspaceStore.useTestingFolder(SelfTest.configFolder) }
+        let w = MainWindowController(persists: !args.contains("--snapshot"))
         main = w
         NSApp.mainMenu = buildMenu(workspaces: w.workspaceNames)
         w.showWindow(nil)
@@ -18,6 +21,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// 끌 때: 지금 화면을 지금 작업 공간에 적어 저장한다
+    func applicationWillTerminate(_ notification: Notification) { main?.saveNow() }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
@@ -261,6 +267,9 @@ nonisolated enum RealShot {
 
 /// 확인용 동작 시험: `--selftest`면 실제 창에서 이동·탭·정렬·훑어보기를 해 보고 결과를 찍은 뒤 끝낸다 (실패가 있으면 1로 끝난다)
 enum SelfTest {
+    /// 시험 동안 쓰는 설정 폴더 (작업 공간·세션 파일이 여기에 쓰인다. 끝나면 지운다)
+    static let configFolder = NSTemporaryDirectory() + "sakadu-selftest-config-\(ProcessInfo.processInfo.processIdentifier)"
+
     static func runIfAsked(window w: MainWindowController) {
         guard CommandLine.arguments.contains("--selftest") else { return }
         // 파일 작업 시험은 가짜 휴지통과 따로 둔 클립보드만 쓴다 (임시 폴더 밖을 건드리려 하면 멈춘다)
@@ -437,7 +446,9 @@ enum SelfTest {
             await dragDropChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
+            await sessionChecks(w, check: check, wait: wait)
 
+            try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
             exit(failed == 0 ? 0 : 1)
         }
@@ -570,6 +581,66 @@ extension SelfTest {
         check("작업 공간을 다녀와도 탭이 남음", w.panes.active.tabs.map(\.path) == before && w.panes.active.tab.path == "/Applications")
         w.panes.active.closeTab()
         if added { w.debugRemoveLastWorkspace() }
+    }
+
+    /// 끌 때 저장하고 켤 때 복원하기 (임시 설정 폴더에서만: 사용자의 설정 파일은 건드리지 않는다)
+    @MainActor
+    static func sessionChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let config = configFolder
+        check("저장: 시험은 임시 설정 폴더만 씀", config.hasPrefix(NSTemporaryDirectory()))
+        check("저장: 보기 단계와 화면 나누기의 저장 번호가 겹치지 않고 그대로 돌아옴",
+              Set(ViewStop.allCases.map(\.saved)).count == ViewStop.allCases.count && ViewStop.allCases.allSatisfy { ViewStop(saved: $0.saved) == $0 }
+                  && PaneLayout.allCases.allSatisfy { PaneLayout(saved: $0.saved) == $0 } && PaneLayout.twoH.saved == 1 && ViewStop.list.saved == 0)
+        let home = NSHomeDirectory()
+        let kept = PanesController.usable(["/없는/폴더", home, "::computer", "C:\\Windows"], active: 2)
+        check("복원: 없어진 폴더의 탭은 건너뛰고 지금 탭을 맞춤", kept.paths == [home, "/Volumes"] && kept.active == 1)
+        check("복원: 열 탭이 하나도 없으면 홈", PanesController.usable(["/없는/폴더"], active: 0).paths == [home])
+
+        // 두 칸으로 나누고 칸마다 탭·정렬·보기를 다르게 한 뒤 저장한다
+        let two = NSMenuItem()
+        two.tag = PaneLayout.twoH.rawValue
+        w.setLayout(two)
+        await wait(0.3)
+        let left = w.panes.panes[0], right = w.panes.panes[1]
+        left.go("/Applications")
+        left.newTab(path: home)
+        left.setStop(.iconL)
+        right.go("/Library")
+        right.sort(by: .size)
+        w.panes.setShowHidden(true)
+        await wait(0.5)
+        check("저장: 화면이 바뀌면 잠깐 모아서 저장함", w.debugSavePending)
+        w.saveNow()
+        check("저장: 작업 공간 파일과 세션 파일이 생김", !w.debugSavePending && FileManager.default.fileExists(atPath: config + "/workspaces.txt") && FileManager.default.fileExists(atPath: config + "/session.txt"))
+        let saved = w.panes.screen
+        check("저장: 두 칸, 칸마다 탭·정렬·보기", saved.layout == .twoH && saved.showHidden && saved.panes.count >= 2
+                  && saved.panes[0].tabs == ["/Applications", home] && saved.panes[0].active == 1 && saved.panes[0].stop == .iconL
+                  && saved.panes[1].tabs == ["/Library"] && saved.panes[1].sort == SortOrder(key: .size, desc: true))
+
+        // 앱을 다시 켠 것처럼: 저장한 파일로 새 창을 만든다 (파일에는 쓰지 않게)
+        let again = MainWindowController(persists: false)
+        await wait(0.6)
+        check("복원: 다시 켜면 칸 나누기·탭·정렬·보기·숨김 항목 보기가 그대로", again.panes.screen == saved)
+        check("복원: 지금 칸과 지금 탭도 그대로", again.panes.activeIndex == w.panes.activeIndex && again.panes.active.tab.path == w.panes.active.tab.path)
+        check("복원: 작업 공간 이름은 '기본'", again.workspaceNames.map(\.0) == w.workspaceNames.map(\.0) && w.workspaceNames.first?.0 == "기본")
+        check("복원: 돌아온 칸이 폴더를 읽음", (again.panes.panes[1].tab.listing?.count ?? 0) > 0 && again.panes.panes[1].showHidden)
+        again.window?.close()
+
+        // 모아서 저장: 기다리는 시간이 지나면 저절로 파일에 쓰인다
+        MainWindowController.saveDelay = 0.2
+        left.selectTab(0)
+        await wait(0.6)
+        let text = (try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? ""
+        check("저장: 기다린 뒤 저절로 쓰임 (지금 탭이 바뀐 것까지)", !w.debugSavePending && text.contains("pane=active:0;") && text.contains("tab=/Applications"))
+        MainWindowController.saveDelay = 1.0
+
+        w.panes.setShowHidden(false)
+        left.closeTab(1)
+        left.setStop(.list)
+        let one = NSMenuItem()
+        one.tag = PaneLayout.one.rawValue
+        w.setLayout(one)
+        await wait(0.3)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)

@@ -151,6 +151,28 @@ impl Workspaces {
         s.panes = panes;
     }
 
+    /// 공간 i로 바꾼다 (화면은 부르는 쪽이 먼저 follow로 적어 둔다). 바꿨으면 true
+    pub fn switch(&mut self, i: usize) -> bool {
+        if i >= self.list.len() || self.current == Some(i) {
+            return false;
+        }
+        self.current = Some(i);
+        true
+    }
+
+    /// 지금 화면으로 새 공간을 만들어 그리로 옮긴다 (예전 맥 시제품의 new_workspace와 같다). 그 공간의 번호.
+    /// 이름은 title(지금 폴더 이름. 비면 "작업 공간 N", 겹치면 번호를 붙인다), 색은 아직 쓰지 않은 색
+    pub fn add(&mut self, title: &str, default_color: &str) -> usize {
+        let title = clean_name(title);
+        let base = if title.is_empty() { format!("작업 공간 {}", self.list.len() + 1) } else { title };
+        let state = self.current().map_or_else(blank, |w| w.state.clone());
+        let mut ws = Workspace::new(self.unique_name(&base, None), state);
+        ws.color = self.next_color(default_color).to_string();
+        self.list.push(ws);
+        self.current = Some(self.list.len() - 1);
+        self.list.len() - 1
+    }
+
     /// 시작할 때 (예전 맥 시제품의 open_saved와 같은 규칙): 지난번 화면(세션)이 지금 공간의 것이면 그 화면이 마지막으로 본 모습이다.
     /// 공간이 하나도 없으면 지난번 화면이 '기본' 공간이 된다. 숨김 항목 보기는 작업 공간과 상관없이 지난번 값을 따른다
     pub fn opening(&mut self, session: Option<&Session>) {
@@ -422,6 +444,21 @@ mod tests {
         assert_eq!((s.panes[0].tabs.as_slice(), s.panes[0].cols, s.panes[0].sort_key, s.panes[0].view), (["/z".to_string()].as_slice(), [111.0, 122.0, 133.0], 3, 1));
         assert_eq!((s.split, s.preview, s.pin.as_deref(), w.list[0].pins.len()), ((0.3, 0.6), true, Some("/x/p.pdf"), 1));
         assert_eq!(w.list[1], home);
+    }
+
+    /// 새 공간은 지금 화면을 들고 생기고 그리로 옮겨 간다. 이름은 겹치지 않게, 색은 아직 쓰지 않은 것
+    #[test]
+    fn a_new_space_starts_from_the_current_screen() {
+        let mut w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", None))], current: Some(0) };
+        assert_eq!(w.add("일", "system"), 1);
+        assert_eq!((w.current, w.list[1].name.as_str(), w.list[1].color.as_str()), (Some(1), "일 2", COLORS[0]));
+        assert_eq!(w.list[1].state, w.list[0].state);
+        assert_eq!(w.add("  ", "system"), 2);
+        assert_eq!((w.list[2].name.as_str(), w.list[2].color.as_str()), ("작업 공간 3", COLORS[1]));
+        assert!(w.switch(0) && !w.switch(0) && !w.switch(9));
+        assert_eq!(w.current, Some(0));
+        let mut empty = Workspaces::default();
+        assert_eq!((empty.add("홈", "system"), empty.current_name()), (0, Some("홈")));
     }
 
     /// 시작할 때: 세션이 지금 공간의 것이면 그 화면으로, 다른 공간의 것이면 숨김 항목 보기만, 공간이 없으면 세션이 '기본' 공간이 된다

@@ -148,9 +148,101 @@ struct WorkspaceInfo {
     var name: String
     var color: String
     var pins: [SideItem]
-    /// 지금 칸에 열려 있던 탭 경로와 지금 탭 번호
+}
+
+/// 칸 하나의 저장된 모습: 탭 경로들과 지금 탭, 정렬, 보기 단계 (저장 형식은 칸마다 하나씩이라 지금 탭의 것을 적는다)
+struct PaneScreen: Equatable {
     var tabs: [String]
-    var activeTab: Int
+    var active: Int
+    var sort = SortOrder()
+    var stop: ViewStop = .list
+}
+
+/// 작업 공간이 따라가는 화면: 화면 나누기, 지금 칸, 숨김 항목 보기, 칸들 (접어 둔 칸도 든다)
+struct ScreenState: Equatable {
+    var layout: PaneLayout
+    var active: Int
+    var showHidden: Bool
+    var panes: [PaneScreen]
+}
+
+/// 작업 공간 목록 (workspaces.txt + session.txt). 앱이 켜 있는 동안 하나를 들고, 화면이 바뀌면 지금 공간에 적어 저장한다.
+/// 규칙(이름, 색, 어느 화면으로 여는지)은 Rust 공용 코드가 정한다
+final class WorkspaceStore {
+    // 메인 줄에서만 쓴다. 푸는 것(deinit)만 줄을 가리지 않는다
+    private nonisolated(unsafe) let raw: OpaquePointer?
+
+    init() { raw = sakadu_workspaces_load() }
+
+    deinit { sakadu_workspaces_free(raw) }
+
+    /// 확인용: 설정 폴더를 임시 폴더로 돌린다 (자체 시험이 사용자의 설정 파일을 읽거나 쓰지 않게)
+    static func useTestingFolder(_ dir: String) { sakadu_config_dir_testing(dir) }
+
+    var count: Int { sakadu_workspaces_count(raw) }
+
+    /// 지금 공간 번호 (하나도 없으면 0)
+    var current: Int { max(0, Int(sakadu_workspaces_current(raw))) }
+
+    var list: [WorkspaceInfo] {
+        (0..<count).map { i in
+            var pins: [SideItem] = []
+            if let r = sakadu_workspace_pins(raw, i) {
+                pins = Core.rows(r)
+                sakadu_rows_free(r)
+            }
+            return WorkspaceInfo(name: sakadu_workspace_name(raw, i).map { String(cString: $0) } ?? "",
+                                 color: sakadu_workspace_color(raw, i).map { String(cString: $0) } ?? "", pins: pins)
+        }
+    }
+
+    /// i번 공간에 적힌 화면 (없는 번호거나 칸이 하나도 적히지 않았으면 nil)
+    func screen(_ i: Int) -> ScreenState? {
+        guard i >= 0, i < count else { return nil }
+        var panes: [PaneScreen] = []
+        for p in 0..<sakadu_workspace_pane_count(raw, i) {
+            var active = 0, key: UInt8 = 0, desc = false, view: UInt8 = 0
+            guard let r = sakadu_workspace_pane(raw, i, p, &active, &key, &desc, &view) else { continue }
+            let tabs = Core.rows(r).map(\.path)
+            sakadu_rows_free(r)
+            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(key: SortKey(rawValue: key) ?? .name, desc: desc), stop: ViewStop(saved: view)))
+        }
+        guard !panes.isEmpty else { return nil }
+        return ScreenState(layout: PaneLayout(saved: sakadu_workspace_layout(raw, i)), active: sakadu_workspace_active_pane(raw, i),
+                           showHidden: sakadu_workspace_hidden(raw, i), panes: panes)
+    }
+
+    /// 지금 공간에 지금 화면을 적는다 (파일에는 쓰지 않는다). 공간이 하나도 없으면 '기본'이 생긴다
+    func follow(_ s: ScreenState) {
+        guard let screen = sakadu_screen_new(s.layout.saved, s.active, s.showHidden) else { return }
+        defer { sakadu_screen_free(screen) }
+        for p in s.panes {
+            let c = p.tabs.map { strdup($0) }
+            defer { c.forEach { free($0) } }
+            var ptrs = c.map { UnsafePointer<CChar>($0) }
+            sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.key.rawValue, p.sort.desc, p.stop.saved)
+        }
+        sakadu_workspaces_follow(raw, screen)
+    }
+
+    /// i번 공간으로 바꾼다 (지금 화면은 먼저 follow로 적어 둔다). 바꿨으면 true
+    func switchTo(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_switch(raw, i) }
+
+    /// 지금 화면으로 새 공간을 만들어 그리로 옮긴다. 그 공간의 번호
+    @discardableResult
+    func add(title: String) -> Int { Int(sakadu_workspaces_add(raw, title)) }
+
+    /// i번 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true
+    @discardableResult
+    func remove(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_remove(raw, i) }
+
+    /// 파일에 저장한다. 못 했으면 그 까닭
+    func save() -> String? {
+        var err: UnsafeMutablePointer<CChar>?
+        if sakadu_workspaces_save(raw, &err) { return nil }
+        defer { sakadu_string_free(err) }
+        return err.map { String(cString: $0) } ?? "저장하지 못했어요"
+    }
 }
 
 enum Core {
@@ -163,33 +255,7 @@ enum Core {
         return rows(r)
     }
 
-    /// 작업 공간 목록과 지금 공간 번호 (~/Library/Application Support/Sakadu/workspaces.txt). 읽기만 한다
-    static func workspaces() -> (list: [WorkspaceInfo], current: Int) {
-        guard let w = sakadu_workspaces_load() else { return ([], 0) }
-        defer { sakadu_workspaces_free(w) }
-        let n = sakadu_workspaces_count(w)
-        var list: [WorkspaceInfo] = []
-        for i in 0..<n {
-            let name = sakadu_workspace_name(w, i).map { String(cString: $0) } ?? ""
-            let color = sakadu_workspace_color(w, i).map { String(cString: $0) } ?? ""
-            var pins: [SideItem] = []
-            if let r = sakadu_workspace_pins(w, i) {
-                pins = rows(r)
-                sakadu_rows_free(r)
-            }
-            var active = 0
-            var tabs: [String] = []
-            if let r = sakadu_workspace_tabs(w, i, &active) {
-                tabs = rows(r).map(\.path)
-                sakadu_rows_free(r)
-            }
-            list.append(WorkspaceInfo(name: name, color: color, pins: pins, tabs: tabs, activeTab: active))
-        }
-        let current = Int(sakadu_workspaces_current(w))
-        return (list, max(0, current))
-    }
-
-    private static func rows(_ r: OpaquePointer) -> [SideItem] {
+    static func rows(_ r: OpaquePointer) -> [SideItem] {
         let n = sakadu_rows_count(r)
         guard n > 0, let items = sakadu_rows_items(r) else { return [] }
         return (0..<n).map { i in

@@ -28,6 +28,22 @@ enum ViewStop: Int, CaseIterable {
 
     var isIcons: Bool { iconSize != nil }
 
+    /// 저장 형식의 보기 번호 (Rust pane::ViewMode): 0 자세히, 1 큰 아이콘, 2 아주 큰 아이콘, 3 보통 아이콘, 4 작은 아이콘, 5 목록(이름만)
+    var saved: UInt8 {
+        switch self {
+        case .list: 0
+        case .iconL: 1
+        case .iconXL: 2
+        case .iconM: 3
+        case .iconS: 4
+        case .compact: 5
+        }
+    }
+
+    init(saved: UInt8) {
+        self = ViewStop.allCases.first { $0.saved == saved } ?? .list
+    }
+
     var symbol: String {
         switch self {
         case .compact: "text.justify.leading"
@@ -63,6 +79,8 @@ final class PaneTab {
     func paneDidActivate(_ pane: PaneViewController)
     /// 폴더를 읽기 직전: 감시할 폴더를 맞춘다
     func paneWillLoad(_ pane: PaneViewController)
+    /// 정렬이나 보기 단계가 바뀌었다 (저장할 것이 생겼다)
+    func paneDidChangeLook(_ pane: PaneViewController)
     /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
 }
@@ -140,11 +158,18 @@ final class PaneViewController: NSViewController {
     private var popover: NSPopover?
     private var restoring = false
 
-    init(paths: [String], active: Int = 0) {
+    init(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list) {
         tabs = (paths.isEmpty ? [NSHomeDirectory()] : paths).map { PaneTab(path: $0) }
+        for t in tabs {
+            t.sort = sort
+            t.stop = stop
+        }
         current = min(max(0, active), tabs.count - 1)
         super.init(nibName: nil, bundle: nil)
     }
+
+    /// 저장할 이 칸의 모습 (정렬과 보기는 지금 탭의 것)
+    var screen: PaneScreen { PaneScreen(tabs: tabs.map(\.path), active: current, sort: tab.sort, stop: tab.stop) }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -340,18 +365,6 @@ final class PaneViewController: NSViewController {
         refreshChrome()
         showBody()
         if tab.listing == nil && !tab.loading { loadCurrent() }
-        delegate?.paneDidNavigate(self)
-    }
-
-    /// 작업 공간을 떠날 때 기억해 둘 탭 (경로와 지금 탭)
-    var tabPaths: (paths: [String], active: Int) { (tabs.map(\.path), current) }
-
-    /// 작업 공간을 바꿀 때: 그 공간의 탭으로 바꾼다
-    func replaceTabs(_ paths: [String], active: Int) {
-        tabs = (paths.isEmpty ? [NSHomeDirectory()] : paths).map { PaneTab(path: $0) }
-        current = min(max(0, active), tabs.count - 1)
-        refreshChrome()
-        loadCurrent()
         delegate?.paneDidNavigate(self)
     }
 
@@ -660,6 +673,7 @@ final class PaneViewController: NSViewController {
         refreshChrome()
         showBody()
         if popover == nil { focus() }
+        delegate?.paneDidChangeLook(self)
     }
 
     func stepStop(_ d: Int) {
@@ -688,6 +702,7 @@ final class PaneViewController: NSViewController {
         tab.sort = s
         tab.listing?.resort(s)
         showBody()
+        delegate?.paneDidChangeLook(self)
     }
 
     // ── 지금 칸 ──

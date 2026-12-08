@@ -361,7 +361,7 @@ final class SidebarViewController: NSViewController {
 
     @objc private func showWorkspaceMenu() {
         let menu = NSMenu()
-        let list = workspaces.isEmpty ? [WorkspaceInfo(name: "기본", color: "", pins: [], tabs: [], activeTab: 0)] : workspaces
+        let list = workspaces.isEmpty ? [WorkspaceInfo(name: "기본", color: "", pins: [])] : workspaces
         for (i, w) in list.enumerated() {
             let item = NSMenuItem(title: w.name, action: #selector(pickWorkspace(_:)), keyEquivalent: i < 9 ? "\(i + 1)" : "")
             item.keyEquivalentModifierMask = .control

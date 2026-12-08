@@ -23,6 +23,13 @@ enum PaneLayout: Int, CaseIterable {
         }
     }
 
+    /// 저장 형식의 화면 나누기 번호 (Rust ui::Layout::ALL): 0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸
+    var saved: UInt8 { UInt8(rawValue - 1) }
+
+    init(saved: UInt8) {
+        self = PaneLayout(rawValue: Int(saved) + 1) ?? .one
+    }
+
     var symbol: String {
         switch self {
         case .one: "rectangle"
@@ -47,6 +54,9 @@ final class PanesController: NSViewController, PaneDelegate {
     private(set) var layout: PaneLayout = .one
     private(set) var activeIndex = 0
     var onChange: (() -> Void)?
+    /// 저장할 화면이 바뀌었다 (탭·폴더·칸·정렬·보기·숨김)
+    var onScreenChange: (() -> Void)?
+    private(set) var showHidden = false
     private let host = NSView()
     /// 모든 칸의 모든 탭이 연 폴더를 감시한다 (숨은 탭은 바뀌었다고만 적어 두고, 고를 때 다시 읽는다)
     private(set) lazy var watch: FolderWatch? = FolderWatch { [weak self] dir in
@@ -75,17 +85,61 @@ final class PanesController: NSViewController, PaneDelegate {
         view = root
     }
 
-    func start(paths: [String], active: Int) {
-        let p = makePane(paths: paths, active: active)
-        panes = [p]
+    /// 저장할 지금 화면 (접어 둔 칸도 든다)
+    var screen: ScreenState { ScreenState(layout: layout, active: activeIndex, showHidden: showHidden, panes: panes.map(\.screen)) }
+
+    /// 그 화면으로 연다 (시작할 때, 작업 공간을 바꿀 때). nil이면 홈 한 칸. 숨김 항목 보기는 keepHidden이면 지금 것을 둔다 (작업 공간과 상관없다)
+    func show(_ state: ScreenState?, keepHidden: Bool = false) {
+        for p in panes {
+            p.view.removeFromSuperview()
+            p.removeFromParent()
+        }
+        if !keepHidden { showHidden = state?.showHidden ?? false }
+        layout = state?.layout ?? .one
+        panes = (state?.panes ?? []).map { s in
+            let kept = Self.usable(s.tabs, active: s.active)
+            return makePane(paths: kept.paths, active: kept.active, sort: s.sort, stop: s.stop)
+        }
+        if panes.isEmpty { panes = [makePane(paths: [NSHomeDirectory()])] }
+        // 적힌 칸이 화면 나누기보다 적으면 첫 칸의 폴더로 채운다
+        while panes.count < layout.count { panes.append(makePane(paths: [panes[0].tab.path])) }
+        activeIndex = min(max(0, state?.active ?? 0), layout.count - 1)
         rebuild()
-        setActive(0)
+        setActive(activeIndex)
+        syncWatch()
     }
 
-    private func makePane(paths: [String], active: Int = 0) -> PaneViewController {
-        let p = PaneViewController(paths: paths, active: active)
+    /// 저장된 탭 경로 가운데 지금 열 수 있는 것과, 그에 맞춘 지금 탭 번호. 없어진 폴더는 뺀다 (다 없으면 홈).
+    /// Windows의 '내 PC'는 디스크 목록으로, 시작 화면은 홈으로 연다. 압축 파일 안은 그 압축 파일이 있으면 둔다
+    static func usable(_ paths: [String], active: Int) -> (paths: [String], active: Int) {
+        var kept: [String] = []
+        var at = 0
+        for (i, p) in paths.enumerated() {
+            var path: String?
+            if p == "::computer" {
+                path = "/Volumes"
+            } else if p == "::start" {
+                path = NSHomeDirectory()
+            } else if p.hasPrefix("/") {
+                var dir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: p, isDirectory: &dir), dir.boolValue {
+                    path = p
+                } else if let archive = Archive.of(p), FileManager.default.fileExists(atPath: archive) {
+                    path = p
+                }
+            }
+            if i == active { at = kept.count }
+            if let path { kept.append(path) }
+        }
+        if kept.isEmpty { return ([NSHomeDirectory()], 0) }
+        return (kept, min(at, kept.count - 1))
+    }
+
+    private func makePane(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list) -> PaneViewController {
+        let p = PaneViewController(paths: paths, active: active, sort: sort, stop: stop)
         p.delegate = self
         p.watch = watch
+        p.showHidden = showHidden
         addChild(p)
         return p
     }
@@ -94,11 +148,12 @@ final class PanesController: NSViewController, PaneDelegate {
         guard l != layout else { return }
         layout = l
         // 칸이 모자라면 지금 칸의 폴더로 새 칸을 만든다. 남는 칸은 버리지 않고 다시 늘릴 때 쓴다
-        while panes.count < l.count { panes.append(makePane(paths: [active.tab.path])) }
+        while panes.count < l.count { panes.append(makePane(paths: [active.tab.path], sort: active.tab.sort, stop: active.tab.stop)) }
         if activeIndex >= l.count { activeIndex = 0 }
         rebuild()
         setActive(activeIndex)
         active.focus()
+        syncWatch()
     }
 
     /// 다음·이전 칸 (끝에서 처음으로 돈다). 칸이 하나면 false
@@ -175,6 +230,7 @@ final class PanesController: NSViewController, PaneDelegate {
             p.isActive = k == i
         }
         onChange?()
+        onScreenChange?()
     }
 
     func paneDidActivate(_ pane: PaneViewController) {
@@ -184,7 +240,10 @@ final class PanesController: NSViewController, PaneDelegate {
     func paneDidNavigate(_ pane: PaneViewController) {
         syncWatch()
         if pane === active { onChange?() }
+        onScreenChange?()
     }
+
+    func paneDidChangeLook(_ pane: PaneViewController) { onScreenChange?() }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
 
@@ -198,10 +257,12 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func setShowHidden(_ on: Bool) {
+        showHidden = on
         for p in panes {
             p.showHidden = on
             p.reload()
         }
+        onScreenChange?()
     }
 }
 
@@ -216,11 +277,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private weak var forwardItem: NSToolbarItem?
     private weak var layoutItem: NSMenuToolbarItem?
     let search = SearchController()
+    /// 작업 공간 목록 (앱이 켜 있는 동안 하나). 화면이 바뀌면 지금 공간에 적어 저장한다
+    let store = WorkspaceStore()
     private var workspaces: [WorkspaceInfo] = []
     private var currentWorkspace = 0
-    private(set) var showHidden = false
+    var showHidden: Bool { panes.showHidden }
+    /// 파일에 저장할지 (그림 찍기는 사용자의 설정을 읽기만 한다)
+    private let persists: Bool
+    private var saveTimer: Timer?
+    /// 저장하지 못했다고 이미 알렸다 (화면이 바뀔 때마다 되풀이해 알리지 않는다)
+    private var saveFailed = false
 
-    init() {
+    init(persists: Bool = true) {
+        self.persists = persists
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
@@ -264,14 +333,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
-        let ws = Core.workspaces()
-        workspaces = ws.list
-        currentWorkspace = ws.current
-        let first = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace] : nil
         _ = panes.view
-        panes.start(paths: Self.usable(first?.tabs ?? []), active: first?.activeTab ?? 0)
-        sidebar.setWorkspaces(workspaces, current: currentWorkspace)
-        sidebar.reload(pins: first?.pins ?? [], favorites: Core.favorites())
+        panes.show(store.screen(store.current))
+        // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
+        store.follow(panes.screen)
+        syncWorkspaces()
+        panes.onScreenChange = { [weak self] in self?.screenChanged() }
         win.setFrameAutosaveName("sakadu.main")
         if !win.setFrameUsingName("sakadu.main") { win.center() }
         syncChrome()
@@ -282,14 +349,45 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 작업 공간에 저장된 탭 경로 가운데 맥에서 열 수 있는 것 (Windows 경로, 시작 화면 따위는 홈으로)
-    static func usable(_ paths: [String]) -> [String] {
-        paths.map { p in
-            if p == "::computer" { return "/Volumes" }
-            var dir: ObjCBool = false
-            return p.hasPrefix("/") && FileManager.default.fileExists(atPath: p, isDirectory: &dir) && dir.boolValue ? p : NSHomeDirectory()
+    // ── 작업 공간 저장 ──
+
+    /// 작업 공간 목록이 바뀌었다: 사이드바의 작업 공간 메뉴와 고정한 곳을 맞춘다
+    private func syncWorkspaces() {
+        workspaces = store.list
+        currentWorkspace = store.current
+        sidebar.setWorkspaces(workspaces, current: currentWorkspace)
+        sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
+    }
+
+    /// 화면이 바뀌었다: 지금 공간에 적고, 잇따른 변화를 잠깐 모아 한 번에 저장한다
+    private func screenChanged() {
+        store.follow(panes.screen)
+        guard persists else { return }
+        saveTimer?.invalidate()
+        saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveNow() }
         }
     }
+
+    /// 화면이 바뀐 뒤 저장하기까지 모으는 시간
+    static var saveDelay = 1.0
+
+    /// 지금 화면을 지금 공간에 적고 파일에 저장한다 (끌 때, 작업 공간을 바꿀 때, 모아 둔 변화를 쓸 때)
+    func saveNow() {
+        saveTimer?.invalidate()
+        saveTimer = nil
+        store.follow(panes.screen)
+        guard persists else { return }
+        if let why = store.save() {
+            if !saveFailed { panes.active.toast.show("화면을 저장하지 못했어요: \(why)", sticky: true) }
+            saveFailed = true
+        } else {
+            saveFailed = false
+        }
+    }
+
+    /// 확인용: 저장을 기다리는 중인지
+    var debugSavePending: Bool { saveTimer != nil }
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
@@ -332,20 +430,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
     }
 
+    /// 공간 i로 바꾼다: 떠나는 공간에 지금 화면을 적어 두고, 고른 공간의 화면(칸 나누기·칸·탭)을 연다.
+    /// 숨김 항목 보기는 작업 공간과 상관없어 그대로 둔다 (예전 시제품·Windows와 같다)
     func switchWorkspace(_ i: Int) {
-        guard workspaces.indices.contains(i), i != currentWorkspace else { return }
-        // 떠나는 공간의 탭을 기억한다 (앱이 켜 있는 동안만. 파일에 저장하는 것은 작업 공간 저장에서)
-        if workspaces.indices.contains(currentWorkspace) {
-            let kept = panes.active.tabPaths
-            workspaces[currentWorkspace].tabs = kept.paths
-            workspaces[currentWorkspace].activeTab = kept.active
-        }
-        currentWorkspace = i
-        let w = workspaces[i]
-        sidebar.setWorkspaces(workspaces, current: i)
-        sidebar.reload(pins: w.pins, favorites: Core.favorites())
-        panes.active.replaceTabs(Self.usable(w.tabs), active: w.activeTab)
+        store.follow(panes.screen)
+        guard store.switchTo(i) else { return }
+        openCurrentWorkspace()
+    }
+
+    /// 지금 공간에 적힌 화면을 열고 저장한다 (공간을 바꾸거나 만들거나 지운 뒤)
+    private func openCurrentWorkspace() {
+        panes.onScreenChange = nil
+        panes.show(store.screen(store.current), keepHidden: true)
+        panes.onScreenChange = { [weak self] in self?.screenChanged() }
+        syncWorkspaces()
         syncChrome()
+        panes.active.focus()
+        saveNow()
     }
 
     // ── 찾기 ──
@@ -372,10 +473,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     var workspaceNames: [(String, String)] { workspaces.map { ($0.name, $0.color) } }
 
-    /// 확인용: 작업 공간이 하나뿐일 때 시험용 공간을 잠시 더하고 뺀다 (파일에는 쓰지 않는다)
-    func debugAddWorkspace() { workspaces.append(WorkspaceInfo(name: "시험", color: "", pins: [], tabs: [NSHomeDirectory()], activeTab: 0)) }
-    func debugRemoveLastWorkspace() { if workspaces.count > 1 && currentWorkspace < workspaces.count - 1 { workspaces.removeLast() } }
     var currentWorkspaceIndex: Int { currentWorkspace }
+
+    /// 확인용: 시험용 공간을 지금 화면으로 하나 더하고(지금 공간은 그대로) 뺀다
+    func debugAddWorkspace() {
+        store.follow(panes.screen)
+        let here = store.current
+        store.add(title: "시험")
+        _ = store.switchTo(here)
+        syncWorkspaces()
+    }
+    func debugRemoveLastWorkspace() {
+        if store.count > 1 && store.current < store.count - 1 { store.remove(store.count - 1) }
+        syncWorkspaces()
+    }
 
     // ── 도구 막대 ──
 
@@ -549,10 +660,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func zoomIn(_ sender: Any?) { panes.active.stepStop(1) }
     @objc func zoomOut(_ sender: Any?) { panes.active.stepStop(-1) }
 
-    @objc func toggleHidden(_ sender: Any?) {
-        showHidden.toggle()
-        panes.setShowHidden(showHidden)
-    }
+    @objc func toggleHidden(_ sender: Any?) { panes.setShowHidden(!showHidden) }
 
     @objc func pickWorkspace(_ sender: NSMenuItem) { switchWorkspace(sender.tag) }
 
