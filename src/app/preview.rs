@@ -11,6 +11,8 @@
 //! 처리기는 한 번에 하나라서, 훑어보기가 처리기를 쓰는 동안 이 창의 처리기는 내려 둔다.
 //! 훑어보기의 PDF는 처리기 대신 사카두가 모든 쪽을 직접 그려 스크롤로 본다 (Windows.Data.Pdf, 보이는 쪽만 thumbs.rs에서).
 //! 훑어보기의 동영상·소리는 바로 튼다 (Media Foundation, media.rs).
+//! 훑어보기의 Word·PowerPoint는 옆의 도우미(sakadu-office.exe, office.rs)가 그린 쪽을 PDF처럼 늘어놓는다.
+//! 도우미가 없거나 읽지 못한 문서는 처리기로 본다.
 
 use super::*;
 use crate::thumbs::Request;
@@ -198,7 +200,7 @@ impl Preview {
         if self.source.is_some() { self.source_modified } else { t.modified }
     }
 
-    /// 쪽 크기를 읽은 PDF면 쪽 수 (훑어보기 머리에 적는다)
+    /// 쪽 크기를 읽은 PDF·Office 문서면 쪽 수 (훑어보기 머리에 적는다)
     pub(super) fn pdf_page_count(&self) -> Option<usize> {
         match &self.content {
             Content::Pdf(v) => Some(v.pages.len()),
@@ -303,6 +305,22 @@ fn spawn_pdf_pages(hwnd: HWND, seq: u64, path: String) {
     std::thread::spawn(move || {
         let pages = crate::thumbs::pdf_pages(&path);
         post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::PdfPages { seq, pages }));
+    });
+}
+
+/// Office 문서의 쪽마다의 크기를 도우미에게 뒤에서 받는다. 읽지 못하면 처리기가 있으면 처리기로, 없으면 셸 썸네일로.
+/// Office 문서 꼴(zip, 암호를 건 문서는 OLE 복합 파일)이 아니면 처리기에도 넘기지 않는다: 워드 처리기는 그런 파일에서 멈춘 채로 있다
+fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
+    let owner = shell::SendHwnd(hwnd);
+    std::thread::spawn(move || {
+        let pages = crate::office::pages(&path);
+        let clsid = clsid.filter(|_| pages.is_none() && crate::office::looks_like_office(&path));
+        let msg = match (pages, clsid) {
+            (Some(pages), _) => PreviewMsg::PdfPages { seq, pages: Some(pages) },
+            (None, Some(clsid)) => PreviewMsg::Zone { seq, clsid, internet: crate::origin::from_internet(&path) },
+            (None, None) => PreviewMsg::PdfPages { seq, pages: None },
+        };
+        post(owner.get(), WM_APP_PREVIEW, Box::new(msg));
     });
 }
 
@@ -767,6 +785,10 @@ impl App {
         } else if s == Spot::Quick && media::is_media_ext(e) {
             // 훑어보기의 동영상·소리는 바로 튼다 (열지 못하면 on_media가 셸 썸네일로 넘긴다)
             Content::Media(media::Player::start(hwnd, pv.seq, path, media))
+        } else if s == Spot::Quick && crate::office::is_office_ext(e) && crate::office::available() && t.size <= crate::office::SIZE_MAX {
+            // 훑어보기의 Word·PowerPoint는 도우미가 쪽마다 그린다. 쪽 크기부터 읽는다 (읽지 못하면 처리기로)
+            spawn_office_pages(hwnd, pv.seq, path, handler_for(e));
+            Content::Waiting
         } else if let Some(clsid) = handler_for(e) {
             spawn_zone(hwnd, pv.seq, path, clsid);
             Content::Waiting

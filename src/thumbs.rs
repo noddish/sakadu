@@ -86,6 +86,8 @@ fn worker() {
             }
         };
         let made = match req.page {
+            // 훑어보기의 Word·PowerPoint 쪽은 Office 도우미가 그린다 (office.rs)
+            Some(page) if crate::office::is_office_ext(&ext_lower(&req.path)) => crate::office::page_image(&req.path, req.px, page),
             Some(page) => pdf_page_image(&req.path, req.px, page),
             None => render(&req.path, req.px, req.only_thumb),
         };
@@ -463,10 +465,10 @@ pub(crate) fn run_hidden(cmd: &mut std::process::Command, timeout: std::time::Du
 }
 
 /// 닫으면 안의 프로세스를 모두 끝내는 작업 개체 (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
-struct KillJob(windows::Win32::Foundation::HANDLE);
+pub(crate) struct KillJob(windows::Win32::Foundation::HANDLE);
 
 impl KillJob {
-    fn around(child: &std::process::Child) -> Option<KillJob> {
+    pub(crate) fn around(child: &std::process::Child) -> Option<KillJob> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
         unsafe {

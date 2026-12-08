@@ -204,6 +204,10 @@ impl App {
         q.hover = QuickHit::None;
         q.pressed = QuickHit::None;
         crate::diag::log(|| format!("quick: open {}", target.name));
+        // 이 폴더에 Word·PowerPoint 문서가 있으면 Office 도우미를 미리 띄운다: 시스템 글꼴을 읽는 1–2초를 옮겨 다니는 사이에 끝내 둔다
+        if self.panes[self.active].tab().entries.iter().any(|e| crate::office::is_office_ext(&e.ext_lower())) {
+            crate::office::warm_up();
+        }
         // 처음 열 때는 기다리지 않고 바로 읽는다 (↑↓로 옮겨 갈 때만 잠깐 기다린다)
         self.retarget(Spot::Quick, Some(target));
         self.start_preview_at(Spot::Quick);
@@ -572,7 +576,8 @@ impl App {
                 sub.push(format!("{iw} × {ih}"));
             }
             if let Some(n) = pv.pdf_page_count() {
-                sub.push(format!("{n}쪽"));
+                let slides = crate::office::is_slide_ext(&super::preview::ext_of(&target.name));
+                sub.push(if slides { format!("{n}장") } else { format!("{n}쪽") });
             }
             if let Some(st) = pv.player().map(|p| p.state()).filter(|st| st.duration > 0.0) {
                 sub.push(media::clock(st.duration));

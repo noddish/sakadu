@@ -1,0 +1,31 @@
+# 훑어보기에서 Word·PowerPoint 문서를 직접 그리는 도우미 (sakadu-office.exe).
+# Craft(storytold/wordcraft·deckcraft, MIT OR Apache-2.0)로 문서를 읽어 쪽마다 그림을 만든다.
+# 큰 의존성을 본체 빌드와 떼어 두려고 따로 된 작업 공간이다: 본체(sakadu.exe)는 이 파일이 옆에 있을 때만 쓴다
+[package]
+name = "sakadu-office"
+version = "0.13.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "a52704ef34b7f6244b4df9eda80ccbb14260cc6f" }
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "a52704ef34b7f6244b4df9eda80ccbb14260cc6f" }
+wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "a52704ef34b7f6244b4df9eda80ccbb14260cc6f" }
+wordcraft-layout = { git = "https://github.com/storytold/wordcraft", rev = "a52704ef34b7f6244b4df9eda80ccbb14260cc6f" }
+wordcraft-render = { git = "https://github.com/storytold/wordcraft", rev = "a52704ef34b7f6244b4df9eda80ccbb14260cc6f" }
+deckcraft-model = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+deckcraft-fonts = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+deckcraft-pptx = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+deckcraft-format = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+deckcraft-render = { git = "https://github.com/storytold/deckcraft", rev = "e4647a53d26f4dc6aaf29d1a46b3f38b7e325ab3" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# 문서 하나를 읽다 생긴 패닉은 그 요청만 실패로 돌려주고 도우미는 계속 산다 (deckcraft도 그리기 안에서 패닉을 받는다)
+panic = "unwind"
+strip = true
