@@ -878,7 +878,7 @@ impl App {
             return;
         }
         match self.hit(x, y) {
-            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Pin(_))) => self.side_open(s, true),
+            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Pin(_))) => self.side_open(s, true),
             Hit::Tab(p, t) | Hit::TabClose(p, t) => self.close_tab(p, t),
             Hit::Start(..) => {
                 if let Some((p, loc)) = start_target {

@@ -67,6 +67,8 @@ pub struct Look {
     pub side_new_tab: bool,
     /// 사이드바에서 연 폴더가 이미 보이는 칸의 탭에 열려 있으면 새로 열지 않고 그 탭으로 간다
     pub reuse_tab: bool,
+    /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 사용자 폴더 이름("desktop"·"downloads"·…)과 드라이브 루트(C:\) (#96)
+    pub places: Vec<String>,
 }
 
 impl Default for Look {
@@ -81,6 +83,7 @@ impl Default for Look {
             rail: "left".into(),
             side_new_tab: true,
             reuse_tab: true,
+            places: Vec::new(),
         }
     }
 }
@@ -152,6 +155,7 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ntext={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.text, s.look.dates));
     out.push_str(&format!("rail={}\n", s.look.rail));
     out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
+    out.push_str(&format!("places={}\n", s.look.places.join(",")));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -243,6 +247,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "rail" => s.look.rail = crate::ui::rail::RailSide::from_key(value.trim()).key().to_string(),
             "sidenewtab" => s.look.side_new_tab = value != "0",
             "reusetab" => s.look.reuse_tab = value != "0",
+            "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
             "pane" => {
                 let mut p = PaneState { tabs: Vec::new(), active: 0, cols: crate::pane::DEFAULT_COLS, sort_key: 0, sort_desc: false, view: 0 };
                 for part in value.split(';') {
@@ -313,6 +318,7 @@ mod tests {
                 rail: "bottom".into(),
                 side_new_tab: false,
                 reuse_tab: false,
+                places: vec!["desktop".into(), "C:\\".into()],
             },
             panes: vec![
                 PaneState {
@@ -355,6 +361,15 @@ mod tests {
         assert!(s.look.side_new_tab && s.look.reuse_tab);
         let s = parse("sakadu-session 1\nsidenewtab=0\nreusetab=0").unwrap();
         assert!(!s.look.side_new_tab && !s.look.reuse_tab);
+    }
+
+    /// 늘 보일 곳: 예전 파일은 하나도 없이, 빈 줄과 빈 칸은 건너뛴다 (#96)
+    #[test]
+    fn places_are_empty_for_old_files_and_skip_blanks() {
+        assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.places.is_empty());
+        assert!(parse("sakadu-session 1\nplaces=").unwrap().look.places.is_empty());
+        let s = parse("sakadu-session 1\nplaces=downloads,,D:\\ ").unwrap();
+        assert_eq!(s.look.places, vec!["downloads".to_string(), "D:\\".to_string()]);
     }
 
     /// 레일의 자리: 네 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 왼쪽으로 연다

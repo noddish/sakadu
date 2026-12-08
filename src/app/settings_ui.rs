@@ -61,6 +61,8 @@ pub enum Ctl {
     NewTab,
     SideNewTab,
     ReuseTab,
+    /// '모든 공간'에 늘 보일 곳 하나 (place_choices 번호)
+    Place(u8),
     Hidden,
     Preview,
     DefaultFm,
@@ -274,6 +276,15 @@ impl App {
                                     Widget::Toggle(self.look.reuse_tab, Ctl::ReuseTab),
                                 ),
                             ],
+                        },
+                        Card {
+                            header: "모든 공간에 늘 보일 곳".into(),
+                            rows: self
+                                .place_choices()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, (key, name, path))| row(&name, &path, Widget::Toggle(self.place_on(&key), Ctl::Place(i as u8))))
+                                .collect(),
                         },
                         Card {
                             header: "Windows와 함께".into(),
@@ -642,6 +653,16 @@ impl App {
         self.invalidate();
     }
 
+    /// '모든 공간'에 늘 보이게 할 수 있는 곳: (설정 이름, 보일 이름, 경로). 사용자 폴더, 그다음 지금 있는 드라이브 (#96)
+    fn place_choices(&self) -> Vec<(String, String, String)> {
+        let known = self.places.known.iter().map(|(k, d)| (k.to_string(), d.name.clone(), d.path.clone()));
+        known.chain(self.places.drives.iter().map(|d| (d.path.clone(), d.name.clone(), d.path.clone()))).take(u8::MAX as usize).collect()
+    }
+
+    fn place_on(&self, key: &str) -> bool {
+        self.look.places.iter().any(|k| k.eq_ignore_ascii_case(key))
+    }
+
     fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
@@ -652,6 +673,17 @@ impl App {
             }
             Ctl::ReuseTab => {
                 self.look.reuse_tab = !self.look.reuse_tab;
+                self.save_session();
+            }
+            Ctl::Place(n) => {
+                let Some((key, _, _)) = self.place_choices().into_iter().nth(n as usize) else { return };
+                if self.place_on(&key) {
+                    self.look.places.retain(|k| !k.eq_ignore_ascii_case(&key));
+                } else {
+                    self.look.places.push(key);
+                }
+                // 사이드바 줄 수가 바뀐다: 스크롤을 맞춘다
+                self.side_clamp_scroll();
                 self.save_session();
             }
             Ctl::Theme => {

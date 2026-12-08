@@ -12,6 +12,18 @@ use crate::favorites::{self, Favorite, Row, SortBy};
 pub(super) enum TopSel {
     Pin(usize),
     Computer,
+    /// 내 PC 아래에 늘 보이는 곳 (side_places 번호)
+    Place(usize),
+}
+
+impl TopSel {
+    pub(super) fn side(self) -> Side {
+        match self {
+            TopSel::Pin(i) => Side::Pin(i),
+            TopSel::Computer => Side::Computer,
+            TopSel::Place(i) => Side::Place(i),
+        }
+    }
 }
 
 /// 사카두 메뉴 (popup.rs). id 0은 구분선. 고른 id(없으면 0)
@@ -178,18 +190,21 @@ impl App {
             Some(TopSel::Pin(_)) if pins == 0 => Some(TopSel::Computer),
             Some(TopSel::Pin(i)) => Some(TopSel::Pin(i.min(pins - 1))),
             Some(TopSel::Computer) => Some(TopSel::Computer),
+            Some(TopSel::Place(_)) if self.side_places().is_empty() => Some(TopSel::Computer),
+            Some(TopSel::Place(i)) => Some(TopSel::Place(i.min(self.side_places().len() - 1))),
             None => self.favs.rows().is_empty().then_some(TopSel::Computer),
         }
+    }
+
+    /// 즐겨찾기 바로 위의 줄: 늘 보이는 곳의 마지막 줄, 없으면 내 PC
+    fn top_last(&self) -> TopSel {
+        self.side_places().len().checked_sub(1).map_or(TopSel::Computer, TopSel::Place)
     }
 
     /// 키보드를 위쪽 줄로 옮기고 그 줄이 보이게 한다
     fn set_top(&mut self, top: TopSel) {
         self.top_sel = Some(top);
-        let side = match top {
-            TopSel::Pin(i) => Side::Pin(i),
-            TopSel::Computer => Side::Computer,
-        };
-        if let Some(r) = self.side_item_rect(side) {
+        if let Some(r) = self.side_item_rect(top.side()) {
             self.side_reveal(r);
         }
         self.invalidate();
@@ -200,6 +215,7 @@ impl App {
         let ctrl = key_down(VK_CONTROL);
         let shift = key_down(VK_SHIFT);
         let pins = self.pins().len();
+        let places = self.side_places().len();
         let first = if pins > 0 { TopSel::Pin(0) } else { TopSel::Computer };
         // 즐겨찾기 쪽으로 넘어간다 (즐겨찾기가 없으면 그대로)
         let to_favs = |a: &mut App, last: bool| {
@@ -232,16 +248,16 @@ impl App {
                 }
             }
             (VK_DOWN, TopSel::Pin(i)) => self.set_top(if i + 1 < pins { TopSel::Pin(i + 1) } else { TopSel::Computer }),
-            (VK_DOWN | VK_NEXT, TopSel::Computer) => to_favs(self, false),
+            (VK_UP, TopSel::Place(0)) => self.set_top(TopSel::Computer),
+            (VK_UP, TopSel::Place(i)) => self.set_top(TopSel::Place(i - 1)),
+            (VK_DOWN, TopSel::Computer) if places > 0 => self.set_top(TopSel::Place(0)),
+            (VK_DOWN, TopSel::Place(i)) if i + 1 < places => self.set_top(TopSel::Place(i + 1)),
+            (VK_DOWN | VK_NEXT, TopSel::Computer | TopSel::Place(_)) => to_favs(self, false),
             (VK_NEXT, TopSel::Pin(_)) => self.set_top(TopSel::Computer),
             (VK_HOME | VK_PRIOR, _) => self.set_top(first),
             (VK_END, _) => to_favs(self, true),
             (VK_RETURN, _) => {
-                let side = match top {
-                    TopSel::Pin(i) => Side::Pin(i),
-                    TopSel::Computer => Side::Computer,
-                };
-                self.side_click_open(side, ctrl);
+                self.side_click_open(top.side(), ctrl);
                 return true;
             }
             (VK_F2, TopSel::Pin(i)) => {
@@ -256,10 +272,10 @@ impl App {
                     self.pending.push(Deferred::PinMenu { index: i, pt });
                 }
             }
-            (_, TopSel::Computer) if menu => {
-                if let Some(r) = self.side_item_rect(Side::Computer) {
+            (_, TopSel::Computer | TopSel::Place(_)) if menu => {
+                if let Some(r) = self.side_item_rect(top.side()) {
                     let pt = self.to_screen(r.l + 24.0, r.b);
-                    self.pending.push(Deferred::SideMenu { side: Side::Computer, pt });
+                    self.pending.push(Deferred::SideMenu { side: top.side(), pt });
                 }
             }
             _ => return self.fav_shared_key(vk),
@@ -791,8 +807,8 @@ impl App {
             VK_ESCAPE | VK_TAB => self.fav_blur(),
             VK_UP if ctrl => self.fav_nudge_at(s, true),
             VK_DOWN if ctrl => self.fav_nudge_at(s, false),
-            // 첫 즐겨찾기 줄에서 위로 가면 그 위의 내 PC, 고정한 곳으로 이어진다
-            VK_UP | VK_PRIOR if s == 0 => self.set_top(TopSel::Computer),
+            // 첫 즐겨찾기 줄에서 위로 가면 그 위의 늘 보이는 곳·내 PC, 고정한 곳으로 이어진다
+            VK_UP | VK_PRIOR if s == 0 => self.set_top(self.top_last()),
             VK_UP => go(self, s.saturating_sub(1)),
             VK_DOWN => go(self, (s + 1).min(n.saturating_sub(1))),
             VK_PRIOR => go(self, s.saturating_sub(page)),
