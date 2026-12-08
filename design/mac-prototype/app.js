@@ -316,7 +316,7 @@ const pStop = (t) => {
   for (let k = 2; k < VSTOPS.length; k++) if (Math.abs(VSTOPS[k].size - t.iconSize) < Math.abs(VSTOPS[best].size - t.iconSize)) best = k;
   return best;
 };
-const viewPopBtn = (t, i) => `<button class="vbtn" data-act="vpop" data-pane="${i}" aria-expanded="${OV.menu?.from === 'vpop' && OV.menu.pane === i}" title="보기: ${VSTOPS[pStop(t)].name} (⌘− ⌘+)" aria-label="보기 방식과 크기" aria-haspopup="dialog" ${t.start ? 'disabled' : ''}>${icon(VIEW_IC[t.view])}</button>`;
+const viewPopBtn = (t, i) => t.start ? '' : `<button class="vbtn" data-act="vpop" data-pane="${i}" aria-expanded="${OV.menu?.from === 'vpop' && OV.menu.pane === i}" title="보기: ${VSTOPS[pStop(t)].name} (⌘− ⌘+)" aria-label="보기 방식과 크기" aria-haspopup="dialog" ${t.start ? 'disabled' : ''}>${icon(VIEW_IC[t.view])}</button>`;
 function vpopInner(t, i) {
   const k = pStop(t);
   const p = k / (VSTOPS.length - 1);
@@ -1261,7 +1261,7 @@ function openExtra() {
   const btn = $('#mbExtra');
   const r = btn.getBoundingClientRect();
   const el = openMenu([], r.right, r.bottom + 4, { cls: 'mextra', from: 'extra' });
-  el.innerHTML = `<label class="search">${icon('search')}<input id="xq" placeholder="어디서든 이름으로 찾기" autocomplete="off" spellcheck="false" aria-label="이름으로 찾기"></label><div id="xres"></div><div class="msep"></div><button class="mi" data-x="open"><span class="chk"></span><span class="lab">사카두 창 보기</span><kbd>⌥Space</kbd></button><button class="mi" data-x="settings"><span class="chk"></span><span class="lab">설정…</span><kbd>⌘,</kbd></button><div class="msep"></div><button class="mi" data-x="quit"><span class="chk"></span><span class="lab">끝내기</span></button>`;
+  el.innerHTML = `<label class="search">${icon('search')}<input id="xq" placeholder="어디서든 이름으로 찾기" autocomplete="off" spellcheck="false" aria-label="이름으로 찾기"></label><div id="xres"></div><div class="msep"></div><button class="mi" data-x="open"><span class="chk"></span><span class="lab">사카두 창 보기</span></button><button class="mi" data-x="settings"><span class="chk"></span><span class="lab">설정…</span><kbd>⌘,</kbd></button><div class="msep"></div><button class="mi" data-x="quit"><span class="chk"></span><span class="lab">끝내기</span></button>`;
   placeFloating(el, r.right, r.bottom + 4, true);
   btn.classList.add('on');
   const q = $('#xq');
@@ -1314,7 +1314,7 @@ function openPalette() {
   closeMenu();
   closePalette();
   const layer = $('#layer');
-  layer.insertAdjacentHTML('beforeend', `<div class="scrim" data-act="palClose"></div><div class="palette" role="dialog" aria-label="명령 메뉴"><div class="pal-in">${icon('search')}<input id="pq" placeholder="어디로 갈까요? 명령도 찾아요 (초성 OK)" autocomplete="off" spellcheck="false" aria-label="명령 메뉴 검색"><kbd>esc</kbd></div><div class="pal-list" id="plist"></div></div>`);
+  layer.insertAdjacentHTML('beforeend', `<div class="scrim" data-act="palClose"></div><div class="palette" role="dialog" aria-label="명령 메뉴"><div class="pal-in">${icon('search')}<input id="pq" placeholder="폴더나 명령 찾기" autocomplete="off" spellcheck="false" aria-label="폴더나 명령 찾기"></div><div class="pal-list" id="plist"></div></div>`);
   OV.palette = { el: layer.lastElementChild, items: [], hot: 0 };
   const inp = $('#pq');
   const draw = () => {
@@ -1398,7 +1398,7 @@ function closeGoto() {
 const SET_TABS = [['general', '일반', 'gear'], ['ws', '작업 공간', 'layers'], ['search', '검색', 'search'], ['look', '모양', 'star'], ['keys', '단축키', 'list']];
 const KEY_TABLE = [
   ['디스크 전체에서 찾기', 'Ctrl+F', '⌘F'], ['어디서든 찾기 (대기 중)', '트레이 단축키', '⌥Space'], ['명령 메뉴', 'Ctrl+K', '⌘K'],
-  ['화면 나누기', 'Ctrl+1 ~ Ctrl+5', '⌥⌘1 ~ ⌥⌘5'], ['보기 방식', '칸 머리 단추', '⌘1 · ⌘2 · ⌘3'], ['다음 칸 / 이전 칸', 'Tab / Shift+Tab', 'Tab / ⇧Tab'],
+  ['화면 나누기', 'Ctrl+1 ~ Ctrl+5', '⌥⌘1 ~ ⌥⌘5'], ['보기 방식', '칸 머리 단추', '⌘1 · ⌘2 · ⌘3'], ['크게 보기 / 작게 보기', '—', '⌘+ / ⌘−'], ['다음 칸 / 이전 칸', 'Tab / Shift+Tab', 'Tab / ⇧Tab'],
   ['새 탭 / 탭 닫기', 'Ctrl+T / Ctrl+W', '⌘T / ⌘W'], ['다음 탭 / 이전 탭', '—', '⌃Tab / ⌃⇧Tab'], ['미리 보기 (맥은 훑어보기)', 'Alt+P', 'Space'],
   ['이 공간에 고정', 'Ctrl+D', '⌃⌘T'], ['작업 공간 바꾸기', '레일', '⌃1 ~ ⌃9'], ['되돌리기', 'Ctrl+Z', '⌘Z'], ['휴지통으로', '탐색기와 같음', '⌘⌫'],
   ['이름 바꾸기', '탐색기와 같음', '↩'], ['열기', '탐색기와 같음', '⌘O · ⌘↓'], ['위 폴더', '탐색기와 같음', '⌘↑'], ['뒤로 / 앞으로', '탐색기와 같음', '⌘[ / ⌘]'],
@@ -1427,8 +1427,7 @@ function setBody(tab) {
   }
   if (tab === 'ws') {
     const rows = S.ws.map((w, k) => `<div class="grow"><span class="ws-tile" style="--ws:${w.color}">${icon(w.glyph)}</span><div class="gl"><b>${esc(w.name)}</b><span>${LAYOUT_NAME[w.layout]} · 고정한 곳 ${w.pinned.length}개</span></div><span class="dim">⌃${k + 1}</span></div>`).join('');
-    return `<div class="set-h">작업 공간</div><div class="box">${rows}</div>
-      <div class="set-h">바꾸는 곳</div><div class="box">${grow('작업 공간을 바꾸는 곳', 'A안: 사이드바 맨 위 메뉴와 메뉴 막대 · B안: 왼쪽 레일', seg('dir', [['a', 'A안 사이드바 메뉴'], ['b', 'B안 레일']], S.dir))}${grow('레일 위치', 'B안에서 써요. 시안에서는 왼쪽만 그려요.', seg('rail', [['left', '왼쪽'], ['right', '오른쪽'], ['top', '위'], ['bottom', '아래']], 'left', ['right', 'top', 'bottom']))}</div>`;
+    return `<div class="set-h">작업 공간</div><div class="box">${rows}</div>`;
   }
   if (tab === 'search') {
     return `<div class="set-h">찾을 곳</div><div class="box">${grow('홈 폴더', '늘 찾아요', icon('check'))}${grow('응용 프로그램', '늘 찾아요', icon('check'))}${grow('SAKADU USB', '꽂혀 있을 때만', sw(S.scope.usb, 'scope.usb'))}${grow('팀 NAS', '연결돼 있을 때만. 이름 목록은 메모리에만 둬요.', sw(S.scope.nas, 'scope.nas'))}</div>
@@ -1438,7 +1437,7 @@ function setBody(tab) {
   if (tab === 'look') {
     const sws = Object.entries(ACCENTS).map(([k, v]) => `<button data-act="setAccent" data-v="${k}" style="--sw:${v || '#0A72EF'}" aria-pressed="${S.accent === k}" aria-label="${k}"></button>`).join('');
     const rowKey = S.dir === 'a' ? (S.roomy ? '28' : '24') : S.dense ? '24' : '28';
-    return `<div class="set-h">모양</div><div class="box">${grow('테마', '시스템을 고르면 macOS 모양 설정을 따라가요', seg('theme', [['system', '시스템'], ['light', '밝게'], ['dark', '어둡게']], S.themeMode))}${grow('강조 색', '선택, 켜진 단추, 포커스에만 써요', `<div class="swatches">${sws}</div>`)}${grow('목록 줄 높이', `지금 보는 ${S.dir === 'a' ? 'A안' : 'B안'}에 적용해요`, seg('rowh', [['24', '촘촘히 24'], ['28', '보통 28']], rowKey))}</div>`;
+    return `<div class="set-h">모양</div><div class="box">${grow('테마', '시스템을 고르면 macOS 모양 설정을 따라가요', seg('theme', [['system', '시스템'], ['light', '밝게'], ['dark', '어둡게']], S.themeMode))}${grow('강조 색', '선택, 켜진 단추, 포커스에만 써요', `<div class="swatches">${sws}</div>`)}${grow('목록 줄 높이', '', seg('rowh', [['24', '촘촘히'], ['28', '넉넉히']], rowKey))}</div>`;
   }
   return `<div class="box"><table class="keys"><thead><tr><th>하는 일</th><th>Windows</th><th>맥</th></tr></thead><tbody>${KEY_TABLE.map((r) => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('')}</tbody></table></div>`;
 }
@@ -1620,8 +1619,7 @@ const ACT = {
     if (k === 'theme') {
       const theme = v === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : v;
       setTheme(theme, v);
-    } else if (k === 'dir') { setDir(v); }
-    else if (k === 'rowh') { if (S.dir === 'a') S.roomy = v === '28'; else S.dense = v === '24'; render(); }
+    } else if (k === 'rowh') { if (S.dir === 'a') S.roomy = v === '28'; else S.dense = v === '24'; render(); }
     else if (k === 'newWin') S.set.newWin = v;
     drawSettings();
   },
