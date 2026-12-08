@@ -75,6 +75,12 @@ nonisolated final class FileDesk: @unchecked Sendable {
         run({ d in Self.withCStrings(paths) { sakadu_desk_paste(d, dir, $0, ids, paths.count, move) } }, done: done)
     }
 
+    /// dir 안의 항목들을 그 폴더에 복제한다 (번호를 붙인 이름으로)
+    @MainActor func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) {
+        let names = items.map(\.name), ids = items.map(\.id)
+        run({ d in Self.withCStrings(names) { sakadu_desk_duplicate(d, dir, $0, ids, names.count) } }, done: done)
+    }
+
     @MainActor func undo(done: @escaping @MainActor (JobOutcome) -> Void) {
         run({ sakadu_desk_undo($0) }, done: done)
     }
@@ -334,6 +340,16 @@ extension PaneViewController {
         FileDesk.shared.trash(in: dir, items: items.map { ($0.name, $0.fileID) }) { [weak self] o in self?.apply(o, in: dir) }
     }
 
+    /// 고른 것을 같은 폴더에 복제한다 (⌘D). 만든 것을 고른다
+    func duplicateSelection() {
+        let items = selectedItems
+        guard !items.isEmpty else { NSSound.beep(); return }
+        if refuseChange() { return }
+        endRename()
+        let dir = tab.path
+        FileDesk.shared.duplicate(in: dir, items: items.map { ($0.name, $0.fileID) }) { [weak self] o in self?.apply(o, in: dir) }
+    }
+
     /// 고른 것을 클립보드에 담는다. 압축 파일 안이면 임시 폴더에 꺼낸 것을 담는다
     func copySelection() {
         let items = selectedItems
@@ -541,6 +557,7 @@ extension PaneViewController {
             menu.addItem(.separator())
             add("이름 바꾸기", #selector(menuRename(_:)), on: canChange && n == 1)
             add("복사하기", #selector(copy(_:)))
+            add("복제", #selector(duplicate(_:)), on: canChange)
             menu.addItem(.separator())
             add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
         } else {
@@ -564,6 +581,7 @@ extension PaneViewController {
 
     @objc func undo(_ sender: Any?) { undoFileOp() }
     @objc func copy(_ sender: Any?) { copySelection() }
+    @objc func duplicate(_ sender: Any?) { duplicateSelection() }
     @objc func paste(_ sender: Any?) { pasteFiles(move: false) }
     @objc func pasteMove(_ sender: Any?) { pasteFiles(move: true) }
 
@@ -574,6 +592,8 @@ extension PaneViewController {
             item.title = FileDesk.shared.undoName.map { "\($0) 실행 취소" } ?? "실행 취소"
             return FileDesk.shared.canUndo
         case #selector(copy(_:)): return !selectedItems.isEmpty
+        // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
+        case #selector(duplicate(_:)): return (canChangeFiles || inArchive) && !selectedItems.isEmpty
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
         case #selector(paste(_:)), #selector(pasteMove(_:)): return (canChangeFiles || inArchive) && FileClipboard.hasFiles
         default: return nil

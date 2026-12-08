@@ -953,6 +953,16 @@ pub unsafe extern "C" fn sakadu_desk_paste(d: *const SakaduDesk, dir: *const c_c
     unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), how))) }
 }
 
+/// dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `names`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_duplicate(d: *const SakaduDesk, dir: *const c_char, names: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.duplicate(str_of(dir)?, pairs(names, ids, n)))) }
+}
+
 /// 가장 나중에 한 작업을 되돌린다
 ///
 /// # Safety

@@ -507,6 +507,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func newFolder(_ sender: Any?) { panes.active.newFolder() }
     @objc func renameSelection(_ sender: Any?) { panes.active.renameSelection() }
     @objc func moveToTrash(_ sender: Any?) { panes.active.trashSelection() }
+    @objc func duplicateSelection(_ sender: Any?) { panes.active.duplicateSelection() }
 
     /// 보기 › 정렬 기준 (아이콘·간단히 보기에는 열 머리가 없다). 같은 기준을 다시 고르면 차례를 뒤집는다 (열 머리와 같다)
     @objc func sortBy(_ sender: NSMenuItem) {
@@ -563,7 +564,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
         case #selector(newFolder(_:)): return p.canChangeFiles || p.inArchive
         case #selector(renameSelection(_:)): return (p.canChangeFiles || p.inArchive) && p.selectedItems.count == 1
-        case #selector(moveToTrash(_:)): return (p.canChangeFiles || p.inArchive) && !p.selectedItems.isEmpty
+        case #selector(moveToTrash(_:)), #selector(duplicateSelection(_:)): return (p.canChangeFiles || p.inArchive) && !p.selectedItems.isEmpty
         case #selector(setViewStop(_:)):
             item.state = p.tab.stop.rawValue == item.tag ? .on : .off
             return true

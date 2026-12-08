@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         file.addItem(.separator())
         add(file, "새 폴더", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
         add(file, "이름 바꾸기", #selector(MainWindowController.renameSelection(_:)), "")
+        add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
         add(file, "탭 닫기", #selector(MainWindowController.closeTabOrWindow(_:)), "w")
@@ -667,6 +668,20 @@ extension SelfTest {
         check("되돌리기: 휴지통에서 다시 꺼냄", await settle { names().contains("앨범 2") })
         p.undo(nil)
         check("되돌리기: 복사본을 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
+
+        let dupItem = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.keyEquivalent == "d" && $0.keyEquivalentModifierMask == .command } }.first
+        p.tab.selection = ["앨범"]
+        p.loadCurrent()
+        _ = await settle { selected() == ["앨범"] }
+        check("복제: 파일 메뉴에 ⌘D, 고른 것이 있으면 켜짐", dupItem?.title == "복제" && dupItem.map { w.validateMenuItem($0) } == true)
+        check("복제: 우클릭 메뉴에도 있음", p.contextMenu(row: p.selectedRows.first)?.items.contains { $0.title == "복제" } == true)
+        if let dupItem { _ = NSApp.sendAction(dupItem.action!, to: w, from: dupItem) }
+        check("복제: 같은 폴더에 번호를 붙여 만들고 고름", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text == "1개를 복제했어요")
+        check("복제: 되돌리기 메뉴 이름", p.validateMenuItem(undoItem) && undoItem.title == "복제 실행 취소")
+        p.undo(nil)
+        check("복제 되돌리기: 복제본만 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
+        p.select(rows: [])
+        check("복제: 고른 것이 없으면 꺼짐", dupItem.map { w.validateMenuItem($0) } == false)
 
         p.go(NSHomeDirectory())
         _ = await settle()
