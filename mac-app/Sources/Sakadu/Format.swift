@@ -38,25 +38,37 @@ enum Fmt {
 
     private static var placeCache: [String: String] = [:]
 
-    /// 폴더 경로를 보일 꼴: 홈 아래는 "~/문서/업무", 그 밖은 "/응용 프로그램"처럼 Finder에 보이는 이름으로 (폴더마다 한 번 묻고 기억한다)
+    /// 경로를 맨 위 폴더부터 나눈다 (경로 막대와 같은 마디): 홈 아래는 홈부터, 바깥 디스크는 그 디스크부터, 나머지는 시동 디스크부터
+    static func crumbPaths(_ path: String) -> [String] {
+        let home = NSHomeDirectory()
+        var base = "/"
+        if path == home || path.hasPrefix(home + "/") {
+            base = home
+        } else if path.hasPrefix("/Volumes/"), let vol = path.split(separator: "/").dropFirst().first {
+            base = "/Volumes/" + vol
+        }
+        var paths = [base]
+        var cur = base
+        let rest = path == base ? "" : String(path.dropFirst(base == "/" ? 1 : base.count + 1))
+        for part in rest.split(separator: "/") {
+            cur = (cur as NSString).appendingPathComponent(String(part))
+            paths.append(cur)
+        }
+        return paths
+    }
+
+    /// 폴더 경로를 보일 꼴 (시안 pathText): "홈 › 문서 › 업무", 바깥은 "Macintosh HD › 응용 프로그램". 폴더마다 한 번 묻고 기억한다
     static func displayPath(_ path: String) -> String {
         if let s = placeCache[path] { return s }
-        let s: String
-        if path == NSHomeDirectory() {
-            s = "~"
-        } else if path == "/" || path.isEmpty {
-            s = "/"
-        } else {
-            let up = displayPath((path as NSString).deletingLastPathComponent)
-            s = (up == "/" ? "" : up) + "/" + displayName(path)
-        }
+        let s = crumbPaths(path).map(displayName).joined(separator: " › ")
         placeCache[path] = s
         return s
     }
 
-    /// Finder에 보이는 이름 (데스크탑, 응용 프로그램 같은 현지화 이름). 디스크에 묻는다: 경로 막대·탭처럼 몇 개만 쓴다
+    /// Finder에 보이는 이름 (데스크탑, 응용 프로그램 같은 현지화 이름). 홈은 계정 이름 대신 "홈" (시안).
+    /// 디스크에 묻는다: 경로 막대·탭처럼 몇 개만 쓴다
     static func displayName(_ path: String) -> String {
-        if path == "/" { return FileManager.default.displayName(atPath: "/") }
+        if path == NSHomeDirectory() { return "홈" }
         return FileManager.default.displayName(atPath: path)
     }
 }

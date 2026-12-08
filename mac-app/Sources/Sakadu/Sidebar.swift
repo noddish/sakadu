@@ -57,7 +57,8 @@ final class SidebarViewController: NSViewController {
         outline.addTableColumn(col)
         outline.outlineTableColumn = col
         outline.headerView = nil
-        outline.style = .sourceList
+        // .sourceList는 구역 머리 위에 13pt를 더 띄운다: 간격은 시안 값(heightOfRow)만 쓰게 plain으로 둔다. 유리 바탕은 분할 창 사이드바가 그린다
+        outline.style = .plain
         outline.rowSizeStyle = .custom
         outline.selectionHighlightStyle = .none
         outline.backgroundColor = .clear
@@ -74,11 +75,12 @@ final class SidebarViewController: NSViewController {
         v.addSubview(switcher)
         v.addSubview(scroll)
         NSLayoutConstraint.activate([
-            switcher.topAnchor.constraint(equalTo: v.safeAreaLayoutGuide.topAnchor, constant: Tok.spXS),
+            // 시안: 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 도구 막대 52 - 4)
+            switcher.topAnchor.constraint(equalTo: v.safeAreaLayoutGuide.topAnchor, constant: Tok.spXS - Tok.spS),
             switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS),
             switcher.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -Tok.spS),
             switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl),
-            scroll.topAnchor.constraint(equalTo: switcher.bottomAnchor, constant: Tok.spXS),
+            scroll.topAnchor.constraint(equalTo: switcher.bottomAnchor),  // 시안 .ws-switch: 아래 여백 없음
             scroll.leadingAnchor.constraint(equalTo: v.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: v.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: v.bottomAnchor),
@@ -109,6 +111,19 @@ final class SidebarViewController: NSViewController {
     }
 
     var isShowingSearch: Bool { searchPanel?.isHidden == false }
+
+    /// 시험용: 줄마다 (윗줄 끝과 이 줄 시작 사이 틈, 구역 머리인가)
+    var debugRowGaps: [(gap: CGFloat, header: Bool)] {
+        (1..<max(1, outline.numberOfRows)).map { r in
+            (outline.rect(ofRow: r).minY - outline.rect(ofRow: r - 1).maxY, outline.item(atRow: r) is Section)
+        }
+    }
+
+    /// 시험용: 작업 공간 메뉴의 창 위에서부터 거리
+    var debugSwitcherTop: CGFloat {
+        guard let h = view.window?.contentView?.frame.height else { return -1 }
+        return h - switcher.convert(switcher.bounds, to: nil).maxY
+    }
 
     // ── 채우기 ──
 

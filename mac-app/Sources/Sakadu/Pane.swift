@@ -426,21 +426,7 @@ final class PaneViewController: NSViewController {
     }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
-        let home = NSHomeDirectory()
-        var base = "/"
-        if path == home || path.hasPrefix(home + "/") {
-            base = home
-        } else if path.hasPrefix("/Volumes/"), let vol = path.split(separator: "/").dropFirst().first {
-            base = "/Volumes/" + vol
-        }
-        var paths = [base]
-        let rest = path == base ? "" : String(path.dropFirst(base == "/" ? 1 : base.count + 1))
-        var cur = base
-        for part in rest.split(separator: "/") {
-            cur = (cur as NSString).appendingPathComponent(String(part))
-            paths.append(cur)
-        }
-        return paths.map { .init(title: Fmt.displayName($0), path: $0, icon: Kinds.fileIcon($0)) }
+        Fmt.crumbPaths(path).map { .init(title: Fmt.displayName($0), path: $0, icon: Kinds.fileIcon($0)) }
     }
 
     // ── 선택 ──

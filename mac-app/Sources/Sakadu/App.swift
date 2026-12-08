@@ -188,6 +188,13 @@ enum SelfTest {
             let home = NSHomeDirectory()
             check("처음 폴더는 홈", p.tab.path == home)
             check("홈을 Rust로 읽음", (p.tab.listing?.count ?? 0) > 0)
+            check("홈은 계정 이름 대신 '홈' (탭·창 제목)", p.tab.title == "홈" && w.window?.title == "홈")
+            check("위치 글은 › 로 잇기 (시안)",
+                  Fmt.displayPath(home + "/Documents") == "홈 › " + Fmt.displayName(home + "/Documents")
+                      && Fmt.displayPath("/Applications") == Fmt.displayName("/") + " › " + Fmt.displayName("/Applications"))
+            let gaps = w.sidebar.debugRowGaps
+            check("사이드바: 구역 사이에 시안에 없는 틈이 없음", gaps.contains { $0.header } && gaps.allSatisfy { $0.gap == 0 })
+            check("사이드바: 작업 공간 메뉴가 신호등 바로 아래", abs(w.sidebar.debugSwitcherTop - 48) < 1)
 
             p.go("/Applications")
             await wait()

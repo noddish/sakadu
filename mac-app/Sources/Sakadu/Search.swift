@@ -159,12 +159,10 @@ final class SearchController {
 
     /// 찾는 곳 (아래 줄): 홈 · 응용 프로그램 · 더한 폴더
     static func scopeText(_ roots: [String]) -> String {
-        let home = NSHomeDirectory()
         var names: [String] = []
         for r in roots {
             let name: String
-            if r == home { name = "홈" }
-            else if r == "/Applications" || r == "/System/Applications" { name = Fmt.displayName("/Applications") }
+            if r == "/Applications" || r == "/System/Applications" { name = Fmt.displayName("/Applications") }
             else if r.hasSuffix("/com~apple~CloudDocs") { name = "iCloud Drive" }
             else { name = Fmt.displayName(r) }
             if !names.contains(name) { names.append(name) }
