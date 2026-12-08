@@ -118,14 +118,21 @@ pub trait EntryArt<G> {
     fn type_name(&mut self, tab: &Tab, e: &Entry) -> String;
 }
 
-/// 칸 테두리 두께와 색: 모든 칸이 같은 옅은 선. 끌어 놓을 대상일 때만 강조 색으로.
-/// 고대비에서는 모든 칸을 2px로 두고 활성 칸만 포커스 색으로 바꿔 두께는 그대로 둔다
+/// 지금 칸 테두리에 섞는 강조 색(공간 색)의 양: 카드 면에서 강조 색 쪽으로. 선택 바탕보다 진하고 강조 색보다는 옅게
+const ACTIVE_BORDER_MIX: f32 = 0.45;
+
+/// 칸 테두리 두께와 색: 칸이 여럿이면 지금 칸에만 강조 색(공간 색)의 옅은 1px 선, 나머지는 같은 옅은 선
+/// (밝은 테마는 선 없음). 끌어 놓을 대상일 때는 강조 색 2px.
+/// 고대비에서는 모든 칸을 2px로 두고 활성 칸만 포커스 색으로 바꿔 두께는 그대로 둔다.
+/// 선은 카드 위에 덧그려서 두께가 달라도 칸 안의 자리는 움직이지 않는다
 fn border(t: &Theme, s: &PaneScene) -> (f32, Color) {
     let dropping = s.drop_on_pane;
-    let border_w = if t.high_contrast || dropping { 2.0 } else if t.dark { 1.0 } else { 0.0 };
+    let current = s.active && s.multi;
+    let border_w = if t.high_contrast || dropping { 2.0 } else if t.dark || current { 1.0 } else { 0.0 };
     let border_c = match () {
         _ if dropping => t.accent,
-        _ if t.high_contrast && s.active && s.multi => t.focus,
+        _ if t.high_contrast && current => t.focus,
+        _ if current && !t.high_contrast => mix(t.pane, t.accent, ACTIVE_BORDER_MIX),
         _ => t.pane_border,
     };
     (border_w, border_c)
@@ -140,8 +147,8 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
     let g = geom(r);
     let (trs, add) = (&s.chips, s.add);
 
-    // 카드: 지금 칸은 흰 면에 진한 그림자로 떠 있고, 다른 칸은 창 바탕 쪽으로 가라앉는다 (색 선이나 테두리 없이 구분).
-    // 칸이 하나뿐이면 옅은 그림자만. 고대비는 테두리로 구분한다 (paint_pane_border)
+    // 카드: 지금 칸은 흰 면에 진한 그림자로 떠 있고, 다른 칸은 창 바탕 쪽으로 가라앉는다.
+    // 칸이 하나뿐이면 옅은 그림자만. 지금 칸의 옅은 강조 색 테두리와 고대비의 테두리는 paint_pane_border가 그린다
     let sunk = multi && !active && !t.high_contrast;
     if active && multi && !t.high_contrast {
         soft_shadow(gfx, r, RADIUS, SHADOW_M.0, SHADOW_M.1, t.dark);
@@ -971,5 +978,36 @@ mod tests {
         };
         assert_eq!(card(true), (t.pane.r, t.pane.g, t.pane.b));
         assert_ne!(card(false), card(true));
+    }
+
+    /// 칸이 여럿일 때 지금 칸에만 강조 색(공간 색)의 옅은 1px 테두리가 생긴다: 강조 색을 따르지만 강조 색보다 옅다.
+    /// 다른 칸과 하나뿐인 칸은 전과 같고, 끌어 놓을 칸은 강조 색 2px, 고대비는 2px에 포커스 색이다
+    #[test]
+    fn only_the_current_pane_gets_a_soft_accent_border() {
+        let p = tabs(0);
+        let r = R::new(0.0, 0.0, 800.0, 600.0);
+        let of = |t: &Theme, active: bool, multi: bool, dropping: bool| {
+            let mut s = scene(&p, r, Vec::new());
+            (s.active, s.multi, s.drop_on_pane) = (active, multi, dropping);
+            border(t, &s)
+        };
+        for base in [Theme::LIGHT, Theme::DARK] {
+            let plain = if base.dark { 1.0 } else { 0.0 };
+            let (w, c) = of(&base, true, true, false);
+            assert_eq!(w, 1.0);
+            assert_eq!(c, mix(base.pane, base.accent, ACTIVE_BORDER_MIX));
+            assert!(c != base.accent && c != base.pane_border && c != base.pane);
+            assert_eq!(of(&base, false, true, false), (plain, base.pane_border), "other panes");
+            assert_eq!(of(&base, true, false, false), (plain, base.pane_border), "a single pane");
+            assert_eq!(of(&base, true, true, true), (2.0, base.accent), "drop target");
+            // 공간 색을 바꾸면 테두리도 따라간다
+            let mut orange = base;
+            orange.accent = Color { r: 0.85, g: 0.45, b: 0.1, a: 1.0 };
+            assert_ne!(of(&orange, true, true, false).1, c);
+        }
+        let mut hc = Theme::DARK;
+        hc.high_contrast = true;
+        assert_eq!(of(&hc, true, true, false), (2.0, hc.focus));
+        assert_eq!(of(&hc, false, true, false), (2.0, hc.pane_border));
     }
 }
