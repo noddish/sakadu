@@ -103,7 +103,9 @@ html[data-theme='dark'] .window { box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.
   display: flex; align-items: center; gap: var(--sp-s); flex: none;
   width: 200px; transition: width 0.18s ease;
 }
-.search.open { width: 280px; }
+.search.open { width: 280px; animation: search-in 0.18s ease-out; }
+@keyframes search-in { from { width: var(--ctrl); } }
+@media (prefers-reduced-motion: reduce) { .search.open { animation: none; } }
 .search input { flex: 1; min-width: 0; border: 0; background: none; padding: 0; height: 100%; }
 .search input::placeholder { color: var(--c-dim); }
 .search .clear { color: var(--c-dim); display: grid; place-items: center; width: var(--icon); height: var(--icon); }

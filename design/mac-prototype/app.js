@@ -442,7 +442,8 @@ function toolbar() {
   const navFwd = `<button data-act="fwd" title="앞으로 (⌘])" aria-label="앞으로" ${t.fwd.length ? '' : 'disabled'}>${icon('chevR')}</button>`;
   const layoutBtn = `<div class="group"><button data-act="layoutMenu" title="화면 나누기 (⌥⌘1~5)" aria-label="화면 나누기" aria-haspopup="menu" aria-expanded="false">${icon(LAYOUT_ICON[W().layout])}</button></div>`;
   // 미리 보기 단추·미리 보기 창은 두지 않음: 훑어보기(Space)를 쓴다 (2026-12-08)
-  const search = `<label class="search ${S.search.open ? 'open' : ''}">${icon('search')}<input id="q" type="text" placeholder="이름으로 찾기" value="${esc(S.search.q)}" autocomplete="off" spellcheck="false" aria-label="디스크 전체에서 이름으로 찾기 (⌘F)">${S.search.q ? `<button class="clear" data-act="searchClear" aria-label="지우기">${icon('x', 's')}</button>` : ''}</label>`;
+  // 찾기: 평소엔 돋보기 아이콘만. 누르거나 ⌘F면 그 자리에서 입력 칸이 펼쳐지고, 비운 채로 벗어나면 다시 접힌다 (2026-12-08)
+  const search = !S.search.open ? `<div class="group"><button data-act="searchOpen" title="찾기 (⌘F)" aria-label="디스크 전체에서 찾기">${icon('search')}</button></div>` : `<label class="search open">${icon('search')}<input id="q" type="text" placeholder="이름으로 찾기" value="${esc(S.search.q)}" autocomplete="off" spellcheck="false" aria-label="디스크 전체에서 이름으로 찾기 (⌘F)">${S.search.q ? `<button class="clear" data-act="searchClear" aria-label="지우기">${icon('x', 's')}</button>` : ''}</label>`;
   const lead = S.sidebar ? '' : `${traffic()}<div class="group"><button data-act="toggleSidebar" title="사이드바 보기 (⌃⌘S)" aria-label="사이드바 보기">${icon('sidebar')}</button></div>`;
   if (S.dir === 'a') {
     const title = t.start ? '새 탭' : n ? displayName(n) : '';
@@ -568,7 +569,8 @@ function openSearch() {
   const wasHidden = !S.sidebar;
   S.search.open = true;
   if (wasHidden) S.sidebar = true;
-  if (wasHidden || !$('#win .results')) render();
+  if (wasHidden) render();
+  else { renderToolbar(); if (!$('#win .results')) renderSidebar(); }
   const q = $('#q');
   if (q) { q.focus(); q.select(); }
 }
@@ -1569,6 +1571,7 @@ const ACT = {
   toggleSidebar: () => runCmd('toggleSidebar'),
   searchClear: () => { S.search.q = ''; runSearch(); render(); $('#q')?.focus(); },
   searchClose: closeSearch,
+  searchOpen: () => openSearch(),
   open: (el) => openPath(el.dataset.path),
   openHit: (el) => openHit(+el.dataset.i),
   crumb: (el) => { W().active = +el.dataset.pane; openPath(el.dataset.path, +el.dataset.pane); },
@@ -1770,6 +1773,7 @@ document.addEventListener('focusin', (e) => {
   }
 });
 document.addEventListener('focusout', (e) => {
+  if (e.target.id === 'q' && e.target.isConnected) setTimeout(() => { const q = $('#q'); if (S.search.open && !S.search.q && q && document.activeElement !== q && !OV.menu) closeSearch(); }, 0);
   if (e.target.classList?.contains('rename') && S.renaming) setTimeout(() => { if (S.renaming) commitRename(e.target); }, 0);
 });
 
@@ -1979,7 +1983,7 @@ function toggleSpec(tab) {
 }
 
 const FEATURES = [
-  { name: '바로 찾기', win: 'Ctrl+F, 왼쪽 결과 패널', mac: '<em>⌘F</em> 도구 막대 검색 칸. 결과는 사이드바 자리에 남아요', demo: () => { openSearch(); const q = $('#q'); q.value = '제주'; q.dispatchEvent(new Event('input', { bubbles: true })); } },
+  { name: '바로 찾기', win: 'Ctrl+F, 왼쪽 결과 패널', mac: '<em>⌘F</em> 또는 도구 막대 돋보기. 그 자리에서 칸이 펼쳐지고, 결과는 사이드바 자리에 남아요', demo: () => { openSearch(); const q = $('#q'); q.value = '제주'; q.dispatchEvent(new Event('input', { bubbles: true })); } },
   { name: '대기 중 찾기', win: '트레이 + 단축키', mac: '<em>메뉴 막대 아이콘</em>, 창을 닫아도 <em>⌥Space</em>', demo: () => openExtra() },
   { name: '화면 나누기', win: 'Ctrl+1~5', mac: '<em>⌥⌘1~5</em>, 보기 메뉴 › 화면 나누기', demo: () => runCmd('layout4') },
   { name: '칸마다 탭, 탭 끌어 옮기기', win: 'Ctrl+T·W, 끌기', mac: '<em>⌘T·⌘W</em>, <em>⌃Tab</em>, 탭을 끌어 순서·칸 옮기기', demo: () => runCmd('newTab') },
@@ -2049,6 +2053,7 @@ function renderSpec() {
         ['선택', '진한 파랑 + 흰 글자'],
         ['칸', '가는 선으로 나눔'],
         ['단추', '아이콘만. 올리면 둥근 바탕 + 이름표, 켜져 있으면 바탕 유지'],
+        ['찾기', '돋보기 아이콘. 누르거나 ⌘F면 그 자리에서 칸이 펼쳐짐'],
         ['파일 줄', '24'],
         ['탭', '이어진 탭 (고른 탭이 아래 내용과 붙음)'],
         ['보기 방식', '칸 아래 단추 → 누르면 조절바 (간단히 → 목록 → 아이콘 작게 → 크게)'],
