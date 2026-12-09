@@ -338,6 +338,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         panes.onVisit = { [weak self] path in self?.store.noteRecent(path) }
         commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
         commands.onClose = { [weak self] in self?.panes.active.focus() }
+        commands.onRun = { [weak self] item, place in self?.runCommand(item, place) }
         search.currentFolder = { [weak self] in
             guard let p = self?.panes.active, !p.inArchive else { return nil }
             return p.tab.path
@@ -638,6 +639,67 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             all.append(CommandItem(group: .workspace, symbol: "square.stack", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
         }
         return CommandList.pick(all, typed: text)
+    }
+
+    /// 명령 메뉴에서 고른 줄을 연다. place: 지금 칸(Return), 옆 칸(⌥Return), 새 탭(⌘Return)
+    func runCommand(_ item: CommandItem, _ place: CommandOpen) {
+        switch item.kind {
+        case .tab(let pi, let ti):
+            guard panes.panes.indices.contains(pi) else { return }
+            let p = panes.panes[pi]
+            panes.paneDidActivate(p)
+            p.selectTab(ti)
+            p.focus()
+        case .place(let path, _):
+            openPlace(path, place)
+        case .recent(let path):
+            // 없어진 폴더는 최근 위치에서도 뺀다
+            if !FileManager.default.fileExists(atPath: path) { store.forgetRecent(path) }
+            openPlace(path, place)
+        case .goPath(let text):
+            // 공유 주소(smb:// 따위)는 맥이 연결해서 연다
+            if text.contains("://") {
+                if let url = URL(string: text) ?? text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) { openURL(url) }
+                return
+            }
+            openPlace(((text as NSString).expandingTildeInPath as NSString).standardizingPath, place)
+        case .workspace(let i):
+            switchWorkspace(i)
+        case .command, .searchDisk:
+            break
+        }
+    }
+
+    /// 맥에 주소를 맡겨 연다 (시험은 가짜로 바꾼다)
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// 그 경로를 칸에서 연다: 폴더는 들어가고, 파일(앱 같은 패키지 포함)은 그 폴더에서 고른다. 없으면 알린다
+    private func openPlace(_ path: String, _ place: CommandOpen) {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else {
+            panes.active.toast.show("‘\(Fmt.displayPath(path))’을(를) 찾을 수 없어요", sticky: true)
+            return
+        }
+        let folder = dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased())
+        let parent = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+        // 옆 칸: 칸이 하나뿐이면 새 탭으로
+        var target = panes.active
+        var asTab = place == .newTab
+        if place == .other {
+            if panes.panes.count > 1 {
+                target = panes.panes[(panes.activeIndex + 1) % panes.panes.count]
+                panes.paneDidActivate(target)
+            } else {
+                asTab = true
+            }
+        }
+        if asTab { target.newTab(path: folder ? path : parent) }
+        if folder {
+            if !asTab { target.go(path) }
+        } else {
+            target.go(parent, select: name)
+        }
+        target.focus()
     }
 
     // ── 찾기 ──

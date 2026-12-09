@@ -1238,6 +1238,73 @@ extension SelfTest {
         w.showCommands(nil)
         w.commands.view?.debugClickOutside()
         check("명령 메뉴: 판 밖을 누르면 닫힘", !w.commands.isOpen)
+
+        // 가기: 줄을 골라 Return (⌥Return 옆 칸, ⌘Return 새 탭)
+        func pick(_ typed: String, _ place: CommandOpen = .here, where ok: (CommandItem) -> Bool = { _ in true }) async -> Bool {
+            if !w.commands.isOpen { w.showCommands(nil) }
+            guard let v = w.commands.view else { return false }
+            v.debugType(typed)
+            var tries = 0
+            while let hot = v.debugHot, !ok(hot), tries < 40 {
+                v.debugPress(#selector(NSResponder.moveDown(_:)))
+                tries += 1
+            }
+            guard let hot = v.debugHot, ok(hot) else { w.commands.close(); return false }
+            v.debugRun(place)
+            await wait(0.4)
+            return !w.commands.isOpen
+        }
+        func isFavorite(_ i: CommandItem) -> Bool { i.group == .favorite }
+        let layoutBefore = w.panes.layout
+        let tabsBefore = p.tabs.count
+        let went = await pick("APPL", where: isFavorite)
+        check("명령 메뉴: 즐겨찾기로 감 (Return은 지금 칸의 지금 탭)", went && p.tab.path == "/Applications" && p.tabs.count == tabsBefore)
+        let typedPath = await pick("/usr/lib")
+        check("명령 메뉴: 친 경로로 감", typedPath && p.tab.path == "/usr/lib")
+        let home = await pick("~")
+        check("명령 메뉴: ~는 홈", home && p.tab.path == NSHomeDirectory())
+        let file = await pick("/usr/bin/true")
+        check("명령 메뉴: 파일 경로는 그 폴더에서 고름", file && p.tab.path == "/usr/bin" && p.selectedItems.map(\.name) == ["true"])
+        let missing = await pick("/없는/곳")
+        check("명령 메뉴: 없는 경로는 알림", missing && p.tab.path == "/usr/bin" && p.toast.text.contains("찾을 수 없어요"))
+        p.toast.hide()
+        var urls: [URL] = []
+        w.openURL = { urls.append($0) }
+        let share = await pick("smb://nas.local/share")
+        check("명령 메뉴: 공유 주소는 맥에 맡김", share && urls.map(\.absoluteString) == ["smb://nas.local/share"])
+        let recent = await pick("lib", where: { $0.group == .recent })
+        check("명령 메뉴: 최근 위치로 감", recent && p.tab.path == "/usr/lib")
+
+        // 두 칸: 열린 탭으로 가기, 옆 칸에서 열기
+        let two = NSMenuItem()
+        two.tag = PaneLayout.twoH.rawValue
+        w.setLayout(two)
+        await wait(0.5)
+        let other = await pick("APPL", .other, where: isFavorite)
+        check("명령 메뉴: ⌥Return은 옆 칸에서 열고 그 칸으로", other && w.panes.activeIndex == 1 && w.panes.active.tab.path == "/Applications" && p.tab.path == "/usr/lib")
+        let tab = await pick("lib", where: { if case .tab = $0.kind { return true } else { return false } })
+        check("명령 메뉴: 열린 탭을 고르면 그 칸의 그 탭으로", tab && w.panes.activeIndex == 0 && w.panes.active === p)
+        let one = NSMenuItem()
+        one.tag = PaneLayout.one.rawValue
+        w.setLayout(one)
+        await wait(0.5)
+        let before = p.tabs.count
+        let newTab = await pick("APPL", .newTab, where: isFavorite)
+        check("명령 메뉴: ⌘Return은 새 탭", newTab && p.tabs.count == before + 1 && p.tab.path == "/Applications")
+        p.closeTab(p.current)
+        await wait(0.3)
+
+        // 다른 작업 공간으로
+        w.debugAddWorkspace()
+        let spaces = w.workspaceNames.count, here = w.currentWorkspaceIndex
+        let space = await pick("", where: { if case .workspace = $0.kind { return true } else { return false } })
+        check("명령 메뉴: 다른 작업 공간으로 바꿈 (지금 공간은 줄에 없음)", space && spaces == 2 && w.currentWorkspaceIndex != here)
+        w.switchWorkspace(here)
+        w.debugRemoveLastWorkspace()
+        let back = NSMenuItem()
+        back.tag = layoutBefore.rawValue
+        w.setLayout(back)
+        await wait(0.3)
     }
 
     /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다
