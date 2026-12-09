@@ -200,15 +200,18 @@ impl App {
         if self.workspaces.current == Some(i) || i >= self.workspaces.list.len() {
             return;
         }
-        let _stage = crate::stall::stage("작업 공간 바꾸기");
+        // 멈춤 기록(slow.txt)에 어느 걸음에서 멈췄는지 남게 걸음마다 이름을 바꾼다
+        let _stage = crate::stall::stage("작업 공간 바꾸기: 떠나는 공간 저장");
         self.save_workspaces();
         let leaving = self.workspaces.current;
         self.workspaces.current = Some(i);
+        crate::stall::step("작업 공간 바꾸기: 색·테마");
         self.reset_side_scroll();
         self.apply_space_color();
         let state = self.workspaces.list[i].state.clone();
         let kept = self.ws_panes.remove(&i);
         let mut left = self.apply_screen(&state, kept);
+        crate::stall::step("작업 공간 바꾸기: 떠난 공간 정리");
         if let Some(o) = leaving {
             // 칸마다 보이던 탭의 목록만 남긴다 (돌아오면 바로 보이게). 뒤 탭은 고른 것·스크롤만 적어 두고 목록을 놓는다:
             // 뒤 탭은 고를 때 어차피 다시 읽으므로(after_tab_switch) 목록을 들고 있을 까닭이 없다
@@ -220,6 +223,7 @@ impl App {
             }
             self.ws_panes.insert(o, left);
         }
+        crate::stall::step("작업 공간 바꾸기: 마무리 저장");
         self.save_workspaces();
         self.save_session();
     }
@@ -331,6 +335,7 @@ impl App {
     /// kept는 이 공간을 떠날 때 메모리에 둔 칸·탭: 있으면 그 목록·선택·스크롤을 바로 보이고 뒤에서 새로 읽는다.
     /// 바꾸기 전의 칸·탭을 돌려준다 (떠나는 공간에 두도록)
     fn apply_screen(&mut self, s: &session::Session, kept: Option<Vec<Pane>>) -> Vec<Pane> {
+        crate::stall::step("작업 공간 바꾸기: 열린 것 닫기");
         if self.edit_mode != EditMode::None {
             self.cancel_edit();
         }
@@ -342,6 +347,7 @@ impl App {
         self.close_peek();
         self.drag = Drag::None;
         self.start_keys = false;
+        crate::stall::step("작업 공간 바꾸기: 칸·탭 바꾸기");
         let left: Vec<Pane> = self
             .panes
             .iter_mut()
@@ -373,6 +379,7 @@ impl App {
         self.split = (s.split.0.clamp(0.15, 0.85), s.split.1.clamp(0.15, 0.85));
         self.active = s.active.min(self.layout.count() - 1);
         self.stale = [false; 4];
+        crate::stall::step("작업 공간 바꾸기: 사이드 패널");
         // 사이드 패널: 검색 패널이면 검색어와 범위까지
         self.side_w = s.side_w.clamp(session::SIDE_W_RANGE.0, session::SIDE_W_RANGE.1);
         match Panel::from_key(&s.side) {
@@ -386,23 +393,29 @@ impl App {
                 self.pal_here = s.scope_here;
             }
         }
+        crate::stall::step("작업 공간 바꾸기: 미리 보기");
         // 미리 보기: 켜고 끄기, 고정한 파일
         if s.preview != self.preview.is_some() {
             self.toggle_preview();
         }
         self.preview_restore_pin(s.pin.as_deref(), s.pin_id);
+        crate::stall::step("작업 공간 바꾸기: 목록 읽기 시작");
         for p in 0..self.layout.count() {
             self.load(p, restored);
         }
+        crate::stall::step("작업 공간 바꾸기: 폴더 감시");
         self.sync_watches();
+        crate::stall::step("작업 공간 바꾸기: 입력 상자");
         let filter = self.panes[self.active].tab().filter.clone();
         self.set_filter_edit_text(&filter);
         for p in 0..self.layout.count() {
             self.clamp_scroll(p);
         }
         self.layout_edits();
+        crate::stall::step("작업 공간 바꾸기: 창 제목");
         self.update_title();
         self.refresh_hover();
+        crate::stall::step("작업 공간 바꾸기: 키보드 자리");
         self.focus();
         self.invalidate();
         left
