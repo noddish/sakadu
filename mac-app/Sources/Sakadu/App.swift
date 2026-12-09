@@ -1144,9 +1144,18 @@ extension SelfTest {
     /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다
     static func searchChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let demo = makeDemoFolder("selftest")
-        defer { try? FileManager.default.removeItem(atPath: demo) }
+        // 읽을 권한이 없는 폴더 하나 (끝나면 권한을 돌려놓고 지운다)
+        let locked = demo + "/잠김"
+        try? FileManager.default.createDirectory(atPath: locked, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
+            try? FileManager.default.removeItem(atPath: demo)
+        }
         let s = w.search
         s.roots = [demo]
+        var opened: [URL] = []
+        s.openURL = { opened.append($0) }
         w.find(nil)
         await wait(0.3)
         check("⌘F: 결과 자리가 사이드바에 열림", w.sidebar.isShowingSearch && s.box.expanded && s.box.isEditing)
@@ -1166,6 +1175,10 @@ extension SelfTest {
 
         await type("보고 2026")
         check("찾는 곳이 머리 줄에 있음", s.panel.debugScopeInHead)
+        check("읽지 못한 폴더를 아래 줄에 알림", s.index?.denied == [locked] && s.panel.debugDenied == "‘잠김’ 폴더를 읽지 못했어요" && s.panel.debugDeniedFits)
+        check("여럿이면 첫 이름과 수", SearchPanel.deniedText(["/a/문서", "/a/사진", "/b"]) == "‘문서’ 등 3곳을 읽지 못했어요" && SearchPanel.deniedText([]).isEmpty)
+        s.panel.debugPressDenied()
+        check("알림을 누르면 맥 설정의 '파일 및 폴더'를 엶", opened == [SearchController.privacyURL])
         check("치는 대로 찾음 (나뉜 꼴로 저장된 한글)", s.panel.debugNames == ["2026 주간보고.xlsx"] && s.panel.debugHead == "결과 1개")
         let marks = SearchIndex.marks(query: "보고 2026", name: "2026 주간보고.xlsx")
         check("맞은 곳을 굵게 (2026, 보고)", marks == [NSRange(location: 0, length: 4), NSRange(location: 7, length: 2)])

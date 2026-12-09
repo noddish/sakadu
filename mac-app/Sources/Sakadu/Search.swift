@@ -17,6 +17,10 @@ final class SearchController {
     var onShow: ((Bool) -> Void)?
     /// 시험·창 그림: 홈 대신 훑을 폴더 (러너의 홈을 훑으면 권한 창이 뜬다)
     var roots: [String] = []
+    /// 맥의 설정을 여는 길 (시험은 가짜로 바꾼다)
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// 맥 설정의 '파일 및 폴더' (접근을 거절한 폴더를 다시 허용하는 곳. 예전 시제품과 같은 주소)
+    static let privacyURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
     /// 지금 칸의 폴더 (창이 준다). 압축 파일 안처럼 디스크의 폴더가 아니면 nil
     var currentFolder: (() -> String?)?
     /// 지금 폴더 아래에서만 찾는다 (⌥⌘F, 머리 줄의 찾는 곳을 눌러 바꾼다). 닫으면 풀린다
@@ -39,6 +43,7 @@ final class SearchController {
         box.onEditing = { [weak self] _ in self?.panel.restyleRows() }
         panel.onClose = { [weak self] in self?.close() }
         panel.onScope = { [weak self] in self?.toggleNarrow() }
+        panel.onDenied = { [weak self] in self?.openURL(Self.privacyURL) }
         panel.onClick = { [weak self] i, twice in
             guard let self else { return }
             hot = i
@@ -73,7 +78,7 @@ final class SearchController {
         }
         index = idx
         refreshScope()
-        panel.status = idx.status
+        showStatus()
         if roots.isEmpty { SearchIndex.remember() }
     }
 
@@ -181,16 +186,23 @@ final class SearchController {
         let keep = same ? result.flatMap { old in old.hits.indices.contains(hot) ? old.hits[hot] : nil } : nil
         result = r
         hot = keep.flatMap { k in r.hits.firstIndex(of: k) } ?? 0
-        panel.status = index?.status ?? SearchStatus()
+        showStatus()
         panel.show(query: text, result: r, ready: panel.status.ready, hot: hot)
     }
 
     /// 색인이 바뀌었다 (훑는 중이면 0.25초마다): 상태를 고치고 같은 검색어로 다시 찾는다
     private func indexChanged() {
-        guard let idx = index else { return }
-        panel.status = idx.status
+        guard index != nil else { return }
+        showStatus()
         guard isOpen else { return }
         ask()
+    }
+
+    /// 색인의 상태를 결과 자리에 보인다. 읽지 못한 폴더가 있으면 그 목록도 (수가 바뀔 때만 다시 읽는다)
+    private func showStatus() {
+        let st = index?.status ?? SearchStatus()
+        if st.denied != panel.denied.count { panel.denied = st.denied > 0 ? (index?.denied ?? []) : [] }
+        panel.status = st
     }
 
     private func move(_ d: Int) {
@@ -372,6 +384,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var isEmphasized: (() -> Bool)?
     /// 찾는 곳을 눌렀다 (전체 ↔ 지금 폴더)
     var onScope: (() -> Void)?
+    /// 읽지 못한 폴더 줄을 눌렀다 (맥의 설정을 연다)
+    var onDenied: (() -> Void)?
+    /// 권한이 없어 읽지 못한 폴더들: 다 훑은 뒤 아래 줄에 조용히 알린다
+    var denied: [String] = [] { didSet { refreshFoot() } }
     var scope = "" { didSet { restyleScope() } }
     /// 지금 폴더로 좁혔다: 찾는 곳을 본문 색으로 보이고, 빈 검색어의 머리 글이 바뀐다
     var narrowed = false { didSet { restyleScope() } }
@@ -398,6 +414,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let foot = NSView()
     private let scopeLabel = NSButton(title: "", target: nil, action: nil)
     private var note: String?
+    private let deniedButton = NSButton(title: "", target: nil, action: nil)
     private let timeLabel = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
     static let rowH = Tok.head
@@ -458,7 +475,17 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         spinner.isDisplayedWhenStopped = false
         spinner.setAccessibilityLabel("이름을 모으는 중")
 
-        for v in [head, closeButton, scroll, help, foot, line, scopeLabel, timeLabel, spinner] as [NSView] {
+        deniedButton.isBordered = false
+        deniedButton.setButtonType(.momentaryChange)
+        deniedButton.focusRingType = .none
+        deniedButton.refusesFirstResponder = true
+        deniedButton.lineBreakMode = .byTruncatingTail
+        deniedButton.target = self
+        deniedButton.action = #selector(deniedClicked)
+        deniedButton.isHidden = true
+        deniedButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        for v in [head, closeButton, scroll, help, foot, line, scopeLabel, timeLabel, spinner, deniedButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
         }
         addSubview(head)
@@ -471,6 +498,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         addSubview(scopeLabel)
         foot.addSubview(timeLabel)
         foot.addSubview(spinner)
+        foot.addSubview(deniedButton)
         NSLayoutConstraint.activate([
             closeButton.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spS),
@@ -502,6 +530,9 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             spinner.centerYAnchor.constraint(equalTo: timeLabel.centerYAnchor),
             spinner.trailingAnchor.constraint(equalTo: timeLabel.leadingAnchor, constant: -Tok.spXS),
             spinner.leadingAnchor.constraint(greaterThanOrEqualTo: foot.leadingAnchor, constant: Tok.spL),
+            deniedButton.leadingAnchor.constraint(equalTo: foot.leadingAnchor, constant: Tok.spL),
+            deniedButton.centerYAnchor.constraint(equalTo: timeLabel.centerYAnchor),
+            deniedButton.trailingAnchor.constraint(lessThanOrEqualTo: spinner.leadingAnchor, constant: -Tok.spS),
         ])
     }
 
@@ -510,6 +541,14 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     @objc private func closeClicked() { onClose?() }
     @objc private func scopeClicked() { onScope?() }
+    @objc private func deniedClicked() { onDenied?() }
+
+    /// 읽지 못한 폴더를 알리는 말: 하나면 그 이름, 여럿이면 첫 이름과 수
+    static func deniedText(_ folders: [String]) -> String {
+        guard let first = folders.first else { return "" }
+        let name = Fmt.displayName(first)
+        return folders.count == 1 ? "‘\(name)’ 폴더를 읽지 못했어요" : "‘\(name)’ 등 \(folders.count)곳을 읽지 못했어요"
+    }
 
     private func restyleScope() {
         scopeLabel.attributedTitle = NSAttributedString(string: scope, attributes: TypeStyle.small.attrs(narrowed ? Pal.text : Pal.dim, truncate: .byTruncatingTail))
@@ -548,6 +587,15 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private func refreshFoot() {
         if status.ready { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
+        // 다 훑은 뒤에만 알린다: 훑는 동안은 맥이 접근을 묻는 중일 수 있다
+        let text = status.ready ? Self.deniedText(denied) : ""
+        deniedButton.isHidden = text.isEmpty
+        if !text.isEmpty {
+            deniedButton.attributedTitle = NSAttributedString(string: text, attributes: TypeStyle.small.attrs(Pal.dim, truncate: .byTruncatingTail))
+            deniedButton.toolTip = denied.map { Fmt.displayPath($0) }.joined(separator: "\n") + "\n누르면 맥의 설정에서 접근을 허용할 수 있어요"
+            deniedButton.setAccessibilityLabel(text)
+            deniedButton.setAccessibilityHelp("누르면 맥 설정의 파일 및 폴더를 열어요")
+        }
         let showTime = status.ready && !hits.isEmpty
         timeLabel.stringValue = showTime ? (micros < 1000 ? "1ms 안" : "\(Int((Double(micros) / 1000).rounded()))ms") : ""
     }
@@ -618,6 +666,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugScopeInHead: Bool { layoutSubtreeIfNeeded(); return !scope.isEmpty && abs(scopeLabel.frame.midY - head.frame.midY) < 4 }
     var debugNote: String? { note }
     func debugPressScope() { scopeLabel.performClick(nil) }
+    /// 확인용: 아래 줄의 읽지 못한 폴더 알림 (안 보이면 nil)
+    var debugDenied: String? { deniedButton.isHidden ? nil : deniedButton.attributedTitle.string }
+    var debugDeniedFits: Bool { layoutSubtreeIfNeeded(); return deniedButton.frame.minX >= Tok.spL - 1 && deniedButton.frame.maxX <= foot.bounds.maxX - Tok.spL + 1 }
+    func debugPressDenied() { deniedButton.performClick(nil) }
 }
 
 /// 결과 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄, 두 번 누르면 연다
