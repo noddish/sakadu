@@ -290,6 +290,7 @@ impl App {
                 // lparam 1: 훑어보기 창이 숨었다
                 crate::WM_APP_MEDIA if lp.0 == 1 => self.quick_hidden(),
                 crate::WM_APP_MEDIA => self.on_media(wp.0 as u64),
+                crate::WM_APP_REFOCUS => self.focus(),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + 4).contains(&m) => {
                     shell::ack_notify(wp, lp);
                     let p = (m - WM_APP_NOTIFY) as usize;
