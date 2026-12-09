@@ -635,6 +635,35 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     /// 확인용: 사이드바를 설정 파일대로 다시 채운다
     func debugReloadSidebar() { syncWorkspaces() }
 
+    // ── 작업 공간 색·순서 (설정 창) ──
+
+    /// i번 공간의 색을 고르고 저장한다 (빈 글자면 강조 색을 따른다). 바꿨으면 true
+    @discardableResult
+    func setWorkspaceColor(_ i: Int, _ color: String) -> Bool {
+        guard store.setColor(i, to: color) else { return false }
+        syncWorkspaces()
+        saveNow()
+        return true
+    }
+
+    /// 공간 from을 자리 to로 옮기고 저장한다 (to는 옮긴 뒤의 자리. ⌃1~⌃9가 이 순서를 따른다). 옮겼으면 true
+    @discardableResult
+    func moveWorkspace(_ from: Int, to: Int) -> Bool {
+        sidebar.endWorkspaceRename(commit: true)
+        store.follow(panes.screen)
+        guard store.move(from, to: to) else { return false }
+        syncWorkspaces()
+        saveNow()
+        return true
+    }
+
+    /// 설정 창이 작업 공간을 읽고 고치는 길
+    var workspaceDesk: WorkspaceDesk {
+        WorkspaceDesk(list: { [weak self] in self?.workspaces ?? [] }, current: { [weak self] in self?.currentWorkspace ?? 0 },
+                      setColor: { [weak self] i, c in self?.setWorkspaceColor(i, c) ?? false },
+                      move: { [weak self] a, b in self?.moveWorkspace(a, to: b) ?? false })
+    }
+
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
 
     /// 지금 화면으로 새 공간을 만들어 그리로 옮기고, 이름을 바로 고칠 수 있게 한다 (이름은 지금 폴더 이름, 겹치면 번호가 붙는다)

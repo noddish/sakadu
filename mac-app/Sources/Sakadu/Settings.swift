@@ -25,6 +25,24 @@ struct SearchPlaces {
     }
 }
 
+/// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
+struct WorkspaceDesk {
+    var list: () -> [WorkspaceInfo]
+    var current: () -> Int
+    /// i번 공간의 색 (빈 글자면 강조 색을 따른다)
+    var setColor: (Int, String) -> Bool
+    /// 공간 from을 자리 to로 (to는 옮긴 뒤의 자리)
+    var move: (Int, Int) -> Bool
+
+    static let none = WorkspaceDesk(list: { [] }, current: { 0 }, setColor: { _, _ in false }, move: { _, _ in false })
+
+    /// 고를 수 있는 색과 그 이름 (순서는 공용 코드). 맨 앞은 강조 색 따르기
+    static var colors: [(key: String, name: String)] {
+        let names = ["blue": "파랑", "purple": "보라", "orange": "주황", "green": "초록", "pink": "분홍", "teal": "청록"]
+        return [("", "강조 색")] + WorkspaceStore.colorChoices.map { ($0, names[$0] ?? $0) }
+    }
+}
+
 /// 설정 창의 값. 읽고 쓰는 길은 밖에서 준다 (앱은 search.txt, 시험은 가짜)
 @MainActor final class SettingsModel: ObservableObject {
     /// 앱을 켤 때 파일 이름을 미리 모아 둘지 (찾기 색인)
@@ -67,8 +85,36 @@ struct SearchPlaces {
     private let places: SearchPlaces
     /// 찾을 곳이 바뀌었다 (찾기가 이름을 다시 모은다)
     private let onPlaces: () -> Void
+    /// 작업 공간들 (순서대로)과 지금 공간
+    @Published private(set) var spaces: [WorkspaceInfo] = []
+    @Published private(set) var currentSpace = 0
+    private let desk: WorkspaceDesk
 
-    init(indexAtStartup: Bool, save: @escaping (Bool) -> Bool, onChange: @escaping (Bool) -> Void, places: SearchPlaces, onPlaces: @escaping () -> Void) {
+    /// 작업 공간 목록을 다시 읽는다 (창 쪽에서 만들거나 지우거나 이름을 바꿨을 때도 부른다)
+    func refreshSpaces() {
+        spaces = desk.list()
+        currentSpace = desk.current()
+    }
+
+    func setColor(_ i: Int, _ color: String) {
+        if desk.setColor(i, color) { refreshSpaces() }
+    }
+
+    /// 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리)
+    func moveSpace(_ from: Int, to: Int) {
+        guard spaces.indices.contains(from), spaces.indices.contains(to), from != to else { return }
+        if desk.move(from, to) { refreshSpaces() }
+    }
+
+    /// 목록에서 끌어 놓았다 (SwiftUI의 onMove: 놓을 자리는 옮기기 전의 줄 사이 번호)
+    func dropSpaces(_ from: IndexSet, before gap: Int) {
+        guard let i = from.first else { return }
+        moveSpace(i, to: gap > i ? gap - 1 : gap)
+    }
+
+    init(indexAtStartup: Bool, save: @escaping (Bool) -> Bool, onChange: @escaping (Bool) -> Void, places: SearchPlaces, onPlaces: @escaping () -> Void,
+         spaces desk: WorkspaceDesk = .none) {
+        self.desk = desk
         self.indexAtStartup = indexAtStartup
         self.save = save
         self.onChange = onChange
@@ -76,6 +122,7 @@ struct SearchPlaces {
         self.onPlaces = onPlaces
         icloud = places.icloud()
         folders = places.folders()
+        refreshSpaces()
     }
 
     /// 폴더 더하기…: 고르게 하고 넣는다
@@ -112,6 +159,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            if !model.spaces.isEmpty { spacesSection }
             Section {
                 Toggle("앱을 켤 때 파일 이름 모아 두기", isOn: $model.indexAtStartup)
             } header: {
@@ -170,6 +218,59 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension SettingsView {
+    /// 작업 공간: 줄을 끌어 순서를 바꾸고, 색 점을 눌러 색을 고른다
+    var spacesSection: some View {
+        Section {
+            ForEach(Array(model.spaces.enumerated()), id: \.element.name) { i, space in
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(WorkspaceDesk.colors, id: \.key) { choice in
+                            Button {
+                                model.setColor(i, choice.key)
+                            } label: {
+                                Label {
+                                    Text(choice.name)
+                                } icon: {
+                                    Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(choice.key), side: 14))
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("색 고르기")
+                    .accessibilityLabel("\(space.name) 색")
+                    Text(space.name)
+                    Spacer()
+                    if i == model.currentSpace {
+                        Image(systemName: "checkmark")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("지금 작업 공간")
+                    }
+                }
+                .contextMenu {
+                    Button("위로 옮기기") { model.moveSpace(i, to: i - 1) }.disabled(i == 0)
+                    Button("아래로 옮기기") { model.moveSpace(i, to: i + 1) }.disabled(i == model.spaces.count - 1)
+                }
+                .accessibilityAction(named: "위로 옮기기") { model.moveSpace(i, to: i - 1) }
+                .accessibilityAction(named: "아래로 옮기기") { model.moveSpace(i, to: i + 1) }
+            }
+            .onMove { model.dropSpaces($0, before: $1) }
+        } header: {
+            Text("작업 공간")
+        } footer: {
+            Text("줄을 끌어 순서를 바꿔요. ⌃1부터 ⌃9까지가 이 순서를 따라요.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

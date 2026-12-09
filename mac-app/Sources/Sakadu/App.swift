@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.onWorkspacesChange = { [weak self, weak w] in
             guard let self, let w else { return }
             fillWorkspaceMenu(w.workspaceNames)
+            settings.model?.refreshSpaces()
         }
         w.showWindow(nil)
         NSApp.activate()
@@ -177,7 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.show {
             SettingsModel(indexAtStartup: SearchIndex.wanted, save: { SearchIndex.setWanted($0) },
                           onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) },
-                          places: .disk, onPlaces: { [weak self] in self?.main?.search.placesChanged() })
+                          places: .disk, onPlaces: { [weak self] in self?.main?.search.placesChanged() },
+                          spaces: main?.workspaceDesk ?? .none)
         }
     }
 
@@ -483,6 +485,7 @@ enum SelfTest {
             await cardChecks(w, check: check, wait: wait)
             await sessionChecks(w, check: check, wait: wait)
             await splitChecks(w, check: check, wait: wait)
+            await spaceSettingsChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -649,6 +652,59 @@ extension SelfTest {
 
     /// 끌 때 저장하고 켤 때 복원하기 (임시 설정 폴더에서만: 사용자의 설정 파일은 건드리지 않는다)
     @MainActor
+    /// 설정 창의 작업 공간: 색 고르기와 순서 바꾸기 (임시 설정 폴더의 작업 공간으로 본다). 끝나면 만든 공간을 지운다
+    static func spaceSettingsChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        guard let app = NSApp.delegate as? AppDelegate else { return check("설정의 작업 공간: 준비", false) }
+        let config = configFolder
+        func fileText() -> String { (try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "" }
+        func names() -> [String] { w.workspaceNames.map(\.0) }
+        w.newWorkspace(nil)
+        await wait(0.3)
+        w.sidebar.debugCommitRename("정산")
+        check("설정의 작업 공간: 준비 (기본, 정산)", names() == ["기본", "정산"] && w.currentWorkspaceIndex == 1)
+        check("설정의 작업 공간: 고를 색은 공용 코드의 여섯에 '강조 색'", WorkspaceDesk.colors.map(\.key) == ["", "blue", "purple", "orange", "green", "pink", "teal"])
+        let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
+                                  places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
+                                  onPlaces: {}, spaces: w.workspaceDesk)
+        app.settings.show { model }
+        check("설정의 작업 공간: 목록과 지금 공간을 보임", model.spaces.map(\.name) == names() && model.currentSpace == 1)
+        let colorBefore = w.workspaceNames[1].1
+        model.setColor(1, colorBefore == "green" ? "pink" : "green")
+        let picked = colorBefore == "green" ? "pink" : "green"
+        check("색 고르기: 설정·사이드바·파일에 남음", model.spaces[1].color == picked && w.workspaceNames[1].1 == picked && fileText().contains("wscolor=\(picked)"))
+        model.setColor(1, "red")
+        check("색 고르기: 없는 색은 받지 않음", model.spaces[1].color == picked)
+        model.setColor(1, "")
+        check("색 고르기: '강조 색'은 색을 비움", w.workspaceNames[1].1.isEmpty)
+        model.setColor(1, picked)
+
+        model.moveSpace(1, to: 0)
+        check("순서 바꾸기: 옮기면 지금 공간은 같은 공간을 따라감", names() == ["정산", "기본"] && w.currentWorkspaceIndex == 0 && model.spaces.map(\.name) == names() && model.currentSpace == 0)
+        check("순서 바꾸기: 사이드바 메뉴와 ⌃숫자가 그 순서", Array(w.sidebar.workspaceMenu().items.prefix(2)).map { "\($0.title)\($0.keyEquivalent)" } == ["정산1", "기본2"])
+        check("순서 바꾸기: 파일에도 그 순서", (fileText().range(of: "workspace=정산")?.lowerBound ?? fileText().endIndex) < (fileText().range(of: "workspace=기본")?.lowerBound ?? fileText().startIndex))
+        let again = MainWindowController(persists: false)
+        await wait(0.4)
+        check("순서 바꾸기·색: 다시 켜도 그대로", again.workspaceNames.map(\.0) == names() && again.workspaceNames.map(\.1) == w.workspaceNames.map(\.1) && again.currentWorkspaceIndex == 0)
+        again.window?.close()
+        model.dropSpaces(IndexSet(integer: 0), before: 2)
+        check("순서 바꾸기: 끌어서 맨 아래로", names() == ["기본", "정산"] && w.currentWorkspaceIndex == 1)
+        model.dropSpaces(IndexSet(integer: 1), before: 2)
+        model.moveSpace(1, to: 5)
+        check("순서 바꾸기: 제자리와 없는 자리는 그대로", names() == ["기본", "정산"])
+        // 창 쪽에서 바꾼 것도 설정 창에 따라온다
+        w.renameWorkspace(nil)
+        w.sidebar.debugCommitRename("월말")
+        check("설정의 작업 공간: 창에서 고친 이름이 따라옴", model.spaces.map(\.name) == ["기본", "월말"])
+        let ask = w.confirmDelete
+        w.confirmDelete = { _ in true }
+        w.deleteWorkspace(nil)
+        w.confirmDelete = ask
+        await wait(0.3)
+        check("설정의 작업 공간: 지우면 목록에서도 빠짐", model.spaces.map(\.name) == ["기본"] && names() == ["기본"])
+        app.settings.close()
+        app.settings.forget()
+    }
+
     /// 칸 사이 나눔 자리: 끌면 저장되고, 다시 켜면 그 자리로 온다. 칸들을 새로 만들므로(화면 열기) 칸을 쥐고 있는 다른 시험 사이에 넣지 않는다
     static func splitChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         func near(_ a: [CGFloat], _ b: [CGFloat]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 0.01 } }
