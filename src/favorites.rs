@@ -41,6 +41,9 @@ pub enum SortBy {
     Path,
 }
 
+/// 새로 만든 그룹의 이름 (만들자마자 이름을 고치게 한다. Windows 앱과 같다)
+pub const NEW_GROUP: &str = "새 그룹";
+
 const HEADER_V1: &str = "sakadu-favorites 1";
 const HEADER: &str = "sakadu-favorites 2";
 
@@ -139,6 +142,29 @@ impl Favorites {
         }
         self.push(None, Favorite { name: default_name(path), path: path.to_string(), is_dir });
         true
+    }
+
+    /// 그 경로의 항목에 표시 이름을 붙인다 (맥 앱). 빈 이름이면 경로의 끝 이름으로 되돌린다. 바뀌었으면 true
+    pub fn name_item(&mut self, path: &str, name: &str) -> bool {
+        let Some((group, index)) = self.find(path) else { return false };
+        let name = Some(clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| default_name(path));
+        self.set_row_name(Row::Item { group, index }, name)
+    }
+
+    /// 그룹 g의 이름을 고친다 (맥 앱). 빈 이름이면 그대로 둔다. 바뀌었으면 true
+    pub fn name_group(&mut self, g: usize, name: &str) -> bool {
+        let name = clean_name(name);
+        !name.is_empty() && self.set_row_name(Row::Group(g), name)
+    }
+
+    /// 모든 줄 (접힌 그룹 안의 항목도): 그룹 없는 항목, 그다음 그룹마다 머리 줄과 그 안 항목
+    pub fn all_rows(&self) -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..self.items.len()).map(|index| Row::Item { group: None, index }).collect();
+        for (g, group) in self.groups.iter().enumerate() {
+            rows.push(Row::Group(g));
+            rows.extend((0..group.items.len()).map(|index| Row::Item { group: Some(g), index }));
+        }
+        rows
     }
 
     /// 그 경로를 즐겨찾기에서 뺀다 (그룹 안에 있어도). 뺐으면 true
@@ -437,6 +463,24 @@ mod tests {
         assert!(f.remove_path("/자료") && f.groups[0].items.is_empty());
         assert!(f.remove_path("/Users/hong/문서") && !f.remove_path("/Users/hong/문서"));
         assert_eq!(f.items.len(), 1);
+    }
+
+    /// 이름 붙이기: 빈 이름이면 항목은 경로의 끝 이름으로 돌아가고 그룹은 그대로다. 모든 줄에는 접힌 그룹 안의 것도 든다
+    #[test]
+    fn naming_items_and_groups() {
+        let mut f = Favorites::default();
+        f.add("/Users/hong/문서", true);
+        let g = f.add_group(NEW_GROUP.into());
+        f.push(Some(g), Favorite { name: "자료".into(), path: "/자료".into(), is_dir: true });
+        f.set_collapsed(g, true);
+        assert!(f.name_item("/Users/hong/문서", " 서류\t함 ") && !f.name_item("/Users/hong/문서", "서류 함") && !f.name_item("/없음", "x"));
+        assert_eq!(f.items[0].name, "서류 함");
+        assert!(f.name_item("/Users/hong/문서", "  ") && f.items[0].name == "문서");
+        assert!(f.name_item("/자료", "참고") && f.groups[0].items[0].name == "참고", "접힌 그룹 안의 것도");
+        assert!(f.name_group(g, "업무") && !f.name_group(g, "업무") && !f.name_group(g, "  ") && !f.name_group(9, "x"));
+        assert_eq!(f.groups[0].name, "업무");
+        assert_eq!(f.rows().len(), 2);
+        assert_eq!(f.all_rows(), [Row::Item { group: None, index: 0 }, Row::Group(0), Row::Item { group: Some(0), index: 0 }]);
     }
 
     #[test]

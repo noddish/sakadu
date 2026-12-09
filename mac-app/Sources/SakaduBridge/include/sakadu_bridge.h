@@ -66,6 +66,15 @@ bool sakadu_favorites_exist(void);  // 파일이 없을 때만 앱이 맥의 기
 // 넣고 저장한다: 새로 넣은 개수 (저장하지 못했으면 -1, error는 sakadu_string_free로 푼다)
 intptr_t sakadu_favorites_add(const char *const *paths, const bool *is_dirs, size_t n, char **error);
 bool sakadu_favorites_remove(const char *path, char **error);
+// 줄의 차례 (sakadu_favorites_load): 그룹 없는 항목들, 그다음 그룹마다 머리 줄(kind 1)과 그 안의 항목들 (접힌 그룹도). 그룹 번호는 머리 줄의 차례.
+// 아래는 모두 고치고 저장한다: 바뀌었으면 true (저장하지 못했으면 false이고 error에 까닭)
+bool sakadu_favorites_name(const char *path, const char *name, char **error);              // 빈 이름이면 경로의 끝 이름으로
+bool sakadu_favorites_move(const char *path, intptr_t group, size_t index, char **error);  // group이 음수면 그룹 없음, index는 빼낸 뒤의 자리
+intptr_t sakadu_favorites_group_add(char **error);                                         // '새 그룹'을 맨 끝에. 그 번호 (못 했으면 -1)
+bool sakadu_favorites_group_name(size_t g, const char *name, char **error);                // 빈 이름이면 그대로
+bool sakadu_favorites_group_collapse(size_t g, bool collapsed, char **error);
+bool sakadu_favorites_group_move(size_t from, size_t to, char **error);                    // to는 옮긴 뒤의 자리
+bool sakadu_favorites_group_remove(size_t g, bool keep_items, char **error);               // keep_items면 그룹만 풀고, 아니면 안의 것도 지운다
 
 // ── 작업 공간 ──
 typedef struct SakaduWorkspaces SakaduWorkspaces;

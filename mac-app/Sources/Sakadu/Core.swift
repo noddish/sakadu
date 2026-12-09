@@ -350,6 +350,32 @@ enum Core {
         return n >= 0 ? .success(n) : .failure(CoreError(message: err.map { String(cString: $0) } ?? "저장하지 못했어요"))
     }
 
+    /// 즐겨찾기를 고치고 저장하는 연결부 함수를 부른다. 바뀌었으면 true, 저장하지 못했으면 그 까닭
+    private static func favoriteChange(_ call: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Bool) -> Result<Bool, CoreError> {
+        var err: UnsafeMutablePointer<CChar>?
+        let done = call(&err)
+        defer { sakadu_string_free(err) }
+        return err.map { .failure(CoreError(message: String(cString: $0))) } ?? .success(done)
+    }
+
+    /// 그 경로의 즐겨찾기에 표시 이름을 붙인다 (빈 이름이면 원래 이름으로)
+    static func nameFavorite(_ path: String, _ name: String) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_name(path, name, $0) } }
+    /// 그 경로의 즐겨찾기를 그룹 group(nil이면 그룹 없음)의 index번째 자리로 옮긴다 (index는 그 항목을 빼낸 뒤의 자리)
+    static func moveFavorite(_ path: String, group: Int?, index: Int) -> Result<Bool, CoreError> {
+        favoriteChange { sakadu_favorites_move(path, group ?? -1, max(0, index), $0) }
+    }
+    /// 새 그룹을 맨 끝에 만든다 ('새 그룹'). 그 그룹의 번호
+    static func addFavoriteGroup() -> Result<Int, CoreError> {
+        var at = -1
+        return favoriteChange { at = sakadu_favorites_group_add($0); return at >= 0 }.map { _ in at }
+    }
+    static func nameFavoriteGroup(_ g: Int, _ name: String) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_name(g, name, $0) } }
+    static func collapseFavoriteGroup(_ g: Int, _ collapsed: Bool) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_collapse(g, collapsed, $0) } }
+    /// 그룹 from을 자리 to로 (to는 옮긴 뒤의 자리)
+    static func moveFavoriteGroup(_ from: Int, to: Int) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_move(from, max(0, to), $0) } }
+    /// 그룹을 없앤다: keepItems면 안의 것은 그룹 없는 자리로 옮기고(그룹 풀기), 아니면 함께 지운다
+    static func removeFavoriteGroup(_ g: Int, keepItems: Bool) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_remove(g, keepItems, $0) } }
+
     /// 즐겨찾기에서 빼고 저장한다. 뺐으면 true
     static func removeFavorite(_ path: String) -> Result<Bool, CoreError> {
         var err: UnsafeMutablePointer<CChar>?

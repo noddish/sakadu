@@ -358,12 +358,14 @@ pub unsafe extern "C" fn sakadu_rows_free(r: *mut SakaduRows) {
 // ── 즐겨찾기 ───────────────────────────────────────────
 
 /// 즐겨찾기 (어느 작업 공간에서나 보이는 것). 사이드바에 보일 차례대로: 그룹 없는 항목, 그다음 그룹 머리와 (펼친 그룹이면) 그 안 항목.
-/// 설정 폴더(~/Library/Application Support/Sakadu/favorites.txt)를 읽는다. 없으면 빈 묶음
+/// 설정 폴더(~/Library/Application Support/Sakadu/favorites.txt)를 읽는다. 없으면 빈 묶음.
+/// 줄의 차례: 그룹 없는 항목들, 그다음 그룹마다 머리 줄(kind 1)과 그 안의 항목들 (접힌 그룹도). 그룹 번호는 머리 줄의 차례다
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_favorites_load() -> *mut SakaduRows {
     let favs = favorites::load();
     let mut b = RowsBuilder::default();
-    for row in favs.rows() {
+    // 접힌 그룹 안의 것도 넘긴다 (화면이 접고 펼친다. 명령 메뉴는 접힌 그룹 안의 것도 찾는다)
+    for row in favs.all_rows() {
         match row {
             Row::Group(g) => {
                 let group = &favs.groups[g];
@@ -432,6 +434,109 @@ pub unsafe extern "C" fn sakadu_favorites_remove(path: *const c_char, error: *mu
             false
         }
     }
+}
+
+/// 즐겨찾기를 읽어 change로 고치고, 바뀌었으면 저장한다. 바뀌어 저장했으면 true. 저장하지 못했으면 false이고 `error`에 까닭
+fn favorites_change(error: *mut *mut c_char, change: impl FnOnce(&mut favorites::Favorites) -> bool) -> bool {
+    match favorites::update(change) {
+        Ok(done) => done,
+        Err(e) => {
+            give_error(error, &e);
+            false
+        }
+    }
+}
+
+/// 그룹 번호: 음수면 그룹 없음
+fn group_of(g: isize) -> Option<usize> {
+    usize::try_from(g).ok()
+}
+
+/// 그 경로의 즐겨찾기에 표시 이름을 붙이고 저장한다 (빈 이름이면 경로의 끝 이름으로 되돌린다). 바뀌었으면 true
+///
+/// # Safety
+/// `path`·`name`은 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_name(path: *const c_char, name: *const c_char, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(path), Some(name)) = (unsafe { str_of(path) }, unsafe { str_of(name) }) else { return false };
+    favorites_change(error, |f| f.name_item(path, name))
+}
+
+/// 그 경로의 즐겨찾기를 그룹 `group`(음수면 그룹 없음)의 `index`번째 자리로 옮기고 저장한다.
+/// `index`는 그 항목을 빼낸 뒤의 자리다 (끝을 넘으면 끝). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_move(path: *const c_char, group: isize, index: usize, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    favorites_change(error, |f| {
+        let Some(from) = f.find(path) else { return false };
+        f.move_item_to(from, group_of(group), index).is_some_and(|to| to != from)
+    })
+}
+
+/// 새 그룹을 맨 끝에 만들고 저장한다 (이름은 '새 그룹': 만들자마자 화면이 이름을 고치게 한다). 그 그룹의 번호, 저장하지 못했으면 -1
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_add(error: *mut *mut c_char) -> isize {
+    let mut at = 0;
+    if favorites_change(error, |f| {
+        at = f.add_group(favorites::NEW_GROUP.to_string());
+        true
+    }) {
+        at as isize
+    } else {
+        -1
+    }
+}
+
+/// 그룹 g의 이름을 고치고 저장한다 (빈 이름이면 그대로). 바뀌었으면 true
+///
+/// # Safety
+/// `name`은 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_name(g: usize, name: *const c_char, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(name) = (unsafe { str_of(name) }) else { return false };
+    favorites_change(error, |f| f.name_group(g, name))
+}
+
+/// 그룹 g를 접거나 펼치고 저장한다. 바뀌었으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_collapse(g: usize, collapsed: bool, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| f.set_collapsed(g, collapsed))
+}
+
+/// 그룹 from을 자리 to로 옮기고 저장한다 (to는 옮긴 뒤의 자리, 끝을 넘으면 끝). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_move(from: usize, to: usize, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| f.move_group(from, to).is_some_and(|at| at != from))
+}
+
+/// 그룹 g를 없애고 저장한다: `keep_items`면 안의 항목은 그룹 없는 자리 끝으로 옮기고(그룹 풀기), 아니면 함께 지운다. 없앴으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_remove(g: usize, keep_items: bool, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| {
+        if g >= f.groups.len() {
+            return false;
+        }
+        if keep_items { f.ungroup(g) } else { f.delete_group(g) }
+        true
+    })
 }
 
 // ── 작업 공간 ──────────────────────────────────────────
@@ -1923,6 +2028,34 @@ mod tests {
             let r = sakadu_favorites_load();
             assert_eq!(sakadu_rows_count(r), 1);
             sakadu_rows_free(r);
+            // 그룹과 순서, 이름: 줄은 접힌 그룹 안의 것도 넘긴다
+            let listing = || {
+                let r = sakadu_favorites_load();
+                let rows = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r));
+                let out: Vec<String> = rows.iter().map(|x| format!("{}{}{}", if x.kind == 1 { "#" } else { "" }, CStr::from_ptr(x.name).to_str().unwrap(), if x.collapsed { "-" } else { "" })).collect();
+                sakadu_rows_free(r);
+                out.join(" ")
+            };
+            let none = ptr::null_mut();
+            assert_eq!(sakadu_favorites_add(pins.as_ptr(), dirs.as_ptr(), 2, none), 1);
+            let (kept, back) = (CStr::from_ptr(pins[1]).to_str().unwrap().rsplit('/').next().unwrap().to_string(), CStr::from_ptr(pins[0]).to_str().unwrap().rsplit('/').next().unwrap().to_string());
+            assert_eq!(listing(), format!("{kept} {back}"));
+            assert_eq!((sakadu_favorites_group_add(none), sakadu_favorites_group_add(none)), (0, 1));
+            let (work, blank, label) = (c_string("업무"), c_string("  "), c_string("서류"));
+            assert!(sakadu_favorites_group_name(0, work.as_ptr(), none) && !sakadu_favorites_group_name(0, blank.as_ptr(), none) && !sakadu_favorites_group_name(7, work.as_ptr(), none));
+            assert!(sakadu_favorites_move(pins[0], 0, 0, none) && !sakadu_favorites_move(pins[0], 0, 0, none) && !sakadu_favorites_move(pins[0], 5, 0, none));
+            assert!(sakadu_favorites_name(pins[0], label.as_ptr(), none) && !sakadu_favorites_name(pins[0], label.as_ptr(), none));
+            assert!(sakadu_favorites_group_collapse(0, true, none) && !sakadu_favorites_group_collapse(0, true, none));
+            assert_eq!(listing(), format!("{kept} #업무- 서류 #새 그룹"));
+            assert!(sakadu_favorites_group_move(1, 0, none) && !sakadu_favorites_group_move(0, 0, none));
+            assert_eq!(listing(), format!("{kept} #새 그룹 #업무- 서류"));
+            assert!(sakadu_favorites_move(pins[1], 1, usize::MAX, none));
+            assert_eq!(listing(), "#새 그룹 #업무 서류 ".to_string() + &kept, "그룹에 넣으면 펼친다");
+            assert!(sakadu_favorites_name(pins[0], blank.as_ptr(), none));
+            assert!(sakadu_favorites_group_remove(1, true, none) && !sakadu_favorites_group_remove(1, true, none));
+            assert_eq!(listing(), format!("{back} {kept} #새 그룹"), "그룹을 풀면 안의 것은 그룹 없는 자리 끝으로");
+            assert!(sakadu_favorites_move(pins[0], 0, 0, none) && sakadu_favorites_group_remove(0, false, none));
+            assert_eq!(listing(), kept, "그룹을 지우면 안의 것도");
             // 찾을 곳 설정: 켜 둔 값은 그대로 두고 iCloud와 더 찾을 폴더만 고친다
             assert!(sakadu_search_set_wanted(true) && !sakadu_search_icloud());
             assert!(sakadu_search_set_icloud(true) && sakadu_search_icloud() && sakadu_search_wanted());
