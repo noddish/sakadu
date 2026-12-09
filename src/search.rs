@@ -181,9 +181,40 @@ impl Setting {
     }
 
     fn set_on_at(path: &std::path::Path, on: bool) -> std::io::Result<()> {
+        Setting::update_at(path, |s| s.on = on).map(|_| ())
+    }
+
+    /// 설정 창: 지금 파일을 읽어 고치고 적는다 (고치지 않은 값은 그대로 둔다). 적은 설정을 돌려준다
+    pub fn update(change: impl FnOnce(&mut Setting)) -> std::io::Result<Setting> {
+        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        Setting::update_at(&path, change)
+    }
+
+    fn update_at(path: &std::path::Path, change: impl FnOnce(&mut Setting)) -> std::io::Result<Setting> {
         let mut s = std::fs::read_to_string(path).ok().map_or_else(Setting::default, |t| Setting::parse(&t));
-        s.on = on;
-        s.save_at(path)
+        change(&mut s);
+        s.save_at(path)?;
+        Ok(s)
+    }
+
+    /// 더 찾을 폴더에 넣는다 (끝의 '/'는 뗀다). 절대 경로가 아니거나 이미 있으면 false
+    pub fn add_folder(&mut self, folder: &str) -> bool {
+        let folder = match folder.trim_end_matches('/') {
+            "" if folder.starts_with('/') => "/",
+            f => f,
+        };
+        if !folder.starts_with('/') || folder.contains('\n') || self.folders.iter().any(|f| f == folder) {
+            return false;
+        }
+        self.folders.push(folder.to_string());
+        true
+    }
+
+    /// 더 찾을 폴더에서 뺀다. 없었으면 false
+    pub fn remove_folder(&mut self, folder: &str) -> bool {
+        let before = self.folders.len();
+        self.folders.retain(|f| f != folder);
+        self.folders.len() != before
     }
 
     fn save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -1107,6 +1138,18 @@ mod tests {
         assert!(!read().on, "using search again does not undo the user's choice");
         Setting::set_on_at(&file, true).unwrap();
         assert!(read().on && read().icloud);
+        // 설정 창의 찾을 곳: 고친 값만 바뀌고 나머지는 그대로다
+        let s = Setting::update_at(&file, |s| {
+            s.icloud = false;
+            assert!(s.add_folder("/Volumes/USB 메모리/"));
+            assert!(!s.add_folder("/Volumes/NAS") && !s.add_folder("상대 경로") && !s.add_folder(""));
+        })
+        .unwrap();
+        assert_eq!(s, Setting { on: true, icloud: false, folders: vec!["/Volumes/NAS".to_string(), "/Volumes/USB 메모리".to_string()] });
+        assert_eq!(read(), s);
+        let s = Setting::update_at(&file, |s| assert!(s.remove_folder("/Volumes/NAS") && !s.remove_folder("/없음"))).unwrap();
+        assert_eq!((read().on, read().folders), (true, vec!["/Volumes/USB 메모리".to_string()]));
+        assert_eq!(read(), s);
         std::fs::remove_dir_all(&dir).unwrap();
         let s = Setting { on: true, icloud: true, folders: Vec::new() };
         assert_eq!(Setting::parse(&s.text()), s);

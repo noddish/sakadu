@@ -126,11 +126,19 @@ typedef struct {
 bool sakadu_search_wanted(void);    // 전에 검색을 쓴 적이 있다: 시작할 때 미리 훑어 둔다
 void sakadu_search_remember(void);  // 검색을 처음 썼다고 적는다 (설정 창에서 끈 뒤에는 다시 켜지 않는다)
 bool sakadu_search_set_wanted(bool on);  // 설정 창: 시작할 때 미리 훑을지를 적는다. 적지 못하면 false
+// 설정 창의 찾을 곳 (search.txt): iCloud Drive, 더 찾을 폴더. 고치는 것은 적지 못했거나 바뀐 것이 없으면 false
+bool sakadu_search_icloud(void);
+bool sakadu_search_set_icloud(bool on);
+SakaduRows *sakadu_search_folders(void);  // 줄마다 이름과 경로. sakadu_rows_free로 푼다
+bool sakadu_search_folder_add(const char *path);
+bool sakadu_search_folder_remove(const char *path);
 // n이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더), 아니면 roots만 훑는다
 SakaduSearch *sakadu_search_start(const char *const *roots, size_t n, SakaduSearchChanged on_change, void *ctx);
 size_t sakadu_search_root_count(const SakaduSearch *s);
 const char *sakadu_search_root(const SakaduSearch *s, size_t i);
 SakaduSearchStatus sakadu_search_status(const SakaduSearch *s);
+SakaduRows *sakadu_search_denied(const SakaduSearch *s);  // 권한이 없어 읽지 못한 폴더들. sakadu_rows_free로 푼다
+bool sakadu_search_covers(const SakaduSearch *s, const char *dir);  // dir이 훑는 범위 안인가
 bool sakadu_search_settle(const SakaduSearch *s, uint64_t ms);
 // scope가 NULL이 아니면 그 폴더 아래만
 SakaduFound *sakadu_search_find(const SakaduSearch *s, const char *text, const char *scope, size_t limit);

@@ -377,6 +377,29 @@ nonisolated final class SearchIndex: @unchecked Sendable {
     /// 설정 창: 앱을 켤 때 미리 훑을지를 적는다 (search.txt). 적지 못하면 false
     static func setWanted(_ on: Bool) -> Bool { sakadu_search_set_wanted(on) }
 
+    /// 설정 창의 찾을 곳 (search.txt): iCloud Drive도 찾는가
+    static var icloud: Bool { sakadu_search_icloud() }
+    static func setICloud(_ on: Bool) -> Bool { sakadu_search_set_icloud(on) }
+    /// 더 찾을 폴더들 (외장 디스크·NAS의 폴더 따위)
+    static var folders: [String] {
+        guard let r = sakadu_search_folders() else { return [] }
+        defer { sakadu_rows_free(r) }
+        return Core.rows(r).map(\.path)
+    }
+    /// 넣고 뺀다. 바뀐 것이 없거나 적지 못하면 false
+    static func addFolder(_ path: String) -> Bool { sakadu_search_folder_add(path) }
+    static func removeFolder(_ path: String) -> Bool { sakadu_search_folder_remove(path) }
+
+    /// 권한이 없어 읽지 못한 폴더들
+    var denied: [String] {
+        guard let r = sakadu_search_denied(raw) else { return [] }
+        defer { sakadu_rows_free(r) }
+        return Core.rows(r).map(\.path)
+    }
+
+    /// dir이 훑는 범위 안인가 (밖이면 그 폴더로 좁혀 찾아도 나오지 않는다)
+    func covers(_ dir: String) -> Bool { sakadu_search_covers(raw, dir) }
+
     var status: SearchStatus {
         let s = sakadu_search_status(raw)
         return SearchStatus(ready: s.ready, entries: Int(s.entries), denied: Int(s.denied))

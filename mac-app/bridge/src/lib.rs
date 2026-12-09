@@ -843,6 +843,64 @@ pub extern "C" fn sakadu_search_set_wanted(on: bool) -> bool {
     }
 }
 
+fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
+    let mut changed = false;
+    match search::Setting::update(|s| changed = change(s)) {
+        Ok(_) => changed,
+        Err(e) => {
+            sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+            false
+        }
+    }
+}
+
+/// 설정 창: iCloud Drive도 찾는가 (search.txt)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_icloud() -> bool {
+    search::Setting::load().icloud
+}
+
+/// 설정 창: iCloud Drive도 찾을지를 적는다. 적지 못하면 false
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_set_icloud(on: bool) -> bool {
+    search_setting(|s| {
+        s.icloud = on;
+        true
+    })
+}
+
+/// 설정 창: 더 찾을 폴더들 (줄마다 보일 이름과 경로). sakadu_rows_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_folders() -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    for f in &search::Setting::load().folders {
+        b.push(0, false, true, sakadu::util::file_name(f), f);
+    }
+    b.finish()
+}
+
+/// 설정 창: 더 찾을 폴더에 넣고 적는다. 이미 있거나 적지 못하면 false
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_folder_add(path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    search_setting(|s| s.add_folder(path))
+}
+
+/// 설정 창: 더 찾을 폴더에서 빼고 적는다. 없었거나 적지 못하면 false
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_folder_remove(path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    search_setting(|s| s.remove_folder(path))
+}
+
 /// 훑기를 시작한다 (바로 돌아온다). `n`이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더)를, 아니면 `roots`의 폴더만 훑는다.
 /// 색인이 바뀔 때마다(훑는 동안은 0.25초마다) 다른 줄에서 `on_change(ctx)`를 부른다. sakadu_search_free로 멈춘다
 ///
@@ -900,6 +958,33 @@ pub unsafe extern "C" fn sakadu_search_status(s: *const SakaduSearch) -> SakaduS
     let Some(s) = (unsafe { s.as_ref() }) else { return SakaduSearchStatus { ready: false, entries: 0, denied: 0 } };
     let st = s.finder.status();
     SakaduSearchStatus { ready: st.ready, entries: st.entries as u64, denied: st.denied.len() as u64 }
+}
+
+/// 권한이 없어 읽지 못한 폴더들 (줄마다 이름과 경로. 어느 줄에서나). sakadu_rows_free로 푼다
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_denied(s: *const SakaduSearch) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    // SAFETY: 위와 같다
+    if let Some(s) = unsafe { s.as_ref() } {
+        for d in &s.finder.status().denied {
+            b.push(0, false, true, sakadu::util::file_name(d), d);
+        }
+    }
+    b.finish()
+}
+
+/// `dir`이 훑는 범위 안인가 (밖이면 그 폴더로 좁혀 찾아도 나오지 않는다: 홈의 라이브러리, 패키지 안, 다른 디스크)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. `dir`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_covers(s: *const SakaduSearch, dir: *const c_char) -> bool {
+    // SAFETY: 위와 같다
+    let (Some(s), Some(dir)) = (unsafe { s.as_ref() }, unsafe { str_of(dir) }) else { return false };
+    s.finder.covers(dir)
 }
 
 /// 할 일(읽을 폴더, 반영할 변경)이 없어질 때까지 `ms`밀리초까지 기다린다. 없어졌으면 true (시험·창 그림에서 쓴다)
@@ -1402,12 +1487,16 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
 mod tests {
     use super::*;
 
+    /// 설정 폴더를 바꾸거나 읽는 시험은 하나씩 돈다 (설정 폴더는 프로세스에 하나다)
+    static CONFIG: Mutex<()> = Mutex::new(());
+
     /// 화면을 적어 저장하고 다시 읽으면 같다. 설정 폴더는 임시 폴더로 돌린다 (사용자의 파일을 건드리지 않는다)
     #[test]
     fn the_screen_is_saved_and_read_back() {
         let dir = std::env::temp_dir().join(format!("sakadu-bridge-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let dir_c = c_string(dir.to_str().unwrap());
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: 시험에서 만든 유효한 값들
         unsafe {
             sakadu_config_dir_testing(dir_c.as_ptr());
@@ -1480,6 +1569,19 @@ mod tests {
             let r = sakadu_favorites_load();
             assert_eq!(sakadu_rows_count(r), 1);
             sakadu_rows_free(r);
+            // 찾을 곳 설정: 켜 둔 값은 그대로 두고 iCloud와 더 찾을 폴더만 고친다
+            assert!(sakadu_search_set_wanted(true) && !sakadu_search_icloud());
+            assert!(sakadu_search_set_icloud(true) && sakadu_search_icloud() && sakadu_search_wanted());
+            let (usb, nas) = (c_string("/Volumes/USB 메모리"), c_string("/Volumes/NAS/사진"));
+            assert!(sakadu_search_folder_add(usb.as_ptr()) && sakadu_search_folder_add(nas.as_ptr()));
+            assert!(!sakadu_search_folder_add(usb.as_ptr()) && !sakadu_search_folder_add(ptr::null()));
+            assert!(sakadu_search_folder_remove(usb.as_ptr()) && !sakadu_search_folder_remove(usb.as_ptr()));
+            let r = sakadu_search_folders();
+            assert_eq!(sakadu_rows_count(r), 1);
+            let row = &*sakadu_rows_items(r);
+            assert_eq!((CStr::from_ptr(row.name).to_str().unwrap(), CStr::from_ptr(row.path).to_str().unwrap()), ("사진", "/Volumes/NAS/사진"));
+            sakadu_rows_free(r);
+            assert!(sakadu_search_wanted() && sakadu_search_icloud());
             sakadu_config_dir_testing(ptr::null());
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1568,6 +1670,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sakadu-bridge-search-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("문서")).unwrap();
+        // 읽지 못하는 폴더
+        std::fs::create_dir_all(dir.join("잠김")).unwrap();
+        std::fs::set_permissions(dir.join("잠김"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
         // 주간보고 (맥이 저장하는 나뉜 꼴)
         std::fs::write(dir.join("문서/2026 \u{110C}\u{116E}\u{1100}\u{1161}\u{11AB}\u{1107}\u{1169}\u{1100}\u{1169}.xlsx"), b"x").unwrap();
         let dir = std::fs::canonicalize(&dir).unwrap();
@@ -1597,8 +1703,18 @@ mod tests {
             let f = sakadu_search_find(s, q.as_ptr(), other.as_ptr(), 10);
             assert_eq!(sakadu_found_count(f), 0);
             sakadu_found_free(f);
+            // 범위 안팎, 읽지 못한 폴더
+            let inside = c_string(dir.join("문서").to_str().unwrap());
+            assert!(sakadu_search_covers(s, inside.as_ptr()) && !sakadu_search_covers(s, other.as_ptr()) && !sakadu_search_covers(s, ptr::null()));
+            let r = sakadu_search_denied(s);
+            assert_eq!((sakadu_rows_count(r), sakadu_search_status(s).denied), (1, 1));
+            let row = &*sakadu_rows_items(r);
+            assert_eq!(CStr::from_ptr(row.name).to_str().unwrap(), "잠김");
+            assert!(CStr::from_ptr(row.path).to_str().unwrap().ends_with("/잠김"));
+            sakadu_rows_free(r);
             sakadu_search_free(s);
         }
+        std::fs::set_permissions(dir.join("잠김"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let after = CALLS.load(Ordering::SeqCst);
         std::fs::write(dir.join("푼 뒤.txt"), b"x").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(800));
