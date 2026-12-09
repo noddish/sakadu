@@ -68,6 +68,16 @@ final class SearchController {
         }
     }
 
+    /// 설정 창에서 찾을 곳(iCloud Drive, 더 찾을 폴더)을 바꿨다: 모아 둔 이름을 버리고 새 범위로 다시 모은다.
+    /// 아직 모으지 않았으면 그대로 둔다 (다음에 모을 때 새 설정을 읽는다)
+    func placesChanged() {
+        guard index != nil else { return }
+        index = nil
+        result = nil
+        startIndex()
+        if isOpen { ask() }
+    }
+
     /// 확인용
     var debugHasIndex: Bool { index != nil }
 
@@ -133,7 +143,7 @@ final class SearchController {
     /// 좁힌 폴더가 찾는 곳 밖일 때의 말 (홈의 라이브러리, 다른 디스크, 압축 파일 안)
     static func outsideText(_ folder: String?) -> String {
         guard let folder else { return "압축 파일 안은 찾는 곳이 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
-        return "‘\(Fmt.displayName(folder))’은(는) 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요."
+        return "‘\(Fmt.displayName(folder))’은(는) 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾고, 설정(⌘,)의 찾을 곳에 이 폴더를 더할 수 있어요."
     }
 
     func close() {

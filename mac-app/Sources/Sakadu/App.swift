@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.show {
             SettingsModel(indexAtStartup: SearchIndex.wanted, save: { SearchIndex.setWanted($0) },
                           onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) },
-                          places: .disk, onPlaces: {})
+                          places: .disk, onPlaces: { [weak self] in self?.main?.search.placesChanged() })
         }
     }
 
@@ -1278,6 +1278,27 @@ extension SelfTest {
         await press(#selector(NSResponder.cancelOperation(_:)))
         check("Esc 한 번 더: 닫힘", !s.isOpen && !w.sidebar.isShowingSearch && !s.box.expanded)
         check("닫으면 키보드가 칸으로", (w.window?.firstResponder as? NSView)?.isDescendant(of: p.view) == true)
+        // 설정에서 찾을 곳을 바꾸면 바로 다시 모은다 (임시 설정 폴더의 search.txt에만 쓴다)
+        let extra = makeDemoFolder("selftest-extra")
+        defer { try? FileManager.default.removeItem(atPath: extra) }
+        w.find(nil)
+        await wait(0.3)
+        await type("바다")
+        check("더하기 전: 시험 폴더의 것만", s.panel.debugNames == ["바다.jpg"])
+        let before = s.index
+        check("찾을 곳에 폴더 더하기 (설정 파일)", SearchIndex.addFolder(extra) && SearchIndex.folders == [extra])
+        s.placesChanged()
+        check("찾을 곳이 바뀌면 이름을 새로 모음", s.index != nil && s.index !== before && s.index?.roots == [demo, extra] && s.index?.settle(ms: 10_000) == true)
+        await wait(0.6)
+        check("더한 폴더의 것도 찾고, 찾는 곳에도 보임", s.panel.hits.count == 2 && s.panel.scope.contains(Fmt.displayName(extra)))
+        check("빼기 (설정 파일)", SearchIndex.removeFolder(extra) && SearchIndex.folders.isEmpty)
+        s.placesChanged()
+        _ = s.index?.settle(ms: 10_000)
+        await wait(0.6)
+        check("뺀 폴더의 것은 더 찾지 않음", s.panel.debugNames == ["바다.jpg"] && s.index?.roots == [demo])
+        s.close()
+        await wait(0.2)
+
         w.findHere(nil)
         await wait(0.3)
         let openedNarrow = s.isOpen && s.narrowed && s.panel.debugHead == "이 폴더에서 찾기"
