@@ -80,7 +80,8 @@ fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
         }
         let end = at + xml[at..].iter().position(|&b| b == b'>')?;
         let tag = &xml[at..end];
-        let hidden = [&b"hidden=\"1\""[..], b"hidden=\"true\"", b"hidden='1'", b"hidden='true'"].iter().any(|h| find(tag, h, 0).is_some()) || zero_height(tag);
+        // 꼬리표의 속성을 읽지 못하면 이 시트는 자르지 않는다 (숨긴 행을 보이는 행으로 세어 내용을 잘라 낼 수 있다)
+        let hidden = not_drawn(tag)?;
         if !started {
             // 이 행에 값·수식·글이 든 칸이 있는지 (다음 행 앞까지만 본다)
             let body_end = find(xml, b"<row", end).or_else(|| find(xml, b"</sheetData>", end)).unwrap_or(xml.len());
@@ -103,13 +104,33 @@ fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
     }
 }
 
-/// 행 꼬리표에 높이가 0으로 적혔는지 (`ht="0"`, `ht='0.0'` 같은 것). sheet.rs는 높이가 0인 행을 그리지 않는다
-fn zero_height(tag: &[u8]) -> bool {
-    let Some(at) = find(tag, b" ht=", 0).map(|p| p + 4) else { return false };
-    let Some(&quote) = tag.get(at).filter(|q| matches!(q, b'"' | b'\'')) else { return false };
-    let value = &tag[at + 1..];
-    let value = &value[..value.iter().position(|&b| b == quote).unwrap_or(0)];
-    std::str::from_utf8(value).ok().and_then(|v| v.trim().parse::<f32>().ok()).is_some_and(|h| h <= 0.0)
+/// 행 꼬리표(`<row` 뒤부터 `>` 앞까지)가 그리지 않는 행인지: 숨겼거나(`hidden`) 높이가 0이다(`ht`). sheet.rs가 그리지 않는 줄이다.
+/// 속성은 XML대로 읽는다 (`hidden = "1"`처럼 `=` 둘레에 빈칸이 있어도). 읽지 못하는 모양이면 None
+fn not_drawn(tag: &[u8]) -> Option<bool> {
+    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let skip = |i: usize| i + tag[i..].iter().take_while(|b| space(b)).count();
+    let mut drawn = true;
+    let mut i = skip(0);
+    while i < tag.len() && tag[i] != b'/' {
+        let name_end = i + tag[i..].iter().position(|b| space(b) || *b == b'=')?;
+        let name = &tag[i..name_end];
+        i = skip(name_end);
+        if tag.get(i) != Some(&b'=') || name.is_empty() {
+            return None;
+        }
+        i = skip(i + 1);
+        let quote = *tag.get(i).filter(|q| matches!(q, b'"' | b'\''))?;
+        let value_end = i + 1 + tag[i + 1..].iter().position(|&b| b == quote)?;
+        let value = std::str::from_utf8(&tag[i + 1..value_end]).ok()?.trim();
+        match name {
+            b"hidden" if matches!(value, "1" | "true") => drawn = false,
+            b"ht" if value.parse::<f32>().ok()? <= 0.0 => drawn = false,
+            _ => {}
+        }
+        i = skip(value_end + 1);
+    }
+    // `/` 뒤에는 아무것도 없어야 한다 (속성 값 안의 `>`에서 꼬리표가 끊긴 것일 수 있다)
+    (i >= tag.len() || i + 1 == tag.len()).then_some(!drawn)
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -173,8 +194,35 @@ mod tests {
         let zero = format!("{}{}", row(2, r#" ht="0" customHeight="1""#), row(3, " ht='0.0'"));
         let xml = format!("<worksheet><sheetData>{}{zero}{}{}</sheetData></worksheet>", row(1, ""), row(4, r#" ht="20""#), row(5, ""));
         assert_eq!(cut(&xml, 2).unwrap(), format!("<worksheet><sheetData>{}{zero}{}</sheetData></worksheet>", row(1, ""), row(4, r#" ht="20""#)));
-        assert!(zero_height(br#" r="1" ht="0""#) && !zero_height(br#" r="1" ht="0.75""#));
-        assert!(!zero_height(br#" r="1" spans="1:3""#) && !zero_height(br#" r="1" ht="""#) && !zero_height(br#" r="1" ht="0"#));
+        let d = |tag: &str| not_drawn(tag.as_bytes());
+        assert_eq!(d(r#" r="1" ht="0""#), Some(true));
+        assert_eq!(d(r#" r="1" ht="0.75""#), Some(false));
+        assert_eq!(d(r#" r="1" spans="1:3" x14ac:dyDescent="0.3"/"#), Some(false));
+        assert_eq!(d(""), Some(false));
+        // 읽지 못하는 모양
+        assert_eq!(d(r#" r="1" ht="""#), None);
+        assert_eq!(d(r#" r="1" ht="0"#), None);
+        assert_eq!(d(r#" r="1" hidden"#), None);
+    }
+
+    #[test]
+    fn hidden_is_read_as_xml_writes_it() {
+        let d = |tag: &str| not_drawn(tag.as_bytes());
+        for tag in [r#" r="2" hidden="1""#, r#" hidden = "1" r="2""#, " r='2'
+	hidden	=
+'true' /", r#" r="2" hidden="1"/"#] {
+            assert_eq!(d(tag), Some(true), "{tag}");
+        }
+        for tag in [r#" r="2" hidden="0""#, r#" r="2" customHidden="1""#, r#" r="2" s="hidden=1""#] {
+            assert_eq!(d(tag), Some(false), "{tag}");
+        }
+        // 빈칸을 둔 숨긴 행도 세지 않는다
+        let row = |r: u32, attrs: &str| format!(r#"<row r="{r}"{attrs}><c r="A{r}"><v>{r}</v></c></row>"#);
+        let xml = format!("<worksheet><sheetData>{}{}{}{}</sheetData></worksheet>", row(1, ""), row(2, r#" hidden = "1""#), row(3, ""), row(4, ""));
+        assert_eq!(cut(&xml, 2).unwrap(), format!("<worksheet><sheetData>{}{}{}</sheetData></worksheet>", row(1, ""), row(2, r#" hidden = "1""#), row(3, "")));
+        // 속성을 읽지 못하는 행이 있으면 자르지 않는다
+        let xml = format!("<worksheet><sheetData>{}<row r=2><c r=\"A2\"><v>2</v></c></row>{}{}</sheetData></worksheet>", row(1, ""), row(3, ""), row(4, ""));
+        assert!(cut(&xml, 2).is_none());
     }
 
     #[test]
