@@ -335,7 +335,9 @@ impl App {
     /// kept는 이 공간을 떠날 때 메모리에 둔 칸·탭: 있으면 그 목록·선택·스크롤을 바로 보이고 뒤에서 새로 읽는다.
     /// 바꾸기 전의 칸·탭을 돌려준다 (떠나는 공간에 두도록)
     fn apply_screen(&mut self, s: &session::Session, kept: Option<Vec<Pane>>) -> Vec<Pane> {
-        crate::stall::step("작업 공간 바꾸기: 열린 것 닫기");
+        // 끝나면 앞의 이름으로 돌려놓는다: 시작할 때 되살리기·공간 지우기처럼 바깥에 이름이 없는 곳에서도 불려,
+        // 그대로 두면 그 뒤의 다른 멈춤이 작업 공간 바꾸기로 적힌다
+        let _stage = crate::stall::stage("작업 공간 바꾸기: 열린 것 닫기");
         if self.edit_mode != EditMode::None {
             self.cancel_edit();
         }
