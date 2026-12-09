@@ -143,7 +143,7 @@ final class SearchController {
     /// 좁힌 폴더가 찾는 곳 밖일 때의 말 (홈의 라이브러리, 다른 디스크, 압축 파일 안)
     static func outsideText(_ folder: String?) -> String {
         guard let folder else { return "압축 파일 안은 찾는 곳이 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
-        return "‘\(Fmt.displayName(folder))’은(는) 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾고, 설정(⌘,)의 찾을 곳에 이 폴더를 더할 수 있어요."
+        return "이 폴더(\(Fmt.displayName(folder)))는 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요. 설정(⌘,)에서 찾을 곳에 더할 수도 있어요."
     }
 
     func close() {

@@ -211,13 +211,14 @@ enum Snapshot {
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
         // --open 경로: 그 폴더(압축 파일 안도)를 연 모습
         if let path = value("--open") { w.panes.active.go(path) }
-        // --search 검색어: 시험 폴더를 훑게 하고 찾기를 연 모습 (--search-root 폴더를 주면 그 폴더를). 빈 검색어면 안내
+        // --search 검색어: 시험 폴더를 훑게 하고 찾기를 연 모습 (--search-root 폴더를 주면 그 폴더를). 빈 검색어면 안내.
+        // --search-here를 더하면 지금 폴더로 좁힌 모습
         var demo: String?
         if let q = value("--search") {
             let root = value("--search-root") ?? SelfTest.makeDemoFolder("snapshot")
             if value("--search-root") == nil { demo = root }
             w.search.roots = [root]
-            w.find(nil)
+            if args.contains("--search-here") { w.findHere(nil) } else { w.find(nil) }
             w.search.index?.settle(ms: 10_000)
             if !q.isEmpty, let editor = w.search.box.field.currentEditor() { editor.insertText(q) }
         }
