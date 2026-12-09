@@ -157,6 +157,40 @@ impl Favorites {
         !name.is_empty() && self.set_row_name(Row::Group(g), name)
     }
 
+    /// 그 경로의 항목을 보이는 줄들 사이 gap번째 틈에 끌어 놓는다 (맥 앱. 틈은 끄는 줄도 센 번호: 0이면 맨 위).
+    /// 들어갈 곳은 item_gap_target이 정한다. 자리가 바뀌었으면 true
+    pub fn drop_item(&mut self, path: &str, gap: usize) -> bool {
+        let Some(from) = self.find(path) else { return false };
+        let rows = self.rows();
+        let dragged = rows.iter().position(|r| *r == Row::Item { group: from.0, index: from.1 });
+        let remaining: Vec<Row> = rows.iter().copied().filter(|r| *r != Row::Item { group: from.0, index: from.1 }).collect();
+        // 끄는 줄보다 아래의 틈은 그 줄을 빼면 하나 당겨진다. 빼낸 뒤의 번호로 고쳐 세어야 그룹 안의 자리가 맞다
+        let gap = if dragged.is_some_and(|d| gap > d) { gap - 1 } else { gap };
+        let renumbered: Vec<Row> = remaining
+            .iter()
+            .map(|r| match *r {
+                Row::Item { group, index } if group == from.0 && index > from.1 => Row::Item { group, index: index - 1 },
+                other => other,
+            })
+            .collect();
+        let (group, index) = self.item_gap_target(&renumbered, gap);
+        self.move_item_to(from, group, index).is_some_and(|to| to != from)
+    }
+
+    /// 그룹 g를 보이는 줄들 사이 gap번째 틈에 끌어 놓는다 (맥 앱. 틈은 끄는 그룹의 줄들도 센 번호).
+    /// 그룹은 그룹끼리만 자리를 바꾼다 (group_gap_target). 자리가 바뀌었으면 true
+    pub fn drop_group(&mut self, g: usize, gap: usize) -> bool {
+        if g >= self.groups.len() {
+            return false;
+        }
+        let rows = self.rows();
+        let mine = |r: &Row| matches!(r, Row::Group(x) if *x == g) || matches!(r, Row::Item { group: Some(x), .. } if *x == g);
+        let before = rows.iter().take(gap.min(rows.len())).filter(|r| mine(r)).count();
+        let remaining: Vec<Row> = rows.iter().copied().filter(|r| !mine(r)).collect();
+        let to = Self::group_gap_target(&remaining, gap.saturating_sub(before));
+        self.move_group(g, to).is_some_and(|at| at != g)
+    }
+
     /// 모든 줄 (접힌 그룹 안의 항목도): 그룹 없는 항목, 그다음 그룹마다 머리 줄과 그 안 항목
     pub fn all_rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = (0..self.items.len()).map(|index| Row::Item { group: None, index }).collect();
@@ -481,6 +515,36 @@ mod tests {
         assert_eq!(f.groups[0].name, "업무");
         assert_eq!(f.rows().len(), 2);
         assert_eq!(f.all_rows(), [Row::Item { group: None, index: 0 }, Row::Group(0), Row::Item { group: Some(0), index: 0 }]);
+    }
+
+    /// 끌어 놓기: 틈은 보이는 줄(끄는 줄도 센다) 사이의 번호. 그룹 머리 바로 아래는 그 그룹 맨 앞, 접힌 그룹 아래는 그 그룹 끝
+    #[test]
+    fn dropping_into_gaps() {
+        let names = |f: &Favorites| {
+            f.all_rows().iter().map(|r| match *r { Row::Group(g) => format!("#{}", f.groups[g].name), Row::Item { group, index } => f.item(group, index).unwrap().name.clone() }).collect::<Vec<_>>().join(" ")
+        };
+        let mut f = Favorites::default();
+        for p in ["/a", "/b", "/c"] {
+            f.add(p, true);
+        }
+        let (x, y) = (f.add_group("x".into()), f.add_group("y".into()));
+        f.push(Some(x), fav("d", "/d"));
+        f.push(Some(y), fav("e", "/e"));
+        assert_eq!(names(&f), "a b c #x d #y e");
+        assert!(f.drop_item("/a", 3) && names(&f) == "b c a #x d #y e", "아래로: 그 틈에");
+        assert!(!f.drop_item("/a", 2) && !f.drop_item("/a", 3), "제 위·아래 틈은 제자리");
+        assert!(f.drop_item("/a", 0) && names(&f) == "a b c #x d #y e");
+        assert!(f.drop_item("/b", 4) && names(&f) == "a c #x b d #y e", "그룹 머리 바로 아래는 그 그룹 맨 앞");
+        assert!(f.drop_item("/b", 5) && names(&f) == "a c #x d b #y e", "같은 그룹 안에서 아래로");
+        assert!(f.drop_item("/e", 2) && names(&f) == "a c e #x d b #y", "그룹 밖으로");
+        f.set_collapsed(y, true);
+        assert!(f.drop_item("/a", 7) && names(&f) == "c e #x d b #y a" && !f.groups[y].collapsed, "접힌 그룹 아래는 그 그룹 끝 (펼친다)");
+        assert!(!f.drop_item("/없음", 0));
+        assert!(f.drop_group(y, 0) && names(&f) == "c e #y a #x d b", "그룹은 그룹끼리만: 맨 위에 놓아도 첫 그룹");
+        // 옮긴 뒤에는 그룹 번호가 바뀐다: y가 0번
+        assert!(!f.drop_group(0, 3) && !f.drop_group(0, 4) && !f.drop_group(9, 0), "제 줄들 사이는 제자리");
+        assert!(f.drop_group(0, 7) && names(&f) == "c e #x d b #y a");
+        assert!(f.drop_group(1, 2) && names(&f) == "c e #y a #x d b", "다른 그룹 머리 줄 위 틈이면 그 앞");
     }
 
     #[test]

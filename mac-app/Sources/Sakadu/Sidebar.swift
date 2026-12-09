@@ -33,6 +33,9 @@ final class SidebarViewController: NSViewController {
         case collapse(Int, Bool)
         /// 그룹 from을 자리 to로 (옮긴 뒤의 자리)
         case moveGroup(Int, to: Int)
+        /// 그 경로의 줄을 보이는 줄들 사이 gap번째 틈에 끌어 놓았다 (틈은 끄는 줄도 센 번호)
+        case drop(String, gap: Int)
+        case dropGroup(Int, gap: Int)
         /// keepItems면 그룹만 풀고, 아니면 안의 것도 즐겨찾기에서 뺀다
         case removeGroup(Int, keepItems: Bool)
     }
@@ -115,7 +118,10 @@ final class SidebarViewController: NSViewController {
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
         outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
-        outline.registerForDraggedTypes([.fileURL])
+        outline.registerForDraggedTypes([.fileURL, Self.favoriteDragType])
+        // 즐겨찾기 줄은 사이드바 안에서만 끌어 옮긴다 (밖으로는 끌려 나가지 않는다)
+        outline.setDraggingSourceOperationMask(.move, forLocal: true)
+        outline.setDraggingSourceOperationMask([], forLocal: false)
         outline.focusRingType = .none
         outline.setAccessibilityLabel("사이드바")
 
@@ -529,7 +535,103 @@ final class SidebarViewController: NSViewController {
         (item as? Section).flatMap { $0.key == "favs" ? $0 : nil }
     }
 
+    // ── 끌어 놓기: 즐겨찾기 줄과 그룹의 순서 바꾸기 ──
+
+    static let favoriteDragType = NSPasteboard.PasteboardType("io.github.noddish.sakadu.favorite-row")
+
+    /// 끌고 있는 즐겨찾기 줄: 항목(경로)이거나 그룹(번호)
+    enum FavoriteDrag: Equatable {
+        case item(String)
+        case group(Int)
+
+        var text: String {
+            switch self {
+            case .item(let path): "i:" + path
+            case .group(let g): "g:\(g)"
+            }
+        }
+
+        init?(text: String?) {
+            guard let text, text.count > 2 else { return nil }
+            let rest = String(text.dropFirst(2))
+            if text.hasPrefix("i:") { self = .item(rest) } else if text.hasPrefix("g:"), let g = Int(rest) { self = .group(g) } else { return nil }
+        }
+    }
+
+    /// 놓을 곳: 보이는 줄들 사이의 틈이거나, 그룹 머리 줄 위(그 그룹의 끝으로)
+    enum FavoriteTarget: Equatable {
+        case gap(Int)
+        case into(Int)
+    }
+
+    /// 즐겨찾기 줄만 끌 수 있다 (그룹 머리 줄도. 다른 구역의 줄과 안내 글은 끌지 못한다)
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
+        guard let drag = favoriteDrag(of: item) else { return nil }
+        let board = NSPasteboardItem()
+        board.setString(drag.text, forType: Self.favoriteDragType)
+        return board
+    }
+
+    private func favoriteDrag(of item: Any?) -> FavoriteDrag? {
+        guard let box = item as? RowBox, box.section.key == "favs" else { return nil }
+        let row = box.section.rows[box.index]
+        if let g = row.groupHead { return .group(g) }
+        return row.isPlaceholder || row.path.isEmpty ? nil : .item(row.path)
+    }
+
+    /// 사이드바 안에서 끌고 있는 즐겨찾기 줄 (다른 곳에서 끌고 온 것이면 nil)
+    private func favoriteDrag(_ info: NSDraggingInfo) -> FavoriteDrag? {
+        guard (info.draggingSource as? NSOutlineView) === outline else { return nil }
+        return FavoriteDrag(text: info.draggingPasteboard.string(forType: Self.favoriteDragType))
+    }
+
+    /// 그 자리에 놓으면 어디로 가는지. 즐겨찾기 구역 밖이면 nil.
+    /// 구역 이름 위는 맨 끝, 줄 사이는 그 틈, 줄 위는 그 줄 위의 틈. 항목을 그룹 머리 줄 위에 놓으면 그 그룹의 끝
+    private func favoriteTarget(_ drag: FavoriteDrag, item: Any?, index: Int) -> FavoriteTarget? {
+        if let favs = favoritesSection(item) { return .gap(index < 0 ? favs.rows.count : index) }
+        guard let box = item as? RowBox, box.section.key == "favs", index == NSOutlineViewDropOnItemIndex else { return nil }
+        if case .item = drag, let g = box.section.rows[box.index].groupHead { return .into(g) }
+        return .gap(box.index)
+    }
+
+    private func dropFavorite(_ drag: FavoriteDrag, on target: FavoriteTarget) {
+        switch (drag, target) {
+        case (.item(let path), .gap(let gap)): onFavoriteEdit?(.drop(path, gap: gap))
+        case (.item(let path), .into(let g)): onFavoriteEdit?(.move(path, group: g, index: Int.max))
+        case (.group(let g), .gap(let gap)): onFavoriteEdit?(.dropGroup(g, gap: gap))
+        case (.group, .into): break
+        }
+    }
+
+    /// 확인용: 그 이름의 즐겨찾기 줄(그룹 머리 줄도)을 끌어 gap번째 틈에 놓은 것처럼 / 다른 줄 위에 놓은 것처럼. 놓을 수 있었으면 true
+    func debugDragFavorite(_ title: String, toGap gap: Int) -> Bool {
+        guard let favs = sections.first(where: { $0.key == "favs" }), let drag = debugDrag(title), let target = favoriteTarget(drag, item: favs, index: gap) else { return false }
+        dropFavorite(drag, on: target)
+        return true
+    }
+    func debugDragFavorite(_ title: String, onto other: String) -> Bool {
+        guard let drag = debugDrag(title), let r = favoriteRow(where: { $0.title == other }),
+              let target = favoriteTarget(drag, item: outline.item(atRow: r), index: NSOutlineViewDropOnItemIndex) else { return false }
+        dropFavorite(drag, on: target)
+        return true
+    }
+    private func debugDrag(_ title: String) -> FavoriteDrag? {
+        favoriteRow(where: { $0.title == title }).flatMap { favoriteDrag(of: outline.item(atRow: $0)) }
+    }
+    /// 확인용: 그 이름의 줄을 끌 수 있는지 (끌 때 맥이 묻는 규칙 그대로), 끌 때 적는 글을 다시 읽으면 같은지
+    func debugCanDrag(title: String) -> Bool {
+        guard let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }),
+              let item = outline.item(atRow: r), let board = outlineView(outline, pasteboardWriterForItem: item) as? NSPasteboardItem else { return false }
+        return FavoriteDrag(text: board.string(forType: Self.favoriteDragType)) == favoriteDrag(of: item)
+    }
+
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
+        // 즐겨찾기 줄을 끌어 순서를 바꾼다: 줄 위에 놓으면 그 줄 위의 틈으로 보인다 (그룹 머리 줄 위의 항목은 그 그룹으로)
+        if let drag = favoriteDrag(info) {
+            guard let target = favoriteTarget(drag, item: item, index: index), let favs = sections.first(where: { $0.key == "favs" }) else { return [] }
+            if case .gap(let gap) = target { outlineView.setDropItem(favs, dropChildIndex: gap) }
+            return .move
+        }
         if let favs = favoritesSection(item) {
             guard canAddFavorites?(FileDrag.paths(info)) == true else { return [] }
             // 순서는 아직 정하지 못한다 (끝에 넣는다): 줄 사이 대신 구역 전체를 놓을 곳으로 보인다
@@ -542,6 +644,11 @@ final class SidebarViewController: NSViewController {
     }
 
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        if let drag = favoriteDrag(info) {
+            guard let target = favoriteTarget(drag, item: item, index: index) else { return false }
+            dropFavorite(drag, on: target)
+            return true
+        }
         if favoritesSection(item) != nil { return addFavorites?(FileDrag.paths(info)) ?? false }
         guard index == NSOutlineViewDropOnItemIndex, let dest = dropFolder(item) else { return false }
         return performDrop?(FileDrag.paths(info), FileDrag.copyOnly(info), dest) ?? false

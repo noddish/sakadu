@@ -364,6 +364,9 @@ enum Core {
     static func moveFavorite(_ path: String, group: Int?, index: Int) -> Result<Bool, CoreError> {
         favoriteChange { sakadu_favorites_move(path, group ?? -1, max(0, index), $0) }
     }
+    /// 그 경로의 즐겨찾기를 보이는 줄들 사이 gap번째 틈에 끌어 놓는다 (틈은 끄는 줄도 센 번호)
+    static func dropFavorite(_ path: String, gap: Int) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_drop(path, max(0, gap), $0) } }
+    static func dropFavoriteGroup(_ g: Int, gap: Int) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_drop(g, max(0, gap), $0) } }
     /// 새 그룹을 맨 끝에 만든다 ('새 그룹'). 그 그룹의 번호
     static func addFavoriteGroup() -> Result<Int, CoreError> {
         var at = -1

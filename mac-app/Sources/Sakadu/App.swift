@@ -704,6 +704,26 @@ extension SelfTest {
         side.debugClick(title: "업무")
         check("그룹 펴기: 다시 누르면 펼쳐짐", side.debugFavorites == start + [lib, sys, "#업무", "·" + usr])
 
+        // 끌어서 순서 바꾸기: 틈은 즐겨찾기 구역의 보이는 줄 사이 (끄는 줄도 센다)
+        let n = start.count
+        check("끌어 옮기기: 즐겨찾기 줄과 그룹 머리 줄만 끌 수 있음", side.debugCanDrag(title: lib) && side.debugCanDrag(title: "업무") && !side.debugCanDrag(title: Fmt.displayName("/")))
+        check("끌어 옮기기: 줄 사이에 놓으면 그 자리로", side.debugDragFavorite(sys, toGap: n) && side.debugFavorites == start + [sys, lib, "#업무", "·" + usr])
+        check("끌어 옮기기: 다른 줄 위에 놓으면 그 줄 위로", side.debugDragFavorite(lib, onto: sys) && side.debugFavorites == start + [lib, sys, "#업무", "·" + usr])
+        check("끌어 옮기기: 그룹 머리 줄 위에 놓으면 그 그룹의 끝으로", side.debugDragFavorite(sys, onto: "업무") && side.debugFavorites == start + [lib, "#업무", "·" + usr, "·" + sys])
+        check("끌어 옮기기: 그룹 안에서 순서 바꾸기", side.debugDragFavorite(sys, toGap: n + 2) && side.debugFavorites == start + [lib, "#업무", "·" + sys, "·" + usr])
+        check("끌어 옮기기: 그룹 밖으로 꺼내기", side.debugDragFavorite(sys, toGap: n) && side.debugFavorites == start + [sys, lib, "#업무", "·" + usr] && fileText().contains("item\tSystem\t/System\tdir"))
+        w.editFavorites(.newGroup)
+        side.debugCommitRowRename("사진")
+        check("끌어 옮기기: 그룹은 그룹끼리 자리를 바꿈 (안의 줄도 함께)", side.debugDragFavorite("사진", toGap: 0) && side.debugFavorites == start + [sys, lib, "#사진", "#업무", "·" + usr])
+        let saved = side.debugFavorites
+        let reordered = MainWindowController(persists: false)
+        await wait(0.3)
+        check("끌어 옮기기: 다시 켜도 그 순서", reordered.sidebar.debugFavorites == saved)
+        reordered.window?.close()
+        check("끌어 옮기기: 제자리에 놓으면 그대로", side.debugDragFavorite(sys, toGap: n) && side.debugDragFavorite(sys, toGap: n + 1) && side.debugFavorites == saved)
+        w.editFavorites(.removeGroup(0, keepItems: false))
+        _ = side.debugDragFavorite(lib, toGap: n)
+
         // 그룹 이름 바꾸기·풀기·지우기
         check("그룹: 머리 줄의 우클릭 메뉴", side.debugMenu(title: "업무")?.items.map(\.title) == ["이름 바꾸기…", "", "그룹 풀기", "그룹 지우기"])
         _ = side.debugPick("이름 바꾸기…", in: side.debugMenu(title: "업무"))

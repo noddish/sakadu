@@ -70,6 +70,9 @@ bool sakadu_favorites_remove(const char *path, char **error);
 // 아래는 모두 고치고 저장한다: 바뀌었으면 true (저장하지 못했으면 false이고 error에 까닭)
 bool sakadu_favorites_name(const char *path, const char *name, char **error);              // 빈 이름이면 경로의 끝 이름으로
 bool sakadu_favorites_move(const char *path, intptr_t group, size_t index, char **error);  // group이 음수면 그룹 없음, index는 빼낸 뒤의 자리
+// 끌어 놓기: gap은 즐겨찾기 구역의 보이는 줄(끄는 줄도 센다) 사이 틈의 번호 (0이면 맨 위). 그룹은 그룹끼리만 자리를 바꾼다
+bool sakadu_favorites_drop(const char *path, size_t gap, char **error);
+bool sakadu_favorites_group_drop(size_t g, size_t gap, char **error);
 intptr_t sakadu_favorites_group_add(char **error);                                         // '새 그룹'을 맨 끝에. 그 번호 (못 했으면 -1)
 bool sakadu_favorites_group_name(size_t g, const char *name, char **error);                // 빈 이름이면 그대로
 bool sakadu_favorites_group_collapse(size_t g, bool collapsed, char **error);

@@ -478,6 +478,27 @@ pub unsafe extern "C" fn sakadu_favorites_move(path: *const c_char, group: isize
     })
 }
 
+/// 그 경로의 즐겨찾기를 보이는 줄들 사이 `gap`번째 틈에 끌어 놓고 저장한다 (sakadu::favorites::drop_item.
+/// 틈은 즐겨찾기 구역의 보이는 줄을 끄는 줄까지 센 번호: 0이면 맨 위). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_drop(path: *const c_char, gap: usize, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    favorites_change(error, |f| f.drop_item(path, gap))
+}
+
+/// 그룹 g를 보이는 줄들 사이 `gap`번째 틈에 끌어 놓고 저장한다 (drop_group: 그룹은 그룹끼리만 자리를 바꾼다). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_drop(g: usize, gap: usize, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| f.drop_group(g, gap))
+}
+
 /// 새 그룹을 맨 끝에 만들고 저장한다 (이름은 '새 그룹': 만들자마자 화면이 이름을 고치게 한다). 그 그룹의 번호, 저장하지 못했으면 -1
 ///
 /// # Safety
@@ -2054,6 +2075,12 @@ mod tests {
             assert!(sakadu_favorites_name(pins[0], blank.as_ptr(), none));
             assert!(sakadu_favorites_group_remove(1, true, none) && !sakadu_favorites_group_remove(1, true, none));
             assert_eq!(listing(), format!("{back} {kept} #새 그룹"), "그룹을 풀면 안의 것은 그룹 없는 자리 끝으로");
+            // 끌어 놓기: 보이는 줄 사이의 틈으로
+            assert!(sakadu_favorites_drop(pins[1], 0, none) && !sakadu_favorites_drop(pins[1], 0, none));
+            assert_eq!(listing(), format!("{kept} {back} #새 그룹"));
+            assert_eq!(sakadu_favorites_group_add(none), 1);
+            assert!(sakadu_favorites_group_drop(1, 0, none) && !sakadu_favorites_group_drop(0, 0, none) && sakadu_favorites_group_remove(0, true, none));
+            assert!(sakadu_favorites_drop(pins[0], 0, none));
             assert!(sakadu_favorites_move(pins[0], 0, 0, none) && sakadu_favorites_group_remove(0, false, none));
             assert_eq!(listing(), kept, "그룹을 지우면 안의 것도");
             // 찾을 곳 설정: 켜 둔 값은 그대로 두고 iCloud와 더 찾을 폴더만 고친다

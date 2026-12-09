@@ -668,6 +668,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case .nameGroup(let g, let name): Core.nameFavoriteGroup(g, name)
         case .collapse(let g, let on): Core.collapseFavoriteGroup(g, on)
         case .moveGroup(let from, let to): Core.moveFavoriteGroup(from, to: to)
+        case .drop(let path, let gap): Core.dropFavorite(path, gap: gap)
+        case .dropGroup(let g, let gap): Core.dropFavoriteGroup(g, gap: gap)
         case .removeGroup(let g, let keep): Core.removeFavoriteGroup(g, keepItems: keep)
         }
         switch result {
