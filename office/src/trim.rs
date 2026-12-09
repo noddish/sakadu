@@ -64,7 +64,7 @@ fn is_sheet_part(name: &str) -> bool {
 }
 
 /// 시트 XML에서 잘라 낼 범위: 보이는 행을 `keep`개 센 다음 행부터 `</sheetData>` 앞까지. 그만큼 행이 없으면 None.
-/// 숨긴 행은 세지 않는다 (걸러 보기로 대부분을 숨긴 큰 표도 보이는 행을 다 남긴다).
+/// 숨긴 행과 높이가 0인 행은 세지 않는다: sheet.rs도 그리지 않는 줄이다 (걸러 보기로 대부분을 숨긴 큰 표도 보이는 행을 다 남긴다).
 /// 내용이 든 첫 행부터 센다: 앞쪽에 높이·서식만 적힌 빈 행이 길게 있어도 그 뒤의 내용을 잘라 내지 않는다
 /// (sheet.rs는 쓰인 범위가 한참 아래에서 시작하면 거기서부터 그린다)
 fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
@@ -80,7 +80,7 @@ fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
         }
         let end = at + xml[at..].iter().position(|&b| b == b'>')?;
         let tag = &xml[at..end];
-        let hidden = [&b"hidden=\"1\""[..], b"hidden=\"true\"", b"hidden='1'", b"hidden='true'"].iter().any(|h| find(tag, h, 0).is_some());
+        let hidden = [&b"hidden=\"1\""[..], b"hidden=\"true\"", b"hidden='1'", b"hidden='true'"].iter().any(|h| find(tag, h, 0).is_some()) || zero_height(tag);
         if !started {
             // 이 행에 값·수식·글이 든 칸이 있는지 (다음 행 앞까지만 본다)
             let body_end = find(xml, b"<row", end).or_else(|| find(xml, b"</sheetData>", end)).unwrap_or(xml.len());
@@ -96,6 +96,15 @@ fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
             return (close > row).then_some(row..close);
         }
     }
+}
+
+/// 행 꼬리표에 높이가 0으로 적혔는지 (`ht="0"`, `ht='0.0'` 같은 것). sheet.rs는 높이가 0인 행을 그리지 않는다
+fn zero_height(tag: &[u8]) -> bool {
+    let Some(at) = find(tag, b" ht=", 0).map(|p| p + 4) else { return false };
+    let Some(&quote) = tag.get(at).filter(|q| matches!(q, b'"' | b'\'')) else { return false };
+    let value = &tag[at + 1..];
+    let value = &value[..value.iter().position(|&b| b == quote).unwrap_or(0)];
+    std::str::from_utf8(value).ok().and_then(|v| v.trim().parse::<f32>().ok()).is_some_and(|h| h <= 0.0)
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -151,6 +160,16 @@ mod tests {
         assert_eq!(cut(&xml, 2).unwrap(), format!(r#"<worksheet><sheetData>{}<row r="5"/></sheetData></worksheet>"#, data(4..=4)));
         // 내용이 아예 없으면 손대지 않는다
         assert!(cut(&format!("<worksheet><sheetData>{blank}{blank}</sheetData></worksheet>"), 1).is_none());
+    }
+
+    #[test]
+    fn zero_height_rows_do_not_count() {
+        let row = |r: u32, attrs: &str| format!(r#"<row r="{r}"{attrs}><c r="A{r}"><v>{r}</v></c></row>"#);
+        let zero = format!("{}{}", row(2, r#" ht="0" customHeight="1""#), row(3, " ht='0.0'"));
+        let xml = format!("<worksheet><sheetData>{}{zero}{}{}</sheetData></worksheet>", row(1, ""), row(4, r#" ht="20""#), row(5, ""));
+        assert_eq!(cut(&xml, 2).unwrap(), format!("<worksheet><sheetData>{}{zero}{}</sheetData></worksheet>", row(1, ""), row(4, r#" ht="20""#)));
+        assert!(zero_height(br#" r="1" ht="0""#) && !zero_height(br#" r="1" ht="0.75""#));
+        assert!(!zero_height(br#" r="1" spans="1:3""#) && !zero_height(br#" r="1" ht="""#) && !zero_height(br#" r="1" ht="0"#));
     }
 
     #[test]
