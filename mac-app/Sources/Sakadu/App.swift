@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments
         // 자체 시험은 임시 설정 폴더를 쓰고, 그림 찍기는 사용자의 설정을 읽기만 한다 (둘 다 사용자의 설정 파일에 쓰지 않는다)
         if args.contains("--selftest") { WorkspaceStore.useTestingFolder(SelfTest.configFolder) }
+        // --snapshot … --config 폴더: 그 폴더의 설정 파일로 찍는다 (그룹 있는 즐겨찾기처럼 꾸민 모습)
+        if args.contains("--snapshot"), let i = args.firstIndex(of: "--config"), args.indices.contains(i + 1) { WorkspaceStore.useTestingFolder(args[i + 1]) }
         let w = MainWindowController(persists: !args.contains("--snapshot"))
         main = w
         NSApp.mainMenu = buildMenu(workspaces: w.workspaceList)
@@ -405,7 +407,7 @@ enum SelfTest {
             check("우클릭: 빈 곳은 선택을 풀고 폴더 메뉴", p.selectedRows.isEmpty && blank.first == "새 폴더" && blank.contains("붙여넣기"))
             let sideMenu = w.sidebar.debugMenuTitles(path: home)
             check("우클릭: 사이드바 줄은 열기·새 탭에서 열기 (즐겨찾기 줄은 빼기도), 시동 디스크에 꺼내기 없음",
-                  sideMenu == ["열기", "새 탭에서 열기", "", "즐겨찾기에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
+                  sideMenu == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "즐겨찾기에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
             check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
             check("제목 막대에 지금 폴더 경로", w.window?.representedURL?.path == home)
 
@@ -489,6 +491,7 @@ enum SelfTest {
             await sessionChecks(w, check: check, wait: wait)
             await splitChecks(w, check: check, wait: wait)
             await spaceSettingsChecks(w, check: check, wait: wait)
+            await favoriteGroupChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -655,6 +658,82 @@ extension SelfTest {
 
     /// 끌 때 저장하고 켤 때 복원하기 (임시 설정 폴더에서만: 사용자의 설정 파일은 건드리지 않는다)
     @MainActor
+    /// 즐겨찾기의 그룹과 이름 붙이기 (임시 설정 폴더의 즐겨찾기로 본다). 끝나면 넣은 것을 뺀다
+    static func favoriteGroupChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let side = w.sidebar
+        let config = configFolder
+        func fileText() -> String { (try? String(contentsOfFile: config + "/favorites.txt", encoding: .utf8)) ?? "" }
+        let start = side.debugFavorites
+        w.addFavorites([("/usr", true), ("/Library", true), ("/System", true)])
+        let (usr, lib, sys) = (Fmt.displayName("/usr"), Fmt.displayName("/Library"), Fmt.displayName("/System"))
+        check("즐겨찾기 그룹: 준비", side.debugFavorites == start + [usr, lib, sys])
+
+        check("새 그룹: 즐겨찾기 구역 이름의 우클릭 메뉴", side.debugMenu(title: nil)?.items.map(\.title) == ["새 그룹"])
+        check("새 그룹: 만들면 맨 끝에 생기고 이름을 바로 고칠 수 있음", side.debugPick("새 그룹", in: side.debugMenu(title: nil)) && side.debugFavorites.last == "#새 그룹" && side.isRenamingRow)
+        side.debugCommitRowRename(" 업무 ")
+        check("새 그룹: 고친 이름이 사이드바와 파일에 남음", !side.isRenamingRow && side.debugFavorites.last == "#업무" && fileText().contains("group\t업무\topen"))
+        check("그룹으로 옮기기: 즐겨찾기 줄의 우클릭 메뉴", side.debugMenu(title: usr)?.items.map(\.title) == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "그룹으로 옮기기", "즐겨찾기에서 빼기"]
+                  && side.debugMenu(title: usr)?.items[4].submenu?.items.map(\.title) == ["그룹 없음", "", "업무"])
+        check("그룹으로 옮기기: 그 그룹의 끝으로 들어가고 들여 써 보임", side.debugPick("그룹으로 옮기기/업무", in: side.debugMenu(title: usr)) && side.debugFavorites == start + [lib, sys, "#업무", "·" + usr])
+        check("그룹으로 옮기기: 지금 있는 그룹에 표시", side.debugMenu(title: usr)?.items[4].submenu?.items.first { $0.title == "업무" }?.state == .on)
+
+        // 이름 붙이기: 그 줄의 이름 자리에서 바로
+        check("이름 붙이기: 우클릭 › 이름 바꾸기…로 입력 칸이 뜸", side.debugPick("이름 바꾸기…", in: side.debugMenu(title: usr)) && side.isRenamingRow)
+        side.debugCommitRowRename("도구")
+        check("이름 붙이기: 붙인 이름이 사이드바와 파일에 남음 (폴더 이름은 그대로)", side.debugFavorites.last == "·도구" && fileText().contains("item\t도구\t/usr\tdir") && FileManager.default.fileExists(atPath: "/usr"))
+        side.beginFavoriteRename(path: "/usr")
+        side.debugCancelRowRename()
+        side.beginFavoriteRename(path: "/usr")
+        side.debugCommitRowRename("도구")
+        check("이름 붙이기: Esc와 그대로 둔 이름은 바꾸지 않음", side.debugFavorites.last == "·도구" && !side.isRenamingRow)
+        side.beginFavoriteRename(path: "/usr")
+        side.debugCommitRowRename("  ")
+        check("이름 붙이기: 비우면 원래 이름으로", side.debugFavorites.last == "·" + usr && fileText().contains("item\tusr\t/usr\tdir"))
+        side.beginFavoriteRename(path: "/Library")
+        check("이름 붙이기: 맥의 표시 이름으로 보이던 줄을 그대로 두면 적지 않음", side.isRenamingRow)
+        side.debugCommitRowRename(lib)
+        check("이름 붙이기: 그대로 둔 줄의 저장된 이름은 그대로", fileText().contains("item\tLibrary\t/Library\tdir"))
+
+        // 접고 펼치기: 머리 줄을 누른다
+        side.debugClick(title: "업무")
+        check("그룹 접기: 머리 줄을 누르면 안의 줄이 숨고 파일에 남음", side.debugFavorites == start + [lib, sys, "#업무-"] && fileText().contains("group\t업무\tclosed"))
+        let again = MainWindowController(persists: false)
+        await wait(0.3)
+        check("그룹: 다시 켜도 그대로", again.sidebar.debugFavorites == side.debugFavorites)
+        again.window?.close()
+        side.debugClick(title: "업무")
+        check("그룹 펴기: 다시 누르면 펼쳐짐", side.debugFavorites == start + [lib, sys, "#업무", "·" + usr])
+
+        // 그룹 이름 바꾸기·풀기·지우기
+        check("그룹: 머리 줄의 우클릭 메뉴", side.debugMenu(title: "업무")?.items.map(\.title) == ["이름 바꾸기…", "", "그룹 풀기", "그룹 지우기"])
+        _ = side.debugPick("이름 바꾸기…", in: side.debugMenu(title: "업무"))
+        side.debugCommitRowRename("일")
+        check("그룹 이름 바꾸기", side.debugFavorites.contains("#일") && fileText().contains("group\t일\topen"))
+        var asked: [String] = []
+        let ask = w.confirmDeleteGroup
+        w.confirmDeleteGroup = { name, n in asked.append("\(name) \(n)"); return false }
+        _ = side.debugPick("그룹 지우기", in: side.debugMenu(title: "일"))
+        check("그룹 지우기: 안에 줄이 있으면 먼저 묻고, 취소하면 그대로", asked == ["일 1"] && side.debugFavorites == start + [lib, sys, "#일", "·" + usr])
+        _ = side.debugPick("그룹 풀기", in: side.debugMenu(title: "일"))
+        check("그룹 풀기: 그룹만 없어지고 안의 줄은 그룹 없는 자리 끝으로", side.debugFavorites == start + [lib, sys, usr] && !fileText().contains("group\t"))
+        check("그룹이 없으면 '그룹으로 옮기기'도 없음", side.debugMenu(title: usr)?.items.map(\.title).contains("그룹으로 옮기기") == false)
+        w.editFavorites(.newGroup)
+        side.debugCancelRowRename()
+        asked = []
+        _ = side.debugPick("그룹 지우기", in: side.debugMenu(title: "새 그룹"))
+        check("그룹 지우기: 빈 그룹은 묻지 않고 지움", asked.isEmpty && side.debugFavorites == start + [lib, sys, usr])
+        w.editFavorites(.newGroup)
+        side.debugCancelRowRename()
+        w.editFavorites(.move("/usr", group: 0, index: 0))
+        w.confirmDeleteGroup = { _, _ in true }
+        _ = side.debugPick("그룹 지우기", in: side.debugMenu(title: "새 그룹"))
+        check("그룹 지우기: 지우면 안의 줄도 즐겨찾기에서 빠짐 (폴더는 그대로)", side.debugFavorites == start + [lib, sys] && FileManager.default.fileExists(atPath: "/usr"))
+        w.confirmDeleteGroup = ask
+        w.removeFavorite("/Library")
+        w.removeFavorite("/System")
+        check("즐겨찾기 그룹: 시험 뒤 처음대로", side.debugFavorites == start)
+    }
+
     /// 설정 창의 작업 공간: 색 고르기와 순서 바꾸기 (임시 설정 폴더의 작업 공간으로 본다). 끝나면 만든 공간을 지운다
     static func spaceSettingsChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         guard let app = NSApp.delegate as? AppDelegate else { return check("설정의 작업 공간: 준비", false) }
@@ -1037,7 +1116,7 @@ extension SelfTest {
         let reopenedFavs = MainWindowController(persists: false)
         check("즐겨찾기: 다시 켜도 남음", reopenedFavs.sidebar.debugTitles == w.sidebar.debugTitles)
         reopenedFavs.window?.close()
-        check("즐겨찾기에서 빼기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/System") == ["열기", "새 탭에서 열기", "", "즐겨찾기에서 빼기"])
+        check("즐겨찾기에서 빼기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/System") == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "즐겨찾기에서 빼기"])
         w.sidebar.onRemoveFavorite?("/System")
         w.sidebar.onRemoveFavorite?(home + "/Desktop")
         check("즐겨찾기에서 빼기: 사이드바와 파일에서 빠짐 (기본 폴더도 뺄 수 있음)", favTitles().count == defaults.count + 1 && !favTitles().contains(Fmt.displayName(home + "/Desktop"))

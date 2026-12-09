@@ -15,6 +15,26 @@ final class SidebarViewController: NSViewController {
         var detail: String?
         /// 꺼낼 수 있는 디스크 (바깥 디스크, 네트워크 디스크)
         var ejectable = false
+        /// 즐겨찾기 그룹의 머리 줄이면 그 그룹 번호 (누르면 접고 펼친다)
+        var groupHead: Int?
+        var collapsed = false
+        /// 그룹 안의 줄이면 그 그룹 번호 (들여 쓴다)
+        var inGroup: Int?
+    }
+
+    /// 즐겨찾기 고치기 (창이 저장하고 다시 채운다)
+    enum FavoriteEdit: Equatable {
+        /// 그 경로의 줄에 이름 붙이기 (빈 이름이면 원래 이름으로)
+        case name(String, String)
+        /// 그 경로의 줄을 그룹(nil이면 그룹 없음)의 index번째 자리로 (그 줄을 빼낸 뒤의 자리)
+        case move(String, group: Int?, index: Int)
+        case newGroup
+        case nameGroup(Int, String)
+        case collapse(Int, Bool)
+        /// 그룹 from을 자리 to로 (옮긴 뒤의 자리)
+        case moveGroup(Int, to: Int)
+        /// keepItems면 그룹만 풀고, 아니면 안의 것도 즐겨찾기에서 뺀다
+        case removeGroup(Int, keepItems: Bool)
     }
 
     final class Section {
@@ -39,7 +59,11 @@ final class SidebarViewController: NSViewController {
     var canAddFavorites: (([String]) -> Bool)?
     var addFavorites: (([String]) -> Bool)?
     /// 지금 보이는 즐겨찾기 줄들의 경로 (기본 폴더들도. 처음 넣거나 뺄 때 보이던 그대로 적어 두려고)
-    var favoritePaths: [String] { sections.first { $0.key == "favs" }?.rows.map(\.path) ?? [] }
+    var favoritePaths: [String] { sections.first { $0.key == "favs" }?.rows.filter { $0.groupHead == nil }.map(\.path) ?? [] }
+    /// 즐겨찾기의 이름·그룹·순서를 고쳤다
+    var onFavoriteEdit: ((FavoriteEdit) -> Void)?
+    /// 즐겨찾기 그룹들의 이름 (번호 차례)
+    private(set) var favoriteGroups: [String] = []
     /// 고정한 곳 줄의 우클릭 › 고정 풀기
     var onUnpin: ((String) -> Void)?
     /// 폴더 줄 위에 파일 놓기 (창이 지금 칸에 잇는다): 놓으면 무엇을 할지(경로들, ⌥로 복사만인지, 놓을 폴더), 놓기
@@ -185,8 +209,23 @@ final class SidebarViewController: NSViewController {
         // 이름을 따로 붙이지 않은 줄(저장된 이름이 경로 끝 그대로)은 탭·경로 막대와 같은 맥의 표시 이름으로 보인다 ("Library" → "라이브러리")
         func title(_ item: SideItem) -> String { item.name == (item.path as NSString).lastPathComponent ? Fmt.displayName(item.path) : item.name }
         let pinRows = pins.map { Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
+        endRowRename(commit: false)
+        favoriteGroups = (favorites ?? []).filter(\.isGroup).map(\.name)
+        // 그룹 없는 줄들, 그다음 그룹마다 머리 줄과 (펼쳐져 있으면) 그 안의 줄들
         let favs = favorites.map { list in
-            list.filter { !$0.isGroup }.map { Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
+            var rows: [Row] = []
+            var group: Int?
+            var hidden = false
+            for item in list {
+                if item.isGroup {
+                    group = (group ?? -1) + 1
+                    hidden = item.collapsed
+                    rows.append(Row(title: item.name, path: "", symbol: item.collapsed ? "chevron.right" : "chevron.down", groupHead: group, collapsed: item.collapsed))
+                } else if !hidden {
+                    rows.append(Row(title: title(item), path: item.path, symbol: Self.symbol(for: item.path, isDir: item.isDir), inGroup: group))
+                }
+            }
+            return rows
         } ?? Self.defaultFavorites()
         sections = (pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]) + [
             Section(key: "favs", title: "즐겨찾기", rows: favs),
@@ -253,33 +292,188 @@ final class SidebarViewController: NSViewController {
 
     // ── 우클릭 메뉴 ──
 
-    /// 누른 줄의 메뉴: 열기, 새 탭에서 열기. 꺼낼 수 있는 디스크에는 꺼내기 (맨 끝)
+    /// 누른 줄의 메뉴: 열기, 새 탭에서 열기. 꺼낼 수 있는 디스크에는 꺼내기 (맨 끝).
+    /// 즐겨찾기 줄에는 이름 바꾸기와 그룹으로 옮기기, 그룹 머리 줄에는 이름 바꾸기·풀기·지우기, 즐겨찾기 구역 이름과 빈 곳에는 새 그룹
     func contextMenu(row r: Int) -> NSMenu? {
-        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return nil }
-        let row = box.section.rows[box.index]
-        guard !row.isPlaceholder, !row.path.isEmpty else { return nil }
         let menu = NSMenu()
-        func add(_ title: String, _ action: Selector) {
+        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else {
+            // 구역 이름 가운데는 즐겨찾기만, 그리고 줄이 없는 빈 곳
+            if r >= 0, favoritesSection(outline.item(atRow: r)) == nil { return nil }
+            let item = NSMenuItem(title: "새 그룹", action: #selector(menuNewGroup(_:)), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+            return menu
+        }
+        let row = box.section.rows[box.index]
+        func add(_ title: String, _ action: Selector, to m: NSMenu? = nil, tag: Int = 0) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.representedObject = row.path
-            menu.addItem(item)
+            item.tag = tag
+            (m ?? menu).addItem(item)
+            return item
         }
-        add("열기", #selector(menuOpen(_:)))
-        add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
+        if let g = row.groupHead {
+            _ = add("이름 바꾸기…", #selector(menuRenameRow(_:)), tag: g)
+            menu.addItem(.separator())
+            _ = add("그룹 풀기", #selector(menuUngroup(_:)), tag: g)
+            _ = add("그룹 지우기", #selector(menuDeleteGroup(_:)), tag: g)
+            return menu
+        }
+        guard !row.isPlaceholder, !row.path.isEmpty else { return nil }
+        _ = add("열기", #selector(menuOpen(_:)))
+        _ = add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
         if box.section.key == "pinned" {
             menu.addItem(.separator())
-            add("고정 풀기", #selector(menuUnpin(_:)))
+            _ = add("고정 풀기", #selector(menuUnpin(_:)))
         }
         if box.section.key == "favs" {
             menu.addItem(.separator())
-            add("즐겨찾기에서 빼기", #selector(menuRemoveFavorite(_:)))
+            _ = add("이름 바꾸기…", #selector(menuRenameRow(_:)), tag: -1)
+            if !favoriteGroups.isEmpty {
+                let sub = NSMenu()
+                add("그룹 없음", #selector(menuMoveToGroup(_:)), to: sub, tag: -1).state = row.inGroup == nil ? .on : .off
+                sub.addItem(.separator())
+                for (g, name) in favoriteGroups.enumerated() {
+                    add(name, #selector(menuMoveToGroup(_:)), to: sub, tag: g).state = row.inGroup == g ? .on : .off
+                }
+                let parent = NSMenuItem(title: "그룹으로 옮기기", action: nil, keyEquivalent: "")
+                parent.submenu = sub
+                menu.addItem(parent)
+            }
+            _ = add("즐겨찾기에서 빼기", #selector(menuRemoveFavorite(_:)))
         }
         if row.ejectable {
             menu.addItem(.separator())
-            add("꺼내기", #selector(menuEject(_:)))
+            _ = add("꺼내기", #selector(menuEject(_:)))
         }
         return menu
+    }
+
+    @objc private func menuNewGroup(_ sender: NSMenuItem) { onFavoriteEdit?(.newGroup) }
+
+    /// 이름 바꾸기…: 그룹 머리 줄이면 tag가 그 그룹 번호, 즐겨찾기 줄이면 -1이고 경로가 들어 있다
+    @objc private func menuRenameRow(_ sender: NSMenuItem) {
+        if sender.tag >= 0 { beginGroupRename(sender.tag) } else if let path = sender.representedObject as? String { beginFavoriteRename(path: path) }
+    }
+
+    @objc private func menuUngroup(_ sender: NSMenuItem) { onFavoriteEdit?(.removeGroup(sender.tag, keepItems: true)) }
+    @objc private func menuDeleteGroup(_ sender: NSMenuItem) { onFavoriteEdit?(.removeGroup(sender.tag, keepItems: false)) }
+
+    /// 그룹으로 옮기기: 그 그룹(없음이면 그룹 없는 자리)의 끝으로
+    @objc private func menuMoveToGroup(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        onFavoriteEdit?(.move(path, group: sender.tag >= 0 ? sender.tag : nil, index: Int.max))
+    }
+
+    // ── 즐겨찾기 줄과 그룹의 이름 고치기 (그 줄의 이름 자리에서 바로) ──
+
+    private var rowField: NSTextField?
+    private var rowCommit: ((String) -> Void)?
+
+    /// 그 경로의 즐겨찾기 줄 이름을 고친다
+    func beginFavoriteRename(path: String) {
+        endRowRename(commit: true)
+        endWorkspaceRename(commit: true)
+        guard let r = favoriteRow(where: { $0.groupHead == nil && $0.path == path }) else { return }
+        beginRowRename(row: r) { [weak self] text in self?.onFavoriteEdit?(.name(path, text)) }
+    }
+
+    /// 그룹 g의 이름을 고친다
+    func beginGroupRename(_ g: Int) {
+        endRowRename(commit: true)
+        endWorkspaceRename(commit: true)
+        guard let r = favoriteRow(where: { $0.groupHead == g }) else { return }
+        beginRowRename(row: r) { [weak self] text in self?.onFavoriteEdit?(.nameGroup(g, text)) }
+    }
+
+    /// 즐겨찾기 구역에서 그 조건에 맞는 줄의 번호 (목록의 줄 번호)
+    private func favoriteRow(where match: (Row) -> Bool) -> Int? {
+        (0..<outline.numberOfRows).first { r in
+            guard let box = outline.item(atRow: r) as? RowBox, box.section.key == "favs" else { return false }
+            return match(box.section.rows[box.index])
+        }
+    }
+
+    /// r번째 줄의 이름 자리에 입력 칸을 띄운다. Return이나 다른 곳을 누르면 (이름이 바뀌었을 때만) commit을 부르고, Esc면 그만둔다
+    private func beginRowRename(row r: Int, commit: @escaping (String) -> Void) {
+        guard let box = outline.item(atRow: r) as? RowBox else { return }
+        let row = box.section.rows[box.index]
+        outline.scrollRowToVisible(r)
+        let f = NSTextField(string: row.title)
+        f.font = TypeStyle.body.font
+        f.isBordered = false
+        f.drawsBackground = true
+        f.backgroundColor = .textBackgroundColor
+        f.focusRingType = .exterior
+        f.usesSingleLineMode = true
+        f.lineBreakMode = .byTruncatingTail
+        f.delegate = self
+        f.setAccessibilityLabel(row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
+        let line = outline.rect(ofRow: r)
+        let x = SidebarRowView.labelX(row)
+        f.frame = NSRect(x: x - 2, y: line.midY - 11, width: max(40, line.width - x - Tok.spM + 2), height: 22)
+        outline.addSubview(f)
+        rowField = f
+        let before = row.title
+        rowCommit = { text in if text != before { commit(text) } }
+        view.window?.makeFirstResponder(f)
+        f.currentEditor()?.selectAll(nil)
+    }
+
+    /// 줄 이름 고치기를 끝낸다 (commit이면 적힌 이름을 넘긴다)
+    func endRowRename(commit: Bool) {
+        guard let f = rowField else { return }
+        let (text, done) = (f.stringValue, rowCommit)
+        rowField = nil
+        rowCommit = nil
+        f.delegate = nil
+        let hadFocus = f.currentEditor() != nil
+        f.removeFromSuperview()
+        if hadFocus { view.window?.makeFirstResponder(outline) }
+        if commit { done?(text) }
+    }
+
+    var isRenamingRow: Bool { rowField != nil }
+
+    /// 확인용: 줄 이름 칸에 글을 넣고 Return을 누른 것처럼 / Esc를 누른 것처럼
+    func debugCommitRowRename(_ text: String) {
+        rowField?.stringValue = text
+        endRowRename(commit: true)
+    }
+    func debugCancelRowRename() { endRowRename(commit: false) }
+    /// 확인용: 그 이름의 줄(그룹 머리 줄도)이나 즐겨찾기 구역 이름(nil)의 우클릭 메뉴
+    func debugMenu(title: String?) -> NSMenu? {
+        for r in 0..<outline.numberOfRows {
+            let item = outline.item(atRow: r)
+            if let title {
+                if let box = item as? RowBox, box.section.rows[box.index].title == title { return contextMenu(row: r) }
+            } else if favoritesSection(item) != nil {
+                return contextMenu(row: r)
+            }
+        }
+        return nil
+    }
+    /// 확인용: 메뉴에서 그 이름의 항목을 고른 것처럼 (하위 메뉴의 것은 "그룹으로 옮기기/업무" 꼴). 골랐으면 true
+    func debugPick(_ path: String, in menu: NSMenu?) -> Bool {
+        var m = menu
+        var item: NSMenuItem?
+        for part in path.split(separator: "/") {
+            item = m?.items.first { $0.title == part }
+            m = item?.submenu
+        }
+        guard let item, let action = item.action else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
+    /// 확인용: 즐겨찾기 구역의 줄들 ("#이름"은 그룹 머리 줄, 접혔으면 끝에 "-", 그룹 안의 줄은 앞에 "·")
+    var debugFavorites: [String] {
+        (sections.first { $0.key == "favs" }?.rows ?? []).map { r in
+            r.groupHead != nil ? "#\(r.title)\(r.collapsed ? "-" : "")" : (r.inGroup != nil ? "·" : "") + r.title
+        }
+    }
+    /// 확인용: 그 이름의 줄을 누른 것처럼 (그룹 머리 줄이면 접고 펼친다)
+    func debugClick(title: String) {
+        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }) { openRow(r) }
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
@@ -383,6 +577,8 @@ final class SidebarViewController: NSViewController {
     private func openRow(_ r: Int) {
         guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return }
         let row = box.section.rows[box.index]
+        // 그룹 머리 줄: 접고 펼친다
+        if let g = row.groupHead { onFavoriteEdit?(.collapse(g, !row.collapsed)); return }
         guard !row.isPlaceholder, !row.path.isEmpty else { return }
         onOpen?(row.path)
     }
@@ -488,20 +684,16 @@ final class SidebarViewController: NSViewController {
 
 extension SidebarViewController: NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(NSResponder.cancelOperation(_:)) {
-            endWorkspaceRename(commit: false)
-            return true
-        }
-        if selector == #selector(NSResponder.insertNewline(_:)) {
-            endWorkspaceRename(commit: true)
-            return true
-        }
-        return false
+        let cancel = selector == #selector(NSResponder.cancelOperation(_:))
+        guard cancel || selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        if control === rowField { endRowRename(commit: !cancel) } else { endWorkspaceRename(commit: !cancel) }
+        return true
     }
 
     /// 다른 곳을 눌러 입력이 끝났다: 적힌 이름으로 고친다 (Finder의 이름 바꾸기와 같다)
     func controlTextDidEndEditing(_ obj: Notification) {
         if (obj.object as? NSTextField) === nameField { endWorkspaceRename(commit: true) }
+        if let f = obj.object as? NSTextField, f === rowField { endRowRename(commit: true) }
     }
 }
 
@@ -581,7 +773,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         guard let box = item as? RowBox else { return false }
         let row = box.section.rows[box.index]
-        return !row.isPlaceholder && !row.path.isEmpty
+        return row.groupHead != nil || (!row.isPlaceholder && !row.path.isEmpty)
     }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
@@ -605,6 +797,13 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
             v.setAccessibilityElement(true)
             v.setAccessibilityRole(.staticText)
             v.setAccessibilityLabel("\(row.title), \(d)")
+        }
+        // 그룹 머리 줄: 꺾쇠만으로는 접혔는지 들리지 않는다
+        if row.groupHead != nil {
+            v.toolTip = nil
+            v.setAccessibilityElement(true)
+            v.setAccessibilityRole(.staticText)
+            v.setAccessibilityLabel("\(row.title) 그룹, \(row.collapsed ? "접힘" : "펼침")")
         }
         return v
     }
@@ -642,8 +841,9 @@ final class SidebarRowView: NSView {
         }
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        iconLeading = icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL)
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
+            iconLeading,
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: Tok.icon + 2),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -659,6 +859,14 @@ final class SidebarRowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private var trailing: NSLayoutConstraint!
+    private var iconLeading: NSLayoutConstraint!
+
+    /// 그룹 안의 줄을 들여 쓰는 너비
+    static let groupIndent: CGFloat = 14
+    /// 그 줄의 이름이 시작하는 자리 (이름을 고칠 때 입력 칸이 여기에 뜬다)
+    static func labelX(_ row: SidebarViewController.Row) -> CGFloat {
+        Tok.spL + (row.inGroup != nil ? groupIndent : 0) + Tok.icon + 2 + Tok.spS - 2
+    }
 
     private var row: SidebarViewController.Row?
     /// 놓을 곳으로 강조한 줄: 선택 색 바탕 위라 글자와 아이콘을 밝게
@@ -670,9 +878,15 @@ final class SidebarRowView: NSView {
         withoutIcon.isActive = row.isPlaceholder
         // 디스크 사용량 막대 자리를 비워 둔다
         trailing.constant = row.usage == nil ? -Tok.spM : -(Tok.spL + 32 + Tok.spS)
+        iconLeading.constant = Tok.spL + (row.inGroup != nil ? Self.groupIndent : 0)
         if row.isPlaceholder {
             icon.image = nil
             label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.small.attrs(Pal.dim))
+        } else if row.groupHead != nil {
+            // 그룹 머리 줄: 꺾쇠와 이름을 한 단 흐리게 (줄보다 조용하게)
+            icon.image = .symbol(row.symbol, nil, size: 10, weight: .semibold)
+            icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : Pal.dim
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? .alternateSelectedControlTextColor : Pal.dim))
         } else {
             icon.image = .symbol(row.symbol, row.title, size: 14)
             icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : .controlAccentColor

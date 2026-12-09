@@ -515,6 +515,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
         sidebar.onRemoveFavorite = { [weak self] path in self?.removeFavorite(path) }
+        sidebar.onFavoriteEdit = { [weak self] edit in self?.editFavorites(edit) }
         sidebar.canAddFavorites = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
         sidebar.addFavorites = { [weak self] paths in self?.addFavorites(paths.map { ($0, Self.isFolder($0)) }) ?? false }
         panes.onChange = { [weak self] in self?.syncChrome() }
@@ -629,6 +630,53 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case .success:
             syncWorkspaces()
             toast.show("‘\(Fmt.displayName(path))’ 즐겨찾기에서 뺐어요")
+        }
+    }
+
+    /// 안에 줄이 있는 그룹을 지우기 전에 묻는다 (그룹 이름, 안의 줄 수). 시험은 바꿔 끼운다
+    var confirmDeleteGroup: (String, Int) -> Bool = { name, count in
+        let alert = NSAlert()
+        alert.messageText = "‘\(name)’ 그룹을 지울까요?"
+        alert.informativeText = "안에 있는 \(count)개도 즐겨찾기에서 빠져요. 폴더와 파일은 그대로 있어요."
+        alert.addButton(withTitle: "지우기")
+        alert.addButton(withTitle: "취소")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// 즐겨찾기의 이름·그룹·순서를 고치고 저장한 뒤 사이드바를 다시 채운다. 바뀌었으면 true
+    @discardableResult
+    func editFavorites(_ edit: SidebarViewController.FavoriteEdit) -> Bool {
+        let toast = panes.active.toast
+        func failed(_ e: CoreError) -> Bool {
+            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            return false
+        }
+        if case .removeGroup(let g, keepItems: false) = edit {
+            // 그 그룹 안의 줄 수: 머리 줄 다음부터 다음 머리 줄 전까지
+            let rows = Core.favorites() ?? []
+            let heads = rows.indices.filter { rows[$0].isGroup }
+            guard heads.indices.contains(g) else { return false }
+            let count = (g + 1 < heads.count ? heads[g + 1] : rows.count) - heads[g] - 1
+            if count > 0, !confirmDeleteGroup(rows[heads[g]].name, count) { return false }
+        }
+        if let e = keepShownFavorites() { return failed(e) }
+        var made: Int?
+        let result: Result<Bool, CoreError> = switch edit {
+        case .name(let path, let name): Core.nameFavorite(path, name)
+        case .move(let path, let group, let index): Core.moveFavorite(path, group: group, index: index)
+        case .newGroup: Core.addFavoriteGroup().map { made = $0; return true }
+        case .nameGroup(let g, let name): Core.nameFavoriteGroup(g, name)
+        case .collapse(let g, let on): Core.collapseFavoriteGroup(g, on)
+        case .moveGroup(let from, let to): Core.moveFavoriteGroup(from, to: to)
+        case .removeGroup(let g, let keep): Core.removeFavoriteGroup(g, keepItems: keep)
+        }
+        switch result {
+        case .failure(let e): return failed(e)
+        case .success(let changed):
+            syncWorkspaces()
+            // 새 그룹은 만들자마자 이름을 고치게 한다
+            if let made { sidebar.beginGroupRename(made) }
+            return changed
         }
     }
 
