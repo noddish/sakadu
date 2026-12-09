@@ -13,6 +13,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 mod sheet;
+mod trim;
 
 /// 그림의 긴 변 상한 (sakadu.exe도 이보다 크게 달라지 않는다)
 const MAX_PX: u32 = 8192;

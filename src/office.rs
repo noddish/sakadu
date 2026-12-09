@@ -30,8 +30,9 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const DOC_IDLE: Duration = Duration::from_secs(300);
 /// 이보다 큰 파일은 도우미에 맡기지 않는다 (읽는 데 오래 걸리고 메모리를 많이 쓴다)
 const SIZE_MAX: u64 = 100 << 20;
-/// 엑셀은 압축된 xlsx가 작아도 풀면 크다 (12MB를 읽는 데 6초쯤): 이보다 크면 미리 보기 처리기로
-const SHEET_SIZE_MAX: u64 = 10 << 20;
+/// 엑셀은 압축된 xlsx가 작아도 풀면 크다. 도우미가 큰 시트의 앞부분만 읽어(office/src/trim.rs) 숫자 위주 27MB는 0.3초지만,
+/// 글자 위주면 공유 문자열을 다 읽느라 29MB에 3초 남짓이다: 이보다 크면 미리 보기 처리기로
+const SHEET_SIZE_MAX: u64 = 20 << 20;
 /// 받는 그림의 긴 변 상한 (도우미와 같다)
 const MAX_PX: u32 = 8192;
 
