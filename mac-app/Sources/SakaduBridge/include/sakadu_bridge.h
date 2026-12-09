@@ -151,6 +151,11 @@ void sakadu_found_free(SakaduFound *f);
 size_t sakadu_name_marks(const char *query, const char *name, uint32_t *out, size_t max);
 void sakadu_search_free(SakaduSearch *s);
 
+// ── 명령 메뉴 ──
+// 이름이 친 글자에 맞는 정도: 0 앞부분, 1 가운데, 2 초성, 맞지 않으면 -1 (친 글자가 비면 0)
+int32_t sakadu_cmd_score(const char *name, const char *typed);
+bool sakadu_cmd_looks_like_path(const char *typed);  // /…, ~, ~/…, smb:// 같은 공유 주소
+
 // ── 폴더 감시 ──
 // 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.
 typedef struct SakaduWatch SakaduWatch;

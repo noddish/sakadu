@@ -100,6 +100,12 @@ pub fn score(name: &str, q: &str) -> Option<u8> {
     }
 }
 
+/// 친 글자 그대로 이름을 맞춘다 (새 맥 앱: 줄은 화면 쪽이 모으고 맞추기만 여기서 한다).
+/// 검색어 손질은 cmd_items와 같다: 앞뒤 공백을 떼고, 한글은 합친 꼴로, 소문자로
+pub fn score_typed(name: &str, typed: &str) -> Option<u8> {
+    score(name, &crate::hangul::compose(typed.trim()).to_lowercase())
+}
+
 /// 경로처럼 보이는 입력 (이 앱이 도는 OS의 규칙)
 pub fn looks_like_path(s: &str) -> bool {
     looks_like_path_on(s, cfg!(not(windows)))
@@ -387,6 +393,16 @@ mod tests {
         assert_eq!(score("Downloads", "load"), Some(1));
         assert_eq!(score("문서", "ㄷㅇ"), None);
         assert_eq!(score("문서", ""), Some(0));
+    }
+
+    /// 친 글자 그대로 맞추기: 앞뒤 공백·대문자·나뉜 한글을 손질한 뒤 같은 규칙
+    #[test]
+    fn typed_text_is_cleaned_before_matching() {
+        assert_eq!(score_typed("화면 나누기", " ㅎㅁ "), Some(2));
+        assert_eq!(score_typed("Downloads", "DOWN"), Some(0));
+        assert_eq!(score_typed("새 폴더", "\u{1111}\u{1169}\u{11AF}\u{1103}\u{1165}"), Some(1));
+        assert_eq!(score_typed("새 폴더", ""), Some(0));
+        assert_eq!(score_typed("새 폴더", "없음"), None);
     }
 
     /// 자모로 나뉜 이름(맥이 만든 NFD)도 완성된 글자와 초성으로 찾는다

@@ -303,6 +303,20 @@ enum Core {
     }
 }
 
+// ── 명령 메뉴 ──
+
+/// 명령 메뉴의 맞추기 규칙 (Rust: sakadu::ui::commands. Windows판과 같다)
+nonisolated enum CommandMatch {
+    /// 이름이 친 글자에 맞는 정도: 0 앞부분, 1 가운데, 2 초성. 맞지 않으면 nil (친 글자가 비면 0)
+    static func score(_ name: String, typed: String) -> Int? {
+        let s = sakadu_cmd_score(name, typed)
+        return s < 0 ? nil : Int(s)
+    }
+
+    /// 친 글자가 경로처럼 보이는가 (/…, ~, ~/…, smb:// 같은 공유 주소)
+    static func looksLikePath(_ typed: String) -> Bool { sakadu_cmd_looks_like_path(typed) }
+}
+
 // ── 이름 검색 ──
 
 /// 찾은 결과 하나

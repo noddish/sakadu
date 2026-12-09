@@ -843,6 +843,30 @@ pub extern "C" fn sakadu_search_set_wanted(on: bool) -> bool {
     }
 }
 
+// ── 명령 메뉴 ──────────────────────────────────────────
+
+/// 명령 메뉴에서 이름이 친 글자에 맞는 정도 (sakadu::ui::commands): 0 앞부분, 1 가운데, 2 초성, 맞지 않으면 -1.
+/// 친 글자가 비면 0
+///
+/// # Safety
+/// `name`, `typed`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_cmd_score(name: *const c_char, typed: *const c_char) -> i32 {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(name), Some(typed)) = (unsafe { str_of(name) }, unsafe { str_of(typed) }) else { return -1 };
+    sakadu::ui::commands::score_typed(name, typed).map_or(-1, i32::from)
+}
+
+/// 친 글자가 경로처럼 보이는가 (/…, ~, ~/…, smb:// 같은 공유 주소)
+///
+/// # Safety
+/// `typed`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_cmd_looks_like_path(typed: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    unsafe { str_of(typed) }.is_some_and(|t| sakadu::ui::commands::looks_like_path(t.trim()))
+}
+
 fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
     let mut changed = false;
     match search::Setting::update(|s| changed = change(s)) {
@@ -1486,6 +1510,24 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_menu_matching() {
+        let s = |name: &str, typed: &str| {
+            let (n, t) = (c_string(name), c_string(typed));
+            // SAFETY: 시험에서 만든 유효한 문자열
+            unsafe { sakadu_cmd_score(n.as_ptr(), t.as_ptr()) }
+        };
+        assert_eq!((s("화면 나누기", "ㅎㅁ"), s("화면 나누기", "화면"), s("화면 나누기", "나누"), s("화면 나누기", "찾기"), s("화면 나누기", "")), (2, 0, 1, -1, 0));
+        let path = |t: &str| {
+            let t = c_string(t);
+            // SAFETY: 위와 같다
+            unsafe { sakadu_cmd_looks_like_path(t.as_ptr()) }
+        };
+        assert!(path("/usr") && path(" ~/문서") && path("smb://nas/share") && !path("문서") && !path(""));
+        // SAFETY: null은 맞지 않는 것으로 친다
+        assert!(unsafe { sakadu_cmd_score(ptr::null(), ptr::null()) } == -1 && !unsafe { sakadu_cmd_looks_like_path(ptr::null()) });
+    }
 
     /// 설정 폴더를 바꾸거나 읽는 시험은 하나씩 돈다 (설정 폴더는 프로세스에 하나다)
     static CONFIG: Mutex<()> = Mutex::new(());
