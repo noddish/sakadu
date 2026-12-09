@@ -307,7 +307,8 @@ impl Finder {
 
     /// dir이 훑는 범위 안인가 (밖이면 '지금 폴더'로 찾아도 나오지 않는다: 홈의 라이브러리, 패키지 안, 다른 디스크)
     pub fn covers(&self, dir: &str) -> bool {
-        !matches!(read(&self.shared.tree).locate(dir), Place::Ignore)
+        // 색인의 이름은 한글을 합친 꼴이다 (find의 범위와 같게 맞춘다)
+        !matches!(read(&self.shared.tree).locate(&hangul::compose(dir)), Place::Ignore)
     }
 }
 

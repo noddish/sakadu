@@ -17,6 +17,10 @@ final class SearchController {
     var onShow: ((Bool) -> Void)?
     /// 시험·창 그림: 홈 대신 훑을 폴더 (러너의 홈을 훑으면 권한 창이 뜬다)
     var roots: [String] = []
+    /// 지금 칸의 폴더 (창이 준다). 압축 파일 안처럼 디스크의 폴더가 아니면 nil
+    var currentFolder: (() -> String?)?
+    /// 지금 폴더 아래에서만 찾는다 (⌥⌘F, 머리 줄의 찾는 곳을 눌러 바꾼다). 닫으면 풀린다
+    private(set) var narrowed = false
 
     private(set) var index: SearchIndex?
     private(set) var isOpen = false
@@ -34,6 +38,7 @@ final class SearchController {
         box.onEndEmpty = { [weak self] in self?.close() }
         box.onEditing = { [weak self] _ in self?.panel.restyleRows() }
         panel.onClose = { [weak self] in self?.close() }
+        panel.onScope = { [weak self] in self?.toggleNarrow() }
         panel.onClick = { [weak self] i, twice in
             guard let self else { return }
             hot = i
@@ -67,7 +72,7 @@ final class SearchController {
             Task { @MainActor in self?.indexChanged() }
         }
         index = idx
-        panel.scope = Self.scopeText(idx.roots)
+        refreshScope()
         panel.status = idx.status
         if roots.isEmpty { SearchIndex.remember() }
     }
@@ -79,15 +84,57 @@ final class SearchController {
         startIndex()
         if !isOpen {
             isOpen = true
-            panel.show(query: text, result: result, ready: index?.status.ready ?? false)
+            refreshScope()
+            ask()
             onShow?(true)
         }
         box.expand()
     }
 
+    /// ⌥⌘F: 찾기를 열고 지금 폴더로 좁힌다. 이미 좁혀 있으면 푼다
+    func openNarrowed() {
+        let wasNarrowed = isOpen && narrowed
+        open()
+        setNarrowed(!wasNarrowed)
+    }
+
+    /// 머리 줄의 찾는 곳을 눌렀다
+    func toggleNarrow() { setNarrowed(!narrowed) }
+
+    private func setNarrowed(_ on: Bool) {
+        guard narrowed != on else { return }
+        narrowed = on
+        refreshScope()
+        if isOpen { ask() }
+    }
+
+    /// 창: 지금 칸이나 그 칸의 폴더가 바뀌었다. 좁혀 찾는 중이면 그 폴더로 다시 찾는다
+    func folderChanged() {
+        guard isOpen, narrowed else { return }
+        refreshScope()
+        ask()
+    }
+
+    /// 머리 줄의 찾는 곳: 전체면 훑는 곳들, 좁혔으면 지금 폴더
+    private func refreshScope() {
+        panel.narrowed = narrowed
+        if narrowed {
+            panel.scope = "찾는 곳: " + (currentFolder?().map { Fmt.displayName($0) } ?? "압축 파일 안")
+        } else {
+            panel.scope = Self.scopeText(index?.roots ?? [])
+        }
+    }
+
+    /// 좁힌 폴더가 찾는 곳 밖일 때의 말 (홈의 라이브러리, 다른 디스크, 압축 파일 안)
+    static func outsideText(_ folder: String?) -> String {
+        guard let folder else { return "압축 파일 안은 찾는 곳이 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
+        return "‘\(Fmt.displayName(folder))’은(는) 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요."
+    }
+
     func close() {
         guard isOpen else { return }
         isOpen = false
+        narrowed = false
         text = ""
         result = nil
         seq += 1
@@ -108,15 +155,21 @@ final class SearchController {
         seq += 1
         let my = seq
         let q = text
-        guard let idx = index, !q.trimmingCharacters(in: .whitespaces).isEmpty else {
+        // 좁혔으면 지금 폴더 아래만. 그 폴더가 찾는 곳 밖이면 찾지 않고 그렇다고 알린다
+        var scope: String?
+        var note: String?
+        if narrowed, let idx = index {
+            if let f = currentFolder?(), idx.covers(f) { scope = f } else { note = Self.outsideText(currentFolder?()) }
+        }
+        guard let idx = index, note == nil, !q.trimmingCharacters(in: .whitespaces).isEmpty else {
             result = nil
             hot = 0
-            panel.show(query: q, result: nil, ready: index?.status.ready ?? false)
+            panel.show(query: q, result: nil, ready: index?.status.ready ?? false, note: note)
             return
         }
         let limit = Self.limit
         Task.detached(priority: .userInitiated) { [weak self] in
-            let r = idx.find(q, limit: limit)
+            let r = idx.find(q, scope: scope, limit: limit)
             await self?.received(r, seq: my)
         }
     }
@@ -137,11 +190,7 @@ final class SearchController {
         guard let idx = index else { return }
         panel.status = idx.status
         guard isOpen else { return }
-        if text.trimmingCharacters(in: .whitespaces).isEmpty {
-            panel.show(query: text, result: nil, ready: panel.status.ready)
-        } else {
-            ask()
-        }
+        ask()
     }
 
     private func move(_ d: Int) {
@@ -321,7 +370,11 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onClose: (() -> Void)?
     var onClick: ((Int, Bool) -> Void)?
     var isEmphasized: (() -> Bool)?
-    var scope = "" { didSet { scopeLabel.stringValue = scope } }
+    /// 찾는 곳을 눌렀다 (전체 ↔ 지금 폴더)
+    var onScope: (() -> Void)?
+    var scope = "" { didSet { restyleScope() } }
+    /// 지금 폴더로 좁혔다: 찾는 곳을 본문 색으로 보이고, 빈 검색어의 머리 글이 바뀐다
+    var narrowed = false { didSet { restyleScope() } }
     var status = SearchStatus() { didSet { refreshFoot() } }
     var hot = 0 {
         didSet {
@@ -343,7 +396,8 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let scroll = NSScrollView()
     private let help = NSTextField(wrappingLabelWithString: "")
     private let foot = NSView()
-    private let scopeLabel = NSTextField(labelWithString: "")
+    private let scopeLabel = NSButton(title: "", target: nil, action: nil)
+    private var note: String?
     private let timeLabel = NSTextField(labelWithString: "")
     private let spinner = NSProgressIndicator()
     static let rowH = Tok.head
@@ -387,9 +441,14 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         help.isSelectable = false
 
         let line = HairlineView()
-        scopeLabel.font = TypeStyle.small.font
-        scopeLabel.textColor = Pal.dim
+        // 찾는 곳은 누르면 전체와 지금 폴더 사이를 오간다 (테두리 없는 단추: 글자가 곧 지금 상태다)
+        scopeLabel.isBordered = false
+        scopeLabel.setButtonType(.momentaryChange)
+        scopeLabel.focusRingType = .none
+        scopeLabel.refusesFirstResponder = true
         scopeLabel.lineBreakMode = .byTruncatingTail
+        scopeLabel.target = self
+        scopeLabel.action = #selector(scopeClicked)
         scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         timeLabel.font = .monospacedDigitSystemFont(ofSize: TypeStyle.small.size, weight: .regular)
         timeLabel.textColor = Pal.dim
@@ -450,15 +509,25 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func closeClicked() { onClose?() }
+    @objc private func scopeClicked() { onScope?() }
+
+    private func restyleScope() {
+        scopeLabel.attributedTitle = NSAttributedString(string: scope, attributes: TypeStyle.small.attrs(narrowed ? Pal.text : Pal.dim, truncate: .byTruncatingTail))
+        scopeLabel.toolTip = narrowed ? "전체에서 찾기  ⌥⌘F" : "지금 폴더에서만 찾기  ⌥⌘F"
+        scopeLabel.setAccessibilityLabel(scope)
+        scopeLabel.setAccessibilityHelp(narrowed ? "누르면 전체에서 찾아요" : "누르면 지금 폴더에서만 찾아요")
+    }
 
     /// 검색어와 결과를 보인다. 결과가 없으면 안내 글 (검색어가 없을 때, 맞는 것이 없을 때, 아직 모으는 중일 때)
-    func show(query q: String, result: SearchResult?, ready: Bool, hot h: Int = 0) {
+    /// note가 있으면 결과 대신 그 말을 보인다 (좁힌 폴더가 찾는 곳 밖일 때)
+    func show(query q: String, result: SearchResult?, ready: Bool, hot h: Int = 0, note n: String? = nil) {
         query = q
+        note = n
         hits = result?.hits ?? []
         micros = result?.micros ?? 0
         let empty = q.trimmingCharacters(in: .whitespaces).isEmpty
-        if empty {
-            head.stringValue = "디스크 전체에서 찾기"
+        if empty || n != nil {
+            head.stringValue = narrowed ? "이 폴더에서 찾기" : "디스크 전체에서 찾기"
         } else {
             let total = result?.total ?? 0
             head.stringValue = "결과 \(total.formatted())개"
@@ -466,7 +535,13 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.reloadData()
         scroll.isHidden = hits.isEmpty
         help.isHidden = !hits.isEmpty
-        if hits.isEmpty { help.attributedStringValue = empty ? Self.helpText() : Self.noneText(q, ready: ready) }
+        if hits.isEmpty {
+            if let n {
+                help.attributedStringValue = NSAttributedString(string: n, attributes: TypeStyle.small.attrs(Pal.dim, truncate: .byWordWrapping))
+            } else {
+                help.attributedStringValue = empty ? Self.helpText() : Self.noneText(q, ready: ready)
+            }
+        }
         hot = min(h, max(0, hits.count - 1))
         refreshFoot()
     }
@@ -540,7 +615,9 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugNames: [String] { hits.map(\.name) }
     var debugHead: String { head.stringValue }
     /// 확인용: 찾는 곳이 머리 줄(결과 수 옆)에 있는지
-    var debugScopeInHead: Bool { layoutSubtreeIfNeeded(); return !scopeLabel.stringValue.isEmpty && abs(scopeLabel.frame.midY - head.frame.midY) < 4 }
+    var debugScopeInHead: Bool { layoutSubtreeIfNeeded(); return !scope.isEmpty && abs(scopeLabel.frame.midY - head.frame.midY) < 4 }
+    var debugNote: String? { note }
+    func debugPressScope() { scopeLabel.performClick(nil) }
 }
 
 /// 결과 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄, 두 번 누르면 연다

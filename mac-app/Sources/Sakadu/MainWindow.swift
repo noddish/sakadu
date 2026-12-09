@@ -330,6 +330,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         search.onShow = { [weak self] on in self?.showSearch(on) }
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
+        search.currentFolder = { [weak self] in
+            guard let p = self?.panes.active, !p.inArchive else { return nil }
+            return p.tab.path
+        }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
         sidebar.onRemoveFavorite = { [weak self] path in self?.removeFavorite(path) }
@@ -540,6 +544,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         forwardItem?.isEnabled = p.canGoForward
         layoutItem?.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
         sidebar.currentPath = p.tab.path
+        search.folderChanged()
     }
 
     private func open(_ path: String) {
@@ -801,6 +806,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func pickWorkspace(_ sender: NSMenuItem) { switchWorkspace(sender.tag) }
 
     @objc func find(_ sender: Any?) { search.open() }
+    /// ⌥⌘F: 지금 폴더에서만 찾는다 (다시 누르면 전체로)
+    @objc func findHere(_ sender: Any?) { search.openNarrowed() }
 
     /// Esc가 칸에서 올라오면: 진행을 보이고 있는 파일 작업이 있으면 그만두고, 아니면 찾기가 열려 있으면 닫는다
     override func cancelOperation(_ sender: Any?) {
@@ -812,6 +819,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let p = panes.active
         switch item.action {
         case #selector(goBack(_:)): return p.canGoBack
+        case #selector(findHere(_:)):
+            item.state = search.isOpen && search.narrowed ? .on : .off
+            return true
         case #selector(goForward(_:)): return p.canGoForward
         case #selector(goUp(_:)): return p.canGoUp
         case #selector(openSelection(_:)), #selector(quickLook(_:)): return !p.selectedItems.isEmpty
