@@ -384,17 +384,24 @@ nonisolated final class SearchIndex: @unchecked Sendable {
     static var folders: [String] {
         guard let r = sakadu_search_folders() else { return [] }
         defer { sakadu_rows_free(r) }
-        return Core.rows(r).map(\.path)
+        return paths(r)
     }
     /// 넣고 뺀다. 바뀐 것이 없거나 적지 못하면 false
     static func addFolder(_ path: String) -> Bool { sakadu_search_folder_add(path) }
     static func removeFolder(_ path: String) -> Bool { sakadu_search_folder_remove(path) }
 
+    /// 줄 묶음의 경로들 (어느 줄에서나)
+    private static func paths(_ r: OpaquePointer) -> [String] {
+        let n = sakadu_rows_count(r)
+        guard n > 0, let items = sakadu_rows_items(r) else { return [] }
+        return (0..<n).map { String(cString: items[$0].path) }
+    }
+
     /// 권한이 없어 읽지 못한 폴더들
     var denied: [String] {
         guard let r = sakadu_search_denied(raw) else { return [] }
         defer { sakadu_rows_free(r) }
-        return Core.rows(r).map(\.path)
+        return Self.paths(r)
     }
 
     /// dir이 훑는 범위 안인가 (밖이면 그 폴더로 좁혀 찾아도 나오지 않는다)
