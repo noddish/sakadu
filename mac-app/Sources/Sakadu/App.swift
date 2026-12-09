@@ -226,6 +226,8 @@ enum Snapshot {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
+            // --pick 이름: 지금 폴더에서 그 이름 하나를 고른 모습 (미리 보기 카드)
+            if let name = value("--pick") { SelfTest.pick(name, in: w.panes.active) }
             // --rename: 첫 줄의 이름 고치기 칸, --note 말: 알림
             if args.contains("--rename") {
                 w.panes.active.selectFirstRows(1)
@@ -478,6 +480,7 @@ enum SelfTest {
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
+            await cardChecks(w, check: check, wait: wait)
             await sessionChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
@@ -1189,6 +1192,104 @@ extension SelfTest {
 
         p.go(NSHomeDirectory())
         _ = await until { true }
+    }
+
+    /// 그 이름의 줄 하나를 고른다 (한글은 합친 꼴로 맞춰 본다)
+    @discardableResult
+    static func pick(_ name: String, in p: PaneViewController) -> Bool {
+        guard let l = p.tab.listing, let i = (0..<l.count).first(where: { l.name(at: $0).precomposedStringWithCanonicalMapping == name }) else { return false }
+        p.select(rows: [i])
+        return true
+    }
+
+    /// 시험에 쓸 작은 그림 (PNG)
+    static func demoPNG() -> Data {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.systemTeal.setFill()
+        NSRect(x: 0, y: 0, width: 64, height: 48).fill()
+        NSColor.systemOrange.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 20, y: 12, width: 24, height: 24)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:]) ?? Data()
+    }
+
+    /// 미리 보기 카드: 미리 볼 수 있는 파일 하나를 고르면 옆 칸(칸이 하나면 그 칸)의 오른쪽 아래에 뜬다
+    static func cardChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("card")
+        let fm = FileManager.default
+        fm.createFile(atPath: (demo as NSString).appendingPathComponent("그림.png"), contents: demoPNG())
+        fm.createFile(atPath: (demo as NSString).appendingPathComponent("표.xlsx"), contents: Data("x".utf8))
+        let p = w.panes.active
+        let card = w.panes.card
+        let before = (layout: w.panes.layout, path: p.tab.path, stop: p.tab.stop)
+        func layout(_ l: PaneLayout) async {
+            let item = NSMenuItem()
+            item.tag = l.rawValue
+            w.setLayout(item)
+            await wait(0.5)
+        }
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<40 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        await layout(.one)
+        p.setStop(.list)
+        p.go(demo)
+        await wait(0.6)
+        check("카드: 고른 것이 없으면 없음", card.isHidden)
+        let wide = p.view.bounds.width >= 288 + 24 * 2 + 200
+        pick("그림.png", in: p)
+        await wait(0.2)
+        let body = p.view.convert(p.bodyRect, to: w.panes.view)
+        if wide {
+            check("카드: 그림 하나를 고르면 뜸 (칸이 하나면 그 칸에)", !card.isHidden && w.panes.debugCardHost == 0)
+            check("카드: 칸의 오른쪽 아래에, 가장자리에서 24 띄워", abs(card.frame.maxX - (body.maxX - 24)) < 1 && abs(card.frame.maxY - (body.maxY - 24)) < 1 && abs(card.frame.width - 288) < 1)
+            check("카드: 이름과 종류·크기", card.debugName == "그림.png" && card.debugDetail.contains(" · ") && card.debugDetail.hasSuffix(Fmt.bytes(UInt64(demoPNG().count))))
+            check("카드: 그림이 그려짐 (맥이 만든 미리 보기 그림)", await until { card.hasImage })
+        } else {
+            check("카드: 칸이 좁으면 그 칸에는 놓지 않음", card.isHidden)
+        }
+        pick("표.xlsx", in: p)
+        await wait(0.2)
+        check("카드: 미리 볼 수 없는 파일이면 없음", card.isHidden)
+        pick("사진", in: p)
+        await wait(0.2)
+        check("카드: 폴더면 없음", card.isHidden)
+        if let l = p.tab.listing { p.select(rows: IndexSet(0..<l.count)) }
+        await wait(0.2)
+        check("카드: 여럿을 고르면 없음", card.isHidden)
+
+        // 두 칸: 지금 칸이 아닌 칸에 뜬다
+        await layout(.twoH)
+        w.panes.paneDidActivate(p)
+        pick("그림.png", in: p)
+        await wait(0.3)
+        let other = w.panes.panes[1]
+        let otherBody = other.view.convert(other.bodyRect, to: w.panes.view)
+        check("카드: 두 칸이면 옆 칸의 오른쪽 아래에", !card.isHidden && w.panes.debugCardHost == 1 && abs(card.frame.maxX - (otherBody.maxX - 24)) < 1 && abs(card.frame.maxY - (otherBody.maxY - 24)) < 1)
+        w.panes.paneDidActivate(other)
+        await wait(0.2)
+        check("카드: 지금 칸을 바꾸면 그 칸의 선택을 따름 (고른 것이 없으면 없음)", card.isHidden)
+        w.panes.paneDidActivate(p)
+        await wait(0.2)
+        check("카드: 돌아오면 다시 뜸", !card.isHidden && card.debugName == "그림.png")
+        p.go((demo as NSString).appendingPathComponent("문서".decomposedStringWithCanonicalMapping))
+        await wait(0.6)
+        check("카드: 다른 폴더로 가면 없음", card.isHidden)
+        pick("회의록.md", in: p)
+        await wait(0.2)
+
+        await layout(before.layout)
+        w.panes.paneDidActivate(p)
+        p.setStop(before.stop)
+        p.go(before.path)
+        await wait(0.5)
+        try? fm.removeItem(atPath: demo)
     }
 
     /// 명령 메뉴 ⌘K: 판이 뜨고, 치는 대로 줄이 걸러지고, 키보드로 고르고, 닫힌다

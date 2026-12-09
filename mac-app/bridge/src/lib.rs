@@ -916,6 +916,52 @@ pub unsafe extern "C" fn sakadu_cmd_looks_like_path(typed: *const c_char) -> boo
     unsafe { str_of(typed) }.is_some_and(|t| sakadu::ui::commands::looks_like_path(t.trim()))
 }
 
+// ── 미리 보기 카드 ─────────────────────────────────────
+
+/// 미리 보기 카드로 볼 수 있는 파일인지 (sakadu::ui::preview_card의 확장자 목록. Windows판과 같다): 1 그림, 2 글, 0 아니다.
+/// `ext`는 점 없는 확장자 (대소문자는 가리지 않는다)
+///
+/// # Safety
+/// `ext`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_card_kind(ext: *const c_char) -> i32 {
+    use sakadu::ui::preview_card::{IMAGE_EXTS, TEXT_EXTS};
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(ext) = (unsafe { str_of(ext) }) else { return 0 };
+    let ext = ext.to_lowercase();
+    if IMAGE_EXTS.contains(&ext.as_str()) {
+        1
+    } else if TEXT_EXTS.contains(&ext.as_str()) {
+        2
+    } else {
+        0
+    }
+}
+
+/// 카드를 놓을 자리 (sakadu::ui::preview_card::card_geom): 지금 칸이 아닌 칸의 오른쪽 아래, 칸이 하나면 넓을 때만 그 칸에.
+/// `rects`는 보이는 칸의 본문 자리 `n`개 (칸마다 왼쪽·위·오른쪽·아래, 위가 0인 좌표), `active`는 지금 칸의 번호.
+/// 놓을 수 있으면 놓인 칸의 번호를 돌려주고 `out`에 카드 자리(왼쪽·위·오른쪽·아래)를 적는다. 놓을 곳이 없으면 -1
+///
+/// # Safety
+/// `rects`는 `n * 4`개의 값, `out`은 값 4개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_card_place(rects: *const f32, n: usize, active: usize, out: *mut f32) -> isize {
+    if rects.is_null() || out.is_null() {
+        return -1;
+    }
+    // SAFETY: 부르는 쪽이 n * 4개의 값을 넘긴다
+    let v = unsafe { std::slice::from_raw_parts(rects, n * 4) };
+    let panes: Vec<(usize, sakadu::draw::R)> = v.chunks_exact(4).enumerate().map(|(i, c)| (i, sakadu::draw::R::new(c[0], c[1], c[2], c[3]))).collect();
+    match sakadu::ui::preview_card::card_geom(&panes, active, false) {
+        Some(g) => {
+            // SAFETY: 부르는 쪽이 값 4개를 쓸 수 있는 곳을 넘긴다
+            unsafe { std::slice::from_raw_parts_mut(out, 4) }.copy_from_slice(&[g.card.l, g.card.t, g.card.r, g.card.b]);
+            g.host as isize
+        }
+        None => -1,
+    }
+}
+
 fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
     let mut changed = false;
     match search::Setting::update(|s| changed = change(s)) {
@@ -1576,6 +1622,33 @@ mod tests {
         assert!(path("/usr") && path(" ~/문서") && path("smb://nas/share") && !path("문서") && !path(""));
         // SAFETY: null은 맞지 않는 것으로 친다
         assert!(unsafe { sakadu_cmd_score(ptr::null(), ptr::null()) } == -1 && !unsafe { sakadu_cmd_looks_like_path(ptr::null()) });
+    }
+
+    #[test]
+    fn preview_card_rules() {
+        let kind = |e: &str| {
+            let e = c_string(e);
+            // SAFETY: 시험에서 만든 유효한 문자열
+            unsafe { sakadu_card_kind(e.as_ptr()) }
+        };
+        assert_eq!((kind("JPG"), kind("heic"), kind("md"), kind("zip"), kind("")), (1, 1, 2, 0, 0));
+        // 두 칸 좌우: 지금 칸(0)이 아닌 오른쪽 칸의 오른쪽 아래에
+        let two = [0.0f32, 0.0, 500.0, 600.0, 500.0, 0.0, 1000.0, 600.0];
+        let mut out = [0.0f32; 4];
+        // SAFETY: 값 8개와 쓸 곳 4개
+        let host = unsafe { sakadu_card_place(two.as_ptr(), 2, 0, out.as_mut_ptr()) };
+        assert_eq!(host, 1);
+        assert_eq!((out[2], out[3]), (1000.0 - 24.0, 600.0 - 24.0));
+        assert!(out[0] >= 500.0 && out[2] - out[0] == 288.0 && out[3] - out[1] == 240.0, "{out:?}");
+        // 칸 하나: 넓으면 그 칸에, 좁으면 놓지 않는다
+        let wide = [0.0f32, 0.0, 900.0, 600.0];
+        let narrow = [0.0f32, 0.0, 400.0, 600.0];
+        // SAFETY: 위와 같다
+        unsafe {
+            assert_eq!(sakadu_card_place(wide.as_ptr(), 1, 0, out.as_mut_ptr()), 0);
+            assert_eq!(sakadu_card_place(narrow.as_ptr(), 1, 0, out.as_mut_ptr()), -1);
+            assert_eq!(sakadu_card_place(ptr::null(), 1, 0, out.as_mut_ptr()), -1);
+        }
     }
 
     /// 설정 폴더를 바꾸거나 읽는 시험은 하나씩 돈다 (설정 폴더는 프로세스에 하나다)

@@ -79,6 +79,8 @@ final class PaneTab {
     func paneDidActivate(_ pane: PaneViewController)
     /// 폴더를 읽기 직전: 감시할 폴더를 맞춘다
     func paneWillLoad(_ pane: PaneViewController)
+    /// 고른 것이나 보이는 목록이 바뀌었다 (미리 보기 카드를 맞춘다)
+    func paneDidSelect(_ pane: PaneViewController)
     /// 정렬이나 보기 단계가 바뀌었다 (저장할 것이 생겼다)
     func paneDidChangeLook(_ pane: PaneViewController)
     /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
@@ -542,6 +544,7 @@ final class PaneViewController: NSViewController {
             message.isHidden = true
         }
         updateStatus()
+        delegate?.paneDidSelect(self)
     }
 
     private func showMessage(_ text: String) {
@@ -638,9 +641,13 @@ final class PaneViewController: NSViewController {
         focus()
     }
 
+    /// 파일 목록 자리 (탭 줄과 경로 막대 사이. 칸의 좌표)
+    var bodyRect: NSRect { tableScroll.frame }
+
     func selectionChanged() {
         guard !restoring else { return }
         updateStatus()
+        delegate?.paneDidSelect(self)
         if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible, (QLPreviewPanel.shared().currentController as AnyObject?) === self {
             QLPreviewPanel.shared().reloadData()
         }

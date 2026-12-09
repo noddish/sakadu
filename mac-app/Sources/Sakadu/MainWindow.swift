@@ -60,6 +60,8 @@ final class PanesController: NSViewController, PaneDelegate {
     var onVisit: ((String) -> Void)?
     private(set) var showHidden = false
     private let host = NSView()
+    /// 옆 칸 미리 보기 카드: 지금 칸에서 미리 볼 수 있는 파일 하나를 고르면 다른 칸의 오른쪽 아래에 뜬다
+    let card = PreviewCardView()
     /// 모든 칸의 모든 탭이 연 폴더를 감시한다 (숨은 탭은 바뀌었다고만 적어 두고, 고를 때 다시 읽는다)
     private(set) lazy var watch: FolderWatch? = FolderWatch { [weak self] dir in
         DispatchQueue.main.async { self?.panes.forEach { $0.folderChanged(dir) } }
@@ -84,7 +86,52 @@ final class PanesController: NSViewController, PaneDelegate {
             host.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             host.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
+        card.isHidden = true
+        root.addSubview(card)
         view = root
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        updateCard()
+    }
+
+    func paneDidSelect(_ pane: PaneViewController) {
+        if pane === active { updateCard() }
+    }
+
+    /// 카드에 보일 파일: 지금 칸에서 고른 것이 하나이고 미리 볼 수 있는 파일일 때 (압축 파일 안은 디스크의 파일이 아니라 뺀다)
+    private var cardTarget: (item: FileItem, kind: CardRule.Kind)? {
+        let p = active
+        guard !p.inArchive else { return nil }
+        let chosen = p.selectedItems
+        guard chosen.count == 1, !chosen[0].isDir, let kind = CardRule.kind(ext: chosen[0].ext) else { return nil }
+        return (chosen[0], kind)
+    }
+
+    /// 카드를 지금 선택과 칸 자리에 맞춘다: 보일 것이 없거나 놓을 자리가 없으면 숨긴다
+    func updateCard() {
+        // 칸을 다시 짜는 도중(화면을 불러올 때)에는 지금 칸의 번호가 아직 맞지 않을 수 있다
+        guard isViewLoaded, panes.indices.contains(activeIndex) else { return }
+        let shown = Array(panes.prefix(layout.count))
+        // 칸의 본문 자리를 이 뷰의 좌표로 (위가 0)
+        let rects = shown.map { $0.view.convert($0.bodyRect, to: view) }
+        guard let target = cardTarget, activeIndex < shown.count, let place = CardRule.place(panes: rects, active: activeIndex) else {
+            if !card.isHidden {
+                card.isHidden = true
+                card.clear()
+            }
+            return
+        }
+        card.frame = place.frame
+        card.show(target.item, kind: target.kind)
+        card.isHidden = false
+    }
+
+    /// 확인용: 카드가 놓인 칸 (안 보이면 nil)
+    var debugCardHost: Int? {
+        guard !card.isHidden else { return nil }
+        return panes.prefix(layout.count).firstIndex { $0.view.convert($0.bodyRect, to: view).intersects(card.frame) }
     }
 
     /// 저장할 지금 화면 (접어 둔 칸도 든다)
@@ -231,6 +278,7 @@ final class PanesController: NSViewController, PaneDelegate {
             p.isSplit = layout.count > 1
             p.isActive = k == i
         }
+        updateCard()
         onChange?()
         onScreenChange?()
     }

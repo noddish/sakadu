@@ -328,6 +328,33 @@ nonisolated enum CommandMatch {
     static func looksLikePath(_ typed: String) -> Bool { sakadu_cmd_looks_like_path(typed) }
 }
 
+// ── 미리 보기 카드 ──
+
+/// 미리 보기 카드의 규칙 (Rust: sakadu::ui::preview_card. Windows판과 같다)
+nonisolated enum CardRule {
+    enum Kind { case image, text, page }
+
+    /// 카드로 볼 수 있는 파일인지: 그림·글은 공용 목록, PDF는 맥이 첫 쪽을 그려 줘서 더한다 (시안의 '쪽')
+    static func kind(ext: String) -> Kind? {
+        if ext.lowercased() == "pdf" { return .page }
+        switch sakadu_card_kind(ext) {
+        case 1: return .image
+        case 2: return .text
+        default: return nil
+        }
+    }
+
+    /// 카드를 놓을 칸과 자리 (위가 0인 좌표). panes는 보이는 칸의 본문 자리, active는 지금 칸. 놓을 곳이 없으면 nil
+    static func place(panes: [CGRect], active: Int) -> (host: Int, frame: CGRect)? {
+        var v: [Float] = []
+        for r in panes { v += [Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY)] }
+        var out = [Float](repeating: 0, count: 4)
+        let host = sakadu_card_place(v, panes.count, active, &out)
+        guard host >= 0 else { return nil }
+        return (host, CGRect(x: CGFloat(out[0]), y: CGFloat(out[1]), width: CGFloat(out[2] - out[0]), height: CGFloat(out[3] - out[1])))
+    }
+}
+
 // ── 이름 검색 ──
 
 /// 찾은 결과 하나
