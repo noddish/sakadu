@@ -164,6 +164,14 @@ struct ScreenState: Equatable {
     var active: Int
     var showHidden: Bool
     var panes: [PaneScreen]
+    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). nil이면 있던 자리를 둔다
+    var split: SplitSpot? = nil
+}
+
+/// 칸 사이 나눔 자리 (세션 형식의 split과 같은 두 비율)
+struct SplitSpot: Equatable {
+    var x: CGFloat
+    var y: CGFloat
 }
 
 /// 작업 공간 목록 (workspaces.txt + session.txt). 앱이 켜 있는 동안 하나를 들고, 화면이 바뀌면 지금 공간에 적어 저장한다.
@@ -208,8 +216,10 @@ final class WorkspaceStore {
             panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(key: SortKey(rawValue: key) ?? .name, desc: desc), stop: ViewStop(saved: view)))
         }
         guard !panes.isEmpty else { return nil }
+        var x: Float = 0.5, y: Float = 0.5
+        let split = sakadu_workspace_split(raw, i, &x, &y) ? SplitSpot(x: CGFloat(x), y: CGFloat(y)) : nil
         return ScreenState(layout: PaneLayout(saved: sakadu_workspace_layout(raw, i)), active: sakadu_workspace_active_pane(raw, i),
-                           showHidden: sakadu_workspace_hidden(raw, i), panes: panes)
+                           showHidden: sakadu_workspace_hidden(raw, i), panes: panes, split: split)
     }
 
     /// 지금 공간에 지금 화면을 적는다 (파일에는 쓰지 않는다). 공간이 하나도 없으면 '기본'이 생긴다
@@ -222,8 +232,20 @@ final class WorkspaceStore {
             var ptrs = c.map { UnsafePointer<CChar>($0) }
             sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.key.rawValue, p.sort.desc, p.stop.saved)
         }
+        if let split = s.split { sakadu_screen_split(screen, Float(split.x), Float(split.y)) }
         sakadu_workspaces_follow(raw, screen)
     }
+
+    /// 고를 수 있는 색 이름들 (공용 코드가 정한 순서)
+    static var colorChoices: [String] {
+        (0...).lazy.map { sakadu_workspace_color_choice($0) }.prefix { $0 != nil }.map { String(cString: $0!) }
+    }
+
+    /// i번 공간의 색을 고른다 (빈 글자면 강조 색을 따른다). 바꿨으면 true
+    func setColor(_ i: Int, to color: String) -> Bool { i >= 0 && sakadu_workspaces_set_color(raw, i, color) }
+
+    /// 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리). 옮겼으면 true
+    func move(_ from: Int, to: Int) -> Bool { from >= 0 && to >= 0 && sakadu_workspaces_move(raw, from, to) }
 
     /// i번 공간으로 바꾼다 (지금 화면은 먼저 follow로 적어 둔다). 바꿨으면 true
     func switchTo(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_switch(raw, i) }

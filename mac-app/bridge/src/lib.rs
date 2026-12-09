@@ -613,7 +613,7 @@ pub struct SakaduScreen(workspaces::Screen);
 /// `layout`은 sakadu_workspace_layout과 같은 번호, `active`는 지금 칸
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_screen_new(layout: u8, active: usize, show_hidden: bool) -> *mut SakaduScreen {
-    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, panes: Vec::new() })))
+    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, split: None, panes: Vec::new() })))
 }
 
 /// 칸 하나를 넣는다: 탭 경로 `n`개, 지금 탭, 정렬, 보기 (sakadu_workspace_pane과 같은 번호)
@@ -625,6 +625,19 @@ pub unsafe extern "C" fn sakadu_screen_pane(s: *mut SakaduScreen, tabs: *const *
     // SAFETY: 부르는 쪽이 유효한 화면과 문자열들을 넘긴다
     let (Some(s), tabs) = (unsafe { s.as_mut() }, unsafe { texts(tabs, n) }) else { return };
     s.0.panes.push(session::PaneState { tabs, active, cols: sakadu::pane::DEFAULT_COLS, sort_key, sort_desc, view });
+}
+
+/// 칸 사이 나눔 자리를 넣는다 (0~1의 비율: `x`는 세로 줄의 자리, `y`는 가로 줄의 자리. 나란히 세 칸이면 `y`가 둘째 세로 줄).
+/// 넣지 않으면 그 공간에 있던 자리를 그대로 둔다
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_split(s: *mut SakaduScreen, x: f32, y: f32) {
+    // SAFETY: 부르는 쪽이 유효한 화면을 넘긴다
+    if let Some(s) = unsafe { s.as_mut() } {
+        s.0.split = Some((x, y));
+    }
 }
 
 /// # Safety
@@ -715,6 +728,61 @@ pub unsafe extern "C" fn sakadu_workspaces_rename(w: *mut SakaduWorkspaces, i: u
     let done = w.list.rename(i, name);
     w.refresh();
     done
+}
+
+/// i번 작업 공간의 색을 고른다 ("blue"·"purple"·"orange"·"green"·"pink"·"teal", 빈 글자면 강조 색을 따른다). 바꿨으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `color`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_color(w: *mut SakaduWorkspaces, i: usize, color: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(color)) = (unsafe { w.as_mut() }, unsafe { str_of(color) }) else { return false };
+    let done = w.list.set_color(i, color);
+    w.refresh();
+    done
+}
+
+/// 고를 수 있는 색의 개수와 n번째 색 이름 (풀지 않는다. 없는 번호면 null)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_workspace_color_choice(n: usize) -> *const c_char {
+    const NAMES: [&CStr; 6] = [c"blue", c"purple", c"orange", c"green", c"pink", c"teal"];
+    const { assert!(NAMES.len() == workspaces::COLORS.len()) };
+    NAMES.get(n).filter(|c| c.to_str().ok() == workspaces::COLORS.get(n).copied()).map_or(ptr::null(), |c| c.as_ptr())
+}
+
+/// 작업 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리). 지금 공간은 같은 공간을 따라간다. 옮겼으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_move(w: *mut SakaduWorkspaces, from: usize, to: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let done = w.list.move_space(from, to);
+    w.refresh();
+    done
+}
+
+/// i번 작업 공간의 칸 사이 나눔 자리 (sakadu_screen_split과 같은 비율). 없는 번호면 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `x`·`y`는 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_split(w: *const SakaduWorkspaces, i: usize, x: *mut f32, y: *mut f32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 자리를 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return false };
+    let (lo, hi) = workspaces::SPLIT_RANGE;
+    // SAFETY: 위와 같다
+    unsafe {
+        if let Some(x) = x.as_mut() {
+            *x = ws.state.split.0.clamp(lo, hi);
+        }
+        if let Some(y) = y.as_mut() {
+            *y = ws.state.split.1.clamp(lo, hi);
+        }
+    }
+    true
 }
 
 /// i번 작업 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true. 지금 공간이 바뀌었는지는 sakadu_workspaces_current로 본다
@@ -1729,6 +1797,23 @@ mod tests {
             let new_name = c_string(" 일 ");
             assert!(sakadu_workspaces_rename(w, 1, new_name.as_ptr()) && !sakadu_workspaces_rename(w, 1, new_name.as_ptr()));
             assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "일");
+            // 색, 순서, 나눔 자리
+            let (green, red) = (c_string("green"), c_string("red"));
+            assert!(sakadu_workspaces_set_color(w, 1, green.as_ptr()) && !sakadu_workspaces_set_color(w, 1, red.as_ptr()));
+            assert_eq!(CStr::from_ptr(sakadu_workspace_color(w, 1)).to_str().unwrap(), "green");
+            assert_eq!(CStr::from_ptr(sakadu_workspace_color_choice(3)).to_str().unwrap(), "green");
+            assert!(sakadu_workspace_color_choice(6).is_null());
+            assert!(sakadu_workspaces_move(w, 1, 0) && !sakadu_workspaces_move(w, 0, 0) && !sakadu_workspaces_move(w, 0, 2));
+            assert_eq!((CStr::from_ptr(sakadu_workspace_name(w, 0)).to_str().unwrap(), sakadu_workspaces_current(w)), ("일", 1), "지금 공간은 같은 공간을 따라간다");
+            assert!(sakadu_workspaces_move(w, 0, 1));
+            let s = sakadu_screen_new(1, 0, false);
+            sakadu_screen_pane(s, right.as_ptr(), 1, 0, 0, false, 0);
+            sakadu_screen_split(s, 0.3, 0.99);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            let (mut x, mut y) = (0f32, 0f32);
+            assert!(sakadu_workspace_split(w, 0, &mut x, &mut y) && !sakadu_workspace_split(w, 9, &mut x, &mut y));
+            assert_eq!((x, y), (0.3, 0.85));
             assert!(sakadu_workspaces_remove(w, 1) && !sakadu_workspaces_remove(w, 0));
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다

@@ -19,6 +19,9 @@ const NAME_MAX: usize = 40;
 /// 공간에 줄 수 있는 색 (palette::ACCENTS의 키). 새 공간에는 이 순서로 아직 쓰지 않은 색을 준다
 pub const COLORS: [&str; 6] = ["blue", "purple", "orange", "green", "pink", "teal"];
 
+/// 칸 사이 나눔 자리의 범위 (Windows 앱이 끌 때 묶는 값과 같다)
+pub const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub name: String,
@@ -81,6 +84,8 @@ pub struct Screen {
     pub layout: u8,
     pub active: usize,
     pub show_hidden: bool,
+    /// 칸 사이 나눔 자리 (세션의 split과 같은 비율). None이면 있던 값을 그대로 둔다
+    pub split: Option<(f32, f32)>,
     pub panes: Vec<PaneState>,
 }
 
@@ -152,7 +157,7 @@ impl Workspaces {
     }
 
     /// 지금 공간에 지금 화면을 적는다 (맥 앱. 공간이 하나도 없으면 '기본'을 만든다).
-    /// 화면이 넘기지 않는 값(열 너비, 칸 나눔 비율, 미리 보기, 검색어)은 그 공간에 있던 그대로 둔다
+    /// 화면이 넘기지 않는 값(열 너비, 미리 보기, 검색어. 나눔 자리는 넘기지 않았을 때)은 그 공간에 있던 그대로 둔다
     pub fn follow(&mut self, screen: &Screen) {
         self.ensure_one(blank);
         if self.current.is_none_or(|c| c >= self.list.len()) {
@@ -164,7 +169,24 @@ impl Workspaces {
         s.layout = screen.layout.min(4);
         s.active = screen.active.min(panes.len().saturating_sub(1));
         s.show_hidden = screen.show_hidden;
+        if let Some((x, y)) = screen.split.filter(|(x, y)| x.is_finite() && y.is_finite()) {
+            s.split = (x.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1), y.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1));
+        }
         s.panes = panes;
+    }
+
+    /// 공간 i의 색을 고른다 (COLORS 가운데 하나, 빈 글자면 설정의 강조 색을 따른다). 바꿨으면 true
+    pub fn set_color(&mut self, i: usize, color: &str) -> bool {
+        if !color.is_empty() && !COLORS.contains(&color) {
+            return false;
+        }
+        match self.list.get_mut(i) {
+            Some(w) if w.color != color => {
+                w.color = color.to_string();
+                true
+            }
+            _ => false,
+        }
     }
 
     /// 공간 i로 바꾼다 (화면은 부르는 쪽이 먼저 follow로 적어 둔다). 바꿨으면 true
@@ -452,7 +474,7 @@ mod tests {
     #[test]
     fn the_current_space_follows_the_screen() {
         let mut w = Workspaces::default();
-        let screen = Screen { layout: 2, active: 1, show_hidden: true, panes: vec![pane(&["/a", "/b"], 1, (1, true), 5), pane(&["/c"], 0, (0, false), 4)] };
+        let screen = Screen { layout: 2, active: 1, show_hidden: true, split: None, panes: vec![pane(&["/a", "/b"], 1, (1, true), 5), pane(&["/c"], 0, (0, false), 4)] };
         w.follow(&screen);
         assert_eq!((w.list.len(), w.current_name()), (1, Some("기본")));
         let s = &w.list[0].state;
@@ -464,12 +486,21 @@ mod tests {
         w.list[0].state.split = (0.3, 0.6);
         w.list[0].pin("/x/자료", true);
         let home = w.list[1].clone();
-        w.follow(&Screen { layout: 9, active: 7, show_hidden: false, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        w.follow(&Screen { layout: 9, active: 7, show_hidden: false, split: None, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
         let s = &w.list[0].state;
         assert_eq!((s.layout, s.active), (4, 0), "범위를 벗어난 값은 맞춘다");
         assert_eq!((s.panes[0].tabs.as_slice(), s.panes[0].cols, s.panes[0].sort_key, s.panes[0].view), (["/z".to_string()].as_slice(), [111.0, 122.0, 133.0], 3, 1));
         assert_eq!((s.split, s.preview, s.pin.as_deref(), w.list[0].pins.len()), ((0.3, 0.6), true, Some("/x/p.pdf"), 1));
         assert_eq!(w.list[1], home);
+        // 나눔 자리를 넘기면 그것을 적는다 (끝에 너무 붙은 값은 묶는다)
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((0.02, 0.7)), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        assert_eq!(w.list[0].state.split, (0.15, 0.7));
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((f32::NAN, 0.5)), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        assert_eq!(w.list[0].state.split, (0.15, 0.7), "숫자가 아닌 값은 받지 않는다");
+        // 색: 정해 둔 색과 빈 글자(강조 색을 따른다)만 받는다
+        assert!(w.set_color(1, "green") && !w.set_color(1, "green") && !w.set_color(1, "red") && !w.set_color(9, "blue"));
+        assert_eq!(w.list[1].color, "green");
+        assert!(w.set_color(1, "") && w.list[1].color.is_empty());
     }
 
     /// 고정 켜고 끄기: 하나라도 고정하지 않은 것이 있으면 고정하고(이미 있는 것은 그대로), 모두 고정돼 있으면 푼다

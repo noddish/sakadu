@@ -89,6 +89,8 @@ void sakadu_workspaces_free(SakaduWorkspaces *w);
 typedef struct SakaduScreen SakaduScreen;
 SakaduScreen *sakadu_screen_new(uint8_t layout, size_t active, bool show_hidden);
 void sakadu_screen_pane(SakaduScreen *s, const char *const *tabs, size_t n, size_t active, uint8_t sort_key, bool sort_desc, uint8_t view);
+// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 넣지 않으면 있던 자리를 둔다
+void sakadu_screen_split(SakaduScreen *s, float x, float y);
 void sakadu_screen_free(SakaduScreen *s);
 void sakadu_workspaces_follow(SakaduWorkspaces *w, const SakaduScreen *screen);  // 공간이 없으면 '기본'이 생긴다
 bool sakadu_workspaces_switch(SakaduWorkspaces *w, size_t i);                    // 먼저 follow로 지금 화면을 적어 둔다
@@ -97,6 +99,10 @@ intptr_t sakadu_workspaces_add(SakaduWorkspaces *w, const char *title);         
 int32_t sakadu_workspaces_toggle_pins(SakaduWorkspaces *w, const char *const *paths, const bool *is_dirs, size_t n);
 bool sakadu_workspaces_pinned(const SakaduWorkspaces *w, const char *path);
 bool sakadu_workspaces_rename(SakaduWorkspaces *w, size_t i, const char *name);  // 겹치면 번호를 붙인다
+bool sakadu_workspaces_set_color(SakaduWorkspaces *w, size_t i, const char *color);  // 빈 글자면 강조 색을 따른다
+const char *sakadu_workspace_color_choice(size_t n);                             // 고를 수 있는 n번째 색 (없으면 null, 풀지 않는다)
+bool sakadu_workspaces_move(SakaduWorkspaces *w, size_t from, size_t to);        // to는 옮긴 뒤의 자리
+bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
 bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
