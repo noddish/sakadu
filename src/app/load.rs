@@ -106,6 +106,10 @@ impl App {
                 }
                 tab.offline = false;
                 tab.net_fix = None;
+                // 보는 폴더에 Office 문서가 있으면 훑어보기 도우미를 미리 띄운다: 시스템 글꼴을 읽는 1–2초를 Space를 누르기 전에 끝내 둔다
+                if is_active && !l.archive && entries.iter().any(|e| e.kind == crate::listing::Kind::File && crate::office::is_office_ext(&e.ext_lower())) {
+                    crate::office::warm_up();
+                }
                 // 메뉴 줄로 새로 생긴 항목: 골라서 보이는 곳으로, 하나뿐이면 이름 상자까지 (MenuWatch)
                 if let Some(w) = self.menu_watch.take() {
                     let live = std::time::Instant::now() <= w.until;
