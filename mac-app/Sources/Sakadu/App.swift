@@ -174,7 +174,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showSettings(_ sender: Any?) {
         settings.show {
             SettingsModel(indexAtStartup: SearchIndex.wanted, save: { SearchIndex.setWanted($0) },
-                          onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) })
+                          onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) },
+                          places: .disk, onPlaces: {})
         }
     }
 
@@ -534,7 +535,19 @@ extension SelfTest {
         check("설정: 앱 메뉴에 설정… ⌘,", item?.title == "설정…" && item?.keyEquivalentModifierMask == .command && item?.action != nil)
         guard let app = NSApp.delegate as? AppDelegate else { return check("설정: 창 띄우기", false) }
         var saved: [Bool] = [], told: [Bool] = [], canSave = true
-        let model = SettingsModel(indexAtStartup: false, save: { saved.append($0); return canSave }, onChange: { told.append($0) })
+        // 찾을 곳도 가짜 저장 길로: 값은 이 상자에만 남는다
+        final class FakePlaces { var icloud = false; var folders = ["/Volumes/NAS/사진"]; var canSave = true; var picks: [String] = [] }
+        let fake = FakePlaces()
+        var placesChanged = 0
+        let places = SearchPlaces(
+            icloud: { fake.icloud },
+            setICloud: { on in if fake.canSave { fake.icloud = on }; return fake.canSave },
+            folders: { fake.folders },
+            add: { p in guard fake.canSave, !fake.folders.contains(p) else { return false }; fake.folders.append(p); return true },
+            remove: { p in guard fake.canSave, let i = fake.folders.firstIndex(of: p) else { return false }; fake.folders.remove(at: i); return true },
+            pick: { fake.picks })
+        let model = SettingsModel(indexAtStartup: false, save: { saved.append($0); return canSave }, onChange: { told.append($0) },
+                                  places: places, onPlaces: { placesChanged += 1 })
         app.settings.show { model }
         check("설정: 창이 뜸 (제목 '설정')", app.settings.isVisible && app.settings.model === model)
         model.indexAtStartup = true
@@ -542,6 +555,22 @@ extension SelfTest {
         canSave = false
         model.indexAtStartup = false
         check("설정: 저장하지 못하면 스위치를 되돌리고 알림", model.indexAtStartup && model.failed && told == [true])
+        check("설정: 찾을 곳을 저장된 값으로 보임", !model.icloud && model.folders == ["/Volumes/NAS/사진"] && placesChanged == 0)
+        model.icloud = true
+        check("설정: iCloud Drive를 켜면 저장하고 찾기에 알림", fake.icloud && placesChanged == 1 && !model.failed)
+        fake.picks = ["/Volumes/USB", "/Volumes/NAS/사진"]
+        model.pickFolders()
+        check("설정: 폴더 더하기 (이미 있는 것은 그대로)", model.folders == ["/Volumes/NAS/사진", "/Volumes/USB"] && fake.folders == model.folders && placesChanged == 2 && !model.failed)
+        fake.picks = []
+        model.pickFolders()
+        check("설정: 고르다 그만두면 그대로", model.folders.count == 2 && placesChanged == 2)
+        model.removeFolder("/Volumes/NAS/사진")
+        check("설정: 폴더 빼기", model.folders == ["/Volumes/USB"] && fake.folders == model.folders && placesChanged == 3)
+        fake.canSave = false
+        model.icloud = false
+        model.removeFolder("/Volumes/USB")
+        model.addFolders(["/Volumes/다른 곳"])
+        check("설정: 찾을 곳을 저장하지 못하면 그대로 두고 알림", model.icloud && model.folders == ["/Volumes/USB"] && model.failed && placesChanged == 3)
         app.settings.close()
         check("설정: 창 닫기", !app.settings.isVisible)
         app.settings.forget()
