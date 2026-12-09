@@ -65,6 +65,8 @@ pub struct Look {
     pub dates: String,
     /// 작업 공간 레일을 두는 변: "left"·"right"·"top"·"bottom" (ui::rail::RailSide). 작업 공간마다가 아니라 창 하나의 설정이다
     pub rail: String,
+    /// 작업 공간을 보이는 방식: "rail"(아이콘 나열)·"dropdown"(드롭박스) (ui::ws_switch::WsView)
+    pub spaces: String,
     /// 사이드바(고정한 곳·모든 공간)에서 누른 폴더를 새 탭에서 연다 (Ctrl+클릭은 반대로). 끄면 지금 탭에서
     pub side_new_tab: bool,
     /// 사이드바에서 연 폴더가 이미 보이는 칸의 탭에 열려 있으면 새로 열지 않고 그 탭으로 간다
@@ -85,6 +87,7 @@ impl Default for Look {
             text: "gray".into(),
             dates: "relative".into(),
             rail: "left".into(),
+            spaces: "rail".into(),
             side_new_tab: true,
             reuse_tab: true,
             places: Vec::new(),
@@ -161,6 +164,7 @@ pub fn serialize(s: &Session) -> String {
     }
     out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ntext={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.text, s.look.dates));
     out.push_str(&format!("rail={}\n", s.look.rail));
+    out.push_str(&format!("spaces={}\n", s.look.spaces));
     out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
     out.push_str(&format!("places={}\n", s.look.places.join(",")));
     out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
@@ -255,6 +259,8 @@ pub fn parse(text: &str) -> Option<Session> {
             "dates" => s.look.dates = value.to_string(),
             // 모르는 값은 왼쪽으로
             "rail" => s.look.rail = crate::ui::rail::RailSide::from_key(value.trim()).key().to_string(),
+            // 모르는 값은 아이콘 나열로
+            "spaces" => s.look.spaces = crate::ui::ws_switch::WsView::from_key(value.trim()).key().to_string(),
             "sidenewtab" => s.look.side_new_tab = value != "0",
             "reusetab" => s.look.reuse_tab = value != "0",
             "widecols" => s.look.wide_cols = value != "0",
@@ -328,6 +334,7 @@ mod tests {
                 text: "soft".into(),
                 dates: "full".into(),
                 rail: "bottom".into(),
+                spaces: "dropdown".into(),
                 side_new_tab: false,
                 reuse_tab: false,
                 places: vec!["desktop".into(), "C:\\".into()],
@@ -407,6 +414,20 @@ mod tests {
         }
         assert_eq!(parse("sakadu-session 1\nrail=middle").unwrap().look.rail, "left");
         assert_eq!(parse("sakadu-session 1\nrail=TOP").unwrap().look.rail, "left");
+    }
+
+    /// 작업 공간 표시 방식: 두 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 아이콘 나열로 연다
+    #[test]
+    fn spaces_view_round_trips_and_old_files_open_as_the_rail() {
+        let mut s = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert_eq!(s.look.spaces, "rail", "an old file has no spaces line");
+        for view in ["rail", "dropdown"] {
+            s.look.spaces = view.into();
+            let text = serialize(&s);
+            assert!(text.contains(&format!("\nspaces={view}\n")), "{text}");
+            assert_eq!(parse(&text).unwrap().look.spaces, view);
+        }
+        assert_eq!(parse("sakadu-session 1\nspaces=tabs").unwrap().look.spaces, "rail");
     }
 
     #[test]

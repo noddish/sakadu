@@ -14,6 +14,7 @@ pub mod rail;
 pub mod side_flow;
 pub mod start;
 pub mod toolbar;
+pub mod ws_switch;
 
 /// 공통 화면 코드가 쓰는 그리기 (각 OS의 Gfx가 같은 이름의 메서드로 구현한다)
 pub trait Canvas {
