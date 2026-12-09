@@ -64,10 +64,13 @@ fn is_sheet_part(name: &str) -> bool {
 }
 
 /// 시트 XML에서 잘라 낼 범위: 보이는 행을 `keep`개 센 다음 행부터 `</sheetData>` 앞까지. 그만큼 행이 없으면 None.
-/// 숨긴 행은 세지 않는다 (걸러 보기로 대부분을 숨긴 큰 표도 보이는 행을 다 남긴다)
+/// 숨긴 행은 세지 않는다 (걸러 보기로 대부분을 숨긴 큰 표도 보이는 행을 다 남긴다).
+/// 내용이 든 첫 행부터 센다: 앞쪽에 높이·서식만 적힌 빈 행이 길게 있어도 그 뒤의 내용을 잘라 내지 않는다
+/// (sheet.rs는 쓰인 범위가 한참 아래에서 시작하면 거기서부터 그린다)
 fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
     let mut at = find(xml, b"<sheetData", 0)?;
     let mut shown = 0;
+    let mut started = false;
     loop {
         let row = find(xml, b"<row", at)?;
         at = row + 4;
@@ -78,7 +81,13 @@ fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
         let end = at + xml[at..].iter().position(|&b| b == b'>')?;
         let tag = &xml[at..end];
         let hidden = [&b"hidden=\"1\""[..], b"hidden=\"true\"", b"hidden='1'", b"hidden='true'"].iter().any(|h| find(tag, h, 0).is_some());
-        if hidden {
+        if !started {
+            // 이 행에 값·수식·글이 든 칸이 있는지 (다음 행 앞까지만 본다)
+            let body_end = find(xml, b"<row", end).or_else(|| find(xml, b"</sheetData>", end)).unwrap_or(xml.len());
+            let body = &xml[end..body_end];
+            started = !tag.ends_with(b"/") && [&b"<v"[..], b"<f", b"<is"].iter().any(|t| find(body, t, 0).is_some());
+        }
+        if hidden || !started {
             continue;
         }
         shown += 1;
@@ -131,9 +140,24 @@ mod tests {
     }
 
     #[test]
+    fn leading_rows_without_content_do_not_count() {
+        // 높이만 적힌 빈 행, 서식만 있는 칸의 행, 그 뒤에 내용
+        let blank = r#"<row r="1" ht="30" customHeight="1"/><row r="2"><c r="A2" s="3"/></row><row r="3" ht="30"></row>"#;
+        let data = |rows: std::ops::RangeInclusive<u32>| rows.map(|r| format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#)).collect::<String>();
+        let xml = format!("<worksheet><sheetData>{blank}{}</sheetData></worksheet>", data(4..=8));
+        assert_eq!(cut(&xml, 2).unwrap(), format!("<worksheet><sheetData>{blank}{}</sheetData></worksheet>", data(4..=5)));
+        // 내용이 시작된 뒤의 빈 행은 센다 (그리는 줄이다)
+        let xml = format!(r#"<worksheet><sheetData>{}<row r="5"/>{}</sheetData></worksheet>"#, data(4..=4), data(6..=7));
+        assert_eq!(cut(&xml, 2).unwrap(), format!(r#"<worksheet><sheetData>{}<row r="5"/></sheetData></worksheet>"#, data(4..=4)));
+        // 내용이 아예 없으면 손대지 않는다
+        assert!(cut(&format!("<worksheet><sheetData>{blank}{blank}</sheetData></worksheet>"), 1).is_none());
+    }
+
+    #[test]
     fn leaves_odd_sheets_alone() {
-        assert!(cut("<worksheet><row r=\"1\"/><row r=\"2\"/></worksheet>", 1).is_none());
-        assert!(cut("<worksheet><sheetData><row r=\"1\"/><row r=\"2\"/>", 1).is_none());
+        let rows = r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#;
+        assert!(cut(&format!("<worksheet>{rows}</worksheet>"), 1).is_none());
+        assert!(cut(&format!("<worksheet><sheetData>{rows}"), 1).is_none());
         // 다른 꼬리표는 행으로 세지 않는다
         assert!(cut("<worksheet><sheetData><row r=\"1\"/></sheetData><rowBreaks/><rowBreaks/></worksheet>", 1).is_none());
     }

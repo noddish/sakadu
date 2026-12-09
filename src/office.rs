@@ -220,7 +220,9 @@ fn host_thread(rx: Receiver<Job>, watch: Sender<Option<std::time::Instant>>) {
             last_doc = std::time::Instant::now();
         }
         last_any = std::time::Instant::now();
-        if !matches!(job, Job::Warm) {
+        // 미리 띄우기는 문서 일이 아니다: 문서를 놓을 때를 미루지 않는다
+        let doc_job = !matches!(job, Job::Warm);
+        if doc_job {
             holds_doc = true;
         }
         let Some(h) = host.as_mut() else {
@@ -248,7 +250,7 @@ fn host_thread(rx: Receiver<Job>, watch: Sender<Option<std::time::Instant>>) {
             }
         };
         let _ = watch.send(None);
-        if holds_doc {
+        if doc_job {
             last_doc = std::time::Instant::now();
         }
         // 주고받기가 끊겼으면(도우미가 죽었거나 끝냈다) 다음 일에 새로 띄운다
