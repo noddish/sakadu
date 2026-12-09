@@ -100,6 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             add(view, l.name, #selector(MainWindowController.setLayout(_:)), "\(l.rawValue)", [.command, .option], tag: l.rawValue)
         }
         view.addItem(.separator())
+        add(view, "명령 메뉴", #selector(MainWindowController.showCommands(_:)), "k")
+        view.addItem(.separator())
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
         add(view, "사이드바 보기", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])
         add(view, "다시 읽기", #selector(MainWindowController.reloadFolder(_:)), "r")
@@ -233,6 +235,11 @@ enum Snapshot {
             // --rename-space: 작업 공간 이름을 고치는 모습
             if args.contains("--rename-space") { w.renameWorkspace(nil) }
             if let note = value("--progress") { w.panes.active.toast.showProgress(note) {} }
+            // --commands 글자: 명령 메뉴를 열고 그 글자를 친 모습 (빈 글자면 치기 전)
+            if let typed = value("--commands") {
+                w.showCommands(nil)
+                if !typed.isEmpty { w.commands.view?.debugType(typed) }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let win = w.window, let frame = win.contentView?.superview else { exit(1) }
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
@@ -470,6 +477,7 @@ enum SelfTest {
             await dragDropChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
+            await commandChecks(w, check: check, wait: wait)
             await sessionChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
@@ -1181,6 +1189,55 @@ extension SelfTest {
 
         p.go(NSHomeDirectory())
         _ = await until { true }
+    }
+
+    /// 명령 메뉴 ⌘K: 판이 뜨고, 치는 대로 줄이 걸러지고, 키보드로 고르고, 닫힌다
+    static func commandChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let item = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.action == #selector(MainWindowController.showCommands(_:)) } }.first
+        check("명령 메뉴: 보기 메뉴에 ⌘K", item?.title == "명령 메뉴" && item?.keyEquivalent == "k" && item?.keyEquivalentModifierMask == .command)
+        check("명령 메뉴: 단축키를 글로", CommandList.keys(item ?? NSMenuItem()) == "⌘K"
+              && CommandList.keys(NSMenuItem(title: "", action: nil, keyEquivalent: "\u{8}")) == "⌘⌫")
+        let p = w.panes.active
+        p.go("/usr")
+        await wait(0.3)
+        w.showCommands(nil)
+        await wait(0.2)
+        guard let v = w.commands.view else { return check("명령 메뉴: ⌘K로 판이 뜸", false) }
+        check("명령 메뉴: ⌘K로 판이 뜨고 키보드가 입력 칸에", w.commands.isOpen && (w.window?.firstResponder as? NSTextView)?.delegate === v.field)
+        check("명령 메뉴: 입력 칸에 설명 글자가 없음", (v.field.placeholderString ?? "").isEmpty && v.field.accessibilityLabel() == "폴더나 명령 찾기")
+        let card = v.debugCard
+        check("명령 메뉴: 판이 창 가운데 위쪽에", abs(card.midX - v.bounds.midX) < 1 && card.minY >= Tok.spXL && card.minY < v.bounds.height * 0.3 && card.width <= CommandMenuView.width)
+        let rows = v.debugRows
+        check("명령 메뉴: 치기 전에는 열린 탭부터, 묶음 이름과 함께", rows.first == "# 열린 탭" && rows.contains("# 즐겨찾기") && rows.contains("# 최근 위치"))
+        check("명령 메뉴: 첫 줄이 골라져 있음 (묶음 이름은 건너뜀)", v.debugHot?.label == "usr")
+        check("명령 메뉴: 최근 위치는 치기 전에 다섯까지", rows.drop { $0 != "# 최근 위치" }.dropFirst().prefix { !$0.hasPrefix("# ") }.count <= CommandList.recentShown)
+        let second = rows.filter { !$0.hasPrefix("# ") }.dropFirst().first
+        v.debugPress(#selector(NSResponder.moveDown(_:)))
+        check("명령 메뉴: ↓로 다음 줄 (묶음 이름은 건너뜀)", second != nil && v.debugHot?.label == second)
+        v.debugPress(#selector(NSResponder.moveUp(_:)))
+        v.debugPress(#selector(NSResponder.moveUp(_:)))
+        check("명령 메뉴: 첫 줄에서 ↑는 마지막 줄로", v.debugHot?.label == v.debugRows.last)
+        v.debugPress(#selector(NSResponder.moveDown(_:)))
+        check("명령 메뉴: 마지막 줄에서 ↓는 첫 줄로", v.debugHot?.label == "usr")
+
+        let apps = Fmt.displayName("/Applications")
+        v.debugType("ㅇㅇ ㅍㄹㄱㄹ")
+        check("명령 메뉴: 초성으로 찾음 (응용 프로그램)", apps != "응용 프로그램" || (v.debugRows.contains(apps) && !v.debugRows.contains("usr")))
+        v.debugType("APPL")
+        check("명령 메뉴: 표시 이름이 달라도 폴더 이름으로 찾음", v.debugRows.contains(apps) && !v.debugRows.contains("usr"))
+        v.debugType("/usr/lo")
+        check("명령 메뉴: 경로처럼 치면 그 경로 줄이 맨 위", v.debugRows.first == "/usr/lo" && v.debugHot?.label == "/usr/lo")
+        v.debugType("없는이름zz")
+        check("명령 메뉴: 맞는 곳이 없으면 갈 곳 줄이 없음", !v.debugRows.contains { $0.hasPrefix("# 열린 탭") || $0.hasPrefix("# 즐겨찾기") })
+        v.debugPress(#selector(NSResponder.cancelOperation(_:)))
+        await wait(0.2)
+        check("명령 메뉴: Esc로 닫히고 키보드가 칸으로", !w.commands.isOpen && (w.window?.firstResponder as? NSView)?.isDescendant(of: p.view) == true)
+        w.showCommands(nil)
+        w.showCommands(nil)
+        check("명령 메뉴: ⌘K를 한 번 더 누르면 닫힘", !w.commands.isOpen)
+        w.showCommands(nil)
+        w.commands.view?.debugClickOutside()
+        check("명령 메뉴: 판 밖을 누르면 닫힘", !w.commands.isOpen)
     }
 
     /// 찾기: 정해 준 폴더를 훑고, 치는 대로 결과가 사이드바 자리에 나오고, Return으로 칸에서 열고, 새 파일을 따라가고, Esc로 닫는다

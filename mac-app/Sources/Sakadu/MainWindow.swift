@@ -281,6 +281,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private weak var forwardItem: NSToolbarItem?
     private weak var layoutItem: NSMenuToolbarItem?
     let search = SearchController()
+    let commands = CommandMenuController()
     /// 작업 공간 목록 (앱이 켜 있는 동안 하나). 화면이 바뀌면 지금 공간에 적어 저장한다
     let store = WorkspaceStore()
     private var workspaces: [WorkspaceInfo] = []
@@ -335,6 +336,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
         panes.onVisit = { [weak self] path in self?.store.noteRecent(path) }
+        commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
+        commands.onClose = { [weak self] in self?.panes.active.focus() }
         search.currentFolder = { [weak self] in
             guard let p = self?.panes.active, !p.inArchive else { return nil }
             return p.tab.path
@@ -594,6 +597,49 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         saveNow()
     }
 
+    // ── 명령 메뉴 (⌘K) ──
+
+    @objc func showCommands(_ sender: Any?) { commands.toggle(in: window) }
+
+    /// 명령 메뉴의 줄: 친 글자가 경로면 그 경로 → 열린 탭 → 고정한 곳 → 즐겨찾기 → 최근 위치 → 다른 작업 공간.
+    /// 맞추기와 순서는 공용 규칙(CommandList.pick)
+    func commandItems(_ typed: String) -> [CommandItem] {
+        let text = typed.trimmingCharacters(in: .whitespaces)
+        var all: [CommandItem] = []
+        if CommandMatch.looksLikePath(text) {
+            all.append(CommandItem(group: .path, symbol: "arrow.right", label: text, kind: .goPath(text)))
+        }
+        let split = panes.panes.count > 1
+        for (pi, p) in panes.panes.enumerated() {
+            for (ti, t) in p.tabs.enumerated() {
+                all.append(CommandItem(group: .tab, symbol: "square.on.square", label: t.title, sub: Fmt.displayPath(t.path),
+                                       keys: split ? "\(pi + 1)번 칸" : "", kind: .tab(pane: pi, tab: ti)))
+            }
+        }
+        func place(_ group: CommandItem.Group, _ symbol: String, _ s: SideItem) -> CommandItem {
+            let leaf = (s.path as NSString).lastPathComponent
+            // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
+            let label = s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name
+            return CommandItem(group: group, symbol: symbol, label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
+                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf)
+        }
+        if workspaces.indices.contains(currentWorkspace) {
+            all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, "pin", $0) }
+        }
+        let favs = Core.favorites()?.filter { !$0.isGroup }
+            ?? SidebarViewController.defaultFavorites().map { SideItem(name: $0.title, path: $0.path, isDir: true, isGroup: false, collapsed: false) }
+        all += favs.map { place(.favorite, "star", $0) }
+        let recent = store.recent
+        for path in text.isEmpty ? Array(recent.prefix(CommandList.recentShown)) : recent {
+            all.append(CommandItem(group: .recent, symbol: "clock", label: Fmt.displayName(path),
+                                   sub: Fmt.displayPath((path as NSString).deletingLastPathComponent), kind: .recent(path), alias: (path as NSString).lastPathComponent))
+        }
+        for (i, w) in workspaces.enumerated() where i != currentWorkspace {
+            all.append(CommandItem(group: .workspace, symbol: "square.stack", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
+        }
+        return CommandList.pick(all, typed: text)
+    }
+
     // ── 찾기 ──
 
     /// 결과 자리를 보이거나 감춘다. 사이드바가 접혀 있으면 편다. 닫으면 키보드를 지금 칸으로
@@ -816,6 +862,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     /// Esc가 칸에서 올라오면: 진행을 보이고 있는 파일 작업이 있으면 그만두고, 아니면 찾기가 열려 있으면 닫는다
     override func cancelOperation(_ sender: Any?) {
+        if commands.isOpen { commands.close(); return }
         if panes.panes.contains(where: { $0.cancelFileOp() }) { return }
         if search.isOpen { search.close() }
     }

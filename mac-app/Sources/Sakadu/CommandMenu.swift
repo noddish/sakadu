@@ -1,0 +1,564 @@
+import AppKit
+
+/// 명령 메뉴의 한 줄 (시안 '명령 메뉴'): 갈 곳이나 실행할 명령
+struct CommandItem {
+    enum Kind {
+        /// 친 글자가 경로처럼 보이면 그 경로로
+        case goPath(String)
+        case tab(pane: Int, tab: Int)
+        /// 고정한 곳, 즐겨찾기
+        case place(path: String, isDir: Bool)
+        case recent(String)
+        case workspace(Int)
+        case command(NSMenuItem)
+        /// 마지막 줄: 찾기(⌘F)에서 디스크 전체로
+        case searchDisk(String)
+    }
+
+    /// 묶음. 보이는 순서는 공용 코드(sakadu::ui::commands::cmd_items)와 같다: 경로 → 열린 탭 → 고정한 곳·즐겨찾기 → 최근 위치 → 작업 공간 → 명령 → 디스크에서 찾기.
+    /// 고정한 곳과 즐겨찾기는 이름표를 따로 달아 나눠 보인다
+    enum Group: Int {
+        case path, tab, pin, favorite, recent, workspace, command, search
+
+        /// 묶음 위에 다는 이름 (없으면 빈 글)
+        var head: String {
+            switch self {
+            case .path, .search: return ""
+            case .tab: return "열린 탭"
+            case .pin: return "고정한 곳"
+            case .favorite: return "즐겨찾기"
+            case .recent: return "최근 위치"
+            case .workspace: return "작업 공간"
+            case .command: return "명령"
+            }
+        }
+    }
+
+    let group: Group
+    let symbol: String
+    let label: String
+    var sub = ""
+    var keys = ""
+    let kind: Kind
+    /// 맞춰 볼 다른 이름 (경로의 끝 이름 따위)
+    var alias: String?
+}
+
+/// 열 곳: 지금 칸(Return), 옆 칸(⌥Return), 새 탭(⌘Return). 공용 코드의 CmdOpen과 같다
+enum CommandOpen { case here, other, newTab }
+
+/// 명령 메뉴에 보이는 줄: 묶음 이름이거나 고를 수 있는 줄
+enum CommandRow {
+    case head(String)
+    case item(CommandItem)
+}
+
+enum CommandList {
+    /// 치기 전에 보여 줄 최근 위치 수 (공용 코드의 RECENT_SHOWN)
+    static let recentShown = 5
+
+    /// 후보에서 친 글자에 맞는 것만 남긴다: 묶음 순서대로, 같은 묶음 안에서는 앞부분이 맞는 것부터 (공용 코드의 맞추기 규칙).
+    /// 경로 줄과 디스크에서 찾기 줄은 맞추지 않고 그대로 둔다
+    static func pick(_ all: [CommandItem], typed: String) -> [CommandItem] {
+        var out: [(Int, Int, Int, CommandItem)] = []
+        for (k, item) in all.enumerated() {
+            let score: Int?
+            switch item.kind {
+            case .goPath, .searchDisk: score = 0
+            default:
+                let a = CommandMatch.score(item.label, typed: typed)
+                let b = item.alias.flatMap { CommandMatch.score($0, typed: typed) }
+                score = [a, b].compactMap { $0 }.min()
+            }
+            if let score { out.append((item.group.rawValue, score, k, item)) }
+        }
+        out.sort { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
+        return out.map(\.3)
+    }
+
+    /// 묶음이 바뀌는 곳에 이름 줄을 넣는다
+    static func rows(_ items: [CommandItem]) -> [CommandRow] {
+        var out: [CommandRow] = []
+        var last: CommandItem.Group?
+        for item in items {
+            if item.group != last, !item.group.head.isEmpty { out.append(.head(item.group.head)) }
+            last = item.group
+            out.append(.item(item))
+        }
+        return out
+    }
+
+    /// 메뉴 항목의 단축키를 글로 (⌥⌘F)
+    static func keys(_ item: NSMenuItem) -> String {
+        let key = item.keyEquivalent
+        guard !key.isEmpty else { return "" }
+        let m = item.keyEquivalentModifierMask
+        var s = ""
+        if m.contains(.control) { s += "⌃" }
+        if m.contains(.option) { s += "⌥" }
+        if m.contains(.shift) || (key != key.lowercased() && key.count == 1) { s += "⇧" }
+        if m.contains(.command) { s += "⌘" }
+        switch key.unicodeScalars.first?.value {
+        case 0x08, 0x7F: s += "⌫"
+        case 0x09: s += "⇥"
+        case 0x0D: s += "↩"
+        case UInt32(NSUpArrowFunctionKey): s += "↑"
+        case UInt32(NSDownArrowFunctionKey): s += "↓"
+        case UInt32(NSLeftArrowFunctionKey): s += "←"
+        case UInt32(NSRightArrowFunctionKey): s += "→"
+        default: s += key.uppercased()
+        }
+        return s
+    }
+}
+
+/// 명령 메뉴 (⌘K): 창 위에 뜨는 판. 입력 칸 하나와 줄 목록. ↑↓로 고르고 Return이면 연다 (⌥Return 옆 칸, ⌘Return 새 탭), Esc나 판 밖을 누르면 닫는다.
+/// 입력 칸에는 설명 글자를 넣지 않는다 (돋보기와 손쉬운 사용 이름으로 뜻을 전한다)
+final class CommandMenuController {
+    /// 친 글자에 맞는 줄들 (창이 만든다)
+    var source: ((String) -> [CommandItem])?
+    /// 고른 줄을 연다 (판은 먼저 닫힌다)
+    var onRun: ((CommandItem, CommandOpen) -> Void)?
+    /// 닫혔다 (키보드를 칸으로 돌려준다)
+    var onClose: (() -> Void)?
+    /// 열기 직전 (칸에 키보드가 있을 때): 쓸 수 있는 명령을 이때 모은다
+    var onWillOpen: (() -> Void)?
+
+    private(set) var view: CommandMenuView?
+    var isOpen: Bool { view != nil }
+
+    func toggle(in window: NSWindow?) {
+        if isOpen { close() } else { open(in: window) }
+    }
+
+    func open(in window: NSWindow?) {
+        guard view == nil, let host = window?.contentView else { return }
+        onWillOpen?()
+        let v = CommandMenuView(frame: host.bounds)
+        v.autoresizingMask = [.width, .height]
+        v.onText = { [weak self] t in self?.fill(t) }
+        v.onRun = { [weak self] item, place in self?.run(item, place) }
+        v.onClose = { [weak self] in self?.close() }
+        host.addSubview(v)
+        view = v
+        fill("")
+        window?.makeFirstResponder(v.field)
+    }
+
+    func close() {
+        guard let v = view else { return }
+        view = nil
+        v.removeFromSuperview()
+        onClose?()
+    }
+
+    private func fill(_ typed: String) {
+        view?.show(CommandList.rows(source?(typed) ?? []))
+    }
+
+    private func run(_ item: CommandItem, _ place: CommandOpen) {
+        close()
+        onRun?(item, place)
+    }
+}
+
+/// 판과 그 뒤의 누르는 자리 (창 내용 전체를 덮는다)
+final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    var onText: ((String) -> Void)?
+    var onRun: ((CommandItem, CommandOpen) -> Void)?
+    var onClose: (() -> Void)?
+
+    static let width: CGFloat = 600  // 시안 .palette
+    static let listMax: CGFloat = 380  // 시안 .pal-list
+    static let headH: CGFloat = Tok.spM + TypeStyle.label.line + Tok.spXS
+
+    let field = NSTextField()
+    private let lift = NSView()
+    private let card = NSVisualEffectView()
+    private let glass = NSImageView()
+    private let line = HairlineView()
+    private let table = CommandTable()
+    private let scroll = NSScrollView()
+    private let empty = NSTextField(labelWithString: "맞는 것이 없어요")
+    private(set) var rows: [CommandRow] = []
+    private(set) var hot = -1
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("명령 메뉴")
+
+        lift.wantsLayer = true
+        lift.shadow = NSShadow()
+        lift.layer?.shadowColor = NSColor.black.cgColor
+        lift.layer?.shadowOpacity = 0.26
+        lift.layer?.shadowRadius = 30
+        lift.layer?.shadowOffset = CGSize(width: 0, height: -12)
+        card.material = .menu
+        card.blendingMode = .withinWindow
+        card.state = .active
+        card.wantsLayer = true
+        card.layer?.cornerRadius = Tok.rCard
+        card.layer?.masksToBounds = true
+        card.layer?.borderWidth = 0.5
+        addSubview(lift)
+        lift.addSubview(card)
+
+        glass.image = .symbol("magnifyingglass", nil, size: 15)
+        glass.contentTintColor = Pal.dim
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 15)
+        field.textColor = Pal.text
+        field.placeholderString = ""
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.usesSingleLineMode = true
+        field.delegate = self
+        field.setAccessibilityLabel("폴더나 명령 찾기")
+
+        let col = NSTableColumn(identifier: .init("row"))
+        col.resizingMask = .autoresizingMask
+        table.addTableColumn(col)
+        table.headerView = nil
+        table.style = .plain
+        table.intercellSpacing = .zero
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.refusesFirstResponder = true
+        table.focusRingType = .none
+        table.dataSource = self
+        table.delegate = self
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.onClick = { [weak self] row in self?.clicked(row) }
+        table.setAccessibilityLabel("갈 곳과 명령")
+        scroll.documentView = table
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tok.spS, right: 0)
+        empty.font = TypeStyle.small.font
+        empty.textColor = Pal.dim
+        empty.isHidden = true
+
+        for v in [glass, field, line, scroll, empty] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: Tok.spL),
+            glass.centerYAnchor.constraint(equalTo: card.topAnchor, constant: Tok.bar / 2),
+            glass.widthAnchor.constraint(equalToConstant: Tok.icon + 2),
+            field.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: Tok.spM),
+            field.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -Tok.spL),
+            field.centerYAnchor.constraint(equalTo: glass.centerYAnchor),
+            line.topAnchor.constraint(equalTo: card.topAnchor, constant: Tok.bar),
+            line.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            line.heightAnchor.constraint(equalToConstant: 1),
+            scroll.topAnchor.constraint(equalTo: line.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            empty.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: Tok.spL),
+            empty.topAnchor.constraint(equalTo: line.bottomAnchor, constant: Tok.spL),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance { card.layer?.borderColor = Pal.sepStrong.cgColor }
+    }
+
+    /// 판 자리: 가운데, 위에서 16% (시안). 높이는 줄 수를 따른다
+    override func layout() {
+        super.layout()
+        let w = min(Self.width, bounds.width - 2 * Tok.spXL)
+        let content = rows.reduce(CGFloat(0)) { $0 + height($1) } + Tok.spS
+        let list = rows.isEmpty ? Tok.spL * 2 + TypeStyle.small.line : min(Self.listMax, content)
+        let h = min(Tok.bar + 1 + list, bounds.height - 2 * Tok.spXL)
+        let top = min((bounds.height * 0.16).rounded(), max(Tok.spXL, bounds.height - h - Tok.spXL))
+        lift.frame = NSRect(x: ((bounds.width - w) / 2).rounded(), y: top, width: w, height: h)
+        card.frame = lift.bounds
+        effectiveAppearance.performAsCurrentDrawingAppearance { card.layer?.borderColor = Pal.sepStrong.cgColor }
+    }
+
+    private func height(_ row: CommandRow) -> CGFloat {
+        if case .head = row { return Self.headH }
+        return Tok.row
+    }
+
+    /// 줄을 바꿔 보인다. 고른 줄은 첫 줄로
+    func show(_ r: [CommandRow]) {
+        rows = r
+        hot = firstItem(from: 0, step: 1) ?? -1
+        table.reloadData()
+        empty.isHidden = !rows.isEmpty
+        scroll.isHidden = rows.isEmpty
+        needsLayout = true
+        if hot >= 0 { table.scrollRowToVisible(0) }
+    }
+
+    private func isItem(_ i: Int) -> Bool {
+        guard rows.indices.contains(i) else { return false }
+        if case .item = rows[i] { return true }
+        return false
+    }
+
+    private func firstItem(from: Int, step: Int) -> Int? {
+        var i = from
+        while rows.indices.contains(i) {
+            if isItem(i) { return i }
+            i += step
+        }
+        return nil
+    }
+
+    private func setHot(_ i: Int) {
+        guard isItem(i), i != hot else { return }
+        hot = i
+        table.enumerateAvailableRowViews { row, k in
+            (row as? CommandRowView)?.isHot = k == hot
+            (row.view(atColumn: 0) as? CommandCell)?.restyle(hot: k == hot)
+        }
+        // 첫 줄을 고르면 그 위의 묶음 이름까지 보이게
+        table.scrollRowToVisible(i > 0 && !isItem(i - 1) ? i - 1 : i)
+        table.scrollRowToVisible(i)
+        if table.selectedRow != i { table.selectRowIndexes([i], byExtendingSelection: false) }
+    }
+
+    /// ↑↓: 끝에서 반대쪽 끝으로 넘어간다 (공용 코드의 cmd_step과 같다)
+    private func move(_ d: Int) {
+        guard hot >= 0 else { return }
+        if let next = firstItem(from: hot + d, step: d) {
+            setHot(next)
+        } else if let wrap = d > 0 ? firstItem(from: 0, step: 1) : firstItem(from: rows.count - 1, step: -1) {
+            setHot(wrap)
+        }
+    }
+
+    /// Page Up/Down: 끝에서 멈춘다
+    private func page(_ d: Int) {
+        guard hot >= 0 else { return }
+        let target = max(0, min(rows.count - 1, hot + d * 11))
+        if let i = firstItem(from: target, step: d) ?? firstItem(from: target, step: -d) { setHot(i) }
+    }
+
+    private func run(_ place: CommandOpen) {
+        guard rows.indices.contains(hot), case .item(let item) = rows[hot] else { NSSound.beep(); return }
+        onRun?(item, place)
+    }
+
+    private func clicked(_ row: Int) {
+        guard isItem(row) else { return }
+        setHot(row)
+        run(.here)
+    }
+
+    // 판 밖을 누르면 닫는다. 판 안의 빈 곳은 그대로 둔다
+    override func mouseDown(with event: NSEvent) {
+        if !lift.frame.contains(convert(event.locationInWindow, from: nil)) { onClose?() }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {}
+    override func scrollWheel(with event: NSEvent) {}
+
+    // ⌘Return은 입력 칸까지 오지 않는다: 여기서 받는다
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == 36 || event.keyCode == 76, mods == .command {
+            run(.newTab)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    func controlTextDidChange(_ obj: Notification) { onText?(field.stringValue) }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.moveDown(_:)): move(1)
+        case #selector(NSResponder.moveUp(_:)): move(-1)
+        case #selector(NSResponder.pageDown(_:)), #selector(NSResponder.scrollPageDown(_:)): page(1)
+        case #selector(NSResponder.pageUp(_:)), #selector(NSResponder.scrollPageUp(_:)): page(-1)
+        case #selector(NSResponder.insertNewline(_:)):
+            let mods = NSApp.currentEvent?.modifierFlags ?? []
+            run(mods.contains(.command) ? .newTab : mods.contains(.option) ? .other : .here)
+        // ⌥Return
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): run(.other)
+        case #selector(NSResponder.cancelOperation(_:)): onClose?()
+        default: return false
+        }
+        return true
+    }
+
+    // ── 표 ──
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { height(rows[row]) }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { isItem(row) }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let v = CommandRowView()
+        v.isHot = row == hot
+        return v
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        switch rows[row] {
+        case .head(let name):
+            let id = NSUserInterfaceItemIdentifier("head")
+            let cell = tableView.makeView(withIdentifier: id, owner: nil) as? CommandHeadCell ?? CommandHeadCell(id: id)
+            cell.set(name)
+            return cell
+        case .item(let item):
+            let id = NSUserInterfaceItemIdentifier("item")
+            let cell = tableView.makeView(withIdentifier: id, owner: nil) as? CommandCell ?? CommandCell(id: id)
+            cell.set(item)
+            cell.restyle(hot: row == hot)
+            return cell
+        }
+    }
+
+    /// VoiceOver 등이 표의 선택을 옮기면 고른 줄도 따라간다
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let r = table.selectedRow
+        if r >= 0, r != hot { setHot(r) }
+    }
+
+    // ── 확인용 (--selftest) ──
+
+    /// 보이는 줄들: 묶음 이름은 "# 이름", 줄은 이름
+    var debugRows: [String] {
+        rows.map {
+            switch $0 {
+            case .head(let h): return "# " + h
+            case .item(let i): return i.label
+            }
+        }
+    }
+    var debugHot: CommandItem? {
+        guard rows.indices.contains(hot), case .item(let i) = rows[hot] else { return nil }
+        return i
+    }
+    var debugCard: NSRect { layoutSubtreeIfNeeded(); return lift.frame }
+    func debugType(_ t: String) {
+        field.stringValue = t
+        onText?(t)
+    }
+    func debugPress(_ sel: Selector) {
+        guard let editor = field.currentEditor() as? NSTextView else { return }
+        _ = control(field, textView: editor, doCommandBy: sel)
+    }
+    func debugRun(_ place: CommandOpen) { run(place) }
+    func debugClickOutside() { onClose?() }
+}
+
+/// 줄 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄을 연다
+final class CommandTable: NSTableView {
+    var onClick: ((Int) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        if row >= 0 { onClick?(row) }
+    }
+}
+
+/// 줄 바탕: 고른 줄은 선택 색, 올리면 옅은 바탕. 옆으로 8 들여 둥글게 (시안 .pal-row)
+final class CommandRowView: NSTableRowView {
+    var isHot = false { didSet { needsDisplay = true } }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard isHot else { return }
+        Pal.selFill.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: Tok.spS, dy: 0), xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {}
+}
+
+/// 묶음 이름 줄
+final class CommandHeadCell: NSTableCellView {
+    private let name = NSTextField(labelWithString: "")
+
+    init(id: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        identifier = id
+        name.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(name)
+        NSLayoutConstraint.activate([
+            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
+            name.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Tok.spXS),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ text: String) {
+        name.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.label.attrs(Pal.dim))
+    }
+}
+
+/// 고를 수 있는 줄: 아이콘 16, 이름, 흐린 덧말(어디에 있는지), 오른쪽에 단축키
+final class CommandCell: NSTableCellView {
+    private let icon = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let sub = NSTextField(labelWithString: "")
+    private let keys = NSTextField(labelWithString: "")
+    private var item: CommandItem?
+
+    init(id: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        identifier = id
+        for v in [icon, name, sub, keys] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        name.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        name.setContentHuggingPriority(.required, for: .horizontal)
+        sub.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        sub.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        keys.setContentCompressionResistancePriority(.required, for: .horizontal)
+        keys.setContentHuggingPriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: Tok.icon + 2),
+            name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Tok.spS),
+            name.centerYAnchor.constraint(equalTo: centerYAnchor),
+            sub.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: Tok.spS),
+            sub.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
+            sub.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -Tok.spS),
+            keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
+            keys.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func set(_ i: CommandItem) {
+        item = i
+        icon.image = .symbol(i.symbol, nil, size: 13)
+        setAccessibilityLabel([i.label, i.sub, i.keys].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    func restyle(hot: Bool) {
+        guard let i = item else { return }
+        let text: NSColor = hot ? .alternateSelectedControlTextColor : Pal.text
+        let dim: NSColor = hot ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.82) : Pal.dim
+        icon.contentTintColor = dim
+        name.attributedStringValue = NSAttributedString(string: i.label, attributes: TypeStyle.body.attrs(text))
+        sub.attributedStringValue = NSAttributedString(string: i.sub, attributes: TypeStyle.small.attrs(dim, truncate: .byTruncatingHead))
+        keys.attributedStringValue = NSAttributedString(string: i.keys, attributes: TypeStyle.body.attrs(dim))
+    }
+}
