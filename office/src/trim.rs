@@ -5,7 +5,7 @@
 //! `<sheetData>`에서 그리지 않을 뒤쪽 `<row>`를 잘라 낸 새 묶음(zip)을 만들어 넘긴다. 다른 부분은 압축된 그대로 옮긴다.
 //!
 //! 자를 자리는 XML을 다 풀지 않고 `<row` 꼬리표만 세어 찾는다 (칸 글자 안의 `<`는 `&lt;`로 적히므로 꼬리표로 잘못 읽지 않는다).
-//! 조금이라도 이상하면(sheetData가 없거나 닫는 꼬리표를 못 찾으면) 손대지 않는다.
+//! 조금이라도 이상하면(sheetData가 없거나 닫는 꼬리표를 못 찾으면) 손대지 않는다. 조건부 서식이 있는 시트도 손대지 않는다.
 
 use std::io::{Cursor, Read, Write};
 use std::ops::Range;
@@ -93,6 +93,11 @@ fn cut_rows(xml: &[u8], keep: usize) -> Option<Range<usize>> {
         shown += 1;
         if shown > keep {
             let close = xml.windows(12).rposition(|w| w == b"</sheetData>")?;
+            // 조건부 서식(색조·상위 N·평균 등)은 범위 전체의 값으로 남은 칸의 모양을 정한다: 그런 시트는 자르지 않는다
+            // (`<conditionalFormatting`과 확장 목록의 `<x14:conditionalFormatting` 모두)
+            if find(xml, b"conditionalFormatting", close).is_some() {
+                return None;
+            }
             return (close > row).then_some(row..close);
         }
     }
@@ -177,6 +182,11 @@ mod tests {
         let rows = r#"<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#;
         assert!(cut(&format!("<worksheet>{rows}</worksheet>"), 1).is_none());
         assert!(cut(&format!("<worksheet><sheetData>{rows}"), 1).is_none());
+        // 조건부 서식이 있는 시트는 자르지 않는다 (잘린 행의 값이 남은 칸의 모양에 든다)
+        for cf in [r#"<conditionalFormatting sqref="A1:A9"><cfRule type="colorScale" priority="1"/></conditionalFormatting>"#, r#"<extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting/></x14:conditionalFormattings></ext></extLst>"#] {
+            assert!(cut(&format!("<worksheet><sheetData>{rows}</sheetData>{cf}</worksheet>"), 1).is_none());
+        }
+        assert!(cut(&format!("<worksheet><sheetData>{rows}</sheetData><mergeCells/></worksheet>"), 1).is_some());
         // 다른 꼬리표는 행으로 세지 않는다
         assert!(cut("<worksheet><sheetData><row r=\"1\"/></sheetData><rowBreaks/><rowBreaks/></worksheet>", 1).is_none());
     }
