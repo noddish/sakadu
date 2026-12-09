@@ -1,4 +1,5 @@
 //! 작업 공간 레일(기본은 창 왼쪽, 화면 설정에서 오른쪽·위·아래로 옮긴다)과 그 옆에 여는 패널.
+//! 화면 설정에서 작업 공간 표시를 드롭박스로 바꾸면 레일 띠가 없고, 패널 머리의 단추와 메뉴로 공간을 고른다 (`ws_view`, ws_drop.rs).
 //! 레일 띠는 `rail` 한 곳에서 정해 그리기·누르기·끌어 놓기·말풍선이 같이 쓰고, 패널·칸·미리 보기는 띠를 뺀 나머지(`body`)를 쓴다.
 //! 패널은 레일이 오른쪽이면 나머지의 오른쪽 끝에, 아니면 왼쪽 끝에 열린다.
 //! 레일에는 작업 공간마다 아이콘(공간 색, 칸 나누기 모양)이 있고, 그 아래 새 공간(+), 맨 아래 설정이 있다 (자리와 그리기는 공통 코드 ui::rail).
@@ -13,6 +14,7 @@ use super::side_flow::{DropPlan, DropTo};
 use super::*;
 use crate::favorites::Row;
 use sakadu::ui::rail::RailSide;
+use sakadu::ui::ws_switch::WsView;
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::start::{drive_used, paint_gauge};
 use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
@@ -164,6 +166,13 @@ impl App {
         self.side_peek.is_some_and(|p| Some(p) != self.side_pinned)
     }
 
+    /// 작업 공간을 보이는 방식 (화면 설정): 아이콘 나열(레일, ws_rail.rs) 또는 드롭박스(ws_drop.rs).
+    /// 방식에 따라 갈리는 곳은 이 파일의 body·side_on_right·bar_hit·paint_bar·settings_button·ws_strip_contains·on_space_button과
+    /// 패널 머리(paint_side_panel, sidebar_hit), 이름 입력 상자 자리(workspace_rename_rect), 도구 막대의 왼쪽 끝(toolbar_spec)뿐이다
+    pub(super) fn ws_view(&self) -> WsView {
+        WsView::from_key(&self.look.spaces)
+    }
+
     /// 도구 막대 아래 전부: 레일 띠와 그 나머지가 나눠 쓴다 (도구 막대 줄의 앱 아이콘·창 단추·창을 끄는 자리는 건드리지 않는다)
     pub(super) fn below_toolbar(&self) -> R {
         R::new(0.0, WORKBAR_H, self.w, self.h.max(WORKBAR_H))
@@ -171,12 +180,16 @@ impl App {
 
     /// 레일 띠를 뺀 나머지: 패널·칸·미리 보기가 놓이는 곳
     pub(super) fn body(&self) -> R {
-        self.rail_side().rest(self.below_toolbar())
+        match self.ws_view() {
+            WsView::Rail => self.rail_side().rest(self.below_toolbar()),
+            // 드롭박스형에는 레일 띠가 없다
+            WsView::Dropdown => self.below_toolbar(),
+        }
     }
 
     /// 패널이 나머지의 오른쪽 끝에 열리는가 (레일이 오른쪽일 때: 패널은 레일 옆에서 열린다)
     pub(super) fn side_on_right(&self) -> bool {
-        self.rail_side() == RailSide::Right
+        self.ws_view() == WsView::Rail && self.rail_side() == RailSide::Right
     }
 
     /// 고정한 패널이 칸에서 가져가는 폭 (right: 오른쪽 끝에서 가져가는 폭을 물으면 true)
@@ -213,9 +226,31 @@ impl App {
         self.toolbar().search
     }
 
-    /// 레일 맨 아래 설정
+    /// 레일 맨 아래 설정 (드롭박스형에는 단추가 없고 작업 공간 메뉴에 '설정' 줄이 있다)
     pub(super) fn settings_button(&self) -> R {
-        self.rail().settings.unwrap_or(R::new(0.0, 0.0, 0.0, 0.0))
+        match self.ws_view() {
+            WsView::Rail => self.rail().settings,
+            WsView::Dropdown => None,
+        }
+        .unwrap_or(R::new(0.0, 0.0, 0.0, 0.0))
+    }
+
+    /// 패널 밖에서 작업 공간 표시가 쓰는 자리 위인가: 레일 띠, 드롭박스형은 접힌 단추 (떠 있는 패널을 닫지 않을 곳)
+    fn ws_strip_contains(&self, x: f32, y: f32) -> bool {
+        match self.ws_view() {
+            WsView::Rail => self.rail().rect.contains(x, y),
+            WsView::Dropdown => self.drop_compact_rect().is_some_and(|r| r.contains(x, y)),
+        }
+    }
+
+    /// 지금 공간을 나타내는 단추인가 (레일의 지금 공간 아이콘, 드롭박스형의 접힌 단추):
+    /// 머무르면 패널이 뜨고, 누르면 패널을 여닫고, 파일을 끌어 놓으면 이 공간에 고정한다
+    pub(super) fn on_space_button(&self, hit: Hit) -> bool {
+        match hit {
+            Hit::Rail(i) => Some(i) == self.workspaces.current,
+            Hit::WsCompact => true,
+            _ => false,
+        }
     }
 
     /// 지금 작업 공간에 고정한 것
@@ -499,7 +534,7 @@ impl App {
     pub(super) fn side_track(&mut self, x: f32, y: f32) {
         // 머물러 떠서 열기는 패널을 고정하지 않았을 때만: 고정한 패널이 있으면 그 위에 다른 패널이 겹쳐 뜨지 않고, 누를 때만 바꾼다
         let over = match self.hover {
-            Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_pinned.is_none() && self.side_panel() != Some(Panel::Main) && self.settings.is_none() => Some(Panel::Main),
+            h if self.on_space_button(h) && self.side_pinned.is_none() && self.side_panel() != Some(Panel::Main) && self.settings.is_none() => Some(Panel::Main),
             _ => None,
         };
         if over != self.bar_arm {
@@ -529,7 +564,7 @@ impl App {
 
     /// 레일이나 패널 위인가 (떠 있는 패널을 닫지 않을 곳)
     fn side_inside(&self, x: f32, y: f32) -> bool {
-        self.rail().rect.contains(x, y) || self.side_panel_rect().is_some_and(|r| r.contains(x, y))
+        self.ws_strip_contains(x, y) || self.side_panel_rect().is_some_and(|r| r.contains(x, y))
     }
 
     /// 마우스가 창을 떠났다
@@ -549,7 +584,7 @@ impl App {
             let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
         }
         let Some(p) = self.bar_arm.take() else { return };
-        if matches!(self.hover, Hit::Rail(i) if Some(i) == self.workspaces.current) && self.side_pinned.is_none() && self.side_panel() != Some(p) && matches!(self.drag, Drag::None) && self.settings.is_none() && self.edit_mode == EditMode::None {
+        if self.on_space_button(self.hover) && self.side_pinned.is_none() && self.side_panel() != Some(p) && matches!(self.drag, Drag::None) && self.settings.is_none() && self.edit_mode == EditMode::None {
             self.show_side(p, false);
         }
     }
@@ -579,9 +614,12 @@ impl App {
 
     // ---------- 누르기 ----------
 
-    /// 작업 공간 표시가 쓰는 자리(레일 띠) 안에서 누를 수 있는 것. 그 밖이면 None (그 자리는 패널·칸의 것이다)
+    /// 작업 공간 표시가 쓰는 자리(레일 띠, 드롭박스형은 접힌 단추) 안에서 누를 수 있는 것. 그 밖이면 None (그 자리는 패널·칸의 것이다)
     pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        self.rail_hit(x, y)
+        match self.ws_view() {
+            WsView::Rail => self.rail_hit(x, y),
+            WsView::Dropdown => self.drop_hit(x, y),
+        }
     }
 
     /// 패널 안에서 누를 수 있는 것 (패널 자리 안이라고 확인한 뒤 부른다). 빈 곳은 SidePanel
@@ -591,6 +629,10 @@ impl App {
         }
         if self.side_pin_rect().is_some_and(|r| r.contains(x, y)) {
             return Hit::SidePin;
+        }
+        // 드롭박스형: 머리의 작업 공간 단추
+        if self.drop_switch().is_some_and(|m| m.button.contains(x, y)) {
+            return Hit::WsSwitch;
         }
         if self.side_list().contains(x, y) {
             // 작은 단추는 '모든 공간' 줄 위에 놓여 있으니 먼저 본다
@@ -894,9 +936,12 @@ impl App {
         self.types.entry(key).or_insert_with(|| shell::type_info(ext, dir)).1
     }
 
-    /// 작업 공간 표시 (패널 밖에 그리는 것): 레일
+    /// 작업 공간 표시 (패널 밖에 그리는 것): 레일, 드롭박스형은 접힌 단추
     pub(super) fn paint_bar(&mut self) {
-        self.paint_rail_strip();
+        match self.ws_view() {
+            WsView::Rail => self.paint_rail_strip(),
+            WsView::Dropdown => self.paint_drop_compact(),
+        }
     }
 
     pub(super) fn paint_sidebar(&mut self) {
@@ -996,6 +1041,9 @@ impl App {
         };
         let pin = self.side_pin_rect();
         let title = self.side_title_rect();
+        // 드롭박스형이면 이름 자리에 작업 공간 단추가 온다 (목록을 그린 뒤 맨 끝에 그린다: ws_drop.rs)
+        let switch = self.drop_switch();
+        let space_rename_box = self.workspace_rename_rect();
         let name = self.workspaces.current_name().unwrap_or_default().to_string();
         // 작은 단추는 마우스가 패널 위에 있거나 키보드가 즐겨찾기에 있을 때만
         let hot = self.side_hot();
@@ -1019,10 +1067,10 @@ impl App {
         // 머리 줄: 작업 공간 이름 (고치는 중이면 입력 상자 테두리만), 핀
         if let Some(tr) = title {
             if renaming_space {
-                let er = R::new(tr.l - SP_XS, tr.t + EDIT_INSET_Y, tr.r, tr.b - EDIT_INSET_Y);
+                let er = space_rename_box;
                 g.fill_round(er, R_ROW, t.pane);
                 g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-            } else {
+            } else if switch.is_none() {
                 g.text(&name, tr, Font::Title, t.text);
             }
         }
@@ -1203,6 +1251,9 @@ impl App {
             g.text(&card_name, R::new(cr.l + LABEL_L, cr.t, cr.r - SP_S, cr.b), card_font, t.text);
         }
         g.unclip();
+        if let Some(m) = switch {
+            self.paint_drop_switch(&m);
+        }
     }
 }
 

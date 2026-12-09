@@ -73,9 +73,13 @@ impl App {
         crate::theme::accent_color(key, self.theme.dark).unwrap_or(self.theme.accent)
     }
 
-    /// 이름 입력 상자의 테두리 자리 (사이드바 패널 머리의 이름 줄)
+    /// 이름 입력 상자의 테두리 자리 (사이드바 패널 머리의 이름 줄. 드롭박스형은 공간 아이콘 오른쪽부터)
     pub(super) fn workspace_rename_rect(&self) -> R {
-        self.side_title_rect().map_or(R::new(0.0, 0.0, 0.0, 0.0), |r| R::new(r.l - 4.0, r.t + 3.0, r.r, r.b - 3.0))
+        match self.ws_view() {
+            sakadu::ui::ws_switch::WsView::Rail => self.side_title_rect().map(|r| R::new(r.l - 4.0, r.t + 3.0, r.r, r.b - 3.0)),
+            sakadu::ui::ws_switch::WsView::Dropdown => self.drop_rename_rect(),
+        }
+        .unwrap_or(R::new(0.0, 0.0, 0.0, 0.0))
     }
 
     /// 지금 화면 (창 위치·화면 설정까지. 작업 공간으로 쓸 때는 바꿀 때 그 부분을 쓰지 않는다)

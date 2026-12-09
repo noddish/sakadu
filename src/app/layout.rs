@@ -22,8 +22,9 @@ impl App {
     /// 도구 막대에 둘 것과 양 끝: 첫 칸의 왼쪽 가장자리부터 창 단추 앞까지 (맥과 같다).
     /// 레일과 고정한 패널 위는 비워 둔다 (앱 아이콘만 있고 나머지는 창을 끄는 자리)
     pub(super) fn toolbar_spec(&self) -> ToolbarSpec {
-        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다
-        self.toolbar_spec_at(self.panes_left().max(BAR_W + MARGIN))
+        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다. 드롭박스형의 접힌 단추가 있으면 그 오른쪽부터
+        let left = self.panes_left().max(BAR_W + MARGIN);
+        self.toolbar_spec_at(self.drop_toolbar_left().map_or(left, |l| left.max(l)))
     }
 
     /// 왼쪽 끝을 left로 놓았을 때의 도구 막대 (패널 너비를 정할 때는 패널 자리를 모르는 채로 필요한 폭만 묻는다)
