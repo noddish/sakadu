@@ -1281,8 +1281,32 @@ extension SelfTest {
         p.go((demo as NSString).appendingPathComponent("문서".decomposedStringWithCanonicalMapping))
         await wait(0.6)
         check("카드: 다른 폴더로 가면 없음", card.isHidden)
+        fm.createFile(atPath: (p.tab.path as NSString).appendingPathComponent("메모.txt"), contents: Data("첫 줄\n둘째 줄\n".utf8))
+        _ = await until { pick("메모.txt", in: p) }
+        await wait(0.3)
+        check("카드: 글 파일은 앞부분을 보임", !card.isHidden && card.debugText == "첫 줄\n둘째 줄\n" && !card.hasImage)
+        p.renameSelection()
+        await wait(0.2)
+        check("카드: 이름을 고치는 동안 숨김", p.renaming != nil && card.isHidden)
+        p.renaming?.end(nil)
+        await wait(0.2)
+        check("카드: 이름 고치기를 그만두면 다시 뜸", p.renaming == nil && !card.isHidden)
+        card.debugPressClose()
+        await wait(0.2)
+        check("카드: 닫기 단추로 닫음", card.isHidden)
         pick("회의록.md", in: p)
         await wait(0.2)
+        check("카드: 다른 파일을 고르면 다시 뜸", !card.isHidden && card.debugName == "회의록.md")
+        pick("메모.txt", in: p)
+        await wait(0.2)
+        check("카드: 닫았던 파일도 다시 고르면 뜸", !card.isHidden && card.debugName == "메모.txt")
+        // 훑어보기 판은 맥이 잠겨 있으면 닫히지 않아 열지 않는다: 단추가 그 동작을 부르는지만 본다
+        let expand = card.onExpand
+        var expanded = 0
+        card.onExpand = { expanded += 1 }
+        card.debugPressExpand()
+        card.onExpand = expand
+        check("카드: 훑어보기 단추가 눌림", expanded == 1 && expand != nil)
 
         await layout(before.layout)
         w.panes.paneDidActivate(p)

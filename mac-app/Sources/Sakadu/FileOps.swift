@@ -611,6 +611,8 @@ extension PaneViewController {
         }
         renaming = editor
         editor.begin()
+        // 이름을 고치는 동안 미리 보기 카드를 숨긴다
+        delegate?.paneDidSelect(self)
     }
 
     /// 이름 고치기 칸이 있으면 지금 글자로 정한다
@@ -620,6 +622,7 @@ extension PaneViewController {
 
     private func renameEnded(_ ed: RenameEditor, _ name: String?) {
         if renaming === ed { renaming = nil }
+        delegate?.paneDidSelect(self)
         // 칸에 키보드를 돌려준다 (다른 곳을 눌러 끝났으면 그대로 둔다)
         if view.window?.firstResponder == nil || view.window?.firstResponder === view.window { focus() }
         let deferred = reloadAfterRename

@@ -87,6 +87,17 @@ final class PanesController: NSViewController, PaneDelegate {
             host.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         card.isHidden = true
+        card.onExpand = { [weak self] in
+            guard let self else { return }
+            self.active.focus()
+            self.active.toggleQuickLook()
+        }
+        // 닫으면 그 파일에서만 숨긴다: 다른 파일을 고르면 다시 뜬다
+        card.onClose = { [weak self] in
+            guard let self else { return }
+            self.cardOff = self.card.item?.path
+            self.updateCard()
+        }
         root.addSubview(card)
         view = root
     }
@@ -100,12 +111,17 @@ final class PanesController: NSViewController, PaneDelegate {
         if pane === active { updateCard() }
     }
 
-    /// 카드에 보일 파일: 지금 칸에서 고른 것이 하나이고 미리 볼 수 있는 파일일 때 (압축 파일 안은 디스크의 파일이 아니라 뺀다)
+    /// 닫기 단추로 카드를 닫은 파일 (다른 것을 고르면 잊는다)
+    private var cardOff: String?
+
+    /// 카드에 보일 파일: 지금 칸에서 고른 것이 하나이고 미리 볼 수 있는 파일일 때 (압축 파일 안은 디스크의 파일이 아니라 뺀다).
+    /// 이름을 고치는 동안과 닫은 파일은 보이지 않는다
     private var cardTarget: (item: FileItem, kind: CardRule.Kind)? {
         let p = active
-        guard !p.inArchive else { return nil }
+        guard !p.inArchive, p.renaming == nil else { return nil }
         let chosen = p.selectedItems
-        guard chosen.count == 1, !chosen[0].isDir, let kind = CardRule.kind(ext: chosen[0].ext) else { return nil }
+        if chosen.count != 1 || chosen[0].path != cardOff { cardOff = nil }
+        guard chosen.count == 1, !chosen[0].isDir, chosen[0].path != cardOff, let kind = CardRule.kind(ext: chosen[0].ext) else { return nil }
         return (chosen[0], kind)
     }
 
