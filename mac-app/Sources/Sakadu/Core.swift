@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import SakaduBridge
 
 /// Rust 공용 코드(sakadu)를 부르는 곳. C 연결부(sakadu_bridge.h)는 여기서만 쓴다.
@@ -148,6 +149,8 @@ struct WorkspaceInfo {
     var name: String
     var color: String
     var pins: [SideItem]
+    /// 고른 아이콘 (설정 폴더에 넣어 둔 PNG 사본의 경로). nil이면 기본 그림
+    var icon: String? = nil
 }
 
 /// 칸 하나의 저장된 모습: 탭 경로들과 지금 탭, 정렬, 보기 단계 (저장 형식은 칸마다 하나씩이라 지금 탭의 것을 적는다)
@@ -208,7 +211,7 @@ final class WorkspaceStore {
                 sakadu_rows_free(r)
             }
             return WorkspaceInfo(name: sakadu_workspace_name(raw, i).map { String(cString: $0) } ?? "",
-                                 color: sakadu_workspace_color(raw, i).map { String(cString: $0) } ?? "", pins: pins)
+                                 color: sakadu_workspace_color(raw, i).map { String(cString: $0) } ?? "", pins: pins, icon: icon(i))
         }
     }
 
@@ -243,6 +246,29 @@ final class WorkspaceStore {
         if let split = s.split { sakadu_screen_split(screen, Float(split.x), Float(split.y)) }
         sakadu_workspaces_follow(raw, screen)
     }
+
+    /// i번 공간의 고른 아이콘 (넣어 둔 PNG 사본의 경로). 없으면 nil
+    func icon(_ i: Int) -> String? {
+        guard i >= 0, let c = sakadu_workspace_icon(raw, i) else { return nil }
+        defer { sakadu_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// i번 공간의 아이콘을 그 PNG 파일로 바꾼다 (사본을 설정 폴더에 넣는다). 넣지 못했으면 알릴 말
+    func setIcon(_ i: Int, from path: String) -> String? {
+        guard i >= 0 else { return "아이콘을 바꾸지 못했어요." }
+        var err: UnsafeMutablePointer<CChar>?
+        // 그림이 실제로 풀리는지는 맥의 그림 풀기로 본다
+        let ok = sakadu_workspaces_set_icon(raw, i, path, { p in
+            guard let p, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: String(cString: p)) as CFURL, nil) else { return false }
+            return CGImageSourceCreateImageAtIndex(src, 0, nil) != nil
+        }, &err)
+        defer { sakadu_string_free(err) }
+        return ok ? nil : err.map { String(cString: $0) } ?? "아이콘을 바꾸지 못했어요."
+    }
+
+    /// i번 공간을 기본 그림으로 되돌린다. 바뀌었으면 true
+    func resetIcon(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_reset_icon(raw, i) }
 
     /// 고를 수 있는 색 이름들 (공용 코드가 정한 순서)
     static var colorChoices: [String] {

@@ -657,11 +657,30 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         return true
     }
 
+    /// i번 공간의 아이콘을 그 PNG 파일로 바꾸고 저장한다. 넣지 못했으면 알릴 말
+    func setWorkspaceIcon(_ i: Int, from path: String) -> String? {
+        if let why = store.setIcon(i, from: path) { return why }
+        syncWorkspaces()
+        saveNow()
+        return nil
+    }
+
+    /// i번 공간을 기본 그림으로 되돌리고 저장한다. 바뀌었으면 true
+    @discardableResult
+    func resetWorkspaceIcon(_ i: Int) -> Bool {
+        guard store.resetIcon(i) else { return false }
+        syncWorkspaces()
+        saveNow()
+        return true
+    }
+
     /// 설정 창이 작업 공간을 읽고 고치는 길
     var workspaceDesk: WorkspaceDesk {
         WorkspaceDesk(list: { [weak self] in self?.workspaces ?? [] }, current: { [weak self] in self?.currentWorkspace ?? 0 },
                       setColor: { [weak self] i, c in self?.setWorkspaceColor(i, c) ?? false },
-                      move: { [weak self] a, b in self?.moveWorkspace(a, to: b) ?? false })
+                      move: { [weak self] a, b in self?.moveWorkspace(a, to: b) ?? false },
+                      setIcon: { [weak self] i, p in self.map { $0.setWorkspaceIcon(i, from: p) } ?? "아이콘을 바꾸지 못했어요." },
+                      resetIcon: { [weak self] i in self?.resetWorkspaceIcon(i) ?? false })
     }
 
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
@@ -934,6 +953,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     var workspaceNames: [(String, String)] { workspaces.map { ($0.name, $0.color) } }
+    var workspaceList: [WorkspaceInfo] { workspaces }
 
     var currentWorkspaceIndex: Int { currentWorkspace }
 

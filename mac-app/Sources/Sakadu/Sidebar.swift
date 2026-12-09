@@ -176,6 +176,7 @@ final class SidebarViewController: NSViewController {
         let ws = list.indices.contains(current) ? list[current] : nil
         switcher.name = ws?.name ?? "기본"
         switcher.color = Pal.workspace(ws?.color ?? "")
+        switcher.icon = ws?.icon
     }
 
     /// favorites가 nil이면(즐겨찾기 파일이 아직 없으면) 맥의 기본 폴더들을 보인다
@@ -414,7 +415,7 @@ final class SidebarViewController: NSViewController {
             item.tag = i
             item.target = self
             item.state = i == currentWorkspace ? .on : .off
-            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16)
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16, icon: w.icon)
             menu.addItem(item)
         }
         menu.addItem(.separator())
@@ -729,6 +730,8 @@ final class SidebarRowBackground: NSTableRowView {
 final class WorkspaceSwitch: NSControl {
     var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
     var color: NSColor = .controlAccentColor { didSet { needsDisplay = true } }
+    /// 고른 아이콘의 경로 (없으면 기본 그림)
+    var icon: String? { didSet { needsDisplay = true } }
     var isOpen = false { didSet { needsDisplay = true } }
     /// 이름을 고치는 중: 이름은 그 자리의 입력 칸이 보인다
     var isEditing = false { didSet { needsDisplay = true } }
@@ -753,10 +756,22 @@ final class WorkspaceSwitch: NSControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    static func tile(color: NSColor, side: CGFloat) -> NSImage {
-        NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
+    /// 작업 공간 그림: 고른 아이콘이 있으면 그 그림(모서리를 둥글려), 없으면 공간 색 바탕의 기본 그림
+    static func tile(color: NSColor, side: CGFloat, icon: String? = nil) -> NSImage {
+        let picture = icon.flatMap(picture(at:))
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
+            let shape = NSBezierPath(roundedRect: r, xRadius: side * 0.3, yRadius: side * 0.3)
+            if let picture {
+                shape.addClip()
+                // 그림을 자르지 않고 가운데에 맞춘다
+                let s = min(r.width / max(picture.size.width, 1), r.height / max(picture.size.height, 1))
+                let fit = NSSize(width: picture.size.width * s, height: picture.size.height * s)
+                picture.draw(in: NSRect(x: r.midX - fit.width / 2, y: r.midY - fit.height / 2, width: fit.width, height: fit.height),
+                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high.rawValue])
+                return true
+            }
             color.setFill()
-            NSBezierPath(roundedRect: r, xRadius: side * 0.3, yRadius: side * 0.3).fill()
+            shape.fill()
             let config = NSImage.SymbolConfiguration(pointSize: side * 0.55, weight: .semibold).applying(.init(paletteColors: [.white]))
             if let g = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
                 g.draw(in: NSRect(x: r.midX - g.size.width / 2, y: r.midY - g.size.height / 2, width: g.size.width, height: g.size.height))
@@ -765,12 +780,21 @@ final class WorkspaceSwitch: NSControl {
         }
     }
 
+    /// 넣어 둔 아이콘 사본을 푼 그림 (경로가 내용의 식별자라 한 번 풀면 그대로 쓴다). 풀리지 않으면 nil (기본 그림으로 보인다)
+    private static var pictures: [String: NSImage] = [:]
+    static func picture(at path: String) -> NSImage? {
+        if let p = pictures[path] { return p }
+        guard let p = NSImage(contentsOfFile: path), p.isValid, p.size.width > 0, p.size.height > 0 else { return nil }
+        pictures[path] = p
+        return p
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         if hovering || isOpen {
             (isOpen ? Pal.press : Pal.hover).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Tok.rCtrl, yRadius: Tok.rCtrl).fill()
         }
-        let t = Self.tile(color: color, side: 20)
+        let t = Self.tile(color: color, side: 20, icon: icon)
         t.draw(in: NSRect(x: Tok.spS, y: bounds.midY - 10, width: 20, height: 20), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         let chevronW: CGFloat = 12
         if !isEditing {

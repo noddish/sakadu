@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 찾을 곳을 읽고 쓰는 길 (앱은 search.txt, 시험은 가짜). 고치는 것은 적지 못하면 false
 struct SearchPlaces {
@@ -33,8 +34,23 @@ struct WorkspaceDesk {
     var setColor: (Int, String) -> Bool
     /// 공간 from을 자리 to로 (to는 옮긴 뒤의 자리)
     var move: (Int, Int) -> Bool
+    /// i번 공간의 아이콘을 그 PNG 파일로. 넣지 못했으면 알릴 말
+    var setIcon: (Int, String) -> String? = { _, _ in nil }
+    /// i번 공간을 기본 그림으로
+    var resetIcon: (Int) -> Bool = { _ in false }
+    /// 아이콘으로 쓸 그림을 고르게 한다 (맥의 열기 창). 그만두면 nil
+    var pickIcon: @MainActor () -> String? = WorkspaceDesk.openPanel
 
     static let none = WorkspaceDesk(list: { [] }, current: { 0 }, setColor: { _, _ in false }, move: { _, _ in false })
+
+    @MainActor static func openPanel() -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png]
+        panel.prompt = "고르기"
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
 
     /// 고를 수 있는 색과 그 이름 (순서는 공용 코드). 맨 앞은 강조 색 따르기
     static var colors: [(key: String, name: String)] {
@@ -98,6 +114,26 @@ struct WorkspaceDesk {
 
     func setColor(_ i: Int, _ color: String) {
         if desk.setColor(i, color) { refreshSpaces() }
+    }
+
+    /// 아이콘을 넣지 못한 까닭 (설정 창에 보인다. 다음에 잘 되면 사라진다)
+    @Published private(set) var iconError: String?
+
+    /// 그림 고르기…: 고르게 하고 그 공간의 아이콘으로 넣는다
+    func pickIcon(_ i: Int) {
+        if let path = desk.pickIcon() { setIcon(i, from: path) }
+    }
+
+    func setIcon(_ i: Int, from path: String) {
+        iconError = desk.setIcon(i, path)
+        refreshSpaces()
+    }
+
+    func resetIcon(_ i: Int) {
+        if desk.resetIcon(i) {
+            iconError = nil
+            refreshSpaces()
+        }
     }
 
     /// 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리)
@@ -239,14 +275,17 @@ extension SettingsView {
                                 }
                             }
                         }
+                        Divider()
+                        Button("그림 고르기…") { model.pickIcon(i) }
+                        Button("기본 그림으로") { model.resetIcon(i) }.disabled(space.icon == nil)
                     } label: {
-                        Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16))
+                        Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16, icon: space.icon))
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("색 고르기")
-                    .accessibilityLabel("\(space.name) 색")
+                    .help("색과 그림 고르기")
+                    .accessibilityLabel("\(space.name) 색과 그림")
                     Text(space.name)
                     Spacer()
                     if i == model.currentSpace {
@@ -266,10 +305,16 @@ extension SettingsView {
         } header: {
             Text("작업 공간")
         } footer: {
-            Text("줄을 끌어 순서를 바꿔요. ⌃1부터 ⌃9까지가 이 순서를 따라요.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("줄을 끌어 순서를 바꿔요. ⌃1부터 ⌃9까지가 이 순서를 따라요.")
+                Text("그림은 PNG 파일을 쓸 수 있어요. 고른 그림은 사카두가 따로 넣어 둬서, 원본을 옮기거나 지워도 남아요.")
+                if let why = model.iconError {
+                    Text(why).foregroundStyle(.red)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -295,6 +340,8 @@ extension SettingsView {
     }
 
     var isVisible: Bool { window?.isVisible == true }
+    /// 확인용: 그림 찍기가 이 창을 찍는다
+    var debugWindow: NSWindow? { window }
     func close() { window?.close() }
     /// 확인용: 시험이 넣은 가짜 값을 버린다 (다음에 열면 진짜 값으로 새로 만든다)
     func forget() { window = nil; model = nil }

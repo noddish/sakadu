@@ -14,6 +14,7 @@ use sakadu::pane::{self, Sort, SortKey};
 use sakadu::search;
 use sakadu::session::{self, Session};
 use sakadu::workspaces;
+use sakadu::ws_icon;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex};
@@ -783,6 +784,68 @@ pub unsafe extern "C" fn sakadu_workspace_split(w: *const SakaduWorkspaces, i: u
         }
     }
     true
+}
+
+/// i번 작업 공간의 고른 아이콘: 설정 폴더에 넣어 둔 PNG 사본의 경로 (sakadu_string_free로 푼다).
+/// 고르지 않았거나 사본이 없으면 null (기본 그림으로 보인다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_icon(w: *const SakaduWorkspaces, i: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    ws_icon::dir()
+        .and_then(|dir| ws_icon::path_in(&dir, &ws.icon))
+        .filter(|p| p.is_file())
+        .and_then(|p| p.to_str().map(give_string))
+        .unwrap_or(ptr::null_mut())
+}
+
+/// i번 작업 공간의 아이콘을 PNG 파일 `src`로 바꾼다 (sakadu::ws_icon::assign: 사본을 설정 폴더에 넣고 식별자만 적는다).
+/// `decode`는 그 그림이 풀리는지 앱이 보는 함수다 (맥의 그림 풀기). 넣지 못하면 false이고 `error`에 알릴 말 (sakadu_string_free로 푼다).
+/// 파일에는 sakadu_workspaces_save로 적는다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `src`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 자리.
+/// `decode`는 넘긴 경로를 부르는 동안만 읽는다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_icon(w: *mut SakaduWorkspaces, i: usize, src: *const c_char, decode: Option<extern "C" fn(*const c_char) -> bool>, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(src), Some(decode)) = (unsafe { w.as_mut() }, unsafe { str_of(src) }, decode) else { return false };
+    let Some(dir) = ws_icon::dir() else { return false };
+    if i >= w.list.list.len() {
+        return false;
+    }
+    let decode = |p: &std::path::Path| p.to_str().map(c_string).filter(|c| decode(c.as_ptr())).map(|_| ());
+    match ws_icon::assign(&mut w.list, i, &dir, std::path::Path::new(src), decode) {
+        Ok(_) => {
+            ws_icon::prune(&dir, &w.list);
+            true
+        }
+        Err(e) => {
+            if !error.is_null() {
+                // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다
+                unsafe { *error = give_string(&e.message()) };
+            }
+            false
+        }
+    }
+}
+
+/// i번 작업 공간을 기본 그림으로 되돌린다 (쓰지 않게 된 사본은 지운다). 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_reset_icon(w: *mut SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let done = ws_icon::reset(&mut w.list, i);
+    if done && let Some(dir) = ws_icon::dir() {
+        ws_icon::prune(&dir, &w.list);
+    }
+    done
 }
 
 /// i번 작업 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true. 지금 공간이 바뀌었는지는 sakadu_workspaces_current로 본다
@@ -1814,6 +1877,34 @@ mod tests {
             let (mut x, mut y) = (0f32, 0f32);
             assert!(sakadu_workspace_split(w, 0, &mut x, &mut y) && !sakadu_workspace_split(w, 9, &mut x, &mut y));
             assert_eq!((x, y), (0.3, 0.85));
+            // 아이콘: PNG만, 풀리는 것만 넣고 사본의 경로를 준다. 되돌리면 사본도 지운다
+            extern "C" fn opens(_: *const c_char) -> bool {
+                true
+            }
+            extern "C" fn broken(_: *const c_char) -> bool {
+                false
+            }
+            let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0]);
+            let (good, text) = (dir.join("그림.png"), dir.join("글.png"));
+            std::fs::write(&good, &png).unwrap();
+            std::fs::write(&text, "그림이 아니다").unwrap();
+            let (good_c, text_c) = (c_string(good.to_str().unwrap()), c_string(text.to_str().unwrap()));
+            assert!(sakadu_workspace_icon(w, 1).is_null());
+            let mut why: *mut c_char = ptr::null_mut();
+            assert!(!sakadu_workspaces_set_icon(w, 1, text_c.as_ptr(), Some(opens), &mut why));
+            assert!(CStr::from_ptr(why).to_str().unwrap().contains("PNG"));
+            sakadu_string_free(why);
+            assert!(!sakadu_workspaces_set_icon(w, 1, good_c.as_ptr(), Some(broken), ptr::null_mut()) && sakadu_workspace_icon(w, 1).is_null());
+            assert!(!sakadu_workspaces_set_icon(w, 9, good_c.as_ptr(), Some(opens), ptr::null_mut()));
+            assert!(sakadu_workspaces_set_icon(w, 1, good_c.as_ptr(), Some(opens), ptr::null_mut()));
+            let icon = sakadu_workspace_icon(w, 1);
+            let copy = std::path::PathBuf::from(CStr::from_ptr(icon).to_str().unwrap());
+            sakadu_string_free(icon);
+            assert!(copy.starts_with(dir.join("icons")) && std::fs::read(&copy).unwrap() == png);
+            assert!(sakadu_workspaces_reset_icon(w, 1) && !sakadu_workspaces_reset_icon(w, 1));
+            assert!(sakadu_workspace_icon(w, 1).is_null() && !copy.exists());
             assert!(sakadu_workspaces_remove(w, 1) && !sakadu_workspaces_remove(w, 0));
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다

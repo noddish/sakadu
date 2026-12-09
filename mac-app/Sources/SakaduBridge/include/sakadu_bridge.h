@@ -102,6 +102,10 @@ bool sakadu_workspaces_rename(SakaduWorkspaces *w, size_t i, const char *name); 
 bool sakadu_workspaces_set_color(SakaduWorkspaces *w, size_t i, const char *color);  // 빈 글자면 강조 색을 따른다
 const char *sakadu_workspace_color_choice(size_t n);                             // 고를 수 있는 n번째 색 (없으면 null, 풀지 않는다)
 bool sakadu_workspaces_move(SakaduWorkspaces *w, size_t from, size_t to);        // to는 옮긴 뒤의 자리
+// 고른 아이콘: 설정 폴더에 넣어 둔 PNG 사본의 경로 (sakadu_string_free로 푼다. 없으면 null). 넣을 때 decode는 그 그림이 풀리는지 앱이 본다
+char *sakadu_workspace_icon(const SakaduWorkspaces *w, size_t i);
+bool sakadu_workspaces_set_icon(SakaduWorkspaces *w, size_t i, const char *src, bool (*decode)(const char *path), char **error);
+bool sakadu_workspaces_reset_icon(SakaduWorkspaces *w, size_t i);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false

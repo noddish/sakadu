@@ -13,10 +13,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if args.contains("--selftest") { WorkspaceStore.useTestingFolder(SelfTest.configFolder) }
         let w = MainWindowController(persists: !args.contains("--snapshot"))
         main = w
-        NSApp.mainMenu = buildMenu(workspaces: w.workspaceNames)
+        NSApp.mainMenu = buildMenu(workspaces: w.workspaceList)
         w.onWorkspacesChange = { [weak self, weak w] in
             guard let self, let w else { return }
-            fillWorkspaceMenu(w.workspaceNames)
+            fillWorkspaceMenu(w.workspaceList)
             settings.model?.refreshSpaces()
         }
         w.showWindow(nil)
@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // ── 메뉴 막대 ──
 
-    private func buildMenu(workspaces: [(String, String)]) -> NSMenu {
+    private func buildMenu(workspaces: [WorkspaceInfo]) -> NSMenu {
         let bar = NSMenu()
 
         let app = submenu(bar, "사카두")
@@ -140,13 +140,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceMenu: NSMenu?
 
     /// 메뉴 막대의 작업 공간 메뉴: 공간들(⌃1~9), 그 아래에 만들기·이름 바꾸기·지우기. 목록이 바뀔 때마다 다시 채운다
-    private func fillWorkspaceMenu(_ workspaces: [(String, String)]) {
+    private func fillWorkspaceMenu(_ workspaces: [WorkspaceInfo]) {
         guard let ws = workspaceMenu else { return }
         ws.removeAllItems()
-        let names = workspaces.isEmpty ? [("기본", "")] : workspaces
+        let names = workspaces.isEmpty ? [WorkspaceInfo(name: "기본", color: "", pins: [])] : workspaces
         for (i, w) in names.enumerated() {
-            let item = add(ws, w.0, #selector(MainWindowController.pickWorkspace(_:)), i < 9 ? "\(i + 1)" : "", [.control], tag: i)
-            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.1), side: 16)
+            let item = add(ws, w.name, #selector(MainWindowController.pickWorkspace(_:)), i < 9 ? "\(i + 1)" : "", [.control], tag: i)
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16, icon: w.icon)
         }
         ws.addItem(.separator())
         add(ws, "고정하기", #selector(MainWindowController.togglePin(_:)), "t", [.control, .command])
@@ -244,8 +244,11 @@ enum Snapshot {
                 w.showCommands(nil)
                 if !typed.isEmpty { w.commands.view?.debugType(typed) }
             }
+            // --settings: 설정 창을 찍는다 (사용자의 설정을 읽기만 한다)
+            let app = NSApp.delegate as? AppDelegate
+            if args.contains("--settings") { app?.showSettings(nil) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let win = w.window, let frame = win.contentView?.superview else { exit(1) }
+                guard let win = args.contains("--settings") ? app?.settings.debugWindow : w.window, let frame = win.contentView?.superview else { exit(1) }
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
                 FileHandle.standardError.write("찾기 칸 \(w.search.box.frame) 입력 \(w.search.box.field.frame) 펼침=\(w.search.box.expanded) 바탕=\(String(describing: w.search.box.superview?.className)) \(w.search.box.superview?.frame ?? .zero)\n".data(using: .utf8)!)
                 for x in NSApp.windows { FileHandle.standardError.write("창 \(x.className) \(x.frame) 보임=\(x.isVisible)\n".data(using: .utf8)!) }
@@ -663,20 +666,50 @@ extension SelfTest {
         w.sidebar.debugCommitRename("정산")
         check("설정의 작업 공간: 준비 (기본, 정산)", names() == ["기본", "정산"] && w.currentWorkspaceIndex == 1)
         check("설정의 작업 공간: 고를 색은 공용 코드의 여섯에 '강조 색'", WorkspaceDesk.colors.map(\.key) == ["", "blue", "purple", "orange", "green", "pink", "teal"])
+        // 그림 고르는 창은 띄우지 않고 고른 것처럼 돌려준다
+        var picked: String?
+        var desk = w.workspaceDesk
+        desk.pickIcon = { picked }
         let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
                                   places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
-                                  onPlaces: {}, spaces: w.workspaceDesk)
+                                  onPlaces: {}, spaces: desk)
         app.settings.show { model }
         check("설정의 작업 공간: 목록과 지금 공간을 보임", model.spaces.map(\.name) == names() && model.currentSpace == 1)
         let colorBefore = w.workspaceNames[1].1
         model.setColor(1, colorBefore == "green" ? "pink" : "green")
-        let picked = colorBefore == "green" ? "pink" : "green"
-        check("색 고르기: 설정·사이드바·파일에 남음", model.spaces[1].color == picked && w.workspaceNames[1].1 == picked && fileText().contains("wscolor=\(picked)"))
+        let color = colorBefore == "green" ? "pink" : "green"
+        check("색 고르기: 설정·사이드바·파일에 남음", model.spaces[1].color == color && w.workspaceNames[1].1 == color && fileText().contains("wscolor=\(color)"))
         model.setColor(1, "red")
-        check("색 고르기: 없는 색은 받지 않음", model.spaces[1].color == picked)
+        check("색 고르기: 없는 색은 받지 않음", model.spaces[1].color == color)
         model.setColor(1, "")
         check("색 고르기: '강조 색'은 색을 비움", w.workspaceNames[1].1.isEmpty)
-        model.setColor(1, picked)
+        model.setColor(1, color)
+
+        // 아이콘: PNG 그림을 골라 넣는다 (사본이 임시 설정 폴더의 icons에 들어간다)
+        let art = NSTemporaryDirectory() + "sakadu-selftest-icon-\(ProcessInfo.processInfo.processIdentifier)"
+        try? FileManager.default.createDirectory(atPath: art, withIntermediateDirectories: true)
+        let (png, text) = (art + "/그림.png", art + "/글.png")
+        try? demoPNG().write(to: URL(fileURLWithPath: png))
+        try? Data("그림이 아니다".utf8).write(to: URL(fileURLWithPath: text))
+        model.pickIcon(1)
+        check("아이콘: 고르다 그만두면 그대로", model.spaces[1].icon == nil && model.iconError == nil)
+        picked = text
+        model.pickIcon(1)
+        check("아이콘: PNG가 아니면 넣지 않고 알림", model.spaces[1].icon == nil && model.iconError?.contains("PNG") == true)
+        picked = png
+        model.pickIcon(1)
+        let copy = model.spaces[1].icon ?? ""
+        check("아이콘: 고르면 사본을 설정 폴더에 넣고 파일에 적음", copy.hasPrefix(config + "/icons/") && model.iconError == nil && fileText().contains("wsicon=") && w.workspaceList[1].icon == copy)
+        try? FileManager.default.removeItem(atPath: png)
+        check("아이콘: 원본을 지워도 그림이 남음", WorkspaceSwitch.picture(at: copy) != nil && FileManager.default.fileExists(atPath: copy))
+        check("아이콘: 지금 공간이 아닌 것은 그대로", model.spaces[0].icon == nil)
+        let iconWindow = MainWindowController(persists: false)
+        await wait(0.3)
+        check("아이콘: 다시 켜도 그대로", iconWindow.workspaceList.map(\.icon) == [nil, copy])
+        iconWindow.window?.close()
+        model.resetIcon(1)
+        check("아이콘: 기본 그림으로 되돌리면 파일에서 빠지고 사본도 지움", model.spaces[1].icon == nil && !fileText().contains("wsicon=") && !FileManager.default.fileExists(atPath: copy))
+        try? FileManager.default.removeItem(atPath: art)
 
         model.moveSpace(1, to: 0)
         check("순서 바꾸기: 옮기면 지금 공간은 같은 공간을 따라감", names() == ["정산", "기본"] && w.currentWorkspaceIndex == 0 && model.spaces.map(\.name) == names() && model.currentSpace == 0)
