@@ -731,6 +731,55 @@ pub unsafe extern "C" fn sakadu_workspaces_remove(w: *mut SakaduWorkspaces, i: u
     w.list.list.len() < n
 }
 
+/// 다녀간 폴더를 최근 위치 맨 앞에 둔다 (sakadu::ui::start::note_recent: 같은 폴더는 한 번만, 20개까지). 세션 파일에는 저장할 때 적힌다.
+/// 맨 앞이 이미 그 폴더면 그대로 두고 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces, path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return false };
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (최근 위치는 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(base) = w.base.as_mut() else { return false };
+    if base.recent.first().map(String::as_str) == Some(path) {
+        return false;
+    }
+    sakadu::ui::start::note_recent(&mut base.recent, &sakadu::pane::Location::Dir(path.to_string()))
+}
+
+/// 최근 위치에서 뺀다 (없어진 폴더)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_forget_recent(w: *mut SakaduWorkspaces, path: *const c_char) {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return };
+    if let Some(base) = w.base.as_mut() {
+        sakadu::ui::start::forget_recent(&mut base.recent, path);
+    }
+}
+
+/// 최근 위치들 (최근 것이 앞. 줄마다 이름과 경로). sakadu_rows_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_recent(w: *const SakaduWorkspaces) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    if let Some(base) = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()) {
+        for r in &base.recent {
+            b.push(0, false, true, sakadu::util::file_name(r), r);
+        }
+    }
+    b.finish()
+}
+
 /// 작업 공간 파일과 세션 파일에 저장한다 (workspaces::save_with_session). 못 했으면 false이고 `error`에 까닭 (sakadu_string_free로 푼다)
 ///
 /// # Safety
@@ -1553,6 +1602,19 @@ mod tests {
             sakadu_workspaces_follow(w, s);
             sakadu_screen_free(s);
             assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 0)).to_str().unwrap(), "기본");
+            // 최근 위치: 세션 파일이 없어도 적히고, 같은 폴더는 한 번만, 최근 것이 앞
+            let recent = |w: *const SakaduWorkspaces| {
+                let r = sakadu_workspaces_recent(w);
+                let v: Vec<String> = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r)).iter().map(|t| CStr::from_ptr(t.path).to_str().unwrap().to_string()).collect();
+                sakadu_rows_free(r);
+                v
+            };
+            assert!(recent(w).is_empty());
+            assert!(sakadu_workspaces_note_recent(w, a.as_ptr()) && sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, c.as_ptr()));
+            assert!(!sakadu_workspaces_note_recent(w, c.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
+            assert_eq!(recent(w), ["/tmp/가", "/tmp/다", "/tmp/나"]);
+            sakadu_workspaces_forget_recent(w, c.as_ptr());
+            assert_eq!(recent(w), ["/tmp/가", "/tmp/나"]);
             let mut error = ptr::null_mut();
             assert!(sakadu_workspaces_save(w, &mut error), "저장");
             assert!(error.is_null());
@@ -1561,6 +1623,7 @@ mod tests {
             assert!(!dir.join("workspaces.before-mac-app.txt").exists(), "전에 없던 파일은 사본도 없다");
 
             let w = sakadu_workspaces_load();
+            assert_eq!(recent(w), ["/tmp/가", "/tmp/나"], "최근 위치는 세션 파일에 남는다");
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
             let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);

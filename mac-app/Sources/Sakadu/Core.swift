@@ -242,6 +242,17 @@ final class WorkspaceStore {
         return r < 0 ? nil : r == 1
     }
 
+    /// 다녀간 폴더를 최근 위치 맨 앞에 둔다 (같은 폴더는 한 번만, 20개까지. 저장할 때 세션 파일에 적힌다)
+    @discardableResult
+    func noteRecent(_ path: String) -> Bool { sakadu_workspaces_note_recent(raw, path) }
+    func forgetRecent(_ path: String) { sakadu_workspaces_forget_recent(raw, path) }
+    /// 최근 위치들 (최근 것이 앞)
+    var recent: [String] {
+        guard let r = sakadu_workspaces_recent(raw) else { return [] }
+        defer { sakadu_rows_free(r) }
+        return Core.rows(r).map(\.path)
+    }
+
     /// 지금 공간에 그 경로가 고정돼 있는지
     func isPinned(_ path: String) -> Bool { sakadu_workspaces_pinned(raw, path) }
 

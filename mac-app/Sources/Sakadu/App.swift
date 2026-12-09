@@ -648,6 +648,18 @@ extension SelfTest {
         check("복원: 없어진 폴더의 탭은 건너뛰고 지금 탭을 맞춤", kept.paths == [home, "/Volumes"] && kept.active == 1)
         check("복원: 열 탭이 하나도 없으면 홈", PanesController.usable(["/없는/폴더"], active: 0).paths == [home])
 
+        // 최근 위치: 옮긴 폴더가 최근 것부터 남고 (같은 폴더는 한 번만), 세션 파일에 저장된다
+        let visitor = w.panes.active
+        for path in ["/usr", "/Library", "/usr"] {
+            visitor.go(path)
+            await wait(0.3)
+        }
+        check("최근 위치: 옮긴 폴더가 최근 것부터, 같은 폴더는 한 번만", Array(w.store.recent.prefix(2)) == ["/usr", "/Library"] && w.store.recent.filter { $0 == "/usr" }.count == 1)
+        w.saveNow()
+        let recentWindow = MainWindowController(persists: false)
+        check("최근 위치: 다시 켜도 남고, 켜는 것만으로는 늘지 않음", recentWindow.store.recent == w.store.recent)
+        recentWindow.window?.close()
+
         // 두 칸으로 나누고 칸마다 탭·정렬·보기를 다르게 한 뒤 저장한다
         let two = NSMenuItem()
         two.tag = PaneLayout.twoH.rawValue

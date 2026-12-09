@@ -98,6 +98,10 @@ int32_t sakadu_workspaces_toggle_pins(SakaduWorkspaces *w, const char *const *pa
 bool sakadu_workspaces_pinned(const SakaduWorkspaces *w, const char *path);
 bool sakadu_workspaces_rename(SakaduWorkspaces *w, size_t i, const char *name);  // 겹치면 번호를 붙인다
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
+// 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
+bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
+void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);
+SakaduRows *sakadu_workspaces_recent(const SakaduWorkspaces *w);  // 최근 것이 앞. sakadu_rows_free로 푼다
 bool sakadu_workspaces_save(const SakaduWorkspaces *w, char **error);            // workspaces.txt + session.txt
 
 // 확인용: 설정 폴더를 임시 폴더로 돌린다 (null이면 원래대로)

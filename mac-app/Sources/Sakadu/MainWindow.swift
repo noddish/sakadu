@@ -56,6 +56,8 @@ final class PanesController: NSViewController, PaneDelegate {
     var onChange: (() -> Void)?
     /// 저장할 화면이 바뀌었다 (탭·폴더·칸·정렬·보기·숨김)
     var onScreenChange: (() -> Void)?
+    /// 칸이 폴더를 옮겼다 (최근 위치에 적는다)
+    var onVisit: ((String) -> Void)?
     private(set) var showHidden = false
     private let host = NSView()
     /// 모든 칸의 모든 탭이 연 폴더를 감시한다 (숨은 탭은 바뀌었다고만 적어 두고, 고를 때 다시 읽는다)
@@ -239,6 +241,8 @@ final class PanesController: NSViewController, PaneDelegate {
 
     func paneDidNavigate(_ pane: PaneViewController) {
         syncWatch()
+        // 다녀간 폴더를 최근 위치에 (압축 파일 안은 디스크의 폴더가 아니라 뺀다)
+        if !pane.inArchive { onVisit?(pane.tab.path) }
         if pane === active { onChange?() }
         onScreenChange?()
     }
@@ -330,6 +334,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         search.onShow = { [weak self] on in self?.showSearch(on) }
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
+        panes.onVisit = { [weak self] path in self?.store.noteRecent(path) }
         search.currentFolder = { [weak self] in
             guard let p = self?.panes.active, !p.inArchive else { return nil }
             return p.tab.path
