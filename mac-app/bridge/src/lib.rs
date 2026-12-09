@@ -951,7 +951,7 @@ pub unsafe extern "C" fn sakadu_card_place(rects: *const f32, n: usize, active: 
     }
     // SAFETY: 부르는 쪽이 n * 4개의 값을 넘긴다
     let v = unsafe { std::slice::from_raw_parts(rects, n * 4) };
-    let panes: Vec<(usize, sakadu::draw::R)> = v.chunks_exact(4).enumerate().map(|(i, c)| (i, sakadu::draw::R::new(c[0], c[1], c[2], c[3]))).collect();
+    let panes: Vec<(usize, sakadu::draw::R)> = v.as_chunks::<4>().0.iter().enumerate().map(|(i, c)| (i, sakadu::draw::R::new(c[0], c[1], c[2], c[3]))).collect();
     match sakadu::ui::preview_card::card_geom(&panes, active, false) {
         Some(g) => {
             // SAFETY: 부르는 쪽이 값 4개를 쓸 수 있는 곳을 넘긴다
