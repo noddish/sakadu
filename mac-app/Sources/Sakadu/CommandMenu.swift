@@ -88,6 +88,41 @@ enum CommandList {
         return out
     }
 
+    /// 메뉴 막대에서 지금 쓸 수 있는 명령을 모은다 (이름·단축키는 메뉴 그대로). 칸에 키보드가 있을 때 부른다: 쓸 수 있는지는 그때의 받는 곳이 정한다.
+    /// 빼는 것: 명령 메뉴 자체, 작업 공간 줄(따로 묶는다), 맥이 채우는 메뉴(서비스·윈도우 목록), 숨긴 항목
+    static func menuCommands(_ menu: NSMenu?, in window: NSWindow?, skip: Set<Selector>) -> [CommandItem] {
+        var out: [CommandItem] = []
+        func walk(_ m: NSMenu, _ prefix: String) {
+            for item in m.items where !item.isSeparatorItem && !item.isHidden {
+                if let sub = item.submenu {
+                    if sub !== NSApp.servicesMenu { walk(sub, m === menu ? "" : item.title + ": ") }
+                    continue
+                }
+                guard let action = item.action, !skip.contains(action) else { continue }
+                guard let target = receiver(of: item, in: window) else { continue }
+                if let v = target as? NSMenuItemValidation, !v.validateMenuItem(item) { continue }
+                guard !item.title.isEmpty else { continue }
+                out.append(CommandItem(group: .command, symbol: "command", label: prefix + item.title, keys: keys(item), kind: .command(item)))
+            }
+        }
+        if let menu { walk(menu, "") }
+        return out
+    }
+
+    /// 그 메뉴 항목을 받을 곳: 정해 둔 받는 곳, 없으면 이 창의 키보드가 있는 곳부터 위로 (창, 창 관리자, 앱 순서. 메뉴가 찾는 순서와 같다).
+    /// 앱이 앞에 있지 않아도 이 창을 기준으로 찾는다
+    static func receiver(of item: NSMenuItem, in window: NSWindow?) -> AnyObject? {
+        guard let action = item.action else { return nil }
+        if let t = item.target { return t }
+        var r: NSResponder? = window?.firstResponder ?? window
+        while let cur = r {
+            if cur.responds(to: action) { return cur }
+            r = cur.nextResponder
+        }
+        let rest: [AnyObject?] = [window, window?.delegate, window?.windowController, NSApp, NSApp.delegate]
+        return rest.compactMap { $0 }.first { $0.responds(to: action) }
+    }
+
     /// 메뉴 항목의 단축키를 글로 (⌥⌘F)
     static func keys(_ item: NSMenuItem) -> String {
         let key = item.keyEquivalent

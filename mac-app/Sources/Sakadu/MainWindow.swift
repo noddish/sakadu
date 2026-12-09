@@ -339,6 +339,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
         commands.onClose = { [weak self] in self?.panes.active.focus() }
         commands.onRun = { [weak self] item, place in self?.runCommand(item, place) }
+        // 쓸 수 있는 명령은 판을 열기 직전에 모은다 (칸에 키보드가 있을 때: 복사·붙여넣기 같은 명령은 칸이 받는다)
+        commands.onWillOpen = { [weak self] in
+            self?.menuCommands = CommandList.menuCommands(NSApp.mainMenu, in: self?.window, skip: [#selector(MainWindowController.showCommands(_:)), #selector(MainWindowController.pickWorkspace(_:))])
+        }
         search.currentFolder = { [weak self] in
             guard let p = self?.panes.active, !p.inArchive else { return nil }
             return p.tab.path
@@ -602,7 +606,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     @objc func showCommands(_ sender: Any?) { commands.toggle(in: window) }
 
-    /// 명령 메뉴의 줄: 친 글자가 경로면 그 경로 → 열린 탭 → 고정한 곳 → 즐겨찾기 → 최근 위치 → 다른 작업 공간.
+    /// 판을 열 때 메뉴 막대에서 모아 둔, 지금 쓸 수 있는 명령
+    private var menuCommands: [CommandItem] = []
+
+    /// 명령 메뉴의 줄: 친 글자가 경로면 그 경로 → 열린 탭 → 고정한 곳 → 즐겨찾기 → 최근 위치 → 다른 작업 공간 → 명령 → 디스크에서 찾기.
     /// 맞추기와 순서는 공용 규칙(CommandList.pick)
     func commandItems(_ typed: String) -> [CommandItem] {
         let text = typed.trimmingCharacters(in: .whitespaces)
@@ -638,6 +645,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         for (i, w) in workspaces.enumerated() where i != currentWorkspace {
             all.append(CommandItem(group: .workspace, symbol: "square.stack", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
         }
+        all += menuCommands
+        // 마지막 줄: 찾기(⌘F)에서 디스크 전체로 (경로를 친 것이 아닐 때)
+        if !text.isEmpty, !CommandMatch.looksLikePath(text) {
+            all.append(CommandItem(group: .search, symbol: "magnifyingglass", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
+        }
         return CommandList.pick(all, typed: text)
     }
 
@@ -665,8 +677,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             openPlace(((text as NSString).expandingTildeInPath as NSString).standardizingPath, place)
         case .workspace(let i):
             switchWorkspace(i)
-        case .command, .searchDisk:
-            break
+        case .command(let menuItem):
+            // 판이 닫혀 키보드가 칸으로 돌아온 뒤에 보낸다 (메뉴에서 고른 것과 같다)
+            if let action = menuItem.action, let target = CommandList.receiver(of: menuItem, in: window) { NSApp.sendAction(action, to: target, from: menuItem) }
+        case .searchDisk(let text):
+            search.open(with: text)
         }
     }
 

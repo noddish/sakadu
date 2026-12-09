@@ -106,6 +106,13 @@ final class SearchController {
         box.expand()
     }
 
+    /// 명령 메뉴의 '디스크에서 찾기': 찾기를 열고 그 글자로 찾는다
+    func open(with text: String) {
+        open()
+        box.field.stringValue = text
+        textChanged(text)
+    }
+
     /// ⌥⌘F: 찾기를 열고 지금 폴더로 좁힌다. 이미 좁혀 있으면 푼다
     func openNarrowed() {
         let wasNarrowed = isOpen && narrowed
