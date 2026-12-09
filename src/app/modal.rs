@@ -446,6 +446,11 @@ pub unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 with_app(|app| app.on_edit_blur(id as i32));
                 if let Ok(parent) = GetParent(hwnd) {
                     crate::run_deferred(parent);
+                    // 훑어보기에 띄운 미리 보기 처리기(Office 등)가 키보드를 가져가면 Space·↑↓가 Sakadu에 닿지 않아
+                    // 목록을 누를 때까지 아무 키도 듣지 않는다. 포커스가 다 옮겨진 뒤에 돌려받는다 (여기서 바로 옮기지 않는다)
+                    if with_app(|app| app.quick_took_focus(HWND(wp.0 as *mut c_void))).unwrap_or(false) {
+                        let _ = PostMessageW(Some(parent), crate::WM_APP_REFOCUS, WPARAM(0), LPARAM(0));
+                    }
                 }
                 return r;
             }

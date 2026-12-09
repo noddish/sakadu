@@ -155,6 +155,12 @@ impl App {
         }
     }
 
+    /// 키보드가 열려 있는 훑어보기 창 안(미리 보기 처리기가 만든 창)으로 옮겨 갔는지
+    pub(super) fn quick_took_focus(&self, to: HWND) -> bool {
+        let Some(q) = self.quick.as_ref().filter(|q| q.pv.is_some()) else { return false };
+        !to.is_invalid() && (to == q.hwnd || unsafe { IsChild(q.hwnd, to) }.as_bool())
+    }
+
     /// Space: 열려 있으면 닫고, 아니면 고른 것을 연다
     pub(super) fn toggle_quick(&mut self) {
         if self.quick_open() {
@@ -243,6 +249,8 @@ impl App {
         }
         self.quick_missing.clear();
         crate::diag::log(|| "quick: close".to_string());
+        // 처리기가 키보드를 쥔 채 숨으면 키가 갈 곳이 없어진다: 목록으로 돌려 둔다
+        self.focus();
         // 처리기를 내리고, 내려 두었던 미리 보기 창의 처리기를 다시 띄운다
         self.pending.push(Deferred::PreviewSync);
         self.invalidate();

@@ -32,6 +32,11 @@ pub fn stage(name: &'static str) -> Stage {
     Stage(set_stage(name))
 }
 
+/// 오래 걸릴 수 있는 일 안의 한 걸음: 이름만 바꾼다. 바깥의 stage가 끝나면 그 앞의 이름으로 돌아간다
+pub fn step(name: &'static str) {
+    set_stage(name);
+}
+
 impl Drop for Stage {
     fn drop(&mut self) {
         set_stage(self.0);
