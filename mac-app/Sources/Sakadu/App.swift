@@ -482,6 +482,7 @@ enum SelfTest {
             await commandChecks(w, check: check, wait: wait)
             await cardChecks(w, check: check, wait: wait)
             await sessionChecks(w, check: check, wait: wait)
+            await splitChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -648,6 +649,75 @@ extension SelfTest {
 
     /// 끌 때 저장하고 켤 때 복원하기 (임시 설정 폴더에서만: 사용자의 설정 파일은 건드리지 않는다)
     @MainActor
+    /// 칸 사이 나눔 자리: 끌면 저장되고, 다시 켜면 그 자리로 온다. 칸들을 새로 만들므로(화면 열기) 칸을 쥐고 있는 다른 시험 사이에 넣지 않는다
+    static func splitChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        func near(_ a: [CGFloat], _ b: [CGFloat]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 0.01 } }
+        func layout(_ l: PaneLayout) async {
+            let item = NSMenuItem()
+            item.tag = l.rawValue
+            w.setLayout(item)
+            await wait(0.3)
+        }
+        /// 저장한 파일로 "다시 켠" 창에 놓인 줄의 자리
+        func reopened() async -> [CGFloat] {
+            w.saveNow()
+            let again = MainWindowController(persists: false)
+            await wait(0.4)
+            defer { again.window?.close() }
+            return again.panes.debugSplitRatios
+        }
+        let before = w.panes.screen
+        await layout(.twoH)
+        check("나눔 자리: 처음에는 같은 크기", near(w.panes.debugSplitRatios, [0.5]) && w.panes.split == .even(.twoH))
+        w.panes.debugDragSplit(0, to: 0.3)
+        await wait(0.2)
+        check("나눔 자리: 끌면 그 자리를 적고 잠깐 모아서 저장함", near([w.panes.split.x], [0.3]) && w.debugSavePending)
+        check("나눔 자리: 다시 켜면 그 자리", near(await reopened(), [0.3]))
+        w.panes.debugDragSplit(0, to: 0.02)
+        await wait(0.2)
+        check("나눔 자리: 끝에 너무 붙지 않음", w.panes.split.x >= SplitSpot.range.lowerBound - 0.01)
+
+        await layout(.three)
+        check("나눔 자리: 나누기를 바꾸면 같은 크기로", near(w.panes.debugSplitRatios, [1.0 / 3, 2.0 / 3]))
+        w.panes.debugDragSplit(1, to: 0.8)
+        w.panes.debugDragSplit(0, to: 0.2)
+        await wait(0.2)
+        check("나눔 자리: 세 칸의 두 줄을 다시 켜도 그대로", near(await reopened(), [0.2, 0.8]))
+
+        await layout(.four)
+        w.panes.debugDragSplit(0, to: 0.7, row: 0)
+        await wait(0.2)
+        check("나눔 자리: 네 칸의 세로 줄은 위아래가 함께 움직임", near(w.panes.debugSplitRatios, [0.5, 0.7, 0.7]))
+        w.panes.debugDragSplit(0, to: 0.4)
+        await wait(0.2)
+        check("나눔 자리: 네 칸을 다시 켜도 그대로", near(await reopened(), [0.4, 0.7, 0.7]))
+
+        // 작업 공간마다 따로 기억한다
+        let first = w.store.current
+        w.newWorkspace(nil)
+        await wait(0.3)
+        w.sidebar.endWorkspaceRename(commit: true)
+        w.panes.debugDragSplit(0, to: 0.6)
+        await wait(0.2)
+        w.switchWorkspace(first)
+        await wait(0.4)
+        let back = w.panes.debugSplitRatios
+        w.switchWorkspace(w.store.count - 1)
+        await wait(0.4)
+        check("나눔 자리: 작업 공간마다 따로 기억함", near(back, [0.4, 0.7, 0.7]) && near(w.panes.debugSplitRatios, [0.6, 0.7, 0.7]))
+        let ask = w.confirmDelete
+        w.confirmDelete = { _ in true }
+        w.deleteWorkspace(nil)
+        w.confirmDelete = ask
+        await wait(0.3)
+        w.switchWorkspace(first)
+        await wait(0.3)
+        // 세 칸·네 칸을 만들며 생긴 여분의 칸을 남기지 않게, 처음 화면으로 되돌린다
+        w.panes.show(before, keepHidden: true)
+        await wait(0.3)
+        check("나눔 자리: 시험 뒤 처음 화면으로", w.panes.screen == before)
+    }
+
     static func sessionChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let config = configFolder
         check("저장: 시험은 임시 설정 폴더만 씀", config.hasPrefix(NSTemporaryDirectory()))

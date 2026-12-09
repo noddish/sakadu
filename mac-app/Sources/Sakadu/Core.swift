@@ -172,6 +172,14 @@ struct ScreenState: Equatable {
 struct SplitSpot: Equatable {
     var x: CGFloat
     var y: CGFloat
+
+    /// 칸이 같은 크기일 때의 자리
+    static func even(_ layout: PaneLayout) -> SplitSpot { layout == .three ? SplitSpot(x: 1.0 / 3, y: 2.0 / 3) : SplitSpot(x: 0.5, y: 0.5) }
+    /// 끌 수 있는 범위 (공용 코드의 SPLIT_RANGE와 같다)
+    static let range: ClosedRange<CGFloat> = 0.15...0.85
+
+    /// 반 픽셀쯤의 차이는 같은 자리로 본다 (창 크기에 따라 줄이 픽셀에 맞춰진다)
+    static func == (a: SplitSpot, b: SplitSpot) -> Bool { abs(a.x - b.x) < 0.004 && abs(a.y - b.y) < 0.004 }
 }
 
 /// 작업 공간 목록 (workspaces.txt + session.txt). 앱이 켜 있는 동안 하나를 들고, 화면이 바뀌면 지금 공간에 적어 저장한다.

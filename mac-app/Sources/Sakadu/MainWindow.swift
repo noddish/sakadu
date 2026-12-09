@@ -49,7 +49,7 @@ final class HairSplitView: NSSplitView {
 }
 
 /// 칸들을 화면 나누기에 맞춰 놓는다. 지금 칸이 사이드바·도구 막대·메뉴의 대상이다
-final class PanesController: NSViewController, PaneDelegate {
+final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate {
     private(set) var panes: [PaneViewController] = []
     private(set) var layout: PaneLayout = .one
     private(set) var activeIndex = 0
@@ -104,6 +104,7 @@ final class PanesController: NSViewController, PaneDelegate {
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        if splitWaiting { applySplit() }
         updateCard()
     }
 
@@ -151,7 +152,7 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 저장할 지금 화면 (접어 둔 칸도 든다)
-    var screen: ScreenState { ScreenState(layout: layout, active: activeIndex, showHidden: showHidden, panes: panes.map(\.screen)) }
+    var screen: ScreenState { ScreenState(layout: layout, active: activeIndex, showHidden: showHidden, panes: panes.map(\.screen), split: split) }
 
     /// 그 화면으로 연다 (시작할 때, 작업 공간을 바꿀 때). nil이면 홈 한 칸. 숨김 항목 보기는 keepHidden이면 지금 것을 둔다 (작업 공간과 상관없다)
     func show(_ state: ScreenState?, keepHidden: Bool = false) {
@@ -161,6 +162,7 @@ final class PanesController: NSViewController, PaneDelegate {
         }
         if !keepHidden { showHidden = state?.showHidden ?? false }
         layout = state?.layout ?? .one
+        split = Self.usable(state?.split, for: layout)
         panes = (state?.panes ?? []).map { s in
             let kept = Self.usable(s.tabs, active: s.active)
             return makePane(paths: kept.paths, active: kept.active, sort: s.sort, stop: s.stop)
@@ -212,6 +214,8 @@ final class PanesController: NSViewController, PaneDelegate {
     func setLayout(_ l: PaneLayout) {
         guard l != layout else { return }
         layout = l
+        // 나누기를 바꾸면 칸을 같은 크기로 다시 나눈다
+        split = .even(l)
         // 칸이 모자라면 지금 칸의 폴더로 새 칸을 만든다. 남는 칸은 버리지 않고 다시 늘릴 때 쓴다
         while panes.count < l.count { panes.append(makePane(paths: [active.tab.path], sort: active.tab.sort, stop: active.tab.stop)) }
         if activeIndex >= l.count { activeIndex = 0 }
@@ -242,6 +246,7 @@ final class PanesController: NSViewController, PaneDelegate {
         case .three: .twoH
         default: .one
         }
+        split = .even(layout)
         activeIndex = min(activeIndex, layout.count - 1)
         rebuild()
         setActive(activeIndex)
@@ -250,12 +255,15 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     private func rebuild() {
+        // 칸을 다시 짜는 동안의 크기 변화는 사용자가 끈 것이 아니다 (applySplit이 끝나며 푼다)
+        splitMoving = true
         host.subviews.forEach { $0.removeFromSuperview() }
         let shown = Array(panes.prefix(layout.count))
         func split(_ vertical: Bool, _ views: [NSView]) -> NSSplitView {
             let s = HairSplitView()
             s.isVertical = vertical
             s.dividerStyle = .thin
+            s.delegate = self
             for v in views { s.addArrangedSubview(v) }
             return s
         }
@@ -276,16 +284,109 @@ final class PanesController: NSViewController, PaneDelegate {
             root.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
         host.layoutSubtreeIfNeeded()
-        equalize(root)
+        applySplit()
     }
 
-    /// 칸을 같은 크기로 나눈다
-    private func equalize(_ v: NSView) {
-        guard let s = v as? NSSplitView else { return }
+    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 작업 공간마다 저장된다
+    private(set) var split = SplitSpot.even(.one)
+    /// 나눔 자리를 코드가 옮기는 동안: 그때의 크기 변화는 사용자가 끈 것으로 읽지 않는다
+    private var splitMoving = false
+    /// 아직 크기가 없어 자리를 잡지 못했다: 크기가 생기면(viewDidLayout) 잡는다
+    private var splitWaiting = false
+
+    /// 저장된 자리 가운데 그 나누기에 쓸 수 있는 것. 나란히 세 칸인데 두 줄이 붙어 있으면(다른 나누기에서 온 값) 같은 크기로 둔다
+    static func usable(_ s: SplitSpot?, for layout: PaneLayout) -> SplitSpot {
+        guard let s else { return .even(layout) }
+        let r = SplitSpot.range
+        let spot = SplitSpot(x: min(max(s.x, r.lowerBound), r.upperBound), y: min(max(s.y, r.lowerBound), r.upperBound))
+        if layout == .three, spot.y - spot.x < 0.15 { return .even(layout) }
+        return spot
+    }
+
+    private var rootSplit: NSSplitView? { host.subviews.first as? NSSplitView }
+    private var rowSplits: [NSSplitView] { rootSplit?.arrangedSubviews.compactMap { $0 as? NSSplitView } ?? [] }
+
+    /// 나눔 줄을 저장된 자리에 둔다
+    private func applySplit() {
+        splitMoving = true
+        defer { splitMoving = false }
+        guard let root = rootSplit else { splitWaiting = false; return }
+        guard root.bounds.width > 1, root.bounds.height > 1 else { splitWaiting = true; return }
+        splitWaiting = false
+        func place(_ s: NSSplitView, _ ratios: [CGFloat]) {
+            let total = (s.isVertical ? s.bounds.width : s.bounds.height) - s.dividerThickness * CGFloat(ratios.count)
+            for (i, r) in ratios.enumerated() { s.setPosition((total * r).rounded() + s.dividerThickness * CGFloat(i), ofDividerAt: i) }
+        }
+        switch layout {
+        case .one: break
+        case .twoH: place(root, [split.x])
+        case .twoV: place(root, [split.y])
+        case .three: place(root, [split.x, split.y])
+        case .four:
+            place(root, [split.y])
+            root.layoutSubtreeIfNeeded()
+            rowSplits.forEach { place($0, [split.x]) }
+        }
+    }
+
+    /// 나눔 줄 i의 자리 (0~1)
+    private func ratio(_ s: NSSplitView, _ i: Int) -> CGFloat? {
         let n = s.arrangedSubviews.count
-        let total = s.isVertical ? s.bounds.width : s.bounds.height
-        for i in 0..<(n - 1) { s.setPosition(total * CGFloat(i + 1) / CGFloat(n), ofDividerAt: i) }
-        s.arrangedSubviews.forEach(equalize)
+        guard i < n - 1 else { return nil }
+        let total = (s.isVertical ? s.bounds.width : s.bounds.height) - s.dividerThickness * CGFloat(n - 1)
+        guard total > 1 else { return nil }
+        let f = s.arrangedSubviews[i].frame
+        return ((s.isVertical ? f.maxX : f.maxY) - s.dividerThickness * CGFloat(i)) / total
+    }
+
+    /// 사용자가 나눔 줄을 끌었다: 그 자리를 읽어 적는다. 네 칸이면 다른 줄의 세로 줄을 같은 자리로 맞춘다 (저장 형식에 세로 줄은 하나다)
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard !splitMoving, !splitWaiting, let s = notification.object as? NSSplitView, let root = rootSplit else { return }
+        var now = split
+        switch layout {
+        case .one: return
+        case .twoH: now.x = ratio(root, 0) ?? now.x
+        case .twoV: now.y = ratio(root, 0) ?? now.y
+        case .three:
+            now.x = ratio(root, 0) ?? now.x
+            now.y = ratio(root, 1) ?? now.y
+        case .four:
+            if s === root { now.y = ratio(root, 0) ?? now.y } else { now.x = ratio(s, 0) ?? now.x }
+        }
+        guard now != split else { return }
+        split = now
+        if layout == .four, s !== root {
+            splitMoving = true
+            for other in rowSplits where other !== s {
+                let total = other.bounds.width - other.dividerThickness
+                other.setPosition((total * now.x).rounded(), ofDividerAt: 0)
+            }
+            splitMoving = false
+        }
+        updateCard()
+        onScreenChange?()
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        max(proposedMinimumPosition, (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) * SplitSpot.range.lowerBound)
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        min(proposedMaximumPosition, (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) * SplitSpot.range.upperBound)
+    }
+
+    /// 확인용: 나눔 줄을 그 자리로 끈 것처럼 (row는 네 칸일 때 세로 줄을 끌 줄: 0 윗줄, 1 아랫줄. nil이면 뿌리의 줄)
+    func debugDragSplit(_ i: Int, to r: CGFloat, row: Int? = nil) {
+        guard let s = row.map({ rowSplits.indices.contains($0) ? rowSplits[$0] : nil }) ?? rootSplit else { return }
+        let n = s.arrangedSubviews.count
+        let total = (s.isVertical ? s.bounds.width : s.bounds.height) - s.dividerThickness * CGFloat(n - 1)
+        s.setPosition((total * r).rounded() + s.dividerThickness * CGFloat(i), ofDividerAt: i)
+        s.layoutSubtreeIfNeeded()
+    }
+    /// 확인용: 지금 화면에 놓인 나눔 줄의 자리들 (뿌리의 줄들, 그다음 줄마다의 세로 줄)
+    var debugSplitRatios: [CGFloat] {
+        guard let root = rootSplit else { return [] }
+        return (0..<max(0, root.arrangedSubviews.count - 1)).compactMap { ratio(root, $0) } + rowSplits.compactMap { ratio($0, 0) }
     }
 
     private func setActive(_ i: Int) {
