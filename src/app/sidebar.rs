@@ -7,12 +7,12 @@
 //! 지금 공간 아이콘에 잠깐 머무르면 패널이 칸 위에 떠서 열리고(마우스가 떠나거나 위치를 고르면 닫힘), 그 아이콘을 누르거나 패널의 핀을 누르면
 //! 고정돼 칸을 밀어내며 오른쪽 가장자리를 끌어 너비를 바꿀 수 있다. 다른 공간 아이콘을 누르면 그 공간으로 바꾼다.
 //! 패널 가운데 목록의 줄 배치는 `side_slots` 한 곳에서 정해 그리기·누르기·끌어 놓기가 같이 쓴다.
-//! 즐겨찾기와 고정한 것의 동작(열기·추가·이름·그룹·키보드·끌어서 옮기기)은 fav_ui.rs, 작업 공간을 바꾸고 만드는 것은 workspace_ui.rs
+//! 즐겨찾기와 고정한 것의 동작(열기·추가·이름·그룹·키보드·끌어서 옮기기)은 fav_ui.rs, 작업 공간을 바꾸고 만드는 것은 workspace_ui.rs, 레일의 자리·그리기·누르기는 ws_rail.rs
 
 use super::side_flow::{DropPlan, DropTo};
 use super::*;
 use crate::favorites::Row;
-use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, paint_rail_lifted, rail_geom, rail_image_rect};
+use sakadu::ui::rail::RailSide;
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::start::{drive_used, paint_gauge};
 use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
@@ -164,13 +164,8 @@ impl App {
         self.side_peek.is_some_and(|p| Some(p) != self.side_pinned)
     }
 
-    /// 작업 공간 레일을 두는 변 (화면 설정)
-    pub(super) fn rail_side(&self) -> RailSide {
-        RailSide::from_key(&self.look.rail)
-    }
-
     /// 도구 막대 아래 전부: 레일 띠와 그 나머지가 나눠 쓴다 (도구 막대 줄의 앱 아이콘·창 단추·창을 끄는 자리는 건드리지 않는다)
-    fn below_toolbar(&self) -> R {
+    pub(super) fn below_toolbar(&self) -> R {
         R::new(0.0, WORKBAR_H, self.w, self.h.max(WORKBAR_H))
     }
 
@@ -212,12 +207,6 @@ impl App {
     }
 
     // ---------- 배치 ----------
-
-    /// 작업 공간 레일의 자리: 띠, 공간 아이콘, 새 공간(+), 끝의 설정. 도구 막대 아래에서 시작한다 (그 위는 앱 아이콘 자리다)
-    pub(super) fn rail(&self) -> RailGeom {
-        let side = self.rail_side();
-        rail_geom(side.strip(self.below_toolbar()), side, self.workspaces.list.len(), self.workspaces.current.unwrap_or(0), true)
-    }
 
     /// 도구 막대의 검색 단추 (누르면 검색 패널)
     pub(super) fn search_button(&self) -> R {
@@ -590,24 +579,9 @@ impl App {
 
     // ---------- 누르기 ----------
 
-    /// 레일의 공간 아이콘을 눌렀다: 지금 공간이면 패널을 여닫고, 다른 공간이면 그 공간으로 바꾼다
-    pub(super) fn rail_click(&mut self, i: usize) {
-        if self.workspaces.current == Some(i) {
-            self.bar_click(Panel::Main);
-        } else {
-            self.switch_workspace(i);
-        }
-    }
-
-    /// 레일 띠 안에서 누를 수 있는 것. 띠 밖이면 None (그 자리는 패널·칸의 것이다)
+    /// 작업 공간 표시가 쓰는 자리(레일 띠) 안에서 누를 수 있는 것. 그 밖이면 None (그 자리는 패널·칸의 것이다)
     pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Hit> {
-        let m = self.rail();
-        m.rect.contains(x, y).then(|| match m.hit(x, y) {
-            RailHover::Space(i) => Hit::Rail(i),
-            RailHover::Add => Hit::RailAdd,
-            RailHover::Settings => Hit::SettingsButton,
-            RailHover::None => Hit::None,
-        })
+        self.rail_hit(x, y)
     }
 
     /// 패널 안에서 누를 수 있는 것 (패널 자리 안이라고 확인한 뒤 부른다). 빈 곳은 SidePanel
@@ -920,68 +894,9 @@ impl App {
         self.types.entry(key).or_insert_with(|| shell::type_info(ext, dir)).1
     }
 
-    /// 작업 공간 레일: 공간 아이콘(지금 공간은 공간 색으로 채운다. 고른 그림이 있으면 그 그림), 새 공간(+), 끝의 설정
+    /// 작업 공간 표시 (패널 밖에 그리는 것): 레일
     pub(super) fn paint_bar(&mut self) {
-        let t = self.theme;
-        // 끄는 동안 빈자리를 만들고 자리가 바뀐 아이콘은 미끄러져 간다. 끄는 아이콘은 따로 떠서 그린다 (strip_drag.rs)
-        let layout_geom = self.rail();
-        let (rail, rail_drag) = self.shown_rail(&layout_geom);
-        let g = &self.gfx;
-        if t.high_contrast {
-            // 레일과 나머지 사이의 경계선 (왼쪽 레일은 앱 아이콘 옆까지 올라간다)
-            let s = rail.rect;
-            let line = match self.rail_side() {
-                RailSide::Left => R::new(s.r - 1.0, 0.0, s.r, s.b),
-                RailSide::Right => R::new(s.l, s.t, s.l + 1.0, s.b),
-                RailSide::Top => R::new(s.l, s.b - 1.0, s.r, s.b),
-                RailSide::Bottom => R::new(s.l, s.t, s.r, s.t + 1.0),
-            };
-            g.fill(line, t.border);
-        }
-        let current = self.workspaces.current.unwrap_or(0);
-        let spaces: Vec<RailSpace> = self
-            .workspaces
-            .list
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 칸 나누기 모양)
-                let custom = self.ws_icons.contains_key(&w.icon);
-                let glyph = sakadu::ws_icon::builtin(&w.icon);
-                // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
-                if i == current {
-                    RailSpace { color: t.accent, layout: self.layout, custom, glyph }
-                } else {
-                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom, glyph }
-                }
-            })
-            .collect();
-        let hover = match self.hover {
-            Hit::Rail(i) => RailHover::Space(i),
-            Hit::RailAdd => RailHover::Add,
-            Hit::SettingsButton => RailHover::Settings,
-            _ => RailHover::None,
-        };
-        // 파일을 끌어 지금 공간 아이콘 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다
-        let drop = (self.side_drop == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
-        let scene = RailScene { geom: &rail, spaces: &spaces, current, hover, drop };
-        paint_rail(g, &t, &scene);
-        // 고른 그림은 단추판 위, 판 둘레가 남는 자리에 (미리 풀어 둔 픽셀로 그린다)
-        for (i, r) in &rail.spaces {
-            self.paint_ws_icon(*i, *r);
-        }
-        // 끄는 아이콘: 그림자를 깔고 다른 아이콘 위에
-        if let Some(d) = &rail_drag {
-            paint_rail_lifted(&self.gfx, &t, &scene, d.from, d.card);
-            self.paint_ws_icon(d.from, d.card);
-        }
-    }
-
-    /// 공간 i의 고른 그림 (있으면). 단추판 위, 판 둘레가 남는 자리에 미리 풀어 둔 픽셀로 그린다
-    fn paint_ws_icon(&mut self, i: usize, r: R) {
-        if let Some((id, (w, h, pixels))) = self.workspaces.list.get(i).and_then(|ws| self.ws_icons.get_key_value(&ws.icon)) {
-            self.gfx.image(&format!("wsicon:{id}:{w}x{h}"), *w, *h, pixels, rail_image_rect(r));
-        }
+        self.paint_rail_strip();
     }
 
     pub(super) fn paint_sidebar(&mut self) {

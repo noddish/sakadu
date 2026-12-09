@@ -46,6 +46,7 @@ mod side_flow;
 mod strip_drag;
 mod start;
 mod workspace_ui;
+mod ws_rail;
 mod commands;
 mod layout;
 mod load;

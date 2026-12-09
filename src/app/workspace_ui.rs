@@ -1,8 +1,9 @@
-//! 작업 공간: 레일의 공간 아이콘으로 바꾸고, 새로 만들고, 이름과 색을 바꾸고, 지운다.
+//! 작업 공간: 바꾸고, 새로 만들고, 이름·색·아이콘을 바꾸고, 차례를 옮기고, 지운다. 작업 공간 메뉴의 줄과 그 실행도 여기 있다.
+//! 표시 방식(아이콘 나열 ws_rail.rs, 드롭박스 ws_drop.rs)과 상관없는 것만 둔다: 두 방식은 여기 것을 부르고, 서로는 부르지 않는다.
 //! 바꿀 때 지금 작업 공간은 그 순간의 화면으로 저장해 두고(save_session도 늘 지금 작업 공간을 함께 저장한다),
 //! 고른 작업 공간의 칸 나누기·칸·탭, 사이드 패널, 미리 보기와 고정한 파일, 검색어를 되살린다. 강조 색도 그 공간의 색으로 바뀐다.
 //! 떠나는 공간의 칸·탭(읽어 둔 목록, 선택, 스크롤)은 메모리에 두었다가, 돌아오면 바로 보여 주고 뒤에서 새로 읽는다.
-//! 레일의 자리와 그리기는 sidebar.rs, 고정한 것의 동작은 fav_ui.rs, 저장 형식은 workspaces.rs
+//! 패널의 자리와 그리기는 sidebar.rs, 고정한 것의 동작은 fav_ui.rs, 저장 형식은 workspaces.rs
 
 use super::*;
 use crate::workspaces::{self, Workspace};
@@ -269,7 +270,26 @@ impl App {
         self.invalidate();
     }
 
-    /// 레일의 그림 자리를 지금 배율로 그릴 때의 픽셀 수
+    /// 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리). 메모리에 둔 칸·탭도 같은 공간을 따라 번호를 옮기고 저장한다. 옮겼으면 true
+    pub(super) fn move_workspace(&mut self, from: usize, to: usize) -> bool {
+        if !self.workspaces.move_space(from, to) {
+            return false;
+        }
+        self.ws_panes = std::mem::take(&mut self.ws_panes).into_iter().map(|(k, v)| (workspaces::moved_index(k, from, to), v)).collect();
+        self.save_workspaces();
+        self.save_session();
+        self.invalidate();
+        true
+    }
+
+    /// 공간 i가 고른 그림을 at에 그린다 (있으면. 미리 풀어 둔 픽셀로). 자리는 표시 방식이 정한다
+    pub(super) fn paint_ws_image(&mut self, i: usize, at: R) {
+        if let Some((id, (w, h, pixels))) = self.workspaces.list.get(i).and_then(|ws| self.ws_icons.get_key_value(&ws.icon)) {
+            self.gfx.image(&format!("wsicon:{id}:{w}x{h}"), *w, *h, pixels, at);
+        }
+    }
+
+    /// 레일의 그림 자리를 지금 배율로 그릴 때의 픽셀 수 (드롭박스 단추의 더 작은 자리에도 이 그림을 줄여 쓴다)
     fn ws_icon_px(&self) -> u32 {
         (rail_image_rect(R::new(0.0, 0.0, RAIL_ITEM, RAIL_ITEM)).w() * self.scale()).round().max(1.0) as u32
     }
@@ -410,7 +430,7 @@ impl App {
 }
 
 /// '이 작업 공간을 지울까요?' 확인. 지우면 어디로 바뀌는지도 알린다 (지금 공간을 지울 때)
-fn confirm_delete_workspace(hwnd: HWND, index: usize) -> bool {
+pub(super) fn confirm_delete_workspace(hwnd: HWND, index: usize) -> bool {
     let Some((name, next)) = with_app(|a| {
         let list = &a.workspaces.list;
         let name = list.get(index)?.name.clone();
@@ -425,28 +445,33 @@ fn confirm_delete_workspace(hwnd: HWND, index: usize) -> bool {
     unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
-/// 레일의 작업 공간 아이콘 메뉴: (다른 공간이면) 이 공간으로 바꾸기, (지금 공간이면) 이름 바꾸기, 색, 아이콘, 지우기.
-/// 고른 것은 메뉴를 연 그 공간(index)에 적용한다
-pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
-    const SWITCH: u32 = 1;
-    const RENAME: u32 = 2;
-    const DELETE: u32 = 3;
-    const ICON: u32 = 4;
-    const ICON_RESET: u32 = 5;
-    const COLOR_NONE: u32 = 10;
-    const COLOR: u32 = 11;
-    const ICON_BUILTIN: u32 = 100;
+/// 작업 공간 메뉴의 명령 번호. 두 표시 방식의 메뉴(레일 아이콘 메뉴 ws_rail.rs, 드롭박스 메뉴 ws_drop.rs)가
+/// 같은 번호로 줄을 만들고, 고른 것은 run_space_cmd 한곳에서 실행한다
+pub(super) mod space_cmd {
+    pub const SWITCH: u32 = 1;
+    pub const RENAME: u32 = 2;
+    pub const DELETE: u32 = 3;
+    pub const ICON: u32 = 4;
+    pub const ICON_RESET: u32 = 5;
+    pub const NEW: u32 = 6;
+    pub const MOVE_UP: u32 = 7;
+    pub const MOVE_DOWN: u32 = 8;
+    pub const SETTINGS: u32 = 9;
+    pub const COLOR_NONE: u32 = 10;
+    /// 이 번호 + workspaces::COLORS의 차례
+    pub const COLOR: u32 = 11;
+    /// 이 번호 + ws_icon::BUILTIN의 차례
+    pub const ICON_BUILTIN: u32 = 100;
+    /// 이 번호 + 공간 번호: 그 공간으로 바꾼다
+    pub const PICK: u32 = 1000;
+}
+
+/// 공간 index의 '색'과 '아이콘' 하위 메뉴 두 줄 (지금 것에 체크). 그 공간이 없으면 None
+pub(super) fn space_look_entries(index: usize) -> Option<Vec<crate::popup::Entry>> {
     use crate::popup::Entry;
     use sakadu::ui::menu::{MenuIcon, MenuLine};
-    let Some((color, icon, own_image, is_current, count, dark)) = with_app(|a| {
-        a.workspaces
-            .list
-            .get(index)
-            .map(|w| (w.color.clone(), w.icon.clone(), a.ws_icons.contains_key(&w.icon), a.workspaces.current == Some(index), a.workspaces.list.len(), a.theme.dark))
-    })
-    .flatten() else {
-        return;
-    };
+    use space_cmd::*;
+    let (color, icon, own_image, dark) = with_app(|a| a.workspaces.list.get(index).map(|w| (w.color.clone(), w.icon.clone(), a.ws_icons.contains_key(&w.icon), a.theme.dark))).flatten()?;
     // 색 줄마다 그 색 동그라미
     let mut colors: Vec<Entry> = workspaces::COLORS
         .iter()
@@ -470,22 +495,34 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     let mut spec = MenuLine::new(ws_icon::CUSTOM_SPEC);
     spec.disabled = true;
     icons.extend([Entry::Sep, Entry::check(ICON, "내 그림 고르기…", own_image), Entry::Item(0, spec)]);
-    let mut entries = vec![
-        if is_current { Entry::item(RENAME, "이름 바꾸기") } else { Entry::item(SWITCH, "이 공간으로 바꾸기") },
-        Entry::sub("색", colors),
-        Entry::sub("아이콘", icons),
-    ];
-    if count > 1 {
-        entries.push(Entry::Sep);
-        entries.push(Entry::item(DELETE, "이 작업 공간 지우기…"));
-    }
-    let cmd = crate::popup::show(hwnd, pt, &entries, false);
+    Some(vec![Entry::sub("색", colors), Entry::sub("아이콘", icons)])
+}
+
+/// 작업 공간 메뉴에서 고른 명령을 실행한다. index는 메뉴를 연 공간 (PICK은 번호에 든 공간으로 바꾼다).
+/// 메뉴가 닫힌 뒤 App을 빌리지 않은 채로 부른다 (확인 상자와 파일 고르기 창을 띄운다)
+pub(super) fn run_space_cmd(hwnd: HWND, index: usize, cmd: u32) {
+    use space_cmd::*;
     match cmd {
         SWITCH => {
             with_app(|a| a.switch_workspace(index));
         }
+        c if c >= PICK => {
+            with_app(|a| a.switch_workspace((c - PICK) as usize));
+        }
+        NEW => {
+            with_app(|a| a.new_workspace());
+        }
         RENAME => {
             with_app(|a| a.begin_workspace_rename());
+        }
+        MOVE_UP if index > 0 => {
+            with_app(|a| a.move_workspace(index, index - 1));
+        }
+        MOVE_DOWN => {
+            with_app(|a| a.move_workspace(index, index + 1));
+        }
+        SETTINGS => {
+            with_app(|a| a.toggle_settings(settings_ui::Page::General));
         }
         ICON => {
             // 열기 창을 닫으면(취소) 그대로 둔다. 쓸 수 없는 파일이면 까닭을 알린다
@@ -510,60 +547,6 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
         }
         c if c >= COLOR && ((c - COLOR) as usize) < workspaces::COLORS.len() => {
             with_app(|a| a.set_workspace_color(index, workspaces::COLORS[(c - COLOR) as usize]));
-        }
-        _ => {}
-    }
-}
-
-/// 작업 공간 목록 메뉴 (레일의 + 를 우클릭): 모든 작업 공간(지금 것에 체크, 이름 옆에 한 줄 요약), 새로 만들기, 이름 바꾸기, 지우기.
-/// 창이 낮아 레일에 다 보이지 않는 공간도 여기서 고른다
-pub(super) fn show_workspace_menu(hwnd: HWND, pt: POINT) {
-    let Some((items, count, current)) = with_app(|a| {
-        let list = &a.workspaces.list;
-        // 메뉴 글자의 &는 단축 글자 표시가 되니 &&로. 지금 작업 공간의 요약은 저장된 것이 아니라 지금 화면으로
-        let menu_text = |s: &str| s.replace('&', "&&");
-        let mut items: Vec<(String, bool)> = list
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                let current = a.workspaces.current == Some(i);
-                let summary = if current { workspaces::summary(&a.screen_state()) } else { workspaces::summary(&w.state) };
-                (format!("{}\t{}", menu_text(&w.name), menu_text(&summary)), current)
-            })
-            .collect();
-        if !items.is_empty() {
-            items.push((String::new(), false));
-        }
-        // 지금 작업 공간은 화면을 따라가니 "다른 이름으로 저장"이 아니라 지금 화면에서 새로 시작하는 것
-        items.push(("새 작업 공간 만들기 (지금 화면으로)".to_string(), false));
-        items.push(("이름 바꾸기".to_string(), false));
-        // 마지막 하나는 지우지 않는다
-        if list.len() > 1 {
-            items.push(("이 작업 공간 지우기…".to_string(), false));
-        }
-        (items, list.len(), a.workspaces.current)
-    }) else {
-        return;
-    };
-    let cmd = settings_ui::pick_menu(hwnd, pt, &items);
-    // 메뉴 순서: 작업 공간들, (구분선), 새로 저장, 이름 바꾸기, 지우기
-    let first_action = if count > 0 { count + 2 } else { 1 };
-    match cmd {
-        0 => {}
-        n if n <= count => {
-            with_app(|a| a.switch_workspace(n - 1));
-        }
-        n if n == first_action => {
-            with_app(|a| a.new_workspace());
-        }
-        n if n == first_action + 1 => {
-            with_app(|a| a.begin_workspace_rename());
-        }
-        n if n == first_action + 2 => {
-            let Some(c) = current else { return };
-            if confirm_delete_workspace(hwnd, c) {
-                with_app(|a| a.delete_workspace_at(c));
-            }
         }
         _ => {}
     }
