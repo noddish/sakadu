@@ -202,13 +202,39 @@ pub enum Undo {
 #[derive(Debug, Default)]
 pub struct Undone {
     pub done: usize,
+    /// 되돌리며 옮긴 항목의 (옮기기 전 경로, 되돌려 놓은 경로): 맨 위 고정이 따라간다
+    pub moved: Vec<(String, String)>,
     /// 그사이 바뀌었거나 없어져서 건드리지 않은 항목
     pub changed: Vec<String>,
     /// 실패하거나 취소돼 처리하지 못한 항목. 다시 Ctrl+Z로 시도할 수 있게 기록으로 되돌려 놓는다
     pub retry: Option<Undo>,
 }
 
+/// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 폴더 안 항목까지 하나씩 알려 오면 맨 위 항목만.
+/// 맨 위 고정(tops)이 따라가는 데 쓴다.
+/// 같은 이름 폴더에 합쳐진 폴더는 넣지 않는다 (그 안에 새로 들어간 항목만): 되돌리기는 그 항목들만 돌려놓으므로,
+/// 폴더의 고정을 통째로 옮기면 돌아오지 못하고 받은 폴더에 원래 있던 고정과 섞인다. 고정은 원래 폴더에 남아 되돌리면 그대로 살아난다
+pub fn moves(done: &[Done]) -> Vec<(String, String)> {
+    top_level(done)
+        .into_iter()
+        .filter_map(|d| match d {
+            Done::Renamed { from, to } | Done::Moved { from, to } => Some((from.clone(), to.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Undo {
+    /// 이 기록을 되돌리면 옮겨지는 항목의 (지금 경로, 되돌린 뒤의 경로). handled는 실제로 되돌린 항목(지금 경로)
+    pub fn moves_back(&self, handled: &[String]) -> Vec<(String, String)> {
+        let did = |now: &str| handled.iter().any(|h| util::eq_path(h, now));
+        match self {
+            Undo::Rename { now, name, .. } if did(now) => util::parent(now).map(|d| (now.clone(), util::join(&d, name))).into_iter().collect(),
+            Undo::Move(moves) => moves.iter().filter(|(now, ..)| did(now)).map(|(now, was, _)| (now.clone(), was.clone())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// 셸이 알려 준 결과로 되돌리기 기록을 만든다. 작업 직후 표식을 뜨지 못한 항목은 되돌릴 때 확인할 수 없으므로 빼 둔다
     pub fn from_done(done: &[Done], stamp: impl Fn(&str, bool) -> Option<Stamp>) -> Option<Undo> {
         let mut moves = Vec::new();
@@ -471,6 +497,32 @@ mod tests {
         assert!(made(COPYENGINE_S_MERGE) && made(COPYENGINE_S_KEEP_BOTH) && made(COPYENGINE_S_COLLISIONRESOLVED));
         assert!(!made(COPYENGINE_S_USER_IGNORED) && !made(COPYENGINE_S_ALREADY_DONE) && !made(COPYENGINE_S_NOT_HANDLED) && !made(HRESULT(1)));
         assert!(!made(HRESULT(0x8007_0005_u32 as i32)));
+    }
+
+    /// 맨 위 고정이 따라갈 경로: 이름 바꾸기·옮기기의 맨 위 항목. 복사·휴지통·합쳐진 폴더는 아니다.
+    /// 되돌리기는 실제로 되돌린 항목만 반대 방향으로
+    #[test]
+    fn moves_list_what_pins_follow() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let done = [
+            Done::Renamed { from: "C:\\a\\초안.txt".into(), to: "C:\\a\\최종.txt".into() },
+            Done::Moved { from: "C:\\a\\폴더".into(), to: "D:\\b\\폴더".into() },
+            Done::Moved { from: "C:\\a\\폴더\\안.txt".into(), to: "D:\\b\\폴더\\안.txt".into() },
+            Done::Copied { to: "D:\\b\\복사.txt".into() },
+            Done::Recycled { from: "C:\\a\\버림.txt".into(), item: "C:\\$Recycle.Bin\\x".into() },
+            Done::Merged { from: Some("C:\\a\\합침".into()), to: "D:\\b\\합침".into() },
+            Done::Merged { from: None, to: "D:\\b\\복사 합침".into() },
+            Done::Moved { from: "C:\\a\\합침\\새.txt".into(), to: "D:\\b\\합침\\새.txt".into() },
+        ];
+        assert_eq!(moves(&done), [pair("C:\\a\\초안.txt", "C:\\a\\최종.txt"), pair("C:\\a\\폴더", "D:\\b\\폴더"), pair("C:\\a\\합침\\새.txt", "D:\\b\\합침\\새.txt")]);
+
+        let s = Stamp::default();
+        let rename = Undo::Rename { now: "C:\\a\\최종.txt".into(), name: "초안.txt".into(), stamp: s };
+        assert_eq!(rename.moves_back(&["c:\\A\\최종.txt".to_string()]), [pair("C:\\a\\최종.txt", "C:\\a\\초안.txt")]);
+        assert!(rename.moves_back(&[]).is_empty(), "nothing was undone");
+        let moved = Undo::Move(vec![("D:\\b\\x".into(), "C:\\a\\x".into(), s), ("D:\\b\\y".into(), "C:\\a\\y".into(), s)]);
+        assert_eq!(moved.moves_back(&["D:\\b\\y".to_string()]), [pair("D:\\b\\y", "C:\\a\\y")]);
+        assert!(Undo::Copy(vec![("D:\\b\\x".into(), s)]).moves_back(&["D:\\b\\x".to_string()]).is_empty());
     }
 
     /// 휴지통 없이 지운 것은 처리된 것으로 남지만 되돌리기 기록에는 들어가지 않는다

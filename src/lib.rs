@@ -20,6 +20,7 @@ pub mod pane;
 pub mod psd;
 pub mod query;
 pub mod session;
+pub mod tops;
 pub mod typo;
 pub mod ui;
 pub mod util;

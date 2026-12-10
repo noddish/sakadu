@@ -821,8 +821,8 @@ impl App {
             _ => {}
         }
         // 셸 메뉴는 확장을 불러오느라 수십~수백 ms가 걸리므로 버튼을 누르는 순간 만들기 시작한다
-        if let Some((_, paths, dir)) = self.menu_target(x, y) {
-            self.pending.push(Deferred::PrepareMenu { paths, dir });
+        if let Some((pane, paths, dir)) = self.menu_target(x, y) {
+            self.pending.push(Deferred::PrepareMenu { pane, paths, dir });
         }
         self.invalidate();
     }

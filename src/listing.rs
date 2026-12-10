@@ -35,6 +35,8 @@ pub struct Entry {
     pub attrs: u32,
     pub size: u64,
     pub modified: u64,
+    /// 만든 때 (FILETIME 단위). 모르면 0: Windows의 폴더 목록만 채운다 (압축 파일 안·내 PC·맥은 0)
+    pub created: u64,
     pub kind: Kind,
     pub free: u64,
     pub drive_type: u32,
@@ -46,6 +48,8 @@ pub struct Entry {
     /// 항목 자체의 파일 번호 (맥의 inode. 링크면 링크의 번호). 모르면 0이고 Windows에서는 늘 0이다.
     /// 목록을 읽은 뒤 그 이름의 항목이 다른 것으로 바뀌지 않았는지 볼 때 쓴다
     pub file_id: u64,
+    /// 이 폴더에서 맨 위에 고정한 항목 (Tab이 고정한 이름과 맞춰 적는다: pane.rs의 순서 층)
+    pub top: bool,
 }
 
 impl Entry {
@@ -58,6 +62,7 @@ impl Entry {
             attrs: 0,
             size: 0,
             modified: 0,
+            created: 0,
             kind,
             free: 0,
             drive_type: 0,
@@ -65,6 +70,7 @@ impl Entry {
             icon: -1,
             selected: false,
             file_id: 0,
+            top: false,
         }
     }
 
@@ -261,6 +267,7 @@ fn from_find_data(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     e.attrs = d.dwFileAttributes;
     e.size = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
     e.modified = filetime_u64(&d.ftLastWriteTime);
+    e.created = filetime_u64(&d.ftCreationTime);
     Some(e)
 }
 

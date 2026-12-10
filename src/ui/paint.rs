@@ -8,7 +8,7 @@ use super::toolbar::draw_view_icon;
 use super::*;
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time_short};
 use crate::palette::{FOCUS_W, R_CTRL, R_ROW, alpha};
-use crate::pane::{Sort, Tab};
+use crate::pane::{OrderKey, Sort, Tab};
 
 /// 칸 안에서 마우스가 올라간 곳 (앱의 Hit을 그리기 직전에 바꿔 넘긴다)
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -409,11 +409,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             gfx.glyph(glyph, R::new(gx, g.header.t, gx + ICON, g.header.b), true, t.dim);
         }
     };
+    // 만든 날짜로 늘어놓은 동안에는 날짜 자리(열 머리글·정렬 칩·날짜 칸)가 만든 날짜를 보인다
+    let by_created = tab.arranged.key == OrderKey::Created;
+    let date_label = if by_created { OrderKey::Created.label() } else { DATE_HEADER };
     if s.view == ViewMode::Details {
         gfx.clip(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.b));
         header(gfx, (cols.name.0 - SP_XS, cols.name.1), "이름", SortKey::Name, false);
         if let Some(c) = cols.modified {
-            header(gfx, c, DATE_HEADER, SortKey::Modified, false);
+            header(gfx, c, date_label, SortKey::Modified, false);
         }
         if let Some(c) = cols.kind {
             header(gfx, c, "유형", SortKey::Type, false);
@@ -428,6 +431,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         for (key, label, cr) in sort_chips(gfx, g.header, s.sort.key) {
             let sorted = s.sort.key == key;
             let hot = p_hover == PaneHover::Header(key);
+            let label = if key == SortKey::Modified { date_label } else { label };
             if sorted {
                 gfx.fill_round(cr, cr.h() / 2.0, well(&t));
                 if t.high_contrast {
@@ -457,6 +461,9 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let focused = keyboard_here && vi == tab.cursor && (!e.selected || many_selected);
         let fg = if e.selected && active { t.sel_text } else { t.text };
         let renaming_here = s.rename_box.is_some() && vi == tab.cursor;
+        // 맨 위에 고정한 항목의 핀 (이름 오른쪽 끝, 타일은 오른쪽 위). 핀 자리만큼 이름이 줄어든다
+        let pin_c = if e.selected && active { fg } else { t.dim };
+        let pin_w = if e.top { ICON + SP_XS } else { 0.0 };
         if grid.cell == CellKind::Icon {
             // 작은 아이콘·목록: 칸 하나에 작은 아이콘과 이름
             let cell = R::new(it.l, it.t + 1.0, it.r - SP_XS, it.b - 1.0);
@@ -475,7 +482,10 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             if !renaming_here {
                 let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
                 let nr = icon_name_rect(it);
-                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
+                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+            }
+            if e.top {
+                draw_pin(gfx, R::new(cell.r - SP_XS - ICON, iy, cell.r - SP_XS, iy + ICON), true, pin_c);
             }
             continue;
         }
@@ -505,6 +515,9 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
                 let name = String::from_utf16_lossy(e.name());
                 gfx.text(&crate::typo::display_name(&name), cap, Font::Caption, if e.is_hidden() { t.faint } else { fg });
             }
+            if e.top {
+                draw_pin(gfx, R::new(tile.r - SP_HAIR - ICON, tile.t + SP_HAIR, tile.r - SP_HAIR, tile.t + SP_HAIR + ICON), true, pin_c);
+            }
             continue;
         }
         let y = it.t;
@@ -524,15 +537,25 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         art.icon(gfx, tab, e, R::new(cols.name.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, cols.name.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
         let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
         let nr = row_name_rect(cols.name, it);
-        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
+        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+        if e.top {
+            draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
+            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다)
+            if tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
+                gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
+            }
+        }
         if let Some((l, rr)) = cols.modified {
             let avail = rr - l - SP_S * 2.0;
-            let fit = |gfx: &G| crate::listing::format_time_fit(e.modified, now, avail, |s| gfx.measure(s, Font::Meta));
+            let when = tab.arranged.date_of(e);
+            let fit = |gfx: &G| crate::listing::format_time_fit(when, now, avail, |s| gfx.measure(s, Font::Meta));
             // 드라이브의 날짜 칸은 비워 둔다 (남은 용량은 크기 칸에: drive_cell)
             let s = match e.kind {
+                // 만든 때를 모르는 항목(압축 파일 안)은 비워 둔다
+                _ if by_created && when == 0 => String::new(),
                 // 짧은 꼴도 열보다 넓으면 (앞날짜는 짧은 꼴에서도 긴 꼴로 나온다, 사용자가 열을 좁혔을 때도) 열에 맞춘 짧은 꼴로
                 Kind::File | Kind::Dir if short_dates => {
-                    let s = format_time_short(e.modified, now);
+                    let s = format_time_short(when, now);
                     if gfx.measure(&s, Font::Meta) > avail { fit(gfx) } else { s }
                 }
                 // 긴 꼴은 열이 좁으면 말줄임 대신 더 짧은 꼴로
