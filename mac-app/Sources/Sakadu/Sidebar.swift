@@ -213,6 +213,7 @@ final class SidebarViewController: NSViewController {
         switcher.name = ws?.name ?? "기본"
         switcher.color = Pal.workspace(ws?.color ?? "")
         switcher.icon = ws?.icon
+        switcher.builtin = ws?.builtin
     }
 
     /// favorites가 nil이면(즐겨찾기 파일이 아직 없으면) 맥의 기본 폴더들을 보인다
@@ -728,7 +729,7 @@ final class SidebarViewController: NSViewController {
             item.tag = i
             item.target = self
             item.state = i == currentWorkspace ? .on : .off
-            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16, icon: w.icon)
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16, icon: w.icon, builtin: w.builtin)
             menu.addItem(item)
         }
         menu.addItem(.separator())
@@ -1063,6 +1064,8 @@ final class WorkspaceSwitch: NSControl {
     var color: NSColor = .controlAccentColor { didSet { needsDisplay = true } }
     /// 고른 아이콘의 경로 (없으면 기본 그림)
     var icon: String? { didSet { needsDisplay = true } }
+    /// 고른 기본 아이콘의 이름
+    var builtin: String? { didSet { needsDisplay = true } }
     var isOpen = false { didSet { needsDisplay = true } }
     /// 이름을 고치는 중: 이름은 그 자리의 입력 칸이 보인다
     var isEditing = false { didSet { needsDisplay = true } }
@@ -1087,8 +1090,9 @@ final class WorkspaceSwitch: NSControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 작업 공간 그림: 고른 아이콘이 있으면 그 그림(모서리를 둥글려), 없으면 공간 색 바탕의 기본 그림
-    static func tile(color: NSColor, side: CGFloat, icon: String? = nil) -> NSImage {
+    /// 작업 공간 그림: 고른 그림 파일이 있으면 그 그림(모서리를 둥글려), 아니면 공간 색 바탕에 흰 그림
+    /// (고른 기본 아이콘 builtin이 있으면 그것, 없으면 겹친 네모)
+    static func tile(color: NSColor, side: CGFloat, icon: String? = nil, builtin: String? = nil) -> NSImage {
         let picture = icon.flatMap(picture(at:))
         return NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
             let shape = NSBezierPath(roundedRect: r, xRadius: side * 0.3, yRadius: side * 0.3)
@@ -1103,9 +1107,20 @@ final class WorkspaceSwitch: NSControl {
             }
             color.setFill()
             shape.fill()
+            // 일간·월간·연간은 글자로 그린다 (Windows와 같은 모습: 日·月·年)
+            if let letter = builtin.flatMap(BuiltinArt.letter(for:)) {
+                let text = NSAttributedString(string: letter, attributes: [.font: NSFont.systemFont(ofSize: side * 0.62, weight: .semibold), .foregroundColor: NSColor.white])
+                let size = text.size()
+                text.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
+                return true
+            }
             let config = NSImage.SymbolConfiguration(pointSize: side * 0.55, weight: .semibold).applying(.init(paletteColors: [.white]))
-            if let g = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-                g.draw(in: NSRect(x: r.midX - g.size.width / 2, y: r.midY - g.size.height / 2, width: g.size.width, height: g.size.height))
+            let symbol = builtin.flatMap(BuiltinArt.symbol(for:)) ?? BuiltinArt.plain
+            if let g = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+                // 넓적한 그림도 판 안에 들게 줄인다
+                let s = min(1, side * 0.78 / max(g.size.width, g.size.height, 1))
+                let fit = NSSize(width: g.size.width * s, height: g.size.height * s)
+                g.draw(in: NSRect(x: r.midX - fit.width / 2, y: r.midY - fit.height / 2, width: fit.width, height: fit.height))
             }
             return true
         }
@@ -1125,7 +1140,7 @@ final class WorkspaceSwitch: NSControl {
             (isOpen ? Pal.press : Pal.hover).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Tok.rCtrl, yRadius: Tok.rCtrl).fill()
         }
-        let t = Self.tile(color: color, side: 20, icon: icon)
+        let t = Self.tile(color: color, side: 20, icon: icon, builtin: builtin)
         t.draw(in: NSRect(x: Tok.spS, y: bounds.midY - 10, width: 20, height: 20), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         let chevronW: CGFloat = 12
         if !isEditing {
@@ -1162,4 +1177,30 @@ final class WorkspaceSwitch: NSControl {
     override func accessibilityPerformPress() -> Bool {
         sendAction(action, to: target)
     }
+}
+
+/// 고를 수 있는 기본 아이콘의 맥 그림 (이름은 공용 코드 ws_icon::BUILTIN의 것. 공용 코드의 글자 번호는 Windows 글꼴의 것이라
+/// 맥에서는 같은 뜻의 맥 기본 그림으로 짝짓는다). 목록에 새 이름이 생겼는데 여기 없으면 겹친 네모로 보인다 (시험이 알린다)
+enum BuiltinArt {
+    /// 아이콘을 고르지 않은 공간의 그림
+    static let plain = "square.on.square"
+
+    /// 글자로 그리는 것 (Windows와 같은 글자)
+    static func letter(for id: String) -> String? { letters[id] }
+    /// 맥 기본 그림의 이름
+    static func symbol(for id: String) -> String? { symbols[id] }
+
+    private static let letters = ["day": "日", "month": "月", "year": "年"]
+    private static let symbols = [
+        // 업무
+        "project": "folder", "coupon": "ticket", "campaign": "megaphone", "marketing": "chart.line.uptrend.xyaxis", "accounting": "function",
+        "sales": "banknote", "analytics": "chart.bar", "report": "doc.text", "todo": "checklist", "payment": "creditcard",
+        "finance": "building.columns", "order": "cart", "stock": "shippingbox", "customer": "person", "team": "person.3",
+        "meeting": "bubble.left.and.bubble.right", "support": "headphones", "idea": "lightbulb", "deadline": "alarm", "urgent": "exclamationmark.triangle",
+        // 일상
+        "home": "house", "document": "doc", "picture": "photo", "music": "music.note", "video": "film",
+        "download": "arrow.down.circle", "code": "chevron.left.forwardslash.chevron.right", "game": "gamecontroller", "globe": "globe", "people": "person.2",
+        "mail": "envelope", "calendar": "calendar", "shop": "bag", "study": "book", "heart": "heart",
+        "star": "star", "cloud": "cloud",
+    ]
 }

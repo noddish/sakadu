@@ -146,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let names = workspaces.isEmpty ? [WorkspaceInfo(name: "기본", color: "", pins: [])] : workspaces
         for (i, w) in names.enumerated() {
             let item = add(ws, w.name, #selector(MainWindowController.pickWorkspace(_:)), i < 9 ? "\(i + 1)" : "", [.control], tag: i)
-            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16, icon: w.icon)
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(w.color), side: 16, icon: w.icon, builtin: w.builtin)
         }
         ws.addItem(.separator())
         add(ws, "고정하기", #selector(MainWindowController.togglePin(_:)), "t", [.control, .command])
@@ -196,10 +196,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// 유리 효과(사이드바 바탕)는 실제 화면과 조금 다를 수 있다.
 /// `--real`을 더하면 화면에 실제로 보이는 창을 찍는다 (화면 녹화 권한이 있고 맥이 잠기지 않았을 때). 유리 효과·창 테두리까지 실제와 같다
 enum Snapshot {
+    /// 기본 아이콘을 모두 늘어놓은 그림: 공간 색 판 위의 그림과 그 아래 이름
+    static func iconSheet(dark: Bool) -> Data {
+        let all = WorkspaceStore.builtinIcons
+        var rows: [[BuiltinIcon]] = []
+        for icon in all {
+            if icon.groupStart || rows.isEmpty || rows[rows.count - 1].count == 10 { rows.append([]) }
+            rows[rows.count - 1].append(icon)
+        }
+        let cell = NSSize(width: 84, height: 80), pad: CGFloat = 16
+        let size = NSSize(width: cell.width * 10 + pad * 2, height: cell.height * CGFloat(rows.count) + pad * 2)
+        let image = NSImage(size: size, flipped: true) { _ in
+            (dark ? NSColor(white: 0.12, alpha: 1) : NSColor.white).setFill()
+            NSRect(origin: .zero, size: size).fill()
+            let colors = ["blue", "purple", "orange", "green", "pink", "teal"]
+            for (y, row) in rows.enumerated() {
+                for (x, icon) in row.enumerated() {
+                    let o = NSPoint(x: pad + CGFloat(x) * cell.width, y: pad + CGFloat(y) * cell.height)
+                    let tile = WorkspaceSwitch.tile(color: Pal.workspace(colors[y % colors.count]), side: 40, builtin: icon.id)
+                    tile.draw(in: NSRect(x: o.x + (cell.width - 40) / 2, y: o.y, width: 40, height: 40), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    let text = NSAttributedString(string: icon.name, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: dark ? NSColor.white : NSColor.black])
+                    text.draw(at: NSPoint(x: o.x + (cell.width - text.size().width) / 2, y: o.y + 46))
+                }
+            }
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return Data() }
+        return rep.representation(using: .png, properties: [:]) ?? Data()
+    }
+
     static func runIfAsked(window w: MainWindowController) {
         let args = CommandLine.arguments
         func value(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         guard let out = value("--snapshot") else { return }
+        // --icon-sheet: 창 대신 고를 수 있는 기본 아이콘을 모두 늘어놓은 그림 (묶음마다 줄을 바꾼다)
+        if args.contains("--icon-sheet") {
+            try? iconSheet(dark: args.contains("--dark")).write(to: URL(fileURLWithPath: out))
+            exit(0)
+        }
         let real = args.contains("--real")
         if real {
             // 맨 앞으로 (Stage Manager에서는 가운데로). 뒤에 있으면 옆 줄의 작은 미리 보기가 찍힌다
@@ -797,6 +831,20 @@ extension SelfTest {
         await wait(0.3)
         w.sidebar.debugCommitRename("정산")
         check("설정의 작업 공간: 준비 (기본, 정산)", names() == ["기본", "정산"] && w.currentWorkspaceIndex == 1)
+        // 기본 아이콘: 공용 코드의 목록 그대로이고, 하나하나에 맥의 그림(또는 글자)이 있다
+        let builtins = WorkspaceStore.builtinIcons
+        check("기본 아이콘: 공용 코드의 마흔 개, 세 묶음 (기간·업무·일상)", builtins.count == 40 && builtins.first == BuiltinIcon(id: "day", name: "일간", groupStart: false)
+                  && builtins.filter(\.groupStart).map(\.id) == ["project", "home"])
+        let noArt = builtins.filter { b in
+            if BuiltinArt.letter(for: b.id) != nil { return false }
+            guard let s = BuiltinArt.symbol(for: b.id) else { return true }
+            return NSImage(systemSymbolName: s, accessibilityDescription: nil) == nil
+        }
+        check("기본 아이콘: 모두 맥 그림이 있음 (없는 것: \(noArt.map(\.id)))", noArt.isEmpty)
+        let arts = builtins.map { BuiltinArt.letter(for: $0.id) ?? BuiltinArt.symbol(for: $0.id) ?? "" }
+        check("기본 아이콘: 그림이 서로 다르고 고르지 않았을 때의 그림과도 다름", Set(arts).count == arts.count && !arts.contains(BuiltinArt.plain))
+        func tilePNG(_ builtin: String?) -> Data { WorkspaceSwitch.tile(color: .systemBlue, side: 20, builtin: builtin).tiffRepresentation ?? Data() }
+        check("기본 아이콘: 고르면 판의 그림이 바뀜 (모르는 이름은 고르지 않은 그림)", tilePNG("team") != tilePNG(nil) && tilePNG("day") != tilePNG(nil) && tilePNG("team") != tilePNG("day") && tilePNG("nope") == tilePNG(nil))
         check("설정의 작업 공간: 고를 색은 공용 코드의 여섯에 '강조 색'", WorkspaceDesk.colors.map(\.key) == ["", "blue", "purple", "orange", "green", "pink", "teal"])
         // 그림 고르는 창은 띄우지 않고 고른 것처럼 돌려준다
         var picked: String?

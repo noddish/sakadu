@@ -323,7 +323,7 @@ extension SettingsView {
                         Button("그림 고르기…") { model.pickIcon(i) }
                         Button("기본 그림으로") { model.resetIcon(i) }.disabled(space.icon == nil)
                     } label: {
-                        Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16, icon: space.icon))
+                        Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16, icon: space.icon, builtin: space.builtin))
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
