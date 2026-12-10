@@ -2,8 +2,9 @@
 //! 화면 설정에서 작업 공간 표시를 드롭박스로 바꾸면 레일 띠가 없고, 패널 머리의 단추와 메뉴로 공간을 고른다 (`ws_view`, ws_drop.rs).
 //! 레일 띠는 `rail` 한 곳에서 정해 그리기·누르기·끌어 놓기·말풍선이 같이 쓰고, 패널·칸·미리 보기는 띠를 뺀 나머지(`body`)를 쓴다.
 //! 패널은 레일이 오른쪽이면 나머지의 오른쪽 끝에, 아니면 왼쪽 끝에 열린다.
-//! 레일에는 작업 공간마다 아이콘(공간 색, 고른 아이콘. 고르지 않았으면 가방)이 있고, 그 아래 새 공간(+), 맨 아래 설정이 있다 (자리와 그리기는 공통 코드 ui::rail).
-//! 패널은 한 번에 하나만 연다: 작업 공간 패널(이 공간에 고정한 것, 아래쪽 '모든 공간' = 내 PC와 즐겨찾기)과 검색 패널(palette.rs).
+//! 레일에는 작업 공간마다 아이콘(공간 색, 고른 아이콘. 고르지 않았으면 가방)이 있고, 그 아래 새 공간(+)이 있다 (자리와 그리기는 공통 코드 ui::rail). 설정은 창 왼쪽 위의 앱 아이콘이다 (caption.rs).
+//! 패널은 한 번에 하나만 연다: 작업 공간 패널(이 공간에 고정한 것, 가는 선 아래 '모든 공간' = 내 PC와 즐겨찾기)과 검색 패널(palette.rs).
+//! 두 묶음은 이름을 적지 않고 가는 선과 간격으로만 가른다 (#125).
 //! 검색 패널은 늘 고정으로만 열린다 (떠 있다가 닫히면 입력 중인 검색이 사라지니까).
 //! 지금 공간 아이콘에 잠깐 머무르면 패널이 칸 위에 떠서 열리고(마우스가 떠나거나 위치를 고르면 닫힘), 그 아이콘을 누르거나 패널의 핀을 누르면
 //! 고정돼 칸을 밀어내며 오른쪽 가장자리를 끌어 너비를 바꿀 수 있다. 다른 공간 아이콘을 누르면 그 공간으로 바꾼다.
@@ -17,7 +18,7 @@ use sakadu::ui::rail::RailSide;
 use sakadu::ui::ws_switch::WsView;
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::start::{drive_used, paint_gauge};
-use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, side_common_top, side_row_bg};
+use sakadu::ui::{SIDE_HEADER_H, side_common_top, side_row_bg};
 
 pub(super) use sakadu::ui::{BAR_W, SIDE_ROW_H, draw_pin, hover_fill, seg_on, seg_track, well};
 /// 패널 접기 (Segoe 아이콘 글꼴의 OpenPane: 왼쪽으로 밀어 넣는 화살표). 오른쪽에 열린 패널은 거울상(ClosePane)
@@ -32,14 +33,14 @@ const PLACE_GAUGE_H: f32 = 4.0;
 const LABEL_L: f32 = SIDE_LABEL_L;
 /// 이름 바꾸기 상자: 줄(28)보다 위아래로 3씩 작다. 4면 13px 글자가 입력 상자 안에서 위아래가 빠듯하다 (단계 밖 값)
 const EDIT_INSET_Y: f32 = 3.0;
-/// 작은 단추 (머리 줄의 핀, '모든 공간' 줄의 추가·정렬·새 그룹)
+/// 작은 단추 (머리 줄의 접기)
 const MINI: f32 = 24.0;
 /// 패널 머리에서 작업 공간 이름이 놓이는 줄의 높이
 const TITLE_H: f32 = 28.0;
 /// 고정한 것이 없을 때의 안내 자리
 const HINT_H: f32 = 40.0;
-/// 고정 목록과 '모든 공간' 구역 사이
-const COMMON_GAP: f32 = SP_L;
+/// 고정 목록과 '모든 공간' 사이의 구분 줄: 위아래 간격(8)과 그 가운데의 가는 선(1). 글자는 없다
+const DIVIDER_H: f32 = SP_S + 1.0 + SP_S;
 /// 아이콘에 머무른 뒤 패널이 떠서 열리기까지
 const HOVER_OPEN_MS: u32 = 300;
 /// 떠 있는 패널 밖으로 나간 뒤 닫히기까지
@@ -49,8 +50,6 @@ pub(super) const TIMER_SIDE_CLOSE: usize = 47;
 /// 패널이 열릴 때 펼쳐지는 움직임 (Windows에서 애니메이션을 끄면 하지 않는다)
 pub(super) const TIMER_SIDE_ANIM: usize = 48;
 const SIDE_ANIM_SECS: f32 = 0.18;
-const G_SORT: u16 = 0xE8CB;
-const G_NEW_GROUP: u16 = 0xE8F4;
 const G_TWIST_OPEN: u16 = 0xE70D;
 const G_TWIST_CLOSED: u16 = 0xE76C;
 
@@ -90,11 +89,8 @@ pub enum Side {
     Pin(usize),
     /// 고정한 것이 없을 때의 안내 자리. 끌어 놓을 때는 고정 목록 쪽 (놓으면 이 공간에 고정)
     PinEmpty,
-    /// '모든 공간' 구역 이름 줄 (오른쪽에 추가·정렬·새 그룹 단추가 놓인다)
+    /// 고정한 것과 '모든 공간' 사이의 구분 줄 (가는 선뿐이고 누를 것은 없다. 끌어 놓을 때 두 쪽을 가르는 경계다)
     CommonHead,
-    FavNewGroup,
-    FavSort,
-    FavAdd,
     Fav(Row),
     /// 끌어 놓을 때의 '모든 공간' 쪽 (놓으면 즐겨찾기에 넣는다)
     FavEmpty,
@@ -167,7 +163,7 @@ impl App {
     }
 
     /// 작업 공간을 보이는 방식 (화면 설정): 아이콘 나열(레일, ws_rail.rs) 또는 드롭박스(ws_drop.rs).
-    /// 방식에 따라 갈리는 곳은 이 파일의 body·side_on_right·bar_hit·paint_bar·settings_button·ws_strip_contains·on_space_button과
+    /// 방식에 따라 갈리는 곳은 이 파일의 body·side_on_right·bar_hit·paint_bar·ws_strip_contains·on_space_button과
     /// 패널 머리(paint_side_panel, sidebar_hit), 이름 입력 상자 자리(workspace_rename_rect), 도구 막대의 왼쪽 끝(toolbar_spec)뿐이다
     pub(super) fn ws_view(&self) -> WsView {
         WsView::from_key(&self.look.spaces)
@@ -224,15 +220,6 @@ impl App {
     /// 도구 막대의 검색 단추 (누르면 검색 패널)
     pub(super) fn search_button(&self) -> R {
         self.toolbar().search
-    }
-
-    /// 레일 맨 아래 설정 (드롭박스형에는 단추가 없고 작업 공간 메뉴에 '설정' 줄이 있다)
-    pub(super) fn settings_button(&self) -> R {
-        match self.ws_view() {
-            WsView::Rail => self.rail().settings,
-            WsView::Dropdown => None,
-        }
-        .unwrap_or(R::new(0.0, 0.0, 0.0, 0.0))
     }
 
     /// 패널 밖에서 작업 공간 표시가 쓰는 자리 위인가: 레일 띠, 드롭박스형은 접힌 단추 (떠 있는 패널을 닫지 않을 곳)
@@ -292,23 +279,6 @@ impl App {
         Some(R::new(h.l + ROW_L + ROW_PAD, h.t, pin.l - SP_S, h.t + TITLE_H))
     }
 
-    /// '모든 공간' 줄의 작은 단추들 (오른쪽 끝부터)
-    fn side_minis(&self) -> &'static [Side] {
-        match self.side_panel() {
-            Some(Panel::Main) => &[Side::FavAdd, Side::FavSort, Side::FavNewGroup],
-            _ => &[],
-        }
-    }
-
-    /// 작은 단추 i의 화면 자리: '모든 공간' 줄의 오른쪽 끝부터 (목록과 함께 스크롤된다)
-    fn side_mini_rect(&self, i: usize) -> Option<R> {
-        let (slots, _) = self.side_slots();
-        let head = slots.into_iter().find(|(_, s)| matches!(s, Slot::Item(Side::CommonHead))).map(|(r, _)| self.side_at(r))?;
-        let r = head.r - SP_HAIR - i as f32 * (MINI + SP_HAIR);
-        let t = head.t + (SIDE_LABEL_H - MINI) / 2.0;
-        Some(R::new(r - MINI, t, r, t + MINI))
-    }
-
     /// 가운데 목록이 보이는 곳 (머리 줄 아래부터 패널 아래쪽까지). 패널이 없으면 빈 사각형
     pub(super) fn side_list(&self) -> R {
         match self.side_panel_rect() {
@@ -326,34 +296,38 @@ impl App {
         }
         let rr = self.side_w_shown() - 8.0;
         let row = |y: f32, h: f32| R::new(ROW_L, y, rr, y + h);
-        // 위쪽: 이 공간에 고정한 것 (없으면 안내 자리)
+        // 이 공간에 고정한 것 (없으면 안내 자리)
+        let mut pins: Vec<(f32, Side)> = (0..self.pins().len()).map(|i| (SIDE_ROW_H, Side::Pin(i))).collect();
+        if pins.is_empty() {
+            pins.push((HINT_H, Side::PinEmpty));
+        }
+        // '모든 공간': 내 PC와 늘 보이는 곳, 즐겨찾기
+        let mut common = vec![(SIDE_ROW_H, Side::Computer)];
+        common.extend((0..self.side_places().len()).map(|i| (SIDE_ROW_H, Side::Place(i))));
+        common.extend(self.favs.rows().into_iter().map(|r| (SIDE_ROW_H, Side::Fav(r))));
+        // 어느 묶음이 위인지는 화면 설정 (기본은 고정한 것이 위). 둘 사이에는 구분 줄.
+        // 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
+        let (upper, lower) = if self.look.side_common_first { (common, pins) } else { (pins, common) };
         let mut y = 0.0;
-        for i in 0..self.pins().len() {
-            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Pin(i))));
-            y += SIDE_ROW_H;
+        for (h, s) in upper {
+            out.push((row(y, h), Slot::Item(s)));
+            y += h;
         }
-        if out.is_empty() {
-            out.push((row(y, HINT_H), Slot::Item(Side::PinEmpty)));
-            y += HINT_H;
-        }
-        // 아래쪽 '모든 공간': 구역 이름 줄, 내 PC와 늘 보이는 곳, 즐겨찾기. 위쪽이 짧으면 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
-        let rows = self.favs.rows();
-        let places = self.side_places().len();
-        let common_h = SIDE_LABEL_H + SIDE_ROW_H * (rows.len() + 1 + places) as f32 + 4.0;
-        let mut y = side_common_top(y, common_h, self.side_list().h(), COMMON_GAP);
-        out.push((row(y, SIDE_LABEL_H), Slot::Item(Side::CommonHead)));
-        y += SIDE_LABEL_H;
-        out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Computer)));
-        y += SIDE_ROW_H;
-        for i in 0..places {
-            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Place(i))));
-            y += SIDE_ROW_H;
-        }
-        for r in rows {
-            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Fav(r))));
-            y += SIDE_ROW_H;
+        let lower_h = DIVIDER_H + lower.iter().map(|(h, _)| h).sum::<f32>() + 4.0;
+        y = side_common_top(y, lower_h, self.side_list().h(), 0.0);
+        out.push((row(y, DIVIDER_H), Slot::Item(Side::CommonHead)));
+        y += DIVIDER_H;
+        for (h, s) in lower {
+            out.push((row(y, h), Slot::Item(s)));
+            y += h;
         }
         (out, y + 4.0)
+    }
+
+    /// 화면 y가 구분선보다 위인가. 작업 공간 패널이 아니면 None
+    fn side_above_divider(&self, y: f32) -> Option<bool> {
+        let head = self.side_item_rect(Side::CommonHead)?;
+        Some(y < (head.t + head.b) / 2.0)
     }
 
     /// 목록 좌표를 화면 좌표로 옮기는 양 (패널 왼쪽, 목록 위에서 스크롤만큼 뺀 것)
@@ -423,15 +397,14 @@ impl App {
         Some(rename_box(r, r.l + LABEL_L))
     }
 
-    /// 끄는 위치 y가 이 공간에 고정한 쪽(true, '모든 공간' 이름 줄보다 위)인지 '모든 공간' 쪽(false)인지. 목록 밖이면 None
+    /// 끄는 위치 y가 이 공간에 고정한 쪽(true)인지 '모든 공간' 쪽(false)인지: 구분선의 어느 쪽인가로 가른다. 목록 밖이면 None
     pub(super) fn side_drop_to_pins(&self, y: f32) -> Option<bool> {
         let list = self.side_list();
         if y < list.t || y > list.b {
             return None;
         }
-        let (slots, _) = self.side_slots();
-        let head = slots.iter().find(|(_, s)| matches!(s, Slot::Item(Side::CommonHead))).map(|(r, _)| self.side_at(*r))?;
-        Some(y < head.t)
+        // 고정한 것이 위(기본)면 구분선 위가 고정한 쪽, '모든 공간'이 위면 그 반대
+        Some(self.side_above_divider(y)? != self.look.side_common_first)
     }
 
     // ---------- 열고 닫기 ----------
@@ -635,14 +608,6 @@ impl App {
             return Hit::WsSwitch;
         }
         if self.side_list().contains(x, y) {
-            // 작은 단추는 '모든 공간' 줄 위에 놓여 있으니 먼저 본다
-            if self.side_minis_shown {
-                for (i, s) in self.side_minis().iter().enumerate() {
-                    if self.side_mini_rect(i).is_some_and(|r| r.contains(x, y)) {
-                        return Hit::Side(*s);
-                    }
-                }
-            }
             let (slots, _) = self.side_slots();
             for (r, Slot::Item(side)) in slots {
                 if self.side_at(r).contains(x, y) {
@@ -653,13 +618,12 @@ impl App {
         Hit::SidePanel
     }
 
-    /// 끌어 놓기 대상: '모든 공간' 구역이면 즐겨찾기에 넣기(FavEmpty), 그 위쪽이면 이 공간에 고정(PinEmpty)
+    /// 끌어 놓기 대상: 구분선에서 '모든 공간' 쪽이면 즐겨찾기에 넣기(FavEmpty), 고정한 쪽이면 이 공간에 고정(PinEmpty)
     pub(super) fn side_drop_at(&self, x: f32, y: f32) -> Option<Side> {
         if self.side_panel() != Some(Panel::Main) || !self.side_panel_rect().is_some_and(|r| r.contains(x, y)) {
             return None;
         }
-        let head = self.side_item_rect(Side::CommonHead)?;
-        Some(if y >= head.t { Side::FavEmpty } else { Side::PinEmpty })
+        Some(if self.side_above_divider(y)? != self.look.side_common_first { Side::PinEmpty } else { Side::FavEmpty })
     }
 
     /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 설정에서 고른 사용자 폴더, 그다음 드라이브 (지금 없는 드라이브는 빠진다) (#96)
@@ -737,21 +701,11 @@ impl App {
     }
 
     pub(super) fn side_mouse_down(&mut self, s: Side, y: f32, dbl: bool) {
-        // 즐겨찾기 줄 밖의 두 번째 누름(두 번 클릭)은 무시한다: 첫 누름에서 이미 했다 (새 그룹이 두 개 생기지 않게)
+        // 즐겨찾기 줄 밖의 두 번째 누름(두 번 클릭)은 무시한다: 첫 누름에서 이미 했다
         if dbl && !matches!(s, Side::Fav(_)) {
             return;
         }
         match s {
-            Side::FavAdd => self.add_favorite(),
-            Side::FavNewGroup => {
-                self.add_fav_group();
-            }
-            Side::FavSort => {
-                if let Some(r) = self.side_item_rect(Side::FavSort) {
-                    let pt = self.to_screen(r.l, r.b + 2.0);
-                    self.pending.push(Deferred::FavSortMenu { pt });
-                }
-            }
             Side::Fav(row) => self.fav_mouse_down(row, y, dbl),
             Side::FavEmpty | Side::PinEmpty | Side::CommonHead => {}
             Side::Pin(i) => self.pin_mouse_down(i, y),
@@ -761,9 +715,6 @@ impl App {
 
     /// 그 줄·단추의 화면 자리
     pub(super) fn side_item_rect(&self, s: Side) -> Option<R> {
-        if let Some(i) = self.side_minis().iter().position(|m| *m == s) {
-            return self.side_mini_rect(i);
-        }
         let (slots, _) = self.side_slots();
         slots.into_iter().find(|(_, x)| matches!(x, Slot::Item(v) if *v == s)).map(|(r, _)| self.side_at(r))
     }
@@ -788,9 +739,6 @@ impl App {
     /// 마우스를 올려 두면 보여 줄 말풍선 (자리, 글자)
     pub(super) fn side_tip(&self, s: Side) -> Option<(R, String)> {
         let text = match s {
-            Side::FavAdd => "고른 항목이나 지금 폴더를 모든 공간에 넣기".to_string(),
-            Side::FavSort => "정렬".to_string(),
-            Side::FavNewGroup => "새 그룹".to_string(),
             Side::Fav(Row::Item { group, index }) => self.favs.item(group, index)?.path.clone(),
             Side::Pin(i) => self.pins().get(i)?.path.clone(),
             // 드라이브는 남은·전체 용량도
@@ -806,12 +754,7 @@ impl App {
         (r.b > list.t && r.t < list.b).then_some((r, text))
     }
 
-    // ---------- 마우스를 올릴 때만 보이는 단추·여는 움직임 ----------
-
-    /// 작은 단추(머리 줄의 핀, '모든 공간' 줄의 추가·정렬·새 그룹)를 보일지: 마우스가 패널 위에 있거나 키보드가 즐겨찾기에 있을 때만
-    fn side_hot(&self) -> bool {
-        self.fav_focus || matches!(self.hover, Hit::Side(_) | Hit::SidePin | Hit::SidePanel)
-    }
+    // ---------- 여는 움직임 ----------
 
     /// 패널이 새로 열렸다: 막대 쪽에서 펼쳐지게 한다 (검색 패널은 입력 상자가 함께 움직이지 못해 바로 연다)
     fn start_side_anim(&mut self) {
@@ -945,7 +888,6 @@ impl App {
     }
 
     pub(super) fn paint_sidebar(&mut self) {
-        self.side_minis_shown = false;
         match (self.side_open_progress(), self.side_panel_rect()) {
             (Some(f), Some(_)) => {
                 // 레일 쪽 가장자리에서 밀려 나온다 (레일 위로는 그리지 않는다)
@@ -1045,10 +987,6 @@ impl App {
         let switch = self.drop_switch();
         let space_rename_box = self.workspace_rename_rect();
         let name = self.workspaces.current_name().unwrap_or_default().to_string();
-        // 작은 단추는 마우스가 패널 위에 있거나 키보드가 즐겨찾기에 있을 때만
-        let hot = self.side_hot();
-        self.side_minis_shown = hot;
-        let minis: Vec<(Side, R)> = if hot { self.side_minis().iter().enumerate().filter_map(|(i, s)| self.side_mini_rect(i).map(|r| (*s, r))).collect() } else { Vec::new() };
         let App { gfx: g, favs, places, .. } = self;
 
         // 패널 바탕: 떠 있으면 그림자 달린 카드, 고정이면 창 바탕 그대로
@@ -1136,22 +1074,13 @@ impl App {
                     g.text("이 공간에 고정한 곳이 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
                     g.text(&how, R::new(l, r.t + SP_XS + 16.0, w, r.t + SP_XS + 32.0), Font::Small, t.faint);
                 }
-                // '모든 공간': 위쪽과 가르는 가는 선과 구역 이름. 작은 단추는 마우스가 패널 위에 있을 때만
+                // 두 묶음을 가르는 가는 선 (이름은 적지 않는다)
                 Side::CommonHead => {
-                    let ly = r.t - COMMON_GAP / 2.0;
-                    g.fill(R::new(r.l + ROW_PAD, ly - 0.5, r.r - SP_HAIR, ly + 0.5), t.border);
-                    g.text("모든 공간", R::new(r.l + ROW_PAD, r.t, r.r - SP_S, r.b), Font::Label, t.faint);
-                    for (m, mr) in &minis {
-                        let glyph = match m {
-                            Side::FavSort => G_SORT,
-                            Side::FavNewGroup => G_NEW_GROUP,
-                            _ => G_ADD,
-                        };
-                        mini_btn(g, *mr, glyph, hover == Hit::Side(*m));
-                    }
+                    let ly = r.t + SP_S;
+                    g.fill(R::new(r.l + ROW_PAD, ly, r.r - SP_HAIR, ly + 1.0), t.border);
                 }
-                // 작은 단추는 '모든 공간' 줄에서 그렸다. FavEmpty는 끌어 놓을 때만 쓴다
-                Side::FavAdd | Side::FavSort | Side::FavNewGroup | Side::FavEmpty => {}
+                // FavEmpty는 끌어 놓을 때만 쓴다
+                Side::FavEmpty => {}
                 Side::Fav(row) => {
                     let fg = t.text;
                     let lx = r.l + label_x(row);

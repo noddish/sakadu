@@ -42,15 +42,41 @@ impl App {
         self.w - 3.0 * CAPTION_BTN_W
     }
 
-    /// 왼쪽 위 앱 아이콘: 레일 아이콘과 같은 세로줄, 도구 막대 단추와 같은 높이
+    /// 왼쪽 위 앱 아이콘: 레일 아이콘과 같은 세로줄, 도구 막대 단추와 같은 높이.
+    /// 설정 단추다 (#125): 레일을 어디에 두든, 작업 공간을 드롭박스로 보이든 늘 이 자리에 있다. 누르면 설정을 여닫고, 오른쪽 단추는 창 메뉴
     pub(super) fn app_icon_rect(&self) -> R {
         let (cx, cy) = (BAR_W / 2.0, WORKBAR_H / 2.0);
         R::new(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0)
     }
 
+    /// 앱 아이콘(설정 단추)의 누르는 자리: 그림보다 사방으로 4 넓다
+    pub(super) fn settings_button(&self) -> R {
+        self.app_icon_rect().inset(-4.0, -4.0)
+    }
+
+    /// 앱 아이콘 위인가. 명령 메뉴나 보기 메뉴가 떠 있으면 그 밖을 누른 것으로 본다 (메뉴만 닫힌다)
+    pub(super) fn on_settings_button(&self, x: f32, y: f32) -> bool {
+        self.view_menu.is_none() && self.cmd.is_none() && self.settings_button().contains(x, y)
+    }
+
+    /// 앱 아이콘을 오른쪽 단추로: 창 메뉴 (복원·이동·크기·닫기)를 아이콘 아래에 연다.
+    /// 메뉴를 접으려고 다시 누른 것이면 또 열지 않는다
+    pub(super) fn open_window_menu(&mut self) {
+        if self.window_menu_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350)) {
+            return;
+        }
+        let r = self.app_icon_rect();
+        let pt = self.to_screen(r.l, r.b + 6.0);
+        self.pending.push(Deferred::WindowMenu { pt });
+    }
+
     pub(super) fn paint_app_icon(&mut self) {
-        let (r, c) = (self.app_icon_rect(), self.theme.text);
-        self.gfx.app_icon(r, c);
+        let (r, t) = (self.app_icon_rect(), self.theme);
+        // 누를 수 있는 것임을 알 수 있게: 올리면 도구 막대 단추와 같은 옅은 판
+        if self.hover == Hit::SettingsButton {
+            self.gfx.fill_round(self.settings_button(), R_CTRL, sidebar::hover_fill(&t));
+        }
+        self.gfx.app_icon(r, t.text);
     }
 
     fn caption_rect(&self, b: CaptionButton) -> R {
@@ -91,11 +117,8 @@ impl App {
         if y >= WORKBAR_H {
             return None;
         }
-        // 앱 아이콘은 창 메뉴 자리다. 누르면 창 메뉴만 연다 (on_nc_mouse): Windows 기본 처리에 맡기면 두 번 누르거나
-        // 메뉴를 접으려고 다시 눌렀을 때 창이 닫힌다
-        if self.view_menu.is_none() && self.cmd.is_none() && self.app_icon_rect().inset(-4.0, -4.0).contains(x, y) {
-            return Some(HTSYSMENU);
-        }
+        // 앱 아이콘은 설정 단추다: 창의 것(HTCLIENT)으로 두어 누름·올림을 직접 받는다 (hit의 SettingsButton).
+        // 창 메뉴 자리(HTSYSMENU)라고 알리면 Windows가 두 번 누를 때 창을 닫는다
         // 팝업이 열려 있으면 빈 곳을 눌러 닫을 수 있게 그대로 둔다
         if self.view_menu.is_some() {
             return None;
@@ -137,19 +160,6 @@ impl App {
                 self.caption_pressed = None;
                 self.invalidate();
                 None
-            }
-            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp.0 as u32 == HTSYSMENU => {
-                // 방금 닫힌 메뉴를 접은 누름이면 다시 열지 않는다. 두 번 누름의 둘째도 여기로 와서 아무 일도 하지 않는다
-                let just_closed = self.window_menu_closed.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(350));
-                if msg == WM_NCLBUTTONDOWN && !just_closed {
-                    let (s, r) = (self.scale(), self.app_icon_rect());
-                    let mut pt = POINT { x: (r.l * s) as i32, y: ((r.b + 6.0) * s) as i32 };
-                    unsafe {
-                        let _ = ClientToScreen(self.hwnd, &mut pt);
-                    }
-                    self.pending.push(Deferred::WindowMenu { pt });
-                }
-                Some(LRESULT(0))
             }
             WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
                 // 도구 막대의 빈 곳(창을 끄는 자리)을 눌러도 검색 칸 밖을 누른 것이다: 검색을 닫는다

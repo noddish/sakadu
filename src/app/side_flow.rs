@@ -33,7 +33,7 @@ pub(super) fn flow_kind(s: Side) -> FlowKind {
         Side::PinEmpty => FlowKind::PinHint,
         Side::Fav(row) => FlowKind::Fav(row),
         Side::Computer | Side::Place(_) => FlowKind::FavAnchor,
-        Side::CommonHead | Side::FavNewGroup | Side::FavSort | Side::FavAdd | Side::FavEmpty => FlowKind::Other,
+        Side::CommonHead | Side::FavEmpty => FlowKind::Other,
     }
 }
 
@@ -61,7 +61,7 @@ impl App {
     pub(super) fn side_drop_plan(&self, slots: &[(R, Slot)]) -> Option<DropPlan> {
         let (dragged, y, grab) = self.side_dragged()?;
         let card_t = self.side_list_y(y) - grab;
-        // '모든 공간' 이름 줄보다 위면 고정한 쪽 (목록 밖이면 끄는 줄이 있던 쪽)
+        // 구분선보다 위면 고정한 쪽 (목록 밖이면 끄는 줄이 있던 쪽)
         let p = drop_plan(&flow_slots(slots), flow_kind(dragged), card_t, SIDE_ROW_H, self.side_drop_to_pins(y), &self.favs);
         Some(DropPlan { to: p.to, dragged, card_t: p.card_t, card_h: p.card_h, targets: p.targets, gap_t: p.gap_t, gap_group: p.gap_group })
     }

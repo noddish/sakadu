@@ -12,10 +12,11 @@ impl App {
         RailSide::from_key(&self.look.rail)
     }
 
-    /// 작업 공간 레일의 자리: 띠, 공간 아이콘, 새 공간(+), 끝의 설정. 도구 막대 아래에서 시작한다 (그 위는 앱 아이콘 자리다)
+    /// 작업 공간 레일의 자리: 띠, 공간 아이콘, 새 공간(+). 도구 막대 아래에서 시작한다 (그 위는 앱 아이콘 = 설정 단추 자리다).
+    /// 레일 끝의 설정 단추는 두지 않는다 (#125): 레일을 옮기면 자리가 바뀌던 것을 앱 아이콘 한곳으로 모았다
     pub(super) fn rail(&self) -> RailGeom {
         let side = self.rail_side();
-        rail_geom(side.strip(self.below_toolbar()), side, self.workspaces.list.len(), self.workspaces.current.unwrap_or(0), true)
+        rail_geom(side.strip(self.below_toolbar()), side, self.workspaces.list.len(), self.workspaces.current.unwrap_or(0), false)
     }
 
     /// 레일의 공간 아이콘을 눌렀다: 지금 공간이면 패널을 여닫고, 다른 공간이면 그 공간으로 바꾼다
@@ -33,12 +34,11 @@ impl App {
         m.rect.contains(x, y).then(|| match m.hit(x, y) {
             RailHover::Space(i) => Hit::Rail(i),
             RailHover::Add => Hit::RailAdd,
-            RailHover::Settings => Hit::SettingsButton,
-            RailHover::None => Hit::None,
+            RailHover::Settings | RailHover::None => Hit::None,
         })
     }
 
-    /// 작업 공간 레일: 공간 아이콘(지금 공간은 공간 색으로 채운다. 고른 그림이 있으면 그 그림), 새 공간(+), 끝의 설정
+    /// 작업 공간 레일: 공간 아이콘(지금 공간은 공간 색으로 채운다. 고른 그림이 있으면 그 그림), 새 공간(+)
     pub(super) fn paint_rail_strip(&mut self) {
         let t = self.theme;
         // 끄는 동안 빈자리를 만들고 자리가 바뀐 아이콘은 미끄러져 간다. 끄는 아이콘은 따로 떠서 그린다 (strip_drag.rs)
@@ -77,7 +77,6 @@ impl App {
         let hover = match self.hover {
             Hit::Rail(i) => RailHover::Space(i),
             Hit::RailAdd => RailHover::Add,
-            Hit::SettingsButton => RailHover::Settings,
             _ => RailHover::None,
         };
         // 파일을 끌어 지금 공간 아이콘 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다

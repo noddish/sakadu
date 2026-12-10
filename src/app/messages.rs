@@ -528,6 +528,13 @@ impl App {
             self.settings_click(h, x, y);
             return;
         }
+        // 앱 아이콘(설정 단추): 설정을 여닫는다. 두 번 누름의 둘째는 무시한다 (연 것을 바로 닫지 않게)
+        if hit == Hit::SettingsButton {
+            if !dbl {
+                if self.settings.is_some() { self.close_settings() } else { self.open_settings(settings_ui::Page::General) }
+            }
+            return;
+        }
         // 사이드바 단추·드라이브·폴더 줄의 두 번째 누름(두 번 클릭)은 아무것도 하지 않는다.
         // 첫 누름이 시작한 일(새 그룹·추가 뒤 이름 입력 등)을 끝내 버리지 않게
         if dbl && matches!(hit, Hit::Side(s) if !matches!(s, Side::Fav(_))) {
@@ -594,7 +601,7 @@ impl App {
             Hit::CardClose => self.close_card(),
             Hit::PreviewPin => self.toggle_preview_pin(),
             Hit::PreviewOpen => self.preview_open(),
-            Hit::SettingsButton => self.toggle_settings(settings_ui::Page::General),
+            Hit::SettingsButton => {}
             // 떼면 누른 것, 끌면 순서 바꾸기 (release_press)
             Hit::Rail(i) => capture(self, Drag::RailPress { index: i, x, y }),
             Hit::RailAdd => self.new_workspace(),
@@ -844,6 +851,11 @@ impl App {
     }
 
     pub(super) fn on_rbutton_up(&mut self, x: f32, y: f32) -> bool {
+        // 앱 아이콘을 오른쪽 단추로: 창 메뉴 (설정 창이 열려 있어도)
+        if self.hit(x, y) == Hit::SettingsButton {
+            self.open_window_menu();
+            return true;
+        }
         if self.settings.is_some() || self.cmd.is_some() {
             return true;
         }
