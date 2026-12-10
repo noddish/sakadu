@@ -44,6 +44,8 @@ struct WorkspaceDesk {
     var setIcon: (Int, String) -> String? = { _, _ in nil }
     /// i번 공간을 기본 그림으로
     var resetIcon: (Int) -> Bool = { _ in false }
+    /// i번 공간의 아이콘을 기본 아이콘(그 이름)으로
+    var setBuiltin: (Int, String) -> Bool = { _, _ in false }
     /// 아이콘으로 쓸 그림을 고르게 한다 (맥의 열기 창). 그만두면 nil
     var pickIcon: @MainActor () -> String? = WorkspaceDesk.openPanel
 
@@ -142,6 +144,14 @@ struct WorkspaceDesk {
     func setIcon(_ i: Int, from path: String) {
         iconError = desk.setIcon(i, path)
         refreshSpaces()
+    }
+
+    /// 기본 아이콘 가운데 하나를 고른다 (넣지 못한 그림의 알림은 지운다)
+    func setBuiltin(_ i: Int, _ id: String) {
+        if desk.setBuiltin(i, id) {
+            iconError = nil
+            refreshSpaces()
+        }
     }
 
     func resetIcon(_ i: Int) {
@@ -320,8 +330,20 @@ extension SettingsView {
                             }
                         }
                         Divider()
+                        Menu("아이콘") {
+                            ForEach(WorkspaceStore.builtinIcons, id: \.id) { icon in
+                                if icon.groupStart { Divider() }
+                                Toggle(isOn: Binding(get: { space.builtin == icon.id }, set: { _ in model.setBuiltin(i, icon.id) })) {
+                                    Label {
+                                        Text(icon.name)
+                                    } icon: {
+                                        Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 14, builtin: icon.id))
+                                    }
+                                }
+                            }
+                        }
                         Button("그림 고르기…") { model.pickIcon(i) }
-                        Button("기본 그림으로") { model.resetIcon(i) }.disabled(space.icon == nil)
+                        Button("기본 그림으로") { model.resetIcon(i) }.disabled(space.icon == nil && space.builtin == nil)
                     } label: {
                         Image(nsImage: WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16, icon: space.icon, builtin: space.builtin))
                     }

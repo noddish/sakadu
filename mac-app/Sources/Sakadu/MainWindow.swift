@@ -732,6 +732,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         return nil
     }
 
+    /// i번 공간의 아이콘을 기본 아이콘(공용 코드의 목록에 있는 이름)으로 바꾸고 저장한다. 바뀌었으면 true
+    @discardableResult
+    func setWorkspaceBuiltinIcon(_ i: Int, _ id: String) -> Bool {
+        guard store.setBuiltinIcon(i, id) else { return false }
+        syncWorkspaces()
+        saveNow()
+        return true
+    }
+
     /// i번 공간을 기본 그림으로 되돌리고 저장한다. 바뀌었으면 true
     @discardableResult
     func resetWorkspaceIcon(_ i: Int) -> Bool {
@@ -752,7 +761,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                       setColor: { [weak self] i, c in self?.setWorkspaceColor(i, c) ?? false },
                       move: { [weak self] a, b in self?.moveWorkspace(a, to: b) ?? false },
                       setIcon: { [weak self] i, p in self.map { $0.setWorkspaceIcon(i, from: p) } ?? "아이콘을 바꾸지 못했어요." },
-                      resetIcon: { [weak self] i in self?.resetWorkspaceIcon(i) ?? false })
+                      resetIcon: { [weak self] i in self?.resetWorkspaceIcon(i) ?? false },
+                      setBuiltin: { [weak self] i, id in self?.setWorkspaceBuiltinIcon(i, id) ?? false })
     }
 
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──

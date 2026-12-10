@@ -185,6 +185,8 @@ final class SidebarViewController: NSViewController {
     var debugDiskDetails: [String] { sections.flatMap { $0.rows.compactMap(\.detail) } }
 
     /// 시험용: 구역 이름과 줄 이름들
+    /// 확인용: 작업 공간 단추가 그리는 기본 아이콘의 이름
+    var debugSwitcherBuiltin: String? { switcher.builtin }
     var debugTitles: [String] { sections.flatMap { [$0.title] + $0.rows.map(\.title) } }
 
     /// 시험용: 줄마다 (윗줄 끝과 이 줄 시작 사이 틈, 구역 머리인가)
