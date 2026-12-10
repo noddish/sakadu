@@ -119,7 +119,7 @@ impl App {
                     tabs: p.tabs.iter().map(|t| t.loc.to_session()).collect(),
                     active: p.active,
                     cols: p.cols,
-                    sort_key: p.sort.key.to_u8(),
+                    sort_key: p.sort.code(),
                     sort_desc: p.sort.desc,
                     view: p.view.code(),
                 })
@@ -396,7 +396,7 @@ impl App {
             pane.active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
             pane.tabs = tabs;
             if let Some(p) = ps {
-                pane.sort = Arrange { key: OrderKey::from_u8(p.sort_key), desc: p.sort_desc };
+                pane.sort = Arrange::from_code(p.sort_key, p.sort_desc);
                 pane.cols = p.cols.map(|c| c.clamp(60.0, 400.0));
                 pane.view = ViewMode::from_code(p.view);
             }
@@ -674,7 +674,9 @@ fn release_listing(tab: &mut Tab) {
     if tab.restore.is_none() {
         tab.restore = Some(tab.snapshot());
     }
+    // 메모리까지 놓는다 (clear는 자리를 쥐고 있다)
     tab.entries = Vec::new();
     tab.view = Vec::new();
+    tab.sections = Vec::new();
     tab.state = LoadState::Loading;
 }

@@ -3,6 +3,7 @@
 //! 아이콘·썸네일·유형 이름처럼 OS마다 다른 것만 `EntryArt`로 받는다
 
 use super::glyph::*;
+use super::sections::Sectioned;
 use super::start::{drive_used, paint_gauge};
 use super::toolbar::draw_view_icon;
 use super::*;
@@ -451,7 +452,22 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 
     // 행·칸: 보이는 부분만 그린다
     gfx.clip(g.list);
-    let grid = Grid::of(dl, s.view);
+    let sections = tab.shown_sections();
+    let grid = Sectioned::new(Grid::of(dl, s.view), sections);
+    // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선
+    for k in grid.visible_headers(dl, tab.scroll) {
+        let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
+        let tr = R::new(h.l + SP_S, h.t + SP_XS, h.r, h.b);
+        gfx.text(&section.label, tr, Font::Strong, t.text);
+        let lw = gfx.measure(&section.label, Font::Strong);
+        let count = section.len.to_string();
+        gfx.text(&count, R::new(tr.l + lw + SP_S, tr.t, h.r, h.b), Font::Normal, t.faint);
+        let line_l = tr.l + lw + SP_S + gfx.measure(&count, Font::Normal) + SP_M;
+        let mid = (tr.t + h.b) / 2.0;
+        if line_l < h.r {
+            gfx.fill(R::new(line_l, mid - 0.5, h.r, mid + 0.5), t.border);
+        }
+    }
     // 여러 개를 골랐으면 그중 포커스가 어느 것인지도 보인다
     let many_selected = tab.selection_stats().0 > 1;
     for vi in grid.visible(dl, tab.scroll, tab.view.len()) {
@@ -541,7 +557,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if e.top {
             draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
             // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다)
-            if tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
+            if !grid.grouped() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
                 gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
             }
         }

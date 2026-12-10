@@ -231,9 +231,36 @@ fn picked_sort(sort: Arrange, id: u32) -> Option<Arrange> {
         ID_SORT_DESC => Some(Arrange { desc: true, ..sort }),
         _ => {
             let key = OrderKey::ALL.into_iter().find(|k| ID_SORT_KEY + k.to_u8() as u32 == id)?;
-            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc() } })
+            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc(), ..sort } })
         }
     }
+}
+
+/// 빈 곳 메뉴의 '분류 방법' 줄들: 없음 | 기준들. 지금 값에 체크
+fn group_lines(sort: Arrange) -> Vec<shell::CustomLine<'static>> {
+    use shell::CustomLine;
+    let line = |k: GroupKey| CustomLine::Item(ID_GROUP_KEY + k.to_u8() as u32, group_key_line(k), k == sort.group);
+    let mut lines = vec![line(GroupKey::None), CustomLine::Sep];
+    lines.extend(GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).map(line));
+    lines
+}
+
+/// '분류 방법' 안의 줄 글: 이름(GroupKey::label)에 그 줄을 고르는 글자를 붙인 것 (정렬 기준과 같은 글자)
+fn group_key_line(key: GroupKey) -> &'static str {
+    match key {
+        GroupKey::None => "없음(&X)",
+        GroupKey::Name => "이름(&N)",
+        GroupKey::Modified => "수정한 날짜(&M)",
+        GroupKey::Type => "유형(&T)",
+        GroupKey::Size => "크기(&S)",
+        GroupKey::Created => "만든 날짜(&C)",
+    }
+}
+
+/// '분류 방법'에서 고른 줄대로 바꾼 정렬 (묶음만 바뀐다). 분류 줄이 아니면 None
+fn picked_group(sort: Arrange, id: u32) -> Option<Arrange> {
+    let group = GroupKey::ALL.into_iter().find(|k| ID_GROUP_KEY + k.to_u8() as u32 == id)?;
+    Some(Arrange { group, ..sort })
 }
 
 /// 메뉴를 만들 때의 칸 상태: 사카두가 넣는 줄의 체크와 글이 여기서 나온다. 띄울 때와 다르면 미리 만든 메뉴를 버린다
@@ -270,6 +297,7 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     };
     if let Some(sort) = state.sort.filter(|_| paths.is_empty()) {
         custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
+        custom.push(Custom::Sub(ID_GROUP_MENU, "분류 방법(&G)", group_lines(sort)));
     }
     match state.top {
         Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
@@ -334,10 +362,11 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         with_app(|a| a.pin_top(pane, &paths, picked.id == ID_TOP_ON));
         return;
     }
-    // '정렬 기준'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)
-    if picked.id >= ID_SORT_KEY && picked.id <= ID_SORT_DESC {
+    // '정렬 기준'·'분류 방법'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)
+    if (picked.id >= ID_SORT_KEY && picked.id <= ID_SORT_DESC) || (picked.id >= ID_GROUP_KEY && picked.id < ID_GROUP_KEY + 16) {
         with_app(|a| {
-            if let Some(sort) = picked_sort(a.panes[pane].sort, picked.id) {
+            let now = a.panes[pane].sort;
+            if let Some(sort) = picked_sort(now, picked.id).or_else(|| picked_group(now, picked.id)) {
                 a.set_sort(pane, sort);
                 a.save_session();
                 a.invalidate();
@@ -384,9 +413,33 @@ mod sort_menu_tests {
     /// 정렬 기준 줄: 기준 다섯과 방향 둘, 지금 것에만 체크. 기준을 고르면 그 기준의 처음 방향, 지금 기준을 다시 고르면 그대로,
     /// 방향을 고르면 방향만 바뀐다. 다른 줄의 번호는 정렬이 아니다
     #[test]
+    fn group_lines_show_and_pick_the_group() {
+        use shell::CustomLine;
+        let now = Arrange { key: OrderKey::Size, desc: true, group: GroupKey::Modified };
+        let lines = group_lines(now);
+        let checked: Vec<&str> = lines.iter().filter_map(|l| if let CustomLine::Item(_, label, true) = l { Some(*label) } else { None }).collect();
+        assert_eq!(checked, ["수정한 날짜(&M)"]);
+        assert!(matches!(lines[0], CustomLine::Item(_, "없음(&X)", false)) && matches!(lines[1], CustomLine::Sep));
+        assert_eq!(lines.len(), GroupKey::ALL.len() + 1);
+        // 줄 글은 이름에 글자를 붙인 것이고 글자가 겹치지 않는다
+        let mut keys: Vec<char> = GroupKey::ALL.iter().map(|k| crate::popup::key_of(group_key_line(*k)).unwrap()).collect();
+        assert!(GroupKey::ALL.iter().all(|k| group_key_line(*k).starts_with(k.label())));
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), GroupKey::ALL.len());
+        // 고르면 묶음만 바뀐다. 다른 줄은 아니다
+        let id = |k: GroupKey| ID_GROUP_KEY + k.to_u8() as u32;
+        assert_eq!(picked_group(now, id(GroupKey::Type)), Some(Arrange { group: GroupKey::Type, ..now }));
+        assert_eq!(picked_group(now, id(GroupKey::None)), Some(Arrange { group: GroupKey::None, ..now }));
+        assert_eq!(picked_group(now, ID_SORT_ASC), None);
+        assert_eq!(picked_group(now, ID_GROUP_MENU), None);
+        assert_eq!(picked_sort(now, id(GroupKey::Type)), None, "the two submenus do not share ids");
+    }
+
+    #[test]
     fn sort_lines_show_and_pick_the_arrangement() {
         use shell::CustomLine;
-        let now = Arrange { key: OrderKey::Type, desc: false };
+        let now = Arrange { key: OrderKey::Type, desc: false, ..Default::default() };
         let checked: Vec<&str> = sort_lines(now)
             .iter()
             .filter_map(|l| match l {
@@ -409,14 +462,18 @@ mod sort_menu_tests {
         assert_eq!(keys.len(), n, "{keys:?}");
         assert_eq!(sort_lines(now).len(), OrderKey::ALL.len() + 3);
         let id = |k: OrderKey| ID_SORT_KEY + k.to_u8() as u32;
-        assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true }));
-        assert_eq!(picked_sort(now, id(OrderKey::Name)), Some(Arrange { key: OrderKey::Name, desc: false }));
-        let down = Arrange { key: OrderKey::Type, desc: true };
+        assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true, ..Default::default() }));
+        assert_eq!(picked_sort(now, id(OrderKey::Name)), Some(Arrange { key: OrderKey::Name, desc: false, ..Default::default() }));
+        let down = Arrange { key: OrderKey::Type, desc: true, ..Default::default() };
         assert_eq!(picked_sort(now, ID_SORT_DESC), Some(down));
         assert_eq!(picked_sort(down, id(OrderKey::Type)), Some(down), "picking the current key keeps the direction");
         assert_eq!(picked_sort(down, ID_SORT_ASC), Some(now));
         assert_eq!(picked_sort(now, ID_ADD_FAV), None);
         assert_eq!(picked_sort(now, ID_SORT_MENU), None);
+        // 기준·방향을 바꿔도 분류는 그대로
+        let grouped = Arrange { group: GroupKey::Size, ..now };
+        assert_eq!(picked_sort(grouped, id(OrderKey::Created)).map(|a| a.group), Some(GroupKey::Size));
+        assert_eq!(picked_sort(grouped, ID_SORT_DESC).map(|a| a.group), Some(GroupKey::Size));
         // 모든 줄 번호는 고를 수 있는 범위 안이고 서로 다르다
         assert!(OrderKey::ALL.iter().all(|k| id(*k) < ID_SORT_ASC && id(*k) > ID_SORT_MENU));
     }

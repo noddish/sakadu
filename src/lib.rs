@@ -9,6 +9,7 @@ pub mod draw;
 pub mod errtext;
 pub mod favorites;
 pub mod fileops;
+pub mod group;
 pub mod hangul;
 pub mod index;
 pub mod keys;

@@ -7,8 +7,9 @@ impl App {
 
     /// (목록 자리, 칸 배치). 자세히 보기를 옆으로 넘길 때 배치는 넓은 자리(dlist)에 놓이고, 목록 자리는 칸 안 그대로다
     /// (세로 스크롤·막대·보이는 범위는 목록 자리로 잰다)
-    pub(super) fn grid(&self, p: usize) -> Option<(R, Grid)> {
-        self.list_rect(p).map(|l| (l, Grid::of(self.dlist(p, l), self.panes[p].view)))
+    /// 분류 방법을 켠 탭이면 묶음 머리글만큼 자리가 밀린다 (ui::sections)
+    pub(super) fn grid(&self, p: usize) -> Option<(R, Sectioned)> {
+        self.list_rect(p).map(|l| (l, Sectioned::new(Grid::of(self.dlist(p, l), self.panes[p].view), self.panes[p].tab().shown_sections())))
     }
 
     /// 칸 p의 자세히 보기 열·줄을 놓을 자리: 좁은 칸에서 열을 숨기지 않으면(설정) 내용 폭만큼 넓은 자리를 넘긴 만큼 민 것.
@@ -90,7 +91,7 @@ impl App {
         let tab = self.panes[p].tab_mut();
         // 스크롤 0 기준 위치 (스크롤 방향으로)
         let it = grid.item(tab.cursor, 0.0);
-        let (top, bottom) = if grid.horiz { (it.l - list.l, it.r - list.l + 4.0) } else { (it.t - list.t, it.b - list.t) };
+        let (top, bottom) = if grid.horiz { (it.l - list.l, it.r - list.l + 4.0) } else { (it.t - list.t - grid.lead(tab.cursor), it.b - list.t) };
         let page = grid.page(list);
         if top < tab.scroll {
             tab.scroll = top;
