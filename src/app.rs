@@ -46,6 +46,8 @@ mod side_flow;
 mod strip_drag;
 mod start;
 mod workspace_ui;
+mod ws_rail;
+mod ws_drop;
 mod commands;
 mod layout;
 mod load;
@@ -163,6 +165,10 @@ enum Hit {
     Rail(usize),
     /// 레일의 새 공간(+)
     RailAdd,
+    /// 드롭박스형: 패널 머리의 작업 공간 단추 (누르면 작업 공간 메뉴)
+    WsSwitch,
+    /// 드롭박스형: 사이드바를 접었을 때 도구 막대 왼쪽에 남는 지금 공간 단추 (누르면 패널을 여닫는다)
+    WsCompact,
     /// 패널 머리의 핀 (고정·풀기)
     SidePin,
     /// 패널 안의 빈 곳 (떠 있는 패널 아래 칸을 누르지 않게)
@@ -320,6 +326,8 @@ pub enum Deferred {
     PinMenu { index: usize, pt: POINT },
     /// 레일의 작업 공간 아이콘 메뉴 (바꾸기·이름·색·지우기)
     RailMenu { index: usize, pt: POINT },
+    /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
+    WsDropMenu { pt: POINT },
     DragOut(Vec<String>),
     /// pane: 복사·잘라내기 결과를 알릴 칸
     Verb { paths: Vec<String>, verb: &'static str, pane: usize },

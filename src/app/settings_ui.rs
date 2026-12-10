@@ -5,6 +5,7 @@ use super::*;
 use crate::keys::{ACTIONS, Action, Combo, Keymap};
 use crate::theme::ACCENTS;
 use sakadu::ui::rail::RailSide;
+use sakadu::ui::ws_switch::WsView;
 
 const SIDE_W: f32 = 220.0;
 /// 창이 좁으면(크기 150% 등) 분류를 아이콘만으로 줄인다
@@ -30,6 +31,8 @@ const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full",
 /// 좁은 칸에서 자세히 보기의 열: 가로 스크롤(켜짐) 또는 열 숨기기
 const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 숨기기")];
 /// 작업 공간 아이콘 모음(레일)을 두는 변
+/// 작업 공간 표시 방식 (화면 설정의 '작업 공간 표시')
+const WS_VIEWS: [(WsView, &str); 2] = [(WsView::Rail, "아이콘 나열"), (WsView::Dropdown, "드롭박스")];
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 const G_GEAR: u16 = 0xE713;
 const G_COLOR: u16 = 0xE790;
@@ -77,6 +80,7 @@ pub enum Ctl {
     Text,
     Dates,
     WideCols,
+    WsView,
     Rail,
     Service,
     Global,
@@ -313,13 +317,15 @@ impl App {
                 let font = if self.look.font.is_empty() { "기본 (Segoe UI)".to_string() } else { self.look.font.clone() };
                 let text = TEXT_LOOKS.iter().position(|t| t.0 == self.look.text).unwrap_or(2);
                 let dates = DATE_STYLES.iter().position(|d| d.0 == self.look.dates).unwrap_or(0);
+                let ws_view = WS_VIEWS.iter().position(|v| v.0 == self.ws_view()).unwrap_or(0);
                 let rail = RAIL_SIDES.iter().position(|s| s.0 == self.rail_side()).unwrap_or(0);
                 let wide = WIDE_COLS.iter().position(|w| w.0 == self.look.wide_cols).unwrap_or(0);
                 (
                     "화면",
                     vec![Card {
                         header: String::new(),
-                        rows: vec![
+                        rows: [
+                            vec![
                             row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(THEMES.iter().map(|t| t.1.to_string()).collect(), theme, Ctl::Theme)),
                             row_status("강조 색", ACCENTS[accent].1, "", Widget::Swatches(colors, accent)),
                             row("글꼴", "목록·메뉴·검색 창에 쓰는 글꼴", Widget::Drop(font, Ctl::Font)),
@@ -327,8 +333,18 @@ impl App {
                             row("크기", "화면 전체를 크게 또는 작게", Widget::Seg(ZOOMS.iter().map(|z| format!("{z}%")).collect(), zoom, Ctl::Zoom)),
                             row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(DATE_STYLES.iter().map(|d| d.1.to_string()).collect(), dates, Ctl::Dates)),
                             row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(WIDE_COLS.iter().map(|w| w.1.to_string()).collect(), wide, Ctl::WideCols)),
-                            row("작업 공간 아이콘", "작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(RAIL_SIDES.iter().map(|s| s.1.to_string()).collect(), rail, Ctl::Rail)),
-                        ],
+                            row("작업 공간 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위 단추를 눌러 목록에서 골라요", Widget::Seg(WS_VIEWS.iter().map(|v| v.1.to_string()).collect(), ws_view, Ctl::WsView)),
+                            ],
+                            // 레일의 자리는 아이콘 나열일 때만 고른다 (드롭박스형에는 레일이 없다)
+                            if self.ws_view() == WsView::Rail {
+                                vec![row("작업 공간 아이콘", "작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(RAIL_SIDES.iter().map(|s| s.1.to_string()).collect(), rail, Ctl::Rail))]
+                            } else {
+                                Vec::new()
+                            },
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
                     }],
                 )
             }
@@ -720,6 +736,15 @@ impl App {
                 // 가로 스크롤을 끄면 밀려 있던 칸을 되돌리고, 이름 상자도 새 자리에 맞춘다
                 self.after_resize_drag();
                 self.save_session();
+            }
+            Ctl::WsView => {
+                self.look.spaces = WS_VIEWS[i.min(WS_VIEWS.len() - 1)].0.key().to_string();
+                // 레일 띠가 생기거나 없어지면 패널·칸·미리 보기 자리가 함께 바뀐다: 스크롤과 입력 상자를 새 자리에 맞춘다.
+                // 설정 줄도 다시 만든다 (레일 자리 줄은 아이콘 나열일 때만 있다)
+                self.side_clamp_scroll();
+                self.after_resize_drag();
+                self.save_session();
+                self.refresh_settings();
             }
             Ctl::Rail => {
                 self.look.rail = RAIL_SIDES[i.min(RAIL_SIDES.len() - 1)].0.key().to_string();
@@ -1135,7 +1160,7 @@ impl App {
             (VK_UP, Some(i)) => (i > 0 && !in_side(i - 1)).then(|| i - 1).or(Some(i)),
             (VK_DOWN, Some(i)) => Some((i + 1).min(stops.len() - 1)),
             // 묶음 안에서는 옆 칸으로, 내용에서 ←는 분류로, 분류에서 →는 내용으로
-            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::WideCols | Ctl::Rail, _)) => {
+            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::WideCols | Ctl::WsView | Ctl::Rail, _)) => {
                 let SetHit::Ctl(ctl, k) = stops[i].0 else { return true };
                 let n = match ctl {
                     Ctl::Theme => THEMES.len(),
@@ -1143,6 +1168,7 @@ impl App {
                     Ctl::Text => TEXT_LOOKS.len(),
                     Ctl::Dates => DATE_STYLES.len(),
                     Ctl::WideCols => WIDE_COLS.len(),
+                    Ctl::WsView => WS_VIEWS.len(),
                     Ctl::Rail => RAIL_SIDES.len(),
                     _ => ZOOMS.len(),
                 };

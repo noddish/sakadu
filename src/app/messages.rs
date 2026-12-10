@@ -537,14 +537,14 @@ impl App {
         if dbl
             && matches!(
                 hit,
-                Hit::Rail(_) | Hit::RailAdd | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
+                Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
                     | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
         }
         // 떠 있는 패널 밖을 누르면 패널은 닫고, 누른 것은 그대로 처리한다
-        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
+        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
             self.close_peek();
         }
         let ctrl = key_down(VK_CONTROL);
@@ -598,6 +598,9 @@ impl App {
             // 떼면 누른 것, 끌면 순서 바꾸기 (release_press)
             Hit::Rail(i) => capture(self, Drag::RailPress { index: i, x, y }),
             Hit::RailAdd => self.new_workspace(),
+            // 드롭박스형: 머리의 단추는 작업 공간 메뉴, 접힌 단추는 패널 여닫기 (레일의 지금 공간 아이콘과 같다)
+            Hit::WsSwitch => self.drop_switch_click(),
+            Hit::WsCompact => self.bar_click(Panel::Main),
             Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
             Hit::SideResize => capture(self, Drag::SideW { start_x: x, start_w: self.side_w }),
@@ -751,6 +754,8 @@ impl App {
                     | Hit::Set(_)
                     | Hit::Rail(_)
                     | Hit::RailAdd
+                    | Hit::WsSwitch
+                    | Hit::WsCompact
             )
     }
 
@@ -865,6 +870,12 @@ impl App {
             Hit::RailAdd => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::WorkspaceMenu { pt });
+                return true;
+            }
+            // 드롭박스형: 머리의 단추와 접힌 단추 모두 작업 공간 메뉴
+            Hit::WsSwitch | Hit::WsCompact => {
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::WsDropMenu { pt });
                 return true;
             }
             _ => {}

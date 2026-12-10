@@ -192,6 +192,9 @@ impl App {
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
             Hit::Rail(i) => (self.rail().spaces.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone()),
             Hit::RailAdd => (self.rail().add, "새 작업 공간 (지금 화면으로)".to_string()),
+            // 드롭박스형의 접힌 단추: 지금 공간의 이름 (패널이 떠 있으면 머리에 보이니 붙이지 않는다)
+            Hit::WsCompact if self.side_panel() == Some(Panel::Main) => return None,
+            Hit::WsCompact => (self.drop_compact_rect()?, self.workspaces.current_name()?.to_string()),
             Hit::SidePin => (self.side_pin_rect()?, "접기".to_string()),
             Hit::PalClose => (self.pal_close_rect(), "검색 닫기".to_string()),
             // 검색 입력 칸: 찾는 방법 (전에는 빈 패널에 늘 적혀 있었다)
@@ -247,7 +250,7 @@ impl App {
         // 세로 레일의 아이콘은 레일 안쪽 옆에(아래쪽 설정이 창 밖으로 나가지 않게), 가로 레일과 작업 줄 단추는 아래에.
         // 창 아래쪽 가까이(아래 레일, 시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
         let beside = match self.rail_side() {
-            side @ (RailSide::Left | RailSide::Right) if self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
+            side @ (RailSide::Left | RailSide::Right) if self.ws_view() == sakadu::ui::ws_switch::WsView::Rail && self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
             _ => None,
         };
         let r = if let Some(side) = beside {

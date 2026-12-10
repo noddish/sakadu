@@ -602,7 +602,8 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
     };
     let work = work_area(anchor);
     let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);
-    let w = menu_width(&gfx, &lines, (work_w as f32 / scale).min(480.0));
+    // 아이콘 고르기(네 열)는 "아이디어"·"다운로드"가 잘리지 않게 넓게 쓴다
+    let w = menu_width(&gfx, &lines, (work_w as f32 / scale).min(560.0));
     let (wpx, full_h) = ((w * scale).ceil() as i32, (menu_height(&lines) * scale).ceil() as i32);
     // 여러 열로 놓는 줄이 있는 메뉴(아이콘 고르기)는 길어져도 정한 높이까지만 키우고 스크롤한다
     let cap = if lines.iter().any(|l| l.cols > 1) { (MENU_COLS_MAX_H * scale) as i32 } else { i32::MAX };

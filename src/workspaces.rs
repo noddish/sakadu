@@ -24,7 +24,7 @@ pub struct Workspace {
     pub name: String,
     /// 공간 색 (COLORS 가운데 하나). 비어 있으면 설정의 강조 색을 따른다
     pub color: String,
-    /// 사용자가 고른 아이콘의 식별자 (ws_icon.rs). 비어 있으면 기본 그림(칸 나누기 모양)
+    /// 사용자가 고른 아이콘의 식별자 (ws_icon.rs). 비어 있으면 기본 그림 (Windows는 가방: ws_icon::DEFAULT_GLYPH)
     pub icon: String,
     /// 이 공간에 고정한 폴더·파일 (사이드바 위쪽에 보인다)
     pub pins: Vec<Favorite>,

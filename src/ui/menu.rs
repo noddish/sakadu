@@ -19,7 +19,7 @@ const CHECK_W: f32 = 26.0;
 const ICON_W: f32 = 26.0;
 const RIGHT_PAD: f32 = 14.0;
 /// 여러 열로 놓는 줄(MenuLine::cols)이 있는 메뉴의 가장 큰 높이. 넘는 만큼은 스크롤한다
-pub const MENU_COLS_MAX_H: f32 = 320.0;
+pub const MENU_COLS_MAX_H: f32 = 460.0;
 /// 여러 열로 놓는 줄의 이름 오른쪽 여백
 const COL_PAD: f32 = 10.0;
 

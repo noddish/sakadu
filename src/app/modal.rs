@@ -99,13 +99,14 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::FavSortMenu { pt } => with_menu(|| fav_ui::show_fav_sort_menu(hwnd, pt)),
         Deferred::SideMenu { side, pt } => with_menu(|| sidebar::show_side_menu(hwnd, side, pt)),
         Deferred::PinMenu { index, pt } => with_menu(|| fav_ui::show_pin_menu(hwnd, index, pt)),
-        Deferred::RailMenu { index, pt } => with_menu(|| workspace_ui::show_rail_menu(hwnd, index, pt)),
+        Deferred::RailMenu { index, pt } => with_menu(|| ws_rail::show_rail_menu(hwnd, index, pt)),
+        Deferred::WsDropMenu { pt } => with_menu(|| ws_drop::show_drop_menu(hwnd, pt)),
         Deferred::PreviewSync => preview::sync_handler(),
         Deferred::Settings { ctl, index, pt } => settings_ui::run_deferred(hwnd, ctl, index, pt),
         Deferred::PalMenu { pt } => palette::show_pal_menu(hwnd, pt),
         Deferred::InstallService => palette::install_service(hwnd),
         Deferred::StartMenu { pane, item, loc, pt } => with_menu(|| start::show_start_menu(hwnd, pane, item, loc, pt)),
-        Deferred::WorkspaceMenu { pt } => with_menu(|| workspace_ui::show_workspace_menu(hwnd, pt)),
+        Deferred::WorkspaceMenu { pt } => with_menu(|| ws_rail::show_workspace_menu(hwnd, pt)),
         Deferred::NetFix { tab, share, ask } => {
             let r = crate::listing::net_connect(hwnd, &share, ask);
             with_app(|a| a.after_net_fix(tab, r));
