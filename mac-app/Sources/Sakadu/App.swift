@@ -93,11 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         zoomInAlt.allowsKeyEquivalentWhenHidden = true
         add(view, "작게", #selector(MainWindowController.zoomOut(_:)), "-")
         view.addItem(.separator())
-        let sort = NSMenu(title: "정렬 기준")
-        view.addItem(withTitle: "정렬 기준", action: nil, keyEquivalent: "").submenu = sort
-        for (title, key) in [("이름", SortKey.name), ("수정한 날짜", .modified), ("크기", .size), ("종류", .kind)] {
-            add(sort, title, #selector(MainWindowController.sortBy(_:)), "", [], tag: Int(key.rawValue))
-        }
+        view.addItem(withTitle: "정렬 기준", action: nil, keyEquivalent: "").submenu = MainWindowController.sortMenu(target: nil)
         view.addItem(.separator())
         for l in PaneLayout.allCases {
             add(view, l.name, #selector(MainWindowController.setLayout(_:)), "\(l.rawValue)", [.command, .option], tag: l.rawValue)
@@ -391,10 +387,28 @@ enum SelfTest {
             let bySize = sortMenu?.items.first { $0.title == "크기" }
             p.setStop(.iconM)
             if let bySize { w.sortBy(bySize) }
-            check("정렬 기준 메뉴로 아이콘 보기에서 정렬", sortMenu?.items.count == 4 && p.tab.sort == SortOrder(key: .size, desc: true)
-                      && bySize.map { w.validateMenuItem($0) && $0.state == .on } == true)
+            check("정렬 기준 메뉴로 아이콘 보기에서 정렬", sortMenu?.items.map(\.title) == ["이름", "수정한 날짜", "만든 날짜", "크기", "종류", "", "오름차순", "내림차순"]
+                      && p.tab.sort == SortOrder(key: .size, desc: true) && bySize.map { w.validateMenuItem($0) && $0.state == .on } == true)
             p.setStop(.list)
+            // 차례만 고르기: 기준은 그대로
+            let up = sortMenu?.items.first { $0.title == "오름차순" }, down = sortMenu?.items.first { $0.title == "내림차순" }
+            if let up { w.sortDirection(up) }
+            check("정렬 기준 메뉴: 오름차순·내림차순", p.tab.sort == SortOrder(key: .size, desc: false)
+                      && up.map { w.validateMenuItem($0) && $0.state == .on } == true && down.map { w.validateMenuItem($0) && $0.state == .off } == true)
+            // 만든 날짜: 열 머리글에는 없고 메뉴로 고른다. 날짜 열이 만든 날짜를 보이고, 그 열 머리를 누르면 만든 날짜인 채로 뒤집는다
+            let byCreated = sortMenu?.items.first { $0.title == "만든 날짜" }
+            if let byCreated { w.sortBy(byCreated) }
+            check("만든 날짜로 정렬: 새것 먼저, 날짜 열이 만든 날짜를 보임",
+                  p.tab.sort == SortOrder(key: .created, desc: true) && p.debugDateColumn == (title: "만든 날짜", ascending: false)
+                      && p.tab.listing.map { l in l.count > 1 && (1..<l.count).allSatisfy { l[$0].isDir != l[$0 - 1].isDir || (l[$0 - 1].created ?? .distantPast) >= (l[$0].created ?? .distantPast) } } == true)
+            p.debugClickHeader("date")
+            check("만든 날짜로 보는 동안 날짜 열 머리를 누르면 만든 날짜인 채로 뒤집음", p.tab.sort == SortOrder(key: .created, desc: false))
             p.sort(by: .name)
+            check("다른 기준으로 돌아가면 날짜 열은 수정한 날짜", p.debugDateColumn == (title: "수정한 날짜", ascending: nil))
+            // 빈 곳 우클릭 › 정렬 기준: 메뉴 막대의 것과 같은 줄, 지금 기준에 표시
+            let blankSort = p.contextMenu(row: nil)?.items.first { $0.title == "정렬 기준" }?.submenu
+            check("빈 곳 우클릭: 정렬 기준 (메뉴 막대와 같은 줄, 지금 기준에 표시)", blankSort?.items.map(\.title) == sortMenu?.items.map(\.title)
+                      && blankSort?.items.first.map { ($0.target as? MainWindowController) === w && w.validateMenuItem($0) && $0.state == .on } == true)
             // 우클릭 메뉴
             p.select(rows: [])
             let rowMenu = p.contextMenu(row: 1)?.items.map(\.title) ?? []

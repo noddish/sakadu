@@ -564,8 +564,10 @@ final class PaneViewController: NSViewController {
 
     private func updateHeaders() {
         for (id, key) in [("name", SortKey.name), ("date", .modified), ("size", .size), ("kind", .kind)] {
-            (columns[.init(id)]?.headerCell as? FileHeaderCell)?.sortedAscending = tab.sort.key == key ? !tab.sort.desc : nil
+            (columns[.init(id)]?.headerCell as? FileHeaderCell)?.sortedAscending = tab.sort.key.column == key ? !tab.sort.desc : nil
         }
+        // 만든 날짜로 보는 동안에는 날짜 열이 만든 날짜를 보인다 (pane::Arrange::date_of)
+        columns[.init("date")]?.title = tab.sort.key == .created ? "만든 날짜" : "수정한 날짜"
         table.headerView?.needsDisplay = true
     }
 
@@ -731,11 +733,34 @@ final class PaneViewController: NSViewController {
     func sort(by key: SortKey) {
         rememberSelection()
         var s = tab.sort
-        if s.key == key { s.desc.toggle() } else { s = SortOrder(key: key, desc: key == .modified || key == .size) }
+        if s.key == key { s.desc.toggle() } else { (s.key, s.desc) = (key, key.startsDesc) }
+        apply(s)
+    }
+
+    /// 차례만 고른다 (정렬 기준 › 오름차순·내림차순)
+    func setSort(desc: Bool) {
+        guard tab.sort.desc != desc else { return }
+        rememberSelection()
+        var s = tab.sort
+        s.desc = desc
+        apply(s)
+    }
+
+    private func apply(_ s: SortOrder) {
         tab.sort = s
         tab.listing?.resort(s)
         showBody()
         delegate?.paneDidChangeLook(self)
+    }
+
+    /// 확인용: 날짜 열 머리의 이름과 화살표 (오름차순이면 true, 이 열로 정렬하지 않으면 nil)
+    var debugDateColumn: (title: String, ascending: Bool?) {
+        let c = columns[.init("date")]
+        return (c?.title ?? "", (c?.headerCell as? FileHeaderCell)?.sortedAscending)
+    }
+    /// 확인용: 그 열의 머리를 누른 것처럼
+    func debugClickHeader(_ id: String) {
+        if let c = columns[.init(id)] { tableView(table, didClick: c) }
     }
 
     // ── 지금 칸 ──
@@ -813,7 +838,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
         let item = l[row]
         switch role {
         case .name: cell.set(text: item.name, image: Kinds.icon(item))
-        case .date: cell.set(text: Fmt.date(item.modified))
+        case .date: cell.set(text: Fmt.date(tab.sort.key == .created ? item.created : item.modified))
         case .size: cell.set(text: item.isFolder ? "" : Fmt.bytes(item.size))
         case .kind: cell.set(text: Kinds.kind(item))
         }
@@ -864,7 +889,8 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
         let key: SortKey = switch tableColumn.identifier.rawValue {
-        case "date": .modified
+        // 만든 날짜로 보는 동안에는 날짜 자리가 만든 날짜다 (pane::Arrange::key_at)
+        case "date": tab.sort.key == .created ? .created : .modified
         case "size": .size
         case "kind": .kind
         default: .name

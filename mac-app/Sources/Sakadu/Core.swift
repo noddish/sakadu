@@ -10,6 +10,8 @@ nonisolated enum SortKey: UInt8, CaseIterable {
 
     /// 열 머리글에서 이 기준을 나타내는 자리 (pane::OrderKey::column)
     var column: SortKey { self == .created ? .modified : self }
+    /// 정렬 기준 메뉴에 보이는 이름과 차례 (만든 날짜는 수정한 날짜 바로 아래)
+    static let menu: [(String, SortKey)] = [("이름", .name), ("수정한 날짜", .modified), ("만든 날짜", .created), ("크기", .size), ("종류", .kind)]
     /// 처음 고를 때의 방향: 날짜·크기는 큰 값부터 (pane::OrderKey::starts_desc)
     var startsDesc: Bool { self == .modified || self == .size || self == .created }
 }

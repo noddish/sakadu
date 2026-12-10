@@ -765,6 +765,11 @@ extension PaneViewController {
             add("붙여넣기", #selector(paste(_:)), on: canChange && FileClipboard.hasFiles)
             add("여기로 옮기기", #selector(pasteMove(_:)), on: canChange && FileClipboard.hasFiles)
             menu.addItem(.separator())
+            // 정렬 기준: 메뉴 막대의 보기 › 정렬 기준과 같은 줄 (메인 창이 받는다)
+            if let main = view.window?.windowController as? MainWindowController {
+                menu.addItem(withTitle: "정렬 기준", action: nil, keyEquivalent: "").submenu = MainWindowController.sortMenu(target: main)
+            }
+            menu.addItem(.separator())
             addPin()
             add("다시 읽기", #selector(menuReload(_:)))
         }

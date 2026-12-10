@@ -1168,6 +1168,25 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         panes.active.sort(by: key)
     }
 
+    /// 정렬 기준 › 오름차순·내림차순 (tag 1이 내림차순): 기준은 그대로 두고 차례만 고른다
+    @objc func sortDirection(_ sender: NSMenuItem) { panes.active.setSort(desc: sender.tag == 1) }
+
+    /// 정렬 기준 메뉴 (메뉴 막대의 보기, 목록 빈 곳의 우클릭). target이 nil이면 이 창이 응답 사슬에서 받는다
+    static func sortMenu(target: AnyObject?) -> NSMenu {
+        let menu = NSMenu(title: "정렬 기준")
+        func add(_ title: String, _ action: Selector, tag: Int) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.tag = tag
+            item.target = target
+            menu.addItem(item)
+        }
+        for (title, key) in SortKey.menu { add(title, #selector(sortBy(_:)), tag: Int(key.rawValue)) }
+        menu.addItem(.separator())
+        add("오름차순", #selector(sortDirection(_:)), tag: 0)
+        add("내림차순", #selector(sortDirection(_:)), tag: 1)
+        return menu
+    }
+
     @objc func goPlace(_ sender: NSMenuItem) {
         let home = NSHomeDirectory()
         let path = switch sender.tag {
@@ -1241,6 +1260,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return true
         case #selector(sortBy(_:)):
             item.state = Int(p.tab.sort.key.rawValue) == item.tag ? .on : .off
+            return true
+        case #selector(sortDirection(_:)):
+            item.state = p.tab.sort.desc == (item.tag == 1) ? .on : .off
             return true
         case #selector(pickWorkspace(_:)):
             item.state = item.tag == currentWorkspace ? .on : .off
