@@ -232,7 +232,7 @@ fn picked_sort(sort: Arrange, id: u32) -> Option<Arrange> {
         ID_SORT_DESC => Some(Arrange { desc: true, ..sort }),
         _ => {
             let key = OrderKey::ALL.into_iter().find(|k| ID_SORT_KEY + k.to_u8() as u32 == id)?;
-            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc() } })
+            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc(), ..Default::default() } })
         }
     }
 }
@@ -387,7 +387,7 @@ mod sort_menu_tests {
     #[test]
     fn sort_lines_show_and_pick_the_arrangement() {
         use shell::CustomLine;
-        let now = Arrange { key: OrderKey::Type, desc: false };
+        let now = Arrange { key: OrderKey::Type, desc: false, ..Default::default() };
         let checked: Vec<&str> = sort_lines(now)
             .iter()
             .filter_map(|l| match l {
@@ -410,9 +410,9 @@ mod sort_menu_tests {
         assert_eq!(keys.len(), n, "{keys:?}");
         assert_eq!(sort_lines(now).len(), OrderKey::ALL.len() + 3);
         let id = |k: OrderKey| ID_SORT_KEY + k.to_u8() as u32;
-        assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true }));
-        assert_eq!(picked_sort(now, id(OrderKey::Name)), Some(Arrange { key: OrderKey::Name, desc: false }));
-        let down = Arrange { key: OrderKey::Type, desc: true };
+        assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true, ..Default::default() }));
+        assert_eq!(picked_sort(now, id(OrderKey::Name)), Some(Arrange { key: OrderKey::Name, desc: false, ..Default::default() }));
+        let down = Arrange { key: OrderKey::Type, desc: true, ..Default::default() };
         assert_eq!(picked_sort(now, ID_SORT_DESC), Some(down));
         assert_eq!(picked_sort(down, id(OrderKey::Type)), Some(down), "picking the current key keeps the direction");
         assert_eq!(picked_sort(down, ID_SORT_ASC), Some(now));

@@ -941,7 +941,7 @@ impl App {
                 next_id += 1;
             }
             let active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
-            let sort = ps.map(|p| Arrange { key: OrderKey::from_u8(p.sort_key), desc: p.sort_desc }).unwrap_or_default();
+            let sort = ps.map(|p| Arrange { key: OrderKey::from_u8(p.sort_key), desc: p.sort_desc, ..Default::default() }).unwrap_or_default();
             let cols = ps.map(|p| p.cols.map(|c| c.clamp(60.0, 400.0))).unwrap_or(DEFAULT_COLS);
             let view = ps.map(|p| ViewMode::from_code(p.view)).unwrap_or_default();
             panes.push(Pane { tabs, active, sort, cols, view });

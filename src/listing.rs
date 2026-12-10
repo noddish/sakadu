@@ -459,6 +459,15 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// 그 시각의 현지 시각 − UTC (FILETIME 단위, 분에 맞춘 값). 모르면 0. 날짜 묶음(group)이 현지 자정을 찾는 데 쓴다
+pub fn local_offset(ft: u64) -> i64 {
+    const MINUTE: i64 = 600_000_000;
+    let Some(t) = local_time(ft) else { return 0 };
+    // 134774: 1601-01-01부터 1970-01-01까지의 날 수
+    let local = (day_number(t.year, t.month, t.day) + 134_774) * 1440 + t.hour as i64 * 60 + t.minute as i64;
+    (local - (ft as i64).div_euclid(MINUTE)) * MINUTE
+}
+
 /// 날짜의 일련번호 (1970-01-01이 0). 두 날짜가 며칠 떨어졌는지 셀 때 쓴다
 fn day_number(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
