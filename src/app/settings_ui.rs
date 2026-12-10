@@ -34,6 +34,8 @@ const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 �
 /// 작업 공간 표시 방식 (화면 설정의 '작업 공간 표시')
 const WS_VIEWS: [(WsView, &str); 2] = [(WsView::Rail, "아이콘 나열"), (WsView::Dropdown, "드롭박스")];
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
+/// 사이드바에서 위에 둘 묶음 (session::Look::side_common_first)
+const SIDE_ORDERS: [(bool, &str); 2] = [(false, "고정한 곳 먼저"), (true, "모든 공간 먼저")];
 const G_GEAR: u16 = 0xE713;
 const G_COLOR: u16 = 0xE790;
 const G_KEYBOARD: u16 = 0xE765;
@@ -82,6 +84,7 @@ pub enum Ctl {
     WideCols,
     WsView,
     Rail,
+    SideOrder,
     Service,
     Global,
     Key(Action),
@@ -320,6 +323,7 @@ impl App {
                 let ws_view = WS_VIEWS.iter().position(|v| v.0 == self.ws_view()).unwrap_or(0);
                 let rail = RAIL_SIDES.iter().position(|s| s.0 == self.rail_side()).unwrap_or(0);
                 let wide = WIDE_COLS.iter().position(|w| w.0 == self.look.wide_cols).unwrap_or(0);
+                let side_order = SIDE_ORDERS.iter().position(|o| o.0 == self.look.side_common_first).unwrap_or(0);
                 (
                     "화면",
                     vec![Card {
@@ -341,6 +345,11 @@ impl App {
                             } else {
                                 Vec::new()
                             },
+                            vec![row(
+                                "사이드바 순서",
+                                "이 공간에 고정한 곳과 모든 공간(내 PC·즐겨찾기) 가운데 어느 쪽을 위에 둘지 골라요",
+                                Widget::Seg(SIDE_ORDERS.iter().map(|o| o.1.to_string()).collect(), side_order, Ctl::SideOrder),
+                            )],
                         ]
                         .into_iter()
                         .flatten()
@@ -438,7 +447,7 @@ impl App {
                             header: format!("고정한 곳과 모든 공간 ({})", k(Action::Favorites)),
                             rows: vec![
                                 tip("이 공간에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 경로 오른쪽 책갈피 · 파일을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
-                                tip("모든 공간", "어느 작업 공간에서나 보여요 · 고정한 줄을 우클릭해 ‘모든 공간에 두기’ · 파일을 아래쪽 ‘모든 공간’에 끌어 놓기".into()),
+                                tip("모든 공간", "어느 작업 공간에서나 보여요 · 고정한 줄을 우클릭해 ‘모든 공간에 두기’ · 파일을 사이드바에서 내 PC가 있는 쪽에 끌어 놓기".into()),
                                 tip("키보드", format!("{} · ↑↓로 고정한 곳, 내 PC, 모든 공간의 줄을 오가고 Enter로 열어요 · 고정한 곳은 F2로 이름을 바꾸고, Del로 풀고, Ctrl+↑↓로 순서 바꾸기", k(Action::Favorites))),
                                 tip("그룹", "그룹 줄을 누르거나 →·←로 펼치고 접어요 · 끌어서 순서를 바꾸거나 그룹에 넣기".into()),
                             ],
@@ -749,6 +758,14 @@ impl App {
             Ctl::Rail => {
                 self.look.rail = RAIL_SIDES[i.min(RAIL_SIDES.len() - 1)].0.key().to_string();
                 // 레일이 옮겨 가면 패널·칸·미리 보기 자리가 함께 바뀐다: 스크롤과 입력 상자를 새 자리에 맞춘다
+                self.side_clamp_scroll();
+                self.after_resize_drag();
+                self.save_session();
+            }
+            Ctl::SideOrder => {
+                self.look.side_common_first = SIDE_ORDERS[i.min(SIDE_ORDERS.len() - 1)].0;
+                // 두 묶음의 자리가 바뀐다: 스크롤과 이름 입력 상자를 새 자리에 맞춘다
+                self.side_scroll = 0.0;
                 self.side_clamp_scroll();
                 self.after_resize_drag();
                 self.save_session();
@@ -1160,7 +1177,7 @@ impl App {
             (VK_UP, Some(i)) => (i > 0 && !in_side(i - 1)).then(|| i - 1).or(Some(i)),
             (VK_DOWN, Some(i)) => Some((i + 1).min(stops.len() - 1)),
             // 묶음 안에서는 옆 칸으로, 내용에서 ←는 분류로, 분류에서 →는 내용으로
-            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::WideCols | Ctl::WsView | Ctl::Rail, _)) => {
+            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::WideCols | Ctl::WsView | Ctl::Rail | Ctl::SideOrder, _)) => {
                 let SetHit::Ctl(ctl, k) = stops[i].0 else { return true };
                 let n = match ctl {
                     Ctl::Theme => THEMES.len(),
@@ -1170,6 +1187,7 @@ impl App {
                     Ctl::WideCols => WIDE_COLS.len(),
                     Ctl::WsView => WS_VIEWS.len(),
                     Ctl::Rail => RAIL_SIDES.len(),
+                    Ctl::SideOrder => SIDE_ORDERS.len(),
                     _ => ZOOMS.len(),
                 };
                 let k = if vk == VK_LEFT { k.checked_sub(1) } else { (k + 1 < n).then_some(k + 1) };

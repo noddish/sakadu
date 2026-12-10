@@ -159,8 +159,8 @@ impl App {
         }
         self.fav_focus = true;
         self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
-        // 이 작업 공간에서 처음 들어오면 맨 위 줄(고정한 곳이 있으면 그 첫 줄)에서 시작한다. 그 뒤로는 있던 자리로 돌아온다
-        if !std::mem::replace(&mut self.side_kb_seen, true) && !self.pins().is_empty() {
+        // 이 작업 공간에서 처음 들어오면 맨 위 줄(고정한 곳이 위에 있고 하나라도 있으면 그 첫 줄)에서 시작한다. 그 뒤로는 있던 자리로 돌아온다
+        if !std::mem::replace(&mut self.side_kb_seen, true) && !self.pins().is_empty() && !self.look.side_common_first {
             self.top_sel = Some(TopSel::Pin(0));
         }
         match self.top_sel_now() {
@@ -185,9 +185,39 @@ impl App {
         }
     }
 
-    /// 즐겨찾기 바로 위의 줄: 늘 보이는 곳의 마지막 줄, 없으면 내 PC
-    fn top_last(&self) -> TopSel {
-        self.side_places().len().checked_sub(1).map_or(TopSel::Computer, TopSel::Place)
+    /// 키보드로 다닐 수 있는 줄을 보이는 차례대로 (side_slots의 차례: 화면 설정의 사이드바 순서를 따른다)
+    fn side_nav_rows(&self) -> Vec<Side> {
+        let (slots, _) = self.side_slots();
+        slots.into_iter().map(|(_, sidebar::Slot::Item(s))| s).filter(|s| matches!(s, Side::Pin(_) | Side::Computer | Side::Place(_) | Side::Fav(_))).collect()
+    }
+
+    /// 키보드를 그 줄로 옮긴다
+    fn side_nav_select(&mut self, s: Side) {
+        match s {
+            Side::Fav(row) => self.fav_select(row),
+            Side::Pin(i) => self.set_top(TopSel::Pin(i)),
+            Side::Computer => self.set_top(TopSel::Computer),
+            Side::Place(i) => self.set_top(TopSel::Place(i)),
+            _ => {}
+        }
+    }
+
+    /// from에서 보이는 차례로 n줄 아래(음수면 위)로 간다. 끝에서는 멈춘다 (묶음의 경계는 그대로 넘어간다)
+    fn side_nav_step(&mut self, from: Side, n: isize) {
+        let rows = self.side_nav_rows();
+        let Some(i) = rows.iter().position(|s| *s == from) else { return };
+        let to = (i as isize + n).clamp(0, rows.len() as isize - 1) as usize;
+        if to != i {
+            self.side_nav_select(rows[to]);
+        }
+    }
+
+    /// 보이는 차례의 첫 줄(last면 마지막 줄)로 간다
+    fn side_nav_edge(&mut self, last: bool) {
+        let rows = self.side_nav_rows();
+        if let Some(s) = if last { rows.last() } else { rows.first() } {
+            self.side_nav_select(*s);
+        }
     }
 
     /// 키보드를 위쪽 줄로 옮기고 그 줄이 보이게 한다
@@ -204,15 +234,8 @@ impl App {
         let ctrl = key_down(VK_CONTROL);
         let shift = key_down(VK_SHIFT);
         let pins = self.pins().len();
-        let places = self.side_places().len();
-        let first = if pins > 0 { TopSel::Pin(0) } else { TopSel::Computer };
-        // 즐겨찾기 쪽으로 넘어간다 (즐겨찾기가 없으면 그대로)
-        let to_favs = |a: &mut App, last: bool| {
-            let rows = a.favs.rows();
-            if let Some(row) = if last { rows.last() } else { rows.first() } {
-                a.fav_select(*row);
-            }
-        };
+        // 한 번에 넘기는 줄 수 (PageUp·PageDown)
+        let page = ((self.side_list().h() / SIDE_ROW_H).floor() as isize).max(1);
         let menu = vk == VK_APPS || (vk == VK_F10 && shift);
         match (vk, top) {
             (VK_ESCAPE | VK_TAB, _) => self.fav_blur(),
@@ -230,21 +253,13 @@ impl App {
                 }
             }
             (VK_UP | VK_DOWN, _) if ctrl => {}
-            (VK_UP, TopSel::Pin(i)) => self.set_top(TopSel::Pin(i.saturating_sub(1))),
-            (VK_UP, TopSel::Computer) => {
-                if pins > 0 {
-                    self.set_top(TopSel::Pin(pins - 1));
-                }
-            }
-            (VK_DOWN, TopSel::Pin(i)) => self.set_top(if i + 1 < pins { TopSel::Pin(i + 1) } else { TopSel::Computer }),
-            (VK_UP, TopSel::Place(0)) => self.set_top(TopSel::Computer),
-            (VK_UP, TopSel::Place(i)) => self.set_top(TopSel::Place(i - 1)),
-            (VK_DOWN, TopSel::Computer) if places > 0 => self.set_top(TopSel::Place(0)),
-            (VK_DOWN, TopSel::Place(i)) if i + 1 < places => self.set_top(TopSel::Place(i + 1)),
-            (VK_DOWN | VK_NEXT, TopSel::Computer | TopSel::Place(_)) => to_favs(self, false),
-            (VK_NEXT, TopSel::Pin(_)) => self.set_top(TopSel::Computer),
-            (VK_HOME | VK_PRIOR, _) => self.set_top(first),
-            (VK_END, _) => to_favs(self, true),
+            // ↑↓: 보이는 차례대로 한 줄씩. 묶음의 경계(고정한 곳 ↔ 내 PC·늘 보이는 곳 ↔ 즐겨찾기)도 그대로 넘어간다
+            (VK_UP, _) => self.side_nav_step(top.side(), -1),
+            (VK_DOWN, _) => self.side_nav_step(top.side(), 1),
+            (VK_PRIOR, _) => self.side_nav_step(top.side(), -page),
+            (VK_NEXT, _) => self.side_nav_step(top.side(), page),
+            (VK_HOME, _) => self.side_nav_edge(false),
+            (VK_END, _) => self.side_nav_edge(true),
             (VK_RETURN, _) => {
                 self.side_click_open(top.side(), ctrl);
                 return true;
@@ -784,14 +799,16 @@ impl App {
             VK_ESCAPE | VK_TAB => self.fav_blur(),
             VK_UP if ctrl => self.fav_nudge_at(s, true),
             VK_DOWN if ctrl => self.fav_nudge_at(s, false),
-            // 첫 즐겨찾기 줄에서 위로 가면 그 위의 늘 보이는 곳·내 PC, 고정한 곳으로 이어진다
-            VK_UP | VK_PRIOR if s == 0 => self.set_top(self.top_last()),
-            VK_UP => go(self, s.saturating_sub(1)),
-            VK_DOWN => go(self, (s + 1).min(n.saturating_sub(1))),
-            VK_PRIOR => go(self, s.saturating_sub(page)),
-            VK_NEXT => go(self, (s + page).min(n.saturating_sub(1))),
-            VK_HOME => self.set_top(if self.pins().is_empty() { TopSel::Computer } else { TopSel::Pin(0) }),
-            VK_END => go(self, n.saturating_sub(1)),
+            // ↑↓: 보이는 차례대로. 첫 즐겨찾기 줄에서 위로 가면 늘 보이는 곳·내 PC로, 마지막 줄에서 아래로 가면
+            // (고정한 곳을 아래에 두었을 때) 고정한 곳으로 이어진다
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
+                if let Some(row) = rows.get(s) {
+                    let by = if matches!(vk, VK_PRIOR | VK_NEXT) { page as isize } else { 1 };
+                    self.side_nav_step(Side::Fav(*row), if matches!(vk, VK_UP | VK_PRIOR) { -by } else { by });
+                }
+            }
+            VK_HOME => self.side_nav_edge(false),
+            VK_END => self.side_nav_edge(true),
             // →: 접힌 그룹은 펼치고, 펼친 그룹은 첫 항목으로
             VK_RIGHT => {
                 if let Some(Row::Group(g)) = rows.get(s) {

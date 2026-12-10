@@ -296,34 +296,38 @@ impl App {
         }
         let rr = self.side_w_shown() - 8.0;
         let row = |y: f32, h: f32| R::new(ROW_L, y, rr, y + h);
-        // 위쪽: 이 공간에 고정한 것 (없으면 안내 자리)
+        // 이 공간에 고정한 것 (없으면 안내 자리)
+        let mut pins: Vec<(f32, Side)> = (0..self.pins().len()).map(|i| (SIDE_ROW_H, Side::Pin(i))).collect();
+        if pins.is_empty() {
+            pins.push((HINT_H, Side::PinEmpty));
+        }
+        // '모든 공간': 내 PC와 늘 보이는 곳, 즐겨찾기
+        let mut common = vec![(SIDE_ROW_H, Side::Computer)];
+        common.extend((0..self.side_places().len()).map(|i| (SIDE_ROW_H, Side::Place(i))));
+        common.extend(self.favs.rows().into_iter().map(|r| (SIDE_ROW_H, Side::Fav(r))));
+        // 어느 묶음이 위인지는 화면 설정 (기본은 고정한 것이 위). 둘 사이에는 구분 줄.
+        // 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
+        let (upper, lower) = if self.look.side_common_first { (common, pins) } else { (pins, common) };
         let mut y = 0.0;
-        for i in 0..self.pins().len() {
-            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Pin(i))));
-            y += SIDE_ROW_H;
+        for (h, s) in upper {
+            out.push((row(y, h), Slot::Item(s)));
+            y += h;
         }
-        if out.is_empty() {
-            out.push((row(y, HINT_H), Slot::Item(Side::PinEmpty)));
-            y += HINT_H;
-        }
-        // 아래쪽 '모든 공간': 구분 줄, 내 PC와 늘 보이는 곳, 즐겨찾기. 위쪽이 짧으면 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
-        let rows = self.favs.rows();
-        let places = self.side_places().len();
-        let common_h = DIVIDER_H + SIDE_ROW_H * (rows.len() + 1 + places) as f32 + 4.0;
-        let mut y = side_common_top(y, common_h, self.side_list().h(), 0.0);
+        let lower_h = DIVIDER_H + lower.iter().map(|(h, _)| h).sum::<f32>() + 4.0;
+        y = side_common_top(y, lower_h, self.side_list().h(), 0.0);
         out.push((row(y, DIVIDER_H), Slot::Item(Side::CommonHead)));
         y += DIVIDER_H;
-        out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Computer)));
-        y += SIDE_ROW_H;
-        for i in 0..places {
-            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Place(i))));
-            y += SIDE_ROW_H;
-        }
-        for r in rows {
-            out.push((row(y, SIDE_ROW_H), Slot::Item(Side::Fav(r))));
-            y += SIDE_ROW_H;
+        for (h, s) in lower {
+            out.push((row(y, h), Slot::Item(s)));
+            y += h;
         }
         (out, y + 4.0)
+    }
+
+    /// 화면 y가 구분선보다 위인가. 작업 공간 패널이 아니면 None
+    fn side_above_divider(&self, y: f32) -> Option<bool> {
+        let head = self.side_item_rect(Side::CommonHead)?;
+        Some(y < (head.t + head.b) / 2.0)
     }
 
     /// 목록 좌표를 화면 좌표로 옮기는 양 (패널 왼쪽, 목록 위에서 스크롤만큼 뺀 것)
@@ -393,15 +397,14 @@ impl App {
         Some(rename_box(r, r.l + LABEL_L))
     }
 
-    /// 끄는 위치 y가 이 공간에 고정한 쪽(true, 구분선보다 위)인지 '모든 공간' 쪽(false)인지. 목록 밖이면 None
+    /// 끄는 위치 y가 이 공간에 고정한 쪽(true)인지 '모든 공간' 쪽(false)인지: 구분선의 어느 쪽인가로 가른다. 목록 밖이면 None
     pub(super) fn side_drop_to_pins(&self, y: f32) -> Option<bool> {
         let list = self.side_list();
         if y < list.t || y > list.b {
             return None;
         }
-        let (slots, _) = self.side_slots();
-        let head = slots.iter().find(|(_, s)| matches!(s, Slot::Item(Side::CommonHead))).map(|(r, _)| self.side_at(*r))?;
-        Some(y < (head.t + head.b) / 2.0)
+        // 고정한 것이 위(기본)면 구분선 위가 고정한 쪽, '모든 공간'이 위면 그 반대
+        Some(self.side_above_divider(y)? != self.look.side_common_first)
     }
 
     // ---------- 열고 닫기 ----------
@@ -615,13 +618,12 @@ impl App {
         Hit::SidePanel
     }
 
-    /// 끌어 놓기 대상: 구분선 아래('모든 공간')면 즐겨찾기에 넣기(FavEmpty), 그 위쪽이면 이 공간에 고정(PinEmpty)
+    /// 끌어 놓기 대상: 구분선에서 '모든 공간' 쪽이면 즐겨찾기에 넣기(FavEmpty), 고정한 쪽이면 이 공간에 고정(PinEmpty)
     pub(super) fn side_drop_at(&self, x: f32, y: f32) -> Option<Side> {
         if self.side_panel() != Some(Panel::Main) || !self.side_panel_rect().is_some_and(|r| r.contains(x, y)) {
             return None;
         }
-        let head = self.side_item_rect(Side::CommonHead)?;
-        Some(if y >= (head.t + head.b) / 2.0 { Side::FavEmpty } else { Side::PinEmpty })
+        Some(if self.side_above_divider(y)? != self.look.side_common_first { Side::PinEmpty } else { Side::FavEmpty })
     }
 
     /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 설정에서 고른 사용자 폴더, 그다음 드라이브 (지금 없는 드라이브는 빠진다) (#96)

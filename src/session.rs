@@ -75,6 +75,9 @@ pub struct Look {
     pub places: Vec<String>,
     /// 좁은 칸의 자세히 보기: 열을 숨기지 않고 옆으로 넘긴다 (ui::details_list). 끄면 유형·크기·날짜 열을 차례로 숨긴다
     pub wide_cols: bool,
+    /// 사이드바에서 '모든 공간'(내 PC와 즐겨찾기)을 위에, 이 공간에 고정한 곳을 아래에 둔다 (#125). 끄면(기본) 고정한 곳이 위.
+    /// 작업 공간마다가 아니라 창 하나의 설정이다
+    pub side_common_first: bool,
 }
 
 impl Default for Look {
@@ -92,6 +95,7 @@ impl Default for Look {
             reuse_tab: true,
             places: Vec::new(),
             wide_cols: true,
+            side_common_first: false,
         }
     }
 }
@@ -168,6 +172,7 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
     out.push_str(&format!("places={}\n", s.look.places.join(",")));
     out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
+    out.push_str(&format!("sidefirst={}\n", if s.look.side_common_first { "common" } else { "pins" }));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -264,6 +269,8 @@ pub fn parse(text: &str) -> Option<Session> {
             "sidenewtab" => s.look.side_new_tab = value != "0",
             "reusetab" => s.look.reuse_tab = value != "0",
             "widecols" => s.look.wide_cols = value != "0",
+            // 모르는 값은 고정한 곳이 위
+            "sidefirst" => s.look.side_common_first = value.trim() == "common",
             "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
             "pane" => {
                 let mut p = PaneState { tabs: Vec::new(), active: 0, cols: crate::pane::DEFAULT_COLS, sort_key: 0, sort_desc: false, view: 0 };
@@ -339,6 +346,7 @@ mod tests {
                 reuse_tab: false,
                 places: vec!["desktop".into(), "C:\\".into()],
                 wide_cols: false,
+                side_common_first: true,
             },
             panes: vec![
                 PaneState {
@@ -414,6 +422,20 @@ mod tests {
         }
         assert_eq!(parse("sakadu-session 1\nrail=middle").unwrap().look.rail, "left");
         assert_eq!(parse("sakadu-session 1\nrail=TOP").unwrap().look.rail, "left");
+    }
+
+    /// 사이드바 순서: 두 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 고정한 곳이 위
+    #[test]
+    fn side_order_round_trips_and_old_files_keep_pins_on_top() {
+        let mut s = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert!(!s.look.side_common_first, "an old file has no sidefirst line");
+        for (on, key) in [(true, "common"), (false, "pins")] {
+            s.look.side_common_first = on;
+            let text = serialize(&s);
+            assert!(text.contains(&format!("\nsidefirst={key}\n")), "{text}");
+            assert_eq!(parse(&text).unwrap().look.side_common_first, on);
+        }
+        assert!(!parse("sakadu-session 1\nsidefirst=middle").unwrap().look.side_common_first);
     }
 
     /// 작업 공간 표시 방식: 두 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 아이콘 나열로 연다
