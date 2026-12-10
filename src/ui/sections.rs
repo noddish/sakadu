@@ -32,6 +32,14 @@ pub struct Sectioned {
     secs: Vec<Sec>,
 }
 
+/// 칸 크기·방향처럼 묶음과 상관없는 것은 Grid 그대로 쓴다 (자리를 묻는 것은 아래의 같은 이름이 가린다)
+impl std::ops::Deref for Sectioned {
+    type Target = Grid;
+    fn deref(&self) -> &Grid {
+        &self.grid
+    }
+}
+
 impl Sectioned {
     pub fn new(grid: Grid, sections: &[Section]) -> Sectioned {
         let mut secs = Vec::new();
@@ -160,6 +168,16 @@ impl Sectioned {
     /// 스크롤 막대 (트랙, 손잡이). 넘치지 않으면 None
     pub fn bar(&self, list: R, n: usize, scroll: f32) -> Option<(R, R)> {
         if self.grouped() { scroll_metrics(list, self.content(n), scroll) } else { self.grid.bar(list, n, scroll) }
+    }
+
+    /// 그 항목 위에 함께 보여야 할 머리글의 높이: 묶음의 첫 줄이면 머리글 높이, 아니면 0.
+    /// 커서를 따라 스크롤할 때 첫 줄로 올라가면 머리글까지 보인다
+    pub fn lead(&self, vi: usize) -> f32 {
+        if !self.grouped() {
+            return 0.0;
+        }
+        let s = &self.secs[self.sec_of(vi)];
+        if vi - s.start < self.cols() { GROUP_HEAD_H } else { 0.0 }
     }
 
     /// 위 키: 같은 열의 윗줄. 묶음의 첫 줄이면 앞 묶음의 마지막 줄로 (그 열이 비었으면 마지막 항목)
@@ -303,6 +321,9 @@ mod tests {
         assert_eq!(s.up(b + 1), cols + 1);
         assert_eq!(s.up(cols + 1), 1);
         assert_eq!(s.up(2), 2, "the first row stays");
+        // 묶음의 첫 줄만 머리글을 데리고 다닌다
+        assert_eq!((s.lead(0), s.lead(cols - 1), s.lead(cols), s.lead(b + 1)), (32.0, 32.0, 0.0, 32.0));
+        assert_eq!(Sectioned::new(grid, &[]).lead(0), 0.0);
     }
 
     /// 보이는 범위는 화면에 걸친 항목을 빠뜨리지 않고, 너무 넓지도 않다

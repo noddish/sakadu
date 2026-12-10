@@ -5,6 +5,7 @@
 
 use crate::gfx::{Font, Gfx, R};
 pub(crate) use sakadu::ui::glyph::*;
+pub(crate) use sakadu::ui::sections::Sectioned;
 pub(crate) use sakadu::ui::*;
 pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, ToolbarSpec, can_go_up, paint_toolbar, search_field_parts, toolbar_geom, toolbar_need};
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time, list_dir};
@@ -941,7 +942,7 @@ impl App {
                 next_id += 1;
             }
             let active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
-            let sort = ps.map(|p| Arrange { key: OrderKey::from_u8(p.sort_key), desc: p.sort_desc, ..Default::default() }).unwrap_or_default();
+            let sort = ps.map(|p| Arrange::from_code(p.sort_key, p.sort_desc)).unwrap_or_default();
             let cols = ps.map(|p| p.cols.map(|c| c.clamp(60.0, 400.0))).unwrap_or(DEFAULT_COLS);
             let view = ps.map(|p| ViewMode::from_code(p.view)).unwrap_or_default();
             panes.push(Pane { tabs, active, sort, cols, view });

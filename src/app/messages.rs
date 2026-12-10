@@ -1086,7 +1086,7 @@ impl App {
     pub(super) fn move_cursor_key(&mut self, p: usize, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
         let page = self.page_rows(p);
         let grid = self.grid(p).map(|(_, g)| g);
-        let cols = grid.map(|g| g.cols as isize).unwrap_or(1);
+        let cols = grid.as_ref().map(|g| g.cols as isize).unwrap_or(1);
         let tab = self.panes[p].tab_mut();
         let n = tab.view.len();
         if n == 0 {
@@ -1094,8 +1094,24 @@ impl App {
         }
         let cur = tab.cursor as isize;
         let last = n as isize - 1;
+        // 분류 방법: 위·아래는 같은 열을 따라 묶음을 넘는다. 나머지 키는 보이는 순서대로
+        if let Some(g) = grid.as_ref().filter(|g| g.grouped()) {
+            let to = match vk {
+                VK_UP => g.up(tab.cursor) as isize,
+                VK_DOWN => g.down(tab.cursor) as isize,
+                VK_LEFT => cur - 1,
+                VK_RIGHT => cur + 1,
+                VK_PRIOR => cur - page,
+                VK_NEXT => cur + page,
+                VK_HOME => 0,
+                _ => last,
+            };
+            tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+            self.ensure_visible(p);
+            return;
+        }
         // 목록 보기: 위·아래는 한 칸, 왼쪽·오른쪽은 옆 열로 (오른쪽 끝 열이 짧으면 마지막 항목으로)
-        if let Some(g) = grid.filter(|g| g.horiz) {
+        if let Some(g) = grid.as_ref().filter(|g| g.horiz) {
             let rows = g.rows as isize;
             let to = match vk {
                 VK_UP => cur - 1,

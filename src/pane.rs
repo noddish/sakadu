@@ -171,6 +171,17 @@ pub struct Arrange {
 }
 
 impl Arrange {
+    /// 세션 파일의 정렬 값(sort_key)에서: 아래 네 비트는 정렬 기준, 위 네 비트는 분류 방법.
+    /// 분류를 모르는 버전(맥 앱 포함)은 16 이상을 모르는 기준으로 읽어 이름순으로 연다
+    pub fn from_code(code: u8, desc: bool) -> Arrange {
+        Arrange { key: OrderKey::from_u8(code & 15), desc, group: GroupKey::from_u8(code >> 4) }
+    }
+
+    /// 세션 파일에 적을 정렬 값 (from_code의 거꾸로)
+    pub fn code(self) -> u8 {
+        self.key.to_u8() | (self.group.to_u8() << 4)
+    }
+
     /// 열 머리글·정렬 칩의 자리(col)를 누르면 고르는 기준: 만든 날짜로 보는 동안에는 날짜 자리가 만든 날짜다
     pub fn key_at(self, col: SortKey) -> OrderKey {
         if col == SortKey::Modified && self.key == OrderKey::Created { OrderKey::Created } else { col.into() }
@@ -1376,5 +1387,21 @@ mod tests {
         assert_eq!(a.toggled(OrderKey::Name).group, GroupKey::Type);
         assert_eq!(a.toggled(OrderKey::Size), Arrange { key: OrderKey::Size, desc: true, group: GroupKey::Type });
         assert_eq!(Arrange::from(Sort::default()).group, GroupKey::None);
+    }
+
+    /// 세션 값: 분류가 없으면 예전 숫자 그대로 (0–4), 있으면 위 네 비트에 실린다. 모르는 값은 이름·없음
+    #[test]
+    fn arrange_codes_round_trip_and_stay_compatible() {
+        for key in OrderKey::ALL {
+            assert_eq!(Arrange { key, ..Default::default() }.code(), key.to_u8());
+            for group in GroupKey::ALL {
+                let a = Arrange { key, desc: true, group };
+                assert_eq!(Arrange::from_code(a.code(), true), a);
+            }
+        }
+        assert_eq!(Arrange::from_code(4, false), Arrange { key: OrderKey::Created, ..Default::default() });
+        assert_eq!(Arrange::from_code(0xF9, false), Arrange::default());
+        // 분류를 모르는 쪽(맥, 옛 버전)은 이름순으로 읽는다
+        assert_eq!(SortKey::from_u8(Arrange { key: OrderKey::Size, desc: false, group: GroupKey::Type }.code()), SortKey::Name);
     }
 }
