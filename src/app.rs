@@ -5,6 +5,7 @@
 
 use crate::gfx::{Font, Gfx, R};
 pub(crate) use sakadu::ui::glyph::*;
+pub(crate) use sakadu::group::GroupKey;
 pub(crate) use sakadu::ui::sections::Sectioned;
 pub(crate) use sakadu::ui::*;
 pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, ToolbarSpec, can_go_up, paint_toolbar, search_field_parts, toolbar_geom, toolbar_need};
@@ -96,6 +97,9 @@ const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
 const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
 const ID_SORT_ASC: u32 = shell::MENU_CUSTOM + 0x20;
 const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
+/// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
+const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
+const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
