@@ -25,6 +25,8 @@ TEXT_TOP = 880
 EPS = 1.0
 # 이 크기(px)까지는 SMALL을 쓴다 (src/gfx.rs의 LOGO_SMALL_MAX와 같다)
 SMALL_MAX = 32
+# src/logo.rs의 좌표 눈금: 정사각형 한 변을 이만큼으로 나눈 정수 (원본 그림보다 촘촘하다)
+UNITS = 2000
 ICON_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
 TRAY_SIZES = [16, 20, 24, 32, 40, 48]
 
@@ -174,9 +176,9 @@ def save_ico(path, images):
 
 
 def rust(name, polys, doc):
-    lines = [f"/// {doc}", f"pub const {name}: &[&[(f32, f32)]] = &["]
+    lines = [f"/// {doc}", f"pub const {name}: &[&[(u16, u16)]] = &["]
     for p in polys:
-        pts = ", ".join(f"({x:.4}, {y:.4})" for x, y in p)
+        pts = ", ".join(f"({round(x * UNITS)}, {round(y * UNITS)})" for x, y in p)
         lines.append(f"    &[{pts}],")
     lines.append("];")
     return "\n".join(lines)
@@ -191,9 +193,10 @@ def main():
     full, small = trace(m, box), trace(small_mask(m), box)
 
     head = (
-        "//! 앱 로고(번개가 가로지르는 폴더)의 모양: 한 변이 1인 정사각형 안의 다각형들. 틈(번개, 앞뒤 폴더 사이)은 비어 있다.\n"
+        f"//! 앱 로고(번개가 가로지르는 폴더)의 모양: 한 변이 {UNITS}인 정사각형 안의 다각형들. 틈(번개, 앞뒤 폴더 사이)은 비어 있다.\n"
         "//! scripts/make-icons.py가 assets/logo-source.webp에서 만든 파일이다. 손으로 고치지 말고 스크립트를 다시 돌린다.\n"
         "//! 왼쪽 위 앱 아이콘(설정 단추)을 이 모양으로 바로 그린다 (gfx.rs app_icon): 그림을 줄여 쓰지 않아 어느 배율에서도 또렷하다\n\n"
+        f"/// 좌표의 눈금: 정사각형의 한 변\npub const UNITS: f32 = {UNITS}.0;\n\n"
         f"/// 이 크기(px)까지는 SMALL을 그린다\npub const SMALL_MAX: f32 = {SMALL_MAX}.0;\n\n"
     )
     body = rust("FULL", full, "원본 그대로 (큰 크기)") + "\n\n" + rust("SMALL", small, "작은 크기용: 흰 틈을 넓히고 가는 번개 꼬리를 굵게 했다") + "\n"

@@ -753,8 +753,8 @@ impl Gfx {
         }
         let px = r.w() * self.dpi / 96.0;
         let shape = if px <= crate::logo::SMALL_MAX { crate::logo::SMALL } else { crate::logo::FULL };
-        let (w, h) = (r.w(), r.h());
-        let pt = |&(x, y): &(f32, f32)| windows_numerics::Vector2 { X: r.l + x * w, Y: r.t + y * h };
+        let (kx, ky) = (r.w() / crate::logo::UNITS, r.h() / crate::logo::UNITS);
+        let pt = |&(x, y): &(u16, u16)| windows_numerics::Vector2 { X: r.l + f32::from(x) * kx, Y: r.t + f32::from(y) * ky };
         unsafe {
             let Ok(geo) = self.factory.CreatePathGeometry() else { return };
             let Ok(sink) = geo.Open() else { return };
