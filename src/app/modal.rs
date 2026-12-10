@@ -96,7 +96,6 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::Menu { pane, paths, dir, pt } => show_menu(hwnd, MenuRequest { pane, paths, dir, pt }),
         Deferred::PrepareMenu { paths, dir } => prepare_menu(hwnd, paths, dir),
         Deferred::FavMenu { row, pt } => with_menu(|| fav_ui::show_fav_menu(hwnd, row, pt)),
-        Deferred::FavSortMenu { pt } => with_menu(|| fav_ui::show_fav_sort_menu(hwnd, pt)),
         Deferred::SideMenu { side, pt } => with_menu(|| sidebar::show_side_menu(hwnd, side, pt)),
         Deferred::PinMenu { index, pt } => with_menu(|| fav_ui::show_pin_menu(hwnd, index, pt)),
         Deferred::RailMenu { index, pt } => with_menu(|| ws_rail::show_rail_menu(hwnd, index, pt)),

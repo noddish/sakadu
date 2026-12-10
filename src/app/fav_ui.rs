@@ -1,11 +1,11 @@
-//! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·정렬·메뉴·키보드·끌어서 옮기기.
+//! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·메뉴·키보드·끌어서 옮기기.
 //! 이 공간에 고정한 것(작업 공간마다 따로): 책갈피·Ctrl+D·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
 //! 줄 배치와 그리기는 sidebar.rs. 그룹은 그 자리에서 접고 펼치고, 표시 이름·순서·그룹은 사용자가 정한다.
 //! Ctrl+B는 키보드를 사이드바 목록으로 옮긴다(다시 누르거나 Esc면 칸으로). ↑↓는 화면 순서대로 고정한 곳 → 내 PC → 즐겨찾기를 오간다
 
 use super::sidebar::SIDE_ROW_H;
 use super::*;
-use crate::favorites::{self, Favorite, Row, SortBy};
+use crate::favorites::{self, Favorite, Row};
 
 /// 키보드가 즐겨찾기 줄이 아니라 그 위의 줄에 있을 때 그 줄 (지금 작업 공간에 고정한 곳의 번호, 또는 내 PC)
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -110,17 +110,6 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
         6 => a.fav_delete_group(g),
         _ => {}
     });
-}
-
-pub(super) fn show_fav_sort_menu(hwnd: HWND, pt: POINT) {
-    let cmd = popup_menu(hwnd, pt, &[(1, "이름순 (가나다, 숫자는 크기순)"), (2, "이름 역순"), (3, "경로순")]);
-    let by = match cmd {
-        1 => SortBy::Name,
-        2 => SortBy::NameDesc,
-        3 => SortBy::Path,
-        _ => return,
-    };
-    with_app(|a| a.sort_favorites(by));
 }
 
 /// 이 공간에 고정한 줄의 오른쪽 버튼 메뉴
@@ -411,7 +400,7 @@ impl App {
         picked.or_else(|| tab.loc.dir().map(|d| (d.to_string(), None)))
     }
 
-    /// '모든 공간' 줄의 추가 단추 (키보드가 즐겨찾기 목록에 있을 때의 Ctrl+D도): 즐겨찾기에 넣는다
+    /// 키보드가 즐겨찾기 목록에 있을 때의 Ctrl+D: 즐겨찾기에 넣는다
     pub(super) fn add_favorite(&mut self) {
         match self.favorite_target() {
             Some((path, name)) => self.add_favorite_path(&path, name),
@@ -693,13 +682,6 @@ impl App {
         }
     }
 
-    pub(super) fn add_fav_group(&mut self) -> usize {
-        let g = self.favs.add_group("새 그룹".to_string());
-        self.save_favorites();
-        self.begin_fav_rename(Row::Group(g));
-        g
-    }
-
     pub(super) fn begin_fav_rename(&mut self, row: Row) {
         let Some(name) = self.favs.row_name(row).map(str::to_string) else { return };
         if self.edit_mode != EditMode::None {
@@ -776,11 +758,6 @@ impl App {
         if let Some(moved) = self.favs.nudge(row, up) {
             self.fav_changed(Some(moved));
         }
-    }
-
-    pub(super) fn sort_favorites(&mut self, by: SortBy) {
-        self.favs.sort(by);
-        self.fav_changed(None);
     }
 
     // ---------- 키보드 ----------

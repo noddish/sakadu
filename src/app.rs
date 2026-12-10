@@ -319,7 +319,6 @@ pub enum Deferred {
     Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT },
     PrepareMenu { paths: Vec<String>, dir: Option<String> },
     FavMenu { row: crate::favorites::Row, pt: POINT },
-    FavSortMenu { pt: POINT },
     /// 사이드바의 내 PC 줄 메뉴
     SideMenu { side: Side, pt: POINT },
     /// 사이드바에서 이 공간에 고정한 줄의 메뉴
@@ -581,8 +580,6 @@ pub struct App {
     tip_at: Option<std::time::Instant>,
     toast_at: Option<std::time::Instant>,
     view_menu_at: Option<std::time::Instant>,
-    /// 패널 머리의 작은 단추를 마지막으로 그렸는지. 그려지지 않은 단추는 누르지 않는다 (터치로 탭하면 보이기 전에 눌리므로)
-    side_minis_shown: bool,
     /// 단추 말풍선이 떠 있는지
     tip_shown: bool,
     /// 설정 창 (열려 있으면 창 전체를 덮는다)
@@ -1079,7 +1076,6 @@ impl App {
             tip_at: None,
             toast_at: None,
             view_menu_at: None,
-            side_minis_shown: false,
             ws_restore: false,
             ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),
