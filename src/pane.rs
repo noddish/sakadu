@@ -1184,6 +1184,37 @@ mod tests {
         }
     }
 
+    /// 성능: 5만 항목을 분류 방법마다 늘어놓는 시간 (cargo test --release bench_grouped_sort -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn bench_grouped_sort() {
+        let exts = ["txt", "png", "xlsx", "md", "pdf", "hwp", "zip", ""];
+        let day = 864_000_000_000u64;
+        let now = crate::listing::now_filetime();
+        let make = || {
+            (0..50_000u64)
+                .map(|i| {
+                    let mut e = Entry::from_str(&format!("파일_{i:05}.{}", exts[i as usize % exts.len()]), Kind::File);
+                    (e.modified, e.created, e.size) = (now - (i * 37 % 900) * day, now - (i * 11 % 400) * day, i * 7919 % (3 << 30));
+                    e
+                })
+                .collect::<Vec<_>>()
+        };
+        // 견줄 값: 묶지 않고 수정한 날짜순 (이름순은 만든 차례와 같아 정렬할 것이 없다)
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        let entries = make();
+        let t0 = std::time::Instant::now();
+        t.set_entries(entries, Arrange { key: OrderKey::Modified, ..Default::default() }, false);
+        println!("no group, by date: set_entries {:?}", t0.elapsed());
+        for group in GroupKey::ALL {
+            let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+            let entries = make();
+            let t0 = std::time::Instant::now();
+            t.set_entries(entries, Arrange { group, ..Default::default() }, false);
+            println!("{:?}: set_entries {:?}, {} groups", group, t0.elapsed(), t.sections.len());
+        }
+    }
+
     /// 성능 측정: QP_BENCH_DIR 폴더를 열거·정렬·필터하는 시간 (cargo test --release -- --ignored --nocapture)
     #[cfg(windows)]
     #[test]
