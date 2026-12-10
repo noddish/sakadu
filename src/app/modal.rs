@@ -94,7 +94,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             }
         },
         Deferred::Menu { pane, paths, dir, pt } => show_menu(hwnd, MenuRequest { pane, paths, dir, pt }),
-        Deferred::PrepareMenu { paths, dir } => prepare_menu(hwnd, paths, dir),
+        Deferred::PrepareMenu { pane, paths, dir } => prepare_menu(hwnd, pane, paths, dir),
         Deferred::FavMenu { row, pt } => with_menu(|| fav_ui::show_fav_menu(hwnd, row, pt)),
         Deferred::FavSortMenu { pt } => with_menu(|| fav_ui::show_fav_sort_menu(hwnd, pt)),
         Deferred::SideMenu { side, pt } => with_menu(|| sidebar::show_side_menu(hwnd, side, pt)),
@@ -185,6 +185,8 @@ pub(super) struct PreparedMenu {
     extended: bool,
     menu: shell::ShellMenu,
     single_dir: bool,
+    /// 만들 때의 그 칸 정렬 ('정렬 기준' 줄의 체크). 띄울 때와 다르면 다시 만든다
+    sort: Option<Arrange>,
 }
 
 thread_local! {
@@ -202,7 +204,32 @@ pub fn drop_prepared_menu() {
     SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take());
 }
 
-pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool) -> Option<(shell::ShellMenu, bool)> {
+/// 빈 곳 메뉴의 '정렬 기준' 줄: 기준들(지금 것에 체크), 구분선, 오름차순·내림차순 (탐색기의 정렬 메뉴와 같은 짜임)
+fn sort_lines(sort: Arrange) -> Vec<shell::CustomLine<'static>> {
+    use shell::CustomLine;
+    let mut lines: Vec<CustomLine> = OrderKey::ALL.iter().map(|k| CustomLine::Item(ID_SORT_KEY + k.to_u8() as u32, k.label(), *k == sort.key)).collect();
+    lines.push(CustomLine::Sep);
+    lines.push(CustomLine::Item(ID_SORT_ASC, "오름차순", !sort.desc));
+    lines.push(CustomLine::Item(ID_SORT_DESC, "내림차순", sort.desc));
+    lines
+}
+
+/// '정렬 기준'에서 고른 줄대로 바꾼 정렬. 정렬 줄이 아니면 None.
+/// 기준을 고르면 그 기준의 처음 방향으로 (지금 기준을 다시 고르면 그대로), 방향을 고르면 방향만
+fn picked_sort(sort: Arrange, id: u32) -> Option<Arrange> {
+    match id {
+        ID_SORT_ASC => Some(Arrange { desc: false, ..sort }),
+        ID_SORT_DESC => Some(Arrange { desc: true, ..sort }),
+        _ => {
+            let key = OrderKey::ALL.into_iter().find(|k| ID_SORT_KEY + k.to_u8() as u32 == id)?;
+            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc() } })
+        }
+    }
+}
+
+/// sort: 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬). 항목 메뉴나 칸 없이 만드는 메뉴는 None
+pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, sort: Option<Arrange>) -> Option<(shell::ShellMenu, bool)> {
+    use shell::Custom;
     let cm = if paths.is_empty() { shell::background_menu(hwnd, dir?) } else { shell::ui_object(hwnd, paths) }.ok()?;
     // 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다
     let in_archive = match (dir, paths.first()) {
@@ -211,15 +238,18 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         (None, None) => false,
     };
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
-    let custom: Vec<(u32, &str)> = if single_dir {
-        vec![(ID_OPEN_TAB, "새 탭에서 열기"), (ID_ADD_FAV, "모든 공간에 추가")]
+    let mut custom: Vec<Custom> = if single_dir {
+        vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기"), Custom::Item(ID_ADD_FAV, "모든 공간에 추가")]
     } else if paths.len() == 1 {
-        vec![(ID_ADD_FAV, "모든 공간에 추가")]
+        vec![Custom::Item(ID_ADD_FAV, "모든 공간에 추가")]
     } else if paths.is_empty() {
-        vec![(ID_ADD_FAV, "이 폴더를 모든 공간에 추가")]
+        vec![Custom::Item(ID_ADD_FAV, "이 폴더를 모든 공간에 추가")]
     } else {
         Vec::new()
     };
+    if let Some(sort) = sort.filter(|_| paths.is_empty()) {
+        custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준", sort_lines(sort)));
+    }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
     if in_archive {
@@ -229,14 +259,15 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     Some((menu, single_dir))
 }
 
-pub(super) fn prepare_menu(hwnd: HWND, paths: Vec<String>, dir: Option<String>) {
+pub(super) fn prepare_menu(hwnd: HWND, pane: usize, paths: Vec<String>, dir: Option<String>) {
     let extended = key_down(VK_SHIFT);
     let t = std::time::Instant::now();
+    let sort = with_app(|a| a.panes[pane].sort);
     PREPARING_MENU.set(true);
-    let built = build_menu(hwnd, &paths, dir.as_deref(), extended);
+    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, sort);
     PREPARING_MENU.set(false);
     crate::diag::log(|| format!("menu: prepared in {:?}", t.elapsed()));
-    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir }));
+    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir, sort }));
     if let Some(req) = SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take()) {
         show_menu(hwnd, req);
     }
@@ -248,13 +279,14 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         return;
     }
     let extended = key_down(VK_SHIFT);
+    let sort = with_app(|a| a.panes[req.pane].sort);
     let prepared = PREPARED_MENU
         .with(|m| m.borrow_mut().take())
-        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended);
+        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended && p.sort == sort);
     let reused = prepared.is_some();
     let (mut menu, single_dir) = match prepared {
         Some(p) => (p.menu, p.single_dir),
-        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended) {
+        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, sort) {
             Some(b) => b,
             None => return,
         },
@@ -270,6 +302,17 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         if let Some(target) = paths.first().cloned().or(dir) {
             with_app(|a| a.add_favorite_path(&target, None));
         }
+        return;
+    }
+    // '정렬 기준'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)
+    if picked.id >= ID_SORT_KEY && picked.id <= ID_SORT_DESC {
+        with_app(|a| {
+            if let Some(sort) = picked_sort(a.panes[pane].sort, picked.id) {
+                a.set_sort(pane, sort);
+                a.save_session();
+                a.invalidate();
+            }
+        });
         return;
     }
     // 폴더 열기·이름 바꾸기는 탐색기 창 대신 이 앱 안에서 처리
@@ -301,6 +344,39 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
             let r = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
             crate::diag::log(|| format!("menu: invoke id {} verb {:?} -> {r:?}", picked.id, picked.verb));
         }
+    }
+}
+
+#[cfg(test)]
+mod sort_menu_tests {
+    use super::*;
+
+    /// 정렬 기준 줄: 기준 다섯과 방향 둘, 지금 것에만 체크. 기준을 고르면 그 기준의 처음 방향, 지금 기준을 다시 고르면 그대로,
+    /// 방향을 고르면 방향만 바뀐다. 다른 줄의 번호는 정렬이 아니다
+    #[test]
+    fn sort_lines_show_and_pick_the_arrangement() {
+        use shell::CustomLine;
+        let now = Arrange { key: OrderKey::Type, desc: false };
+        let checked: Vec<&str> = sort_lines(now)
+            .iter()
+            .filter_map(|l| match l {
+                CustomLine::Item(_, label, true) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked, ["유형", "오름차순"]);
+        assert_eq!(sort_lines(now).len(), OrderKey::ALL.len() + 3);
+        let id = |k: OrderKey| ID_SORT_KEY + k.to_u8() as u32;
+        assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true }));
+        assert_eq!(picked_sort(now, id(OrderKey::Name)), Some(Arrange { key: OrderKey::Name, desc: false }));
+        let down = Arrange { key: OrderKey::Type, desc: true };
+        assert_eq!(picked_sort(now, ID_SORT_DESC), Some(down));
+        assert_eq!(picked_sort(down, id(OrderKey::Type)), Some(down), "picking the current key keeps the direction");
+        assert_eq!(picked_sort(down, ID_SORT_ASC), Some(now));
+        assert_eq!(picked_sort(now, ID_ADD_FAV), None);
+        assert_eq!(picked_sort(now, ID_SORT_MENU), None);
+        // 모든 줄 번호는 고를 수 있는 범위 안이고 서로 다르다
+        assert!(OrderKey::ALL.iter().all(|k| id(*k) < ID_SORT_ASC && id(*k) > ID_SORT_MENU));
     }
 }
 

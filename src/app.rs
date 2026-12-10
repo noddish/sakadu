@@ -87,6 +87,11 @@ pub const QUIT_OK: isize = 1;
 pub const QUIT_BUSY: isize = 2;
 const ID_OPEN_TAB: u32 = shell::MENU_CUSTOM;
 const ID_ADD_FAV: u32 = shell::MENU_CUSTOM + 1;
+/// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
+const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
+const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
+const ID_SORT_ASC: u32 = shell::MENU_CUSTOM + 0x20;
+const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -317,7 +322,7 @@ pub enum Deferred {
     Close,
     Open { pane: usize, paths: Vec<String>, dir: Option<String> },
     Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT },
-    PrepareMenu { paths: Vec<String>, dir: Option<String> },
+    PrepareMenu { pane: usize, paths: Vec<String>, dir: Option<String> },
     FavMenu { row: crate::favorites::Row, pt: POINT },
     FavSortMenu { pt: POINT },
     /// 사이드바의 내 PC 줄 메뉴
