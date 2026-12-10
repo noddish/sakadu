@@ -51,6 +51,8 @@ final class SidebarViewController: NSViewController {
         }
     }
 
+    /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다 (사이드바 설정. 다음 reload부터 따른다)
+    var commonFirst = false
     /// 우클릭 › 열기: 지금 탭에서
     var onOpen: ((String) -> Void)?
     /// 줄을 누르거나 Return으로 열었다 (flip: ⌘를 누르고 있다 → 새 탭·지금 탭을 설정과 반대로).
@@ -237,10 +239,10 @@ final class SidebarViewController: NSViewController {
             }
             return rows
         } ?? Self.defaultFavorites()
-        sections = (pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]) + [
-            Section(key: "favs", title: "즐겨찾기", rows: favs),
-            Section(key: "places", title: "위치", rows: Self.places()),
-        ]
+        // 고정한 곳(이 작업 공간의 것)과 즐겨찾기·위치(모든 공간의 것) 가운데 어느 쪽을 위에 둘지는 설정이 정한다
+        let pinned = pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]
+        let common = [Section(key: "favs", title: "즐겨찾기", rows: favs), Section(key: "places", title: "위치", rows: Self.places())]
+        sections = commonFirst ? common + pinned : pinned + common
         boxes = sections.flatMap { s in s.rows.indices.map { RowBox(section: s, index: $0) } }
         outline.reloadData()
         expandAll()

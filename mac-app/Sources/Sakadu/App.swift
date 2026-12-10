@@ -1483,8 +1483,26 @@ extension SelfTest {
         model.sideNewTab = true
         model.sideReuseTab = true
         check("설정의 사이드바: 다시 켜면 처음 값으로", w.store.side(.newTab) && w.store.side(.reuseTab) && sessionText().contains("sidenewtab=1\nreusetab=1\n"))
+
+        // 구역 순서: 고정한 곳(이 공간의 것)과 즐겨찾기·위치 가운데 어느 쪽을 위에 둘지
+        w.togglePin(nil)
+        func heads() -> [String] { side.debugTitles.filter { ["고정한 곳", "즐겨찾기", "위치"].contains($0) } }
+        check("사이드바 구역 순서: 처음에는 고정한 곳이 위", heads() == ["고정한 곳", "즐겨찾기", "위치"] && !model.sideCommonFirst)
+        model.sideCommonFirst = true
+        check("사이드바 구역 순서: 바꾸면 즐겨찾기·위치가 위, 세션 파일에 적힘", heads() == ["즐겨찾기", "위치", "고정한 곳"] && sessionText().contains("sidefirst=common"))
+        let again = MainWindowController(persists: false)
+        check("사이드바 구역 순서: 다시 켜도 그대로", again.sidebar.debugTitles.filter { ["고정한 곳", "즐겨찾기", "위치"].contains($0) } == ["즐겨찾기", "위치", "고정한 곳"])
+        again.window?.close()
+        side.debugClick(path: apps)
+        await wait(0.3)
+        check("사이드바 구역 순서: 바꾼 뒤에도 줄을 누르면 열림", r.tab.path == apps)
+        model.sideCommonFirst = false
+        check("사이드바 구역 순서: 되돌리면 고정한 곳이 위", heads() == ["고정한 곳", "즐겨찾기", "위치"] && sessionText().contains("sidefirst=pins"))
+        w.togglePin(nil)
+        check("사이드바 구역 순서 시험 뒤: 고정한 것 없음", heads() == ["즐겨찾기", "위치"])
         app.settings.close()
         app.settings.forget()
+        while r.tabs.count > 1 { r.closeTab() }
         r.go(home)
         await wait(0.3)
     }

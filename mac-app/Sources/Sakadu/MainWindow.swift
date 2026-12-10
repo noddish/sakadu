@@ -562,6 +562,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         workspaces = store.list
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
+        sidebar.commonFirst = store.side(.commonFirst)
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
         onWorkspacesChange?()
     }

@@ -113,6 +113,8 @@ struct WorkspaceDesk {
     @Published var sideNewTab = true { didSet { if sideNewTab != oldValue { side?.set(.newTab, sideNewTab) } } }
     /// 이미 열린 폴더는 새로 열지 않고 그 탭으로 간다
     @Published var sideReuseTab = true { didSet { if sideReuseTab != oldValue { side?.set(.reuseTab, sideReuseTab) } } }
+    /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다
+    @Published var sideCommonFirst = false { didSet { if sideCommonFirst != oldValue { side?.set(.commonFirst, sideCommonFirst) } } }
 
     /// 작업 공간들 (순서대로)과 지금 공간
     @Published private(set) var spaces: [WorkspaceInfo] = []
@@ -168,6 +170,7 @@ struct WorkspaceDesk {
         if let side {
             sideNewTab = side.get(.newTab)
             sideReuseTab = side.get(.reuseTab)
+            sideCommonFirst = side.get(.commonFirst)
         }
         self.indexAtStartup = indexAtStartup
         self.save = save
@@ -282,6 +285,10 @@ extension SettingsView {
         Section {
             Toggle("폴더를 새 탭에서 열기", isOn: $model.sideNewTab)
             Toggle("열려 있는 폴더는 그 탭으로", isOn: $model.sideReuseTab)
+            Picker("위에 둘 구역", selection: $model.sideCommonFirst) {
+                Text("고정한 곳").tag(false)
+                Text("즐겨찾기와 위치").tag(true)
+            }
         } header: {
             Text("사이드바")
         } footer: {
