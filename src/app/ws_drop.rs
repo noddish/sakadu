@@ -117,17 +117,17 @@ pub(super) fn show_drop_menu(hwnd: HWND, pt: POINT) {
     let Some(look) = workspace_ui::space_look_entries(current) else { return };
     let count = spaces.len();
     let mut entries: Vec<Entry> =
-        spaces.into_iter().enumerate().map(|(i, (name, color))| Entry::Item(PICK + i as u32, MenuLine::new(name).icon(MenuIcon::Swatch(color)).checked(i == current))).collect();
-    entries.extend([Entry::Sep, Entry::item(NEW, "새 작업 공간 만들기 (지금 화면으로)"), Entry::Sep, Entry::item(RENAME, "이름 바꾸기")]);
+        spaces.into_iter().enumerate().map(|(i, (name, color))| Entry::Item(PICK + i as u32, MenuLine::new(name).icon(MenuIcon::Swatch(color)).checked(i == current).key(workspace_ui::space_key(i)))).collect();
+    entries.extend([Entry::Sep, Entry::item(NEW, "새 작업 공간 만들기 (지금 화면으로)(&N)"), Entry::Sep, Entry::item(RENAME, "이름 바꾸기(&M)")]);
     entries.extend(look);
     if count > 1 {
-        let mut up = MenuLine::new("위로 옮기기");
+        let mut up = MenuLine::new("위로 옮기기").key(Some('U'));
         up.disabled = current == 0;
-        let mut down = MenuLine::new("아래로 옮기기");
+        let mut down = MenuLine::new("아래로 옮기기").key(Some('J'));
         down.disabled = current + 1 >= count;
-        entries.extend([Entry::Sep, Entry::Item(MOVE_UP, up), Entry::Item(MOVE_DOWN, down), Entry::Sep, Entry::item(DELETE, "이 작업 공간 지우기…")]);
+        entries.extend([Entry::Sep, Entry::Item(MOVE_UP, up), Entry::Item(MOVE_DOWN, down), Entry::Sep, Entry::item(DELETE, "이 작업 공간 지우기…(&D)")]);
     }
-    entries.extend([Entry::Sep, Entry::item(SETTINGS, "설정")]);
+    entries.extend([Entry::Sep, Entry::item(SETTINGS, "설정(&S)")]);
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
     workspace_ui::run_space_cmd(hwnd, current, cmd);
 }

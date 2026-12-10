@@ -222,18 +222,18 @@ pub(super) fn show_pal_menu(hwnd: HWND, pt: POINT) {
     if n == 0 {
         return;
     }
-    let open = if n > 1 { format!("{n}개 열기") } else { "열기".to_string() };
+    let open = if n > 1 { format!("{n}개 열기(&O)") } else { "열기(&O)".to_string() };
     let mut items: Vec<(u32, String)> = vec![
         (PAL_MENU_OPEN, open),
-        (PAL_MENU_LOCATE, "지금 칸에서 위치 열기".to_string()),
+        (PAL_MENU_LOCATE, "지금 칸에서 위치 열기(&L)".to_string()),
         (0, String::new()),
-        (PAL_MENU_COPY, "복사".to_string()),
-        (PAL_MENU_COPY_PATH, "경로 복사".to_string()),
+        (PAL_MENU_COPY, "복사(&C)".to_string()),
+        (PAL_MENU_COPY_PATH, "경로 복사(&A)".to_string()),
         (0, String::new()),
-        (PAL_MENU_PICK_ALL, "결과 모두 고르기".to_string()),
+        (PAL_MENU_PICK_ALL, "결과 모두 고르기(&S)".to_string()),
     ];
     if picks > 0 {
-        items.push((PAL_MENU_CLEAR, "고르기 풀기".to_string()));
+        items.push((PAL_MENU_CLEAR, "고르기 풀기(&X)".to_string()));
     }
     let entries: Vec<crate::popup::Entry> = items.iter().map(|(id, label)| if *id == 0 { crate::popup::Entry::Sep } else { crate::popup::Entry::item(*id, label) }).collect();
     let cmd = crate::popup::show(hwnd, pt, &entries, false);

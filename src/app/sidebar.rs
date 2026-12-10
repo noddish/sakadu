@@ -1260,7 +1260,7 @@ impl App {
 /// 내 PC·늘 보이는 곳 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
     let Some(loc) = with_app(|a| a.side_path(side)).flatten() else { return };
-    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기"), (2, "새 탭에서 열기")]);
+    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")]);
     if cmd == 1 || cmd == 2 {
         with_app(|a| {
             let p = a.active;
