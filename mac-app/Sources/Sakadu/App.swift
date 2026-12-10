@@ -1555,12 +1555,46 @@ extension SelfTest {
         p.setStop(.list)
         check("목록 보기로 돌아오면 머리글도", bands() == ["0:폴더", "3:MD 파일", "4:TXT 파일"])
 
+        // 아이콘 보기: 묶음마다 구역과 머리글. 줄 번호(항목 번호)는 그대로라 고르기·이름 고치기·핀이 같은 항목을 가리킨다
+        p.setStop(.iconM)
+        await wait(0.3)
+        let groups = p.debugIconGroups
+        check("아이콘 보기: 묶음마다 머리글과 그 묶음의 항목", groups.map(\.label) == ["폴더", "MD 파일", "TXT 파일"] && groups.map(\.count) == [3, 1, 2])
+        p.select(rows: [4])
+        check("아이콘 보기: 묶음을 넘어 고른 항목이 그 항목", p.selectedRows == [4] && p.selectedItems.map(\.name) == ["a.txt"] && p.debugIconName(row: 4) == "a.txt" && p.debugIconName(row: 3) == "c.md")
+        p.select(rows: [1, 5])
+        check("아이콘 보기: 여러 묶음에 걸쳐 고르기", p.selectedRows == [1, 5] && p.selectedItems.map { $0.name.precomposedStringWithCanonicalMapping } == ["사진", "b.txt"])
+        p.select(rows: [5])
+        w.toggleTop(nil)
+        await wait(0.3)
+        check("아이콘 보기: 고정한 것은 '고정됨' 묶음에 핀과 함께", p.debugIconGroups.map(\.label) == ["고정됨", "폴더", "MD 파일", "TXT 파일"] && p.debugPinMarks == ["b.txt"]
+                  && p.selectedItems.map(\.name) == ["b.txt"] && p.debugIconName(row: 0) == "b.txt")
+        w.toggleTop(nil)
+        await wait(0.2)
+        p.select(rows: [3])
+        p.renameSelection()
+        check("아이콘 보기: 이름 고치기 칸이 그 항목에", p.renaming?.item.name == "c.md" && p.renaming?.field.stringValue == "c.md")
+        p.renaming?.end(nil)
+        if let none = item("없음") { w.groupBy(none) }
+        await wait(0.2)
+        check("아이콘 보기: 분류를 끄면 머리글 없이 한 구역", p.debugIconGroups.isEmpty && names() == ["문서", "사진", "업무", "a.txt", "b.txt", "c.md"] && p.debugIconName(row: 4) == "b.txt" && p.debugIconName(row: 5) == "c.md")
+        if let kind = item("종류") { w.groupBy(kind) }
+        p.setStop(.list)
+
         // 저장: 분류는 정렬 값에 함께 적힌다 (세션 형식 그대로). 다시 켠 창에서도 그대로
         w.saveNow()
         let again = MainWindowController(persists: false)
         await wait(0.4)
         check("분류 방법: 다시 켜도 그대로", again.panes.active.tab.sort == SortOrder(group: .kind) && again.panes.active.tab.path == demo)
         again.window?.close()
+
+        // 읽는 사이에 분류를 바꿔도, 읽기가 끝난 목록이 바꾼 순서로 보인다
+        if let none = item("없음") { w.groupBy(none) }
+        p.go(demo + "/문서".decomposedStringWithCanonicalMapping)
+        p.setGroup(.kind)
+        check("읽는 도중에 바꾼 분류가 읽은 뒤에 보임", await settle { p.tab.listing?.path.hasSuffix(demo) == false } && bands() == ["0:MD 파일", "1:XLSX 파일"])
+        p.go(demo)
+        _ = await settle { names().count == 6 }
 
         if let none = item("없음") { w.groupBy(none) }
         check("분류 없음으로: 머리글이 사라지고 줄 높이가 돌아옴", bands().isEmpty && p.tab.sort == SortOrder() && p.debugRowRects(0).row.height == Tok.rowMac)

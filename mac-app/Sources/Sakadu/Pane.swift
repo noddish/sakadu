@@ -493,15 +493,17 @@ final class PaneViewController: NSViewController {
                 watch?.wait(path)
                 return Listing.load(path: path, showHidden: hidden, sort: sort)
             }.value
-            self?.apply(result, to: t, gen: gen)
+            self?.apply(result, to: t, gen: gen, sort: sort)
         }
     }
 
-    private func apply(_ result: Result<Listing, CoreError>, to t: PaneTab, gen: Int) {
+    /// sort는 읽을 때 쓴 순서다: 읽는 사이에 정렬·분류를 바꿨으면 지금 것으로 다시 늘어놓는다
+    private func apply(_ result: Result<Listing, CoreError>, to t: PaneTab, gen: Int, sort: SortOrder) {
         guard t.gen == gen else { return }
         t.loading = false
         switch result {
         case .success(let l):
+            if t.sort != sort { l.resort(t.sort) }
             t.listing = l
             t.error = nil
         case .failure(let e):
@@ -533,6 +535,7 @@ final class PaneViewController: NSViewController {
         // 분류 머리글: 목록 보기에서 묶음의 첫 줄 위에 띠로 붙는다 (간단히 보기는 묶음을 순서로만 보인다)
         bands = t.stop == .list ? Dictionary((t.listing?.sections ?? []).map { ($0.start, $0.label) }, uniquingKeysWith: { a, _ in a }) : [:]
         if icons {
+            grid.sections = t.listing?.sections ?? []
             grid.iconSize = t.stop.iconSize ?? 80
             grid.reloadData()
         } else {
@@ -596,7 +599,7 @@ final class PaneViewController: NSViewController {
     // ── 선택 ──
 
     var selectedRows: [Int] {
-        tab.stop.isIcons ? grid.selectionIndexPaths.map(\.item).sorted() : Array(table.selectedRowIndexes)
+        tab.stop.isIcons ? grid.selectedRows : Array(table.selectedRowIndexes)
     }
 
     var selectedItems: [FileItem] {
@@ -614,8 +617,8 @@ final class PaneViewController: NSViewController {
         guard let l = tab.listing else { return }
         let idx = IndexSet(tab.selection.compactMap { l.index(of: $0) })
         if tab.stop.isIcons {
-            grid.selectionIndexPaths = Set(idx.map { IndexPath(item: $0, section: 0) })
-            if let first = idx.first { grid.scrollToItems(at: [IndexPath(item: first, section: 0)], scrollPosition: .nearestHorizontalEdge) }
+            grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
+            if let first = idx.first { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
         } else {
             table.selectRowIndexes(idx, byExtendingSelection: false)
             if let first = idx.first { table.scrollRowToVisible(first) } else { table.scrollRowToVisible(0) }
@@ -631,7 +634,7 @@ final class PaneViewController: NSViewController {
     /// 줄들을 고른다 (보기 방식에 맞춰)
     func select(rows: IndexSet) {
         if tab.stop.isIcons {
-            grid.selectionIndexPaths = Set(rows.map { IndexPath(item: $0, section: 0) })
+            grid.selectionIndexPaths = Set(rows.map { grid.indexPath(row: $0) })
         } else {
             table.selectRowIndexes(rows, byExtendingSelection: false)
         }
@@ -641,7 +644,7 @@ final class PaneViewController: NSViewController {
         let count = tab.listing?.count ?? 0
         let idx = IndexSet(0..<min(n, count))
         if tab.stop.isIcons {
-            grid.selectionIndexPaths = Set(idx.map { IndexPath(item: $0, section: 0) })
+            grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
         } else {
             table.selectRowIndexes(idx, byExtendingSelection: false)
         }
@@ -761,6 +764,17 @@ final class PaneViewController: NSViewController {
             (table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.bandText.map { (row, $0) }
         }
     }
+    /// 확인용: 아이콘 보기의 머리글들 (구역마다 화면의 머리글이 지닌 글)과 구역마다의 항목 수
+    var debugIconGroups: [(label: String, count: Int)] {
+        grid.layoutSubtreeIfNeeded()
+        return grid.sections.indices.map { s in
+            let head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: s)) as? IconGroupHead
+            return (head?.text ?? "", grid.numberOfItems(inSection: s))
+        }
+    }
+    /// 확인용: 그 줄(항목 번호)의 아이콘 칸이 보이는 이름
+    func debugIconName(row: Int) -> String? { (grid.item(at: grid.indexPath(row: row)) as? IconItem)?.debugName }
+
     /// 확인용: 그 줄의 전체 자리와 이름 칸의 자리 (머리글 띠가 있으면 칸은 띠 아래)
     func debugRowRects(_ row: Int) -> (row: NSRect, cell: NSRect) { (table.rect(ofRow: row), table.frameOfCell(atColumn: 0, row: row)) }
     /// 확인용: 목록의 그 자리(목록 좌표)를 누른 것처럼: 그 자리의 줄 (머리글 띠나 빈 곳이면 nil)
@@ -798,7 +812,7 @@ final class PaneViewController: NSViewController {
     var debugPinMarks: [String] {
         guard let l = tab.listing else { return [] }
         return (0..<l.count).filter { row in
-            if tab.stop.isIcons { return (grid.item(at: IndexPath(item: row, section: 0)) as? IconItem)?.pinned == true }
+            if tab.stop.isIcons { return (grid.item(at: grid.indexPath(row: row)) as? IconItem)?.pinned == true }
             return (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileCell)?.pinned == true
         }.map { l.name(at: $0) }
     }

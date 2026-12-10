@@ -581,7 +581,7 @@ extension PaneViewController {
         let item = l[row]
         let host: NSView, frame: NSRect, style: TypeStyle, center: Bool
         if tab.stop.isIcons {
-            let path = IndexPath(item: row, section: 0)
+            let path = grid.indexPath(row: row)
             grid.selectionIndexPaths = [path]
             grid.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
             grid.layoutSubtreeIfNeeded()

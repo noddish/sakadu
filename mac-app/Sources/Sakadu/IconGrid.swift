@@ -15,6 +15,22 @@ final class IconGrid: NSCollectionView {
     private let flow = NSCollectionViewFlowLayout()
     private let source = IconGridSource()
     static let itemID = NSUserInterfaceItemIdentifier("icon")
+    static let headID = NSUserInterfaceItemIdentifier("group-head")
+    static let headHeight: CGFloat = 28
+
+    /// 분류 묶음 (분류를 끄면 비어 있다: 그때는 모든 항목이 한 구역). 묶음마다 구역 하나와 머리글.
+    /// 바꾼 뒤에는 reloadData를 부른다
+    var sections: [ListSection] = []
+
+    /// 목록의 줄 번호(항목 번호) ↔ 이 격자의 자리. 밖에서는 줄 번호만 쓴다
+    func indexPath(row: Int) -> IndexPath {
+        guard let s = sections.firstIndex(where: { row >= $0.start && row < $0.start + $0.count }) else { return IndexPath(item: row, section: 0) }
+        return IndexPath(item: row - sections[s].start, section: s)
+    }
+    func row(_ path: IndexPath) -> Int {
+        sections.indices.contains(path.section) ? sections[path.section].start + path.item : path.item
+    }
+    var selectedRows: [Int] { selectionIndexPaths.map(row).sorted() }
 
     init() {
         super.init(frame: .zero)
@@ -32,6 +48,7 @@ final class IconGrid: NSCollectionView {
         delegate = source
         source.grid = self
         register(IconItem.self, forItemWithIdentifier: Self.itemID)
+        register(IconGroupHead.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader, withIdentifier: Self.headID)
         setAccessibilityLabel("파일 아이콘")
         // 끌어 놓기: 칸끼리, Finder와 주고받는다
         registerForDraggedTypes([.fileURL])
@@ -52,7 +69,7 @@ final class IconGrid: NSCollectionView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         window?.makeFirstResponder(self)
-        return onMenu?(indexPathForItem(at: convert(event.locationInWindow, from: nil))?.item)
+        return onMenu?(indexPathForItem(at: convert(event.locationInWindow, from: nil)).map(row))
     }
 
     // ── 키·초점 ──
@@ -108,18 +125,40 @@ final class IconGrid: NSCollectionView {
 }
 
 /// 아이콘 보기의 자료와 선택 알림
-final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegate {
+final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionViewDelegateFlowLayout {
     weak var grid: IconGrid?
 
 
+    func numberOfSections(in collectionView: NSCollectionView) -> Int { max(1, grid?.sections.count ?? 0) }
+
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int {
-        grid?.pane?.tab.listing?.count ?? 0
+        guard let g = grid else { return 0 }
+        return g.sections.indices.contains(section) ? g.sections[section].count : (g.pane?.tab.listing?.count ?? 0)
+    }
+
+    // 분류 머리글: 묶음마다 구역 위에 한 줄. 분류를 끄면 높이 0 (머리글 없음)
+
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, referenceSizeForHeaderInSection section: Int) -> NSSize {
+        grid?.sections.isEmpty == false ? NSSize(width: collectionView.bounds.width, height: IconGrid.headHeight) : .zero
+    }
+
+    /// 묶음 사이는 좁게: 구역마다 아래를 크게 띄우면 묶음이 흩어져 보인다. 마지막 구역만 아래를 넉넉히
+    func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, insetForSectionAt section: Int) -> NSEdgeInsets {
+        let n = grid?.sections.count ?? 0
+        guard n > 0 else { return NSEdgeInsets(top: Tok.spL, left: Tok.spL, bottom: Tok.spXL, right: Tok.spL) }
+        return NSEdgeInsets(top: Tok.spXS, left: Tok.spL, bottom: section == n - 1 ? Tok.spXL : Tok.spS, right: Tok.spL)
+    }
+
+    func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind, at indexPath: IndexPath) -> NSView {
+        let v = collectionView.makeSupplementaryView(ofKind: kind, withIdentifier: IconGrid.headID, for: indexPath)
+        if let head = v as? IconGroupHead, let g = grid, g.sections.indices.contains(indexPath.section) { head.set(g.sections[indexPath.section].label) }
+        return v
     }
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let item = collectionView.makeItem(withIdentifier: IconGrid.itemID, for: indexPath)
-        if let item = item as? IconItem, let l = grid?.pane?.tab.listing, indexPath.item < l.count {
-            let f = l[indexPath.item]
+        if let item = item as? IconItem, let g = grid, let l = g.pane?.tab.listing, g.row(indexPath) < l.count {
+            let f = l[g.row(indexPath)]
             if let g = grid { item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g, pinned: f.isTop) }
         }
         return item
@@ -128,7 +167,7 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
     // 끌어 놓기 (아이콘 보기)
 
     func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
-        grid?.pane?.dragItem(row: indexPath.item)
+        grid.flatMap { $0.pane?.dragItem(row: $0.row(indexPath)) }
     }
 
     /// 끄는 동안 따라다니는 그림: 목록과 같은 작은 조각 (DragChip). 맥 기본값(아이콘 칸 통째)은 놓을 폴더를 덮는다
@@ -136,7 +175,7 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
         guard let l = grid?.pane?.tab.listing, let win = collectionView.window else { return }
         // 끄는 항목의 차례는 정해져 있지 않다: 실린 경로로 어느 파일인지 찾는다
         var byPath: [String: Int] = [:]
-        for i in indexPaths.map(\.item) where i < l.count { byPath[l[i].path] = i }
+        for i in indexPaths.compactMap({ grid?.row($0) }) where i < l.count { byPath[l[i].path] = i }
         let at = collectionView.convert(win.convertPoint(fromScreen: screenPoint), from: nil)
         let look = collectionView.effectiveAppearance
         session.draggingFormation = .none
@@ -149,8 +188,9 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
 
     /// 폴더 아이콘 위면 그 폴더, 아니면 지금 폴더
     private func dropRow(_ indexPath: IndexPath, _ op: NSCollectionView.DropOperation) -> Int? {
-        guard op == .on, let l = grid?.pane?.tab.listing, indexPath.item < l.count, l[indexPath.item].isFolder else { return nil }
-        return indexPath.item
+        guard op == .on, let g = grid, let l = g.pane?.tab.listing else { return nil }
+        let row = g.row(indexPath)
+        return row < l.count && l[row].isFolder ? row : nil
     }
 
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo, proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
@@ -174,6 +214,33 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
 
     func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
         grid?.pane?.selectionChanged()
+    }
+}
+
+/// 아이콘 보기의 분류 머리글: 목록 보기의 머리글 띠와 같은 글자 (11pt 굵게, 흐린 색), 아이콘 칸의 왼쪽 끝에 맞춘다
+final class IconGroupHead: NSView, NSCollectionViewElement {
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    var text: String { label.stringValue }
+
+    func set(_ text: String) {
+        label.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.label.attrs(Pal.dim))
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let h = TypeStyle.label.line
+        // 머리글의 아래쪽에 글을 둔다 (아래 아이콘들에 붙어 보이게)
+        label.frame = NSRect(x: Tok.spL + Tok.spXS, y: isFlipped ? bounds.height - h - Tok.spXS : Tok.spXS, width: max(0, bounds.width - Tok.spL * 2), height: h)
     }
 }
 
@@ -220,6 +287,8 @@ final class IconItem: NSCollectionViewItem {
     override var isSelected: Bool { didSet { restyle() } }
     /// 끌어 온 것을 이 폴더 위에 놓으려 할 때 (맥이 .asDropTarget으로 바꾼다): 고른 것처럼 강조해 어디에 놓이는지 보인다
     override var highlightState: NSCollectionViewItem.HighlightState { didSet { restyle() } }
+    /// 확인용: 보이는 이름
+    var debugName: String { text }
     /// 확인용: 이름 바탕이 칠해져 있나
     var debugNameFilled: Bool { nameBack.layer?.backgroundColor != nil }
 
