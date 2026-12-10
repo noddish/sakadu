@@ -51,7 +51,11 @@ final class SidebarViewController: NSViewController {
         }
     }
 
+    /// 우클릭 › 열기: 지금 탭에서
     var onOpen: ((String) -> Void)?
+    /// 줄을 누르거나 Return으로 열었다 (flip: ⌘를 누르고 있다 → 새 탭·지금 탭을 설정과 반대로).
+    /// 어디에 열지는 메인 창이 정한다 (이미 열린 탭으로 가기, 새 탭에서 열기: 사이드바 설정)
+    var onPick: ((String, Bool) -> Void)?
     /// 우클릭 › 새 탭에서 열기
     var onOpenInTab: ((String) -> Void)?
     /// 알릴 말 (디스크를 꺼내지 못했을 때)
@@ -292,7 +296,7 @@ final class SidebarViewController: NSViewController {
     // ── 동작 ──
 
     @objc private func clicked() {
-        openRow(outline.clickedRow)
+        openRow(outline.clickedRow, flip: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
         outline.deselectAll(nil)  // 마우스로 누른 줄에 키보드 선택 표시를 남기지 않는다
     }
 
@@ -478,8 +482,12 @@ final class SidebarViewController: NSViewController {
         }
     }
     /// 확인용: 그 이름의 줄을 누른 것처럼 (그룹 머리 줄이면 접고 펼친다)
-    func debugClick(title: String) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }) { openRow(r) }
+    func debugClick(title: String, command: Bool = false) {
+        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }) { openRow(r, flip: command) }
+    }
+    /// 확인용: 그 경로의 줄을 누른 것처럼 (command: ⌘를 누른 채)
+    func debugClick(path: String, command: Bool = false) {
+        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }) { openRow(r, flip: command) }
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
@@ -679,15 +687,15 @@ final class SidebarViewController: NSViewController {
     }
 
     /// 키보드로 고른 줄을 연다 (Return)
-    private func openSelected() { openRow(outline.selectedRow) }
+    private func openSelected() { openRow(outline.selectedRow, flip: NSApp.currentEvent?.modifierFlags.contains(.command) == true) }
 
-    private func openRow(_ r: Int) {
+    private func openRow(_ r: Int, flip: Bool = false) {
         guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return }
         let row = box.section.rows[box.index]
         // 그룹 머리 줄: 접고 펼친다
         if let g = row.groupHead { onFavoriteEdit?(.collapse(g, !row.collapsed)); return }
         guard !row.isPlaceholder, !row.path.isEmpty else { return }
-        onOpen?(row.path)
+        onPick?(row.path, flip)
     }
 
     /// 확인용: 줄을 키보드로 고르고 Return을 누른 것처럼

@@ -379,9 +379,14 @@ enum SelfTest {
             let crumbs = p.debugCrumbElements
             check("손쉬운 사용: 경로 조각 요소", crumbs.count >= 2 && crumbs.last?.accessibilityLabel() == p.tab.title)
             check("손쉬운 사용: 사이드바 구역 이름은 고를 수 없음", !w.sidebar.debugCanSelectHeader)
+            let tabsBefore = p.tabs.count
             check("손쉬운 사용: 사이드바 줄을 고르고 Return으로 열기", w.sidebar.debugSelectAndOpen(path: home))
             await wait()
-            check("사이드바에서 연 폴더로 감", p.tab.path == home)
+            // 사이드바의 폴더는 새 탭에서 열린다 (기본 설정. 자세한 규칙은 sidebarOpenChecks)
+            check("사이드바에서 연 폴더로 감 (새 탭에서)", p.tab.path == home && p.tabs.count == tabsBefore + 1)
+            p.closeTab()
+            p.go(home)
+            await wait()
             p.goUp()
             await wait()
             check("손쉬운 사용: 경로 조각 요소를 누르면 그 폴더로", p.debugCrumbElements.first?.accessibilityPerformPress() == true)
@@ -509,6 +514,7 @@ enum SelfTest {
             await watchChecks(w, check: check, wait: wait)
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
+            await sidebarOpenChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
@@ -1389,6 +1395,71 @@ extension SelfTest {
 
         p.go(NSHomeDirectory())
         _ = await settle()
+    }
+
+    /// 사이드바 줄 누르기 (Windows와 같은 규칙, 같은 설정): 그 폴더가 이미 열려 있으면 그 탭으로 가고,
+    /// 아니면 새 탭에서 연다. ⌘를 누른 채면 반대로(지금 탭에서). 설정을 끄면 지금 탭에서 열고, 열린 탭으로 가지 않는다
+    static func sidebarOpenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let side = w.sidebar, home = NSHomeDirectory()
+        let apps = "/Applications"
+        func paths(_ p: PaneViewController) -> [String] { p.tabs.map(\.path) }
+        let p = w.panes.active
+        p.go(home)
+        await wait(0.3)
+        let start = paths(p)
+        check("사이드바 설정의 기본값: 새 탭에서 열기 켬, 열린 탭으로 가기 켬", w.store.side(.newTab) && w.store.side(.reuseTab) && !w.store.side(.commonFirst))
+
+        side.debugClick(path: apps)
+        await wait(0.3)
+        check("사이드바: 폴더를 누르면 새 탭에서 열림", paths(p) == start + [apps] && p.tab.path == apps)
+        side.debugClick(path: home)
+        await wait(0.2)
+        check("사이드바: 이미 열린 폴더는 새로 열지 않고 그 탭으로", paths(p) == start + [apps] && p.tab.path == home)
+        side.debugClick(path: apps, command: true)
+        await wait(0.2)
+        check("사이드바: 열린 탭으로 가기는 ⌘를 눌러도 먼저", paths(p) == start + [apps] && p.tab.path == apps)
+        side.debugClick(path: "/", command: true)
+        await wait(0.3)
+        check("사이드바: ⌘를 누른 채면 반대로 (지금 탭에서)", paths(p) == start + ["/"] && p.tab.path == "/")
+
+        // 다른 칸에 열려 있으면 그 칸의 그 탭으로 간다
+        let two = NSMenuItem()
+        two.tag = PaneLayout.twoH.rawValue
+        w.setLayout(two)
+        await wait(0.4)
+        let first = w.panes.activeIndex, other = w.panes.panes.indices.first { $0 != first } ?? 0
+        w.panes.panes[other].go(apps)
+        await wait(0.3)
+        let otherTabs = paths(w.panes.panes[other])
+        side.debugClick(path: apps)
+        await wait(0.2)
+        check("사이드바: 다른 칸에 열린 폴더면 그 칸으로", w.panes.activeIndex == other && paths(w.panes.panes[other]) == otherTabs && paths(w.panes.panes[first]) == start + ["/"])
+
+        // 설정을 끄면: 지금 탭에서 열고, 같은 폴더도 새로 연다. ⌘를 누른 채면 새 탭
+        w.setSide(.newTab, false)
+        w.setSide(.reuseTab, false)
+        let q = w.panes.active
+        let before = paths(q)
+        side.debugClick(path: home)
+        await wait(0.3)
+        check("사이드바: 설정을 끄면 지금 탭에서 열림 (다른 칸에 열려 있어도)", w.panes.activeIndex == other && paths(q) == before.dropLast() + [home])
+        side.debugClick(path: home, command: true)
+        await wait(0.3)
+        check("사이드바: 끈 채로 ⌘를 누르면 새 탭에서", paths(q) == before.dropLast() + [home, home])
+        q.closeTab()
+        w.setSide(.newTab, true)
+        w.setSide(.reuseTab, true)
+
+        // 뒷정리: 칸 하나, 탭 하나, 홈으로
+        let one = NSMenuItem()
+        one.tag = PaneLayout.one.rawValue
+        w.setLayout(one)
+        await wait(0.4)
+        let r = w.panes.active
+        while r.tabs.count > 1 { r.closeTab() }
+        r.go(home)
+        await wait(0.3)
+        check("사이드바 시험 뒤: 탭 하나, 홈", paths(r) == [home])
     }
 
     /// 맨 위에 고정: 폴더에 붙고(임시 설정 폴더의 folder-tops.txt), 어떤 정렬에서도 맨 위, 이름을 바꾸거나 되돌려도 따라간다.

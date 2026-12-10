@@ -389,6 +389,17 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         return (0..<max(0, root.arrangedSubviews.count - 1)).compactMap { ratio(root, $0) } + rowSplits.compactMap { ratio($0, 0) }
     }
 
+    /// 그 폴더를 연 탭이 있으면 그 탭으로 간다 (지금 칸을 먼저 찾고, 그다음 다른 칸을 차례로). 없으면 false
+    func showTab(at path: String) -> Bool {
+        for p in [activeIndex] + panes.indices.filter({ $0 != activeIndex }) {
+            guard let t = panes[p].tabs.firstIndex(where: { $0.path == path }) else { continue }
+            if panes[p].current != t { panes[p].selectTab(t) }
+            if p != activeIndex { setActive(p) }
+            return true
+        }
+        return false
+    }
+
     private func setActive(_ i: Int) {
         activeIndex = i
         for (k, p) in panes.enumerated() {
@@ -495,6 +506,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         win.toolbar = tb
 
         sidebar.onOpen = { [weak self] path in self?.open(path) }
+        sidebar.onPick = { [weak self] path, flip in self?.openFromSidebar(path, flip: flip) }
         sidebar.onOpenInTab = { [weak self] path in self?.openInNewTab(path) }
         sidebar.onNote = { [weak self] note in self?.panes.active.toast.show(note, sticky: true) }
         // 사이드바의 폴더 줄에 놓은 것은 지금 칸이 맡는다 (알림도 그 칸에 뜬다)
@@ -836,6 +848,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         } else {
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
         }
+    }
+
+    /// 사이드바 설정을 바꾸고 바로 저장한다 (설정 창이 부른다). 구역 순서가 바뀌면 사이드바를 다시 그린다
+    func setSide(_ which: WorkspaceStore.Side, _ on: Bool) {
+        guard store.setSide(which, on) else { return }
+        if which == .commonFirst { syncWorkspaces() }
+        saveNow()
+    }
+
+    /// 사이드바 줄을 누르거나 Return으로 연다 (Windows와 같은 규칙, 같은 설정): 그 폴더가 이미 탭에 열려 있으면(설정) 새로 열지 않고
+    /// 그 탭으로 가고, 아니면 설정에 따라 새 탭이나 지금 탭에서 연다. flip(⌘를 누른 채)이면 반대로. 파일은 그냥 연다.
+    /// 우클릭 메뉴의 '열기'(지금 탭)와 '새 탭에서 열기'는 여기를 거치지 않는다
+    private func openFromSidebar(_ path: String, flip: Bool) {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else { NSSound.beep(); return }
+        guard dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) else {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            return
+        }
+        if store.side(.reuseTab), panes.showTab(at: path) {
+            panes.active.focus()
+            return
+        }
+        if store.side(.newTab) != flip { panes.active.newTab(path: path) } else { panes.active.go(path) }
+        panes.active.focus()
     }
 
     /// 사이드바 우클릭 › 새 탭에서 열기: 폴더는 지금 칸의 새 탭으로, 파일은 그냥 연다
