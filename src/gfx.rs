@@ -574,9 +574,8 @@ impl Gfx {
             self.bookmark(r, f, code == G_BOOKMARK_FILL, c);
             return;
         }
-        // 아이콘 글꼴 밖의 번호(작업 공간 아이콘의 日·月·年)는 그 글자 하나를 굵게 쓴다
-        if !(0xE000..=0xF8FF).contains(&code) {
-            self.letter(code, r, f, c);
+        // 아이콘 글꼴 밖의 번호(작업 공간 아이콘의 日·月·年)는 격자 위 획으로 직접 그린다
+        if !(0xE000..=0xF8FF).contains(&code) && self.han(code, r, f, c) {
             return;
         }
         let rt = self.rt();
@@ -590,25 +589,42 @@ impl Gfx {
         self.apply_text_look();
     }
 
-    /// 글자 하나를 r 가운데에 (아이콘 자리에 쓰는 글자: 日·月·年). 선 굵기와 크기를 같은 Font의 아이콘 글꼴에 맞춘다
-    fn letter(&self, code: u16, r: R, f: Font, c: Color) {
-        let size = match f {
-            Font::GlyphSmall => 11.0,
-            Font::GlyphMid => 12.0,
-            _ => 15.0,
+    /// 日·月·年을 아이콘처럼 그린다: 16칸 격자 위의 한 칸 굵기 획을 픽셀 경계에 맞춰 칠한다.
+    /// 글꼴(맑은 고딕)로 쓰면 세로획이 1.3픽셀쯤이라 두 픽셀에 번져, 1픽셀 격자로 만든 옆 아이콘(가방)보다 흐려 보인다.
+    /// 그릴 모양이 없는 글자면 false
+    fn han(&self, code: u16, r: R, f: Font, c: Color) -> bool {
+        // (왼쪽 칸, 위 칸, 너비, 높이): 16칸 격자에서 칠할 막대. 비스듬한 획은 (x0, y0, x1, y1)
+        type Cells = (f32, f32, f32, f32);
+        const DAY: &[Cells] = &[(4.0, 2.0, 8.0, 1.0), (4.0, 7.0, 8.0, 1.0), (4.0, 12.0, 8.0, 1.0), (4.0, 2.0, 1.0, 11.0), (11.0, 2.0, 1.0, 11.0)];
+        const MONTH: &[Cells] = &[(5.0, 2.0, 7.0, 1.0), (5.0, 6.0, 7.0, 1.0), (5.0, 9.0, 7.0, 1.0), (5.0, 2.0, 1.0, 9.0), (11.0, 2.0, 1.0, 12.0), (9.0, 13.0, 2.0, 1.0)];
+        const YEAR: &[Cells] = &[(5.0, 3.0, 8.0, 1.0), (4.0, 6.0, 8.0, 1.0), (4.0, 6.0, 1.0, 5.0), (2.0, 10.0, 12.0, 1.0), (8.0, 3.0, 1.0, 12.0)];
+        // 비스듬한 획 (격자 칸의 가운데를 잇는 선): 月의 왼쪽 삐침, 年의 위 삐침
+        let (bars, slant): (&[Cells], Option<Cells>) = match code {
+            0x65E5 => (DAY, None),
+            0x6708 => (MONTH, Some((5.5, 10.5, 2.5, 13.5))),
+            0x5E74 => (YEAR, Some((6.5, 0.5, 3.5, 4.5))),
+            _ => return false,
         };
-        let s = [code];
-        // UI 글꼴(Title 형식)에서 배치를 만들고 가운데 맞춤·굵기·크기만 바꾼다
-        let Some(layout) = (unsafe { self.dwrite.CreateTextLayout(&s, &self.fonts[Font::Title as usize], r.w().max(1.0), r.h().max(1.0)).ok() }) else { return };
-        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: 1 };
-        unsafe {
-            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            // 아이콘 글꼴의 가는 선과 굵기를 맞춘다: 보통 굵기 (굵게 쓰면 옆 아이콘보다 무거워 보인다)
-            let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, all);
-            let _ = layout.SetFontSize(size, all);
-            self.rt().DrawTextLayout(windows_numerics::Vector2 { X: r.l, Y: r.t }, &layout, self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        let size = match f {
+            Font::GlyphSmall => 10.0,
+            Font::GlyphMid => 12.0,
+            _ => 16.0,
+        };
+        let (k, u) = (self.dpi / 96.0, size / 16.0);
+        let snap = |v: f32| (v * k).round() / k;
+        let (ox, oy) = (snap((r.l + r.r) / 2.0 - size / 2.0), snap((r.t + r.b) / 2.0 - size / 2.0));
+        // 한 칸이 한 픽셀보다 작아도(작은 크기) 획은 한 픽셀은 남긴다
+        let px = 1.0 / k;
+        for &(x, y, w, h) in bars {
+            let (l, t) = (snap(ox + x * u), snap(oy + y * u));
+            let (rr, b) = (snap(ox + (x + w) * u).max(l + px), snap(oy + (y + h) * u).max(t + px));
+            self.fill(R::new(l, t, rr, b), c);
         }
+        if let Some((x0, y0, x1, y1)) = slant {
+            let pt = |x: f32, y: f32| windows_numerics::Vector2 { X: ox + x * u, Y: oy + y * u };
+            unsafe { self.rt().DrawLine(pt(x0, y0), pt(x1, y1), self.brush(c), (u * 1.4).max(px * 1.4), None) };
+        }
+        true
     }
 
     /// 책갈피: 세로로 긴 띠, 아래가 V로 파인 모양. Segoe 아이콘 글꼴에 없어서 도형으로 그린다 (r 가운데, 글리프와 같은 크기)

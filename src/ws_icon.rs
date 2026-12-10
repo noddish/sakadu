@@ -19,7 +19,7 @@ pub const CUSTOM_SPEC: &str = "정사각형 PNG · 96×96 권장 · 투명 배�
 pub const DEFAULT_GLYPH: u16 = 0xE821;
 
 /// 고를 수 있는 기본 아이콘: (wsicon=에 적는 이름, 메뉴에 보이는 이름, 그릴 글자 번호).
-/// 번호는 Segoe 아이콘 글꼴의 것(0xE000~0xF8FF)이거나, 그 밖이면 그 글자 하나를 아이콘과 같은 굵기로 쓴다 (日·月·年).
+/// 번호는 Segoe 아이콘 글꼴의 것(0xE000~0xF8FF)이거나, 그 밖이면 앱이 그 글자 모양을 격자 위 획으로 직접 그린다 (日·月·年, Windows gfx::han).
 /// 이름은 직접 고른 그림의 식별자(16진수 16자)와 겹치지 않는다. 차례는 메뉴의 차례이고 GROUP_STARTS에서 묶음이 나뉜다
 pub const BUILTIN: [(&str, &str, u16); 40] = [
     // 기간
