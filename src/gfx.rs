@@ -574,6 +574,11 @@ impl Gfx {
             self.bookmark(r, f, code == G_BOOKMARK_FILL, c);
             return;
         }
+        // 아이콘 글꼴 밖의 번호(작업 공간 아이콘의 日·月·年)는 그 글자 하나를 굵게 쓴다
+        if !(0xE000..=0xF8FF).contains(&code) {
+            self.letter(code, r, f, c);
+            return;
+        }
         let rt = self.rt();
         unsafe {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -583,6 +588,27 @@ impl Gfx {
         }
         self.draw(&[code], r, f, c, DWRITE_MEASURING_MODE_NATURAL);
         self.apply_text_look();
+    }
+
+    /// 글자 하나를 r 가운데에 (아이콘 자리에 쓰는 글자: 日·月·年). 선 굵기와 크기를 같은 Font의 아이콘 글꼴에 맞춘다
+    fn letter(&self, code: u16, r: R, f: Font, c: Color) {
+        let size = match f {
+            Font::GlyphSmall => 11.0,
+            Font::GlyphMid => 12.0,
+            _ => 15.0,
+        };
+        let s = [code];
+        // UI 글꼴(Title 형식)에서 배치를 만들고 가운데 맞춤·굵기·크기만 바꾼다
+        let Some(layout) = (unsafe { self.dwrite.CreateTextLayout(&s, &self.fonts[Font::Title as usize], r.w().max(1.0), r.h().max(1.0)).ok() }) else { return };
+        let all = DWRITE_TEXT_RANGE { startPosition: 0, length: 1 };
+        unsafe {
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            // 아이콘 글꼴의 가는 선과 굵기를 맞춘다: 보통 굵기 (굵게 쓰면 옆 아이콘보다 무거워 보인다)
+            let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_NORMAL, all);
+            let _ = layout.SetFontSize(size, all);
+            self.rt().DrawTextLayout(windows_numerics::Vector2 { X: r.l, Y: r.t }, &layout, self.brush(c), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
     }
 
     /// 책갈피: 세로로 긴 띠, 아래가 V로 파인 모양. Segoe 아이콘 글꼴에 없어서 도형으로 그린다 (r 가운데, 글리프와 같은 크기)

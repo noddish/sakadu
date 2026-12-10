@@ -63,9 +63,9 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, w)| {
-                // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 칸 나누기 모양)
+                // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 고른 기본 아이콘, 그것도 없으면 가방)
                 let custom = self.ws_icons.contains_key(&w.icon);
-                let glyph = sakadu::ws_icon::builtin(&w.icon);
+                let glyph = Some(sakadu::ws_icon::glyph_or_default(&w.icon));
                 // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
                 if i == current {
                     RailSpace { color: t.accent, layout: self.layout, custom, glyph }

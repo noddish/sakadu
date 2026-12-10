@@ -299,7 +299,7 @@ impl App {
     }
 
     /// 작업 공간들이 고른 아이콘을 설정 폴더의 사본에서 풀어 둔다 (시작할 때, 배율이 바뀔 때). 그릴 때는 이 그림만 쓴다.
-    /// 사본이 없거나 풀리지 않는 아이콘은 빠진다: 그 공간은 기본 그림(칸 나누기 모양)으로 보인다
+    /// 사본이 없거나 풀리지 않는 아이콘은 빠진다: 그 공간은 기본 그림(가방)으로 보인다
     pub(super) fn load_ws_icons(&mut self) {
         self.ws_icons.clear();
         let Some(dir) = ws_icon::dir() else { return };
@@ -333,7 +333,7 @@ impl App {
         }
     }
 
-    /// 작업 공간 i를 기본 그림(칸 나누기 모양)으로 되돌린다
+    /// 작업 공간 i를 기본 그림(가방)으로 되돌린다
     pub(super) fn reset_workspace_icon(&mut self, i: usize) {
         let Some(dir) = ws_icon::dir() else { return };
         if ws_icon::reset(&mut self.workspaces, i) {
@@ -491,11 +491,16 @@ pub(super) fn space_look_entries(index: usize) -> Option<Vec<crate::popup::Entry
         .collect();
     colors.push(Entry::Sep);
     colors.push(Entry::check(COLOR_NONE, "설정의 강조 색 따르기", color.is_empty()));
-    // 아이콘: 칸 나누기 모양(기본), 고를 수 있는 아이콘들, 직접 만든 그림. 지금 것에 체크.
-    // 그림 규격은 고르기 전에 보이게 그 아래에 누를 수 없는 줄로 적는다. 고르는 아이콘은 세로로 길어지지 않게 세 열로 놓는다
+    // 아이콘: 가방(기본), 고를 수 있는 아이콘들(기간·업무·일상 묶음), 직접 만든 그림. 지금 것에 체크.
+    // 그림 규격은 고르기 전에 보이게 그 아래에 누를 수 없는 줄로 적는다. 고르는 아이콘은 세로로 길어지지 않게 네 열로 놓는다
     let chosen = ws_icon::builtin(&icon).is_some();
-    let mut icons = vec![Entry::check(ICON_RESET, "칸 나누기 모양 (기본)", !chosen && !own_image), Entry::Sep];
-    icons.extend(ws_icon::BUILTIN.iter().enumerate().map(|(k, (id, name, glyph))| Entry::Item(ICON_BUILTIN + k as u32, MenuLine::new(*name).icon(MenuIcon::Glyph(*glyph)).checked(icon == *id).cols(3))));
+    let mut icons = vec![Entry::Item(ICON_RESET, MenuLine::new("가방 (기본)").icon(MenuIcon::Glyph(ws_icon::DEFAULT_GLYPH)).checked(!chosen && !own_image)), Entry::Sep];
+    for (k, (id, name, glyph)) in ws_icon::BUILTIN.iter().enumerate() {
+        if ws_icon::GROUP_STARTS.contains(&k) {
+            icons.push(Entry::Sep);
+        }
+        icons.push(Entry::Item(ICON_BUILTIN + k as u32, MenuLine::new(*name).icon(MenuIcon::Glyph(*glyph)).checked(icon == *id).cols(4)));
+    }
     let mut spec = MenuLine::new(ws_icon::CUSTOM_SPEC);
     spec.disabled = true;
     icons.extend([Entry::Sep, Entry::check(ICON, "내 그림 고르기…", own_image), Entry::Item(0, spec)]);

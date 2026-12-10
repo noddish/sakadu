@@ -1,7 +1,7 @@
 //! 작업 공간 아이콘: 사용자가 고른 PNG를 설정 폴더의 icons\<식별자>.png로 넣어 두고, workspaces.txt에는 식별자만 적는다 (wsicon=).
 //! 고른 원본 파일은 넣을 때 한 번만 읽는다: 옮기거나 지워도 아이콘은 남는다. 그릴 때는 넣어 둔 사본에서 미리 풀어 둔 그림만 쓴다.
 //! 식별자는 파일 내용의 해시라, 같은 그림을 여러 공간에 쓰면 사본은 하나다.
-//! 그림을 푸는 일(decode)은 앱이 넘긴다 (Windows는 WIC). 풀리지 않는 파일은 넣지 않고, 사본이 없거나 풀리지 않으면 기본 그림(칸 나누기 모양)으로 보인다.
+//! 그림을 푸는 일(decode)은 앱이 넘긴다 (Windows는 WIC). 풀리지 않는 파일은 넣지 않고, 사본이 없거나 풀리지 않으면 기본 그림(가방, DEFAULT_GLYPH)으로 보인다.
 //! 고를 수 있는 기본 아이콘(BUILTIN)은 사본 없이 wsicon=에 그 이름만 적는다. 이 이름을 모르는 예전 빌드에서는 기본 그림으로 보인다
 
 use crate::workspaces::Workspaces;
@@ -15,11 +15,40 @@ pub const MAX_SIDE: u32 = 1024;
 /// 그림은 색을 바꾸지 않고 공간 색 판 위에 그대로 올리므로 배경은 투명하게 둔다
 pub const CUSTOM_SPEC: &str = "정사각형 PNG · 96×96 권장 · 투명 배경";
 
-/// 고를 수 있는 기본 아이콘: (wsicon=에 적는 이름, 메뉴에 보이는 이름, 아이콘 글꼴 번호).
-/// 이름은 직접 고른 그림의 식별자(16진수 16자)와 겹치지 않는다
-pub const BUILTIN: [(&str, &str, u16); 18] = [
+/// 아이콘을 고르지 않은 공간의 그림: 가방 (Segoe 아이콘 글꼴). 예전의 "work"(업무)도 이 그림이다
+pub const DEFAULT_GLYPH: u16 = 0xE821;
+
+/// 고를 수 있는 기본 아이콘: (wsicon=에 적는 이름, 메뉴에 보이는 이름, 그릴 글자 번호).
+/// 번호는 Segoe 아이콘 글꼴의 것(0xE000~0xF8FF)이거나, 그 밖이면 그 글자 하나를 아이콘과 같은 굵기로 쓴다 (日·月·年).
+/// 이름은 직접 고른 그림의 식별자(16진수 16자)와 겹치지 않는다. 차례는 메뉴의 차례이고 GROUP_STARTS에서 묶음이 나뉜다
+pub const BUILTIN: [(&str, &str, u16); 40] = [
+    // 기간
+    ("day", "일간", 0x65E5),
+    ("month", "월간", 0x6708),
+    ("year", "연간", 0x5E74),
+    // 업무
+    ("project", "프로젝트", 0xEADF),
+    ("coupon", "쿠폰", 0xE8EC),
+    ("campaign", "캠페인", 0xE7C1),
+    ("marketing", "마케팅", 0xE789),
+    ("accounting", "회계", 0xE8EF),
+    ("sales", "매출", 0xEAFC),
+    ("analytics", "분석", 0xEB05),
+    ("report", "보고서", 0xE9F9),
+    ("todo", "할 일", 0xE9D5),
+    ("payment", "결제", 0xE8C7),
+    ("finance", "금융", 0xE825),
+    ("order", "주문", 0xE7BF),
+    ("stock", "재고", 0xE7B8),
+    ("customer", "고객", 0xE77B),
+    ("team", "팀", 0xE902),
+    ("meeting", "회의", 0xE8F2),
+    ("support", "상담", 0xE8BD),
+    ("idea", "아이디어", 0xEA80),
+    ("deadline", "마감", 0xE823),
+    ("urgent", "긴급", 0xE945),
+    // 일상
     ("home", "집", 0xE80F),
-    ("work", "업무", 0xE821),
     ("document", "문서", 0xE8A5),
     ("picture", "사진", 0xE8B9),
     ("music", "음악", 0xE8D6),
@@ -38,9 +67,18 @@ pub const BUILTIN: [(&str, &str, u16); 18] = [
     ("cloud", "구름", 0xE753),
 ];
 
-/// 기본 아이콘의 글꼴 번호. 기본 아이콘의 이름이 아니면 None
+/// BUILTIN에서 새 묶음이 시작하는 차례 (기간 | 업무 | 일상). 메뉴는 여기서 구분선을 넣는다
+pub const GROUP_STARTS: [usize; 2] = [3, 23];
+
+/// 기본 아이콘의 글자 번호. 기본 아이콘의 이름이 아니면 None
 pub fn builtin(id: &str) -> Option<u16> {
     BUILTIN.iter().find(|b| b.0 == id).map(|b| b.2)
+}
+
+/// 그릴 글자 번호: 고른 기본 아이콘, 아니면 가방 (고른 그림이 있으면 앱이 그 그림을 쓴다).
+/// 예전 빌드가 적은 "work"처럼 지금 목록에 없는 이름도 가방이다
+pub fn glyph_or_default(id: &str) -> u16 {
+    builtin(id).unwrap_or(DEFAULT_GLYPH)
 }
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -186,6 +224,14 @@ mod tests {
         }
         assert_eq!(builtin(&content_id(b"x")), None);
         assert_eq!(builtin(""), None);
+        // 고르지 않은 공간과 예전의 "work"는 가방. 가방은 목록에 없어 '기본' 줄과 겹치지 않는다
+        assert_eq!((glyph_or_default(""), glyph_or_default("work"), glyph_or_default("team")), (DEFAULT_GLYPH, DEFAULT_GLYPH, 0xE902));
+        assert!(BUILTIN.iter().all(|b| b.2 != DEFAULT_GLYPH));
+        // 묶음은 차례대로이고 비어 있지 않다. 기간 묶음은 글자(아이콘 글꼴 밖), 나머지는 아이콘 글꼴
+        assert!(GROUP_STARTS[0] > 0 && GROUP_STARTS.windows(2).all(|w| w[0] < w[1]) && GROUP_STARTS[1] < BUILTIN.len());
+        let icon_font = |c: u16| (0xE000..=0xF8FF).contains(&c);
+        assert!(BUILTIN[..GROUP_STARTS[0]].iter().all(|b| !icon_font(b.2)));
+        assert!(BUILTIN[GROUP_STARTS[0]..].iter().all(|b| icon_font(b.2)));
     }
 
     /// 시험용 폴더 (끝나면 지운다)

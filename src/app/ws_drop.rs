@@ -29,7 +29,7 @@ impl App {
     /// 지금 공간의 모습: 화면을 따라가므로 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
     pub(super) fn drop_space(&self) -> Option<DropSpace> {
         let w = self.workspaces.current()?;
-        Some(DropSpace { name: w.name.clone(), color: self.theme.accent, layout: self.layout, custom: self.ws_icons.contains_key(&w.icon), glyph: sakadu::ws_icon::builtin(&w.icon) })
+        Some(DropSpace { name: w.name.clone(), color: self.theme.accent, layout: self.layout, custom: self.ws_icons.contains_key(&w.icon), glyph: Some(sakadu::ws_icon::glyph_or_default(&w.icon)) })
     }
 
     /// 사이드바 머리의 드롭박스 단추 자리. 드롭박스형이 아니거나 작업 공간 패널이 보이지 않으면 None
