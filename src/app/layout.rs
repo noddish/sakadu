@@ -181,6 +181,10 @@ impl App {
 
     /// card가 false면 미리 보기 카드는 없는 것으로 보고 그 아래 것을 찾는다 (두 번 클릭의 둘째 누름: messages.rs press)
     pub(super) fn hit_with(&self, x: f32, y: f32, card: bool) -> Hit {
+        // 왼쪽 위 앱 아이콘 = 설정 단추. 설정 창이 열려 있어도 같은 자리에서 누른다 (닫힌다)
+        if self.on_settings_button(x, y) {
+            return Hit::SettingsButton;
+        }
         if self.settings.is_some() {
             return Hit::Set(self.settings_hit(x, y));
         }

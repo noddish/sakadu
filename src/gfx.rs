@@ -15,8 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FO
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{HIMAGELIST, ILD_NORMAL, ImageList_GetIcon};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect};
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 /// 공통 화면 코드(sakadu::ui)가 쓰는 그리기: 같은 이름의 메서드를 그대로 부른다
@@ -113,8 +112,6 @@ pub struct Gfx {
     brush: Option<ID2D1SolidColorBrush>,
     fonts: Vec<IDWriteTextFormat>,
     icons: HashMap<i32, ID2D1Bitmap>,
-    /// 왼쪽 위 앱 아이콘 (지금 배율에 맞춘 것)
-    app_icon: Option<ID2D1Bitmap>,
     /// 키 → (비트맵, 마지막으로 그린 순번)
     thumbs: HashMap<String, (ID2D1Bitmap, u64)>,
     /// 움직이는 gif 한 개의 프레임들 (썸네일 키, 프레임). 썸네일 캐시와 따로 두어 오래 안 그린 것으로 밀려나지 않게 한다
@@ -223,7 +220,6 @@ impl Gfx {
                 brush: None,
                 fonts,
                 icons: HashMap::new(),
-                app_icon: None,
                 thumbs: HashMap::new(),
                 anim: None,
                 video: None,
@@ -452,7 +448,6 @@ impl Gfx {
     pub fn discard(&mut self) {
         *self.layer.get_mut() = None;
         self.icons.clear();
-        self.app_icon = None;
         self.thumbs.clear();
         self.anim = None;
         self.video = None;
@@ -472,7 +467,6 @@ impl Gfx {
         self.dpi = dpi;
         // 아이콘·썸네일 비트맵은 DPI에 따라 크기가 달라지므로 새로 만든다
         self.icons.clear();
-        self.app_icon = None;
         self.thumbs.clear();
         self.anim = None;
         // GDI식 글자 폭은 배율에 따라 픽셀 단위로 달라진다
@@ -750,50 +744,31 @@ impl Gfx {
         }
     }
 
-    /// 앱 아이콘을 색 c로 r에 그린다. 아이콘의 검은 부분(폴더)만 모양으로 쓰고 색은 붓으로 칠한다
-    /// (밝은 테마에서는 어둡게, 어두운 테마에서는 밝게). 흰 번개는 비어 보이고 흰 테두리는 빠진다 (app_icon_mask)
-    pub fn app_icon(&mut self, r: R, c: Color) {
+    /// 앱 로고(번개가 가로지르는 폴더)를 색 c로 r에 그린다 (밝은 테마에서는 어둡게, 어두운 테마에서는 밝게).
+    /// 아이콘 파일의 그림을 줄여 쓰지 않고 모양(logo.rs의 다각형)을 바로 칠한다: 어느 배율에서도 가장자리가 또렷하다.
+    /// 작게 그릴 때는 틈을 넓히고 번개 꼬리를 굵게 한 모양을 쓴다
+    pub fn app_icon(&self, r: R, c: Color) {
         if self.rt.is_none() {
             return;
         }
-        if self.app_icon.is_none() {
-            self.app_icon = self.make_app_icon((r.w() * self.dpi / 96.0).round() as i32);
-        }
-        let Some(bmp) = &self.app_icon else { return };
+        let px = r.w() * self.dpi / 96.0;
+        let shape = if px <= crate::logo::SMALL_MAX { crate::logo::SMALL } else { crate::logo::FULL };
+        let (kx, ky) = (r.w() / crate::logo::UNITS, r.h() / crate::logo::UNITS);
+        let pt = |&(x, y): &(u16, u16)| windows_numerics::Vector2 { X: r.l + f32::from(x) * kx, Y: r.t + f32::from(y) * ky };
         unsafe {
-            let rt = self.rt();
-            // 불투명도 마스크는 계단 현상 방지를 끈 상태에서만 칠할 수 있다
-            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-            rt.FillOpacityMask(bmp, self.brush(c), D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&d2d(r)), None);
-            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
-    }
-
-    /// 실행 파일에 넣어 둔 앱 아이콘(리소스 1)을 px 크기로 읽는다
-    fn make_app_icon(&self, px: i32) -> Option<ID2D1Bitmap> {
-        unsafe {
-            let module = GetModuleHandleW(None).ok()?;
-            // 리소스 번호 1 (build.rs): 주소가 아니라 번호를 포인터 자리에 넣어 넘긴다
-            let handle = LoadImageW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, px, px, LR_DEFAULTCOLOR).ok()?;
-            let hicon = HICON(handle.0);
-            let bmp = (|| -> Result<ID2D1Bitmap> {
-                let src = self.wic.CreateBitmapFromHICON(hicon)?;
-                let conv = self.wic.CreateFormatConverter()?;
-                conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
-                let (mut w, mut h) = (0u32, 0u32);
-                conv.GetSize(&mut w, &mut h)?;
-                let mut pixels = vec![0u8; (u64::from(w) * u64::from(h) * 4) as usize];
-                conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
-                app_icon_mask(&mut pixels);
-                let props = D2D1_BITMAP_PROPERTIES {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                };
-                self.rt().CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), w * 4, &props)
-            })();
-            let _ = DestroyIcon(hicon);
-            bmp.ok()
+            let Ok(geo) = self.factory.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            for poly in shape {
+                let Some((first, rest)) = poly.split_first() else { continue };
+                sink.BeginFigure(pt(first), D2D1_FIGURE_BEGIN_FILLED);
+                let rest: Vec<_> = rest.iter().map(pt).collect();
+                sink.AddLines(&rest);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            if sink.Close().is_err() {
+                return;
+            }
+            self.rt().FillGeometry(&geo, self.brush(c), None);
         }
     }
 
@@ -990,18 +965,6 @@ impl Gfx {
     }
 }
 
-/// 앱 아이콘(검은 폴더, 흰 번개, 흰 테두리)을 한 색으로 칠할 모양으로: 불투명하고 어두운 곳만 남긴다.
-/// 미리 곱한 BGRA를 받아, 모양 = 알파 × (1 - 밝기)를 네 채널 모두에 넣는다 (FillOpacityMask는 알파만 본다).
-/// 알파만 쓰면 흰 번개와 흰 테두리까지 같은 색 덩어리가 되어 작은 크기에서 번져 보인다
-fn app_icon_mask(px: &mut [u8]) {
-    for c in px.as_chunks_mut::<4>().0 {
-        // 미리 곱한 값이라 밝기도 알파가 곱해진 값이다 (0..=a)
-        let lum = 0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32;
-        let m = (c[3] as f32 - lum).clamp(0.0, 255.0).round() as u8;
-        *c = [m, m, m, m];
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,20 +1017,5 @@ mod tests {
         }
         // 이미 픽셀에 놓인 자리는 그대로
         assert_eq!(snap_span(10.0, 44.0, 1.0), (10.0, 44.0));
-    }
-
-    /// 검은 폴더는 남고, 흰 번개·테두리와 빈 곳은 빠지고, 반투명한 가장자리는 그만큼만 남는다
-    #[test]
-    fn app_icon_keeps_only_the_dark_shape() {
-        let mut px = vec![
-            0, 0, 0, 255, // 검정
-            255, 255, 255, 255, // 흰 번개
-            0, 0, 0, 0, // 빈 곳
-            0, 0, 0, 128, // 반투명 검정 (가장자리)
-            128, 128, 128, 255, // 회색 (검정과 흰색 사이)
-        ];
-        app_icon_mask(&mut px);
-        let alpha: Vec<u8> = px.chunks(4).map(|c| c[3]).collect();
-        assert_eq!(alpha, [255, 0, 0, 128, 127]);
     }
 }

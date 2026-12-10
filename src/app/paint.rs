@@ -170,6 +170,10 @@ impl App {
         if self.cmd.is_some() {
             return None;
         }
+        // 앱 아이콘(설정 단추): 설정 창이 열려 있을 때도 같은 자리에 있다
+        if self.hover == Hit::SettingsButton {
+            return Some((self.settings_button(), (if self.settings.is_some() { "설정 닫기" } else { "설정" }).to_string()));
+        }
         // 설정 창: 줄의 설명
         if self.settings.is_some() {
             return self.settings_tip();
@@ -187,7 +191,6 @@ impl App {
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
             Hit::Side(s) => return self.side_tip(s),
             Hit::SearchButton => (self.search_button(), "검색".to_string()),
-            Hit::SettingsButton => (self.settings_button(), "설정".to_string()),
             // 레일의 공간 아이콘: 이름. 패널이 열려 있는 지금 공간에는 붙이지 않는다 (이름이 패널 머리에 보인다)
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
             Hit::Rail(i) => (self.rail().spaces.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone()),
