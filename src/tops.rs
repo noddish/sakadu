@@ -43,6 +43,20 @@ pub struct Tops {
     folders: Vec<Folder>,
 }
 
+/// 고정을 바꾼 뒤 알릴 말 (n개를 고정했거나 풀었다)
+pub fn note(on: bool, n: usize) -> String {
+    match (on, n) {
+        (true, n) if n > 1 => format!("{n}개를 맨 위에 고정했어요"),
+        (true, _) => "맨 위에 고정했어요".to_string(),
+        (false, _) => "맨 위 고정을 풀었어요".to_string(),
+    }
+}
+
+/// 한 폴더에 더 고정할 수 없을 때 알릴 말
+pub fn full_note() -> String {
+    format!("한 폴더에는 {MAX_PER_FOLDER}개까지 고정할 수 있어요")
+}
+
 /// 폴더를 견주는 꼴: 정규화한 경로를 대소문자·한글 자모 나뉨 없이
 pub fn dir_key(dir: &str) -> String {
     top_key(&util::normalize(dir))

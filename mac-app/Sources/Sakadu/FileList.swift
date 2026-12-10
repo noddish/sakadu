@@ -107,6 +107,10 @@ final class FileCell: NSTableCellView {
     let role: Role
     private let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
+    /// 맨 위에 고정한 항목의 표시: 이름 바로 뒤의 작은 핀 (이름 칸에만)
+    private let pin = NSImageView()
+    private var pinWidth: NSLayoutConstraint?
+    static let pinSize: CGFloat = 11
 
     init(role: Role) {
         self.role = role
@@ -129,7 +133,21 @@ final class FileCell: NSTableCellView {
                 icon.widthAnchor.constraint(equalToConstant: Tok.icon),
                 icon.heightAnchor.constraint(equalToConstant: Tok.icon),
                 label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Tok.spS),
-                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spXS),
+            ])
+            // 이름은 글자만큼만 차지하고 핀이 바로 뒤에 붙는다. 칸이 좁으면 이름이 줄고 핀은 남는다
+            pin.translatesAutoresizingMaskIntoConstraints = false
+            pin.imageScaling = .scaleProportionallyDown
+            pin.setAccessibilityLabel("맨 위에 고정됨")
+            addSubview(pin)
+            label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            let w = pin.widthAnchor.constraint(equalToConstant: 0)
+            pinWidth = w
+            NSLayoutConstraint.activate([
+                pin.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: Tok.spXS),
+                pin.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spXS),
+                pin.centerYAnchor.constraint(equalTo: centerYAnchor),
+                pin.heightAnchor.constraint(equalToConstant: Self.pinSize),
+                w,
             ])
         } else {
             NSLayoutConstraint.activate([
@@ -144,10 +162,14 @@ final class FileCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError() }
 
     private var text = ""
+    private(set) var pinned = false
 
-    func set(text: String, image: NSImage? = nil) {
+    func set(text: String, image: NSImage? = nil, pinned: Bool = false) {
         self.text = text
+        self.pinned = pinned
         icon.image = image
+        pin.isHidden = !pinned
+        pinWidth?.constant = pinned ? Self.pinSize : 0
         restyle()
     }
 
@@ -163,6 +185,15 @@ final class FileCell: NSTableCellView {
         var a = style.attrs(color, align: role == .size ? .right : .natural, truncate: role == .name ? .byTruncatingMiddle : .byTruncatingTail)
         if role != .name { a[.font] = NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: style.weight) }
         label.attributedStringValue = NSAttributedString(string: text, attributes: a)
+        if pinned { pin.image = PinMark.image(selected ? onFill.withAlphaComponent(0.82) : Pal.dim, size: Self.pinSize) }
+    }
+}
+
+/// 맨 위에 고정한 항목의 작은 핀 그림 (목록의 이름 뒤, 아이콘의 귀퉁이)
+enum PinMark {
+    static func image(_ color: NSColor, size: CGFloat) -> NSImage? {
+        let conf = NSImage.SymbolConfiguration(pointSize: size - 2, weight: .medium).applying(.init(paletteColors: [color]))
+        return NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "맨 위에 고정됨")?.withSymbolConfiguration(conf)
     }
 }
 

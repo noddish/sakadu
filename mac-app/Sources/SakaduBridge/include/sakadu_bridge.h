@@ -39,6 +39,12 @@ typedef struct SakaduListing SakaduListing;
 SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
 void sakadu_listing_sort(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 size_t sakadu_listing_count(const SakaduListing *l);
+// 폴더별 '맨 위에 고정' (folder-tops.txt). l이 읽은 폴더에서 names를 고정하거나 풀고 바로 저장한다. 바뀌었으면 true.
+// note에 알릴 말 (없으면 NULL, sakadu_string_free), failed에 하지 못했는지. 압축 파일 안이면 아무것도 하지 않는다.
+// 바뀐 뒤에는 그 폴더를 보이는 목록마다 sakadu_listing_retop을 부른다 (고정을 다시 읽고 다시 늘어놓는다).
+// 이름 바꾸기·옮기기와 그 되돌리기는 파일 작업 창구가 알아서 따라간다
+bool sakadu_tops_change(const SakaduListing *l, const char *const *names, size_t n, bool on, char **note, bool *failed);
+void sakadu_listing_retop(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 // 분류 묶음 (분류를 끄면 0개). 머리글은 묶음을 풀거나 다시 정렬할 때까지 유효. start·len은 항목 배열에서의 자리
 size_t sakadu_listing_section_count(const SakaduListing *l);
 const char *sakadu_listing_section(const SakaduListing *l, size_t i, size_t *start, size_t *len);

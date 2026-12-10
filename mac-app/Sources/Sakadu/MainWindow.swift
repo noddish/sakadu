@@ -414,6 +414,10 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
 
     func paneDidChangeLook(_ pane: PaneViewController) { onScreenChange?() }
 
+    func paneDidChangeTops(_ pane: PaneViewController, dir: String) {
+        for p in panes { p.topsChanged(in: dir) }
+    }
+
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
 
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
@@ -1161,6 +1165,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         sidebar.reload(pins: pins ?? own, favorites: Core.favorites())
     }
     @objc func duplicateSelection(_ sender: Any?) { panes.active.duplicateSelection() }
+    /// 파일 › 맨 위에 고정: 고른 것을 이 폴더의 목록 맨 위에 둔다 (모두 고정돼 있으면 푼다)
+    @objc func toggleTop(_ sender: Any?) { panes.active.toggleTop() }
 
     /// 보기 › 정렬 기준 (아이콘·간단히 보기에는 열 머리가 없다). 같은 기준을 다시 고르면 차례를 뒤집는다 (열 머리와 같다)
     @objc func sortBy(_ sender: NSMenuItem) {
@@ -1272,6 +1278,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case #selector(togglePin(_:)):
             item.title = pinTitle
             return true
+        case #selector(toggleTop(_:)):
+            item.title = p.topTitle
+            return p.topState != nil
         default: return true
         }
     }

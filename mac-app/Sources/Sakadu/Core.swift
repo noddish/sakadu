@@ -122,6 +122,25 @@ nonisolated final class Listing: @unchecked Sendable {
         borrow()
     }
 
+    /// 이 폴더의 '맨 위에 고정'을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다)
+    func retop(_ sort: SortOrder) {
+        sakadu_listing_retop(raw, sort.code, sort.desc)
+        borrow()
+    }
+
+    /// 이 폴더에서 names를 맨 위에 고정하거나 푼다 (바로 저장한다). 바뀌었는지, 알릴 말, 하지 못했는지.
+    /// 목록은 그대로다: 바뀌었으면 이 폴더를 보이는 목록마다 retop을 부른다
+    func setTops(_ names: [String], on: Bool) -> (changed: Bool, note: String?, failed: Bool) {
+        let copies = names.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        var note: UnsafeMutablePointer<CChar>?
+        var failed = false
+        let changed = sakadu_tops_change(raw, &ptrs, ptrs.count, on, &note, &failed)
+        defer { sakadu_string_free(note) }
+        return (changed, note.map { String(cString: $0) }, failed)
+    }
+
     func name(at i: Int) -> String {
         guard let base, i >= 0, i < count else { return "" }
         return String(cString: base[i].name)

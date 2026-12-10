@@ -757,6 +757,8 @@ extension PaneViewController {
             add("복사하기", #selector(copy(_:)))
             add("복제", #selector(duplicate(_:)), on: canChange)
             menu.addItem(.separator())
+            // 맨 위에 고정: 이 폴더의 목록에서 (폴더에 붙는다). 아래의 고정하기는 사이드바의 고정한 곳이다
+            if topState != nil { add(topTitle, #selector(menuTop(_:))) }
             addPin()
             menu.addItem(.separator())
             add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
@@ -782,6 +784,7 @@ extension PaneViewController {
     @objc private func menuTrash(_ sender: Any?) { trashSelection() }
     @objc private func menuNewFolder(_ sender: Any?) { newFolder() }
     @objc private func menuReload(_ sender: Any?) { reload() }
+    @objc private func menuTop(_ sender: Any?) { toggleTop() }
 
     // ── 메뉴 ──
 

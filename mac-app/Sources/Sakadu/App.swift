@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "새 폴더", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
         add(file, "이름 바꾸기", #selector(MainWindowController.renameSelection(_:)), "")
         add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
+        add(file, "맨 위에 고정", #selector(MainWindowController.toggleTop(_:)), "", [])
         add(file, "즐겨찾기에 추가", #selector(MainWindowController.addFavorite(_:)), "", [])
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
@@ -498,6 +499,7 @@ enum SelfTest {
             await watchChecks(w, check: check, wait: wait)
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
+            await topChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
@@ -1374,6 +1376,99 @@ extension SelfTest {
         _ = await settle { names().contains("0.txt") }
         check("진행: 금방 끝나는 일에는 진행을 보이지 않음", !p.toast.isProgress && p.toast.text == "1개를 복사했어요" && !w.panes.active.cancelFileOp())
 
+        p.go(NSHomeDirectory())
+        _ = await settle()
+    }
+
+    /// 맨 위에 고정: 폴더에 붙고(임시 설정 폴더의 folder-tops.txt), 어떤 정렬에서도 맨 위, 이름을 바꾸거나 되돌려도 따라간다.
+    /// 같은 폴더를 연 다른 탭도 함께 바뀐다
+    static func topChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("tops")
+        defer {
+            try? FileManager.default.removeItem(atPath: demo)
+            try? FileManager.default.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-fake-trash-\(getpid())"))
+        }
+        let work = demo + "/업무".decomposedStringWithCanonicalMapping
+        for name in ["a.txt", "b.txt"] { FileManager.default.createFile(atPath: work + "/" + name, contents: Data("x".utf8)) }
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func pick(_ name: String) { p.select(rows: names().firstIndex(of: name).map { [$0] } ?? []) }
+        func settle(_ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        func fileText() -> String { (try? String(contentsOfFile: configFolder + "/folder-tops.txt", encoding: .utf8)) ?? "" }
+        p.go(work)
+        _ = await settle()
+        let plain = names()
+        check("맨 위에 고정: 처음에는 이름순, 표시 없음", plain == ["a.txt", "b.txt", "견적서 2026.pdf", "계약서 초안.pages"] && p.debugPinMarks.isEmpty && p.topState == nil)
+
+        pick("b.txt")
+        let rowMenu = p.contextMenu(row: p.selectedRows.first)?.items.map(\.title) ?? []
+        let fileItem = NSApp.mainMenu?.items.first { $0.title == "파일" }?.submenu?.items.first { $0.action == #selector(MainWindowController.toggleTop(_:)) }
+        check("맨 위에 고정: 우클릭 메뉴와 파일 메뉴에 있음", rowMenu.contains("맨 위에 고정") && fileItem.map { w.validateMenuItem($0) && $0.title == "맨 위에 고정" } == true)
+        w.toggleTop(nil)
+        check("맨 위에 고정: 맨 위로 오고 핀 표시, 고른 것은 그대로", names().first == "b.txt" && p.debugPinMarks == ["b.txt"]
+                  && p.selectedItems.map(\.name) == ["b.txt"] && p.toast.text == "맨 위에 고정했어요" && fileText().contains("top=b.txt"))
+        check("맨 위에 고정: 고정한 것의 메뉴는 풀기", p.topState == true && p.contextMenu(row: 0)?.items.contains { $0.title == "맨 위 고정 풀기" } == true
+                  && fileItem.map { w.validateMenuItem($0) && $0.title == "맨 위 고정 풀기" } == true)
+        p.sort(by: .name)
+        check("맨 위에 고정: 내림차순에서도 맨 위", p.tab.sort.desc && names() == ["b.txt", "계약서 초안.pages", "견적서 2026.pdf", "a.txt"])
+        p.sort(by: .size)
+        check("맨 위에 고정: 다른 기준에서도 맨 위", names().first == "b.txt")
+        p.sort(by: .name)
+        p.setStop(.iconM)
+        await wait(0.2)
+        check("맨 위에 고정: 아이콘 보기에도 핀 표시", p.debugPinMarks == ["b.txt"])
+        p.setStop(.list)
+
+        // 여럿을 고르면: 하나라도 고정돼 있지 않으면 모두 고정한다
+        p.select(rows: [0, 1])
+        check("맨 위에 고정: 일부만 고정돼 있으면 메뉴는 고정", p.topState == false)
+        w.toggleTop(nil)
+        check("맨 위에 고정: 여럿을 한 번에", p.debugPinMarks == ["a.txt", "b.txt"] && p.toast.text == "2개를 맨 위에 고정했어요")
+        pick("a.txt")
+        w.toggleTop(nil)
+        check("맨 위 고정 풀기", names() == ["b.txt", "a.txt", "견적서 2026.pdf", "계약서 초안.pages"] && p.debugPinMarks == ["b.txt"] && p.toast.text == "맨 위 고정을 풀었어요")
+
+        // 같은 폴더를 연 다른 탭도 함께: 새 탭에서 고정을 풀면 먼저 탭도 바뀐다
+        p.newTab(path: work)
+        _ = await settle()
+        check("맨 위에 고정: 새로 읽은 탭에도 그대로 (폴더에 붙는다)", names().first == "b.txt" && p.debugPinMarks == ["b.txt"])
+        pick("b.txt")
+        w.toggleTop(nil)
+        p.closeTab(p.current)
+        await wait(0.2)
+        check("맨 위에 고정: 같은 폴더를 연 다른 탭도 함께 바뀜", names() == plain && p.debugPinMarks.isEmpty && !fileText().contains("b.txt"))
+
+        // 이름을 바꾸면 고정이 따라가고, 되돌리면 돌아온다
+        pick("b.txt")
+        w.toggleTop(nil)
+        p.renameSelection()
+        p.renaming?.end("z.txt")
+        check("맨 위에 고정: 이름을 바꿔도 맨 위", await settle { names().first == "z.txt" } && p.debugPinMarks == ["z.txt"] && fileText().contains("top=z.txt"))
+        p.undo(nil)
+        check("맨 위에 고정: 이름 바꾸기를 되돌려도 맨 위", await settle { names().first == "b.txt" } && p.debugPinMarks == ["b.txt"] && fileText().contains("top=b.txt"))
+
+        // 폴더 이름이 바뀌면 그 폴더의 고정도 따라간다
+        p.go(demo)
+        _ = await settle()
+        pick("업무")
+        p.renameSelection()
+        p.renaming?.end("일")
+        _ = await settle { names().contains("일") }
+        p.go(demo + "/일")
+        check("맨 위에 고정: 폴더 이름을 바꿔도 그 안의 고정이 남음", await settle { names().first == "b.txt" } && p.debugPinMarks == ["b.txt"])
+
+        // 압축 파일 안과 고른 것이 없을 때는 메뉴에 없다
+        p.select(rows: [])
+        check("맨 위에 고정: 고른 것이 없으면 파일 메뉴는 꺼짐, 빈 곳 메뉴에는 없음",
+              fileItem.map { !w.validateMenuItem($0) } == true && p.contextMenu(row: nil)?.items.contains { $0.title.contains("맨 위") } == false)
+        pick("b.txt")
+        w.toggleTop(nil)
         p.go(NSHomeDirectory())
         _ = await settle()
     }

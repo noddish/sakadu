@@ -120,7 +120,7 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
         let item = collectionView.makeItem(withIdentifier: IconGrid.itemID, for: indexPath)
         if let item = item as? IconItem, let l = grid?.pane?.tab.listing, indexPath.item < l.count {
             let f = l[indexPath.item]
-            if let g = grid { item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g) }
+            if let g = grid { item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g, pinned: f.isTop) }
         }
         return item
     }
@@ -185,6 +185,9 @@ final class IconItem: NSCollectionViewItem {
     private weak var grid: IconGrid?
     private var size: CGFloat = 80
     private var text = ""
+    /// 맨 위에 고정한 항목의 표시: 아이콘 오른쪽 위 귀퉁이의 작은 핀
+    private let pin = NSImageView()
+    private(set) var pinned = false
 
     override func loadView() {
         let v = NSView()
@@ -197,12 +200,16 @@ final class IconItem: NSCollectionViewItem {
         name.alignment = .center
         name.lineBreakMode = .byTruncatingMiddle
         name.isSelectable = false
-        for s in [iconBack, icon, nameBack, name] { v.addSubview(s) }
+        pin.isHidden = true
+        for s in [iconBack, icon, nameBack, name, pin] { v.addSubview(s) }
         view = v
     }
 
-    func configure(name text: String, image: NSImage, size: CGFloat, grid: IconGrid) {
+    func configure(name text: String, image: NSImage, size: CGFloat, grid: IconGrid, pinned: Bool = false) {
         self.text = text
+        self.pinned = pinned
+        pin.isHidden = !pinned
+        pin.image = pinned ? PinMark.image(Pal.dim, size: FileCell.pinSize) : nil
         self.size = size
         self.grid = grid
         icon.image = image
@@ -227,6 +234,8 @@ final class IconItem: NSCollectionViewItem {
         let iconRect = NSRect(x: (w - size - Tok.spS) / 2, y: view.bounds.height - top - size - Tok.spS, width: size + Tok.spS, height: size + Tok.spS)
         iconBack.frame = iconRect
         icon.frame = iconRect.insetBy(dx: Tok.spXS, dy: Tok.spXS)
+        let p = FileCell.pinSize
+        pin.frame = NSRect(x: iconRect.maxX - p - 1, y: iconRect.maxY - p - 1, width: p, height: p)
         // 이름은 두 줄까지: 실제로 그릴 크기를 재서 바탕을 글자에 맞춘다
         let maxW = w - Tok.spXS
         let fit = name.sizeThatFits(NSSize(width: maxW - 8, height: TypeStyle.small.line * 2 + 4))

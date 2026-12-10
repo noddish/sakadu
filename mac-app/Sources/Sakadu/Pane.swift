@@ -83,6 +83,8 @@ final class PaneTab {
     func paneDidSelect(_ pane: PaneViewController)
     /// 정렬이나 보기 단계가 바뀌었다 (저장할 것이 생겼다)
     func paneDidChangeLook(_ pane: PaneViewController)
+    /// 그 폴더의 '맨 위에 고정'이 바뀌었다: 그 폴더를 보이는 모든 칸·탭이 다시 늘어놓는다
+    func paneDidChangeTops(_ pane: PaneViewController, dir: String)
     /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
 }
@@ -737,6 +739,43 @@ final class PaneViewController: NSViewController {
         apply(s)
     }
 
+    // ── 맨 위에 고정 (폴더에 붙는다: sakadu::tops) ──
+
+    /// 고른 것을 맨 위에 고정하거나 풀 수 있으면 지금 상태: true면 모두 고정돼 있다 (메뉴가 '풀기'를 보인다).
+    /// 고른 것이 없거나, 압축 파일 안이거나, 읽지 못한 폴더면 nil
+    var topState: Bool? {
+        let items = selectedItems
+        guard !items.isEmpty, tab.error == nil, tab.listing?.archive == nil else { return nil }
+        return items.allSatisfy(\.isTop)
+    }
+    var topTitle: String { topState == true ? "맨 위 고정 풀기" : "맨 위에 고정" }
+
+    /// 고른 것을 맨 위에 고정한다. 모두 고정돼 있으면 푼다
+    func toggleTop() {
+        guard let l = tab.listing, let state = topState else { return NSSound.beep() }
+        let result = l.setTops(selectedItems.map(\.name), on: !state)
+        if let note = result.note { toast.show(note, sticky: result.failed) }
+        if result.changed { delegate?.paneDidChangeTops(self, dir: l.path) }
+    }
+
+    /// 그 폴더의 고정이 바뀌었다: 그 폴더를 읽어 둔 탭마다 고정을 다시 읽고 다시 늘어놓는다. 고른 것은 같은 항목에 남는다
+    func topsChanged(in dir: String) {
+        for (i, t) in tabs.enumerated() where t.listing?.path == dir {
+            if i == current { rememberSelection() }
+            t.listing?.retop(t.sort)
+            if i == current { showBody() }
+        }
+    }
+
+    /// 확인용: 보이는 이름 칸·아이콘 칸에 핀 표시가 있는 항목들의 이름
+    var debugPinMarks: [String] {
+        guard let l = tab.listing else { return [] }
+        return (0..<l.count).filter { row in
+            if tab.stop.isIcons { return (grid.item(at: IndexPath(item: row, section: 0)) as? IconItem)?.pinned == true }
+            return (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileCell)?.pinned == true
+        }.map { l.name(at: $0) }
+    }
+
     /// 차례만 고른다 (정렬 기준 › 오름차순·내림차순)
     func setSort(desc: Bool) {
         guard tab.sort.desc != desc else { return }
@@ -837,7 +876,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
         }()
         let item = l[row]
         switch role {
-        case .name: cell.set(text: item.name, image: Kinds.icon(item))
+        case .name: cell.set(text: item.name, image: Kinds.icon(item), pinned: item.isTop)
         case .date: cell.set(text: Fmt.date(tab.sort.key == .created ? item.created : item.modified))
         case .size: cell.set(text: item.isFolder ? "" : Fmt.bytes(item.size))
         case .kind: cell.set(text: Kinds.kind(item))
