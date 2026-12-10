@@ -2,7 +2,7 @@
 //! 화면 설정에서 작업 공간 표시를 드롭박스로 바꾸면 레일 띠가 없고, 패널 머리의 단추와 메뉴로 공간을 고른다 (`ws_view`, ws_drop.rs).
 //! 레일 띠는 `rail` 한 곳에서 정해 그리기·누르기·끌어 놓기·말풍선이 같이 쓰고, 패널·칸·미리 보기는 띠를 뺀 나머지(`body`)를 쓴다.
 //! 패널은 레일이 오른쪽이면 나머지의 오른쪽 끝에, 아니면 왼쪽 끝에 열린다.
-//! 레일에는 작업 공간마다 아이콘(공간 색, 고른 아이콘. 고르지 않았으면 가방)이 있고, 그 아래 새 공간(+), 맨 아래 설정이 있다 (자리와 그리기는 공통 코드 ui::rail).
+//! 레일에는 작업 공간마다 아이콘(공간 색, 고른 아이콘. 고르지 않았으면 가방)이 있고, 그 아래 새 공간(+)이 있다 (자리와 그리기는 공통 코드 ui::rail). 설정은 창 왼쪽 위의 앱 아이콘이다 (caption.rs).
 //! 패널은 한 번에 하나만 연다: 작업 공간 패널(이 공간에 고정한 것, 아래쪽 '모든 공간' = 내 PC와 즐겨찾기)과 검색 패널(palette.rs).
 //! 검색 패널은 늘 고정으로만 열린다 (떠 있다가 닫히면 입력 중인 검색이 사라지니까).
 //! 지금 공간 아이콘에 잠깐 머무르면 패널이 칸 위에 떠서 열리고(마우스가 떠나거나 위치를 고르면 닫힘), 그 아이콘을 누르거나 패널의 핀을 누르면
@@ -167,7 +167,7 @@ impl App {
     }
 
     /// 작업 공간을 보이는 방식 (화면 설정): 아이콘 나열(레일, ws_rail.rs) 또는 드롭박스(ws_drop.rs).
-    /// 방식에 따라 갈리는 곳은 이 파일의 body·side_on_right·bar_hit·paint_bar·settings_button·ws_strip_contains·on_space_button과
+    /// 방식에 따라 갈리는 곳은 이 파일의 body·side_on_right·bar_hit·paint_bar·ws_strip_contains·on_space_button과
     /// 패널 머리(paint_side_panel, sidebar_hit), 이름 입력 상자 자리(workspace_rename_rect), 도구 막대의 왼쪽 끝(toolbar_spec)뿐이다
     pub(super) fn ws_view(&self) -> WsView {
         WsView::from_key(&self.look.spaces)
@@ -224,15 +224,6 @@ impl App {
     /// 도구 막대의 검색 단추 (누르면 검색 패널)
     pub(super) fn search_button(&self) -> R {
         self.toolbar().search
-    }
-
-    /// 레일 맨 아래 설정 (드롭박스형에는 단추가 없고 작업 공간 메뉴에 '설정' 줄이 있다)
-    pub(super) fn settings_button(&self) -> R {
-        match self.ws_view() {
-            WsView::Rail => self.rail().settings,
-            WsView::Dropdown => None,
-        }
-        .unwrap_or(R::new(0.0, 0.0, 0.0, 0.0))
     }
 
     /// 패널 밖에서 작업 공간 표시가 쓰는 자리 위인가: 레일 띠, 드롭박스형은 접힌 단추 (떠 있는 패널을 닫지 않을 곳)
