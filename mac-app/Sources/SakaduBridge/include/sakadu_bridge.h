@@ -131,6 +131,11 @@ bool sakadu_workspaces_move(SakaduWorkspaces *w, size_t from, size_t to);       
 char *sakadu_workspace_icon(const SakaduWorkspaces *w, size_t i);
 bool sakadu_workspaces_set_icon(SakaduWorkspaces *w, size_t i, const char *src, bool (*decode)(const char *path), char **error);
 bool sakadu_workspaces_reset_icon(SakaduWorkspaces *w, size_t i);
+// 고를 수 있는 기본 아이콘 (Windows와 같은 목록, wsicon=에 이름만 적힌다). k번째의 이름을 돌려주고 name에 보이는 이름 (둘 다 sakadu_string_free),
+// group_start에는 여기서 새 묶음이 시작하는지. 끝을 넘으면 null. 그림은 앱이 이름에 맞춰 그린다
+char *sakadu_builtin_icon(size_t k, char **name, bool *group_start);
+char *sakadu_workspace_builtin_icon(const SakaduWorkspaces *w, size_t i);         // 고르지 않았으면 null
+bool sakadu_workspaces_set_builtin_icon(SakaduWorkspaces *w, size_t i, const char *id);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에.

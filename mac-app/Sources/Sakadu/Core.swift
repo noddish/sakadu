@@ -223,6 +223,15 @@ struct WorkspaceInfo {
     var pins: [SideItem]
     /// 고른 아이콘 (설정 폴더에 넣어 둔 PNG 사본의 경로). nil이면 기본 그림
     var icon: String? = nil
+    /// 고른 기본 아이콘의 이름 (공용 코드의 목록에 있는 것). nil이면 고르지 않았다
+    var builtin: String? = nil
+}
+
+/// 고를 수 있는 기본 아이콘 하나 (Windows와 같은 목록): 파일에 적는 이름, 보이는 이름, 여기서 새 묶음이 시작하는지
+struct BuiltinIcon: Equatable {
+    var id: String
+    var name: String
+    var groupStart: Bool
 }
 
 /// 칸 하나의 저장된 모습: 탭 경로들과 지금 탭, 정렬, 보기 단계 (저장 형식은 칸마다 하나씩이라 지금 탭의 것을 적는다)
@@ -283,7 +292,7 @@ final class WorkspaceStore {
                 sakadu_rows_free(r)
             }
             return WorkspaceInfo(name: sakadu_workspace_name(raw, i).map { String(cString: $0) } ?? "",
-                                 color: sakadu_workspace_color(raw, i).map { String(cString: $0) } ?? "", pins: pins, icon: icon(i))
+                                 color: sakadu_workspace_color(raw, i).map { String(cString: $0) } ?? "", pins: pins, icon: icon(i), builtin: builtinIcon(i))
         }
     }
 
@@ -341,6 +350,30 @@ final class WorkspaceStore {
 
     /// i번 공간을 기본 그림으로 되돌린다. 바뀌었으면 true
     func resetIcon(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_reset_icon(raw, i) }
+
+    /// i번 공간이 고른 기본 아이콘의 이름 (고르지 않았으면 nil)
+    func builtinIcon(_ i: Int) -> String? {
+        guard i >= 0, let c = sakadu_workspace_builtin_icon(raw, i) else { return nil }
+        defer { sakadu_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// i번 공간의 아이콘을 기본 아이콘으로 바꾼다. 바꿨으면 true (모르는 이름이거나 이미 그 아이콘이면 false)
+    func setBuiltinIcon(_ i: Int, _ id: String) -> Bool { i >= 0 && sakadu_workspaces_set_builtin_icon(raw, i, id) }
+
+    /// 고를 수 있는 기본 아이콘들 (공용 코드가 정한 차례)
+    static let builtinIcons: [BuiltinIcon] = {
+        var all: [BuiltinIcon] = []
+        while true {
+            var name: UnsafeMutablePointer<CChar>?
+            var start = false
+            guard let id = sakadu_builtin_icon(all.count, &name, &start) else { break }
+            all.append(BuiltinIcon(id: String(cString: id), name: name.map { String(cString: $0) } ?? "", groupStart: start))
+            sakadu_string_free(id)
+            sakadu_string_free(name)
+        }
+        return all
+    }()
 
     /// 고를 수 있는 색 이름들 (공용 코드가 정한 순서)
     static var colorChoices: [String] {

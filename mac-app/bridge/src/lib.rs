@@ -1095,6 +1095,54 @@ pub unsafe extern "C" fn sakadu_workspaces_set_icon(w: *mut SakaduWorkspaces, i:
     }
 }
 
+/// 고를 수 있는 기본 아이콘의 k번째 (sakadu::ws_icon::BUILTIN의 차례): wsicon=에 적는 이름을 돌려주고 `name`에 보이는 이름을 넣는다
+/// (둘 다 sakadu_string_free로 푼다). `group_start`에는 여기서 새 묶음이 시작하는지 (메뉴의 구분선). 끝을 넘으면 null.
+/// 그림은 앱이 이름에 맞춰 그린다 (공용 코드의 글자 번호는 Windows 글꼴의 것이다)
+///
+/// # Safety
+/// `name`과 `group_start`는 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_builtin_icon(k: usize, name: *mut *mut c_char, group_start: *mut bool) -> *mut c_char {
+    let Some(b) = ws_icon::BUILTIN.get(k) else { return ptr::null_mut() };
+    // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다
+    unsafe {
+        if !name.is_null() {
+            *name = give_string(b.1);
+        }
+        if !group_start.is_null() {
+            *group_start = ws_icon::GROUP_STARTS.contains(&k);
+        }
+    }
+    give_string(b.0)
+}
+
+/// i번 작업 공간이 고른 기본 아이콘의 이름 (sakadu_string_free로 푼다). 기본 아이콘을 고르지 않았으면 null
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_builtin_icon(w: *const SakaduWorkspaces, i: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    if ws_icon::builtin(&ws.icon).is_some() { give_string(&ws.icon) } else { ptr::null_mut() }
+}
+
+/// i번 작업 공간의 아이콘을 기본 아이콘 `id`로 바꾼다 (sakadu::ws_icon::assign_builtin. 쓰지 않게 된 사본은 지운다).
+/// 모르는 이름이거나 이미 그 아이콘이면 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `id`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_builtin_icon(w: *mut SakaduWorkspaces, i: usize, id: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(id)) = (unsafe { w.as_mut() }, unsafe { str_of(id) }) else { return false };
+    let done = ws_icon::assign_builtin(&mut w.list, i, id);
+    if done && let Some(dir) = ws_icon::dir() {
+        ws_icon::prune(&dir, &w.list);
+    }
+    done
+}
+
 /// i번 작업 공간을 기본 그림으로 되돌린다 (쓰지 않게 된 사본은 지운다). 바뀌었으면 true
 ///
 /// # Safety
@@ -2234,6 +2282,36 @@ mod tests {
             assert!(copy.starts_with(dir.join("icons")) && std::fs::read(&copy).unwrap() == png);
             assert!(sakadu_workspaces_reset_icon(w, 1) && !sakadu_workspaces_reset_icon(w, 1));
             assert!(sakadu_workspace_icon(w, 1).is_null() && !copy.exists());
+            // 기본 아이콘: 목록은 공용 코드의 차례 그대로, 고르면 이름만 적히고 넣어 둔 사본은 치운다
+            let builtin = |w: *const SakaduWorkspaces, i| {
+                let c = sakadu_workspace_builtin_icon(w, i);
+                let s = (!c.is_null()).then(|| CStr::from_ptr(c).to_str().unwrap().to_string());
+                sakadu_string_free(c);
+                s
+            };
+            let mut listed = Vec::new();
+            for k in 0.. {
+                let (mut name, mut start) = (ptr::null_mut(), false);
+                let id = sakadu_builtin_icon(k, &mut name, &mut start);
+                if id.is_null() {
+                    break;
+                }
+                listed.push((CStr::from_ptr(id).to_str().unwrap().to_string(), CStr::from_ptr(name).to_str().unwrap().to_string(), start));
+                sakadu_string_free(id);
+                sakadu_string_free(name);
+            }
+            assert_eq!(listed.len(), ws_icon::BUILTIN.len());
+            assert_eq!((listed[0].clone(), listed[3].clone()), (("day".to_string(), "일간".to_string(), false), ("project".to_string(), "프로젝트".to_string(), true)));
+            assert_eq!(listed.iter().filter(|l| l.2).count(), ws_icon::GROUP_STARTS.len());
+            assert!(sakadu_workspaces_set_icon(w, 1, good_c.as_ptr(), Some(opens), ptr::null_mut()) && copy.exists() && builtin(w, 1).is_none());
+            let (team, nope) = (c_string("team"), c_string("nope"));
+            assert!(!sakadu_workspaces_set_builtin_icon(w, 1, nope.as_ptr()) && !sakadu_workspaces_set_builtin_icon(w, 9, team.as_ptr()));
+            assert!(sakadu_workspaces_set_builtin_icon(w, 1, team.as_ptr()) && !sakadu_workspaces_set_builtin_icon(w, 1, team.as_ptr()));
+            assert_eq!(builtin(w, 1).as_deref(), Some("team"));
+            assert!(sakadu_workspace_icon(w, 1).is_null() && !copy.exists(), "고른 그림의 사본은 치운다");
+            assert!(sakadu_workspaces_save(w, ptr::null_mut()));
+            assert!(std::fs::read_to_string(dir.join("workspaces.txt")).unwrap().contains("wsicon=team"));
+            assert!(sakadu_workspaces_reset_icon(w, 1) && builtin(w, 1).is_none());
             assert!(sakadu_workspaces_remove(w, 1) && !sakadu_workspaces_remove(w, 0));
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다
