@@ -10,7 +10,7 @@
 
 use sakadu::favorites::{self, Favorite, Row};
 use sakadu::listing::Entry;
-use sakadu::pane::{self, Sort, SortKey};
+use sakadu::pane::{self, Arrange};
 use sakadu::search;
 use sakadu::session::{self, Session};
 use sakadu::workspaces;
@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 pub const SAKADU_ENTRY_DIR: u32 = 1;
 /// 항목 표시: 숨김 (점으로 시작하거나 Finder 숨김 표시)
 pub const SAKADU_ENTRY_HIDDEN: u32 = 2;
+/// 항목 표시: 이 폴더에서 맨 위에 고정한 항목
+pub const SAKADU_ENTRY_TOP: u32 = 4;
 
 /// 폴더 항목 하나 (C 배열의 한 칸)
 #[repr(C)]
@@ -33,23 +35,48 @@ pub struct SakaduEntry {
     pub size: u64,
     /// 고친 시각, 1970-01-01 UTC부터 초. 모르면 0
     pub modified: i64,
+    /// 만든 시각, 1970-01-01 UTC부터 초. 모르면 0 (압축 파일 안)
+    pub created: i64,
     /// 항목 자체의 파일 번호 (inode). 모르면 0
     pub file_id: u64,
     /// SAKADU_ENTRY_* 비트
     pub flags: u32,
 }
 
-/// 한 폴더를 읽은 결과. 정렬은 Rust 규칙(폴더 먼저, 자연 정렬)을 그대로 쓴다
+/// 한 폴더를 읽은 결과. 순서는 Rust 규칙(pane::order: 맨 위 고정, 분류 묶음, 폴더 먼저, 정렬 기준, 이름)을 그대로 쓴다
 pub struct SakaduListing {
-    entries: Vec<(Entry, CString)>,
+    entries: Vec<Entry>,
+    /// entries와 같은 차례의 이름 (C 문자열)
+    names: Vec<CString>,
+    /// 늘어놓은 차례 (entries의 번호)
+    order: Vec<u32>,
     view: Vec<SakaduEntry>,
+    /// 분류 묶음: view에서 시작하는 자리, 개수, 머리글 (분류를 끄면 비어 있다)
+    sections: Vec<(usize, usize, CString)>,
 }
 
 impl SakaduListing {
-    fn sort(&mut self, sort: Sort) {
-        let none = sakadu::group::Grouping::none();
-        self.entries.sort_by(|a, b| pane::order(&a.0, &b.0, sort.into(), &none));
-        self.view = self.entries.iter().map(|(e, name)| c_entry(e, name)).collect();
+    fn new(items: Vec<Entry>, tops: &std::collections::HashSet<String>) -> SakaduListing {
+        let mut l = SakaduListing { names: items.iter().map(|e| c_string(&e.name_string())).collect(), entries: items, order: Vec::new(), view: Vec::new(), sections: Vec::new() };
+        l.set_tops(tops);
+        l
+    }
+
+    /// 고정한 이름들(pane::top_key 꼴)에 맞춰 항목의 고정 표시를 적는다. 다시 늘어놓아야 차례에 보인다
+    fn set_tops(&mut self, tops: &std::collections::HashSet<String>) {
+        for e in &mut self.entries {
+            e.top = !tops.is_empty() && tops.contains(&pane::top_key(&e.name_string()));
+        }
+    }
+
+    fn sort(&mut self, arrange: Arrange) {
+        let grouping = sakadu::group::Grouping::now(arrange);
+        let entries = &self.entries;
+        let mut order: Vec<u32> = (0..entries.len() as u32).collect();
+        order.sort_by(|&a, &b| pane::order(&entries[a as usize], &entries[b as usize], arrange, &grouping));
+        self.view = order.iter().map(|&i| c_entry(&entries[i as usize], &self.names[i as usize])).collect();
+        self.sections = sakadu::group::sections(entries, &order, &grouping).into_iter().map(|s| (s.start, s.len, c_string(&s.label))).collect();
+        self.order = order;
     }
 }
 
@@ -61,7 +88,10 @@ fn c_entry(e: &Entry, name: &CString) -> SakaduEntry {
     if e.is_hidden() {
         flags |= SAKADU_ENTRY_HIDDEN;
     }
-    SakaduEntry { name: name.as_ptr(), size: e.size, modified: unix_secs(e.modified), file_id: e.file_id, flags }
+    if e.top {
+        flags |= SAKADU_ENTRY_TOP;
+    }
+    SakaduEntry { name: name.as_ptr(), size: e.size, modified: unix_secs(e.modified), created: unix_secs(e.created), file_id: e.file_id, flags }
 }
 
 /// FILETIME(1601년부터 100ns) → 유닉스 초
@@ -69,8 +99,9 @@ fn unix_secs(ft: u64) -> i64 {
     if ft == 0 { 0 } else { (ft / 10_000_000) as i64 - 11_644_473_600 }
 }
 
-fn sort_of(key: u8, desc: bool) -> Sort {
-    Sort { key: SortKey::from_u8(key), desc }
+/// 세션 파일의 정렬 값 그대로: 아래 네 비트는 정렬 기준(pane::OrderKey), 위 네 비트는 분류 방법(group::GroupKey)
+fn sort_of(code: u8, desc: bool) -> Arrange {
+    Arrange::from_code(code, desc)
 }
 
 /// C 문자열을 빌려 읽는다. null이거나 UTF-8이 아니면 None
@@ -151,15 +182,10 @@ pub unsafe extern "C" fn sakadu_list_dir(path: *const c_char, show_hidden: bool,
     let Some(path) = (unsafe { str_of(path) }) else { return fail("경로가 올바르지 않아요") };
     match sakadu::archive_mac::list_dir(path) {
         Ok(items) => {
-            let entries = items
-                .into_iter()
-                .filter(|e| show_hidden || !e.is_hidden())
-                .map(|e| {
-                    let name = c_string(&e.name_string());
-                    (e, name)
-                })
-                .collect();
-            let mut l = SakaduListing { entries, view: Vec::new() };
+            let items: Vec<Entry> = items.into_iter().filter(|e| show_hidden || !e.is_hidden()).collect();
+            // 압축 파일 안에는 고정이 없다 (디스크의 폴더가 아니다)
+            let tops = if sakadu::archive_path::archive_of(path).is_some() { Default::default() } else { sakadu::tops::Tops::load().keys(path) };
+            let mut l = SakaduListing::new(items, &tops);
             l.sort(sort_of(sort_key, sort_desc));
             Box::into_raw(Box::new(l))
         }
@@ -177,6 +203,36 @@ pub unsafe extern "C" fn sakadu_listing_sort(l: *mut SakaduListing, sort_key: u8
     // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
     if let Some(l) = unsafe { l.as_mut() } {
         l.sort(sort_of(sort_key, sort_desc));
+    }
+}
+
+/// 분류 묶음의 수 (분류를 끄면 0). 고정한 항목들은 '고정됨' 한 묶음이다
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_section_count(l: *const SakaduListing) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(0, |l| l.sections.len())
+}
+
+/// i번째 분류 묶음의 머리글. null이 아닌 곳에 항목 배열에서 시작하는 자리와 개수를 담는다.
+/// 글은 묶음을 풀거나 다시 정렬할 때까지 유효하다. 없는 번호면 null
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음, `start`·`len`은 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_section(l: *const SakaduListing, i: usize, start: *mut usize, len: *mut usize) -> *const c_char {
+    // SAFETY: 부르는 쪽이 유효한 묶음과 쓸 수 있는 포인터를 넘긴다
+    unsafe {
+        let Some((s, n, label)) = l.as_ref().and_then(|l| l.sections.get(i)) else { return ptr::null() };
+        if !start.is_null() {
+            *start = *s;
+        }
+        if !len.is_null() {
+            *len = *n;
+        }
+        label.as_ptr()
     }
 }
 
@@ -2160,9 +2216,24 @@ mod tests {
             assert_eq!(items[0].flags & SAKADU_ENTRY_DIR, SAKADU_ENTRY_DIR);
             assert!(items[1].modified > 1_600_000_000);
 
+            assert!(items.iter().all(|e| e.created > 1_600_000_000), "the Mac gives the time of creation");
+            assert_eq!(sakadu_listing_section_count(l), 0, "no grouping, no sections");
+
             sakadu_listing_sort(l, 0, true);
             let items = std::slice::from_raw_parts(sakadu_listing_entries(l), n);
             assert_eq!(CStr::from_ptr(items[1].name).to_str().unwrap(), "file10.txt");
+
+            // 분류 방법: 정렬 값의 위 네 비트 (3 = 유형). 묶음마다 시작 자리·개수·머리글
+            sakadu_listing_sort(l, 3 << 4, false);
+            let sections: Vec<(usize, usize, String)> = (0..sakadu_listing_section_count(l))
+                .map(|i| {
+                    let (mut start, mut len) = (0, 0);
+                    let label = sakadu_listing_section(l, i, &mut start, &mut len);
+                    (start, len, CStr::from_ptr(label).to_str().unwrap().to_string())
+                })
+                .collect();
+            assert_eq!(sections, [(0, 1, "폴더".to_string()), (1, 2, "TXT 파일".to_string())]);
+            assert!(sakadu_listing_section(l, 9, ptr::null_mut(), ptr::null_mut()).is_null());
             sakadu_listing_free(l);
 
             let l = sakadu_list_dir(path.as_ptr(), true, 0, false, ptr::null_mut());

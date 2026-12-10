@@ -35,7 +35,7 @@ pub struct Entry {
     pub attrs: u32,
     pub size: u64,
     pub modified: u64,
-    /// 만든 때 (FILETIME 단위). 모르면 0: Windows의 폴더 목록만 채운다 (압축 파일 안·내 PC·맥은 0)
+    /// 만든 때 (FILETIME 단위). 모르면 0: 디스크의 폴더 목록만 채운다 (압축 파일 안·내 PC는 0)
     pub created: u64,
     pub kind: Kind,
     pub free: u64,
@@ -330,6 +330,8 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
             e.size = meta.len();
         }
         e.modified = meta.modified().map(filetime_of).unwrap_or(0);
+        // 만든 때를 주지 않는 파일 시스템(리눅스의 일부)에서는 0
+        e.created = meta.created().map(filetime_of).unwrap_or(0);
         e.file_id = own_id(&item, &meta);
         out.push(e);
     }

@@ -19,12 +19,16 @@ void sakadu_string_free(char *s);
 // ── 폴더 읽기 ──
 #define SAKADU_ENTRY_DIR 1u
 #define SAKADU_ENTRY_HIDDEN 2u
+#define SAKADU_ENTRY_TOP 4u   // 이 폴더에서 맨 위에 고정한 항목
 
-// 정렬 열: 0 이름, 1 고친 날짜, 2 종류(확장자), 3 크기. 폴더는 늘 위
+// 정렬 값(sort_key)은 세션 파일의 것 그대로다: 아래 네 비트는 정렬 기준(0 이름, 1 고친 날짜, 2 종류, 3 크기, 4 만든 날짜),
+// 위 네 비트는 분류 방법(0 없음, 1 이름, 2 고친 날짜, 3 종류, 4 크기, 5 만든 날짜).
+// 차례는 공용 규칙(pane::order): 맨 위 고정 → 분류 묶음 → 폴더 먼저 → 정렬 기준 → 이름
 typedef struct SakaduEntry {
     const char *name;   // 디스크에 적힌 이름 그대로
     uint64_t size;      // 바이트 (폴더는 0)
     int64_t modified;   // 유닉스 초 (모르면 0)
+    int64_t created;    // 만든 때, 유닉스 초 (모르면 0: 압축 파일 안)
     uint64_t file_id;   // inode (모르면 0)
     uint32_t flags;     // SAKADU_ENTRY_*
 } SakaduEntry;
@@ -35,6 +39,9 @@ typedef struct SakaduListing SakaduListing;
 SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
 void sakadu_listing_sort(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 size_t sakadu_listing_count(const SakaduListing *l);
+// 분류 묶음 (분류를 끄면 0개). 머리글은 묶음을 풀거나 다시 정렬할 때까지 유효. start·len은 항목 배열에서의 자리
+size_t sakadu_listing_section_count(const SakaduListing *l);
+const char *sakadu_listing_section(const SakaduListing *l, size_t i, size_t *start, size_t *len);
 const SakaduEntry *sakadu_listing_entries(const SakaduListing *l);
 void sakadu_listing_free(SakaduListing *l);
 

@@ -4,14 +4,45 @@ import SakaduBridge
 
 /// Rust 공용 코드(sakadu)를 부르는 곳. C 연결부(sakadu_bridge.h)는 여기서만 쓴다.
 
-/// 정렬 열 (pane::SortKey와 같은 번호)
-nonisolated enum SortKey: UInt8 {
-    case name = 0, modified = 1, kind = 2, size = 3
+/// 정렬 기준 (pane::OrderKey와 같은 번호). 만든 날짜는 열 머리글에 없고 메뉴로만 고른다: 고르면 날짜 열이 만든 날짜를 보인다
+nonisolated enum SortKey: UInt8, CaseIterable {
+    case name = 0, modified = 1, kind = 2, size = 3, created = 4
+
+    /// 열 머리글에서 이 기준을 나타내는 자리 (pane::OrderKey::column)
+    var column: SortKey { self == .created ? .modified : self }
+    /// 처음 고를 때의 방향: 날짜·크기는 큰 값부터 (pane::OrderKey::starts_desc)
+    var startsDesc: Bool { self == .modified || self == .size || self == .created }
 }
 
+/// 분류 방법 (group::GroupKey와 같은 번호)
+nonisolated enum GroupKey: UInt8, CaseIterable {
+    case none = 0, name = 1, modified = 2, kind = 3, size = 4, created = 5
+}
+
+/// 목록의 순서 (pane::Arrange): 정렬 기준과 방향, 분류 방법. 순서의 규칙은 공용 코드(pane::order)에 있다
 nonisolated struct SortOrder: Equatable, Sendable {
     var key: SortKey = .name
     var desc = false
+    var group: GroupKey = .none
+
+    /// 세션 파일의 정렬 값 (pane::Arrange::code): 아래 네 비트는 정렬 기준, 위 네 비트는 분류 방법
+    var code: UInt8 { key.rawValue | group.rawValue << 4 }
+
+    init(key: SortKey = .name, desc: Bool = false, group: GroupKey = .none) {
+        (self.key, self.desc, self.group) = (key, desc, group)
+    }
+
+    /// 모르는 값은 이름순, 분류 없음 (pane::Arrange::from_code)
+    init(code: UInt8, desc: Bool) {
+        self.init(key: SortKey(rawValue: code & 15) ?? .name, desc: desc, group: GroupKey(rawValue: code >> 4) ?? .none)
+    }
+}
+
+/// 분류 묶음 하나: 목록에서 start부터 count개, 머리글 (group::Section)
+nonisolated struct ListSection: Equatable, Sendable {
+    let start: Int
+    let count: Int
+    let label: String
 }
 
 /// 폴더 항목 하나 (보일 때 그 자리에서 만든다)
@@ -20,6 +51,10 @@ nonisolated struct FileItem {
     let path: String
     let size: UInt64
     let modified: Date?
+    /// 만든 때. 모르면 nil (압축 파일 안)
+    var created: Date? = nil
+    /// 이 폴더에서 맨 위에 고정한 항목
+    var isTop = false
     let isDir: Bool
     let isHidden: Bool
     /// 파일 번호 (inode). 파일 작업이 실행 직전에 그 항목인지 다시 본다. 모르면 0
@@ -45,14 +80,26 @@ nonisolated final class Listing: @unchecked Sendable {
     let archive: String?
     private let raw: OpaquePointer
     private var base: UnsafePointer<SakaduEntry>?
-    private(set) var count: Int
+    private(set) var count = 0
+    /// 분류 묶음 (분류를 끄면 비어 있다). 고정한 항목들은 '고정됨' 한 묶음
+    private(set) var sections: [ListSection] = []
 
     private init(raw: OpaquePointer, path: String, archive: String?) {
         self.raw = raw
         self.path = path
         self.archive = archive
-        count = sakadu_listing_count(raw)
+        borrow()
+    }
+
+    /// 늘어놓은 뒤에 항목 배열과 묶음을 다시 빌린다
+    private func borrow() {
         base = sakadu_listing_entries(raw)
+        count = sakadu_listing_count(raw)
+        sections = (0..<sakadu_listing_section_count(raw)).compactMap { i in
+            var (start, len) = (0, 0)
+            guard let label = sakadu_listing_section(raw, i, &start, &len) else { return nil }
+            return ListSection(start: start, count: len, label: String(cString: label))
+        }
     }
 
     deinit { sakadu_listing_free(raw) }
@@ -60,7 +107,7 @@ nonisolated final class Listing: @unchecked Sendable {
     /// 폴더를 읽는다 (압축 파일 자체나 그 안이면 압축 파일 안). 네트워크 폴더면 오래 걸릴 수 있어 메인 줄이 아닌 곳에서 부른다
     static func load(path: String, showHidden: Bool, sort: SortOrder) -> Result<Listing, CoreError> {
         var err: UnsafeMutablePointer<CChar>?
-        guard let raw = sakadu_list_dir(path, showHidden, sort.key.rawValue, sort.desc, &err) else {
+        guard let raw = sakadu_list_dir(path, showHidden, sort.code, sort.desc, &err) else {
             let msg = err.map { String(cString: $0) } ?? "폴더를 읽지 못했어요"
             sakadu_string_free(err)
             return .failure(CoreError(message: msg))
@@ -69,9 +116,8 @@ nonisolated final class Listing: @unchecked Sendable {
     }
 
     func resort(_ sort: SortOrder) {
-        sakadu_listing_sort(raw, sort.key.rawValue, sort.desc)
-        base = sakadu_listing_entries(raw)
-        count = sakadu_listing_count(raw)
+        sakadu_listing_sort(raw, sort.code, sort.desc)
+        borrow()
     }
 
     func name(at i: Int) -> String {
@@ -88,6 +134,8 @@ nonisolated final class Listing: @unchecked Sendable {
             path: (path as NSString).appendingPathComponent(name),
             size: e.size,
             modified: e.modified == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.modified)),
+            created: e.created == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.created)),
+            isTop: e.flags & SAKADU_ENTRY_TOP != 0,
             isDir: dir,
             isHidden: e.flags & SAKADU_ENTRY_HIDDEN != 0,
             fileID: e.file_id
@@ -224,7 +272,7 @@ final class WorkspaceStore {
             guard let r = sakadu_workspace_pane(raw, i, p, &active, &key, &desc, &view) else { continue }
             let tabs = Core.rows(r).map(\.path)
             sakadu_rows_free(r)
-            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(key: SortKey(rawValue: key) ?? .name, desc: desc), stop: ViewStop(saved: view)))
+            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(code: key, desc: desc), stop: ViewStop(saved: view)))
         }
         guard !panes.isEmpty else { return nil }
         var x: Float = 0.5, y: Float = 0.5
@@ -241,7 +289,7 @@ final class WorkspaceStore {
             let c = p.tabs.map { strdup($0) }
             defer { c.forEach { free($0) } }
             var ptrs = c.map { UnsafePointer<CChar>($0) }
-            sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.key.rawValue, p.sort.desc, p.stop.saved)
+            sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.code, p.sort.desc, p.stop.saved)
         }
         if let split = s.split { sakadu_screen_split(screen, Float(split.x), Float(split.y)) }
         sakadu_workspaces_follow(raw, screen)
