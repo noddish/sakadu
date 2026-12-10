@@ -60,10 +60,10 @@ fn show_item_menu(hwnd: HWND, row: Row, current: Option<usize>, groups: &[(Strin
         sub.push(Entry::check(NO_GROUP, "그룹 없음", current.is_none()));
         sub.push(Entry::Sep);
     }
-    sub.push(Entry::item(NEW_GROUP, "새 그룹을 만들어 넣기"));
-    let mut entries = from_pairs(&[(1, "열기"), (2, if is_dir { "새 탭에서 열기" } else { "위치 열기 (새 탭)" }), (0, ""), (3, "이름 바꾸기"), (4, "위로 이동"), (5, "아래로 이동")]);
-    entries.push(Entry::sub("그룹으로 이동", sub));
-    entries.extend(from_pairs(&[(9, "이 작업 공간에만 두기"), (0, ""), (6, "모든 공간에서 빼기")]));
+    sub.push(Entry::item(NEW_GROUP, "새 그룹을 만들어 넣기(&N)"));
+    let mut entries = from_pairs(&[(1, "열기(&O)"), (2, if is_dir { "새 탭에서 열기(&B)" } else { "위치 열기 (새 탭)(&B)" }), (0, ""), (3, "이름 바꾸기(&M)"), (4, "위로 이동(&U)"), (5, "아래로 이동(&J)")]);
+    entries.push(Entry::sub("그룹으로 이동(&G)", sub));
+    entries.extend(from_pairs(&[(9, "이 작업 공간에만 두기(&P)"), (0, ""), (6, "모든 공간에서 빼기(&D)")]));
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
     with_app(|a| match cmd {
         1 | 2 => a.fav_open_row(row, cmd == 2),
@@ -84,14 +84,14 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
         hwnd,
         pt,
         &[
-            (1, if collapsed { "펼치기" } else { "접기" }),
+            (1, if collapsed { "펼치기(&E)" } else { "접기(&E)" }),
             (0, ""),
-            (2, "이름 바꾸기"),
-            (3, "위로 이동"),
-            (4, "아래로 이동"),
+            (2, "이름 바꾸기(&M)"),
+            (3, "위로 이동(&U)"),
+            (4, "아래로 이동(&J)"),
             (0, ""),
-            (5, "그룹 풀기 (안의 즐겨찾기는 남김)"),
-            (6, "그룹과 안의 즐겨찾기 빼기…"),
+            (5, "그룹 풀기 (안의 즐겨찾기는 남김)(&G)"),
+            (6, "그룹과 안의 즐겨찾기 빼기…(&D)"),
         ],
     );
     if cmd == 6 {
@@ -115,14 +115,14 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
 /// 이 공간에 고정한 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_pin_menu(hwnd: HWND, index: usize, pt: POINT) {
     let Some((is_dir, count)) = with_app(|a| a.pins().get(index).map(|f| (f.is_dir, a.pins().len()))).flatten() else { return };
-    let mut items: Vec<(u32, &str)> = vec![(1, "열기"), (2, if is_dir { "새 탭에서 열기" } else { "위치 열기 (새 탭)" }), (0, ""), (7, "이름 바꾸기")];
+    let mut items: Vec<(u32, &str)> = vec![(1, "열기(&O)"), (2, if is_dir { "새 탭에서 열기(&B)" } else { "위치 열기 (새 탭)(&B)" }), (0, ""), (7, "이름 바꾸기(&M)")];
     if index > 0 {
-        items.push((3, "위로 이동"));
+        items.push((3, "위로 이동(&U)"));
     }
     if index + 1 < count {
-        items.push((4, "아래로 이동"));
+        items.push((4, "아래로 이동(&J)"));
     }
-    items.extend([(5, "모든 공간에 두기"), (0, ""), (6, "고정 풀기")]);
+    items.extend([(5, "모든 공간에 두기(&F)"), (0, ""), (6, "고정 풀기(&D)")]);
     let cmd = popup_menu(hwnd, pt, &items);
     with_app(|a| match cmd {
         1 | 2 => a.pin_open(index, cmd == 2),
