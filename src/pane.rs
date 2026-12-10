@@ -464,6 +464,7 @@ impl Tab {
         self.mark_tops();
         self.state = LoadState::Ready;
         self.view.clear();
+        self.sections.clear();
         self.cursor = 0;
         self.anchor = 0;
         let restore = self.restore.take();
@@ -615,9 +616,24 @@ impl Tab {
     }
 
     /// 다른 위치로 이동할 때 목록 관련 상태를 비운다
-    pub fn reset_view_state(&mut self) {
+    /// 목록을 비운다 (다른 곳으로 가거나 읽지 못했을 때). 묶음도 함께 비운다: 남으면 빈 목록에 앞 폴더의 머리글이 그려진다
+    pub fn clear_list(&mut self) {
         self.entries.clear();
         self.view.clear();
+        self.sections.clear();
+    }
+
+    /// 화면에 쓸 묶음들: 보이는 목록(view)을 빈틈없이 나눈 것일 때만 돌려준다.
+    /// view를 따로 고친 곳이 있어도 (맥 앱 등) 맞지 않는 머리글을 그리지 않는다
+    pub fn shown_sections(&self) -> &[Section] {
+        match self.sections.last() {
+            Some(s) if s.start + s.len == self.view.len() => &self.sections,
+            _ => &[],
+        }
+    }
+
+    pub fn reset_view_state(&mut self) {
+        self.clear_list();
         self.cursor = 0;
         self.anchor = 0;
         self.scroll = 0.0;
@@ -1434,5 +1450,24 @@ mod tests {
         assert_eq!(Arrange::from_code(0xF9, false), Arrange::default());
         // 분류를 모르는 쪽(맥, 옛 버전)은 이름순으로 읽는다
         assert_eq!(SortKey::from_u8(Arrange { key: OrderKey::Size, desc: false, group: GroupKey::Type }.code()), SortKey::Name);
+    }
+
+    /// 회귀 (PR #129 리뷰): 목록을 비우면 묶음도 비운다. 다른 폴더로 가는 동안이나 읽지 못했을 때 앞 폴더의 머리글이 남지 않는다
+    #[test]
+    fn clearing_the_list_clears_the_groups() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(sample(), by_type(), false);
+        assert_eq!(t.shown_sections().len(), 3);
+        t.reset_view_state();
+        assert!(t.sections.is_empty() && t.shown_sections().is_empty());
+        t.set_entries(sample(), by_type(), false);
+        t.clear_list();
+        assert!(t.sections.is_empty() && t.entries.is_empty() && t.view.is_empty());
+        // 묶음과 맞지 않게 view만 바뀌어 있어도 화면에는 내주지 않는다
+        t.set_entries(sample(), by_type(), false);
+        t.view.pop();
+        assert!(t.shown_sections().is_empty());
+        t.view.clear();
+        assert!(t.shown_sections().is_empty());
     }
 }

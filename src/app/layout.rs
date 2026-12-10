@@ -351,7 +351,7 @@ impl App {
                 }
             }
             if g.list.contains(x, y) {
-                let grid = Sectioned::new(Grid::of(self.dlist(p, g.list), pane.view), &tab.sections);
+                let grid = Sectioned::new(Grid::of(self.dlist(p, g.list), pane.view), tab.shown_sections());
                 if let Some((track, thumb)) = grid.bar(g.list, tab.view.len(), tab.scroll) {
                     if if grid.horiz { y >= track.t } else { x >= track.l } {
                         return if thumb.contains(x, y) { Hit::Thumb(p) } else { Hit::Track(p) };

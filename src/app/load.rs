@@ -152,8 +152,7 @@ impl App {
                     }
                     None => {
                         tab.offline = false;
-                        tab.entries.clear();
-                        tab.view.clear();
+                        tab.clear_list();
                         tab.state = LoadState::Error(msg);
                         None
                     }

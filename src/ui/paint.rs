@@ -452,10 +452,11 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 
     // 행·칸: 보이는 부분만 그린다
     gfx.clip(g.list);
-    let grid = Sectioned::new(Grid::of(dl, s.view), &tab.sections);
+    let sections = tab.shown_sections();
+    let grid = Sectioned::new(Grid::of(dl, s.view), sections);
     // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선
     for k in grid.visible_headers(dl, tab.scroll) {
-        let (h, section) = (grid.header(k, tab.scroll), &tab.sections[k]);
+        let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
         let tr = R::new(h.l + SP_S, h.t + SP_XS, h.r, h.b);
         gfx.text(&section.label, tr, Font::Strong, t.text);
         let lw = gfx.measure(&section.label, Font::Strong);

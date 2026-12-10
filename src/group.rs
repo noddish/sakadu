@@ -94,13 +94,15 @@ impl Grouping {
         Grouping { key: GroupKey::None, flip: false, cuts: [0; 7] }
     }
 
-    /// now: 지금 (FILETIME), offset: 현지 시각 − UTC (FILETIME 단위)
-    pub fn new(arrange: Arrange, now: u64, offset: i64) -> Grouping {
+    /// now: 지금 (FILETIME), offset_at: 그 시각(FILETIME)의 현지 시각 − UTC (FILETIME 단위).
+    /// 경계(현지 자정)마다 그때의 차이를 쓴다: 일광 절약 시간이 바뀐 날의 앞뒤로 한 시간 어긋나지 않는다
+    pub fn new(arrange: Arrange, now: u64, offset_at: impl Fn(u64) -> i64) -> Grouping {
         let key = arrange.group;
         // 같은 것을 기준으로 정렬하고 있으면 묶음도 그 방향으로 (오래된 것부터 정렬하면 '오래전'이 위)
         let flip = key.order_key() == Some(arrange.key) && arrange.desc != key.starts_desc();
         let mut cuts = [0; 7];
         if matches!(key, GroupKey::Modified | GroupKey::Created) {
+            let offset = offset_at(now);
             let today = (now as i64 + offset).div_euclid(DAY);
             let (y, m, _) = civil_from_days(today - DAYS_TO_1970);
             let day = |y: i64, m: i64| days_from_civil(y, m, 1) + DAYS_TO_1970;
@@ -108,7 +110,11 @@ impl Grouping {
             let week = today - (today + 1).rem_euclid(7);
             let last_month = if m == 1 { day(y - 1, 12) } else { day(y, m - 1) };
             let starts = [today, today - 1, week, week - 7, day(y, m), last_month, day(y, 1)];
-            cuts = starts.map(|d| (d * DAY - offset).max(0) as u64);
+            cuts = starts.map(|d| {
+                // 현지 자정 → UTC: 지금의 차이로 어림한 시각에서 그때의 차이를 다시 읽는다
+                let guess = (d * DAY - offset).max(0) as u64;
+                (d * DAY - offset_at(guess)).max(0) as u64
+            });
         }
         Grouping { key, flip, cuts }
     }
@@ -119,7 +125,7 @@ impl Grouping {
             return Grouping::none();
         }
         let now = crate::listing::now_filetime();
-        Grouping::new(arrange, now, crate::listing::local_offset(now))
+        Grouping::new(arrange, now, crate::listing::local_offset)
     }
 
     pub fn is_on(&self) -> bool {
@@ -294,7 +300,7 @@ mod tests {
     /// 2026-12-10은 목요일. 경계는 현지 자정이다 (UTC로는 전날 15시)
     #[test]
     fn date_groups_follow_the_local_calendar() {
-        let g = Grouping::new(by(GroupKey::Modified), at(2026, 12, 10, 14), KST);
+        let g = Grouping::new(by(GroupKey::Modified), at(2026, 12, 10, 14), |_| KST);
         let label = |t: u64| g.label(&file("a", t, 1));
         assert_eq!(label(at(2026, 12, 10, 0)), "오늘");
         assert_eq!(label(at(2026, 12, 10, 23)), "오늘");
@@ -309,21 +315,39 @@ mod tests {
         assert_eq!(label(at(2025, 12, 31, 23)), "오래전");
         assert_eq!(label(0), "날짜 없음");
         // 달 첫 주: 이번 주가 지난달에 걸쳐도 차례가 뒤집히지 않는다
-        let g = Grouping::new(by(GroupKey::Modified), at(2026, 12, 2, 10), KST);
+        let g = Grouping::new(by(GroupKey::Modified), at(2026, 12, 2, 10), |_| KST);
         let label = |t: u64| g.label(&file("a", t, 1));
         assert_eq!(label(at(2026, 12, 1, 5)), "어제");
         assert_eq!(label(at(2026, 11, 30, 5)), "이번 주");
         assert_eq!(label(at(2026, 11, 25, 5)), "지난주");
         assert_eq!(label(at(2026, 11, 10, 5)), "지난달");
         // 1월: 지난달은 지난해 12월
-        let g = Grouping::new(by(GroupKey::Modified), at(2027, 1, 20, 10), KST);
+        let g = Grouping::new(by(GroupKey::Modified), at(2027, 1, 20, 10), |_| KST);
         assert_eq!(g.label(&file("a", at(2026, 12, 25, 5), 1)), "지난달");
         assert_eq!(g.label(&file("a", at(2026, 11, 25, 5), 1)), "오래전");
     }
 
+    /// 회귀 (PR #129 리뷰): 일광 절약 시간이 시작한 날(뉴욕 2026-03-08, 02:00에 UTC−5 → UTC−4)의 오후에 보면
+    /// 그날 자정은 아직 UTC−5였다. 전날 23시대의 파일이 '오늘'에 들지 않는다
+    #[test]
+    fn date_boundaries_use_the_offset_of_their_own_time() {
+        // 2026-03-08 07:00 UTC에 바뀐다
+        let switch = ((days_from_civil(2026, 3, 8) + DAYS_TO_1970) * DAY + 7 * HOUR) as u64;
+        let new_york = |t: u64| if t < switch { -5 * HOUR } else { -4 * HOUR };
+        let utc = |d: i64, h: i64, min: i64| ((days_from_civil(2026, 3, d) + DAYS_TO_1970) * DAY + h * HOUR + min * HOUR / 60) as u64;
+        // 지금: 3월 8일 15:00 현지 (19:00 UTC)
+        let g = Grouping::new(by(GroupKey::Modified), utc(8, 19, 0), new_york);
+        let label = |t: u64| g.label(&file("a", t, 1));
+        assert_eq!(label(utc(8, 4, 30)), "어제", "23:30 local on the 7th");
+        assert_eq!(label(utc(8, 5, 0)), "오늘", "midnight local");
+        assert_eq!(label(utc(8, 12, 0)), "오늘");
+        assert_eq!(label(utc(7, 5, 0)), "어제", "midnight of the 7th, still UTC-5");
+        assert_eq!(label(utc(7, 4, 59)), "지난주", "the 6th, 23:59 local (the week starts on Sunday the 8th)");
+    }
+
     #[test]
     fn size_groups() {
-        let g = Grouping::new(by(GroupKey::Size), 0, 0);
+        let g = Grouping::new(by(GroupKey::Size), 0, |_| 0);
         let label = |s: u64| g.label(&file("a", 1, s));
         assert_eq!(label(0), "비어 있음 (0 KB)");
         assert_eq!(label(1), "아주 작음 (16 KB 미만)");
@@ -337,7 +361,7 @@ mod tests {
 
     #[test]
     fn name_groups() {
-        let g = Grouping::new(by(GroupKey::Name), 0, 0);
+        let g = Grouping::new(by(GroupKey::Name), 0, |_| 0);
         let label = |n: &str| g.label(&file(n, 1, 1));
         assert_eq!(label("apple.txt"), "A");
         assert_eq!(label("Zoo"), "Z");
@@ -360,7 +384,7 @@ mod tests {
 
     #[test]
     fn type_groups_use_the_extension() {
-        let g = Grouping::new(by(GroupKey::Type), 0, 0);
+        let g = Grouping::new(by(GroupKey::Type), 0, |_| 0);
         assert_eq!(g.label(&file("a.TXT", 1, 1)), "TXT 파일");
         assert_eq!(g.label(&file("README", 1, 1)), "확장자 없음");
         assert_eq!(g.label(&Entry::from_str("사진", Kind::Dir)), "폴더");
@@ -376,13 +400,13 @@ mod tests {
     fn group_order_follows_the_sort_direction_of_the_same_key() {
         let now = at(2026, 12, 10, 14);
         let (new, old) = (file("a", at(2026, 12, 10, 1), 1), file("b", at(2020, 1, 1, 1), 1));
-        let g = |key, desc| Grouping::new(Arrange { key, desc, group: GroupKey::Modified }, now, KST);
+        let g = |key, desc| Grouping::new(Arrange { key, desc, group: GroupKey::Modified }, now, |_| KST);
         assert_eq!(g(OrderKey::Modified, true).cmp(&new, &old), Ordering::Less, "newest first");
         assert_eq!(g(OrderKey::Modified, false).cmp(&new, &old), Ordering::Greater, "oldest first");
         assert_eq!(g(OrderKey::Name, false).cmp(&new, &old), Ordering::Less);
         assert_eq!(g(OrderKey::Name, true).cmp(&new, &old), Ordering::Less);
         let (small, big) = (file("a", 1, 1), file("b", 1, 5 << 30));
-        let g = |key, desc| Grouping::new(Arrange { key, desc, group: GroupKey::Size }, now, KST);
+        let g = |key, desc| Grouping::new(Arrange { key, desc, group: GroupKey::Size }, now, |_| KST);
         assert_eq!(g(OrderKey::Size, false).cmp(&small, &big), Ordering::Less);
         assert_eq!(g(OrderKey::Size, true).cmp(&small, &big), Ordering::Greater, "biggest first");
         assert_eq!(g(OrderKey::Name, true).cmp(&small, &big), Ordering::Less);

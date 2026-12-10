@@ -674,7 +674,9 @@ fn release_listing(tab: &mut Tab) {
     if tab.restore.is_none() {
         tab.restore = Some(tab.snapshot());
     }
+    // 메모리까지 놓는다 (clear는 자리를 쥐고 있다)
     tab.entries = Vec::new();
     tab.view = Vec::new();
+    tab.sections = Vec::new();
     tab.state = LoadState::Loading;
 }

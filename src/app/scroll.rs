@@ -9,7 +9,7 @@ impl App {
     /// (세로 스크롤·막대·보이는 범위는 목록 자리로 잰다)
     /// 분류 방법을 켠 탭이면 묶음 머리글만큼 자리가 밀린다 (ui::sections)
     pub(super) fn grid(&self, p: usize) -> Option<(R, Sectioned)> {
-        self.list_rect(p).map(|l| (l, Sectioned::new(Grid::of(self.dlist(p, l), self.panes[p].view), &self.panes[p].tab().sections)))
+        self.list_rect(p).map(|l| (l, Sectioned::new(Grid::of(self.dlist(p, l), self.panes[p].view), self.panes[p].tab().shown_sections())))
     }
 
     /// 칸 p의 자세히 보기 열·줄을 놓을 자리: 좁은 칸에서 열을 숨기지 않으면(설정) 내용 폭만큼 넓은 자리를 넘긴 만큼 민 것.
