@@ -147,6 +147,13 @@ pub struct Tab {
     pub state: LoadState,
     /// 0이면 아직 한 번도 불러오지 않음
     pub generation: u64,
+    /// entries를 갈아 끼울 때마다 오른다. generation은 읽기를 시작할 때 오르므로, 새 목록이 오기 전까지는 예전 항목이 그대로 있다.
+    /// 항목 번호로 줄을 기억하는 쪽(화면 읽기 창구)이 갈아 끼운 뒤 딴 파일을 가리키지 않게 한다
+    pub rev: u64,
+    /// 고른 항목이 바뀔 때마다 오른다 (사용자가 고르거나 풀 때). 화면 읽기 창구가 목록을 훑지 않고 바뀐 것을 안다
+    pub sel_rev: u64,
+    /// 보이는 줄(view)을 다시 만들 때마다 오른다 (새 목록·정렬·필터). 화면 읽기 창구가 줄이 바뀐 것을 안다
+    pub view_rev: u64,
     pub restore: Option<Restore>,
     pub message: Option<String>,
     /// 읽기(처음 열기·새로 고침)를 시작한 때. 다 읽으면 None. 오래 걸리면 목록 자리에 기다린다는 글을 보인다
@@ -222,6 +229,9 @@ impl Tab {
             filter: String::new(),
             state: LoadState::Loading,
             generation: 0,
+            rev: 0,
+            sel_rev: 0,
+            view_rev: 0,
             restore: None,
             message: None,
             loading_since: None,
@@ -304,6 +314,7 @@ impl Tab {
             }
         }
         self.view = view;
+        self.view_rev += 1;
         self.cursor = keep.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(0);
         // 범위 고르기(Shift+방향키)의 기준도 같은 항목을 따라간다: 번호만 남기면 정렬·필터 뒤에 엉뚱한 항목부터 고른다
         self.anchor = keep_anchor.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(self.cursor);
@@ -312,6 +323,7 @@ impl Tab {
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
     pub fn set_entries(&mut self, entries: Vec<Entry>, sort: Sort, show_hidden: bool) -> Option<Restore> {
         self.entries = entries;
+        self.rev += 1;
         self.state = LoadState::Ready;
         self.view.clear();
         self.cursor = 0;
@@ -354,14 +366,23 @@ impl Tab {
     }
 
     pub fn clear_selection(&mut self) {
+        let mut changed = false;
         for e in &mut self.entries {
+            changed |= e.selected;
             e.selected = false;
+        }
+        if changed {
+            self.sel_rev += 1;
         }
     }
 
     fn set_selected(&mut self, vi: usize, v: bool) {
         if let Some(&i) = self.view.get(vi) {
-            self.entries[i as usize].selected = v;
+            let e = &mut self.entries[i as usize];
+            if e.selected != v {
+                e.selected = v;
+                self.sel_rev += 1;
+            }
         }
     }
 
@@ -467,6 +488,7 @@ impl Tab {
     /// 다른 위치로 이동할 때 목록 관련 상태를 비운다
     pub fn reset_view_state(&mut self) {
         self.entries.clear();
+        self.rev += 1;
         self.view.clear();
         self.cursor = 0;
         self.anchor = 0;
