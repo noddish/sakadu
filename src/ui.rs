@@ -749,8 +749,12 @@ pub fn name_rect(list: R, view: ViewMode, cols: [f32; 3], vi: usize, scroll: f32
 /// name_rect와 같되 이름 열의 범위를 받는다 (가로 스크롤의 details_cols처럼 columns와 다르게 놓인 열)
 pub fn name_rect_at(list: R, view: ViewMode, name: (f32, f32), vi: usize, scroll: f32) -> Option<R> {
     let grid = Grid::of(list, view);
-    let it = grid.item(vi, scroll);
-    match grid.cell {
+    name_rect_in(grid.cell, name, grid.item(vi, scroll))
+}
+
+/// name_rect_at과 같되 그 항목의 칸(it)을 받는다: 분류 방법으로 묶은 목록은 칸의 자리가 다르다 (sections::Sectioned::item)
+pub fn name_rect_in(cell: CellKind, name: (f32, f32), it: R) -> Option<R> {
+    match cell {
         CellKind::Row => Some(row_name_rect(name, it)),
         CellKind::Icon => Some(icon_name_rect(it)),
         CellKind::Tile(_) => None,
@@ -769,10 +773,14 @@ pub fn name_edit_rect(list: R, view: ViewMode, cols: [f32; 3], vi: usize, scroll
 /// name_edit_rect와 같되 이름 열의 범위를 받는다 (name_rect_at과 같은 까닭)
 pub fn name_edit_rect_at(list: R, view: ViewMode, name: (f32, f32), vi: usize, scroll: f32) -> Option<R> {
     let grid = Grid::of(list, view);
-    let it = grid.item(vi, scroll);
+    name_edit_rect_in(list, grid.cell, name, grid.item(vi, scroll))
+}
+
+/// name_edit_rect_at과 같되 그 항목의 칸(it)을 받는다 (name_rect_in과 같은 까닭)
+pub fn name_edit_rect_in(list: R, cell: CellKind, name: (f32, f32), it: R) -> Option<R> {
     // 그림 아래 이름 자리: 이름 줄만 보이면 된다. 칸 전체(아주 큰 아이콘은 300px 넘음)가 보이기를 바라면
     // 작은 칸에서는 늘 보이지 않는 것으로 쳐서, 이름 바꾸기를 시작하자마자 끝내 버린다
-    if let CellKind::Tile(thumb) = grid.cell {
+    if let CellKind::Tile(thumb) = cell {
         let y = it.t + SP_S + thumb + SP_S;
         let label = R::new((it.l + SP_XS).max(list.l), y, (it.r - SP_S).min(list.r), y + SP_XL);
         let shown = label.t >= list.t - 1.0 && label.b <= list.b + 1.0 && label.r - label.l >= SP_XL;
@@ -781,7 +789,7 @@ pub fn name_edit_rect_at(list: R, view: ViewMode, name: (f32, f32), vi: usize, s
     if it.t < list.t - 1.0 || it.b > list.b + 1.0 || it.l < list.l - 1.0 || it.r > list.r + 1.0 {
         return None;
     }
-    Some(match grid.cell {
+    Some(match cell {
         CellKind::Tile(_) => return None, // 위에서 다뤘다
         CellKind::Icon => R::new(it.l + ICON_LABEL_L - SP_XS, it.t + SP_HAIR, it.r - SP_S, it.b - SP_HAIR),
         CellKind::Row => R::new(name.0 + ROW_LABEL_L - SP_XS, it.t + SP_HAIR, name.1 - SP_XS, it.b - SP_HAIR),

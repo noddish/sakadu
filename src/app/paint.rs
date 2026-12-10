@@ -215,9 +215,10 @@ impl App {
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
         let raw = geom(self.pane_rect(p)?).list;
-        let list = self.dlist(p, raw);
         let cols = self.dcols(p, raw);
-        let nr = name_rect_at(list, pane.view, cols.name, vi, tab.scroll)?;
+        // 그리기와 같은 배치로 (분류 방법의 묶음 머리글만큼 밀린 자리)
+        let (_, grid) = self.grid(p)?;
+        let nr = name_rect_in(grid.cell, cols.name, grid.item(vi, tab.scroll))?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
         let size_cell = if pane.view == ViewMode::Details { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };

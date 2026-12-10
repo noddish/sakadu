@@ -286,6 +286,17 @@ mod tests {
         assert_eq!(s.spot(x, top - 3.0, 0.0, 5), None);
         // 위·아래 키는 묶음을 넘는다
         assert_eq!((s.up(0), s.down(0), s.down(1), s.up(2), s.down(4)), (0, 1, 2, 1, 4));
+        // 이름 바꾸기 상자와 이름 글자는 밀린 줄 위에 놓인다 (회귀, PR #129 리뷰: 묶지 않은 자리에 놓여 머리글이나 다른 파일을 덮었다)
+        let name = (grid.ox, grid.ox + 300.0);
+        let it = s.item(2, 0.0);
+        let edit = crate::ui::name_edit_rect_in(list(), s.cell, name, it).unwrap();
+        assert!(edit.t >= it.t && edit.b <= it.b && edit.t > s.header(1, 0.0).b, "{edit:?} on {it:?}");
+        let plain = crate::ui::name_edit_rect_at(list(), ViewMode::Details, name, 2, 0.0).unwrap();
+        assert_eq!(edit.t - plain.t, 2.0 * GROUP_HEAD_H);
+        assert_eq!(crate::ui::name_rect_in(s.cell, name, it).unwrap().t, it.t);
+        // 스크롤해 그 줄이 잘리면 상자가 없고, 다 보이면 있다 (밀린 자리로 따진다)
+        assert!(crate::ui::name_edit_rect_in(list(), s.cell, name, s.item(2, 130.0)).is_none());
+        assert!(crate::ui::name_edit_rect_in(list(), s.cell, name, s.item(4, 130.0)).is_some());
     }
 
     /// 타일 보기: 묶음마다 새 줄에서 시작하고, 위·아래 키는 같은 열을 따라 묶음을 넘는다
