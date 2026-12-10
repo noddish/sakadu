@@ -47,7 +47,8 @@ pub struct SakaduListing {
 
 impl SakaduListing {
     fn sort(&mut self, sort: Sort) {
-        self.entries.sort_by(|a, b| pane::compare(&a.0, &b.0, sort));
+        let none = sakadu::group::Grouping::none();
+        self.entries.sort_by(|a, b| pane::order(&a.0, &b.0, sort.into(), &none));
         self.view = self.entries.iter().map(|(e, name)| c_entry(e, name)).collect();
     }
 }
