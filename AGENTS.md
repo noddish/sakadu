@@ -241,6 +241,18 @@
 - 확인: `--selftest` 419개. `--snapshot … --config 폴더`(세션에 `sidefirst=common`)로 구역 순서를 찍었다.
 - 직접 해 보지 못한 것: 실제 마우스로 `⌘`+클릭, 실제 키보드로 `⌘Return`(목록이 `⌘`가 붙은 Return을 받지 않아 키보드로는 반대로 열 수 없다: 남은 일), 설정 창에서 실제로 켜고 끄기.
 
+### 2026-12-10 맥 앱 작업 공간 기본 아이콘 (`claude/mac-app-80dfad` 브랜치, 아직 push 안 함)
+
+- 목록과 저장은 공용 코드 그대로다 (`ws_icon::BUILTIN` 마흔 개, `GROUP_STARTS`, `assign_builtin`). 저장 형식은 **넓히지 않았다** (`wsicon=이름`).
+- 그림은 맥 쪽에서 짝짓는다 (`BuiltinArt`, `Sidebar.swift`): 공용 코드의 글자 번호는 Windows 아이콘 글꼴의 것이라 맥에서 쓸 수 없다. 같은 뜻의 맥 기본 그림(SF Symbols)을 쓴다.
+  - 일간·월간·연간은 **Windows와 같게 日·月·年 글자** (사용자 결정).
+  - 공용 목록에 새 이름이 생겼는데 `BuiltinArt`에 없으면 고르지 않은 그림(겹친 네모)으로 보이고, 자체 시험("모두 맥 그림이 있음")이 알린다.
+- 고르는 곳은 **설정 창 작업 공간 줄의 그림 메뉴 › "아이콘" 하위 메뉴** (사용자 결정: 격자 판 대신 맥의 보통 메뉴. 묶음 사이에 구분선, 지금 것에 체크).
+  기본 아이콘을 고르면 넣어 둔 PNG 사본은 치우고, PNG를 고르면 기본 아이콘 이름을 덮어쓴다. "기본 그림으로"는 둘 다 되돌린다.
+- 연결부: `sakadu_builtin_icon`(목록), `sakadu_workspace_builtin_icon`(읽기), `sakadu_workspaces_set_builtin_icon`(고르기). Swift는 `WorkspaceStore.builtinIcons`, `WorkspaceInfo.builtin`.
+- 확인: `--selftest` 430개. `--snapshot … --icon-sheet`(마흔 가지를 모두 늘어놓은 그림), `--snapshot … --settings --config 폴더`.
+- 직접 해 보지 못한 것: 설정 창에서 실제로 메뉴를 열어 고르기와 하위 메뉴의 모습(줄 마흔 개의 길이, 체크 표시), 어두운 모드, Windows에서 맥이 적은 이름이 보이는 것.
+
 ### 남은 일
 
 - 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (Windows 0.14~0.18의 나머지, 찾기 거르기, 창을 여럿 열기 …).
