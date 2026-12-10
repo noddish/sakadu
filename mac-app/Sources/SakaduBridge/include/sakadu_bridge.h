@@ -133,6 +133,10 @@ bool sakadu_workspaces_set_icon(SakaduWorkspaces *w, size_t i, const char *src, 
 bool sakadu_workspaces_reset_icon(SakaduWorkspaces *w, size_t i);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
+// 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에.
+// 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
+bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
+bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
 bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
 void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);

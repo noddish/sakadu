@@ -1144,6 +1144,46 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
     sakadu::ui::start::note_recent(&mut base.recent, &sakadu::pane::Location::Dir(path.to_string()))
 }
 
+/// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
+/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common). 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위)
+fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
+    match which {
+        0 => Some(&mut look.side_new_tab),
+        1 => Some(&mut look.reuse_tab),
+        2 => Some(&mut look.side_common_first),
+        _ => None,
+    }
+}
+
+/// 사이드바 설정 하나를 읽는다 (which는 side_flag의 번호). 모르는 번호면 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_side(w: *const SakaduWorkspaces, which: u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let mut look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    side_flag(&mut look, which).is_some_and(|f| *f)
+}
+
+/// 사이드바 설정 하나를 바꾼다. 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, which: u32, on: bool) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (이 설정은 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(flag) = w.base.as_mut().and_then(|b| side_flag(&mut b.look, which)) else { return false };
+    let changed = *flag != on;
+    *flag = on;
+    changed
+}
+
 /// 최근 위치에서 뺀다 (없어진 폴더)
 ///
 /// # Safety
@@ -2101,15 +2141,22 @@ mod tests {
             assert_eq!(recent(w), ["/tmp/가", "/tmp/다", "/tmp/나"]);
             sakadu_workspaces_forget_recent(w, c.as_ptr());
             assert_eq!(recent(w), ["/tmp/가", "/tmp/나"]);
+            // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
+            let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
+            assert_eq!(side(w), [true, true, false, false]);
+            assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
             let mut error = ptr::null_mut();
             assert!(sakadu_workspaces_save(w, &mut error), "저장");
             assert!(error.is_null());
             sakadu_workspaces_free(w);
             assert!(dir.join("workspaces.txt").exists() && dir.join("session.txt").exists());
+            let text = std::fs::read_to_string(dir.join("session.txt")).unwrap();
+            assert!(text.contains("sidenewtab=0\nreusetab=1\n") && text.contains("sidefirst=common"), "{text}");
             assert!(!dir.join("workspaces.before-mac-app.txt").exists(), "전에 없던 파일은 사본도 없다");
 
             let w = sakadu_workspaces_load();
             assert_eq!(recent(w), ["/tmp/가", "/tmp/나"], "최근 위치는 세션 파일에 남는다");
+            assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
             let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);

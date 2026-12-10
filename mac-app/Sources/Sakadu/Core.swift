@@ -370,6 +370,20 @@ final class WorkspaceStore {
         return r < 0 ? nil : r == 1
     }
 
+    /// 사이드바 설정 (세션 파일의 것, Windows와 같은 값). 저장할 때 세션 파일에 적힌다
+    enum Side: UInt32 {
+        /// 폴더 줄을 누르면 새 탭에서 연다 (끄면 지금 탭)
+        case newTab = 0
+        /// 그 폴더가 이미 열려 있으면 새로 열지 않고 그 탭으로 간다
+        case reuseTab = 1
+        /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다
+        case commonFirst = 2
+    }
+    func side(_ which: Side) -> Bool { sakadu_workspaces_side(raw, which.rawValue) }
+    /// 바뀌었으면 true
+    @discardableResult
+    func setSide(_ which: Side, _ on: Bool) -> Bool { sakadu_workspaces_set_side(raw, which.rawValue, on) }
+
     /// 다녀간 폴더를 최근 위치 맨 앞에 둔다 (같은 폴더는 한 번만, 20개까지. 저장할 때 세션 파일에 적힌다)
     @discardableResult
     func noteRecent(_ path: String) -> Bool { sakadu_workspaces_note_recent(raw, path) }
