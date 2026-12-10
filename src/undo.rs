@@ -210,20 +210,17 @@ pub struct Undone {
     pub retry: Option<Undo>,
 }
 
-/// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 폴더 안 항목까지 하나씩 알려 오면 맨 위 항목만,
-/// 같은 이름 폴더에 합쳐진 폴더도 넣는다. 맨 위 고정(tops)이 따라가는 데 쓴다
+/// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 폴더 안 항목까지 하나씩 알려 오면 맨 위 항목만.
+/// 맨 위 고정(tops)이 따라가는 데 쓴다.
+/// 같은 이름 폴더에 합쳐진 폴더는 넣지 않는다 (그 안에 새로 들어간 항목만): 되돌리기는 그 항목들만 돌려놓으므로,
+/// 폴더의 고정을 통째로 옮기면 돌아오지 못하고 받은 폴더에 원래 있던 고정과 섞인다. 고정은 원래 폴더에 남아 되돌리면 그대로 살아난다
 pub fn moves(done: &[Done]) -> Vec<(String, String)> {
-    let merged = done.iter().filter_map(|d| match d {
-        Done::Merged { from: Some(from), to } => Some((from.clone(), to.clone())),
-        _ => None,
-    });
     top_level(done)
         .into_iter()
         .filter_map(|d| match d {
             Done::Renamed { from, to } | Done::Moved { from, to } => Some((from.clone(), to.clone())),
             _ => None,
         })
-        .chain(merged)
         .collect()
 }
 
@@ -502,7 +499,7 @@ mod tests {
         assert!(!made(HRESULT(0x8007_0005_u32 as i32)));
     }
 
-    /// 맨 위 고정이 따라갈 경로: 이름 바꾸기·옮기기의 맨 위 항목과 합쳐진 폴더. 복사·휴지통은 아니다.
+    /// 맨 위 고정이 따라갈 경로: 이름 바꾸기·옮기기의 맨 위 항목. 복사·휴지통·합쳐진 폴더는 아니다.
     /// 되돌리기는 실제로 되돌린 항목만 반대 방향으로
     #[test]
     fn moves_list_what_pins_follow() {
@@ -515,8 +512,9 @@ mod tests {
             Done::Recycled { from: "C:\\a\\버림.txt".into(), item: "C:\\$Recycle.Bin\\x".into() },
             Done::Merged { from: Some("C:\\a\\합침".into()), to: "D:\\b\\합침".into() },
             Done::Merged { from: None, to: "D:\\b\\복사 합침".into() },
+            Done::Moved { from: "C:\\a\\합침\\새.txt".into(), to: "D:\\b\\합침\\새.txt".into() },
         ];
-        assert_eq!(moves(&done), [pair("C:\\a\\초안.txt", "C:\\a\\최종.txt"), pair("C:\\a\\폴더", "D:\\b\\폴더"), pair("C:\\a\\합침", "D:\\b\\합침")]);
+        assert_eq!(moves(&done), [pair("C:\\a\\초안.txt", "C:\\a\\최종.txt"), pair("C:\\a\\폴더", "D:\\b\\폴더"), pair("C:\\a\\합침\\새.txt", "D:\\b\\합침\\새.txt")]);
 
         let s = Stamp::default();
         let rename = Undo::Rename { now: "C:\\a\\최종.txt".into(), name: "초안.txt".into(), stamp: s };

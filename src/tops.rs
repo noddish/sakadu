@@ -405,4 +405,20 @@ mod tests {
         assert!(t.is_top("E:\\R\\2026\\12월", "b.txt") && t.is_top("E:\\R", "a.txt"));
         assert!(t.serialize().contains("dir=E:\\R\\2026\\12월\n"), "{}", t.serialize());
     }
+
+    /// 회귀 (PR #124 리뷰): 고정한 파일이 든 폴더를 같은 이름 폴더에 합쳤다가 되돌려도 고정이 원래 폴더에 남아 있다.
+    /// 합칠 때는 안의 항목만 하나씩 옮겨졌다고 알려 온다 (undo::moves): 다른 폴더로 나간 항목의 고정은 그대로 둔다
+    #[test]
+    fn pins_survive_a_folder_merge_and_its_undo() {
+        let mut t = Tops::default();
+        t.change("C:\\src\\A", &["new.txt".to_string()], true, None).unwrap();
+        t.change("D:\\dst\\A", &["old.txt".to_string()], true, None).unwrap();
+        // 합치기: 안의 파일이 옮겨진다
+        t.moved("C:\\src\\A\\new.txt", "D:\\dst\\A\\new.txt");
+        assert!(t.is_top("D:\\dst\\A", "old.txt") && !t.is_top("D:\\dst\\A", "new.txt"), "the destination keeps only its own pins");
+        // 되돌리기: 파일이 돌아온다
+        t.moved("D:\\dst\\A\\new.txt", "C:\\src\\A\\new.txt");
+        assert!(t.is_top("C:\\src\\A", "new.txt"), "the restored file is still pinned");
+        assert!(t.is_top("D:\\dst\\A", "old.txt") && !t.is_top("D:\\dst\\A", "new.txt"));
+    }
 }
