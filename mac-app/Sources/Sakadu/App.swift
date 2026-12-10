@@ -179,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SettingsModel(indexAtStartup: SearchIndex.wanted, save: { SearchIndex.setWanted($0) },
                           onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) },
                           places: .disk, onPlaces: { [weak self] in self?.main?.search.placesChanged() },
-                          spaces: main?.workspaceDesk ?? .none)
+                          spaces: main?.workspaceDesk ?? .none, side: main?.sideDesk)
         }
     }
 
@@ -1460,6 +1460,33 @@ extension SelfTest {
         r.go(home)
         await wait(0.3)
         check("사이드바 시험 뒤: 탭 하나, 홈", paths(r) == [home])
+
+        // 설정 창: 켜고 끄면 바로 적용되고 세션 파일(임시 설정 폴더)에 적힌다
+        guard let app = NSApp.delegate as? AppDelegate else { return }
+        let none = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
+                                 places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
+                                 onPlaces: {})
+        let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
+                                  places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
+                                  onPlaces: {}, side: w.sideDesk)
+        app.settings.forget()
+        app.settings.show { model }
+        check("설정의 사이드바: 지금 값을 보임 (길이 없으면 구역도 없음)", model.sideNewTab && model.sideReuseTab && model.side != nil && none.side == nil)
+        func sessionText() -> String { (try? String(contentsOfFile: configFolder + "/session.txt", encoding: .utf8)) ?? "" }
+        model.sideNewTab = false
+        check("설정의 사이드바: 끄면 세션 파일에 적힘", !w.store.side(.newTab) && sessionText().contains("sidenewtab=0\nreusetab=1\n"))
+        side.debugClick(path: apps)
+        await wait(0.3)
+        check("설정의 사이드바: 끄자마자 지금 탭에서 열림", paths(r) == [apps])
+        model.sideReuseTab = false
+        check("설정의 사이드바: 열린 탭으로 가기를 끔", !w.store.side(.reuseTab) && sessionText().contains("sidenewtab=0\nreusetab=0\n"))
+        model.sideNewTab = true
+        model.sideReuseTab = true
+        check("설정의 사이드바: 다시 켜면 처음 값으로", w.store.side(.newTab) && w.store.side(.reuseTab) && sessionText().contains("sidenewtab=1\nreusetab=1\n"))
+        app.settings.close()
+        app.settings.forget()
+        r.go(home)
+        await wait(0.3)
     }
 
     /// 맨 위에 고정: 폴더에 붙고(임시 설정 폴더의 folder-tops.txt), 어떤 정렬에서도 맨 위, 이름을 바꾸거나 되돌려도 따라간다.

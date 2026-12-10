@@ -26,6 +26,12 @@ struct SearchPlaces {
     }
 }
 
+/// 사이드바 설정을 읽고 고치는 길 (앱은 메인 창. 세션 파일의 것, Windows와 같은 값). 없으면(nil) 설정 창에 구역을 두지 않는다
+struct SideDesk {
+    var get: (WorkspaceStore.Side) -> Bool
+    var set: (WorkspaceStore.Side, Bool) -> Void
+}
+
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
 struct WorkspaceDesk {
     var list: () -> [WorkspaceInfo]
@@ -101,6 +107,13 @@ struct WorkspaceDesk {
     private let places: SearchPlaces
     /// 찾을 곳이 바뀌었다 (찾기가 이름을 다시 모은다)
     private let onPlaces: () -> Void
+    /// 사이드바 설정 (없으면 구역을 두지 않는다)
+    let side: SideDesk?
+    /// 폴더 줄을 누르면 새 탭에서 연다 (끄면 지금 탭. ⌘를 누른 채면 반대로)
+    @Published var sideNewTab = true { didSet { if sideNewTab != oldValue { side?.set(.newTab, sideNewTab) } } }
+    /// 이미 열린 폴더는 새로 열지 않고 그 탭으로 간다
+    @Published var sideReuseTab = true { didSet { if sideReuseTab != oldValue { side?.set(.reuseTab, sideReuseTab) } } }
+
     /// 작업 공간들 (순서대로)과 지금 공간
     @Published private(set) var spaces: [WorkspaceInfo] = []
     @Published private(set) var currentSpace = 0
@@ -149,8 +162,13 @@ struct WorkspaceDesk {
     }
 
     init(indexAtStartup: Bool, save: @escaping (Bool) -> Bool, onChange: @escaping (Bool) -> Void, places: SearchPlaces, onPlaces: @escaping () -> Void,
-         spaces desk: WorkspaceDesk = .none) {
+         spaces desk: WorkspaceDesk = .none, side: SideDesk? = nil) {
         self.desk = desk
+        self.side = side
+        if let side {
+            sideNewTab = side.get(.newTab)
+            sideReuseTab = side.get(.reuseTab)
+        }
         self.indexAtStartup = indexAtStartup
         self.save = save
         self.onChange = onChange
@@ -196,6 +214,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             if !model.spaces.isEmpty { spacesSection }
+            if model.side != nil { sideSection }
             Section {
                 Toggle("앱을 켤 때 파일 이름 모아 두기", isOn: $model.indexAtStartup)
             } header: {
@@ -258,6 +277,24 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
+    /// 사이드바: 폴더 줄을 눌렀을 때 어디에 열지 (Windows와 같은 설정, 같은 파일)
+    var sideSection: some View {
+        Section {
+            Toggle("폴더를 새 탭에서 열기", isOn: $model.sideNewTab)
+            Toggle("열려 있는 폴더는 그 탭으로", isOn: $model.sideReuseTab)
+        } header: {
+            Text("사이드바")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("사이드바의 폴더를 누르면 새 탭으로 열어요. ⌘를 누른 채 누르면 반대로 열어요.")
+                Text("이미 탭에 열린 폴더면 새로 열지 않고 그 탭으로 가요.")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     /// 작업 공간: 줄을 끌어 순서를 바꾸고, 색 점을 눌러 색을 고른다
     var spacesSection: some View {
         Section {

@@ -740,6 +740,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         return true
     }
 
+    /// 설정 창이 사이드바 설정을 읽고 고치는 길
+    var sideDesk: SideDesk {
+        SideDesk(get: { [weak self] in self?.store.side($0) ?? false }, set: { [weak self] in self?.setSide($0, $1) })
+    }
+
     /// 설정 창이 작업 공간을 읽고 고치는 길
     var workspaceDesk: WorkspaceDesk {
         WorkspaceDesk(list: { [weak self] in self?.workspaces ?? [] }, current: { [weak self] in self?.currentWorkspace ?? 0 },
