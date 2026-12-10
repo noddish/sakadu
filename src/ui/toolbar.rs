@@ -1,4 +1,4 @@
-//! 도구 막대: 창 위쪽 한 줄. 뒤로·앞으로(·위로), 칸 나누기 단추, 숨김 항목·자동 미리 보기, 검색.
+//! 도구 막대: 창 위쪽 한 줄. 뒤로·앞으로(·위로), 칸 나누기 단추, (새 폴더·)숨김 항목·자동 미리 보기, 검색.
 //! 보기 방식은 칸마다 경로 줄에 있다 (ui::geom의 view). 폴더 이름은 칸의 탭과 경로에 있어 여기에 두지 않는다.
 //! 자리 계산과 그리기를 Windows와 맥이 함께 쓴다. 누르면 무엇을 할지는 각 앱이 정한다
 
@@ -26,6 +26,8 @@ pub struct ToolbarSpec {
     pub right: f32,
     /// 위로 단추 (Windows)
     pub up: bool,
+    /// 지금 칸에 새 폴더 만들기 (Windows). 숨김 항목 단추 앞, 같은 판에 놓인다
+    pub new_folder: bool,
     /// 숨김 항목 보이기 켜고 끄기 (눈: 감으면 숨김, 뜨면 보임)
     pub hidden: bool,
     /// 자동 미리 보기 켜고 끄기
@@ -45,8 +47,9 @@ pub struct ToolbarGeom {
     pub fwd: R,
     pub up: R,
     pub layout: R,
-    /// 숨김 항목·자동 미리 보기를 담는 판
+    /// 새 폴더·숨김 항목·자동 미리 보기를 담는 판
     pub tools: R,
+    pub new_folder: R,
     pub hidden: R,
     pub preview: R,
     pub search: R,
@@ -55,7 +58,7 @@ pub struct ToolbarGeom {
 /// 단추를 모두 놓는 데 필요한 폭
 pub fn toolbar_need(s: &ToolbarSpec) -> f32 {
     let nav = TOOL_W * if s.up { 3.0 } else { 2.0 };
-    let tools = TOOL_W * (s.hidden as u8 + s.preview as u8) as f32;
+    let tools = TOOL_W * (s.new_folder as u8 + s.hidden as u8 + s.preview as u8) as f32;
     let search = if !s.search {
         0.0
     } else if s.search_w > 0.0 {
@@ -73,18 +76,19 @@ pub fn search_field_parts(m: &ToolbarGeom) -> Option<(R, R, R)> {
     (r.w() > TOOL_W).then(|| (R::new(r.l + 4.0, r.t, r.l + 32.0, r.b), R::new(r.l + 32.0, r.t, r.r - 32.0, r.b), R::new(r.r - 30.0, r.t + 2.0, r.r - 2.0, r.b - 2.0)))
 }
 
-/// 좁아서 다 들어가지 않으면 미리 보기, 숨김 항목, 검색, 위로 순으로 덜어 낸다 (모두 단축키나 메뉴로 된다).
+/// 좁아서 다 들어가지 않으면 미리 보기, 숨김 항목, 새 폴더, 검색, 위로 순으로 덜어 낸다 (모두 단축키나 메뉴로 된다).
 /// 뒤로·앞으로와 칸 나누기는 늘 남는다. 입력 칸으로 열려 있는 검색도 덜어 내지 않는다 (치던 글자가 사라지지 않게)
 pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
     let mut s = *spec;
-    for drop in 0..4 {
+    for drop in 0..5 {
         if toolbar_need(&s) <= s.right - s.left {
             break;
         }
         match drop {
             0 => s.preview = false,
             1 => s.hidden = false,
-            2 => s.search = s.search_w > 0.0,
+            2 => s.new_folder = false,
+            3 => s.search = s.search_w > 0.0,
             _ => s.up = false,
         }
     }
@@ -109,12 +113,13 @@ pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
     }
     let preview = R::new(x - if s.preview { TOOL_W } else { 0.0 }, t, x, b);
     let hidden = R::new(preview.l - if s.hidden { TOOL_W } else { 0.0 }, t, preview.l, b);
-    let tools = R::new(hidden.l, t, preview.r, b);
+    let new_folder = R::new(hidden.l - if s.new_folder { TOOL_W } else { 0.0 }, t, hidden.l, b);
+    let tools = R::new(new_folder.l, t, preview.r, b);
     if tools.w() > 0.0 {
         x = tools.l - TOOL_GAP;
     }
     let layout = R::new(x - PICK_W, t, x, b);
-    ToolbarGeom { nav, back, fwd, up, layout, tools, hidden, preview, search }
+    ToolbarGeom { nav, back, fwd, up, layout, tools, new_folder, hidden, preview, search }
 }
 
 /// 도구 막대에서 마우스가 올라간 곳 (앱의 Hit을 그리기 직전에 바꿔 넘긴다)
@@ -125,6 +130,7 @@ pub enum ToolbarHover {
     Fwd,
     Up,
     Layout,
+    NewFolder,
     Hidden,
     Preview,
     Search,
@@ -139,6 +145,8 @@ pub struct ToolbarScene<'a> {
     pub can_back: bool,
     pub can_fwd: bool,
     pub can_up: bool,
+    /// 지금 칸에 새 폴더를 만들 수 있다 (폴더를 보고 있고, 압축 파일 안이나 끊긴 네트워크 폴더가 아니다)
+    pub can_new_folder: bool,
     /// 숨김 항목이 보인다 (뜬 눈)
     pub hidden_on: bool,
     /// 자동 미리 보기가 켜져 있다
@@ -201,16 +209,25 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
     let c = pick(m.layout, s.layout_open, true, s.hover == ToolbarHover::Layout);
     draw_layout_icon(g, R::new(m.layout.l + 8.0, m.layout.t, m.layout.l + 32.0, m.layout.b), s.layout, c);
 
-    // 숨김 항목(눈: 감으면 숨김, 뜨면 보임)·자동 미리 보기. 켜져 있으면 옅은 강조 색 바탕
+    // 새 폴더·숨김 항목(눈: 감으면 숨김, 뜨면 보임)·자동 미리 보기. 켜져 있으면 옅은 강조 색 바탕
     if m.tools.w() > 0.0 {
         g.fill_round(m.tools, TOOL_R, track);
+    }
+    if m.new_folder.w() > 0.0 {
+        let c = button(m.new_folder, s.can_new_folder, s.hover == ToolbarHover::NewFolder);
+        g.glyph(G_NEW_FOLDER, m.new_folder, false, c);
     }
     let toggle = |r: R, on: bool, glyph: u16, h: ToolbarHover| {
         if r.w() <= 0.0 {
             return;
         }
         if on {
-            g.fill_round(r.inset(3.0, 3.0), TOOL_R - 3.0, t.accent_soft);
+            // 켠 것: 옅은 강조 색 바탕만으로는 회색 묶음 위에서 잘 드러나지 않아 강조 색을 섞은 테두리를 두른다
+            let on_r = r.inset(3.0, 3.0);
+            g.fill_round(on_r, TOOL_R - 3.0, t.accent_soft);
+            if !t.high_contrast {
+                g.stroke_round(on_r.inset(0.5, 0.5), TOOL_R - 3.5, crate::palette::mix(t.accent_soft, t.accent, 0.45), 1.0);
+            }
             g.glyph(glyph, r, false, t.chip_text);
         } else {
             let c = button(r, true, s.hover == h);
@@ -293,7 +310,31 @@ mod tests {
     use super::*;
 
     fn spec(left: f32, right: f32) -> ToolbarSpec {
-        ToolbarSpec { left, right, up: true, hidden: true, preview: true, search: true, search_w: 0.0 }
+        ToolbarSpec { left, right, up: true, new_folder: false, hidden: true, preview: true, search: true, search_w: 0.0 }
+    }
+
+    /// Windows 도구 막대: 새 폴더는 숨김 항목 바로 앞, 같은 판 안에 있다. 좁아지면 숨김 항목 다음, 검색보다 먼저 빠진다
+    #[test]
+    fn new_folder_sits_before_hidden_items_and_drops_after_them() {
+        let win = |left: f32, right: f32| ToolbarSpec { new_folder: true, preview: false, ..spec(left, right) };
+        let m = toolbar_geom(&win(300.0, 1200.0));
+        let order = [m.back, m.fwd, m.up, m.layout, m.new_folder, m.hidden, m.search];
+        assert!(order.iter().all(|r| r.w() > 0.0));
+        assert!(order.windows(2).all(|w| w[0].r <= w[1].l), "buttons overlap");
+        assert_eq!((m.new_folder.r, m.tools.l, m.tools.r), (m.hidden.l, m.new_folder.l, m.hidden.r));
+        assert_eq!(m.preview.w(), 0.0);
+        // 줄여 가며: 숨김 항목이 먼저, 그다음 새 폴더, 그다음 검색이 빠진다. 남은 단추는 겹치지 않고 범위 안에 있다
+        let need = toolbar_need(&win(0.0, 0.0));
+        let m = toolbar_geom(&win(0.0, need - 1.0));
+        assert!(m.hidden.w() == 0.0 && m.new_folder.w() > 0.0 && m.search.w() > 0.0);
+        let m = toolbar_geom(&win(0.0, need - TOOL_W - 1.0));
+        assert!(m.new_folder.w() == 0.0 && m.tools.w() == 0.0 && m.search.w() > 0.0);
+        for w in [400.0, 340.0, 300.0, 260.0, 220.0, 180.0] {
+            let m = toolbar_geom(&win(100.0, 100.0 + w));
+            let kept: Vec<R> = [m.back, m.fwd, m.up, m.layout, m.new_folder, m.hidden, m.search].into_iter().filter(|r| r.w() > 0.0).collect();
+            assert!(kept.windows(2).all(|p| p[0].r <= p[1].l), "w={w}");
+            assert!(kept.iter().all(|r| r.l >= 100.0 && r.r <= 100.0 + w), "w={w}");
+        }
     }
 
     /// 넓은 창: 모든 단추가 있고 왼쪽부터 순서대로 겹치지 않는다. 가운데는 비어 있다 (폴더 이름은 칸에 있다)

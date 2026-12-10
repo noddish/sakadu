@@ -20,9 +20,9 @@ impl App {
             self.hover = Hit::None;
             self.invalidate();
         }
-        // 레일의 지금 공간 아이콘 위에 놓으면 이 공간에 고정한다 (패널이 닫혀 있어도)
+        // 레일의 지금 공간 아이콘(드롭박스형은 접힌 단추) 위에 놓으면 이 공간에 고정한다 (패널이 닫혀 있어도)
         if let (Some(h), true) = (on_rail, self.settings.is_none()) {
-            let side = matches!(h, Hit::Rail(i) if Some(i) == self.workspaces.current).then_some(Side::PinEmpty);
+            let side = self.on_space_button(h).then_some(Side::PinEmpty);
             if self.drop_hover.take().is_some() || side != self.side_drop {
                 self.side_drop = side;
                 self.invalidate();

@@ -229,6 +229,14 @@ impl App {
 
     pub(super) fn on_thumb(&mut self, img: crate::thumbs::Image) {
         self.thumb_wanted.remove(&img.key);
+        // 훑어보기 창이 기다리던 그림이면 그 창의 그리기 판에 올린다 (본 창의 판과 따로다)
+        let for_quick = match self.quick_missing.iter().position(|r| r.key == img.key) {
+            Some(i) => {
+                self.quick_missing.remove(i);
+                true
+            }
+            None => false,
+        };
         if img.pixels.is_empty() {
             if self.thumb_failed.len() > 4096 {
                 self.thumb_failed.clear();
@@ -238,6 +246,13 @@ impl App {
             self.thumb_failed.insert(img.key);
             // 미리 보기가 이 그림을 기다리고 있으면 "미리 볼 수 없습니다"로 바꿔 그린다
             self.invalidate();
+            self.invalidate_quick();
+            return;
+        }
+        if for_quick {
+            if self.quick_add_thumb(&img) {
+                self.invalidate_quick();
+            }
             return;
         }
         if self.gfx.add_thumb(img.key, img.w, img.h, &img.pixels) {
@@ -245,24 +260,32 @@ impl App {
         }
     }
 
-    /// 화면에 필요한데 없는 그림만 요청한다. 같은 목록을 다시 보내지 않는다
+    /// 본 창을 그린 뒤: 화면에 필요한데 없는 그림만 요청한다
     pub(super) fn request_thumbs(&mut self, missing: Vec<crate::thumbs::Request>) {
-        let keys: HashSet<String> = missing.iter().map(|r| r.key.clone()).collect();
+        self.list_missing = missing;
+        self.send_thumbs();
+    }
+
+    /// 본 창과 훑어보기 창에 필요한 그림을 한 대기열로 요청한다 (대기열은 통째로 바뀐다). 같은 목록을 다시 보내지 않는다
+    pub(super) fn send_thumbs(&mut self) {
+        let mut keys = HashSet::new();
+        let all: Vec<crate::thumbs::Request> = self.quick_missing.iter().chain(&self.list_missing).filter(|r| keys.insert(r.key.clone())).cloned().collect();
         if keys != self.thumb_wanted {
             self.thumb_wanted = keys;
-            crate::thumbs::request(self.hwnd, missing);
+            crate::thumbs::request(self.hwnd, all);
         }
     }
 
-    pub(super) fn toggle_sort(&mut self, p: usize, key: SortKey) {
+    /// 열 머리글·정렬 칩을 눌렀다: 같은 기준이면 방향을 뒤집고, 다른 기준이면 그 기준의 처음 방향으로
+    pub(super) fn toggle_sort(&mut self, p: usize, key: OrderKey) {
+        let sort = self.panes[p].sort.toggled(key);
+        self.set_sort(p, sort);
+    }
+
+    /// 칸 p의 정렬을 바꾸고 그 칸의 모든 탭을 다시 늘어놓는다
+    pub(super) fn set_sort(&mut self, p: usize, sort: Arrange) {
         let pane = &mut self.panes[p];
-        if pane.sort.key == key {
-            pane.sort.desc = !pane.sort.desc;
-        } else {
-            // 날짜·크기는 큰 값(최신·큰 파일)부터 보는 경우가 많다
-            pane.sort = Sort { key, desc: matches!(key, SortKey::Modified | SortKey::Size) };
-        }
-        let sort = pane.sort;
+        pane.sort = sort;
         for tab in &mut pane.tabs {
             tab.rebuild_view(sort, self.show_hidden);
         }

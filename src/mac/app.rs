@@ -3062,6 +3062,8 @@ impl App {
             show_hidden: self.show_hidden,
             preview: self.preview.is_some(),
             auto_preview: self.auto_preview,
+            // Windows의 카드 스위치라 맥에는 없다
+            auto_card: false,
             new_tab: self.new_tab_pref.clone(),
             recent: self.recent.clone(),
             side: "main".to_string(),
@@ -4673,7 +4675,7 @@ impl App {
     fn toolbar(&self) -> ToolbarGeom {
         let a = self.content_area();
         let search_w = if self.find_shown() { find::FIELD_W } else { 0.0 };
-        toolbar_geom(&ToolbarSpec { left: a.l, right: a.r, up: false, hidden: true, preview: true, search: true, search_w })
+        toolbar_geom(&ToolbarSpec { left: a.l, right: a.r, up: false, new_folder: false, hidden: true, preview: true, search: true, search_w })
     }
 
     /// 칸 p의 경로 줄에 있는 보기 방식 단추 (좁아서 없으면 폭 0)
@@ -5530,7 +5532,7 @@ impl App {
         let current = self.workspaces.current.unwrap_or(0);
         let saved_layout = |w: &Workspace| Layout::ALL[(w.state.layout as usize).min(4)];
         let spaces: Vec<RailSpace> =
-            self.workspaces.list.iter().enumerate().map(|(i, w)| RailSpace { color: self.space_color(w), layout: if i == current { self.layout } else { saved_layout(w) }, custom: false }).collect();
+            self.workspaces.list.iter().enumerate().map(|(i, w)| RailSpace { color: self.space_color(w), layout: if i == current { self.layout } else { saved_layout(w) }, custom: false, glyph: None }).collect();
         let hover = match self.hover {
             Hit::Space(i) => RailHover::Space(i),
             Hit::SpaceAdd => RailHover::Add,
@@ -5703,6 +5705,7 @@ impl App {
                 can_back: !tab.back.is_empty(),
                 can_fwd: !tab.fwd.is_empty(),
                 can_up: can_go_up(&tab.loc),
+                can_new_folder: false,
                 hidden_on: self.show_hidden,
                 preview_on: self.auto_preview,
                 search_on: self.find_shown(),
@@ -5746,6 +5749,7 @@ impl App {
             sort: pane.sort,
             cols: self.cols(p),
             view: pane.view,
+            wide: false,
             active,
             multi: self.layout.count() > 1,
             keyboard_here: active,

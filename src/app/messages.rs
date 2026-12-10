@@ -66,6 +66,7 @@ impl App {
                     return Some(LRESULT(1));
                 }
                 WM_MOUSEWHEEL => self.on_wheel(wp, lp),
+                WM_MOUSEHWHEEL => self.on_hwheel(wp, lp),
                 WM_CAPTURECHANGED => {
                     if !matches!(self.drag, Drag::None) {
                         self.drag = Drag::None;
@@ -134,6 +135,8 @@ impl App {
                         }
                     } else if id == TIMER_PREVIEW {
                         self.start_preview();
+                    } else if id == quick_look::TIMER_QUICK {
+                        self.start_preview_at(preview::Spot::Quick);
                     } else if id == preview_card::TIMER_CARD {
                         self.start_card();
                     } else if id == gif::TIMER_GIF {
@@ -257,6 +260,7 @@ impl App {
                     return Some(LRESULT(1));
                 }
                 WM_CLOSE => {
+                    self.close_quick();
                     self.save_session();
                     let to_tray = self.tray.is_some();
                     crate::diag::log(|| format!("close: {}", if to_tray { "hide to tray" } else { "destroy window" }));
@@ -283,6 +287,10 @@ impl App {
                 crate::WM_APP_FILEOP => self.on_file_op(*Box::from_raw(lp.0 as *mut shell::OpReport)),
                 crate::WM_APP_THUMB => self.on_thumb(*Box::from_raw(lp.0 as *mut crate::thumbs::Image)),
                 crate::WM_APP_PREVIEW => self.on_preview_msg(*Box::from_raw(lp.0 as *mut PreviewMsg)),
+                // lparam 1: 훑어보기 창이 숨었다
+                crate::WM_APP_MEDIA if lp.0 == 1 => self.quick_hidden(),
+                crate::WM_APP_MEDIA => self.on_media(wp.0 as u64),
+                crate::WM_APP_REFOCUS => self.focus(),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + 4).contains(&m) => {
                     shell::ack_notify(wp, lp);
                     let p = (m - WM_APP_NOTIFY) as usize;
@@ -329,6 +337,14 @@ impl App {
                     let ratio = (grid.along(x, y) - grab - track_start) / (track_len - thumb_len).max(1.0);
                     self.panes[pane].tab_mut().scroll = ratio * max;
                     self.scroll_by(pane, 0.0);
+                }
+            }
+            Drag::HThumb { pane, grab } => {
+                if let (Some((track, thumb)), Some(list)) = (self.hbar(pane), self.list_rect(pane)) {
+                    let max = max_hscroll(list, self.cols(pane), self.look.wide_cols);
+                    let ratio = (x - grab - track.l) / (track.w() - thumb.w()).max(1.0);
+                    let dx = ratio.clamp(0.0, 1.0) * max - self.panes[pane].tab().hscroll;
+                    self.scroll_x_by(pane, dx);
                 }
             }
             Drag::Press { pane, x: x0, y: y0, .. } => {
@@ -427,7 +443,7 @@ impl App {
 
     /// 자세히 보기에서 이름 칸 밖(날짜·유형·크기)은 끌면 네모 상자로 고른다. 이름 칸은 파일 끌기
     pub(super) fn marquee_column(&self, p: usize, x: f32) -> bool {
-        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= columns(l, self.cols(p)).name.1)
+        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= self.dcols(p, l).name.1)
     }
 
     pub(super) fn update_marquee(&mut self, p: usize, x0: f32, y0: f32, x: f32, y: f32) {
@@ -512,6 +528,13 @@ impl App {
             self.settings_click(h, x, y);
             return;
         }
+        // 앱 아이콘(설정 단추): 설정을 여닫는다. 두 번 누름의 둘째는 무시한다 (연 것을 바로 닫지 않게)
+        if hit == Hit::SettingsButton {
+            if !dbl {
+                if self.settings.is_some() { self.close_settings() } else { self.open_settings(settings_ui::Page::General) }
+            }
+            return;
+        }
         // 사이드바 단추·드라이브·폴더 줄의 두 번째 누름(두 번 클릭)은 아무것도 하지 않는다.
         // 첫 누름이 시작한 일(새 그룹·추가 뒤 이름 입력 등)을 끝내 버리지 않게
         if dbl && matches!(hit, Hit::Side(s) if !matches!(s, Side::Fav(_))) {
@@ -521,14 +544,14 @@ impl App {
         if dbl
             && matches!(
                 hit,
-                Hit::Rail(_) | Hit::RailAdd | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
-                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::PreviewButton | Hit::HiddenButton | Hit::CardExpand | Hit::CardClose | Hit::Card
+                Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
+                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
         }
         // 떠 있는 패널 밖을 누르면 패널은 닫고, 누른 것은 그대로 처리한다
-        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
+        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
             self.close_peek();
         }
         let ctrl = key_down(VK_CONTROL);
@@ -572,15 +595,19 @@ impl App {
             Hit::PalClose => self.close_palette(),
             Hit::SearchField => self.pal_focus_input(),
             Hit::HiddenButton => self.toggle_hidden(),
-            Hit::PreviewButton => self.toggle_auto_preview(),
+            // 지금 칸에 만들고 이름 상자를 연다 (Ctrl+Shift+N과 같다)
+            Hit::NewFolderButton => self.new_folder(self.active),
             Hit::CardExpand | Hit::Card => self.toggle_card_large(),
             Hit::CardClose => self.close_card(),
             Hit::PreviewPin => self.toggle_preview_pin(),
             Hit::PreviewOpen => self.preview_open(),
-            Hit::SettingsButton => self.toggle_settings(settings_ui::Page::General),
+            Hit::SettingsButton => {}
             // 떼면 누른 것, 끌면 순서 바꾸기 (release_press)
             Hit::Rail(i) => capture(self, Drag::RailPress { index: i, x, y }),
             Hit::RailAdd => self.new_workspace(),
+            // 드롭박스형: 머리의 단추는 작업 공간 메뉴, 접힌 단추는 패널 여닫기 (레일의 지금 공간 아이콘과 같다)
+            Hit::WsSwitch => self.drop_switch_click(),
+            Hit::WsCompact => self.bar_click(Panel::Main),
             Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
             Hit::SideResize => capture(self, Drag::SideW { start_x: x, start_w: self.side_w }),
@@ -612,11 +639,12 @@ impl App {
             }
             Hit::CrumbEmpty(p) => self.begin_address(p),
             Hit::Star(p) => self.toggle_star(p),
+            Hit::CopyPath(p) => self.copy_folder_path(p),
             Hit::Header(p, key) => self.toggle_sort(p, key),
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸
                 let Some(r) = self.pane_rect(p) else { return };
-                let fitted = columns(geom(r).list, self.cols(p));
+                let fitted = self.dcols(p, geom(r).list);
                 let shown = fitted.resizable();
                 let prev = (0..col).rev().find(|&i| shown[i].is_some());
                 // 끌기 시작은 보이는 폭에서 ('자동' 날짜 열은 내용 폭, 칸에 맞춰 줄어든 열은 줄어든 폭). 끌고 나면 그 폭으로 정해진다
@@ -637,6 +665,16 @@ impl App {
                     let (start, ..) = grid.bar_span(track, thumb);
                     let page = grid.page(list);
                     self.scroll_by(p, if grid.along(x, y) < start { -page } else { page });
+                }
+            }
+            Hit::HThumb(p) => {
+                if let Some((_, thumb)) = self.hbar(p) {
+                    capture(self, Drag::HThumb { pane: p, grab: x - thumb.l });
+                }
+            }
+            Hit::HTrack(p) => {
+                if let (Some((_, thumb)), Some(list)) = (self.hbar(p), self.list_rect(p)) {
+                    self.scroll_x_by(p, if x < thumb.l { -list.w() } else { list.w() });
                 }
             }
             Hit::Row(p, vi) if !dbl && self.marquee_column(p, x) => {
@@ -680,6 +718,7 @@ impl App {
                 capture(self, Drag::MarqueeArm { pane: p, x, y, additive: ctrl });
             }
             Hit::FilterClear(_) => self.clear_filter(),
+            Hit::FindButton(p) => self.open_find(p),
             Hit::ToastUndo(p) => self.toast_undo_click(p),
             Hit::NetFix(p) => self.net_fix_click(p),
             Hit::Toast(_) => {}
@@ -722,6 +761,8 @@ impl App {
                     | Hit::Set(_)
                     | Hit::Rail(_)
                     | Hit::RailAdd
+                    | Hit::WsSwitch
+                    | Hit::WsCompact
             )
     }
 
@@ -787,8 +828,8 @@ impl App {
             _ => {}
         }
         // 셸 메뉴는 확장을 불러오느라 수십~수백 ms가 걸리므로 버튼을 누르는 순간 만들기 시작한다
-        if let Some((_, paths, dir)) = self.menu_target(x, y) {
-            self.pending.push(Deferred::PrepareMenu { paths, dir });
+        if let Some((pane, paths, dir)) = self.menu_target(x, y) {
+            self.pending.push(Deferred::PrepareMenu { pane, paths, dir });
         }
         self.invalidate();
     }
@@ -810,6 +851,11 @@ impl App {
     }
 
     pub(super) fn on_rbutton_up(&mut self, x: f32, y: f32) -> bool {
+        // 앱 아이콘을 오른쪽 단추로: 창 메뉴 (설정 창이 열려 있어도)
+        if self.hit(x, y) == Hit::SettingsButton {
+            self.open_window_menu();
+            return true;
+        }
         if self.settings.is_some() || self.cmd.is_some() {
             return true;
         }
@@ -836,6 +882,12 @@ impl App {
             Hit::RailAdd => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::WorkspaceMenu { pt });
+                return true;
+            }
+            // 드롭박스형: 머리의 단추와 접힌 단추 모두 작업 공간 메뉴
+            Hit::WsSwitch | Hit::WsCompact => {
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::WsDropMenu { pt });
                 return true;
             }
             _ => {}
@@ -878,7 +930,7 @@ impl App {
             return;
         }
         match self.hit(x, y) {
-            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Pin(_))) => self.side_open(s, true),
+            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Pin(_))) => self.side_open(s, true),
             Hit::Tab(p, t) | Hit::TabClose(p, t) => self.close_tab(p, t),
             Hit::Start(..) => {
                 if let Some((p, loc)) = start_target {
@@ -937,6 +989,11 @@ impl App {
             return;
         }
         let p = hit.pane().unwrap_or(self.active);
+        // Shift+휠: 옆으로 넘치는 자세히 보기는 옆으로 (위로 굴리면 왼쪽). 수식키는 메시지에 실려 온다 (MK_SHIFT)
+        if loword(wp.0) & 0x0004 != 0 && self.can_scroll_x(p) {
+            self.scroll_x_by(p, -delta / 120.0 * H_WHEEL_STEP);
+            return;
+        }
         // 아이콘 보기는 한 번에 한 줄, 목록 보기는 한 열(가로), 나머지는 세 줄
         let step = match self.grid(p) {
             _ if self.panes[p].tab().loc == Location::Start => self.wheel_lines * ROW_H,
@@ -962,6 +1019,29 @@ impl App {
         self.wheel = Some(Wheel { pane: p, tab: id, target, last: cur });
         unsafe { SetTimer(Some(self.hwnd), TIMER_WHEEL, 15, None) };
         self.on_wheel_timer();
+    }
+
+    /// 가로 휠(터치패드 좌우, 기울이는 휠): 넘치는 자세히 보기와 목록 보기를 옆으로. 오른쪽으로 밀면 delta가 양수
+    pub(super) fn on_hwheel(&mut self, wp: WPARAM, lp: LPARAM) {
+        let delta = hiword(wp.0) as i16 as f32;
+        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        if self.settings.is_some() || self.cmd.is_some() || self.view_menu.is_some() {
+            return;
+        }
+        let Some(p) = self.pane_rects().into_iter().find(|(_, r)| r.contains(x, y)).map(|(p, _)| p) else { return };
+        if self.can_scroll_x(p) {
+            self.scroll_x_by(p, delta / 120.0 * H_WHEEL_STEP);
+        } else if self.panes[p].tab().loc != Location::Start
+            && let Some((_, g)) = self.grid(p)
+            && g.horiz
+        {
+            self.wheel = None;
+            self.scroll_by(p, delta / 120.0 * g.cell_w);
+        }
     }
 
     /// 마우스가 칸 위에 그대로 있을 때도 커서 모양(기다림 표시)을 지금 상태로 맞춘다
@@ -1018,7 +1098,7 @@ impl App {
     pub(super) fn move_cursor_key(&mut self, p: usize, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
         let page = self.page_rows(p);
         let grid = self.grid(p).map(|(_, g)| g);
-        let cols = grid.map(|g| g.cols as isize).unwrap_or(1);
+        let cols = grid.as_ref().map(|g| g.cols as isize).unwrap_or(1);
         let tab = self.panes[p].tab_mut();
         let n = tab.view.len();
         if n == 0 {
@@ -1026,8 +1106,24 @@ impl App {
         }
         let cur = tab.cursor as isize;
         let last = n as isize - 1;
+        // 분류 방법: 위·아래는 같은 열을 따라 묶음을 넘는다. 나머지 키는 보이는 순서대로
+        if let Some(g) = grid.as_ref().filter(|g| g.grouped()) {
+            let to = match vk {
+                VK_UP => g.up(tab.cursor) as isize,
+                VK_DOWN => g.down(tab.cursor) as isize,
+                VK_LEFT => cur - 1,
+                VK_RIGHT => cur + 1,
+                VK_PRIOR => cur - page,
+                VK_NEXT => cur + page,
+                VK_HOME => 0,
+                _ => last,
+            };
+            tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+            self.ensure_visible(p);
+            return;
+        }
         // 목록 보기: 위·아래는 한 칸, 왼쪽·오른쪽은 옆 열로 (오른쪽 끝 열이 짧으면 마지막 항목으로)
-        if let Some(g) = grid.filter(|g| g.horiz) {
+        if let Some(g) = grid.as_ref().filter(|g| g.horiz) {
             let rows = g.rows as isize;
             let to = match vk {
                 VK_UP => cur - 1,
@@ -1209,12 +1305,28 @@ impl App {
                 };
                 let text_key = !list_key && matches!(vk, VK_BACK | VK_DELETE | VK_HOME | VK_END | VK_LEFT | VK_RIGHT);
                 let forward = match vk {
+                    // 훑어보기가 떠 있으면 Esc는 그것만 닫는다 (고른 것과 필터는 그대로)
+                    VK_ESCAPE if self.quick_open() => {
+                        self.close_quick();
+                        return true;
+                    }
                     VK_ESCAPE if !empty => {
                         self.clear_filter();
                         return true;
                     }
-                    // 빈 필터를 공백으로 시작하지 않는다
-                    VK_SPACE if empty && !ctrl && !alt => return true,
+                    // 돋보기로 연 빈 칩: Esc는 칩만 닫는다 (고른 것은 그대로)
+                    VK_ESCAPE if self.filter_shown(self.active) => {
+                        self.close_find();
+                        return true;
+                    }
+                    // 필터가 비어 있으면 Space는 훑어보기를 열고 닫는다 (빈 필터를 공백으로 시작하지 않는다).
+                    // 누르고 있어 반복되는 Space는 무시한다 (열렸다 닫혔다 하지 않게)
+                    VK_SPACE if empty && !ctrl && !alt => {
+                        if !self.key_repeat {
+                            self.toggle_quick();
+                        }
+                        return true;
+                    }
                     _ if list_key && !alt => true,
                     _ if text_key && !empty && !alt => false,
                     // 필터를 건 채로도 Ctrl+A·Z는 목록(전체 고르기·되돌리기)에 쓴다. Ctrl+C·X는 필터 글자를 골랐을 때만 글자에,

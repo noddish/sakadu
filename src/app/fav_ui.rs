@@ -1,17 +1,29 @@
-//! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·정렬·메뉴·키보드·끌어서 옮기기.
+//! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·메뉴·키보드·끌어서 옮기기.
 //! 이 공간에 고정한 것(작업 공간마다 따로): 책갈피·Ctrl+D·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
 //! 줄 배치와 그리기는 sidebar.rs. 그룹은 그 자리에서 접고 펼치고, 표시 이름·순서·그룹은 사용자가 정한다.
 //! Ctrl+B는 키보드를 사이드바 목록으로 옮긴다(다시 누르거나 Esc면 칸으로). ↑↓는 화면 순서대로 고정한 곳 → 내 PC → 즐겨찾기를 오간다
 
 use super::sidebar::SIDE_ROW_H;
 use super::*;
-use crate::favorites::{self, Favorite, Row, SortBy};
+use crate::favorites::{self, Favorite, Row};
 
 /// 키보드가 즐겨찾기 줄이 아니라 그 위의 줄에 있을 때 그 줄 (지금 작업 공간에 고정한 곳의 번호, 또는 내 PC)
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum TopSel {
     Pin(usize),
     Computer,
+    /// 내 PC 아래에 늘 보이는 곳 (side_places 번호)
+    Place(usize),
+}
+
+impl TopSel {
+    pub(super) fn side(self) -> Side {
+        match self {
+            TopSel::Pin(i) => Side::Pin(i),
+            TopSel::Computer => Side::Computer,
+            TopSel::Place(i) => Side::Place(i),
+        }
+    }
 }
 
 /// 사카두 메뉴 (popup.rs). id 0은 구분선. 고른 id(없으면 0)
@@ -48,10 +60,10 @@ fn show_item_menu(hwnd: HWND, row: Row, current: Option<usize>, groups: &[(Strin
         sub.push(Entry::check(NO_GROUP, "그룹 없음", current.is_none()));
         sub.push(Entry::Sep);
     }
-    sub.push(Entry::item(NEW_GROUP, "새 그룹을 만들어 넣기"));
-    let mut entries = from_pairs(&[(1, "열기"), (2, if is_dir { "새 탭에서 열기" } else { "위치 열기 (새 탭)" }), (0, ""), (3, "이름 바꾸기"), (4, "위로 이동"), (5, "아래로 이동")]);
-    entries.push(Entry::sub("그룹으로 이동", sub));
-    entries.extend(from_pairs(&[(9, "이 작업 공간에만 두기"), (0, ""), (6, "모든 공간에서 빼기")]));
+    sub.push(Entry::item(NEW_GROUP, "새 그룹을 만들어 넣기(&N)"));
+    let mut entries = from_pairs(&[(1, "열기(&O)"), (2, if is_dir { "새 탭에서 열기(&B)" } else { "위치 열기 (새 탭)(&B)" }), (0, ""), (3, "이름 바꾸기(&M)"), (4, "위로 이동(&U)"), (5, "아래로 이동(&J)")]);
+    entries.push(Entry::sub("그룹으로 이동(&G)", sub));
+    entries.extend(from_pairs(&[(9, "이 작업 공간에만 두기(&P)"), (0, ""), (6, "모든 공간에서 빼기(&D)")]));
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
     with_app(|a| match cmd {
         1 | 2 => a.fav_open_row(row, cmd == 2),
@@ -72,14 +84,14 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
         hwnd,
         pt,
         &[
-            (1, if collapsed { "펼치기" } else { "접기" }),
+            (1, if collapsed { "펼치기(&E)" } else { "접기(&E)" }),
             (0, ""),
-            (2, "이름 바꾸기"),
-            (3, "위로 이동"),
-            (4, "아래로 이동"),
+            (2, "이름 바꾸기(&M)"),
+            (3, "위로 이동(&U)"),
+            (4, "아래로 이동(&J)"),
             (0, ""),
-            (5, "그룹 풀기 (안의 즐겨찾기는 남김)"),
-            (6, "그룹과 안의 즐겨찾기 빼기…"),
+            (5, "그룹 풀기 (안의 즐겨찾기는 남김)(&G)"),
+            (6, "그룹과 안의 즐겨찾기 빼기…(&D)"),
         ],
     );
     if cmd == 6 {
@@ -100,28 +112,17 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
     });
 }
 
-pub(super) fn show_fav_sort_menu(hwnd: HWND, pt: POINT) {
-    let cmd = popup_menu(hwnd, pt, &[(1, "이름순 (가나다, 숫자는 크기순)"), (2, "이름 역순"), (3, "경로순")]);
-    let by = match cmd {
-        1 => SortBy::Name,
-        2 => SortBy::NameDesc,
-        3 => SortBy::Path,
-        _ => return,
-    };
-    with_app(|a| a.sort_favorites(by));
-}
-
 /// 이 공간에 고정한 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_pin_menu(hwnd: HWND, index: usize, pt: POINT) {
     let Some((is_dir, count)) = with_app(|a| a.pins().get(index).map(|f| (f.is_dir, a.pins().len()))).flatten() else { return };
-    let mut items: Vec<(u32, &str)> = vec![(1, "열기"), (2, if is_dir { "새 탭에서 열기" } else { "위치 열기 (새 탭)" }), (0, ""), (7, "이름 바꾸기")];
+    let mut items: Vec<(u32, &str)> = vec![(1, "열기(&O)"), (2, if is_dir { "새 탭에서 열기(&B)" } else { "위치 열기 (새 탭)(&B)" }), (0, ""), (7, "이름 바꾸기(&M)")];
     if index > 0 {
-        items.push((3, "위로 이동"));
+        items.push((3, "위로 이동(&U)"));
     }
     if index + 1 < count {
-        items.push((4, "아래로 이동"));
+        items.push((4, "아래로 이동(&J)"));
     }
-    items.extend([(5, "모든 공간에 두기"), (0, ""), (6, "고정 풀기")]);
+    items.extend([(5, "모든 공간에 두기(&F)"), (0, ""), (6, "고정 풀기(&D)")]);
     let cmd = popup_menu(hwnd, pt, &items);
     with_app(|a| match cmd {
         1 | 2 => a.pin_open(index, cmd == 2),
@@ -158,8 +159,8 @@ impl App {
         }
         self.fav_focus = true;
         self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
-        // 이 작업 공간에서 처음 들어오면 맨 위 줄(고정한 곳이 있으면 그 첫 줄)에서 시작한다. 그 뒤로는 있던 자리로 돌아온다
-        if !std::mem::replace(&mut self.side_kb_seen, true) && !self.pins().is_empty() {
+        // 이 작업 공간에서 처음 들어오면 맨 위 줄(고정한 곳이 위에 있고 하나라도 있으면 그 첫 줄)에서 시작한다. 그 뒤로는 있던 자리로 돌아온다
+        if !std::mem::replace(&mut self.side_kb_seen, true) && !self.pins().is_empty() && !self.look.side_common_first {
             self.top_sel = Some(TopSel::Pin(0));
         }
         match self.top_sel_now() {
@@ -178,18 +179,51 @@ impl App {
             Some(TopSel::Pin(_)) if pins == 0 => Some(TopSel::Computer),
             Some(TopSel::Pin(i)) => Some(TopSel::Pin(i.min(pins - 1))),
             Some(TopSel::Computer) => Some(TopSel::Computer),
+            Some(TopSel::Place(_)) if self.side_places().is_empty() => Some(TopSel::Computer),
+            Some(TopSel::Place(i)) => Some(TopSel::Place(i.min(self.side_places().len() - 1))),
             None => self.favs.rows().is_empty().then_some(TopSel::Computer),
+        }
+    }
+
+    /// 키보드로 다닐 수 있는 줄을 보이는 차례대로 (side_slots의 차례: 화면 설정의 사이드바 순서를 따른다)
+    fn side_nav_rows(&self) -> Vec<Side> {
+        let (slots, _) = self.side_slots();
+        slots.into_iter().map(|(_, sidebar::Slot::Item(s))| s).filter(|s| matches!(s, Side::Pin(_) | Side::Computer | Side::Place(_) | Side::Fav(_))).collect()
+    }
+
+    /// 키보드를 그 줄로 옮긴다
+    fn side_nav_select(&mut self, s: Side) {
+        match s {
+            Side::Fav(row) => self.fav_select(row),
+            Side::Pin(i) => self.set_top(TopSel::Pin(i)),
+            Side::Computer => self.set_top(TopSel::Computer),
+            Side::Place(i) => self.set_top(TopSel::Place(i)),
+            _ => {}
+        }
+    }
+
+    /// from에서 보이는 차례로 n줄 아래(음수면 위)로 간다. 끝에서는 멈춘다 (묶음의 경계는 그대로 넘어간다)
+    fn side_nav_step(&mut self, from: Side, n: isize) {
+        let rows = self.side_nav_rows();
+        let Some(i) = rows.iter().position(|s| *s == from) else { return };
+        let to = (i as isize + n).clamp(0, rows.len() as isize - 1) as usize;
+        if to != i {
+            self.side_nav_select(rows[to]);
+        }
+    }
+
+    /// 보이는 차례의 첫 줄(last면 마지막 줄)로 간다
+    fn side_nav_edge(&mut self, last: bool) {
+        let rows = self.side_nav_rows();
+        if let Some(s) = if last { rows.last() } else { rows.first() } {
+            self.side_nav_select(*s);
         }
     }
 
     /// 키보드를 위쪽 줄로 옮기고 그 줄이 보이게 한다
     fn set_top(&mut self, top: TopSel) {
         self.top_sel = Some(top);
-        let side = match top {
-            TopSel::Pin(i) => Side::Pin(i),
-            TopSel::Computer => Side::Computer,
-        };
-        if let Some(r) = self.side_item_rect(side) {
+        if let Some(r) = self.side_item_rect(top.side()) {
             self.side_reveal(r);
         }
         self.invalidate();
@@ -200,14 +234,8 @@ impl App {
         let ctrl = key_down(VK_CONTROL);
         let shift = key_down(VK_SHIFT);
         let pins = self.pins().len();
-        let first = if pins > 0 { TopSel::Pin(0) } else { TopSel::Computer };
-        // 즐겨찾기 쪽으로 넘어간다 (즐겨찾기가 없으면 그대로)
-        let to_favs = |a: &mut App, last: bool| {
-            let rows = a.favs.rows();
-            if let Some(row) = if last { rows.last() } else { rows.first() } {
-                a.fav_select(*row);
-            }
-        };
+        // 한 번에 넘기는 줄 수 (PageUp·PageDown)
+        let page = ((self.side_list().h() / SIDE_ROW_H).floor() as isize).max(1);
         let menu = vk == VK_APPS || (vk == VK_F10 && shift);
         match (vk, top) {
             (VK_ESCAPE | VK_TAB, _) => self.fav_blur(),
@@ -225,23 +253,15 @@ impl App {
                 }
             }
             (VK_UP | VK_DOWN, _) if ctrl => {}
-            (VK_UP, TopSel::Pin(i)) => self.set_top(TopSel::Pin(i.saturating_sub(1))),
-            (VK_UP, TopSel::Computer) => {
-                if pins > 0 {
-                    self.set_top(TopSel::Pin(pins - 1));
-                }
-            }
-            (VK_DOWN, TopSel::Pin(i)) => self.set_top(if i + 1 < pins { TopSel::Pin(i + 1) } else { TopSel::Computer }),
-            (VK_DOWN | VK_NEXT, TopSel::Computer) => to_favs(self, false),
-            (VK_NEXT, TopSel::Pin(_)) => self.set_top(TopSel::Computer),
-            (VK_HOME | VK_PRIOR, _) => self.set_top(first),
-            (VK_END, _) => to_favs(self, true),
+            // ↑↓: 보이는 차례대로 한 줄씩. 묶음의 경계(고정한 곳 ↔ 내 PC·늘 보이는 곳 ↔ 즐겨찾기)도 그대로 넘어간다
+            (VK_UP, _) => self.side_nav_step(top.side(), -1),
+            (VK_DOWN, _) => self.side_nav_step(top.side(), 1),
+            (VK_PRIOR, _) => self.side_nav_step(top.side(), -page),
+            (VK_NEXT, _) => self.side_nav_step(top.side(), page),
+            (VK_HOME, _) => self.side_nav_edge(false),
+            (VK_END, _) => self.side_nav_edge(true),
             (VK_RETURN, _) => {
-                let side = match top {
-                    TopSel::Pin(i) => Side::Pin(i),
-                    TopSel::Computer => Side::Computer,
-                };
-                self.side_open(side, ctrl);
+                self.side_click_open(top.side(), ctrl);
                 return true;
             }
             (VK_F2, TopSel::Pin(i)) => {
@@ -256,10 +276,10 @@ impl App {
                     self.pending.push(Deferred::PinMenu { index: i, pt });
                 }
             }
-            (_, TopSel::Computer) if menu => {
-                if let Some(r) = self.side_item_rect(Side::Computer) {
+            (_, TopSel::Computer | TopSel::Place(_)) if menu => {
+                if let Some(r) = self.side_item_rect(top.side()) {
                     let pt = self.to_screen(r.l + 24.0, r.b);
-                    self.pending.push(Deferred::SideMenu { side: Side::Computer, pt });
+                    self.pending.push(Deferred::SideMenu { side: top.side(), pt });
                 }
             }
             _ => return self.fav_shared_key(vk),
@@ -395,7 +415,7 @@ impl App {
         picked.or_else(|| tab.loc.dir().map(|d| (d.to_string(), None)))
     }
 
-    /// '모든 공간' 줄의 추가 단추 (키보드가 즐겨찾기 목록에 있을 때의 Ctrl+D도): 즐겨찾기에 넣는다
+    /// 키보드가 즐겨찾기 목록에 있을 때의 Ctrl+D: 즐겨찾기에 넣는다
     pub(super) fn add_favorite(&mut self) {
         match self.favorite_target() {
             Some((path, name)) => self.add_favorite_path(&path, name),
@@ -542,7 +562,7 @@ impl App {
             if let Err(e) = favorites::save(&self.favs) {
                 self.favs = before;
                 let p = self.active;
-                return self.flash(p, format!("즐겨찾기를 저장하지 못해 옮기지 않았어요: {e}"));
+                return self.flash(p, format!("모든 공간 목록을 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.unpin(i);
@@ -564,7 +584,7 @@ impl App {
                     ws.pins.pop();
                 }
                 let p = self.active;
-                return self.flash(p, format!("작업 공간을 저장하지 못해 옮기지 않았어요: {e}"));
+                return self.flash(p, format!("작업 공간을 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.favs.remove_item(group, index);
@@ -583,7 +603,7 @@ impl App {
             self.fav_flash = Some(row);
             unsafe { SetTimer(Some(self.hwnd), super::TIMER_FAV_FLASH, 1500, None) };
             let p = self.active;
-            self.flash(p, "이미 즐겨찾기에 있어요");
+            self.flash(p, "이미 모든 공간에 있어요");
             return;
         }
         let target = if self.fav_focus {
@@ -619,7 +639,7 @@ impl App {
         }
         let p = self.active;
         let Some(row) = last else {
-            self.flash(p, "이미 즐겨찾기에 있어요");
+            self.flash(p, "이미 모든 공간에 있어요");
             return;
         };
         match favorites::save(&self.favs) {
@@ -628,13 +648,13 @@ impl App {
                 self.side_clamp_scroll();
                 self.refresh_hover();
                 self.layout_edits();
-                self.flash(p, format!("즐겨찾기에 {added}개를 넣었어요"));
+                self.flash(p, format!("모든 공간에 {added}개를 넣었어요"));
             }
             Err(e) => {
                 self.favs = before;
                 self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
                 self.side_clamp_scroll();
-                self.flash(p, format!("즐겨찾기를 저장하지 못해 넣지 않았어요: {e}"));
+                self.flash(p, format!("모든 공간 목록을 저장하지 못해 넣지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.invalidate();
@@ -665,7 +685,7 @@ impl App {
             }
             Err(e) => {
                 self.favs = before;
-                self.flash(p, format!("즐겨찾기를 저장하지 못해 바꾸지 않았어요: {e}"));
+                self.flash(p, format!("모든 공간 목록을 저장하지 못해 바꾸지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
     }
@@ -673,15 +693,8 @@ impl App {
     fn save_favorites(&mut self) {
         if let Err(e) = favorites::save(&self.favs) {
             let p = self.active;
-            self.flash(p, format!("즐겨찾기를 저장하지 못했어요: {e}"));
+            self.flash(p, format!("모든 공간 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
-    }
-
-    pub(super) fn add_fav_group(&mut self) -> usize {
-        let g = self.favs.add_group("새 그룹".to_string());
-        self.save_favorites();
-        self.begin_fav_rename(Row::Group(g));
-        g
     }
 
     pub(super) fn begin_fav_rename(&mut self, row: Row) {
@@ -762,11 +775,6 @@ impl App {
         }
     }
 
-    pub(super) fn sort_favorites(&mut self, by: SortBy) {
-        self.favs.sort(by);
-        self.fav_changed(None);
-    }
-
     // ---------- 키보드 ----------
 
     /// 키보드가 즐겨찾기에 있을 때의 키. 처리했으면 true.
@@ -791,14 +799,16 @@ impl App {
             VK_ESCAPE | VK_TAB => self.fav_blur(),
             VK_UP if ctrl => self.fav_nudge_at(s, true),
             VK_DOWN if ctrl => self.fav_nudge_at(s, false),
-            // 첫 즐겨찾기 줄에서 위로 가면 그 위의 내 PC, 고정한 곳으로 이어진다
-            VK_UP | VK_PRIOR if s == 0 => self.set_top(TopSel::Computer),
-            VK_UP => go(self, s.saturating_sub(1)),
-            VK_DOWN => go(self, (s + 1).min(n.saturating_sub(1))),
-            VK_PRIOR => go(self, s.saturating_sub(page)),
-            VK_NEXT => go(self, (s + page).min(n.saturating_sub(1))),
-            VK_HOME => self.set_top(if self.pins().is_empty() { TopSel::Computer } else { TopSel::Pin(0) }),
-            VK_END => go(self, n.saturating_sub(1)),
+            // ↑↓: 보이는 차례대로. 첫 즐겨찾기 줄에서 위로 가면 늘 보이는 곳·내 PC로, 마지막 줄에서 아래로 가면
+            // (고정한 곳을 아래에 두었을 때) 고정한 곳으로 이어진다
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
+                if let Some(row) = rows.get(s) {
+                    let by = if matches!(vk, VK_PRIOR | VK_NEXT) { page as isize } else { 1 };
+                    self.side_nav_step(Side::Fav(*row), if matches!(vk, VK_UP | VK_PRIOR) { -by } else { by });
+                }
+            }
+            VK_HOME => self.side_nav_edge(false),
+            VK_END => self.side_nav_edge(true),
             // →: 접힌 그룹은 펼치고, 펼친 그룹은 첫 항목으로
             VK_RIGHT => {
                 if let Some(Row::Group(g)) = rows.get(s) {
@@ -817,7 +827,7 @@ impl App {
             },
             VK_RETURN => {
                 if let Some(row) = rows.get(s) {
-                    self.fav_open_row(*row, ctrl);
+                    self.side_click_open(Side::Fav(*row), ctrl);
                 }
                 return true;
             }
@@ -931,13 +941,13 @@ impl App {
             Drag::FavPress { row, .. } => {
                 self.drag = Drag::None;
                 self.release_capture();
-                self.fav_open_row(row, ctrl);
+                self.side_click_open(Side::Fav(row), ctrl);
             }
             // 고정한 줄: 그대로 떼면 열고, 끌었으면 놓은 자리로 옮긴다
             Drag::PinPress { index, .. } => {
                 self.drag = Drag::None;
                 self.release_capture();
-                self.pin_open(index, ctrl);
+                self.side_click_open(Side::Pin(index), ctrl);
             }
             // 끌어서 놓았다: 보이던 빈자리 그대로 옮긴다 (side_flow.rs). 카드는 놓은 자리로 미끄러져 들어간다
             Drag::PinMove { .. } | Drag::FavMove { .. } => {

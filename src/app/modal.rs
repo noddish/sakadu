@@ -94,18 +94,18 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             }
         },
         Deferred::Menu { pane, paths, dir, pt } => show_menu(hwnd, MenuRequest { pane, paths, dir, pt }),
-        Deferred::PrepareMenu { paths, dir } => prepare_menu(hwnd, paths, dir),
+        Deferred::PrepareMenu { pane, paths, dir } => prepare_menu(hwnd, pane, paths, dir),
         Deferred::FavMenu { row, pt } => with_menu(|| fav_ui::show_fav_menu(hwnd, row, pt)),
-        Deferred::FavSortMenu { pt } => with_menu(|| fav_ui::show_fav_sort_menu(hwnd, pt)),
         Deferred::SideMenu { side, pt } => with_menu(|| sidebar::show_side_menu(hwnd, side, pt)),
         Deferred::PinMenu { index, pt } => with_menu(|| fav_ui::show_pin_menu(hwnd, index, pt)),
-        Deferred::RailMenu { index, pt } => with_menu(|| workspace_ui::show_rail_menu(hwnd, index, pt)),
+        Deferred::RailMenu { index, pt } => with_menu(|| ws_rail::show_rail_menu(hwnd, index, pt)),
+        Deferred::WsDropMenu { pt } => with_menu(|| ws_drop::show_drop_menu(hwnd, pt)),
         Deferred::PreviewSync => preview::sync_handler(),
         Deferred::Settings { ctl, index, pt } => settings_ui::run_deferred(hwnd, ctl, index, pt),
         Deferred::PalMenu { pt } => palette::show_pal_menu(hwnd, pt),
         Deferred::InstallService => palette::install_service(hwnd),
         Deferred::StartMenu { pane, item, loc, pt } => with_menu(|| start::show_start_menu(hwnd, pane, item, loc, pt)),
-        Deferred::WorkspaceMenu { pt } => with_menu(|| workspace_ui::show_workspace_menu(hwnd, pt)),
+        Deferred::WorkspaceMenu { pt } => with_menu(|| ws_rail::show_workspace_menu(hwnd, pt)),
         Deferred::NetFix { tab, share, ask } => {
             let r = crate::listing::net_connect(hwnd, &share, ask);
             with_app(|a| a.after_net_fix(tab, r));
@@ -150,7 +150,7 @@ pub(super) fn remove_search_folder(hwnd: HWND, folders: &crate::folders::Folders
     }
     let msg = match folders.remove(root) {
         Ok(()) => format!("검색에서 뺐어요: {root}"),
-        Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {e}"),
+        Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
     };
     with_app(|a| a.flash(a.active, msg));
 }
@@ -184,6 +184,7 @@ pub(super) struct PreparedMenu {
     extended: bool,
     menu: shell::ShellMenu,
     single_dir: bool,
+    state: MenuState,
 }
 
 thread_local! {
@@ -201,7 +202,82 @@ pub fn drop_prepared_menu() {
     SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take());
 }
 
-pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool) -> Option<(shell::ShellMenu, bool)> {
+/// 빈 곳 메뉴의 '정렬 기준' 줄: 기준들(지금 것에 체크), 구분선, 오름차순·내림차순 (탐색기의 정렬 메뉴와 같은 짜임)
+fn sort_lines(sort: Arrange) -> Vec<shell::CustomLine<'static>> {
+    use shell::CustomLine;
+    let mut lines: Vec<CustomLine> = OrderKey::ALL.iter().map(|k| CustomLine::Item(ID_SORT_KEY + k.to_u8() as u32, sort_key_line(*k), *k == sort.key)).collect();
+    lines.push(CustomLine::Sep);
+    lines.push(CustomLine::Item(ID_SORT_ASC, "오름차순(&A)", !sort.desc));
+    lines.push(CustomLine::Item(ID_SORT_DESC, "내림차순(&D)", sort.desc));
+    lines
+}
+
+/// '정렬 기준' 안의 줄 글: 기준 이름(OrderKey::label)에 그 줄을 고르는 글자를 붙인 것
+fn sort_key_line(key: OrderKey) -> &'static str {
+    match key {
+        OrderKey::Name => "이름(&N)",
+        OrderKey::Modified => "수정한 날짜(&M)",
+        OrderKey::Type => "유형(&T)",
+        OrderKey::Size => "크기(&S)",
+        OrderKey::Created => "만든 날짜(&C)",
+    }
+}
+
+/// '정렬 기준'에서 고른 줄대로 바꾼 정렬. 정렬 줄이 아니면 None.
+/// 기준을 고르면 그 기준의 처음 방향으로 (지금 기준을 다시 고르면 그대로), 방향을 고르면 방향만
+fn picked_sort(sort: Arrange, id: u32) -> Option<Arrange> {
+    match id {
+        ID_SORT_ASC => Some(Arrange { desc: false, ..sort }),
+        ID_SORT_DESC => Some(Arrange { desc: true, ..sort }),
+        _ => {
+            let key = OrderKey::ALL.into_iter().find(|k| ID_SORT_KEY + k.to_u8() as u32 == id)?;
+            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc(), ..sort } })
+        }
+    }
+}
+
+/// 빈 곳 메뉴의 '분류 방법' 줄들: 없음 | 기준들. 지금 값에 체크
+fn group_lines(sort: Arrange) -> Vec<shell::CustomLine<'static>> {
+    use shell::CustomLine;
+    let line = |k: GroupKey| CustomLine::Item(ID_GROUP_KEY + k.to_u8() as u32, group_key_line(k), k == sort.group);
+    let mut lines = vec![line(GroupKey::None), CustomLine::Sep];
+    lines.extend(GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).map(line));
+    lines
+}
+
+/// '분류 방법' 안의 줄 글: 이름(GroupKey::label)에 그 줄을 고르는 글자를 붙인 것 (정렬 기준과 같은 글자)
+fn group_key_line(key: GroupKey) -> &'static str {
+    match key {
+        GroupKey::None => "없음(&X)",
+        GroupKey::Name => "이름(&N)",
+        GroupKey::Modified => "수정한 날짜(&M)",
+        GroupKey::Type => "유형(&T)",
+        GroupKey::Size => "크기(&S)",
+        GroupKey::Created => "만든 날짜(&C)",
+    }
+}
+
+/// '분류 방법'에서 고른 줄대로 바꾼 정렬 (묶음만 바뀐다). 분류 줄이 아니면 None
+fn picked_group(sort: Arrange, id: u32) -> Option<Arrange> {
+    let group = GroupKey::ALL.into_iter().find(|k| ID_GROUP_KEY + k.to_u8() as u32 == id)?;
+    Some(Arrange { group, ..sort })
+}
+
+/// 메뉴를 만들 때의 칸 상태: 사카두가 넣는 줄의 체크와 글이 여기서 나온다. 띄울 때와 다르면 미리 만든 메뉴를 버린다
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(super) struct MenuState {
+    /// 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬)
+    sort: Option<Arrange>,
+    /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
+    top: Option<bool>,
+}
+
+fn menu_state(pane: usize, paths: &[String]) -> MenuState {
+    with_app(|a| MenuState { sort: a.panes.get(pane).map(|p| p.sort), top: a.top_state(pane, paths) }).unwrap_or_default()
+}
+
+pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: MenuState) -> Option<(shell::ShellMenu, bool)> {
+    use shell::Custom;
     let cm = if paths.is_empty() { shell::background_menu(hwnd, dir?) } else { shell::ui_object(hwnd, paths) }.ok()?;
     // 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다
     let in_archive = match (dir, paths.first()) {
@@ -210,15 +286,24 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         (None, None) => false,
     };
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
-    let custom: Vec<(u32, &str)> = if single_dir {
-        vec![(ID_OPEN_TAB, "새 탭에서 열기"), (ID_ADD_FAV, "즐겨찾기에 추가")]
+    let mut custom: Vec<Custom> = if single_dir {
+        vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)"), Custom::Item(ID_ADD_FAV, "모든 공간에 추가(&F)")]
     } else if paths.len() == 1 {
-        vec![(ID_ADD_FAV, "즐겨찾기에 추가")]
+        vec![Custom::Item(ID_ADD_FAV, "모든 공간에 추가(&F)")]
     } else if paths.is_empty() {
-        vec![(ID_ADD_FAV, "이 폴더를 즐겨찾기에 추가")]
+        vec![Custom::Item(ID_ADD_FAV, "이 폴더를 모든 공간에 추가(&F)")]
     } else {
         Vec::new()
     };
+    if let Some(sort) = state.sort.filter(|_| paths.is_empty()) {
+        custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
+        custom.push(Custom::Sub(ID_GROUP_MENU, "분류 방법(&G)", group_lines(sort)));
+    }
+    match state.top {
+        Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
+        Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
+        None => {}
+    }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
     if in_archive {
@@ -228,14 +313,15 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     Some((menu, single_dir))
 }
 
-pub(super) fn prepare_menu(hwnd: HWND, paths: Vec<String>, dir: Option<String>) {
+pub(super) fn prepare_menu(hwnd: HWND, pane: usize, paths: Vec<String>, dir: Option<String>) {
     let extended = key_down(VK_SHIFT);
     let t = std::time::Instant::now();
+    let state = menu_state(pane, &paths);
     PREPARING_MENU.set(true);
-    let built = build_menu(hwnd, &paths, dir.as_deref(), extended);
+    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, state);
     PREPARING_MENU.set(false);
     crate::diag::log(|| format!("menu: prepared in {:?}", t.elapsed()));
-    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir }));
+    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir, state }));
     if let Some(req) = SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take()) {
         show_menu(hwnd, req);
     }
@@ -247,13 +333,14 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         return;
     }
     let extended = key_down(VK_SHIFT);
+    let state = menu_state(req.pane, &req.paths);
     let prepared = PREPARED_MENU
         .with(|m| m.borrow_mut().take())
-        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended);
+        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended && p.state == state);
     let reused = prepared.is_some();
     let (mut menu, single_dir) = match prepared {
         Some(p) => (p.menu, p.single_dir),
-        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended) {
+        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, state) {
             Some(b) => b,
             None => return,
         },
@@ -271,6 +358,22 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         }
         return;
     }
+    if picked.id == ID_TOP_ON || picked.id == ID_TOP_OFF {
+        with_app(|a| a.pin_top(pane, &paths, picked.id == ID_TOP_ON));
+        return;
+    }
+    // '정렬 기준'·'분류 방법'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)
+    if (picked.id >= ID_SORT_KEY && picked.id <= ID_SORT_DESC) || (picked.id >= ID_GROUP_KEY && picked.id < ID_GROUP_KEY + 16) {
+        with_app(|a| {
+            let now = a.panes[pane].sort;
+            if let Some(sort) = picked_sort(now, picked.id).or_else(|| picked_group(now, picked.id)) {
+                a.set_sort(pane, sort);
+                a.save_session();
+                a.invalidate();
+            }
+        });
+        return;
+    }
     // 폴더 열기·이름 바꾸기는 탐색기 창 대신 이 앱 안에서 처리
     match picked.verb.as_str() {
         "rename" => {
@@ -286,10 +389,99 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         "opennewwindow" if single_dir => {
             with_app(|a| a.new_tab(pane, Some(Location::Dir(util::normalize(&paths[0]))), true));
         }
+        // 빈 곳 메뉴의 '새 폴더'(반디집 등 다른 프로그램이 넣은 줄, 새로 만들기 > 폴더)는 사카두가 직접 만든다: Ctrl+Shift+N과 같이
+        // 걸러 보기를 풀고 이름 상자를 열고 되돌릴 수 있다. 반디집의 Windows 11 메뉴 확장은 탐색기 창 밖에서 실행되면 아무것도 만들지 않았다 (#101)
+        _ if paths.is_empty() && is_new_folder_line(&picked) => {
+            with_app(|a| a.new_folder(pane));
+        }
         _ => {
-            let _ = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
+            // 빈 곳 메뉴의 줄이 항목을 만들면(반디집 '새 폴더', 새로 만들기) 그 항목을 골라 보여 준다 (load::MenuWatch)
+            if paths.is_empty() {
+                with_app(|a| a.watch_menu_result(pane, &picked.verb));
+            }
+            // 셸 확장의 줄은 결과를 화면에 알리지 않으므로, 아무 일도 없을 때 원인을 찾을 수 있게 남긴다 (#101)
+            let r = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
+            crate::diag::log(|| format!("menu: invoke id {} verb {:?} -> {r:?}", picked.id, picked.verb));
         }
     }
+}
+
+#[cfg(test)]
+mod sort_menu_tests {
+    use super::*;
+
+    /// 정렬 기준 줄: 기준 다섯과 방향 둘, 지금 것에만 체크. 기준을 고르면 그 기준의 처음 방향, 지금 기준을 다시 고르면 그대로,
+    /// 방향을 고르면 방향만 바뀐다. 다른 줄의 번호는 정렬이 아니다
+    #[test]
+    fn group_lines_show_and_pick_the_group() {
+        use shell::CustomLine;
+        let now = Arrange { key: OrderKey::Size, desc: true, group: GroupKey::Modified };
+        let lines = group_lines(now);
+        let checked: Vec<&str> = lines.iter().filter_map(|l| if let CustomLine::Item(_, label, true) = l { Some(*label) } else { None }).collect();
+        assert_eq!(checked, ["수정한 날짜(&M)"]);
+        assert!(matches!(lines[0], CustomLine::Item(_, "없음(&X)", false)) && matches!(lines[1], CustomLine::Sep));
+        assert_eq!(lines.len(), GroupKey::ALL.len() + 1);
+        // 줄 글은 이름에 글자를 붙인 것이고 글자가 겹치지 않는다
+        let mut keys: Vec<char> = GroupKey::ALL.iter().map(|k| crate::popup::key_of(group_key_line(*k)).unwrap()).collect();
+        assert!(GroupKey::ALL.iter().all(|k| group_key_line(*k).starts_with(k.label())));
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), GroupKey::ALL.len());
+        // 고르면 묶음만 바뀐다. 다른 줄은 아니다
+        let id = |k: GroupKey| ID_GROUP_KEY + k.to_u8() as u32;
+        assert_eq!(picked_group(now, id(GroupKey::Type)), Some(Arrange { group: GroupKey::Type, ..now }));
+        assert_eq!(picked_group(now, id(GroupKey::None)), Some(Arrange { group: GroupKey::None, ..now }));
+        assert_eq!(picked_group(now, ID_SORT_ASC), None);
+        assert_eq!(picked_group(now, ID_GROUP_MENU), None);
+        assert_eq!(picked_sort(now, id(GroupKey::Type)), None, "the two submenus do not share ids");
+    }
+
+    #[test]
+    fn sort_lines_show_and_pick_the_arrangement() {
+        use shell::CustomLine;
+        let now = Arrange { key: OrderKey::Type, desc: false, ..Default::default() };
+        let checked: Vec<&str> = sort_lines(now)
+            .iter()
+            .filter_map(|l| match l {
+                CustomLine::Item(_, label, true) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked, ["유형(&T)", "오름차순(&A)"]);
+        // 줄 글은 기준 이름에 고르는 글자를 붙인 것이고, 한 메뉴 안에서 글자가 겹치지 않는다
+        let mut keys: Vec<char> = Vec::new();
+        for l in sort_lines(now) {
+            if let CustomLine::Item(_, label, _) = l {
+                keys.push(crate::popup::key_of(label).expect(label));
+            }
+        }
+        assert!(OrderKey::ALL.iter().all(|k| sort_key_line(*k).starts_with(k.label())));
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "{keys:?}");
+        assert_eq!(sort_lines(now).len(), OrderKey::ALL.len() + 3);
+        let id = |k: OrderKey| ID_SORT_KEY + k.to_u8() as u32;
+        assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true, ..Default::default() }));
+        assert_eq!(picked_sort(now, id(OrderKey::Name)), Some(Arrange { key: OrderKey::Name, desc: false, ..Default::default() }));
+        let down = Arrange { key: OrderKey::Type, desc: true, ..Default::default() };
+        assert_eq!(picked_sort(now, ID_SORT_DESC), Some(down));
+        assert_eq!(picked_sort(down, id(OrderKey::Type)), Some(down), "picking the current key keeps the direction");
+        assert_eq!(picked_sort(down, ID_SORT_ASC), Some(now));
+        assert_eq!(picked_sort(now, ID_ADD_FAV), None);
+        assert_eq!(picked_sort(now, ID_SORT_MENU), None);
+        // 기준·방향을 바꿔도 분류는 그대로
+        let grouped = Arrange { group: GroupKey::Size, ..now };
+        assert_eq!(picked_sort(grouped, id(OrderKey::Created)).map(|a| a.group), Some(GroupKey::Size));
+        assert_eq!(picked_sort(grouped, ID_SORT_DESC).map(|a| a.group), Some(GroupKey::Size));
+        // 모든 줄 번호는 고를 수 있는 범위 안이고 서로 다르다
+        assert!(OrderKey::ALL.iter().all(|k| id(*k) < ID_SORT_ASC && id(*k) > ID_SORT_MENU));
+    }
+}
+
+/// 빈 곳 메뉴에서 고른 줄이 새 폴더를 만드는 줄인가 (shell::is_new_folder)
+fn is_new_folder_line(p: &shell::Picked) -> bool {
+    shell::is_new_folder(&p.verb, &p.label)
 }
 
 /// 입력 상자 색. 입력 상자는 App이 다른 메시지를 처리하는 도중에도 다시 그려지며 색을 물으므로
@@ -430,11 +622,35 @@ pub unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 with_app(|app| app.on_edit_blur(id as i32));
                 if let Ok(parent) = GetParent(hwnd) {
                     crate::run_deferred(parent);
+                    // 훑어보기에 띄운 미리 보기 처리기(Office 등)가 키보드를 가져가면 Space·↑↓가 Sakadu에 닿지 않아
+                    // 목록을 누를 때까지 아무 키도 듣지 않는다. 포커스가 다 옮겨진 뒤에 돌려받는다 (여기서 바로 옮기지 않는다)
+                    if with_app(|app| app.quick_took_focus(HWND(wp.0 as *mut c_void))).unwrap_or(false) {
+                        let _ = PostMessageW(Some(parent), crate::WM_APP_REFOCUS, WPARAM(0), LPARAM(0));
+                    }
                 }
                 return r;
             }
             _ => {}
         }
         DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picked(verb: &str, label: &str) -> shell::Picked {
+        shell::Picked { id: 1, verb: verb.into(), label: label.into() }
+    }
+
+    #[test]
+    fn new_folder_lines_are_the_windows_verb_or_an_exact_new_folder_label() {
+        assert!(is_new_folder_line(&picked("newfolder", "폴더")));
+        assert!(is_new_folder_line(&picked("", "새 폴더")));
+        assert!(is_new_folder_line(&picked("{0001dead-9bf7-4cfa-8a5c-de8679340002}", "새 폴더")));
+        assert!(is_new_folder_line(&picked("", "New folder")));
+        assert!(!is_new_folder_line(&picked("", "새 폴더로 압축 풀기")));
+        assert!(!is_new_folder_line(&picked(".txt", "텍스트 문서")));
     }
 }

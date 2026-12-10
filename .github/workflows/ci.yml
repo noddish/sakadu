@@ -18,6 +18,22 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
+  # 훑어보기의 Office 도우미 (office/, sakadu-office.exe): Craft로 Word·PowerPoint 문서의 쪽을 그린다.
+  # 본체와 따로 된 작업 공간이라 따로 시험·빌드하고, 릴리스 묶음에 넣는 라이선스 고지도 만들어 본다
+  office-helper:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: office
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: cargo test --locked
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Third-party notices
+        run: ./notices.ps1 -Out "$env:RUNNER_TEMP/sakadu-office-notices.txt"
+
   # macOS 버전 준비: Win32 없는 공통 코드(src/lib.rs)가 macOS에서도 빌드·테스트되는지 본다.
   # 실행 파일(main.rs)은 아직 Windows 전용이라 --lib만 돌린다
   core-macos:

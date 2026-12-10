@@ -2,7 +2,45 @@
 
 use super::*;
 
+/// 빈 곳 메뉴의 셸 확장 줄(반디집의 '새 폴더', 새로 만들기 등)은 항목을 만들어도 사카두에 알리지 않는다. 탐색기는 그 항목을
+/// 골라 이름 상자를 열어 주지만, 사카두에서는 목록 어딘가에 조용히 생겨서 걸러 보기 중이거나 항목이 많으면 아무 일도 없는 것처럼
+/// 보였다 (#101). 실행한 뒤 잠깐 그 탭을 지켜보다가 새로 생긴 항목을 골라 보여 준다
+pub(super) struct MenuWatch {
+    tab: u64,
+    /// 실행할 때 보던 폴더 (그사이 다른 폴더로 옮기면 그 폴더의 항목을 새 항목으로 보지 않게)
+    dir: String,
+    /// 실행하기 전에 있던 이름 (소문자)
+    before: std::collections::HashSet<String>,
+    until: std::time::Instant,
+    /// 새 항목이 하나뿐이면 이름 상자를 연다. 붙여넣기·실행 취소처럼 있던 것을 가져오는 줄은 고르기만 한다
+    rename: bool,
+}
+
+/// 메뉴 줄을 실행한 뒤 새 항목을 기다리는 시간. 셸이 폴더 변경을 알려 목록을 다시 읽기까지보다는 넉넉하게,
+/// 그사이 다른 프로그램이 우연히 만든 파일을 고르지 않을 만큼은 짧게
+const MENU_WATCH: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// before에 없던 항목의 이름 (목록에 온 순서)
+fn new_names(before: &std::collections::HashSet<String>, entries: &[Entry]) -> Vec<String> {
+    entries.iter().map(|e| e.name_string()).filter(|n| !before.contains(&n.to_lowercase())).collect()
+}
+
 impl App {
+    /// 빈 곳 메뉴의 셸 확장 줄을 실행하기 직전: 칸 p의 탭을 잠깐 지켜본다 (MenuWatch)
+    pub(super) fn watch_menu_result(&mut self, p: usize, verb: &str) {
+        let tab = self.panes[p].tab();
+        self.menu_watch = match tab.loc.dir() {
+            Some(dir) if !tab.in_archive && !tab.offline && matches!(tab.state, LoadState::Ready) => Some(MenuWatch {
+                tab: tab.id,
+                dir: dir.to_string(),
+                before: tab.entries.iter().map(|e| e.name_string().to_lowercase()).collect(),
+                until: std::time::Instant::now() + MENU_WATCH,
+                rename: !["paste", "pastelink", "undo", "redo"].iter().any(|v| verb.eq_ignore_ascii_case(v)),
+            }),
+            _ => None,
+        };
+    }
+
     // ---------- 목록 불러오기 ----------
 
     pub(super) fn load(&mut self, p: usize, keep: bool) {
@@ -51,6 +89,13 @@ impl App {
         tab.in_archive = l.archive;
         let ok = l.result.is_ok();
         let mut went_offline = false;
+        let mut unfiltered = false;
+        // 이 폴더에서 맨 위에 고정한 이름: 목록을 적용하기 전에 넣어 두면 정렬과 같은 단계에서 맨 위로 간다 (깜빡임 없음).
+        // 끊긴 폴더의 기억한 목록에도 보인다. 압축 파일 안과 내 PC에는 고정이 없다
+        tab.tops = match tab.loc.dir() {
+            Some(dir) if !l.archive => self.tops.keys(dir),
+            _ => Default::default(),
+        };
         let restore = match l.result {
             Ok(entries) => {
                 if let Some(dir) = tab.loc.dir().filter(|_| !l.archive) {
@@ -67,6 +112,28 @@ impl App {
                 }
                 tab.offline = false;
                 tab.net_fix = None;
+                // 보는 폴더에 Office 문서가 있으면 훑어보기 도우미를 미리 띄운다: 시스템 글꼴을 읽는 1–2초를 Space를 누르기 전에 끝내 둔다
+                if is_active && !l.archive && entries.iter().any(|e| e.kind == crate::listing::Kind::File && crate::office::is_office_ext(&e.ext_lower())) {
+                    crate::office::warm_up();
+                }
+                // 메뉴 줄로 새로 생긴 항목: 골라서 보이는 곳으로, 하나뿐이면 이름 상자까지 (MenuWatch)
+                if let Some(w) = self.menu_watch.take() {
+                    let live = std::time::Instant::now() <= w.until;
+                    let here = w.tab == l.tab && tab.loc.dir() == Some(w.dir.as_str());
+                    let fresh = if here && live { new_names(&w.before, &entries) } else { Vec::new() };
+                    if !fresh.is_empty() {
+                        // 걸러 보기에 걸려 안 보이면 이름 상자가 엉뚱한 항목에 열리므로 먼저 푼다 (새 폴더 단축키와 같다)
+                        if !tab.filter.is_empty() {
+                            tab.filter.clear();
+                            unfiltered = true;
+                        }
+                        let rename = w.rename && fresh.len() == 1;
+                        tab.restore = Some(Restore { cursor: fresh.first().cloned(), selected: fresh, reveal: true, rename, scroll: tab.scroll, cursor_index: tab.cursor, ..Default::default() });
+                    } else if live && (here || w.tab != l.tab) {
+                        // 아직 안 생겼거나 다른 탭의 목록이면 다음에 읽을 때 다시 본다 (그 탭이 다른 폴더로 옮겼으면 그만 본다)
+                        self.menu_watch = Some(w);
+                    }
+                }
                 tab.set_entries(entries, sort, hidden)
             }
             Err(msg) => {
@@ -85,8 +152,7 @@ impl App {
                     }
                     None => {
                         tab.offline = false;
-                        tab.entries.clear();
-                        tab.view.clear();
+                        tab.clear_list();
                         tab.state = LoadState::Error(msg);
                         None
                     }
@@ -98,6 +164,10 @@ impl App {
             if let Some(d) = self.panes[p].tabs[t].loc.dir().map(str::to_string) {
                 self.forget_recent(&d);
             }
+        }
+        // 새 항목을 보이려고 걸러 보기를 풀었으면 입력 상자도 비운다
+        if unfiltered && p == self.active && self.panes[p].active == t {
+            self.set_filter_edit_text("");
         }
         if self.panes[p].active == t {
             self.clamp_scroll(p);
@@ -163,7 +233,7 @@ impl App {
             0 => self.load_at(p, t, true),
             1223 => {}
             e => {
-                let msg = windows::core::Error::from_hresult(windows::Win32::Foundation::WIN32_ERROR(e).to_hresult()).message();
+                let msg = sakadu::errtext::win32(e);
                 self.flash(p, format!("연결하지 못했어요 · {msg}"));
             }
         }
@@ -223,5 +293,18 @@ impl App {
         }
         self.watches = want.clone();
         shell::set_watches(self.hwnd, WM_APP_NOTIFY, want, retry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_names_are_the_ones_missing_from_before_ignoring_case() {
+        let before: std::collections::HashSet<String> = ["a001.txt", "readme"].iter().map(|s| s.to_string()).collect();
+        let entries = [Entry::from_str("a001.txt", Kind::File), Entry::from_str("README", Kind::File), Entry::from_str("새 폴더", Kind::Dir)];
+        assert_eq!(new_names(&before, &entries), ["새 폴더"]);
+        assert!(new_names(&before, &entries[..2]).is_empty());
     }
 }

@@ -35,6 +35,8 @@ pub struct Entry {
     pub attrs: u32,
     pub size: u64,
     pub modified: u64,
+    /// 만든 때 (FILETIME 단위). 모르면 0: Windows의 폴더 목록만 채운다 (압축 파일 안·내 PC·맥은 0)
+    pub created: u64,
     pub kind: Kind,
     pub free: u64,
     pub drive_type: u32,
@@ -46,6 +48,8 @@ pub struct Entry {
     /// 항목 자체의 파일 번호 (맥의 inode. 링크면 링크의 번호). 모르면 0이고 Windows에서는 늘 0이다.
     /// 목록을 읽은 뒤 그 이름의 항목이 다른 것으로 바뀌지 않았는지 볼 때 쓴다
     pub file_id: u64,
+    /// 이 폴더에서 맨 위에 고정한 항목 (Tab이 고정한 이름과 맞춰 적는다: pane.rs의 순서 층)
+    pub top: bool,
 }
 
 impl Entry {
@@ -58,6 +62,7 @@ impl Entry {
             attrs: 0,
             size: 0,
             modified: 0,
+            created: 0,
             kind,
             free: 0,
             drive_type: 0,
@@ -65,6 +70,7 @@ impl Entry {
             icon: -1,
             selected: false,
             file_id: 0,
+            top: false,
         }
     }
 
@@ -225,7 +231,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
         Err(e) => {
             LAST_LIST_ERROR.set(e.code().0 as u32 & 0xFFFF);
-            return Err(e.message());
+            return Err(crate::errtext::hresult(e.code().0));
         }
     };
     let mut out = Vec::with_capacity(128);
@@ -243,7 +249,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
     // 끝까지 읽은 것과 도중에 끊긴 것(NAS 연결이 끊김 등)을 가른다: 끊긴 목록을 다 읽은 것으로 보이고 기억해 두지 않게
     if ended.code() != ERROR_NO_MORE_FILES.to_hresult() {
         LAST_LIST_ERROR.set(ended.code().0 as u32 & 0xFFFF);
-        return Err(ended.message());
+        return Err(crate::errtext::hresult(ended.code().0));
     }
     Ok(out)
 }
@@ -261,6 +267,7 @@ fn from_find_data(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     e.attrs = d.dwFileAttributes;
     e.size = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
     e.modified = filetime_u64(&d.ftLastWriteTime);
+    e.created = filetime_u64(&d.ftCreationTime);
     Some(e)
 }
 
@@ -469,6 +476,15 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 그 시각의 현지 시각 − UTC (FILETIME 단위, 분에 맞춘 값). 모르면 0. 날짜 묶음(group)이 현지 자정을 찾는 데 쓴다
+pub fn local_offset(ft: u64) -> i64 {
+    const MINUTE: i64 = 600_000_000;
+    let Some(t) = local_time(ft) else { return 0 };
+    // 134774: 1601-01-01부터 1970-01-01까지의 날 수
+    let local = (day_number(t.year, t.month, t.day) + 134_774) * 1440 + t.hour as i64 * 60 + t.minute as i64;
+    (local - (ft as i64).div_euclid(MINUTE)) * MINUTE
 }
 
 /// 날짜의 일련번호 (1970-01-01이 0). 두 날짜가 며칠 떨어졌는지 셀 때 쓴다

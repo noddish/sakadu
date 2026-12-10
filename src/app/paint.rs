@@ -22,6 +22,7 @@ impl App {
             }
         }
         self.sync_preview();
+        self.sync_quick();
         self.sync_card();
         self.sync_gif();
         self.place_filter_edit(false);
@@ -122,7 +123,7 @@ impl App {
         }
     }
 
-    /// 칸 영역 위 도구 막대: 뒤로·앞으로·위로, 칸 나누기, 숨김 항목(눈)·자동 미리 보기, 검색.
+    /// 칸 영역 위 도구 막대: 뒤로·앞으로·위로, 칸 나누기, 숨김 항목(눈), 검색.
     /// 창 단추는 paint_caption
     pub(super) fn paint_workbar(&self) {
         let m = self.toolbar();
@@ -133,8 +134,8 @@ impl App {
             Hit::Fwd(_) => ToolbarHover::Fwd,
             Hit::Up(_) => ToolbarHover::Up,
             Hit::LayoutPick => ToolbarHover::Layout,
+            Hit::NewFolderButton => ToolbarHover::NewFolder,
             Hit::HiddenButton => ToolbarHover::Hidden,
-            Hit::PreviewButton => ToolbarHover::Preview,
             Hit::SearchButton => ToolbarHover::Search,
             Hit::PalClose => ToolbarHover::SearchClose,
             _ => ToolbarHover::None,
@@ -149,8 +150,9 @@ impl App {
                 can_back: !tab.back.is_empty(),
                 can_fwd: !tab.fwd.is_empty(),
                 can_up: can_go_up(&tab.loc),
+                can_new_folder: self.can_new_folder(p),
                 hidden_on: self.show_hidden,
-                preview_on: self.auto_preview,
+                preview_on: false,
                 search_on: self.pal_shown(),
                 search_focus: self.pal_focus,
                 layout_open: open == Some(view_menu::MenuKind::Layout),
@@ -168,6 +170,10 @@ impl App {
         if self.cmd.is_some() {
             return None;
         }
+        // 앱 아이콘(설정 단추): 설정 창이 열려 있을 때도 같은 자리에 있다
+        if self.hover == Hit::SettingsButton {
+            return Some((self.settings_button(), (if self.settings.is_some() { "설정 닫기" } else { "설정" }).to_string()));
+        }
         // 설정 창: 줄의 설명
         if self.settings.is_some() {
             return self.settings_tip();
@@ -176,18 +182,22 @@ impl App {
             Hit::LayoutPick => (self.toolbar().layout, "칸 나누기".to_string()),
             // 말풍선에는 이름만 (단축키는 보이지 않는다)
             Hit::View(p) => (geom(self.pane_rect(p)?).view, "보기 방식".to_string()),
+            Hit::CopyPath(p) => (geom(self.pane_rect(p)?).copy, "경로 복사".to_string()),
+            Hit::FindButton(p) => (self.find_button_rect(p, &geom(self.pane_rect(p)?))?, "이 폴더에서 찾기 · 목록에서 바로 글자를 쳐도 돼요".to_string()),
             Hit::HiddenButton => (self.toolbar().hidden, (if self.show_hidden { "숨김 항목 감추기" } else { "숨김 항목 보기" }).to_string()),
+            Hit::NewFolderButton => (self.toolbar().new_folder, "새 폴더".to_string()),
             Hit::Back(_) => (self.toolbar().back, "뒤로".to_string()),
             Hit::Fwd(_) => (self.toolbar().fwd, "앞으로".to_string()),
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
             Hit::Side(s) => return self.side_tip(s),
             Hit::SearchButton => (self.search_button(), "검색".to_string()),
-            Hit::PreviewButton => (self.toolbar().preview, (if self.auto_preview { "자동 미리 보기 끄기" } else { "자동 미리 보기 · 그림·글·문서 파일을 고르면 보여요" }).to_string()),
-            Hit::SettingsButton => (self.settings_button(), "설정".to_string()),
             // 레일의 공간 아이콘: 이름. 패널이 열려 있는 지금 공간에는 붙이지 않는다 (이름이 패널 머리에 보인다)
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
             Hit::Rail(i) => (self.rail().spaces.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone()),
             Hit::RailAdd => (self.rail().add, "새 작업 공간 (지금 화면으로)".to_string()),
+            // 드롭박스형의 접힌 단추: 지금 공간의 이름 (패널이 떠 있으면 머리에 보이니 붙이지 않는다)
+            Hit::WsCompact if self.side_panel() == Some(Panel::Main) => return None,
+            Hit::WsCompact => (self.drop_compact_rect()?, self.workspaces.current_name()?.to_string()),
             Hit::SidePin => (self.side_pin_rect()?, "접기".to_string()),
             Hit::PalClose => (self.pal_close_rect(), "검색 닫기".to_string()),
             // 검색 입력 칸: 찾는 방법 (전에는 빈 패널에 늘 적혀 있었다)
@@ -207,12 +217,14 @@ impl App {
         let pane = &self.panes[p];
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
-        let list = geom(self.pane_rect(p)?).list;
-        let cols = self.cols(p);
-        let nr = name_rect(list, pane.view, cols, vi, tab.scroll)?;
+        let raw = geom(self.pane_rect(p)?).list;
+        let cols = self.dcols(p, raw);
+        // 그리기와 같은 배치로 (분류 방법의 묶음 머리글만큼 밀린 자리)
+        let (_, grid) = self.grid(p)?;
+        let nr = name_rect_in(grid.cell, cols.name, grid.item(vi, tab.scroll))?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
-        let size_cell = if pane.view == ViewMode::Details { columns(list, cols).size.map(|c| size_text_rect(c, nr.t)) } else { None };
+        let size_cell = if pane.view == ViewMode::Details { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
         row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))
     }
 
@@ -242,7 +254,7 @@ impl App {
         // 세로 레일의 아이콘은 레일 안쪽 옆에(아래쪽 설정이 창 밖으로 나가지 않게), 가로 레일과 작업 줄 단추는 아래에.
         // 창 아래쪽 가까이(아래 레일, 시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
         let beside = match self.rail_side() {
-            side @ (RailSide::Left | RailSide::Right) if self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
+            side @ (RailSide::Left | RailSide::Right) if self.ws_view() == sakadu::ui::ws_switch::WsView::Rail && self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
             _ => None,
         };
         let r = if let Some(side) = beside {
@@ -324,7 +336,7 @@ impl App {
         let count_rect = self.head_right_rect(p, &g);
         // 팝업이 열려 있으면 입력 상자(자식 창)는 화면 밖에 있으니 필터 글자를 직접 그린다
         let edit_in_chip = active && !(self.view_menu.is_some() || self.settings.is_some());
-        let filter = (!self.panes[p].tab().filter.is_empty()).then(|| {
+        let filter = self.filter_shown(p).then(|| {
             let chip = filter_chip(&g);
             let (edit, count, clear) = self.filter_parts(p, chip);
             FilterChip { chip, edit, count, clear, count_text: self.filter_count_text(p), draw_text: !edit_in_chip }
@@ -352,15 +364,19 @@ impl App {
         let (short_dates, now) = (self.look.dates != "full", crate::listing::now_filetime());
         let cols = self.cols(p);
         let rename_box = if edit_mode == EditMode::Rename(p) { self.rename_box(p) } else { None };
+        let find_button = self.find_button_rect(p, &g);
+        let wide = self.look.wide_cols;
+        let find_hot = matches!(self.hover, Hit::FindButton(q) if q == p);
         let App { gfx, panes, types, thumb_failed, places, .. } = self;
         let pane = &panes[p];
         let scene = PaneScene {
             r,
             tabs: &pane.tabs,
             current: pane.active,
-            sort: pane.sort,
+            sort: pane.sort.header(),
             cols,
             view: pane.view,
+            wide,
             active,
             multi,
             keyboard_here,
@@ -390,6 +406,14 @@ impl App {
             now,
         };
         paint_pane_head(gfx, &t, &scene);
+        // 칩 줄의 돋보기 (이 폴더에서 찾기): 새 탭(+)과 같은 모양. 올리면 옅은 바탕
+        if let Some(fr) = find_button {
+            let hot = find_hot;
+            if hot {
+                gfx.fill_round(fr, fr.h() / 2.0, t.hover);
+            }
+            gfx.glyph(G_SEARCH, fr, false, if hot { t.text } else { t.dim });
+        }
         // 시작 화면: 머리글·목록 자리에 카드와 줄
         if let Some(sv) = &start {
             start::paint_start_view(gfx, &t, places, folder_icon, sv, start_hover, start_focus);
@@ -429,12 +453,14 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::TabClose(q, i) if q == p => PaneHover::TabClose(i),
         Hit::TabAdd(q) if q == p => PaneHover::TabAdd,
         Hit::Star(q) if q == p => PaneHover::Star,
+        Hit::CopyPath(q) if q == p => PaneHover::CopyPath,
         Hit::View(q) if q == p => PaneHover::ViewPick,
         Hit::Crumb(q, i) if q == p => PaneHover::Crumb(i),
         Hit::CrumbEmpty(q) if q == p => PaneHover::CrumbEmpty,
-        Hit::Header(q, key) if q == p => PaneHover::Header(key),
+        Hit::Header(q, key) if q == p => PaneHover::Header(key.column()),
         Hit::Row(q, vi) if q == p => PaneHover::Row(vi),
         Hit::Thumb(q) | Hit::Track(q) if q == p => PaneHover::Scroll,
+        Hit::HThumb(q) | Hit::HTrack(q) if q == p => PaneHover::HScroll,
         Hit::FilterClear(q) if q == p => PaneHover::FilterClear,
         Hit::NetFix(q) if q == p => PaneHover::NetFix,
         _ => PaneHover::None,
@@ -464,7 +490,7 @@ impl EntryArt<Gfx> for WinArt<'_> {
         let key = thumb_key(&path, e.modified, px, false);
         let ok = g.thumb(&key, bx, opacity);
         if !ok && !self.thumb_failed.contains(&key) {
-            self.missing.push(crate::thumbs::Request { key, path, px, only_thumb: false });
+            self.missing.push(crate::thumbs::Request { key, path, px, only_thumb: false, page: None });
         }
         ok
     }

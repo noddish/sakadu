@@ -22,8 +22,10 @@ pub struct Session {
     pub active: usize,
     pub show_hidden: bool,
     pub preview: bool,
-    /// 자동 미리 보기 카드: 미리 볼 수 있는 파일을 고르면 저절로 뜬다. 끄지 않았으면 켜져 있다
+    /// 맥 앱의 자동 미리 보기 카드: 끄지 않았으면 켜져 있다 (Windows는 쓰지 않고 auto_card를 쓴다)
     pub auto_preview: bool,
+    /// Windows의 자동 미리 보기 카드: 미리 볼 수 있는 파일을 고르면 저절로 뜬다. 설정에서 켜야 뜬다
+    pub auto_card: bool,
     /// 새 탭(Ctrl+T·+)을 열 위치: NEW_TAB_SAME이면 지금 탭과 같은 폴더, 아니면 탭 경로 형식("::start"·"::computer" 또는 폴더)
     pub new_tab: String,
     /// 시작 화면에 보일 최근 위치 (최근 것이 앞)
@@ -63,11 +65,38 @@ pub struct Look {
     pub dates: String,
     /// 작업 공간 레일을 두는 변: "left"·"right"·"top"·"bottom" (ui::rail::RailSide). 작업 공간마다가 아니라 창 하나의 설정이다
     pub rail: String,
+    /// 작업 공간을 보이는 방식: "rail"(아이콘 나열)·"dropdown"(드롭박스) (ui::ws_switch::WsView)
+    pub spaces: String,
+    /// 사이드바(고정한 곳·모든 공간)에서 누른 폴더를 새 탭에서 연다 (Ctrl+클릭은 반대로). 끄면 지금 탭에서
+    pub side_new_tab: bool,
+    /// 사이드바에서 연 폴더가 이미 보이는 칸의 탭에 열려 있으면 새로 열지 않고 그 탭으로 간다
+    pub reuse_tab: bool,
+    /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 사용자 폴더 이름("desktop"·"downloads"·…)과 드라이브 루트(C:\) (#96)
+    pub places: Vec<String>,
+    /// 좁은 칸의 자세히 보기: 열을 숨기지 않고 옆으로 넘긴다 (ui::details_list). 끄면 유형·크기·날짜 열을 차례로 숨긴다
+    pub wide_cols: bool,
+    /// 사이드바에서 '모든 공간'(내 PC와 즐겨찾기)을 위에, 이 공간에 고정한 곳을 아래에 둔다 (#125). 끄면(기본) 고정한 곳이 위.
+    /// 작업 공간마다가 아니라 창 하나의 설정이다
+    pub side_common_first: bool,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { theme: "system".into(), accent: "blue".into(), font: String::new(), zoom: 100, text: "gray".into(), dates: "relative".into(), rail: "left".into() }
+        Look {
+            theme: "system".into(),
+            accent: "blue".into(),
+            font: String::new(),
+            zoom: 100,
+            text: "gray".into(),
+            dates: "relative".into(),
+            rail: "left".into(),
+            spaces: "rail".into(),
+            side_new_tab: true,
+            reuse_tab: true,
+            places: Vec::new(),
+            wide_cols: true,
+            side_common_first: false,
+        }
     }
 }
 
@@ -111,6 +140,8 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("hidden={}\n", s.show_hidden as u8));
     out.push_str(&format!("preview={}\n", s.preview as u8));
     out.push_str(&format!("autopreview={}\n", s.auto_preview as u8));
+    // Windows 0.13.x까지의 "autopreview"는 처음부터 켜져 있던 값이라 사용자가 고른 것인지 알 수 없어, Windows는 새 이름으로 쓴다
+    out.push_str(&format!("autocard={}\n", s.auto_card as u8));
     // 0.5.x까지의 "newtab"은 내 PC가 기본이라 사용자가 고른 값인지 알 수 없어, 새 이름으로 쓴다
     out.push_str(&format!("newtab2={}\n", s.new_tab));
     out.push_str(&format!("side={}\nsidew={}\n", s.side, s.side_w));
@@ -137,6 +168,11 @@ pub fn serialize(s: &Session) -> String {
     }
     out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ntext={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.text, s.look.dates));
     out.push_str(&format!("rail={}\n", s.look.rail));
+    out.push_str(&format!("spaces={}\n", s.look.spaces));
+    out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
+    out.push_str(&format!("places={}\n", s.look.places.join(",")));
+    out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
+    out.push_str(&format!("sidefirst={}\n", if s.look.side_common_first { "common" } else { "pins" }));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -168,8 +204,9 @@ pub fn parse(text: &str) -> Option<Session> {
         active: 0,
         show_hidden: false,
         preview: false,
-        // 이 줄이 없는 예전 세션도 켜진 채로 연다
+        // 이 줄이 없는 예전 세션도 켜진 채로 연다 (맥)
         auto_preview: true,
+        auto_card: false,
         new_tab: NEW_TAB_START.to_string(),
         recent: Vec::new(),
         // 0.5.x까지는 즐겨찾기 사이드바가 늘 보였으니, 그 세션은 즐겨찾기 패널을 고정한 채로 연다
@@ -206,6 +243,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "hidden" => s.show_hidden = value == "1",
             "preview" => s.preview = value == "1",
             "autopreview" => s.auto_preview = value != "0",
+            "autocard" => s.auto_card = value == "1",
             // 예전 기본값(내 PC)은 시작 화면으로 옮긴다. 고른 폴더·"지금 탭과 같은 폴더"는 그대로
             "newtab" => s.new_tab = if value == "::computer" { NEW_TAB_START.to_string() } else { value.to_string() },
             "newtab2" => new_tab2 = Some(value.to_string()),
@@ -226,6 +264,14 @@ pub fn parse(text: &str) -> Option<Session> {
             "dates" => s.look.dates = value.to_string(),
             // 모르는 값은 왼쪽으로
             "rail" => s.look.rail = crate::ui::rail::RailSide::from_key(value.trim()).key().to_string(),
+            // 모르는 값은 아이콘 나열로
+            "spaces" => s.look.spaces = crate::ui::ws_switch::WsView::from_key(value.trim()).key().to_string(),
+            "sidenewtab" => s.look.side_new_tab = value != "0",
+            "reusetab" => s.look.reuse_tab = value != "0",
+            "widecols" => s.look.wide_cols = value != "0",
+            // 모르는 값은 고정한 곳이 위
+            "sidefirst" => s.look.side_common_first = value.trim() == "common",
+            "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
             "pane" => {
                 let mut p = PaneState { tabs: Vec::new(), active: 0, cols: crate::pane::DEFAULT_COLS, sort_key: 0, sort_desc: false, view: 0 };
                 for part in value.split(';') {
@@ -276,6 +322,7 @@ mod tests {
             show_hidden: true,
             preview: true,
             auto_preview: false,
+            auto_card: true,
             new_tab: "D:\\업무".into(),
             recent: vec!["C:\\a=b".into(), "\\\\server\\공유".into()],
             side: "places".into(),
@@ -286,7 +333,21 @@ mod tests {
             query: "견적 | 계약서".into(),
             scope_here: true,
             folded: vec!["drives".into()],
-            look: Look { theme: "dark".into(), accent: "green".into(), font: "맑은 고딕".into(), zoom: 125, text: "soft".into(), dates: "full".into(), rail: "bottom".into() },
+            look: Look {
+                theme: "dark".into(),
+                accent: "green".into(),
+                font: "맑은 고딕".into(),
+                zoom: 125,
+                text: "soft".into(),
+                dates: "full".into(),
+                rail: "bottom".into(),
+                spaces: "dropdown".into(),
+                side_new_tab: false,
+                reuse_tab: false,
+                places: vec!["desktop".into(), "C:\\".into()],
+                wide_cols: false,
+                side_common_first: true,
+            },
             panes: vec![
                 PaneState {
                     tabs: vec!["C:\\a=b,c".into(), "::computer".into()],
@@ -300,6 +361,15 @@ mod tests {
             ],
         };
         assert_eq!(parse(&serialize(&s)), Some(s));
+    }
+
+    #[test]
+    fn old_autopreview_line_does_not_turn_the_windows_card_on() {
+        let s = parse("sakadu-session 1\nautopreview=1").unwrap();
+        assert!(s.auto_preview && !s.auto_card);
+        let s = parse("sakadu-session 1").unwrap();
+        assert!(s.auto_preview, "the Mac card stays on unless it was turned off");
+        assert!(!s.auto_card, "the Windows card starts off");
     }
 
     #[test]
@@ -321,6 +391,24 @@ mod tests {
         assert_eq!(parse("sakadu-session 1\nsidew=NaN").unwrap().side_w, SIDE_W_DEFAULT, "a non-number falls back to the default");
     }
 
+    /// 사이드바 여는 방식: 이 줄이 없는 예전 파일도 새 탭·열린 탭으로 가기가 켜진 채로 연다 (#97)
+    #[test]
+    fn side_open_options_default_on_for_old_files() {
+        let s = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert!(s.look.side_new_tab && s.look.reuse_tab);
+        let s = parse("sakadu-session 1\nsidenewtab=0\nreusetab=0").unwrap();
+        assert!(!s.look.side_new_tab && !s.look.reuse_tab);
+    }
+
+    /// 늘 보일 곳: 예전 파일은 하나도 없이, 빈 줄과 빈 칸은 건너뛴다 (#96)
+    #[test]
+    fn places_are_empty_for_old_files_and_skip_blanks() {
+        assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.places.is_empty());
+        assert!(parse("sakadu-session 1\nplaces=").unwrap().look.places.is_empty());
+        let s = parse("sakadu-session 1\nplaces=downloads,,D:\\ ").unwrap();
+        assert_eq!(s.look.places, vec!["downloads".to_string(), "D:\\".to_string()]);
+    }
+
     /// 레일의 자리: 네 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 왼쪽으로 연다
     #[test]
     fn rail_side_round_trips_and_old_files_open_on_the_left() {
@@ -334,6 +422,34 @@ mod tests {
         }
         assert_eq!(parse("sakadu-session 1\nrail=middle").unwrap().look.rail, "left");
         assert_eq!(parse("sakadu-session 1\nrail=TOP").unwrap().look.rail, "left");
+    }
+
+    /// 사이드바 순서: 두 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 고정한 곳이 위
+    #[test]
+    fn side_order_round_trips_and_old_files_keep_pins_on_top() {
+        let mut s = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert!(!s.look.side_common_first, "an old file has no sidefirst line");
+        for (on, key) in [(true, "common"), (false, "pins")] {
+            s.look.side_common_first = on;
+            let text = serialize(&s);
+            assert!(text.contains(&format!("\nsidefirst={key}\n")), "{text}");
+            assert_eq!(parse(&text).unwrap().look.side_common_first, on);
+        }
+        assert!(!parse("sakadu-session 1\nsidefirst=middle").unwrap().look.side_common_first);
+    }
+
+    /// 작업 공간 표시 방식: 두 값이 그대로 돌아오고, 이 줄이 없는 예전 파일과 모르는 값은 아이콘 나열로 연다
+    #[test]
+    fn spaces_view_round_trips_and_old_files_open_as_the_rail() {
+        let mut s = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert_eq!(s.look.spaces, "rail", "an old file has no spaces line");
+        for view in ["rail", "dropdown"] {
+            s.look.spaces = view.into();
+            let text = serialize(&s);
+            assert!(text.contains(&format!("\nspaces={view}\n")), "{text}");
+            assert_eq!(parse(&text).unwrap().look.spaces, view);
+        }
+        assert_eq!(parse("sakadu-session 1\nspaces=tabs").unwrap().look.spaces, "rail");
     }
 
     #[test]

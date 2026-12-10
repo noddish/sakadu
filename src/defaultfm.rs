@@ -21,13 +21,13 @@ pub(crate) fn set(path: &str, name: &str, data: &str) -> Result<(), String> {
         let mut key = HKEY::default();
         let r = RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None);
         if r != ERROR_SUCCESS {
-            return Err(format!("{path}: {r:?}"));
+            return Err(format!("{path}: {}", sakadu::errtext::win32(r.0)));
         }
         let w = wide(data);
         let bytes = std::slice::from_raw_parts(w.as_ptr() as *const u8, w.len() * 2);
         let r = RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(bytes));
         let _ = RegCloseKey(key);
-        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{path}\\{name}: {r:?}")) }
+        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{path}\\{name}: {}", sakadu::errtext::win32(r.0))) }
     }
 }
 
@@ -112,28 +112,54 @@ pub fn install_copy_in_use() -> bool {
 
 /// 설치 위치의 사본을 지금 실행한 버전으로 맞춘다. 사본을 쓰는 설정이 꺼져 있거나 이미 같으면 그대로 두고 false
 pub fn sync_install_copy() -> Result<bool, String> {
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    if !install_copy_in_use() || same_build(&me, &install_path()) {
+    let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
+    if !install_copy_in_use() {
+        return Ok(false);
+    }
+    let target = install_path();
+    let helper_same = || helper_paths(&me, &target).is_none_or(|(src, dst)| same_build(&src, &dst));
+    if same_build(&me, &target) && helper_same() {
         return Ok(false);
     }
     copy_self().map(|_| true)
+}
+
+/// 옆에 둔 Office 도우미(office.rs)의 원본과 설치 위치. 원본이 없으면 None
+fn helper_paths(me: &Path, target: &Path) -> Option<(PathBuf, PathBuf)> {
+    let src = me.with_file_name(crate::office::HELPER_NAME);
+    src.is_file().then(|| (src, target.with_file_name(crate::office::HELPER_NAME)))
+}
+
+/// Office 도우미도 설치 위치에 둔다. 없거나 실패해도 본체 설치는 그대로 둔다 (훑어보기가 처리기로 본다)
+fn copy_helper(me: &Path, target: &Path) {
+    let Some((src, dst)) = helper_paths(me, target) else { return };
+    if same_build(&src, &dst) {
+        return;
+    }
+    let new = dst.with_extension("new.exe");
+    if std::fs::copy(&src, &new).is_ok() && replace_file(&new, &dst).is_ok() {
+        let _ = std::fs::remove_file(dst.with_extension("old.exe"));
+    } else {
+        let _ = std::fs::remove_file(&new);
+    }
 }
 
 /// 지금 실행 중인 파일을 설치 위치로 복사한다. 이미 같은 빌드면 그대로 둔다.
 /// 옆에 다 복사한 뒤 바꿔 넣어서, 도중에 실패해도 등록된 파일이 반쯤 쓰인 채로 남지 않는다
 pub fn copy_self() -> Result<PathBuf, String> {
     let target = install_path();
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
     if same_build(&me, &target) {
+        copy_helper(&me, &target);
         return Ok(target);
     }
     if let Some(dir) = target.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {}", dir.display(), sakadu::errtext::io(&e)))?;
     }
     let new = target.with_extension("new.exe");
     if let Err(e) = std::fs::copy(&me, &new) {
         let _ = std::fs::remove_file(&new);
-        return Err(format!("{}: {e}", new.display()));
+        return Err(format!("{}: {}", new.display(), sakadu::errtext::io(&e)));
     }
     // 백신 검사나 방금 끝난 이전 프로세스 때문에 잠깐 잠겨 있을 수 있어 몇 번 다시 해 본다
     let mut tries = 0;
@@ -142,6 +168,7 @@ pub fn copy_self() -> Result<PathBuf, String> {
             Ok(()) => {
                 // 지난번에 비켜 둔 파일. 아직 실행 중이면 지워지지 않고 다음에 다시 지운다
                 let _ = std::fs::remove_file(target.with_extension("old.exe"));
+                copy_helper(&me, &target);
                 return Ok(target);
             }
             Err(_) if tries < 10 => {
@@ -150,7 +177,7 @@ pub fn copy_self() -> Result<PathBuf, String> {
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&new);
-                return Err(format!("{}: {e}", target.display()));
+                return Err(format!("{}: {}", target.display(), sakadu::errtext::io(&e)));
             }
         }
     }
@@ -419,6 +446,28 @@ mod tests {
         assert!(!same_build(&a, &c), "same size, different contents");
         assert!(same_build(&a, &d.join(".").join("A.EXE")), "same file spelled differently");
         assert!(!same_build(&a, &d.join("missing.exe")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 옆에 둔 Office 도우미도 설치 위치로 따라가고, 새 빌드면 바꿔 넣는다. 도우미가 없으면 아무것도 하지 않는다
+    #[test]
+    fn helper_follows_the_install_copy() {
+        let d = temp_dir("helper");
+        let (from, to) = (d.join("받은 폴더"), d.join("Programs"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let (me, target) = (from.join("sakadu.exe"), to.join("sakadu.exe"));
+        let installed = to.join(crate::office::HELPER_NAME);
+        copy_helper(&me, &target);
+        assert!(!installed.exists(), "no helper next to the exe");
+        std::fs::write(from.join(crate::office::HELPER_NAME), b"helper 1").unwrap();
+        assert!(helper_paths(&me, &target).is_some_and(|(src, dst)| !same_build(&src, &dst)));
+        copy_helper(&me, &target);
+        assert_eq!(std::fs::read(&installed).unwrap(), b"helper 1");
+        std::fs::write(from.join(crate::office::HELPER_NAME), b"helper 2").unwrap();
+        copy_helper(&me, &target);
+        assert_eq!(std::fs::read(&installed).unwrap(), b"helper 2");
+        assert!(!installed.with_extension("new.exe").exists() && !installed.with_extension("old.exe").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

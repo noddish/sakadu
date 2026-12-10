@@ -7,6 +7,8 @@ mod defaultfm;
 mod droptarget;
 mod folders;
 mod gfx;
+mod logo;
+mod office;
 mod origin;
 mod page;
 mod popup;
@@ -48,6 +50,10 @@ pub const WM_APP_PLACES: u32 = WM_APP + 8;
 pub const WM_APP_PROBED: u32 = WM_APP + 9;
 /// 검색 결과 줄의 수정한 날짜·크기 (app::palette::PalMeta)
 pub const WM_APP_PALMETA: u32 = WM_APP + 10;
+/// 훑어보기의 재생 스레드: 새 장면이 나왔거나 재생 상태가 바뀌었다 (wparam = 미리 보기 순번)
+pub const WM_APP_MEDIA: u32 = WM_APP + 11;
+/// 훑어보기 안의 창이 키보드를 가져갔다: 본 창이 돌려받는다
+pub const WM_APP_REFOCUS: u32 = WM_APP + 12;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 패널 번호)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 
@@ -305,7 +311,8 @@ pub(crate) fn quit_would_lose_work(main: HWND) -> bool {
             // 디버그 빌드에 붙은 콘솔 창은 셈하지 않는다
             let mut class = [0u16; 32];
             let n = unsafe { GetClassNameW(h, &mut class) }.max(0) as usize;
-            if String::from_utf16_lossy(&class[..n]) != "ConsoleWindowClass" {
+            // 훑어보기 창(Space)도 하던 일이 아니다 (보고 있을 뿐)
+            if !matches!(String::from_utf16_lossy(&class[..n]).as_str(), "ConsoleWindowClass" | "SakaduQuickLook") {
                 f.found = true;
                 return windows::core::BOOL(0);
             }

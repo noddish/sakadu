@@ -5,6 +5,8 @@ use super::*;
 /// 파일 이름 상자를 이름보다 이만큼 넓게 둔다: 테두리에서 입력 상자까지 4px씩, 입력 상자 안 여백 2px씩,
 /// 그리고 한 글자를 더 쳐도 상자가 넓어지기 전에 글자가 밀려나지 않을 여유
 const RENAME_ROOM: f32 = 8.0 + 4.0 + 16.0;
+/// 옆으로 밀린 이름 상자가 이만큼도 안 보이면 가려진 것으로 친다
+const RENAME_MIN_VISIBLE: f32 = 48.0;
 
 impl App {
     // ---------- 입력 상자 ----------
@@ -30,7 +32,13 @@ impl App {
         let list = self.list_rect(p)?;
         let pane = &self.panes[p];
         let tab = pane.tab();
-        name_edit_rect(list, pane.view, self.cols(p), tab.cursor, tab.scroll)
+        // 그리기와 같은 배치로: 분류 방법을 켰으면 묶음 머리글만큼 밀린 자리다
+        let (_, grid) = self.grid(p)?;
+        let r = name_edit_rect_in(self.dlist(p, list), grid.cell, self.dcols(p, list).name, grid.item(tab.cursor, tab.scroll))?;
+        // 옆으로 넘겨 이름 자리가 목록 밖으로 나가면 보이는 만큼만 쓴다. 칸이 이름 열보다 좁아도 이름을 고칠 수 있게 한다.
+        // 보이는 폭이 너무 좁으면(밀어서 거의 가려졌으면) 보이지 않는 것으로 친다 (세로로 가려진 줄과 같다)
+        let r = R::new(r.l.max(list.l), r.t, r.r.min(list.r), r.b);
+        (r.w() >= RENAME_MIN_VISIBLE).then_some(r)
     }
 
     /// 파일 이름 상자의 테두리 자리: 커서 줄의 이름 자리를 고치는 이름이 다 보이게 넓힌 것 (그리기와 입력 상자 놓기가 같이 쓴다).
@@ -165,7 +173,7 @@ impl App {
     pub(super) fn filter_edit_rect(&self) -> R {
         let popup = self.view_menu.is_some() || self.settings.is_some();
         match self.pane_rect(self.active) {
-            Some(r) if !popup && !self.panes[self.active].tab().filter.is_empty() => {
+            Some(r) if !popup && self.filter_shown(self.active) => {
                 let b = self.filter_parts(self.active, filter_chip(&geom(r))).0;
                 // 떠 있는 패널이 그 자리를 덮으면 입력 상자(자식 창은 늘 그림 위에 보인다)도 숨긴다
                 if self.side_floating() && self.side_panel_rect().is_some_and(|p| p.l < b.r && p.r > b.l && p.t < b.b && p.b > b.t) {
@@ -234,8 +242,32 @@ impl App {
     }
 
     pub(super) fn clear_filter(&mut self) {
+        // 돋보기로 연 빈 칩도 함께 닫는다 (× 단추, 글자가 있을 때의 Esc)
+        self.find_open = None;
         self.set_filter_edit_text("");
         self.sync_filter_from_edit();
+    }
+
+    /// 칩 줄의 돋보기: 지금 칸에 빈 필터 칩을 열고 키보드를 그 입력 상자로 보낸다. 치는 대로 지금 폴더가 걸러진다
+    pub(super) fn open_find(&mut self, p: usize) {
+        self.activate_pane(p);
+        let tab = self.panes[p].tab();
+        let cue = if tab.loc.dir().is_some() { "이 폴더에서 찾기" } else { "여기서 찾기" };
+        self.find_open = Some((p, tab.id, tab.loc.clone()));
+        unsafe {
+            let cue = HSTRING::from(cue);
+            SendMessageW(self.filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+        }
+        self.layout_edits();
+        self.focus();
+        self.invalidate();
+    }
+
+    /// 돋보기로 연 빈 칩을 닫는다 (빈 칩에서 Esc)
+    pub(super) fn close_find(&mut self) {
+        self.find_open = None;
+        self.layout_edits();
+        self.invalidate();
     }
 
     pub fn begin_rename(&mut self, p: usize) {
@@ -267,6 +299,8 @@ impl App {
             _ => name.encode_utf16().count(),
         };
         self.rename = Some(RenameCtx { pane: p, tab: tab.id, path, old: name.clone(), dir });
+        // 옆으로 밀려 있으면 이름 상자가 칸 밖에 놓이니 맨 왼쪽으로 되돌린다
+        self.panes[p].tab_mut().hscroll = 0.0;
         self.edit_mode = EditMode::Rename(p);
         self.ensure_visible(p);
         unsafe {

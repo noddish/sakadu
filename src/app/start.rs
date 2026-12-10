@@ -251,10 +251,10 @@ impl App {
 
 /// 시작 화면 항목의 오른쪽 버튼 메뉴. 메뉴가 떠 있는 동안 목록이 바뀔 수 있어, 위치는 메뉴를 열 때 정해 둔 것을 쓴다
 pub(super) fn show_start_menu(hwnd: HWND, pane: usize, item: StartItem, loc: Location, pt: POINT) {
-    let mut items: Vec<(u32, &str)> = vec![(1, "열기"), (2, "새 탭에서 열기")];
+    let mut items: Vec<(u32, &str)> = vec![(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")];
     match item {
-        StartItem::Recent(_) => items.extend([(0, ""), (3, "최근 위치에서 빼기")]),
-        StartItem::Fav { .. } | StartItem::Drive(_) => items.extend([(0, ""), (4, "속성")]),
+        StartItem::Recent(_) => items.extend([(0, ""), (3, "최근 위치에서 빼기(&D)")]),
+        StartItem::Fav { .. } | StartItem::Drive(_) => items.extend([(0, ""), (4, "속성(&R)")]),
         StartItem::Computer => {}
     }
     let cmd = fav_ui::popup_menu(hwnd, pt, &items);

@@ -5,6 +5,8 @@
 
 use crate::gfx::{Font, Gfx, R};
 pub(crate) use sakadu::ui::glyph::*;
+pub(crate) use sakadu::group::GroupKey;
+pub(crate) use sakadu::ui::sections::Sectioned;
 pub(crate) use sakadu::ui::*;
 pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, ToolbarSpec, can_go_up, paint_toolbar, search_field_parts, toolbar_geom, toolbar_need};
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time, list_dir};
@@ -34,8 +36,10 @@ use windows::core::{BOOL, HSTRING, PCWSTR, w};
 mod fav_ui;
 mod palette;
 mod gif;
+mod media;
 mod preview;
 mod preview_card;
+mod quick_look;
 mod settings_ui;
 mod view_menu;
 mod caption;
@@ -44,6 +48,8 @@ mod side_flow;
 mod strip_drag;
 mod start;
 mod workspace_ui;
+mod ws_rail;
+mod ws_drop;
 mod commands;
 mod layout;
 mod load;
@@ -83,6 +89,17 @@ pub const QUIT_OK: isize = 1;
 pub const QUIT_BUSY: isize = 2;
 const ID_OPEN_TAB: u32 = shell::MENU_CUSTOM;
 const ID_ADD_FAV: u32 = shell::MENU_CUSTOM + 1;
+/// 항목 메뉴의 '맨 위에 고정' / '맨 위 고정 풀기'
+const ID_TOP_ON: u32 = shell::MENU_CUSTOM + 2;
+const ID_TOP_OFF: u32 = shell::MENU_CUSTOM + 3;
+/// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
+const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
+const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
+const ID_SORT_ASC: u32 = shell::MENU_CUSTOM + 0x20;
+const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
+/// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
+const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
+const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -96,6 +113,8 @@ const UNDO_TOAST_MS: u32 = 7000;
 const TOAST_UNDO: &str = "되돌리기";
 /// 이미 있는 즐겨찾기를 다시 넣으려 할 때 그 줄을 잠깐 강조하는 시간
 const TIMER_FAV_FLASH: usize = 45;
+/// 휠 한 칸에 자세히 보기를 옆으로 넘기는 양 (DIP)
+const H_WHEEL_STEP: f32 = 80.0;
 
 
 
@@ -106,6 +125,8 @@ enum Hit {
     LayoutPick,
     /// 도구 막대의 숨김 항목 단추 (눈)
     HiddenButton,
+    /// 도구 막대의 새 폴더 단추 (지금 칸에 만든다)
+    NewFolderButton,
     SplitX,
     SplitY,
     /// 두 나눔선이 만나는 곳 (4칸 가운데, 3칸 T자): 두 선을 함께 끈다
@@ -127,14 +148,19 @@ enum Hit {
     ViewMenuPanel,
     /// 창 조절 버튼 (최소화·최대화·닫기). 비클라이언트 메시지로만 정해진다
     Caption(caption::CaptionButton),
-    Header(usize, SortKey),
+    Header(usize, OrderKey),
     HeaderResize(usize, usize),
     Row(usize, usize),
     ListEmpty(usize),
     Thumb(usize),
     Track(usize),
+    /// 자세히 보기의 가로 막대: 손잡이, 길
+    HThumb(usize),
+    HTrack(usize),
     /// 칩 줄 필터 칩의 × (필터 지우기)
     FilterClear(usize),
+    /// 칩 줄의 돋보기: 이 폴더에서 찾기 (빈 필터 칩을 연다)
+    FindButton(usize),
     /// 칸 아래쪽 알림 (누르면 아무 일도 없다: 그 아래 줄을 누르지 않게)
     Toast(usize),
     /// 열지 못한 네트워크 폴더의 로그인·다시 연결 단추
@@ -152,6 +178,10 @@ enum Hit {
     Rail(usize),
     /// 레일의 새 공간(+)
     RailAdd,
+    /// 드롭박스형: 패널 머리의 작업 공간 단추 (누르면 작업 공간 메뉴)
+    WsSwitch,
+    /// 드롭박스형: 사이드바를 접었을 때 도구 막대 왼쪽에 남는 지금 공간 단추 (누르면 패널을 여닫는다)
+    WsCompact,
     /// 패널 머리의 핀 (고정·풀기)
     SidePin,
     /// 패널 안의 빈 곳 (떠 있는 패널 아래 칸을 누르지 않게)
@@ -170,12 +200,13 @@ enum Hit {
     PalClose,
     /// 검색 범위 칩 (false: PC 전체, true: 현재 폴더)
     PalScope(bool),
-    PreviewButton,
     SettingsButton,
     /// 설정 창 안
     Set(settings_ui::SetHit),
     /// 경로 오른쪽 끝의 책갈피 (이 공간에 고정)
     Star(usize),
+    /// 경로 바로 오른쪽의 경로 복사 단추
+    CopyPath(usize),
     /// 새 탭 시작 화면의 카드·줄 (칸, 항목)
     Start(usize, usize),
     /// 미리 보기 머리의 핀 (파일 고정·풀기)
@@ -194,8 +225,8 @@ impl Hit {
     fn pane(self) -> Option<usize> {
         use Hit::*;
         match self {
-            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | View(p)
-            | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | FilterClear(p) | Pane(p)
+            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | CopyPath(p) | View(p)
+            | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | HThumb(p) | HTrack(p) | FilterClear(p) | FindButton(p) | Pane(p)
             | Start(p, _) => Some(p),
             _ => Option::None,
         }
@@ -210,6 +241,8 @@ enum Drag {
     /// 열 경계를 끄는 중: col은 선 오른쪽 열, prev는 선 왼쪽 열(없으면 이름 칸). start는 누를 때의 세 열 너비
     Col { pane: usize, col: usize, prev: Option<usize>, start_x: f32, start: [f32; 3] },
     Thumb { pane: usize, grab: f32 },
+    /// 자세히 보기의 가로 막대 손잡이를 끄는 중 (grab: 손잡이 왼쪽 끝에서 누른 곳까지)
+    HThumb { pane: usize, grab: f32 },
     Press { pane: usize, vi: usize, x: f32, y: f32, select_on_up: bool },
     /// 사이드바 즐겨찾기 줄을 눌렀다. 조금 움직이면 FavMove
     FavPress { row: crate::favorites::Row, y: f32 },
@@ -297,15 +330,16 @@ pub enum Deferred {
     Close,
     Open { pane: usize, paths: Vec<String>, dir: Option<String> },
     Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT },
-    PrepareMenu { paths: Vec<String>, dir: Option<String> },
+    PrepareMenu { pane: usize, paths: Vec<String>, dir: Option<String> },
     FavMenu { row: crate::favorites::Row, pt: POINT },
-    FavSortMenu { pt: POINT },
     /// 사이드바의 내 PC 줄 메뉴
     SideMenu { side: Side, pt: POINT },
     /// 사이드바에서 이 공간에 고정한 줄의 메뉴
     PinMenu { index: usize, pt: POINT },
     /// 레일의 작업 공간 아이콘 메뉴 (바꾸기·이름·색·지우기)
     RailMenu { index: usize, pt: POINT },
+    /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
+    WsDropMenu { pt: POINT },
     DragOut(Vec<String>),
     /// pane: 복사·잘라내기 결과를 알릴 칸
     Verb { paths: Vec<String>, verb: &'static str, pane: usize },
@@ -436,6 +470,8 @@ pub struct App {
     pal_close_on_up: bool,
     /// 필터 상자를 마지막으로 둔 자리 (픽셀 x, y, 너비, 높이)
     filter_placed: Cell<(i32, i32, i32, i32)>,
+    /// 칩 줄의 돋보기로 연 빈 필터 칩 (칸, 탭 id, 위치). 그 칸이 지금 칸이고 같은 탭·같은 위치일 때만 보인다
+    find_open: Option<(usize, u64, Location)>,
     /// 잠깐 강조할 즐겨찾기 줄 (이미 있는 것을 다시 넣으려 할 때. 키보드는 옮기지 않는다)
     fav_flash: Option<crate::favorites::Row>,
     search_edit: HWND,
@@ -486,14 +522,19 @@ pub struct App {
     thumb_failed: HashSet<String>,
     /// 미리 보기 창. 닫혀 있으면 None
     preview: Option<Preview>,
+    /// 훑어보기 창 (Space). 처음 열 때 만들고 닫아도 숨겨 둔다 (quick_look.rs)
+    quick: Option<quick_look::QuickLook>,
+    /// 마지막으로 그릴 때 없던 그림: 본 창(목록·카드·미리 보기 창)과 훑어보기 창. 한 대기열로 함께 요청한다 (훑어보기가 먼저)
+    list_missing: Vec<crate::thumbs::Request>,
+    quick_missing: Vec<crate::thumbs::Request>,
     /// 자동 미리 보기 카드 (그림·글 파일을 고르면 저절로 뜬다)
     card: preview_card::Card,
     /// 카드나 미리 보기 창에서 움직이는 gif (gif.rs)
     gif: Option<gif::GifPlay>,
     /// 마지막 누름(두 번 클릭의 첫 누름)이 미리 보기 카드 위였는가. 그랬으면 이어지는 둘째 누름은 버리고, 아니었으면 카드 아래 것이 받는다
     press_on_card: bool,
-    /// 자동 미리 보기가 켜져 있는가 (도구 막대의 눈). 세션에 저장
-    auto_preview: bool,
+    /// 자동 미리 보기 카드를 띄우는가 (설정 → 일반, 처음에는 꺼져 있다). 세션에 저장
+    auto_card: bool,
     /// 미리 보기 처리기(PDF 등)가 그려 넣을 자식 창
     preview_host: HWND,
     /// 트레이 대기 중이면 알림 영역 아이콘. 이때 창을 닫으면 끝내지 않고 숨긴다
@@ -526,6 +567,8 @@ pub struct App {
     ws_icons: HashMap<String, (u32, u32, Vec<u8>)>,
     /// 닫은 탭 (칸, 위치, 뒤로 기록, 앞으로 기록). 마지막 것부터 Ctrl+Shift+T로 다시 연다
     closed_tabs: Vec<(usize, Location, Vec<Location>, Vec<Location>)>,
+    /// 빈 곳 메뉴의 셸 확장 줄을 실행한 뒤 잠깐: 그 탭에 새로 생긴 항목을 골라 보여 준다 (load::MenuWatch)
+    menu_watch: Option<load::MenuWatch>,
     /// 뒤에서 확인 중인 경로 (번호, 칸, 경로)와 다음 번호
     probes: Vec<(u64, usize, String)>,
     probe_next: u64,
@@ -550,14 +593,14 @@ pub struct App {
     tip_at: Option<std::time::Instant>,
     toast_at: Option<std::time::Instant>,
     view_menu_at: Option<std::time::Instant>,
-    /// 패널 머리의 작은 단추를 마지막으로 그렸는지. 그려지지 않은 단추는 누르지 않는다 (터치로 탭하면 보이기 전에 눌리므로)
-    side_minis_shown: bool,
     /// 단추 말풍선이 떠 있는지
     tip_shown: bool,
     /// 설정 창 (열려 있으면 창 전체를 덮는다)
     settings: Option<settings_ui::Settings>,
     /// Ctrl+F 검색에 넣은 폴더(공유폴더 등 디스크 인덱스 밖)
     folders: crate::folders::Folders,
+    /// 폴더별 '맨 위에 고정' (folder-tops.txt). 작업 공간과 상관없이 폴더에 붙는다
+    tops: sakadu::tops::Tops,
     /// 검색 패널을 열 때 보이는 칸에 열려 있던, 아직 검색에 넣지 않은 공유폴더·USB 폴더 (결과가 없으면 넣기 버튼)
     pal_outside: Option<String>,
 }
@@ -900,7 +943,7 @@ impl App {
                 next_id += 1;
             }
             let active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
-            let sort = ps.map(|p| Sort { key: SortKey::from_u8(p.sort_key), desc: p.sort_desc }).unwrap_or_default();
+            let sort = ps.map(|p| Arrange::from_code(p.sort_key, p.sort_desc)).unwrap_or_default();
             let cols = ps.map(|p| p.cols.map(|c| c.clamp(60.0, 400.0))).unwrap_or(DEFAULT_COLS);
             let view = ps.map(|p| ViewMode::from_code(p.view)).unwrap_or_default();
             panes.push(Pane { tabs, active, sort, cols, view });
@@ -989,6 +1032,7 @@ impl App {
             swallow_dbl: false,
             pal_close_on_up: false,
             filter_placed: Cell::new((0, 0, 0, 0)),
+            find_open: None,
             fav_flash: None,
             search_edit,
             cmd_edit,
@@ -1018,10 +1062,13 @@ impl App {
             thumb_wanted: HashSet::new(),
             thumb_failed: HashSet::new(),
             preview: sess.as_ref().is_some_and(|s| s.preview).then(Preview::new),
+            quick: None,
+            list_missing: Vec::new(),
+            quick_missing: Vec::new(),
             card: preview_card::Card::new(),
             gif: None,
             press_on_card: false,
-            auto_preview: sess.as_ref().is_none_or(|s| s.auto_preview),
+            auto_card: sess.as_ref().is_some_and(|s| s.auto_card),
             preview_host,
             tray: None,
             stale: [false; 4],
@@ -1044,10 +1091,10 @@ impl App {
             tip_at: None,
             toast_at: None,
             view_menu_at: None,
-            side_minis_shown: false,
             ws_restore: false,
             ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),
+            menu_watch: None,
             probes: Vec::new(),
             probe_next: 0,
             probe_seq: [0; 4],
@@ -1057,10 +1104,11 @@ impl App {
             tip_shown: false,
             settings: None,
             folders: crate::folders::Folders::start(),
+            tops: sakadu::tops::Tops::load(),
             pal_outside: None,
         };
         unsafe {
-            let cue = HSTRING::from("입력하면 바로 필터");
+            let cue = HSTRING::from("이 폴더에서 찾기");
             SendMessageW(filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
             let cue = HSTRING::from("파일·폴더 이름");
             SendMessageW(search_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));

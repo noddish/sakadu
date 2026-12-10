@@ -216,16 +216,11 @@ impl App {
         let geom = self.rail();
         let Some(d) = self.rail_drag(&geom) else { return };
         let key = self.rail_flow_key(d.from);
-        if !self.workspaces.move_space(d.from, d.to) {
+        // 차례 바꾸기와 저장은 공통 (workspace_ui::move_workspace)
+        if !self.move_workspace(d.from, d.to) {
             return;
         }
-        // 메모리에 둔 칸·탭도 같은 공간을 따라 번호를 옮긴다
-        let (from, to) = (d.from, d.to);
-        self.ws_panes = std::mem::take(&mut self.ws_panes).into_iter().map(|(k, v)| (crate::workspaces::moved_index(k, from, to), v)).collect();
         self.rail_flow.start_at(key, along(self.rail_side().horizontal(), d.card));
-        self.save_workspaces();
-        self.save_session();
-        self.invalidate();
     }
 
     /// 레일 아이콘을 누른 자리에서 잡은 거리 (아이콘 시작에서 마우스까지, 레일 방향)

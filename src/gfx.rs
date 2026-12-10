@@ -15,8 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FO
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Controls::{HIMAGELIST, ILD_NORMAL, ImageList_GetIcon};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetClientRect};
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 /// 공통 화면 코드(sakadu::ui)가 쓰는 그리기: 같은 이름의 메서드를 그대로 부른다
@@ -80,8 +79,9 @@ fn d2c(c: Color) -> D2D1_COLOR_F {
 
 /// 썸네일 비트맵 캐시 상한. 96 DIP 썸네일(150%에서 약 80KB)이 이 개수까지
 const MAX_THUMBS: usize = 360;
-/// 썸네일 캐시 픽셀 상한 (4바이트씩, 약 64MB). 아주 큰 아이콘(256 DIP)은 100%에서 250장쯤
-const MAX_THUMB_PIXELS: u64 = 16 * 1024 * 1024;
+/// 썸네일 캐시 픽셀 상한 (4바이트씩, 약 64MB). 아주 큰 아이콘(256 DIP)은 100%에서 250장쯤.
+/// 훑어보기의 PDF는 이 안에 들어갈 만큼만 미리 읽는다
+pub const MAX_THUMB_PIXELS: u64 = 16 * 1024 * 1024;
 /// 시스템 이미지 목록 아이콘을 비트맵으로 바꿔 둔 것의 상한 (16~32px라 1~4KB씩)
 const MAX_ICONS: usize = 2048;
 
@@ -112,12 +112,12 @@ pub struct Gfx {
     brush: Option<ID2D1SolidColorBrush>,
     fonts: Vec<IDWriteTextFormat>,
     icons: HashMap<i32, ID2D1Bitmap>,
-    /// 왼쪽 위 앱 아이콘 (지금 배율에 맞춘 것)
-    app_icon: Option<ID2D1Bitmap>,
     /// 키 → (비트맵, 마지막으로 그린 순번)
     thumbs: HashMap<String, (ID2D1Bitmap, u64)>,
     /// 움직이는 gif 한 개의 프레임들 (썸네일 키, 프레임). 썸네일 캐시와 따로 두어 오래 안 그린 것으로 밀려나지 않게 한다
     anim: Option<(String, Vec<ID2D1Bitmap>)>,
+    /// 훑어보기에서 트는 동영상의 지금 장면 (재생기 번호, 비트맵). 새 장면은 같은 비트맵에 덮어쓴다
+    video: Option<(u64, ID2D1Bitmap)>,
     clock: u64,
     imagelist: HIMAGELIST,
     pub dpi: f32,
@@ -220,9 +220,9 @@ impl Gfx {
                 brush: None,
                 fonts,
                 icons: HashMap::new(),
-                app_icon: None,
                 thumbs: HashMap::new(),
                 anim: None,
+                video: None,
                 clock: 0,
                 imagelist,
                 dpi,
@@ -448,9 +448,9 @@ impl Gfx {
     pub fn discard(&mut self) {
         *self.layer.get_mut() = None;
         self.icons.clear();
-        self.app_icon = None;
         self.thumbs.clear();
         self.anim = None;
+        self.video = None;
         self.brush = None;
         self.rt = None;
     }
@@ -467,7 +467,6 @@ impl Gfx {
         self.dpi = dpi;
         // 아이콘·썸네일 비트맵은 DPI에 따라 크기가 달라지므로 새로 만든다
         self.icons.clear();
-        self.app_icon = None;
         self.thumbs.clear();
         self.anim = None;
         // GDI식 글자 폭은 배율에 따라 픽셀 단위로 달라진다
@@ -569,6 +568,10 @@ impl Gfx {
             self.bookmark(r, f, code == G_BOOKMARK_FILL, c);
             return;
         }
+        // 아이콘 글꼴 밖의 번호(작업 공간 아이콘의 日·月·年)는 격자 위 획으로 직접 그린다
+        if !(0xE000..=0xF8FF).contains(&code) && self.han(code, r, f, c) {
+            return;
+        }
         let rt = self.rt();
         unsafe {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -578,6 +581,44 @@ impl Gfx {
         }
         self.draw(&[code], r, f, c, DWRITE_MEASURING_MODE_NATURAL);
         self.apply_text_look();
+    }
+
+    /// 日·月·年을 아이콘처럼 그린다: 16칸 격자 위의 한 칸 굵기 획을 픽셀 경계에 맞춰 칠한다.
+    /// 글꼴(맑은 고딕)로 쓰면 세로획이 1.3픽셀쯤이라 두 픽셀에 번져, 1픽셀 격자로 만든 옆 아이콘(가방)보다 흐려 보인다.
+    /// 그릴 모양이 없는 글자면 false
+    fn han(&self, code: u16, r: R, f: Font, c: Color) -> bool {
+        // (왼쪽 칸, 위 칸, 너비, 높이): 16칸 격자에서 칠할 막대. 비스듬한 획은 (x0, y0, x1, y1)
+        type Cells = (f32, f32, f32, f32);
+        const DAY: &[Cells] = &[(4.0, 3.0, 9.0, 1.0), (4.0, 8.0, 9.0, 1.0), (4.0, 14.0, 9.0, 1.0), (4.0, 3.0, 1.0, 12.0), (12.0, 3.0, 1.0, 12.0)];
+        const MONTH: &[Cells] = &[(5.0, 3.0, 8.0, 1.0), (5.0, 7.0, 8.0, 1.0), (5.0, 10.0, 8.0, 1.0), (5.0, 3.0, 1.0, 9.0), (12.0, 3.0, 1.0, 12.0), (10.0, 14.0, 2.0, 1.0)];
+        const YEAR: &[Cells] = &[(5.0, 4.0, 9.0, 1.0), (4.0, 7.0, 9.0, 1.0), (4.0, 7.0, 1.0, 5.0), (1.0, 11.0, 14.0, 1.0), (8.0, 4.0, 1.0, 11.0)];
+        // 비스듬한 획 (격자 칸의 가운데를 잇는 선): 月의 왼쪽 삐침, 年의 위 삐침
+        let (bars, slant): (&[Cells], Option<Cells>) = match code {
+            0x65E5 => (DAY, None),
+            0x6708 => (MONTH, Some((5.5, 11.5, 2.5, 14.8))),
+            0x5E74 => (YEAR, Some((6.5, 2.0, 3.5, 5.8))),
+            _ => return false,
+        };
+        let size = match f {
+            Font::GlyphSmall => 10.0,
+            Font::GlyphMid => 12.0,
+            _ => 16.0,
+        };
+        let (k, u) = (self.dpi / 96.0, size / 16.0);
+        let snap = |v: f32| (v * k).round() / k;
+        let (ox, oy) = (snap((r.l + r.r) / 2.0 - size / 2.0), snap((r.t + r.b) / 2.0 - size / 2.0));
+        // 한 칸이 한 픽셀보다 작아도(작은 크기) 획은 한 픽셀은 남긴다
+        let px = 1.0 / k;
+        for &(x, y, w, h) in bars {
+            let (l, t) = (snap(ox + x * u), snap(oy + y * u));
+            let (rr, b) = (snap(ox + (x + w) * u).max(l + px), snap(oy + (y + h) * u).max(t + px));
+            self.fill(R::new(l, t, rr, b), c);
+        }
+        if let Some((x0, y0, x1, y1)) = slant {
+            let pt = |x: f32, y: f32| windows_numerics::Vector2 { X: ox + x * u, Y: oy + y * u };
+            unsafe { self.rt().DrawLine(pt(x0, y0), pt(x1, y1), self.brush(c), (u * 1.4).max(px * 1.4), None) };
+        }
+        true
     }
 
     /// 책갈피: 세로로 긴 띠, 아래가 V로 파인 모양. Segoe 아이콘 글꼴에 없어서 도형으로 그린다 (r 가운데, 글리프와 같은 크기)
@@ -703,50 +744,31 @@ impl Gfx {
         }
     }
 
-    /// 앱 아이콘을 색 c로 r에 그린다. 아이콘의 검은 부분(폴더)만 모양으로 쓰고 색은 붓으로 칠한다
-    /// (밝은 테마에서는 어둡게, 어두운 테마에서는 밝게). 흰 번개는 비어 보이고 흰 테두리는 빠진다 (app_icon_mask)
-    pub fn app_icon(&mut self, r: R, c: Color) {
+    /// 앱 로고(번개가 가로지르는 폴더)를 색 c로 r에 그린다 (밝은 테마에서는 어둡게, 어두운 테마에서는 밝게).
+    /// 아이콘 파일의 그림을 줄여 쓰지 않고 모양(logo.rs의 다각형)을 바로 칠한다: 어느 배율에서도 가장자리가 또렷하다.
+    /// 작게 그릴 때는 틈을 넓히고 번개 꼬리를 굵게 한 모양을 쓴다
+    pub fn app_icon(&self, r: R, c: Color) {
         if self.rt.is_none() {
             return;
         }
-        if self.app_icon.is_none() {
-            self.app_icon = self.make_app_icon((r.w() * self.dpi / 96.0).round() as i32);
-        }
-        let Some(bmp) = &self.app_icon else { return };
+        let px = r.w() * self.dpi / 96.0;
+        let shape = if px <= crate::logo::SMALL_MAX { crate::logo::SMALL } else { crate::logo::FULL };
+        let (kx, ky) = (r.w() / crate::logo::UNITS, r.h() / crate::logo::UNITS);
+        let pt = |&(x, y): &(u16, u16)| windows_numerics::Vector2 { X: r.l + f32::from(x) * kx, Y: r.t + f32::from(y) * ky };
         unsafe {
-            let rt = self.rt();
-            // 불투명도 마스크는 계단 현상 방지를 끈 상태에서만 칠할 수 있다
-            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-            rt.FillOpacityMask(bmp, self.brush(c), D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&d2d(r)), None);
-            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
-    }
-
-    /// 실행 파일에 넣어 둔 앱 아이콘(리소스 1)을 px 크기로 읽는다
-    fn make_app_icon(&self, px: i32) -> Option<ID2D1Bitmap> {
-        unsafe {
-            let module = GetModuleHandleW(None).ok()?;
-            // 리소스 번호 1 (build.rs): 주소가 아니라 번호를 포인터 자리에 넣어 넘긴다
-            let handle = LoadImageW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, px, px, LR_DEFAULTCOLOR).ok()?;
-            let hicon = HICON(handle.0);
-            let bmp = (|| -> Result<ID2D1Bitmap> {
-                let src = self.wic.CreateBitmapFromHICON(hicon)?;
-                let conv = self.wic.CreateFormatConverter()?;
-                conv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
-                let (mut w, mut h) = (0u32, 0u32);
-                conv.GetSize(&mut w, &mut h)?;
-                let mut pixels = vec![0u8; (u64::from(w) * u64::from(h) * 4) as usize];
-                conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
-                app_icon_mask(&mut pixels);
-                let props = D2D1_BITMAP_PROPERTIES {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                };
-                self.rt().CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), w * 4, &props)
-            })();
-            let _ = DestroyIcon(hicon);
-            bmp.ok()
+            let Ok(geo) = self.factory.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            for poly in shape {
+                let Some((first, rest)) = poly.split_first() else { continue };
+                sink.BeginFigure(pt(first), D2D1_FIGURE_BEGIN_FILLED);
+                let rest: Vec<_> = rest.iter().map(pt).collect();
+                sink.AddLines(&rest);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            if sink.Close().is_err() {
+                return;
+            }
+            self.rt().FillGeometry(&geo, self.brush(c), None);
         }
     }
 
@@ -771,6 +793,27 @@ impl Gfx {
         });
         self.clock += 1;
         self.thumbs.insert(key, (bmp, self.clock));
+        true
+    }
+
+    /// 그 키의 그림이 캐시에 있으면 방금 쓴 것으로 표시하고 true. 그리지는 않는다
+    /// (미리 만들어 둔 PDF 쪽이 다른 그림보다 먼저 밀려나지 않게)
+    pub fn keep_thumb(&mut self, key: &str) -> bool {
+        self.clock += 1;
+        let clock = self.clock;
+        self.thumbs.get_mut(key).map(|(_, used)| *used = clock).is_some()
+    }
+
+    /// 썸네일을 r에 꼭 맞게 늘이거나 줄여 그린다 (PDF 쪽: 비율이 같은 그림이라 맞추기만 한다). 캐시에 없으면 false
+    pub fn thumb_fill(&mut self, key: &str, r: R) -> bool {
+        self.clock += 1;
+        let clock = self.clock;
+        let Some((bmp, used)) = self.thumbs.get_mut(key) else { return false };
+        *used = clock;
+        let bmp = bmp.clone();
+        unsafe {
+            self.rt().DrawBitmap(&bmp, Some(&d2d(r)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
         true
     }
 
@@ -844,6 +887,49 @@ impl Gfx {
         true
     }
 
+    /// 그 재생기의 장면을 올려 두었는지
+    pub fn has_video(&self, id: u64) -> bool {
+        self.video.as_ref().is_some_and(|(k, _)| *k == id)
+    }
+
+    /// 동영상 장면(BGRA, 알파는 쓰지 않는다)을 올린다. 같은 재생기의 같은 크기면 있던 비트맵에 덮어쓴다. 렌더 타깃이 없으면 false
+    pub fn set_video(&mut self, id: u64, w: u32, h: u32, pixels: &[u8]) -> bool {
+        let Some(rt) = &self.rt else { return false };
+        if w == 0 || h == 0 || (pixels.len() as u64) < u64::from(w) * u64::from(h) * 4 {
+            return false;
+        }
+        if let Some((k, bmp)) = &self.video
+            && *k == id
+            && unsafe { bmp.GetPixelSize() } == (D2D_SIZE_U { width: w, height: h })
+        {
+            return unsafe { bmp.CopyFromMemory(None, pixels.as_ptr() as *const _, w * 4) }.is_ok();
+        }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let Ok(bmp) = (unsafe { rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), w * 4, &props) }) else {
+            self.video = None;
+            return false;
+        };
+        self.video = Some((id, bmp));
+        true
+    }
+
+    pub fn clear_video(&mut self) {
+        self.video = None;
+    }
+
+    /// 올려 둔 동영상 장면을 r에 꼭 맞게 그린다. 그 재생기의 장면이 없으면 false
+    pub fn draw_video(&self, id: u64, r: R) -> bool {
+        let Some((_, bmp)) = self.video.as_ref().filter(|(k, _)| *k == id) else { return false };
+        unsafe {
+            self.rt().DrawBitmap(bmp, Some(&d2d(r)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
+        true
+    }
+
     /// 긴 글(미리 보기)을 매번 다시 배치하지 않도록 레이아웃을 만들어 둔다
     pub fn layout(&self, s: &str, f: Font, w: f32) -> Option<IDWriteTextLayout> {
         let w16: Vec<u16> = s.encode_utf16().collect();
@@ -876,18 +962,6 @@ impl Gfx {
             let _ = DestroyIcon(hicon);
             bmp.ok()
         }
-    }
-}
-
-/// 앱 아이콘(검은 폴더, 흰 번개, 흰 테두리)을 한 색으로 칠할 모양으로: 불투명하고 어두운 곳만 남긴다.
-/// 미리 곱한 BGRA를 받아, 모양 = 알파 × (1 - 밝기)를 네 채널 모두에 넣는다 (FillOpacityMask는 알파만 본다).
-/// 알파만 쓰면 흰 번개와 흰 테두리까지 같은 색 덩어리가 되어 작은 크기에서 번져 보인다
-fn app_icon_mask(px: &mut [u8]) {
-    for c in px.as_chunks_mut::<4>().0 {
-        // 미리 곱한 값이라 밝기도 알파가 곱해진 값이다 (0..=a)
-        let lum = 0.0722 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.2126 * c[2] as f32;
-        let m = (c[3] as f32 - lum).clamp(0.0, 255.0).round() as u8;
-        *c = [m, m, m, m];
     }
 }
 
@@ -943,20 +1017,5 @@ mod tests {
         }
         // 이미 픽셀에 놓인 자리는 그대로
         assert_eq!(snap_span(10.0, 44.0, 1.0), (10.0, 44.0));
-    }
-
-    /// 검은 폴더는 남고, 흰 번개·테두리와 빈 곳은 빠지고, 반투명한 가장자리는 그만큼만 남는다
-    #[test]
-    fn app_icon_keeps_only_the_dark_shape() {
-        let mut px = vec![
-            0, 0, 0, 255, // 검정
-            255, 255, 255, 255, // 흰 번개
-            0, 0, 0, 0, // 빈 곳
-            0, 0, 0, 128, // 반투명 검정 (가장자리)
-            128, 128, 128, 255, // 회색 (검정과 흰색 사이)
-        ];
-        app_icon_mask(&mut px);
-        let alpha: Vec<u8> = px.chunks(4).map(|c| c[3]).collect();
-        assert_eq!(alpha, [255, 0, 0, 128, 127]);
     }
 }

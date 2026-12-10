@@ -13,12 +13,15 @@ A Windows file manager that keeps several folders open side by side and finds an
 ## Features
 
 - **Instant search**: press Ctrl+F, type a few letters, and results from the whole disk show up right away (10–20 ms over 1.8 million entries). Results stay in the left panel so you can open them one by one. Add a shared folder or USB drive and it's searched too.
-- **Several folders in one window**: split into 2, 3 or 4 panes, each with its own tabs and its own view (details, list or icons). Drag a tab to move it to another pane, or drag the point where the dividers meet to resize both ways at once.
+- **Several folders in one window**: split into 2, 3 or 4 panes, each with its own tabs and its own view (details, list or icons). Drag a tab to move it to another pane, or drag the point where the dividers meet to resize both ways at once. In a narrow pane the details view first narrows the type column, then scrolls sideways so every column stays visible (Settings can switch this to hiding columns). The active pane gets a faint border in the workspace color.
 - **Ctrl+K command menu**: jump to an open tab, pinned place or recent location, or find and run a command by name (Korean initial consonants work too).
-- **Works like Explorer**: right-click menus, the copy progress dialog and drag and drop behave as they do in Explorer. Moved something by mistake? Use the **되돌리기** (undo) button on the notice, or Ctrl+Z.
-- **Look before you open**: select a file and a preview card appears at the bottom of the neighbouring pane: pictures and text, and also the first page of PDFs and PowerPoint files, a frame of a video, Hangul (hwp) documents, SVG, Photoshop (psd) and Illustrator (ai) files. GIFs move, and HTML files show the rendered page, drawn by the Edge on your PC (HTML downloaded from the internet shows its code). Excel and Word files open in the preview pane (Alt+P), where you can pin a reference file to keep it in view.
+- **Find in this folder**: the magnifier in the pane header filters the current folder right away. A toolbar button makes a new folder, and a button that appears when you hover the path row copies the folder path.
+- **Works like Explorer**: right-click menus, the copy progress dialog and drag and drop behave as they do in Explorer. The right-click menu keeps the common rows on top and gathers the rest under **더 보기** (more). Moved something by mistake? While a menu is open, press the letter shown after a row's name (as in 복사(C)) to pick that row. Moved something by mistake? Use the **되돌리기** (undo) button on the notice, or Ctrl+Z.
+- **Sorting and pin to top**: right-click an empty spot and use **정렬 기준** (sort by) to choose name, date modified, type, size or date created, ascending or descending. Right-click a file or folder and choose **맨 위에 고정** (pin to top) to keep it at the top of the list under any sort. Pins belong to the folder, so they are the same in every workspace.
+- **Look before you open**: select a file and press Space to see it in a separate large window (quick look). ↑↓ move to other files; Space or Esc closes it. Besides pictures and text it shows PDFs (every page, scroll with the wheel), video and audio (plays right away), Hangul (hwp) documents, SVG, Photoshop (psd) and Illustrator (ai) files. GIFs move, and HTML files show the rendered page, drawn by the Edge on your PC (HTML downloaded from the internet shows its code). Word, PowerPoint and Excel files show every page even without Office (the bundled `sakadu-office.exe` draws them). Excel shows the visible sheets as on screen, split into pages; files with pictures or charts, or over 10 MB, go to the Windows preview handler if one is installed. Pin a reference file in the preview pane (Alt+P). To get a small card at the bottom of the other pane each time you select a file, turn on **자동 미리 보기 카드** (auto preview card) in Settings → General.
 - **Archives open like folders**: double-click a zip, 7z or tar file to browse inside it. Open files straight from it or drag them out; the inside is read-only.
-- **Workspaces**: switch workspaces from the rail, which you can place on the left, right, top or bottom in Settings. Each one remembers its own layout (panes and tabs), pinned places, color and icon (a picture of your own works too). Drag workspace icons, pinned places and the favorites under '모든 공간' (all spaces) to reorder them (favorites can also go into groups or move between the two); the others slide aside to show where it will land. A new tab opens on your pinned places and recent locations.
+- **Workspaces**: switch workspaces from the rail, which you can place on the left, right, top or bottom in Settings. Each one remembers its own layout (panes and tabs), pinned places, color and icon (pick one from the list, or use a square PNG of your own). Drag workspace icons, pinned places and the favorites shown in every workspace to reorder them (favorites can also go into groups or move between the two); the others slide aside to show where it will land. A new tab opens on your pinned places and recent locations.
+- **Sidebar**: clicking a pinned place or favorite folder opens it in a new tab (Ctrl+click uses the current tab), and a folder already open in another pane takes you to that tab; both can be turned off in Settings. The sidebar has two parts, the places pinned to this workspace and the part shown in every workspace (This PC and favorites); Settings lets you choose which comes first. In the part shown in every workspace you can choose user folders such as Desktop and Downloads, and drives, to keep listed below '내 PC' (This PC); drives show how full they are with a bar.
 - **NAS**: shares that need a sign-in open through the Windows sign-in dialog, and a dropped connection shows the last list you saw.
 - **Light**: no runtime or web view; it's Rust drawing with Direct2D. Dark mode follows your Windows setting.
 
@@ -28,11 +31,11 @@ A Windows file manager that keeps several folders open side by side and finds an
 
 ## Getting started
 
-1. Grab `Sakadu-<version>-windows-x64.zip` from [Releases](https://github.com/noddish/sakadu/releases/latest) and unzip it.
+1. Grab `Sakadu-<version>-windows-x64.zip` from [Releases](https://github.com/noddish/sakadu/releases/latest) and unzip it. Keep the bundled `sakadu-office.exe` next to `sakadu.exe` (it draws Word, PowerPoint and Excel files in quick look).
 2. Run `sakadu.exe`. If Windows shows "Windows protected your PC", click **More info → Run anyway** (the exe isn't code-signed yet).
 3. For whole-disk search, open search (Ctrl+F), press **검색 서비스 설치** (install search service) once and approve the admin prompt.
 
-In Settings (the gear at the bottom left) you can use Sakadu as the default file manager, keep it in the tray so the search hotkey works after closing the window, and change the theme and shortcuts. Press F1 for usage tips.
+In Settings (the Sakadu icon at the top left) you can use Sakadu as the default file manager, keep it in the tray so the search hotkey works after closing the window, and change the theme and shortcuts. Press F1 for usage tips.
 
 ## Keys you'll use most
 
@@ -44,6 +47,7 @@ In Settings (the gear at the bottom left) you can use Sakadu as the default file
 | Ctrl+1 – Ctrl+5 | Change the pane layout |
 | Tab / Shift+Tab | Next / previous pane |
 | Ctrl+T / Ctrl+W | New tab / close tab |
+| Space | Quick look (the selected file in a large window; press again or Esc to close) |
 | Alt+P | Preview pane |
 | Ctrl+B / Ctrl+D | Go to the sidebar list / pin to this workspace |
 | Ctrl+Z | Undo the last file operation |

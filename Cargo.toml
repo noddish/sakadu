@@ -1,6 +1,6 @@
 [package]
 name = "sakadu"
-version = "0.13.0"
+version = "0.18.0"
 edition = "2024"
 description = "가볍고 빠른 Windows 멀티뷰 파일 관리자"
 license = "GPL-3.0-or-later"
@@ -20,13 +20,19 @@ windows = { version = "0.62.2", features = [
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_Globalization",
+    # 훑어보기의 동영상: 미디어 엔진이 그래픽 카드로 푼 장면을 받는 장치 (media.rs)
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    # 훑어보기에서 동영상·소리를 트는 Media Foundation 미디어 엔진
+    "Win32_Media_MediaFoundation",
     "Win32_NetworkManagement_WNet",
     "Win32_Security",
     "Win32_Security_Authorization",

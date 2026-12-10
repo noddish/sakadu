@@ -1,4 +1,4 @@
-//! 움직이는 gif: 자동 미리 보기 카드나 미리 보기 창에 보이는 gif 하나를 움직인다.
+//! 움직이는 gif: 훑어보기 창, 자동 미리 보기 카드, 미리 보기 창에 보이는 gif 하나를 움직인다.
 //! 프레임은 뒤 스레드에서 읽어 보이는 크기로 줄이고(thumbs::gif_frames), 프레임마다 정해진 시간이 지나면 타이머로 넘긴다.
 //! 부담을 막으려고: 400장이나 48MB(줄인 크기 기준)를 넘으면 첫 장만 보인다. 사카두 창이 앞에 있고 보일 때만 움직인다
 //! (다른 앱으로 가면 멈췄다가 돌아오면 이어 간다). Windows의 '애니메이션 효과' 설정은 따르지 않는다: 화면 효과를 줄이는
@@ -17,6 +17,8 @@ static WANTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 pub(super) struct GifPlay {
     /// 보이는 gif의 썸네일 키 (px|수정 시각|경로)
     key: String,
+    /// 프레임을 훑어보기 창의 그리기 판에 올린다 (아니면 본 창의 판)
+    quick: bool,
     /// 프레임마다 머무는 시간(ms). 비어 있으면 아직 읽는 중이거나 움직이지 않는 gif (첫 장만)
     delays: Vec<u32>,
     at: usize,
@@ -30,12 +32,27 @@ impl App {
         self.window_active && self.settings.is_none() && unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() }
     }
 
-    /// 그리기 전에: 보이는 gif가 바뀌었으면 읽기 시작하고, 사라졌으면 버린다. 멈춰 있다가 다시 움직여도 되면 이어 간다
+    /// 프레임을 올리는 그리기 판: 훑어보기 창의 것이나 본 창의 것
+    fn anim_gfx(&mut self, quick: bool) -> Option<&mut Gfx> {
+        if quick { self.quick.as_mut().map(|q| &mut q.gfx) } else { Some(&mut self.gfx) }
+    }
+
+    /// 그리기 전에: 보이는 gif가 바뀌었으면 읽기 시작하고, 사라졌으면 버린다. 멈춰 있다가 다시 움직여도 되면 이어 간다.
+    /// 훑어보기 창이 떠 있으면 그 창의 gif를 움직인다 (한 번에 하나만)
     pub(super) fn sync_gif(&mut self) {
-        let want = self.card_gif().or_else(|| self.pane_gif());
-        // 그리기 장치를 새로 만들었으면(화면 배율 변경 등) 올려 둔 프레임이 없어졌다: 다시 읽는다
-        let lost = self.gif.as_ref().is_some_and(|g| !g.delays.is_empty() && self.gfx.anim_key() != Some(g.key.as_str()));
-        let same = !lost && matches!((&self.gif, &want), (Some(g), Some((key, ..))) if g.key == *key);
+        let want = match self.gif_at(preview::Spot::Quick) {
+            Some(w) => Some((w, true)),
+            None => self.card_gif().or_else(|| self.gif_at(preview::Spot::Pane)).map(|w| (w, false)),
+        };
+        // 그리기 장치를 새로 만들었으면(화면 배율 변경, 훑어보기를 닫았다 연 것 등) 올려 둔 프레임이 없어졌다: 다시 읽는다
+        let lost = match &self.gif {
+            Some(g) if !g.delays.is_empty() => {
+                let key = if g.quick { self.quick.as_ref().and_then(|q| q.gfx.anim_key()) } else { self.gfx.anim_key() };
+                key != Some(g.key.as_str())
+            }
+            _ => false,
+        };
+        let same = !lost && matches!((&self.gif, &want), (Some(g), Some(((key, ..), quick))) if g.key == *key && g.quick == *quick);
         if same {
             self.resume_gif();
             return;
@@ -45,9 +62,9 @@ impl App {
         }
         self.stop_gif();
         WANTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if let Some((key, path, px)) = want {
+        if let Some(((key, path, px), quick)) = want {
             spawn_decode(self.hwnd, key.clone(), path, px);
-            self.gif = Some(GifPlay { key, delays: Vec::new(), at: 0, ticking: false });
+            self.gif = Some(GifPlay { key, quick, delays: Vec::new(), at: 0, ticking: false });
         }
     }
 
@@ -61,11 +78,13 @@ impl App {
     }
 
     fn stop_gif(&mut self) {
-        if self.gif.take().is_some() {
+        if let Some(g) = self.gif.take() {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_GIF);
             }
-            self.gfx.clear_anim();
+            if let Some(gfx) = self.anim_gfx(g.quick) {
+                gfx.clear_anim();
+            }
         }
     }
 
@@ -84,7 +103,11 @@ impl App {
         g.at = (g.at + 1) % g.delays.len();
         g.ticking = true;
         unsafe { SetTimer(Some(hwnd), TIMER_GIF, g.delays[g.at], None) };
-        self.invalidate();
+        if g.quick {
+            self.invalidate_quick();
+        } else {
+            self.invalidate();
+        }
     }
 
     /// 뒤에서 읽은 프레임: 지금 보이는 gif의 것이면 올리고 움직이기 시작한다. 움직이지 않는 gif면 첫 장(썸네일) 그대로
@@ -93,7 +116,8 @@ impl App {
             return;
         }
         let Some((frames, delays)) = frames else { return };
-        if !self.gfx.set_anim(key, &frames) {
+        let quick = self.gif.as_ref().is_some_and(|g| g.quick);
+        if !self.anim_gfx(quick).is_some_and(|gfx| gfx.set_anim(key, &frames)) {
             // 그리기 판이 없어 올리지 못했다 (트레이로 숨으며 놓았거나 장치를 잃었다): 기다리던 것을 지워,
             // 다시 그릴 때 sync_gif가 같은 gif를 새로 읽게 한다 (남겨 두면 같은 gif로 보고 첫 장에 멈춰 있었다)
             self.gif = None;
@@ -104,7 +128,11 @@ impl App {
             g.at = 0;
         }
         self.resume_gif();
-        self.invalidate();
+        if quick {
+            self.invalidate_quick();
+        } else {
+            self.invalidate();
+        }
     }
 
     /// 움직이는 중인 gif: (썸네일 키, 지금 프레임 번호)

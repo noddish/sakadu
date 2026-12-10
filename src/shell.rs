@@ -132,6 +132,25 @@ pub const MENU_CUSTOM: u32 = 0x7000;
 const MENU_NATIVE: u32 = 0x7F00;
 /// 하위 메뉴를 몇 겹까지 읽을지
 const MENU_DEPTH: u32 = 4;
+const MORE_LABEL: &str = "더 보기";
+/// '더 보기'를 여는 글자. 맨 위에 남기는 탐색기 줄(core_group)의 글자(O·H·W·T·C·P·A·D·M·R), 사카두 줄의 글자(B·F·S·U)와 겹치지 않는 것
+const MORE_KEY: char = 'V';
+/// 맨 위 줄의 묶음: 사카두가 넣은 줄, 새 폴더 (나머지는 core_group)
+const GROUP_CUSTOM: u8 = 0;
+const GROUP_OPEN: u8 = 1;
+
+/// 맨 위에 남기는 탐색기 줄의 동사와 그 묶음(묶음이 바뀌는 곳에 구분선): 열기·연결 프로그램·새로 만들기,
+/// 잘라내기·복사·붙여넣기·경로로 복사, 삭제·이름 바꾸기, 속성.
+/// 나머지 줄(다른 프로그램이 넣은 줄, 보내기, 공유 등)은 '더 보기'로 묶는다 (group_lines)
+fn core_group(verb: &str) -> Option<u8> {
+    match verb {
+        "open" | "openas" | "new" | "newfolder" => Some(GROUP_OPEN),
+        "cut" | "copy" | "paste" | "copyaspath" => Some(2),
+        "delete" | "rename" => Some(3),
+        "properties" => Some(4),
+        _ => None,
+    }
+}
 const CMIC_MASK_UNICODE: u32 = 0x0000_4000;
 
 thread_local! {
@@ -165,9 +184,24 @@ pub fn forward_menu_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     })
 }
 
+/// 사카두가 탐색기 메뉴 맨 위에 넣는 줄
+pub enum Custom<'a> {
+    Item(u32, &'a str),
+    /// 하위 메뉴 (번호, 이름, 줄). 번호는 맨 위에 남길 줄인지 알아보는 데만 쓴다 (고르는 것은 안의 줄이다)
+    Sub(u32, &'a str, Vec<CustomLine<'a>>),
+}
+
+/// 사카두가 넣는 하위 메뉴의 줄: (번호, 이름, 체크) 또는 구분선
+pub enum CustomLine<'a> {
+    Item(u32, &'a str, bool),
+    Sep,
+}
+
 pub struct Picked {
     pub id: u32,
     pub verb: String,
+    /// 고른 줄의 글 (밑줄 글자·단축키를 뺀 것)
+    pub label: String,
 }
 
 pub struct ShellMenu {
@@ -178,10 +212,12 @@ pub struct ShellMenu {
     icons: Vec<crate::popup::Icon>,
     /// 아직 채우지 않은 하위 메뉴: (entries에서의 자리, Windows 하위 메뉴, 위 메뉴에서의 순번, 깊이). 열 때 채운다
     subs: Vec<(Vec<usize>, HMENU, u32, u32)>,
+    /// 사카두가 넣은 하위 메뉴의 번호 (맨 위에 남긴다)
+    custom_subs: Vec<u32>,
 }
 
 impl ShellMenu {
-    pub fn new(cm: IContextMenu, extended: bool, custom: &[(u32, &str)]) -> Result<ShellMenu> {
+    pub fn new(cm: IContextMenu, extended: bool, custom: &[Custom]) -> Result<ShellMenu> {
         unsafe {
             let menu = CreatePopupMenu()?;
             let mut flags = CMF_NORMAL | CMF_CANRENAME;
@@ -193,28 +229,81 @@ impl ShellMenu {
                 let _ = DestroyMenu(menu);
                 return Err(hr.into());
             }
-            for (i, (id, label)) in custom.iter().enumerate() {
-                let _ = InsertMenuW(menu, i as u32, MF_BYPOSITION | MF_STRING, *id as usize, &HSTRING::from(*label));
+            let mut custom_subs = Vec::new();
+            for (i, c) in custom.iter().enumerate() {
+                match c {
+                    Custom::Item(id, label) => {
+                        let _ = InsertMenuW(menu, i as u32, MF_BYPOSITION | MF_STRING, *id as usize, &HSTRING::from(*label));
+                    }
+                    Custom::Sub(id, label, lines) => {
+                        // 진짜 하위 메뉴로 넣는다: 사카두 모양 메뉴도 'Windows 메뉴로 보기'도 같은 줄과 체크를 보인다.
+                        // 번호를 따로 준다 (MF_POPUP으로 넣으면 번호 자리에 메뉴 핸들이 들어간다). 메뉴를 없앨 때 함께 없어진다
+                        let Ok(sub) = CreatePopupMenu() else { continue };
+                        for line in lines {
+                            let _ = match line {
+                                CustomLine::Item(id, label, on) => AppendMenuW(sub, MF_STRING | if *on { MF_CHECKED } else { MF_UNCHECKED }, *id as usize, &HSTRING::from(*label)),
+                                CustomLine::Sep => AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null()),
+                            };
+                        }
+                        let mut text = wide(label);
+                        let info = MENUITEMINFOW {
+                            cbSize: size_of::<MENUITEMINFOW>() as u32,
+                            fMask: MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+                            wID: *id,
+                            hSubMenu: sub,
+                            dwTypeData: PWSTR(text.as_mut_ptr()),
+                            ..Default::default()
+                        };
+                        if InsertMenuItemW(menu, i as u32, true, &info).is_ok() {
+                            custom_subs.push(*id);
+                        } else {
+                            let _ = DestroyMenu(sub);
+                        }
+                    }
+                }
             }
             if !custom.is_empty() {
                 let _ = InsertMenuW(menu, custom.len() as u32, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
             }
-            Ok(ShellMenu { cm, menu, entries: Vec::new(), icons: Vec::new(), subs: Vec::new() })
+            Ok(ShellMenu { cm, menu, entries: Vec::new(), icons: Vec::new(), subs: Vec::new(), custom_subs })
         }
     }
 
     /// 사카두 모양으로 띄울 맨 위 줄을 읽는다 (띄울 메뉴만: 오른쪽 단추를 누를 때 미리). 하위 메뉴(보내기, 연결 프로그램 등)는
     /// 채우는 데 셸 확장을 불러 오래 걸리므로(파일 하나에 10~270ms) 빈 채로 두고, 열 때 채운다 (fill_sub).
-    /// 맨 아래에는 Windows 메뉴를 그대로 띄우는 줄: 어떤 프로그램의 줄이 사카두 모양으로 다 나오지 않아도 쓸 수 있게
+    /// 맨 위에는 사카두가 넣은 줄과 늘 쓰는 줄(core_group)만 두고, 나머지는 '더 보기' 하위 메뉴로 묶는다.
+    /// 그 맨 아래에는 Windows 메뉴를 그대로 띄우는 줄: 어떤 프로그램의 줄이 사카두 모양으로 다 나오지 않아도 쓸 수 있게
     pub fn read_lines(&mut self) {
+        use crate::popup::Entry;
         if !self.entries.is_empty() {
             return;
         }
         self.icons.clear();
         self.subs.clear();
-        let mut entries = read_menu(self.menu, 0, &[], &mut self.icons, &mut self.subs);
-        entries.push(crate::popup::Entry::Sep);
-        entries.push(crate::popup::Entry::item(MENU_NATIVE, "Windows 메뉴로 보기"));
+        let entries = read_menu(self.menu, 0, &[], &mut self.icons, &mut self.subs);
+        let mut new_folder = false;
+        let core: Vec<Option<u8>> = entries
+            .iter()
+            .enumerate()
+            .map(|(k, e)| match e {
+                Entry::Item(id, _) if *id >= MENU_CUSTOM => Some(GROUP_CUSTOM),
+                Entry::Item(id, l) => {
+                    let verb = self.verb(*id - MENU_FIRST);
+                    // '새 폴더'는 여러 프로그램이 넣는다: 맨 위에는 하나만
+                    if is_new_folder(&verb, &l.label) { (!std::mem::replace(&mut new_folder, true)).then_some(GROUP_OPEN) } else { core_group(&verb) }
+                }
+                // 하위 메뉴 줄의 명령 번호는 탐색기 메뉴에서 다시 읽는다 (subs에 적힌 순번으로)
+                Entry::Sub(..) => self.subs.iter().find(|s| s.0 == [k]).and_then(|s| if self.custom_subs.contains(&self.id_at(s.2)) { Some(GROUP_CUSTOM) } else { core_group(&self.verb_at(s.2)) }),
+                Entry::Sep => None,
+            })
+            .collect();
+        let (entries, moved) = group_lines(entries, &core, Entry::item(MENU_NATIVE, "Windows 메뉴로 보기"));
+        // 아직 채우지 않은 하위 메뉴의 자리도 옮긴 곳으로
+        for s in &mut self.subs {
+            if let Some(to) = s.0.first().and_then(|k| moved.get(*k)) {
+                s.0.splice(0..1, to.iter().copied());
+            }
+        }
         self.entries = entries;
     }
 
@@ -232,7 +321,11 @@ impl ShellMenu {
             return None;
         }
         let verb = if cmd >= MENU_CUSTOM { String::new() } else { self.verb(cmd - MENU_FIRST) };
-        Some(Picked { id: cmd, verb })
+        // 하위 메뉴 안의 줄도 명령 번호로 찾는다
+        let mut buf = [0u16; 256];
+        let n = unsafe { GetMenuStringW(self.menu, cmd, Some(&mut buf), MF_BYCOMMAND) }.max(0) as usize;
+        let label = crate::popup::plain(&String::from_utf16_lossy(&buf[..n.min(buf.len())]));
+        Some(Picked { id: cmd, verb, label })
     }
 
     /// 아직 채우지 않은 하위 메뉴를 모두 채운다 (예열: 하위 메뉴의 셸 확장까지 미리 불러 둔다)
@@ -294,6 +387,18 @@ impl ShellMenu {
         if ok.is_ok() { util::from_wide(&buf).to_lowercase() } else { String::new() }
     }
 
+    /// 탐색기 메뉴 맨 위의 index번째 줄(하위 메뉴 줄 포함)의 명령 번호 (읽지 못하면 0)
+    fn id_at(&self, index: u32) -> u32 {
+        let mut info = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID, ..Default::default() };
+        if unsafe { GetMenuItemInfoW(self.menu, index, true, &mut info) }.is_ok() { info.wID } else { 0 }
+    }
+
+    /// 탐색기 메뉴 맨 위의 index번째 줄(하위 메뉴 줄 포함)의 동사 이름
+    fn verb_at(&self, index: u32) -> String {
+        let id = self.id_at(index);
+        if (MENU_FIRST..=MENU_LAST).contains(&id) { self.verb(id - MENU_FIRST) } else { String::new() }
+    }
+
     pub fn invoke(&self, hwnd: HWND, id: u32, pt: Option<POINT>, dir: Option<&str>) -> Result<()> {
         invoke(&self.cm, hwnd, Verb::Id(id - MENU_FIRST), pt, dir)
     }
@@ -309,6 +414,71 @@ impl Drop for ShellMenu {
             let _ = DestroyMenu(self.menu);
         }
     }
+}
+
+/// 새 폴더를 만드는 줄인가: Windows의 새로 만들기 > 폴더(동사 NewFolder), 또는 다른 프로그램이 넣은
+/// 이름이 꼭 '새 폴더'·'New folder'인 줄 (반디집은 동사 이름이 없거나 Windows 11 메뉴 확장의 GUID다)
+pub fn is_new_folder(verb: &str, label: &str) -> bool {
+    verb == "newfolder" || label.trim() == "새 폴더" || label.trim().eq_ignore_ascii_case("new folder")
+}
+
+/// 맨 위 줄을 둘로 나눈다: core에 묶음 번호가 있는 줄은 맨 위에, 나머지는 '더 보기' 하위 메뉴로. 순서는 탐색기 메뉴 그대로다.
+/// 맨 위의 구분선은 탐색기 것을 버리고 묶음이 바뀌는 곳에만 둔다 (줄이 빠진 자리마다 구분선이 남지 않게).
+/// '더 보기' 안은 탐색기 구분선을 그대로 쓰되 맨 앞·맨 뒤·겹친 것을 정리한다.
+/// tail(Windows 메뉴로 보기)은 '더 보기'의 맨 아래에, 묶을 줄이 없으면 맨 위의 맨 아래에 둔다.
+/// 돌려주는 것: 새 줄 목록, 그리고 원래 자리마다 옮겨 간 자리 (맨 위면 [k], '더 보기' 안이면 [더 보기 자리, k]. 구분선은 빈 것)
+fn group_lines(entries: Vec<crate::popup::Entry>, core: &[Option<u8>], tail: crate::popup::Entry) -> (Vec<crate::popup::Entry>, Vec<Vec<usize>>) {
+    use crate::popup::Entry;
+    let n = entries.len();
+    // usize::MAX: 새로 넣은 구분선 (원래 자리가 없다)
+    let mut top: Vec<(usize, Entry)> = Vec::new();
+    let mut more: Vec<(usize, Entry)> = Vec::new();
+    let mut last_group = None;
+    for (k, e) in entries.into_iter().enumerate() {
+        match (e, core.get(k).copied().flatten()) {
+            (Entry::Sep, _) => more.push((k, Entry::Sep)),
+            (e, Some(group)) => {
+                if last_group.is_some_and(|g| g != group) {
+                    top.push((usize::MAX, Entry::Sep));
+                }
+                last_group = Some(group);
+                top.push((k, e));
+            }
+            (e, None) => more.push((k, e)),
+        }
+    }
+    more.dedup_by(|b, a| matches!((&a.1, &b.1), (Entry::Sep, Entry::Sep)));
+    if matches!(more.first(), Some((_, Entry::Sep))) {
+        more.remove(0);
+    }
+    if matches!(more.last(), Some((_, Entry::Sep))) {
+        more.pop();
+    }
+    let mut moved = vec![Vec::new(); n];
+    for (at, (k, e)) in top.iter().enumerate() {
+        if !matches!(e, Entry::Sep) {
+            moved[*k] = vec![at];
+        }
+    }
+    let mut out: Vec<Entry> = top.into_iter().map(|(_, e)| e).collect();
+    let at_more = out.len() + if out.is_empty() { 0 } else { 1 };
+    for (at, (k, e)) in more.iter().enumerate() {
+        if !matches!(e, Entry::Sep) {
+            moved[*k] = vec![at_more, at];
+        }
+    }
+    let mut more: Vec<Entry> = more.into_iter().map(|(_, e)| e).collect();
+    if !out.is_empty() {
+        out.push(Entry::Sep);
+    }
+    if more.is_empty() {
+        out.push(tail);
+    } else {
+        more.push(Entry::Sep);
+        more.push(tail);
+        out.push(Entry::sub(&format!("{MORE_LABEL}(&{MORE_KEY})"), more));
+    }
+    (out, moved)
 }
 
 /// 탐색기 메뉴(HMENU)의 줄을 사카두 메뉴 줄로 읽는다: 글(밑줄 글자·단축키는 뺀다), 체크, 쓸 수 없음, 아이콘, 하위 메뉴.
@@ -340,11 +510,13 @@ fn read_menu(menu: HMENU, depth: u32, at: &[usize], icons: &mut Vec<crate::popup
         if info.cch > 1 && unsafe { GetMenuItemInfoW(menu, i, true, &mut info) }.is_err() {
             continue;
         }
-        let label = crate::popup::plain(&util::from_wide(&buf));
+        let raw = util::from_wide(&buf);
+        let label = crate::popup::plain(&raw);
         if label.trim().is_empty() {
             continue;
         }
-        let mut line = MenuLine::new(label);
+        // 그 줄을 고르는 글자는 탐색기 메뉴가 정한 것을 그대로 쓴다 ("복사(&C)"의 C)
+        let mut line = MenuLine::new(label).key(crate::popup::key_of(&raw));
         line.checked = info.fState.0 & MFS_CHECKED.0 != 0;
         line.disabled = info.fState.0 & MFS_DISABLED.0 != 0;
         if let Some(icon) = bitmap_icon(info.hbmpItem) {
@@ -684,14 +856,21 @@ pub fn system_imagelist() -> HIMAGELIST {
 
 /// "내 PC": 주요 사용자 폴더 + 드라이브. 네트워크·광학 드라이브 때문에 느릴 수 있어 백그라운드에서 호출한다
 pub fn list_computer() -> Vec<Entry> {
+    let mut out: Vec<Entry> = known_places().into_iter().map(|(_, e)| e).collect();
+    out.extend(list_drives());
+    out
+}
+
+/// 내 PC의 주요 사용자 폴더와 그 설정 이름 (session의 places 값). 없는 폴더는 빠진다
+pub fn known_places() -> Vec<(&'static str, Entry)> {
     let mut out = Vec::new();
-    for id in [
-        FOLDERID_Desktop,
-        FOLDERID_Downloads,
-        FOLDERID_Documents,
-        FOLDERID_Pictures,
-        FOLDERID_Music,
-        FOLDERID_Videos,
+    for (key, id) in [
+        ("desktop", FOLDERID_Desktop),
+        ("downloads", FOLDERID_Downloads),
+        ("documents", FOLDERID_Documents),
+        ("pictures", FOLDERID_Pictures),
+        ("music", FOLDERID_Music),
+        ("videos", FOLDERID_Videos),
     ] {
         if let Some(path) = known_folder(&id) {
             let (name, icon) = display_info(&path);
@@ -699,10 +878,9 @@ pub fn list_computer() -> Vec<Entry> {
             e.attrs = ATTR_DIR;
             e.icon = icon;
             e.target = Some(path.into());
-            out.push(e);
+            out.push((key, e));
         }
     }
-    out.extend(list_drives());
     out
 }
 
@@ -754,6 +932,8 @@ pub struct OpReport {
     pub cut: Option<CutLeft>,
     /// 내용이 바뀌었을 폴더들 (원래 자리와 놓은 자리). 창은 이 폴더를 보이는 칸을 바로 다시 읽는다
     pub dirs: Vec<String>,
+    /// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 되돌리기로 옮긴 것도 넣는다 (맨 위 고정이 따라간다)
+    pub moved: Vec<(String, String)>,
     /// 창이 이 알림을 처리할 때까지 작업 중으로 센다. 그 전에 끝나면 되돌리기 기록·잘라내기 뒤처리를 잃는다
     _running: Option<RunningOp>,
 }
@@ -804,7 +984,9 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         // 취소나 실패는 셸이 직접 안내 창을 띄우므로 여기서는 결과만 모은다
         let done = match &op {
             FileOp::Undo(u) => {
-                report.undone = Some(run_undo(owner.get(), u));
+                let mut undone = run_undo(owner.get(), u);
+                report.moved = std::mem::take(&mut undone.moved);
+                report.undone = Some(undone);
                 Vec::new()
             }
             _ => run_file_op(owner.get(), &op).unwrap_or_else(|e| {
@@ -813,6 +995,7 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
             }),
         };
         report.dirs = op_dirs(&op, &done);
+        report.moved.extend(crate::undo::moves(&done));
         report.undo = Undo::from_done(&done, crate::undo::stamp);
         report.cut = cut.map(|(seq, clip, id)| CutLeft { seq, left: crate::undo::not_moved(&clip, &done), clip, id });
         post_box(owner.get(), crate::WM_APP_FILEOP, Box::new(report));
@@ -874,6 +1057,7 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
         },
     };
     out.done = handled.len();
+    out.moved = todo.moves_back(&handled);
     // 휴지통을 비워 사라진 항목은 다시 시도할 기록으로 남기지 않는다. 남기면 Ctrl+Z가 그것만 되풀이해
     // 그보다 앞선 작업(예: 그 전에 한 이름 바꾸기)을 되돌릴 수 없게 된다
     out.retry = todo.left_after(&[handled, gone].concat());
@@ -1438,8 +1622,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 사카두가 넣은 하위 메뉴(정렬 기준)는 빈 곳 메뉴의 맨 위에 남고, 열면 넣은 줄·구분선·체크가 그대로 읽힌다
+    #[test]
+    fn a_custom_submenu_stays_on_top_with_its_checks() {
+        use crate::popup::Entry;
+        let _com = ComInit::sta();
+        let dir = std::env::temp_dir().join(format!("sakadu-shellmenu-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cm = background_menu(HWND::default(), &dir.to_string_lossy()).unwrap();
+        let lines = vec![
+            CustomLine::Item(MENU_CUSTOM + 0x10, "이름", false),
+            CustomLine::Item(MENU_CUSTOM + 0x11, "수정한 날짜", true),
+            CustomLine::Sep,
+            CustomLine::Item(MENU_CUSTOM + 0x20, "오름차순", true),
+        ];
+        let mut menu = ShellMenu::new(cm, false, &[Custom::Item(MENU_CUSTOM + 1, "추가"), Custom::Sub(MENU_CUSTOM + 2, "정렬 기준", lines)]).unwrap();
+        menu.read_lines();
+        assert!(matches!(&menu.entries[0], Entry::Item(id, l) if *id == MENU_CUSTOM + 1 && l.label == "추가"));
+        assert!(matches!(&menu.entries[1], Entry::Sub(l, items) if l.label == "정렬 기준" && items.is_empty()), "the submenu is next to the custom line, not under 'more'");
+        menu.fill_all();
+        let Entry::Sub(_, items) = &menu.entries[1] else { panic!() };
+        let read: Vec<(u32, &str, bool)> = items
+            .iter()
+            .map(|e| match e {
+                Entry::Item(id, l) => (*id, l.label.as_str(), l.checked),
+                _ => (0, "", false),
+            })
+            .collect();
+        assert_eq!(read, [(MENU_CUSTOM + 0x10, "이름", false), (MENU_CUSTOM + 0x11, "수정한 날짜", true), (0, "", false), (MENU_CUSTOM + 0x20, "오름차순", true)]);
+        drop(menu);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 임시 파일의 탐색기 메뉴를 창 없이 만들어 사카두 메뉴 줄로 읽는다: 이름이 있는 줄들, 사카두가 넣은 줄이 맨 위,
-    /// 맨 아래는 'Windows 메뉴로 보기'. 고를 수 있는 줄의 번호는 탐색기 메뉴의 번호 범위 안이다
+    /// 맨 아래는 나머지 줄을 묶은 '더 보기'이고 그 맨 아래가 'Windows 메뉴로 보기'. 맨 위는 열 줄 안팎이다.
+    /// 고를 수 있는 줄의 번호는 탐색기 메뉴의 번호 범위 안이다
     #[test]
     fn explorer_menus_are_read_into_sakadu_menu_lines() {
         use crate::popup::Entry;
@@ -1451,7 +1669,7 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let path = file.to_string_lossy().into_owned();
         let cm: IContextMenu = ui_object(HWND::default(), std::slice::from_ref(&path)).unwrap();
-        let mut menu = ShellMenu::new(cm, false, &[(MENU_CUSTOM + 1, "즐겨찾기에 추가")]).unwrap();
+        let mut menu = ShellMenu::new(cm, false, &[Custom::Item(MENU_CUSTOM + 1, "모든 공간에 추가")]).unwrap();
         assert!(menu.entries.is_empty(), "lines are read only for menus that are shown");
         menu.read_lines();
         let labels: Vec<&str> = menu
@@ -1462,9 +1680,24 @@ mod tests {
                 Entry::Sep => None,
             })
             .collect();
-        assert!(labels.len() >= 4, "{labels:?}");
-        assert_eq!(labels.first(), Some(&"즐겨찾기에 추가"));
-        assert_eq!(labels.last(), Some(&"Windows 메뉴로 보기"));
+        assert!((4..=12).contains(&labels.len()), "{labels:?}");
+        assert_eq!(labels.first(), Some(&"모든 공간에 추가"));
+        assert_eq!(labels.last(), Some(&MORE_LABEL));
+        // 맨 위에 남는 줄은 동사 이름으로 본다 (줄의 글은 Windows 표시 언어에 따라 다르다)
+        let verbs: Vec<String> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(id, _) if (MENU_FIRST..=MENU_LAST).contains(id) => Some(menu.verb(*id - MENU_FIRST)),
+                _ => None,
+            })
+            .collect();
+        for v in ["cut", "copy", "delete", "rename", "properties"] {
+            assert!(verbs.iter().any(|x| x == v), "{v} stays on top: {verbs:?} {labels:?}");
+        }
+        let Some(Entry::Sub(_, more)) = menu.entries.last() else { panic!("the last line is the 'more' submenu") };
+        assert!(matches!(more.last(), Some(Entry::Item(MENU_NATIVE, l)) if l.label == "Windows 메뉴로 보기"));
+        assert!(more.len() >= 3, "the other explorer lines are under 'more'");
         assert!(labels.iter().all(|l| !l.trim().is_empty() && !l.contains('&') && !l.contains('\t')), "{labels:?}");
         fn ids(entries: &[Entry], out: &mut Vec<u32>) {
             for e in entries {
@@ -1476,7 +1709,17 @@ mod tests {
             }
         }
         // 하위 메뉴는 빈 채로 읽고, 채운 뒤에도 줄 번호와 그림 번호가 맞다
-        assert!(menu.entries.iter().all(|e| !matches!(e, Entry::Sub(_, items) if !items.is_empty())), "submenus are left empty until opened");
+        fn empty_subs(entries: &[Entry]) -> bool {
+            entries.iter().all(|e| match e {
+                Entry::Sub(l, items) if l.label == MORE_LABEL => empty_subs(items),
+                Entry::Sub(_, items) => items.is_empty(),
+                _ => true,
+            })
+        }
+        assert!(empty_subs(&menu.entries), "submenus are left empty until opened");
+        // 채울 하위 메뉴의 자리는 묶은 뒤의 자리다
+        let subs: Vec<Vec<usize>> = menu.subs.iter().map(|s| s.0.clone()).collect();
+        assert!(!subs.is_empty() && subs.iter().all(|p| sub_at(&mut menu.entries, p).is_some()), "{subs:?}");
         let top_icons = menu.icons.len();
         menu.fill_all();
         assert!(menu.subs.is_empty());
@@ -1501,6 +1744,64 @@ mod tests {
         assert!(all.iter().all(|id| (MENU_FIRST..=MENU_LAST).contains(id) || *id >= MENU_CUSTOM), "{all:?}");
         drop(menu);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 맨 위에는 core인 줄만 남고 나머지는 순서대로 '더 보기' 안으로 간다. 맨 위의 구분선은 묶음이 바뀌는 곳에만 있고,
+    /// 옮겨 간 자리(하위 메뉴를 채울 때 쓴다)가 새 줄 목록과 맞는다. 묶을 줄이 없으면 '더 보기'를 만들지 않는다
+    #[test]
+    fn other_lines_are_grouped_under_more() {
+        use crate::popup::Entry;
+        let label = |e: &Entry| match e {
+            Entry::Item(_, l) | Entry::Sub(l, _) => l.label.clone(),
+            Entry::Sep => "-".to_string(),
+        };
+        let labels = |v: &[Entry]| v.iter().map(label).collect::<Vec<_>>().join(" ");
+        let tail = || Entry::item(MENU_NATIVE, "W");
+        // 0 추가 | 1 - | 2 열기 | 3 반디집(하위) | 4 압축 | 5 - | 6 경로 복사 | 7 - | 8 보내기(하위) | 9 - | 10 잘라내기 | 11 복사 | 12 - | 13 속성
+        let lines = vec![
+            Entry::item(MENU_CUSTOM + 1, "추가"),
+            Entry::Sep,
+            Entry::item(1, "열기"),
+            Entry::sub("반디집", Vec::new()),
+            Entry::item(2, "압축"),
+            Entry::Sep,
+            Entry::item(5, "경로"),
+            Entry::Sep,
+            Entry::sub("보내기", Vec::new()),
+            Entry::Sep,
+            Entry::item(6, "잘라내기"),
+            Entry::item(3, "복사"),
+            Entry::Sep,
+            Entry::item(4, "속성"),
+        ];
+        let core = [Some(0), None, Some(1), None, None, None, Some(2), None, None, None, Some(2), Some(2), None, Some(4)];
+        let (out, moved) = group_lines(lines.clone(), &core, tail());
+        // 경로·잘라내기·복사는 탐색기 메뉴에서 구분선으로 떨어져 있어도 같은 묶음이라 붙는다
+        assert_eq!(labels(&out), "추가 - 열기 - 경로 잘라내기 복사 - 속성 - 더 보기");
+        let Some(Entry::Sub(_, more)) = out.last() else { panic!() };
+        assert_eq!(labels(more), "반디집 압축 - 보내기 - W");
+        for (k, e) in lines.iter().enumerate() {
+            let got = match moved[k].as_slice() {
+                [] => None,
+                [a] => Some(label(&out[*a])),
+                [a, b] => match &out[*a] {
+                    Entry::Sub(_, items) => Some(label(&items[*b])),
+                    _ => panic!(),
+                },
+                _ => panic!(),
+            };
+            assert_eq!(got, (!matches!(e, Entry::Sep)).then(|| label(e)), "line {k}");
+        }
+        assert_eq!(moved[8], [10, 3], "the unfilled submenu is found at its new place");
+
+        // 묶을 줄이 없으면 그대로, 맨 아래에 Windows 메뉴 줄
+        let (out, moved) = group_lines(vec![Entry::item(1, "열기"), Entry::Sep, Entry::item(4, "속성")], &[Some(1), None, Some(4)], tail());
+        assert_eq!(labels(&out), "열기 - 속성 - W");
+        assert_eq!(moved, [vec![0], vec![], vec![2]]);
+        // 맨 위에 남는 줄이 없어도 '더 보기'는 열린다
+        let (out, moved) = group_lines(vec![Entry::item(2, "압축")], &[None], tail());
+        assert_eq!(labels(&out), "더 보기");
+        assert_eq!(moved, [vec![0, 0]]);
     }
 
     /// 작업이 끝나면 다시 읽을 폴더: 고른 항목의 폴더와 놓은 폴더, 셸이 알려 온 결과의 폴더. 대소문자만 다른 경로는 하나로

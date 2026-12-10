@@ -4,6 +4,8 @@ use super::*;
 
 /// 도구 막대의 검색 입력 칸이 넉넉할 때의 폭
 const SEARCH_FIELD_W: f32 = 240.0;
+/// 칩 줄 돋보기(이 폴더에서 찾기)의 폭 (높이는 탭 칩과 같다)
+const FIND_W: f32 = 28.0;
 
 impl App {
     // ---------- 레이아웃 ----------
@@ -20,15 +22,17 @@ impl App {
     /// 도구 막대에 둘 것과 양 끝: 첫 칸의 왼쪽 가장자리부터 창 단추 앞까지 (맥과 같다).
     /// 레일과 고정한 패널 위는 비워 둔다 (앱 아이콘만 있고 나머지는 창을 끄는 자리)
     pub(super) fn toolbar_spec(&self) -> ToolbarSpec {
-        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다
-        self.toolbar_spec_at(self.panes_left().max(BAR_W + MARGIN))
+        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다. 드롭박스형의 접힌 단추가 있으면 그 오른쪽부터
+        let left = self.panes_left().max(BAR_W + MARGIN);
+        self.toolbar_spec_at(self.drop_toolbar_left().map_or(left, |l| left.max(l)))
     }
 
     /// 왼쪽 끝을 left로 놓았을 때의 도구 막대 (패널 너비를 정할 때는 패널 자리를 모르는 채로 필요한 폭만 묻는다)
     pub(super) fn toolbar_spec_at(&self, left: f32) -> ToolbarSpec {
         // 검색이 열려 있으면 돋보기 자리가 입력 칸으로 늘어난다
         let search_w = if self.pal_shown() { SEARCH_FIELD_W } else { 0.0 };
-        ToolbarSpec { left, right: self.caption_left() - 8.0, up: true, hidden: true, preview: true, search: true, search_w }
+        // 자동 미리 보기 단추는 두지 않는다: 미리 보기는 Space(훑어보기), 자동 카드는 설정에서 켠다
+        ToolbarSpec { left, right: self.caption_left() - 8.0, up: true, new_folder: true, hidden: true, preview: false, search: true, search_w }
     }
 
     pub(super) fn toolbar(&self) -> ToolbarGeom {
@@ -74,9 +78,27 @@ impl App {
         }
     }
 
+    /// 칸 p에 필터 칩이 보이는지: 필터 글자가 있거나, 돋보기로 빈 칩을 열어 둔 지금 칸 (연 그 탭·그 위치에서만.
+    /// 다른 폴더로 가거나 탭·칸을 바꾸면 저절로 닫힌다)
+    pub(super) fn filter_shown(&self, p: usize) -> bool {
+        let tab = self.panes[p].tab();
+        !tab.filter.is_empty() || (p == self.active && self.find_open.as_ref().is_some_and(|(q, id, loc)| *q == p && *id == tab.id && *loc == tab.loc))
+    }
+
+    /// 칩 줄의 돋보기 (이 폴더에서 찾기): 항목 수 글자 바로 왼쪽. 필터 칩이 보이거나, 칸이 좁아
+    /// 탭 칩 하나와 새 탭(+) 자리가 남지 않으면 없다 (글자를 치면 바로 걸러지는 것은 그대로)
+    pub(super) fn find_button_rect(&self, p: usize, g: &PaneGeom) -> Option<R> {
+        if self.filter_shown(p) {
+            return None;
+        }
+        let count = self.head_right_rect(p, g);
+        let r = R::new(count.l - SP_XS - FIND_W, g.head.t + SP_S, count.l - SP_XS, g.head.b - SP_S);
+        (r.l - SP_S >= g.head.l + SP_S + CHIP_MIN + 32.0).then_some(r)
+    }
+
     /// 칩 줄 오른쪽 자리의 폭: 필터 칩, 아니면 항목 수 글자 (너무 길면 칩에 자리를 남기고 줄인다)
     pub(super) fn head_right_w(&self, p: usize, g: &PaneGeom) -> f32 {
-        if !self.panes[p].tab().filter.is_empty() {
+        if self.filter_shown(p) {
             return filter_chip(g).w();
         }
         self.gfx.measure(&self.head_count_text(p), Font::Small).min(g.head.w() * 0.35)
@@ -102,7 +124,7 @@ impl App {
     }
 
     pub(super) fn head_right_rect(&self, p: usize, g: &PaneGeom) -> R {
-        if !self.panes[p].tab().filter.is_empty() {
+        if self.filter_shown(p) {
             return filter_chip(g);
         }
         let w = self.head_right_w(p, g);
@@ -122,7 +144,9 @@ impl App {
                 tab_natural_w(self.gfx.measure(&tab.loc.title(), Font::Normal), n)
             })
             .collect();
-        let strip = chip_strip(g, self.head_right_w(p, g));
+        // 돋보기가 있으면 그 자리도 남긴다
+        let find = self.find_button_rect(p, g).map_or(0.0, |r| r.w() + SP_XS);
+        let strip = chip_strip(g, self.head_right_w(p, g) + find);
         let trs = tab_rects(strip, &natural, pane.active);
         let add = add_rect(strip, &trs);
         (trs, add)
@@ -157,6 +181,10 @@ impl App {
 
     /// card가 false면 미리 보기 카드는 없는 것으로 보고 그 아래 것을 찾는다 (두 번 클릭의 둘째 누름: messages.rs press)
     pub(super) fn hit_with(&self, x: f32, y: f32, card: bool) -> Hit {
+        // 왼쪽 위 앱 아이콘 = 설정 단추. 설정 창이 열려 있어도 같은 자리에서 누른다 (닫힌다)
+        if self.on_settings_button(x, y) {
+            return Hit::SettingsButton;
+        }
         if self.settings.is_some() {
             return Hit::Set(self.settings_hit(x, y));
         }
@@ -210,8 +238,8 @@ impl App {
                 (m.fwd, Hit::Fwd(p)),
                 (m.up, Hit::Up(p)),
                 (m.layout, Hit::LayoutPick),
+                (m.new_folder, Hit::NewFolderButton),
                 (m.hidden, Hit::HiddenButton),
-                (m.preview, Hit::PreviewButton),
                 (m.search, Hit::SearchButton),
             ];
             return hits.into_iter().find(|(r, _)| r.contains(x, y)).map_or(Hit::None, |(_, h)| h);
@@ -245,13 +273,17 @@ impl App {
             if g.head.contains(x, y) {
                 // 오른쪽 자리(필터 칩·개수)는 탭 칩 위에 그려지므로 먼저 본다
                 let right = self.head_right_rect(p, &g);
-                if !tab.filter.is_empty() && right.contains(x, y) {
+                if self.filter_shown(p) && right.contains(x, y) {
                     if self.filter_parts(p, right).2.contains(x, y) {
                         return Hit::FilterClear(p);
                     }
                     return Hit::Pane(p);
                 }
-                if x >= right.l - 4.0 {
+                let find = self.find_button_rect(p, &g);
+                if find.is_some_and(|r| r.contains(x, y)) {
+                    return Hit::FindButton(p);
+                }
+                if x >= find.map_or(right.l, |r| r.l) - 4.0 {
                     return Hit::TabStrip(p);
                 }
                 let (trs, add) = self.chips(p, &g);
@@ -272,6 +304,9 @@ impl App {
             if tab.loc.dir().is_some() && self.edit_mode != EditMode::Address(p) && g.star.contains(x, y) {
                 return Hit::Star(p);
             }
+            if tab.loc.dir().is_some() && self.edit_mode != EditMode::Address(p) && g.copy.contains(x, y) {
+                return Hit::CopyPath(p);
+            }
             // 경로 줄의 보기 방식 단추 (시작 화면에는 없다)
             if !start && self.edit_mode != EditMode::Address(p) && g.view.contains(x, y) {
                 return Hit::View(p);
@@ -288,12 +323,12 @@ impl App {
             }
             if g.header.contains(x, y) {
                 if pane.view != ViewMode::Details {
-                    return match sort_chips(&self.gfx, g.header, pane.sort.key).into_iter().find(|(_, _, r)| r.contains(x, y)) {
-                        Some((key, _, _)) => Hit::Header(p, key),
+                    return match sort_chips(&self.gfx, g.header, pane.sort.key.column()).into_iter().find(|(_, _, r)| r.contains(x, y)) {
+                        Some((key, _, _)) => Hit::Header(p, pane.sort.key_at(key)),
                         None => Hit::Pane(p),
                     };
                 }
-                let cols = columns(g.list, self.cols(p));
+                let cols = self.dcols(p, g.list);
                 for (ci, c) in cols.resizable().iter().enumerate() {
                     if let Some((l, _)) = c {
                         if (x - l).abs() <= 4.0 {
@@ -310,10 +345,17 @@ impl App {
                 } else {
                     SortKey::Name
                 };
-                return Hit::Header(p, key);
+                return Hit::Header(p, pane.sort.key_at(key));
+            }
+            // 자세히 보기의 가로 막대: 목록 아래 여백. 가늘어서 위아래로 조금 넉넉히 잡는다
+            if let Some((track, thumb)) = self.hbar(p) {
+                let band = R::new(track.l, track.t - 4.0, track.r, track.b + 2.0);
+                if band.contains(x, y) {
+                    return if x >= thumb.l && x < thumb.r { Hit::HThumb(p) } else { Hit::HTrack(p) };
+                }
             }
             if g.list.contains(x, y) {
-                let grid = Grid::of(g.list, pane.view);
+                let grid = Sectioned::new(Grid::of(self.dlist(p, g.list), pane.view), tab.shown_sections());
                 if let Some((track, thumb)) = grid.bar(g.list, tab.view.len(), tab.scroll) {
                     if if grid.horiz { y >= track.t } else { x >= track.l } {
                         return if thumb.contains(x, y) { Hit::Thumb(p) } else { Hit::Track(p) };

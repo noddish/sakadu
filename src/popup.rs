@@ -8,7 +8,7 @@
 use crate::gfx::{Gfx, TextLook};
 use crate::theme::{Theme, colorref};
 use sakadu::draw::R;
-use sakadu::ui::menu::{MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
+use sakadu::ui::menu::{MENU_COLS_MAX_H, MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_key, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -19,7 +19,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Controls::HIMAGELIST;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    GetCapture, GetKeyState, MAPVK_VSC_TO_VK, MapVirtualKeyW, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -56,25 +57,43 @@ pub fn from_pairs(items: &[(u32, &str)]) -> Vec<Entry> {
     items.iter().map(|(id, l)| if *id == 0 { Entry::Sep } else { Entry::item(*id, l) }).collect()
 }
 
-/// Windows 메뉴 글을 메뉴 줄로: 탭 뒤는 오른쪽 끝의 흐린 글, 밑줄 글자 표시는 뺀다 (clean)
+/// Windows 메뉴 글을 메뉴 줄로: 탭 뒤는 오른쪽 끝의 흐린 글, 밑줄 글자 표시는 빼고(clean) "열기(&O)"처럼 괄호에 든 글자는
+/// 그 줄을 고르는 글자로 둔다. 괄호 없는 홑 &("R&D")는 글자로 치지 않는다: 사용자가 지은 이름(그룹, 글꼴)이 이 길로 온다
 fn line(label: &str) -> MenuLine {
-    match label.split_once('\t') {
-        Some((name, hint)) => MenuLine::new(clean(name)).hint(clean(hint)),
-        None => MenuLine::new(clean(label)),
-    }
+    let (name, hint) = label.split_once('\t').unwrap_or((label, ""));
+    let (name, key, _) = split_key(name);
+    MenuLine::new(name).hint(clean(hint)).key(key)
 }
 
-/// 메뉴 글의 밑줄 글자 표시를 뺀다: "열기(&O)"처럼 괄호에 든 것은 괄호째, 그 밖의 홑 &는 &만. &&는 &
-fn clean(s: &str) -> String {
+/// 메뉴 글에서 밑줄 글자 표시를 떼어 낸다: (표시를 뺀 글, 괄호에 든 글자 "열기(&O)"의 O, 괄호 없이 적힌 글자 "&Open"의 O).
+/// "열기(&O)"처럼 괄호에 든 것은 괄호째, 그 밖의 홑 &는 &만 뺀다. &&는 &. 글자는 영문 대문자나 숫자로만 받는다 (키 하나로 누를 수 있는 것)
+fn split_key(s: &str) -> (String, Option<char>, Option<char>) {
+    let usable = |c: char| Some(c.to_ascii_uppercase()).filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
     let mut s = s.replace("&&", "\u{1}");
+    let mut boxed = None;
     while let Some(i) = s.find("(&") {
         let mut rest = s[i + 2..].chars();
         match (rest.next(), rest.next()) {
-            (Some(c), Some(')')) => s.replace_range(i..i + 3 + c.len_utf8(), ""),
+            (Some(c), Some(')')) => {
+                boxed = boxed.or(usable(c));
+                s.replace_range(i..i + 3 + c.len_utf8(), "");
+            }
             _ => break,
         }
     }
-    s.replace('&', "").replace('\u{1}', "&").trim_end().to_string()
+    let inline = s.find('&').and_then(|i| s[i + 1..].chars().next()).and_then(usable);
+    (s.replace('&', "").replace('\u{1}', "&").trim_end().to_string(), boxed, inline)
+}
+
+/// 메뉴 글의 밑줄 글자 표시를 뺀다
+fn clean(s: &str) -> String {
+    split_key(s).0
+}
+
+/// 탐색기 메뉴 글에서 그 줄을 고르는 글자: "복사(&C)"의 C, "&Open"의 O (없으면 None). 탭 뒤(단축키)는 보지 않는다
+pub fn key_of(label: &str) -> Option<char> {
+    let (_, boxed, inline) = split_key(label.split_once('\t').map_or(label, |(name, _)| name));
+    boxed.or(inline)
 }
 
 /// 탐색기 메뉴 글: 탭 뒤(단축키)는 버리고 밑줄 글자 표시를 뺀다
@@ -308,7 +327,7 @@ pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, 
                 });
                 Step::Go
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN => with_open(|o| key(o, entries, fill, VIRTUAL_KEY(msg.wParam.0 as u16))).unwrap_or(Step::Done(0)),
+            WM_KEYDOWN | WM_SYSKEYDOWN => with_open(|o| key(o, entries, fill, pressed(msg.wParam, msg.lParam))).unwrap_or(Step::Done(0)),
             // 글자와 키 떼기는 메뉴가 삼킨다 (본 창에 가지 않게)
             WM_CHAR | WM_SYSCHAR | WM_KEYUP | WM_SYSKEYUP => Step::Go,
             _ => {
@@ -454,8 +473,26 @@ fn point(o: &mut Open, root: &mut [Entry], fill: &mut Fill, i: usize, j: usize, 
     }
 }
 
+/// 누른 키. 한글 입력 상태에서는 글자 키가 '입력기가 처리함'(VK_PROCESSKEY)으로 오므로 키 자리(스캔 코드)로 어느 키인지 다시 읽는다:
+/// 글자로 줄을 고르는 것이 한/영 상태와 상관없이 듣는다
+fn pressed(wp: WPARAM, lp: LPARAM) -> VIRTUAL_KEY {
+    let vk = VIRTUAL_KEY(wp.0 as u16);
+    if vk != VK_PROCESSKEY {
+        return vk;
+    }
+    let scan = ((lp.0 >> 16) & 0xFF) as u32;
+    VIRTUAL_KEY(unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK) } as u16)
+}
+
+/// 줄을 고르는 글자 키 (영문·숫자 키. Ctrl을 누른 채면 아니다)
+fn letter(vk: VIRTUAL_KEY) -> Option<char> {
+    let plain = matches!(vk.0, 0x30..=0x39 | 0x41..=0x5A) && unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0;
+    plain.then_some(vk.0 as u8 as char)
+}
+
 /// 키: ↑↓·Home·End(PgUp·PgDn) 줄 옮기기, →·Return 하위 메뉴 열기, ←·Esc 하위 메뉴 닫기(맨 위면 Esc로 끝),
-/// Return·스페이스 고르기, Alt·F10 끝
+/// Return·스페이스 고르기, Alt·F10 끝. 글자 키는 그 글자의 줄을 고른다: 하나뿐이면 바로 실행하고(하위 메뉴면 연다),
+/// 여럿이면 누를 때마다 다음 줄을 가리킨다 (탐색기 메뉴와 같다)
 fn key(o: &mut Open, root: &mut [Entry], fill: &mut Fill, vk: VIRTUAL_KEY) -> Step {
     let theme = o.style.theme;
     let i = o.levels.len() - 1;
@@ -499,7 +536,23 @@ fn key(o: &mut Open, root: &mut [Entry], fill: &mut Fill, vk: VIRTUAL_KEY) -> St
             }
             None => Step::Go,
         },
-        _ => Step::Go,
+        _ => {
+            let Some((j, only)) = letter(vk).and_then(|c| menu_key(&o.levels[i].lines, sel, c)) else { return Step::Go };
+            match (&o.levels[i].picks[j], only) {
+                (Pick::Id(id), true) => Step::Done(*id),
+                (Pick::Sub(_), true) => {
+                    point(o, root, fill, i, j, true);
+                    Step::Go
+                }
+                (_, false) => {
+                    let l = &mut o.levels[i];
+                    l.sel = Some(j);
+                    l.scroll = menu_reveal(l.menu(), &l.lines, l.scroll, j);
+                    l.paint(&theme);
+                    Step::Go
+                }
+            }
+        }
     }
 }
 
@@ -602,9 +655,12 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
     };
     let work = work_area(anchor);
     let (work_w, work_h) = (work.right - work.left, work.bottom - work.top);
-    let w = menu_width(&gfx, &lines, (work_w as f32 / scale).min(480.0));
+    // 아이콘 고르기(네 열)는 "아이디어"·"다운로드"가 잘리지 않게 넓게 쓴다
+    let w = menu_width(&gfx, &lines, (work_w as f32 / scale).min(560.0));
     let (wpx, full_h) = ((w * scale).ceil() as i32, (menu_height(&lines) * scale).ceil() as i32);
-    let hpx = full_h.min(work_h);
+    // 여러 열로 놓는 줄이 있는 메뉴(아이콘 고르기)는 길어져도 정한 높이까지만 키우고 스크롤한다
+    let cap = if lines.iter().any(|l| l.cols > 1) { (MENU_COLS_MAX_H * scale) as i32 } else { i32::MAX };
+    let hpx = full_h.min(work_h).min(cap);
     let (x, y) = match place {
         Place::At(pt, above) => {
             let x = pt.x.min(work.right - wpx).max(work.left);
@@ -649,6 +705,16 @@ mod tests {
         assert_eq!(plain("다른 이름으로 저장(&A)..."), "다른 이름으로 저장...");
         assert_eq!(plain("복사(&C)\tCtrl+C"), "복사");
         assert_eq!(plain("7-Zip"), "7-Zip");
+        // 줄을 고르는 글자: 괄호에 든 글자. 사카두 줄은 괄호 꼴만, 탐색기 줄은 괄호 없이 적힌 것도 받는다
+        let l = line("새 탭에서 열기(&B)\tCtrl+Enter");
+        assert_eq!((l.label.as_str(), l.key, l.hint.as_str()), ("새 탭에서 열기", Some('B'), "Ctrl+Enter"));
+        assert_eq!(line("R&D 자료").key, None, "a name the user typed");
+        assert_eq!(line("열기").key, None);
+        assert_eq!(key_of("복사(&C)\tCtrl+C"), Some('C'));
+        assert_eq!(key_of("&open with..."), Some('O'));
+        assert_eq!(key_of("R&&D"), None);
+        assert_eq!(key_of("압축(&가)"), None, "not a key one press can type");
+        assert_eq!(key_of("7-Zip"), None);
         let e = from_pairs(&[(1, "열기"), (0, ""), (2, "닫기")]);
         assert!(matches!(e.as_slice(), [Entry::Item(1, _), Entry::Sep, Entry::Item(2, _)]));
     }

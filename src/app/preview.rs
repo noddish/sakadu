@@ -7,6 +7,12 @@
 //! 이름이 바뀌거나 옮겨지면 새 경로를 따라가고 지워지면 고정을 푼다 (확인은 뒤에서).
 //! 미리 보기 처리기는 다른 프로세스(prevhost)에서 돈다. 열기·크기 맞추기·닫기는 따로 도는 일꾼 스레드가 해서,
 //! 큰 엑셀·PDF를 처리기가 오래 읽어도 창은 멈추지 않는다. 처리기가 다 그리기 전까지는 '불러오는 중…'을 보인다.
+//! Space로 뜨는 훑어보기 창(quick_look.rs)도 같은 Preview를 하나 더 가지고 여기의 읽기·그리기를 쓴다 (Spot으로 가른다).
+//! 처리기는 한 번에 하나라서, 훑어보기가 처리기를 쓰는 동안 이 창의 처리기는 내려 둔다.
+//! 훑어보기의 PDF는 처리기 대신 사카두가 모든 쪽을 직접 그려 스크롤로 본다 (Windows.Data.Pdf, 보이는 쪽만 thumbs.rs에서).
+//! 훑어보기의 동영상·소리는 바로 튼다 (Media Foundation, media.rs).
+//! 훑어보기의 Word·PowerPoint는 옆의 도우미(sakadu-office.exe, office.rs)가 그린 쪽을 PDF처럼 늘어놓는다.
+//! 도우미가 없거나 읽지 못한 문서는 처리기로 본다.
 
 use super::*;
 use crate::thumbs::Request;
@@ -40,15 +46,22 @@ pub(super) use sakadu::ui::preview_card::{IMAGE_EXTS, TEXT_EXTS};
 /// 셸이 그리지 못해 사카두가 직접 그리는 그림 형식 (thumbs.rs): SVG, 한글 문서의 미리 보기 그림, 포토샵의 합친 그림, 일러스트레이터 안의 PDF
 pub(super) const DRAWN_EXTS: &[&str] = &["svg", "hwp", "psd", "psb", "ai"];
 
+/// 미리 보기가 놓인 곳: 오른쪽 미리 보기 창(Alt+P), 따로 뜬 훑어보기 창(Space, quick_look.rs)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Spot {
+    Pane,
+    Quick,
+}
+
 #[derive(Clone)]
-struct Target {
-    path: String,
-    name: String,
-    kind: Kind,
-    size: u64,
-    modified: u64,
-    type_name: String,
-    icon: i32,
+pub(super) struct Target {
+    pub(super) path: String,
+    pub(super) name: String,
+    pub(super) kind: Kind,
+    pub(super) size: u64,
+    pub(super) modified: u64,
+    pub(super) type_name: String,
+    pub(super) icon: i32,
 }
 
 enum Content {
@@ -64,6 +77,67 @@ enum Content {
     Info,
     /// 인터넷에서 받은 파일이라 미리 보기 처리기로 열지 않았다
     Blocked,
+    /// PDF 여러 쪽 (훑어보기): 쪽 크기를 먼저 읽고, 보이는 쪽만 그림으로 받는다
+    Pdf(PdfView),
+    /// 동영상·소리 (훑어보기): 재생 스레드가 튼다 (media.rs). 버리면 멈춘다
+    Media(media::Player),
+}
+
+pub(super) struct PdfView {
+    /// 쪽마다 가로×세로 (DIP)
+    pages: Vec<(f32, f32)>,
+    /// 쪽마다 마지막으로 그린 그림 키: 창 크기를 바꿔 새 크기의 그림을 기다리는 동안 이것을 늘려 그린다
+    shown: HashMap<usize, String>,
+    /// 지난번에 쪽을 늘어놓은 폭 (DIP): 폭이 바뀌면 보던 자리를 같은 비율로 옮긴다
+    width: f32,
+}
+
+/// PDF 쪽을 늘어놓을 때 바탕 가장자리와 쪽 사이의 여백 (DIP)
+const PDF_PAD: f32 = 12.0;
+const PDF_GAP: f32 = 12.0;
+/// 쪽 그림의 긴 변 상한 (아주 길쭉한 쪽은 이보다 작게 그려 늘인다)
+const PDF_PX_MAX: u32 = 6000;
+/// 쪽마다 (위, 높이): 폭 w에 맞춰 위에서부터 쌓는다 (바탕 위쪽 기준, 스크롤 전). 둘째 값은 아래 여백까지 친 전체 높이
+fn pdf_rows(pages: &[(f32, f32)], w: f32) -> (Vec<(f32, f32)>, f32) {
+    let mut y = PDF_PAD;
+    let rows = pages
+        .iter()
+        .map(|&(pw, ph)| {
+            let h = w * ph / pw;
+            let row = (y, h);
+            y += h + PDF_GAP;
+            row
+        })
+        .collect();
+    (rows, y - PDF_GAP + PDF_PAD)
+}
+
+/// 쪽 그림의 폭(픽셀): 창 폭에 맞추되 64픽셀 단위로 끊어, 창 크기를 조금 바꿀 때마다 다시 그리지 않게 한다
+fn pdf_width_px(w: f32, scale: f32) -> u32 {
+    (((w * scale) / 64.0).round().max(4.0) * 64.0) as u32
+}
+
+/// 쪽 그림 하나의 픽셀 몫: 한꺼번에 보일 수 있는 쪽들과 미리 만드는 한 쪽이 그림 캐시에 함께 들어가야
+/// 새 쪽이 들어올 때 보이는 쪽이 밀려나 다시 그리기를 되풀이하지 않는다 (아주 큰 창에서는 조금 늘여 그린다).
+/// 보일 수 있는 쪽 수는 가장 낮은 쪽으로 어림하고, 쪽 크기를 어림하며 생기는 끝수 몫으로 2%를 남긴다
+fn pdf_share(rows: &[(f32, f32)], view_h: f32) -> u64 {
+    let shortest = rows.iter().map(|r| r.1).fold(f32::INFINITY, f32::min);
+    let at_once = (view_h / (shortest + PDF_GAP)).ceil().max(1.0) as u64 + 1;
+    crate::gfx::MAX_THUMB_PIXELS / 50 * 49 / (at_once + 1)
+}
+
+/// 쪽 그림을 요청할 긴 변 픽셀 (폭이 wpx가 되게, 픽셀 수는 share까지)
+fn pdf_px((pw, ph): (f32, f32), wpx: u32, share: u64) -> u32 {
+    let ratio = pw.max(ph) / pw.min(ph);
+    let long = if ph > pw { wpx as f32 * ratio } else { wpx as f32 };
+    let cap = (share as f32 * ratio).sqrt();
+    (long.min(cap).round() as u32).clamp(16, PDF_PX_MAX)
+}
+
+/// 그 긴 변으로 그린 쪽 그림의 픽셀 수 (어림)
+fn pdf_pixels(size: (f32, f32), px: u32) -> u64 {
+    let ratio = size.0.max(size.1) / size.0.min(size.1);
+    (px as f64 * px as f64 / ratio as f64) as u64
 }
 
 /// 고정해 둔 파일. 선택을 바꿔도 target을 바꾸지 않는다
@@ -79,10 +153,10 @@ struct Pin {
 }
 
 pub(super) struct Preview {
-    target: Option<Target>,
+    pub(super) target: Option<Target>,
     pin: Option<Pin>,
     /// 그림 파일의 가로×세로 (픽셀). 뒤에서 읽어 채운다
-    dims: Option<(u32, u32)>,
+    pub(super) dims: Option<(u32, u32)>,
     content: Content,
     /// 늦게 도착한 이전 결과를 버리기 위한 순번
     seq: u64,
@@ -125,6 +199,22 @@ impl Preview {
     fn content_modified(&self, t: &Target) -> u64 {
         if self.source.is_some() { self.source_modified } else { t.modified }
     }
+
+    /// 쪽 크기를 읽은 PDF·Office 문서면 쪽 수 (훑어보기 머리에 적는다)
+    pub(super) fn pdf_page_count(&self) -> Option<usize> {
+        match &self.content {
+            Content::Pdf(v) => Some(v.pages.len()),
+            _ => None,
+        }
+    }
+
+    /// 트는 동영상·소리 (훑어보기)
+    pub(super) fn player(&self) -> Option<&media::Player> {
+        match &self.content {
+            Content::Media(p) => Some(p),
+            _ => None,
+        }
+    }
 }
 
 /// 뒤에서 읽은 미리 보기 결과 (WM_APP_PREVIEW)
@@ -142,6 +232,8 @@ pub enum PreviewMsg {
     /// 미리 보기 처리기가 열려 그렸다 / 열지 못했다 (일꾼 스레드에서)
     HandlerReady { seq: u64 },
     HandlerFailed { seq: u64 },
+    /// PDF 쪽마다의 크기 (훑어보기). 열지 못했으면 None
+    PdfPages { seq: u64, pages: Option<Vec<(f32, f32)>> },
     /// 움직이는 gif의 프레임 (gif.rs). 움직이지 않을 gif면 None
     Gif { key: String, frames: Option<crate::thumbs::GifFrames> },
 }
@@ -204,6 +296,32 @@ fn spawn_dims(hwnd: HWND, seq: u64, path: String) {
         if let Some(dims) = dims {
             post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Dims { seq, dims }));
         }
+    });
+}
+
+/// PDF 쪽마다의 크기를 뒤에서 읽는다 (PDF 프로세스를 한 번 띄운다)
+fn spawn_pdf_pages(hwnd: HWND, seq: u64, path: String) {
+    let owner = shell::SendHwnd(hwnd);
+    std::thread::spawn(move || {
+        let pages = crate::thumbs::pdf_pages(&path);
+        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::PdfPages { seq, pages }));
+    });
+}
+
+/// Office 문서의 쪽마다의 크기를 도우미에게 뒤에서 받는다. 읽지 못하면 처리기가 있으면 처리기로, 없으면 셸 썸네일로.
+/// Office 문서 꼴(zip, 암호를 건 문서는 OLE 복합 파일)이 아니면 처리기에도 넘기지 않는다: 워드 처리기는 그런 파일에서 멈춘 채로 있다
+fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
+    let owner = shell::SendHwnd(hwnd);
+    std::thread::spawn(move || {
+        // 엑셀 문서의 그림·차트·도형은 도우미가 그리지 않는다: 미리 보기 처리기가 있으면 그쪽으로
+        let pages = crate::office::pages(&path).filter(|i| !(i.drawings && clsid.is_some())).map(|i| i.sizes);
+        let clsid = clsid.filter(|_| pages.is_none() && crate::office::looks_like_office(&path));
+        let msg = match (pages, clsid) {
+            (Some(pages), _) => PreviewMsg::PdfPages { seq, pages: Some(pages) },
+            (None, Some(clsid)) => PreviewMsg::Zone { seq, clsid, internet: crate::origin::from_internet(&path) },
+            (None, None) => PreviewMsg::PdfPages { seq, pages: None },
+        };
+        post(owner.get(), WM_APP_PREVIEW, Box::new(msg));
     });
 }
 
@@ -360,10 +478,93 @@ fn spawn_zone(hwnd: HWND, seq: u64, path: String, clsid: GUID) {
 
 /// 그림 요청 크기를 단계로 맞춰, 창 크기를 바꾸는 동안 매번 새로 만들지 않게 한다
 pub(super) fn image_px(longest_dip: f32, scale: f32) -> u32 {
-    (((longest_dip * scale) / 256.0).ceil() as u32 * 256).clamp(256, 1536)
+    image_px_up_to(longest_dip, scale, 1536)
+}
+
+/// 훑어보기 창은 화면의 큰 부분을 차지하니 더 크게 받는다. 셸 썸네일 캐시의 가장 큰 크기(2560)까지
+fn image_px_up_to(longest_dip: f32, scale: f32, max: u32) -> u32 {
+    (((longest_dip * scale) / 256.0).ceil() as u32 * 256).clamp(256, max)
+}
+
+const QUICK_MAX_PX: u32 = 2560;
+
+/// 그 곳의 처리기 타이머 (고른 직후 잠깐 기다렸다 읽기 시작한다)
+fn timer_of(s: Spot) -> usize {
+    match s {
+        Spot::Pane => TIMER_PREVIEW,
+        Spot::Quick => quick_look::TIMER_QUICK,
+    }
+}
+
+/// 그 곳의 Preview (App을 나눠 빌릴 때)
+fn pick<'a>(preview: &'a mut Option<Preview>, quick: &'a mut Option<quick_look::QuickLook>, s: Spot) -> Option<&'a mut Preview> {
+    match s {
+        Spot::Pane => preview.as_mut(),
+        Spot::Quick => quick.as_mut()?.pv.as_mut(),
+    }
 }
 
 impl App {
+    pub(super) fn pv(&self, s: Spot) -> Option<&Preview> {
+        match s {
+            Spot::Pane => self.preview.as_ref(),
+            Spot::Quick => self.quick.as_ref()?.pv.as_ref(),
+        }
+    }
+
+    fn pv_mut(&mut self, s: Spot) -> Option<&mut Preview> {
+        pick(&mut self.preview, &mut self.quick, s)
+    }
+
+    /// 내용 자리 (그 창의 DIP)
+    fn body_at(&self, s: Spot) -> Option<R> {
+        match s {
+            Spot::Pane => self.preview_body(),
+            Spot::Quick => self.quick_body(),
+        }
+    }
+
+    /// 그 곳이 그려지는 창의 배율
+    fn scale_at(&self, s: Spot) -> f32 {
+        match s {
+            Spot::Pane => self.scale(),
+            Spot::Quick => self.quick_scale(),
+        }
+    }
+
+    /// 내용 자리에 맞춘 그림 요청 크기
+    pub(super) fn px_at(&self, s: Spot, body: R) -> u32 {
+        let longest = body.w().max(body.h());
+        match s {
+            Spot::Pane => image_px(longest, self.scale()),
+            Spot::Quick => image_px_up_to(longest, self.quick_scale(), QUICK_MAX_PX),
+        }
+    }
+
+    fn invalidate_at(&self, s: Spot) {
+        match s {
+            Spot::Pane => self.invalidate(),
+            Spot::Quick => self.invalidate_quick(),
+        }
+    }
+
+    /// 처리기가 그려 넣을 자식 창
+    fn host_of(&self, s: Spot) -> Option<HWND> {
+        match s {
+            Spot::Pane => Some(self.preview_host),
+            Spot::Quick => self.quick_host(),
+        }
+    }
+
+    /// 뒤에서 읽은 결과(순번)가 어느 곳의 것인지
+    fn spot_of_seq(&self, seq: u64) -> Option<Spot> {
+        [Spot::Quick, Spot::Pane].into_iter().find(|s| self.pv(*s).is_some_and(|pv| pv.seq == seq))
+    }
+
+    /// 그 곳이 처리기를 쓰는 중인지
+    fn uses_handler(&self, s: Spot) -> bool {
+        self.pv(s).is_some_and(|pv| matches!(pv.content, Content::Handler(_)))
+    }
     pub(super) fn preview_w(&self) -> f32 {
         PREVIEW_W.min(self.w * 0.4)
     }
@@ -401,15 +602,26 @@ impl App {
 
     /// 그리기 전에: 대상이 바뀌었으면 새로 읽을 준비, 처리기 창 자리 맞추기
     pub(super) fn sync_preview(&mut self) {
-        let hwnd = self.hwnd;
+        let Some(pinned) = self.preview.as_ref().map(|pv| pv.pin.is_some()) else { return };
+        // 고정했으면 선택을 따라가지 않는다
+        let target = if pinned { None } else { self.preview_target() };
+        let changed = self.retarget(Spot::Pane, target);
+        // 설정 화면이 덮고 있거나 훑어보기가 떠 있는 동안은 처리기를 내린다 (처리기는 하나뿐이라, 훑어보기가 파일을 옮겨 다닐 때
+        // 이 창이 그사이 처리기를 가져갔다 뺏기지 않게 훑어보기를 닫을 때까지 내려 둔다).
+        // 명령 메뉴·보기 메뉴는 이 창 안에 그리므로 위에 놓인 처리기 창(자식 창)이 가리고 클릭을 가로챈다.
+        // 그동안은 숨기기만 하고 자리(host_rect)는 그대로 두어, 메뉴를 열 때마다 처리기를 내렸다 다시 올리지 않는다
+        let park = self.settings.is_some() || self.quick_open();
+        let hide = self.cmd.is_some() || self.view_menu.is_some();
+        self.sync_host(Spot::Pane, park, hide, changed);
+    }
+
+    /// 미리 볼 대상: 검색 패널에서 고르고 있는 결과가 있으면 그것, 아니면 지금 칸의 커서에 있는 고른 항목
+    pub(super) fn preview_target(&mut self) -> Option<Target> {
         let p = self.active;
-        // 검색 패널에서 결과를 고르고 있으면 칸의 선택 대신 그 결과
-        let search = if self.preview.is_some() { self.search_preview_pick() } else { None };
-        let App { panes, types, preview, .. } = self;
-        let Some(pv) = preview.as_mut() else { return };
+        let search = self.search_preview_pick();
+        let App { panes, types, .. } = self;
         let tab = panes[p].tab();
-        let pinned = pv.pin.is_some();
-        let from_search = search.filter(|_| !pinned).map(|(path, name, is_dir, size, modified, type_name, icon)| Target {
+        let from_search = search.map(|(path, name, is_dir, size, modified, type_name, icon)| Target {
             path,
             name,
             kind: if is_dir { Kind::Dir } else { Kind::File },
@@ -418,53 +630,66 @@ impl App {
             type_name,
             icon,
         });
-        let target = from_search.or_else(|| tab.entry_at(tab.cursor).filter(|e| e.selected && !pinned).and_then(|e| {
-            let (type_name, icon) = type_info(types, e);
-            Some(Target {
-                path: tab.path_of(e)?,
-                name: e.name_string(),
-                kind: e.kind,
-                size: e.size,
-                modified: e.modified,
-                type_name: if e.kind == Kind::Drive { drive_type_label(e.drive_type).to_string() } else { type_name },
-                icon: if e.icon >= 0 { e.icon } else { icon },
+        from_search.or_else(|| {
+            tab.entry_at(tab.cursor).filter(|e| e.selected).and_then(|e| {
+                let (type_name, icon) = type_info(types, e);
+                Some(Target {
+                    path: tab.path_of(e)?,
+                    name: e.name_string(),
+                    kind: e.kind,
+                    size: e.size,
+                    modified: e.modified,
+                    type_name: if e.kind == Kind::Drive { drive_type_label(e.drive_type).to_string() } else { type_name },
+                    icon: if e.icon >= 0 { e.icon } else { icon },
+                })
             })
-        }));
-        let same = pinned
+        })
+    }
+
+    /// 대상이 바뀌었으면 새로 읽을 준비를 하고 잠깐 기다린다 (키를 누르고 있을 때 하나하나 열지 않게). 고정해 두었으면 그대로.
+    /// 바뀌었으면 true
+    pub(super) fn retarget(&mut self, s: Spot, target: Option<Target>) -> bool {
+        let hwnd = self.hwnd;
+        let Some(pv) = self.pv_mut(s) else { return false };
+        let same = pv.pin.is_some()
             || match (&pv.target, &target) {
                 (Some(a), Some(b)) => a.path == b.path && a.modified == b.modified && a.size == b.size,
                 (None, None) => true,
                 _ => false,
             };
-        if !same {
-            pv.seq = next_seq();
-            pv.since = std::time::Instant::now();
-            pv.target = target;
-            pv.content = Content::Waiting;
-            pv.scroll = 0.0;
-            pv.layout = None;
-            pv.dims = None;
-            unsafe {
-                if pv.target.is_some() {
-                    SetTimer(Some(hwnd), TIMER_PREVIEW, 120, None);
-                } else {
-                    let _ = KillTimer(Some(hwnd), TIMER_PREVIEW);
-                }
+        if same {
+            return false;
+        }
+        pv.seq = next_seq();
+        pv.since = std::time::Instant::now();
+        pv.target = target;
+        pv.content = Content::Waiting;
+        pv.scroll = 0.0;
+        pv.layout = None;
+        pv.dims = None;
+        unsafe {
+            if pv.target.is_some() {
+                SetTimer(Some(hwnd), timer_of(s), 120, None);
+            } else {
+                let _ = KillTimer(Some(hwnd), timer_of(s));
             }
         }
-        // 처리기 창: 처리기를 쓸 때만, 팝업이 열려 있으면 가리지 않게 숨긴다
-        let want = match (&self.preview, self.settings.is_some()) {
-            (Some(Preview { content: Content::Handler(_), .. }), false) => self.preview_body().map(|b| {
-                let s = self.scale();
-                RECT { left: (b.l * s).round() as i32, top: (b.t * s).round() as i32, right: (b.r * s).round() as i32, bottom: (b.b * s).round() as i32 }
+        true
+    }
+
+    /// 처리기 창 자리 맞추기: 처리기를 쓸 때만 내용 자리에 두고, 처리기가 다 그렸으면 보인다.
+    /// park면 자리를 놓아 처리기를 내리고, hide면 자리는 둔 채 숨기기만 한다. changed: 대상이 바뀌었다
+    pub(super) fn sync_host(&mut self, s: Spot, park: bool, hide: bool, changed: bool) {
+        let want = match (self.uses_handler(s), park) {
+            (true, false) => self.body_at(s).map(|b| {
+                let k = self.scale_at(s);
+                RECT { left: (b.l * k).round() as i32, top: (b.t * k).round() as i32, right: (b.r * k).round() as i32, bottom: (b.b * k).round() as i32 }
             }),
             _ => None,
         };
-        // 명령 메뉴·보기 메뉴는 이 창 안에 그리므로 위에 놓인 처리기 창(자식 창)이 가리고 클릭을 가로챈다.
-        // 그동안은 숨기기만 하고 자리(host_rect)는 그대로 두어, 메뉴를 열 때마다 처리기를 내렸다 다시 올리지 않는다
-        let menu_open = self.cmd.is_some() || self.view_menu.is_some();
-        let Some(pv) = self.preview.as_mut() else { return };
-        let show = want.is_some() && pv.handler_ready && !menu_open;
+        let Some(host) = self.host_of(s) else { return };
+        let Some(pv) = self.pv_mut(s) else { return };
+        let show = want.is_some() && pv.handler_ready && !hide;
         if want != pv.host_rect || show != pv.host_shown {
             let moved = want != pv.host_rect;
             // 자리를 놓으면 처리기를 내린다(설정 화면 등): 다시 열 때 새 처리기가 준비될 때까지 빈 창을 보이지 않게 한다
@@ -477,30 +702,37 @@ impl App {
                 match want {
                     Some(r) => {
                         let vis = if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-                        let _ = SetWindowPos(self.preview_host, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | vis);
+                        let _ = SetWindowPos(host, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | vis);
                     }
                     None => {
-                        let _ = ShowWindow(self.preview_host, SW_HIDE);
+                        let _ = ShowWindow(host, SW_HIDE);
                     }
                 }
             }
-            if moved || !same {
+            if moved || changed {
                 self.pending.push(Deferred::PreviewSync);
             }
-        } else if !same {
+        } else if changed {
             self.pending.push(Deferred::PreviewSync);
         }
     }
 
     /// 잠깐 기다린 뒤: 무엇으로 보여 줄지 정하고 읽기 시작
     pub(super) fn start_preview(&mut self) {
+        self.start_preview_at(Spot::Pane);
+    }
+
+    pub(super) fn start_preview_at(&mut self, s: Spot) {
         unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_PREVIEW);
+            let _ = KillTimer(Some(self.hwnd), timer_of(s));
         }
         let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
-        let page_px = self.preview_body().map(|b| image_px(b.w().max(b.h()), self.scale()));
-        let Some(pv) = self.preview.as_mut() else { return };
+        let page_px = self.body_at(s).map(|b| self.px_at(s, b));
+        // 옮겨 간 직후 본 창을 내려 훑어보기가 숨었으면, 그사이 늦게 여는 재생기는 멈춘 채로 둔다
+        let media = media::Opts { muted: self.quick_muted(), play: self.quick_shown() };
+        let App { preview, quick, thumb_failed, .. } = self;
+        let Some(pv) = pick(preview, quick, s) else { return };
         let Some(mut t) = pv.target.clone() else { return };
         // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다).
         // 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
@@ -541,11 +773,22 @@ impl App {
         } else if crate::page::is_page_ext(e)
             && crate::page::available()
             // 앞서 찍지 못한 html(인터넷에서 받은 파일 등)은 실패가 다시 오지 않으니 처음부터 코드로
-            && !page_px.is_some_and(|px| self.thumb_failed.contains(&thumb_key(&path, t.modified, px, true)))
+            && !page_px.is_some_and(|px| thumb_failed.contains(&thumb_key(&path, t.modified, px, true)))
         {
             Content::Page
         } else if TEXT_EXTS.contains(&e) {
             spawn_text(hwnd, pv.seq, path);
+            Content::Waiting
+        } else if s == Spot::Quick && e == "pdf" {
+            // 훑어보기의 PDF는 처리기(설치된 PDF 앱에 따라 다르다) 대신 직접 그린다. 쪽 크기부터 읽는다
+            spawn_pdf_pages(hwnd, pv.seq, path);
+            Content::Waiting
+        } else if s == Spot::Quick && media::is_media_ext(e) {
+            // 훑어보기의 동영상·소리는 바로 튼다 (열지 못하면 on_media가 셸 썸네일로 넘긴다)
+            Content::Media(media::Player::start(hwnd, pv.seq, path, media))
+        } else if s == Spot::Quick && crate::office::handles(e, t.size) {
+            // 훑어보기의 Word·PowerPoint·Excel은 도우미가 쪽마다 그린다. 쪽 크기부터 읽는다 (읽지 못하면 처리기로)
+            spawn_office_pages(hwnd, pv.seq, path, handler_for(e));
             Content::Waiting
         } else if let Some(clsid) = handler_for(e) {
             spawn_zone(hwnd, pv.seq, path, clsid);
@@ -558,22 +801,31 @@ impl App {
         } else {
             Content::Info
         };
-        crate::diag::log(|| format!("preview: {} -> {}", t.name, match pv.content {
+        crate::diag::log(|| format!("preview ({s:?}): {} -> {}", t.name, match pv.content {
             Content::Image => "image",
             Content::Thumb => "thumbnail",
             Content::Page => "page",
             Content::Handler(_) => "handler",
             Content::Info => "info",
             Content::Blocked => "blocked",
+            Content::Pdf(_) => "pdf",
+            Content::Media(_) => "media",
             _ => "text",
         }));
-        self.invalidate();
+        self.invalidate_at(s);
     }
 
     pub(super) fn on_preview_msg(&mut self, m: PreviewMsg) {
-        let m = match m {
+        let seq = match m {
             PreviewMsg::Gif { key, frames } => return self.on_gif_frames(key, frames),
-            m => m,
+            PreviewMsg::Pin { round, found } => return self.on_pin_checked(round, found),
+            PreviewMsg::Text { seq, .. }
+            | PreviewMsg::Dims { seq, .. }
+            | PreviewMsg::Zone { seq, .. }
+            | PreviewMsg::HwpImage { seq }
+            | PreviewMsg::HandlerReady { seq }
+            | PreviewMsg::HandlerFailed { seq }
+            | PreviewMsg::PdfPages { seq, .. } => seq,
         };
         // 자동 미리 보기 카드가 읽어 달라고 한 글이면 카드가 받는다
         if let PreviewMsg::Text { seq, text } = &m
@@ -581,28 +833,60 @@ impl App {
         {
             return;
         }
-        let Some(pv) = self.preview.as_mut() else { return };
+        let Some(s) = self.spot_of_seq(seq) else { return };
+        let Some(pv) = self.pv_mut(s) else { return };
         match m {
-            PreviewMsg::Text { seq, text } if seq == pv.seq => {
+            PreviewMsg::Text { text, .. } => {
                 pv.content = match text {
                     Some(t) => Content::Text(t),
                     None => Content::Info,
                 };
                 pv.layout = None;
             }
-            PreviewMsg::Dims { seq, dims } if seq == pv.seq => pv.dims = Some(dims),
-            PreviewMsg::HwpImage { seq } if seq == pv.seq => pv.content = Content::Image,
-            PreviewMsg::Zone { seq, clsid, internet } if seq == pv.seq => {
+            PreviewMsg::Dims { dims, .. } => pv.dims = Some(dims),
+            PreviewMsg::HwpImage { .. } => pv.content = Content::Image,
+            PreviewMsg::Zone { clsid, internet, .. } => {
                 crate::diag::log(|| format!("preview: mark of the web = {internet}"));
                 pv.content = if internet { Content::Blocked } else { Content::Handler(clsid) };
                 pv.handler_ready = false;
             }
-            PreviewMsg::HandlerReady { seq } if seq == pv.seq => pv.handler_ready = true,
-            PreviewMsg::HandlerFailed { seq } => return self.handler_failed(seq),
-            PreviewMsg::Pin { round, found } => return self.on_pin_checked(round, found),
+            PreviewMsg::HandlerReady { .. } => pv.handler_ready = true,
+            PreviewMsg::HandlerFailed { .. } => pv.content = Content::Info,
+            // 열지 못한 PDF(암호 등)는 셸 썸네일로 (그것도 없으면 '미리 볼 수 없어요')
+            PreviewMsg::PdfPages { pages, .. } => {
+                crate::diag::log(|| format!("preview ({s:?}): pdf pages = {:?}", pages.as_ref().map(Vec::len)));
+                pv.content = match pages {
+                    Some(pages) => Content::Pdf(PdfView { pages, shown: HashMap::new(), width: 0.0 }),
+                    None => Content::Thumb,
+                };
+                pv.scroll = 0.0;
+            }
             _ => return,
         }
-        self.invalidate();
+        // 훑어보기 창은 본 창이 그릴 때를 기다리지 않고 처리기 창 자리를 바로 맞춘다
+        if s == Spot::Quick {
+            self.sync_quick_host();
+        }
+        self.invalidate_at(s);
+    }
+
+    /// 재생 스레드의 알림 (WM_APP_MEDIA): 다시 그리고, 열지 못했으면 셸 썸네일로 넘어간다
+    pub(super) fn on_media(&mut self, seq: u64) {
+        let seeking = self.quick_seeking();
+        let Some(pv) = self.pv_mut(Spot::Quick).filter(|pv| pv.seq == seq) else { return };
+        let Content::Media(p) = &pv.content else { return };
+        p.ack();
+        let st = p.state();
+        if !seeking {
+            p.settle_scrub(st.time);
+        }
+        if st.failed {
+            crate::diag::log(|| "preview (Quick): media failed -> thumbnail".to_string());
+            pv.content = Content::Thumb;
+        } else if st.video.is_some() {
+            pv.dims = st.video;
+        }
+        self.invalidate_quick();
     }
 
     // ---------- 고정 ----------
@@ -751,7 +1035,11 @@ impl App {
 
     /// 머리의 열기 단추: 파일은 기본 앱으로, 폴더·드라이브는 지금 칸에서 연다
     pub(super) fn preview_open(&mut self) {
-        let Some(t) = self.preview.as_ref().and_then(|pv| pv.target.clone()) else { return };
+        self.preview_open_at(Spot::Pane);
+    }
+
+    pub(super) fn preview_open_at(&mut self, s: Spot) {
+        let Some(t) = self.pv(s).and_then(|pv| pv.target.clone()) else { return };
         let p = self.active;
         if t.kind == Kind::File {
             self.pending.push(Deferred::Open { pane: p, paths: vec![t.path.clone()], dir: util::parent(&t.path) });
@@ -804,15 +1092,19 @@ impl App {
         }
     }
 
-    /// 지금 띄워야 할 처리기 (execute 쪽에서 물어본다)
+    /// 지금 띄워야 할 처리기 (execute 쪽에서 물어본다). 처리기는 하나뿐이라 훑어보기 창이 먼저
     fn handler_wanted(&self) -> Option<Wanted> {
-        let pv = self.preview.as_ref()?;
+        self.handler_wanted_at(Spot::Quick).or_else(|| self.handler_wanted_at(Spot::Pane))
+    }
+
+    fn handler_wanted_at(&self, s: Spot) -> Option<Wanted> {
+        let pv = self.pv(s)?;
         let (Content::Handler(clsid), Some(t), Some(r)) = (&pv.content, &pv.target, pv.host_rect) else { return None };
         Some(Wanted {
             seq: pv.seq,
             path: pv.source.clone().unwrap_or_else(|| t.path.clone()),
             clsid: *clsid,
-            host: shell::SendHwnd(self.preview_host),
+            host: shell::SendHwnd(self.host_of(s)?),
             owner: shell::SendHwnd(self.hwnd),
             rect: RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top },
             bg: colorref(self.theme.pane),
@@ -820,45 +1112,49 @@ impl App {
         })
     }
 
-    /// 미리 보기 창에 보이는 gif: (썸네일 키, 경로, 긴 변 px). 그림으로 보이는 gif만 (gif.rs가 움직인다)
-    pub(super) fn pane_gif(&self) -> Option<(String, String, u32)> {
-        let pv = self.preview.as_ref()?;
+    /// 그 곳에 보이는 gif: (썸네일 키, 경로, 긴 변 px). 그림으로 보이는 gif만 (gif.rs가 움직인다)
+    pub(super) fn gif_at(&self, s: Spot) -> Option<(String, String, u32)> {
+        let pv = self.pv(s)?;
         let t = pv.target.as_ref()?;
-        let body = self.preview_body()?;
+        let body = self.body_at(s)?;
         let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
         if !matches!(pv.content, Content::Image) || ext_of(util::file_name(&source)) != "gif" {
             return None;
         }
-        let px = image_px(body.w().max(body.h()), self.scale());
+        let px = self.px_at(s, body);
         Some((thumb_key(&source, pv.content_modified(t), px, false), source, px))
     }
 
-    /// 그림을 만들지 못했다(key): 미리 보기 창이 html 화면을 기다리고 있었으면 지금처럼 글(코드)로 보인다
+    /// 그림을 만들지 못했다(key): html 화면을 기다리던 곳은 지금처럼 글(코드)로 보인다
     pub(super) fn page_shot_failed(&mut self, key: &str) {
         let hwnd = self.hwnd;
-        let Some(pv) = self.preview.as_mut() else { return };
-        let Some(t) = &pv.target else { return };
-        let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
-        if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", pv.content_modified(t))) {
-            spawn_text(hwnd, pv.seq, source);
-            pv.content = Content::Waiting;
-        }
-    }
-
-    fn handler_failed(&mut self, seq: u64) {
-        if let Some(pv) = self.preview.as_mut().filter(|pv| pv.seq == seq) {
-            pv.content = Content::Info;
-            self.invalidate();
+        for s in [Spot::Pane, Spot::Quick] {
+            let Some(pv) = self.pv_mut(s) else { continue };
+            let Some(t) = &pv.target else { continue };
+            let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
+            if matches!(pv.content, Content::Page) && key.ends_with(&format!("|{}|{source}", pv.content_modified(t))) {
+                spawn_text(hwnd, pv.seq, source);
+                pv.content = Content::Waiting;
+            }
         }
     }
 
     pub(super) fn preview_wheel(&mut self, dy: f32) -> bool {
-        let Some(body) = self.preview_body() else { return false };
-        let Some(pv) = self.preview.as_mut() else { return false };
-        let Some((_, l)) = &pv.layout else { return true };
-        let max = (Gfx::layout_height(l) + 16.0 - body.h()).max(0.0);
+        self.preview_wheel_at(Spot::Pane, dy)
+    }
+
+    /// 글·PDF 미리 보기를 굴린다. 그 곳이 없으면 false
+    pub(super) fn preview_wheel_at(&mut self, s: Spot, dy: f32) -> bool {
+        let Some(body) = self.body_at(s) else { return false };
+        let Some(pv) = self.pv_mut(s) else { return false };
+        let height = match (&pv.content, &pv.layout) {
+            (Content::Pdf(v), _) => pdf_rows(&v.pages, body.w() - PDF_PAD * 2.0).1,
+            (_, Some((_, l))) => Gfx::layout_height(l) + 16.0,
+            _ => return true,
+        };
+        let max = (height - body.h()).max(0.0);
         pv.scroll = (pv.scroll + dy).clamp(0.0, max);
-        self.invalidate();
+        self.invalidate_at(s);
         true
     }
 
@@ -869,6 +1165,7 @@ impl App {
         let hover = self.hover;
         let hwnd = self.hwnd;
         let anim = self.gif_now();
+        let px = self.px_at(Spot::Pane, body);
         let App { gfx, preview, thumb_failed, .. } = self;
         let Some(pv) = preview.as_mut() else { return };
         if !t.high_contrast && !t.dark {
@@ -916,83 +1213,245 @@ impl App {
         };
         gfx.text(&sub, sub_r, Font::Small, t.dim);
 
-        // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
-        let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
-        let modified = pv.content_modified(target);
-        let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
-            let key = thumb_key(&source, modified, px, only_thumb);
-            // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
-            if anim.as_ref().is_some_and(|(k, i)| *k == key && gfx.anim_frame(&key, *i, r, 1.0)) || gfx.thumb(&key, r, 1.0) {
-                return true;
-            }
-            if !thumb_failed.contains(&key) {
-                // 미리 보기 그림은 목록보다 먼저 만든다
-                missing.insert(0, Request { key, path: source.clone(), px, only_thumb });
-            }
-            false
-        };
-        match &pv.content {
-            Content::Waiting => {}
-            Content::Handler(_) if pv.handler_ready => {}
-            Content::Handler(_) => {
-                // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
+        let ctx = BodyCtx { t, body, px, scale, redraw: hwnd, anim, thumb_failed, large: false, media_hover: None };
+        paint_body(gfx, pv, &ctx, missing);
+    }
+}
+
+/// 미리 보기 내용을 그릴 때 필요한 것 (미리 보기 창과 훑어보기 창이 같이 쓴다)
+pub(super) struct BodyCtx<'a> {
+    pub(super) t: Theme,
+    /// 내용 자리 (그 창의 DIP)
+    pub(super) body: R,
+    /// 그림 요청 크기
+    pub(super) px: u32,
+    pub(super) scale: f32,
+    /// '불러오는 중…'을 늦게 띄울 때 다시 그릴 창
+    pub(super) redraw: HWND,
+    /// 움직이는 gif의 지금 프레임 (썸네일 키, 번호)
+    pub(super) anim: Option<(String, usize)>,
+    pub(super) thumb_failed: &'a HashSet<String>,
+    /// 훑어보기 창: 정보만 보일 때 그림을 크게, 그 아래 종류·크기·날짜·위치를 적는다
+    pub(super) large: bool,
+    /// 마우스가 올라간 재생 조작 (훑어보기)
+    pub(super) media_hover: Option<media::MediaHit>,
+}
+
+/// 미리 보기 내용 (머리 아래). 그림이 아직 없으면 missing에 넣는다
+pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: &mut Vec<Request>) {
+    let (t, body, scale, hwnd) = (c.t, c.body, c.scale, c.redraw);
+    let anim = &c.anim;
+    let thumb_failed = c.thumb_failed;
+    let Some(target) = &pv.target else { return };
+    // 그림이 있으면 그리고, 없으면 요청 목록에 넣는다 (only_thumb이면 썸네일만: 큰 아이콘을 받지 않는다)
+    let source = pv.source.clone().unwrap_or_else(|| target.path.clone());
+    let modified = pv.content_modified(target);
+    // 동영상이 아니면 앞서 튼 장면 비트맵을 놓는다
+    if !matches!(pv.content, Content::Media(_)) {
+        gfx.clear_video();
+    }
+    if let Content::Pdf(v) = &mut pv.content {
+        paint_pdf(gfx, v, &mut pv.scroll, c, &source, modified, missing);
+        return;
+    }
+    let mut image = |gfx: &mut Gfx, r: R, px: u32, only_thumb: bool| -> bool {
+        let key = thumb_key(&source, modified, px, only_thumb);
+        // 움직이는 gif는 지금 프레임을, 아니면 썸네일(첫 장)을
+        if anim.as_ref().is_some_and(|(k, i)| *k == key && gfx.anim_frame(&key, *i, r, 1.0)) || gfx.thumb(&key, r, 1.0) {
+            return true;
+        }
+        if !thumb_failed.contains(&key) {
+            // 미리 보기 그림은 목록보다 먼저 만든다
+            missing.insert(0, Request { key, path: source.clone(), px, only_thumb, page: None });
+        }
+        false
+    };
+    match &pv.content {
+        // PDF는 위에서 그렸다
+        Content::Waiting | Content::Pdf(_) => {}
+        Content::Media(p) => {
+            media::paint(gfx, p, c, target.icon, &mut image);
+            // 네트워크의 큰 파일처럼 여는 데 오래 걸리면 0.3초 뒤에 알린다
+            if !p.state().ready {
                 let waited = pv.since.elapsed().as_millis();
                 if waited >= 300 {
-                    gfx.text("불러오는 중…", body, Font::Hint, t.faint);
+                    gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
                 } else {
                     unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
                 }
             }
-            Content::Image | Content::Thumb | Content::Page => {
-                let px = image_px(body.w().max(body.h()), scale);
-                // 페이지는 위에서부터 읽으니 창의 위쪽에 붙인다 (찍은 화면의 비율로 자리를 잡는다)
-                let r = match pv.content {
-                    Content::Page => R::new(body.l, body.t, body.r, (body.t + body.w() * crate::page::VIEW.1 as f32 / crate::page::VIEW.0 as f32).min(body.b)),
-                    _ => body,
-                };
-                if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
-                    let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
-                    let waited = pv.since.elapsed().as_millis();
-                    if failed {
-                        gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
-                    } else if waited >= 300 {
-                        gfx.text("불러오는 중…", body, Font::Hint, t.faint);
-                    } else {
-                        // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
-                        unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
-                    }
-                }
+        }
+        Content::Handler(_) if pv.handler_ready => {}
+        Content::Handler(_) => {
+            // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
+            let waited = pv.since.elapsed().as_millis();
+            if waited >= 300 {
+                gfx.text("불러오는 중…", body, Font::Hint, t.faint);
+            } else {
+                unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
             }
-            Content::Text(s) => {
-                gfx.fill_round(body, R_CTRL, t.field);
-                let w = body.w() - 24.0;
-                if pv.layout.as_ref().is_none_or(|(lw, _)| (*lw - w).abs() > 0.5) {
-                    pv.layout = gfx.layout(s, Font::Mono, w).map(|l| (w, l));
-                }
-                if let Some((_, l)) = &pv.layout {
-                    gfx.clip(body.inset(1.0, 1.0));
-                    gfx.draw_layout(l, body.l + 12.0, body.t + 10.0 - pv.scroll, t.text);
-                    gfx.unclip();
-                }
-            }
-            Content::Blocked => {
-                gfx.text(
-                    "인터넷에서 받은 파일이라 미리 보기를 막았어요\n바깥 주소를 숨긴 파일은 미리 보기만으로도 Windows 로그인 정보를 보낼 수 있어요\n믿을 수 있는 파일이면 파일 속성에서 ‘차단 해제’를 누르세요",
-                    body,
-                    Font::Hint,
-                    t.faint,
-                );
-            }
-            // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
-            Content::Info => {
-                let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
-                let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
-                if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
-                    gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
+        }
+        Content::Image | Content::Thumb | Content::Page => {
+            let px = c.px;
+            // 페이지는 위에서부터 읽으니 창의 위쪽에 붙인다 (찍은 화면의 비율로 자리를 잡는다)
+            let r = match pv.content {
+                Content::Page => R::new(body.l, body.t, body.r, (body.t + body.w() * crate::page::VIEW.1 as f32 / crate::page::VIEW.0 as f32).min(body.b)),
+                _ => body,
+            };
+            if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
+                let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
+                let waited = pv.since.elapsed().as_millis();
+                if failed {
+                    gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
+                } else if waited >= 300 {
+                    gfx.text("불러오는 중…", body, Font::Hint, t.faint);
+                } else {
+                    // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
+                    unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
                 }
             }
         }
+        Content::Text(s) => {
+            gfx.fill_round(body, R_CTRL, t.field);
+            let w = body.w() - 24.0;
+            if pv.layout.as_ref().is_none_or(|(lw, _)| (*lw - w).abs() > 0.5) {
+                pv.layout = gfx.layout(s, Font::Mono, w).map(|l| (w, l));
+            }
+            if let Some((_, l)) = &pv.layout {
+                gfx.clip(body.inset(1.0, 1.0));
+                gfx.draw_layout(l, body.l + 12.0, body.t + 10.0 - pv.scroll, t.text);
+                gfx.unclip();
+            }
+        }
+        Content::Blocked => {
+            gfx.text(
+                "인터넷에서 받은 파일이라 미리 보기를 막았어요\n바깥 주소를 숨긴 파일은 미리 보기만으로도 Windows 로그인 정보를 보낼 수 있어요\n믿을 수 있는 파일이면 파일 속성에서 ‘차단 해제’를 누르세요",
+                body,
+                Font::Hint,
+                t.faint,
+            );
+        }
+        // 훑어보기 창: 그림을 크게, 그 아래에 종류·크기, 수정한 날짜, 위치 (머리에는 이름만 있다)
+        Content::Info if c.large => {
+            let img = INFO_IMG * 2.0;
+            let mut lines = vec![match target.kind {
+                Kind::File => format!("{} · {}", target.type_name, format_size(target.size)),
+                _ => target.type_name.clone(),
+            }];
+            let modified = format_time(target.modified);
+            if target.kind != Kind::Drive && !modified.is_empty() {
+                lines.push(modified);
+            }
+            lines.extend(util::parent(&target.path));
+            const LINE_H: f32 = 22.0;
+            let total = img + 16.0 + LINE_H * lines.len() as f32;
+            let cx = (body.l + body.r) / 2.0;
+            let top = ((body.t + body.b) / 2.0 - total / 2.0).max(body.t);
+            let ir = R::new(cx - img / 2.0, top, cx + img / 2.0, top + img);
+            if !image(gfx, ir, (img * scale).round() as u32, false) {
+                gfx.icon(target.icon, R::new(cx - 16.0, top + img / 2.0 - 16.0, cx + 16.0, top + img / 2.0 + 16.0));
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let y = top + img + 16.0 + LINE_H * i as f32;
+                gfx.text(line, R::new(body.l, y, body.r, y + LINE_H), Font::Caption, t.dim);
+            }
+        }
+        // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
+        Content::Info => {
+            let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
+            let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
+            if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
+                gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
+            }
+        }
     }
+}
+
+/// 훑어보기의 PDF: 쪽을 폭에 맞춰 위에서부터 쌓고 보이는 쪽만 그린다. 그림이 아직 없는 쪽은 흰 종이만 두고 요청한다.
+/// 보이는 쪽을 먼저, 그다음 아래·위 한 쪽씩 그림 캐시에 함께 들어갈 만큼만 미리 만든다. 여러 쪽이면 가운데 아래에 'n / 전체'
+fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, source: &str, modified: u64, missing: &mut Vec<Request>) {
+    let (t, body) = (c.t, c.body);
+    gfx.fill_round(body, R_CTRL, t.field);
+    let w = body.w() - PDF_PAD * 2.0;
+    if w < 16.0 {
+        return;
+    }
+    let (rows, total) = pdf_rows(&v.pages, w);
+    if v.width > 0.0 && v.width != w {
+        *scroll *= total / pdf_rows(&v.pages, v.width).1;
+    }
+    v.width = w;
+    *scroll = scroll.clamp(0.0, (total - body.h()).max(0.0));
+    let wpx = pdf_width_px(w, c.scale);
+    let share = pdf_share(&rows, body.h());
+    let px_of = |i: usize| pdf_px(v.pages[i], wpx, share);
+    let key_of = |i: usize| pdf_key(source, modified, px_of(i), i);
+    let request = |i: usize| Request { key: key_of(i), path: source.to_string(), px: px_of(i), only_thumb: false, page: Some(i as u32) };
+    let paper = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let ink = Color { r: 0.45, g: 0.46, b: 0.5, a: 1.0 };
+    let mut want = Vec::new();
+    let mut seen: Option<(usize, usize)> = None;
+    gfx.clip(body.inset(1.0, 1.0));
+    for (i, &(top, h)) in rows.iter().enumerate() {
+        let y = body.t + top - *scroll;
+        if y + h < body.t || y > body.b {
+            continue;
+        }
+        seen = Some(seen.map_or((i, i), |(first, _)| (first, i)));
+        let r = R::new(body.l + PDF_PAD, y, body.r - PDF_PAD, y + h);
+        let key = key_of(i);
+        if gfx.thumb_fill(&key, r) {
+            v.shown.insert(i, key);
+            continue;
+        }
+        // 흰 종이는 그림이 없을 때만 (그림 밑에 깔면 가장자리에 흰 줄이 비친다).
+        // 창 크기를 바꿔 새 크기의 그림을 기다리는 동안에는 앞서 그린 것을 늘려서
+        if !v.shown.get(&i).is_some_and(|old| gfx.thumb_fill(old, r)) {
+            gfx.fill(r, paper);
+        }
+        if c.thumb_failed.contains(&key) {
+            gfx.text("이 쪽은 그리지 못했어요", r, Font::Hint, ink);
+        } else {
+            want.push(request(i));
+        }
+    }
+    gfx.unclip();
+    if let Some((first, last)) = seen {
+        // 미리 만들 쪽은 아래, 위 차례로 몫을 더해 가며 캐시에 함께 들어갈 때까지만. 이미 만든 쪽도 몫을 차지하고,
+        // 방금 쓴 것으로 표시해 다른 그림보다 먼저 밀려나지 않게 한다 (밀려나면 다시 그리기를 되풀이한다)
+        let mut used: u64 = (first..=last).map(|i| pdf_pixels(v.pages[i], px_of(i))).sum();
+        for i in [last + 1, first.wrapping_sub(1)] {
+            if i >= v.pages.len() {
+                continue;
+            }
+            used += pdf_pixels(v.pages[i], px_of(i));
+            if used > crate::gfx::MAX_THUMB_PIXELS {
+                break;
+            }
+            let key = key_of(i);
+            if !gfx.keep_thumb(&key) && !c.thumb_failed.contains(&key) {
+                want.push(request(i));
+            }
+        }
+        // 지금 쪽: 보이는 자리의 가운데를 지나는 쪽
+        let n = v.pages.len();
+        if n > 1 {
+            let mid = *scroll + body.h() / 2.0;
+            let now = rows.iter().position(|&(top, h)| mid < top + h + PDF_GAP).unwrap_or(n - 1);
+            let label = format!("{} / {n}", now + 1);
+            let lw = gfx.measure(&label, Font::Hint) + 20.0;
+            let pill = R::new((body.l + body.r - lw) / 2.0, body.b - 36.0, (body.l + body.r + lw) / 2.0, body.b - 12.0);
+            gfx.fill_round(pill, pill.h() / 2.0, Color { r: 0.08, g: 0.08, b: 0.1, a: 0.72 });
+            gfx.text(&label, pill, Font::Hint, paper);
+        }
+    }
+    // 보이는 쪽부터 먼저 만든다
+    missing.splice(0..0, want);
+}
+
+/// PDF 쪽 그림의 캐시 키 (같은 파일의 썸네일과 겹치지 않게 쪽 번호를 넣는다)
+fn pdf_key(path: &str, modified: u64, px: u32, page: usize) -> String {
+    format!("{px}p{page}|{modified}|{path}")
 }
 
 // 썸네일 캐시 키. only_thumb(문서·html: 썸네일만, 없으면 실패)은 따로 둔다: 같은 크기의 목록 아이콘(셸 아이콘으로 대신함)과
@@ -1071,33 +1530,102 @@ pub fn unload_handler() {
     let (ack, done) = std::sync::mpsc::channel();
     send_handler(HandlerCmd::Quit(ack));
     WORKER.with(|w| *w.borrow_mut() = None);
-    let _ = done.recv_timeout(std::time::Duration::from_secs(2));
+    // 처리기 창은 이 스레드의 창에 붙은 다른 프로세스의 자식 창이라, 닫히면서 이 스레드로 보내는 메시지를 받아 줘야 닫기가 끝난다
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_QS_SENDMESSAGE, PeekMessageW, QS_SENDMESSAGE};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while let Err(std::sync::mpsc::TryRecvError::Empty) = done.try_recv() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        unsafe {
+            MsgWaitForMultipleObjects(None, false, left.as_millis().min(20) as u32, QS_SENDMESSAGE);
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+    }
+}
+
+/// 처리기를 다 쓴 뒤에도 그 종류의 빈 처리기를 쥐고 있는 시간.
+/// Office 처리기는 열 때마다 Word·Excel·PowerPoint를 새로 띄워 0.6초(처음엔 몇 초)가 더 걸리는데, 빈 처리기 하나가 그 프로세스를 살려 둔다
+const SPARE_KEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 다음 열기에 쓸 빈 처리기 (종류마다 하나)
+struct Spare {
+    clsid: GUID,
+    handler: IPreviewHandler,
+    /// 이 종류를 마지막으로 다 쓴 때
+    used: std::time::Instant,
+}
+
+/// 열려 있는 처리기를 닫는다. 그 종류의 빈 처리기는 지금부터 SPARE_KEEP 동안 둔다
+fn unload(loaded: &mut Option<(u64, GUID, IPreviewHandler)>, spares: &mut [Spare]) {
+    if let Some((_, clsid, h)) = loaded.take() {
+        unsafe {
+            let _ = h.Unload();
+        }
+        for s in spares.iter_mut().filter(|s| s.clsid == clsid) {
+            s.used = std::time::Instant::now();
+        }
+    }
 }
 
 /// 처리기 일꾼: 밀린 일은 마지막 열기(또는 닫기)부터만 한다 (파일을 빠르게 옮겨 다니면 지나간 파일은 열지 않는다)
 fn handler_worker(rx: std::sync::mpsc::Receiver<HandlerCmd>) {
+    use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
     let _com = shell::ComInit::sta();
-    let mut loaded: Option<(u64, IPreviewHandler)> = None;
-    let unload = |loaded: &mut Option<(u64, IPreviewHandler)>| {
-        if let Some((_, h)) = loaded.take() {
-            unsafe {
-                let _ = h.Unload();
+    let mut loaded: Option<(u64, GUID, IPreviewHandler)> = None;
+    let mut spares: Vec<Spare> = Vec::new();
+    // 방금 연 종류: 밀린 일이 없을 때 빈 처리기를 하나 만들어 둔다 (그 프로세스가 떠 있어 몇 ms면 된다)
+    let mut refill: Option<GUID> = None;
+    loop {
+        let first = match rx.try_recv() {
+            Ok(c) => c,
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => {
+                if let Some(clsid) = refill.take()
+                    && let Ok(handler) = unsafe { CoCreateInstance::<_, IPreviewHandler>(&clsid, None, CLSCTX_LOCAL_SERVER) }
+                {
+                    spares.push(Spare { clsid, handler, used: std::time::Instant::now() });
+                }
+                // 열려 있는 종류는 그대로, 다 쓴 지 오래된 종류는 놓는다 (그 프로세스가 끝난다)
+                let in_use = loaded.as_ref().map(|l| l.1);
+                let now = std::time::Instant::now();
+                spares.retain(|s| Some(s.clsid) == in_use || now.duration_since(s.used) < SPARE_KEEP);
+                let next = spares.iter().filter(|s| Some(s.clsid) != in_use).map(|s| SPARE_KEEP.saturating_sub(now.duration_since(s.used))).min();
+                match next {
+                    Some(wait) => match rx.recv_timeout(wait) {
+                        Ok(c) => c,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match rx.recv() {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    },
+                }
             }
-        }
-    };
-    while let Ok(first) = rx.recv() {
+        };
         let mut cmds: Vec<HandlerCmd> = std::iter::once(first).chain(rx.try_iter()).collect();
         let start = cmds.iter().rposition(|c| !matches!(c, HandlerCmd::Resize(..))).unwrap_or(0);
         for cmd in cmds.drain(start..) {
             match cmd {
                 HandlerCmd::Show(w) => {
-                    unload(&mut loaded);
+                    unload(&mut loaded, &mut spares);
                     let t = std::time::Instant::now();
-                    crate::diag::log(|| format!("preview handler: opening seq {}", w.seq));
-                    let msg = match unsafe { open_handler(&w) } {
+                    let spare = spares.iter().position(|s| s.clsid == w.clsid).map(|i| spares.swap_remove(i).handler);
+                    crate::diag::log(|| format!("preview handler: opening seq {} (spare {})", w.seq, spare.is_some()));
+                    let had_spare = spare.is_some();
+                    let mut opened = unsafe { open_handler(&w, spare) };
+                    if had_spare && opened.is_err() {
+                        // 빈 처리기의 프로세스가 그사이 끝났을 수 있다: 새로 만들어 한 번 더
+                        opened = unsafe { open_handler(&w, None) };
+                    }
+                    let msg = match opened {
                         Ok(h) => {
                             crate::diag::log(|| format!("preview handler: opened in {:?}", t.elapsed()));
-                            loaded = Some((w.seq, h));
+                            loaded = Some((w.seq, w.clsid, h));
+                            refill = Some(w.clsid);
                             PreviewMsg::HandlerReady { seq: w.seq }
                         }
                         Err(e) => {
@@ -1108,28 +1636,36 @@ fn handler_worker(rx: std::sync::mpsc::Receiver<HandlerCmd>) {
                     shell::post_box(w.owner.get(), WM_APP_PREVIEW, Box::new(msg));
                 }
                 HandlerCmd::Resize(seq, rect) => {
-                    if let Some((_, h)) = loaded.as_ref().filter(|(s, _)| *s == seq) {
+                    if let Some((_, _, h)) = loaded.as_ref().filter(|(s, _, _)| *s == seq) {
                         unsafe {
                             let _ = h.SetRect(&rect);
                         }
                     }
                 }
-                HandlerCmd::Unload => unload(&mut loaded),
+                HandlerCmd::Unload => unload(&mut loaded, &mut spares),
                 HandlerCmd::Quit(ack) => {
-                    unload(&mut loaded);
+                    // 빈 처리기부터 놓는다 (열린 처리기를 닫다가 기다림이 끝나도 그 프로세스들은 남지 않게)
+                    let t = std::time::Instant::now();
+                    spares.clear();
+                    unload(&mut loaded, &mut spares);
+                    crate::diag::log(|| format!("preview handler: closed for quit in {:?}", t.elapsed()));
                     let _ = ack.send(());
                     return;
                 }
             }
         }
     }
-    unload(&mut loaded);
+    unload(&mut loaded, &mut spares);
 }
 
-unsafe fn open_handler(w: &Wanted) -> windows::core::Result<IPreviewHandler> {
+/// 처리기를 열어 그린다. `spare`가 있으면 새로 만들지 않고 그것을 쓴다
+unsafe fn open_handler(w: &Wanted, spare: Option<IPreviewHandler>) -> windows::core::Result<IPreviewHandler> {
     unsafe {
         // 처리기가 죽어도 이 앱은 살아 있도록 별도 프로세스(prevhost)에서만 연다
-        let h: IPreviewHandler = CoCreateInstance(&w.clsid, None, CLSCTX_LOCAL_SERVER)?;
+        let h: IPreviewHandler = match spare {
+            Some(h) => h,
+            None => CoCreateInstance(&w.clsid, None, CLSCTX_LOCAL_SERVER)?,
+        };
         let path = HSTRING::from(w.path.as_str());
         if let Ok(i) = h.cast::<IInitializeWithFile>() {
             i.Initialize(&path, STGM_READ.0)?;
@@ -1154,6 +1690,36 @@ unsafe fn open_handler(w: &Wanted) -> windows::core::Result<IPreviewHandler> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 어느 자리로 스크롤해도, 보이는 쪽들과 미리 만드는 한 쪽(가장 큰 쪽으로 쳐서)이 그림 캐시에 함께 들어간다
+    #[test]
+    fn visible_pdf_pages_and_one_more_fit_the_picture_cache() {
+        let a4 = (595.0, 842.0);
+        let slide = (960.0, 540.0);
+        let banner = (1000.0, 120.0);
+        let docs: [(&str, Vec<(f32, f32)>); 4] = [
+            ("A4", vec![a4; 30]),
+            ("slides", vec![slide; 30]),
+            ("banners", vec![banner; 60]),
+            ("mixed", (0..40).map(|i| [a4, slide, banner][i % 3]).collect()),
+        ];
+        // (본문 폭, 높이 DIP, 배율): 보통 창, 4K 꽉 찬 창, 5K를 100%로 쓰는 꽉 찬 창
+        for (w, h, scale) in [(860.0, 600.0, 1.0), (3800.0, 2050.0, 1.0), (5100.0, 2800.0, 1.0), (1400.0, 900.0, 2.5)] {
+            for (name, pages) in &docs {
+                let (rows, total) = pdf_rows(pages, w);
+                let share = pdf_share(&rows, h);
+                let wpx = pdf_width_px(w, scale);
+                let px: Vec<u64> = pages.iter().map(|&p| pdf_pixels(p, pdf_px(p, wpx, share))).collect();
+                let biggest = *px.iter().max().unwrap();
+                let mut top = 0.0;
+                while top < total {
+                    let shown: u64 = rows.iter().zip(&px).filter(|((t, ph), _)| t + ph >= top && *t <= top + h).map(|(_, p)| p).sum();
+                    assert!(shown + biggest <= crate::gfx::MAX_THUMB_PIXELS, "{name} {w}x{h}@{scale} at {top}: {shown} + {biggest}");
+                    top += 37.0;
+                }
+            }
+        }
+    }
 
     #[test]
     fn decodes_common_encodings() {

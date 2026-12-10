@@ -1,4 +1,5 @@
 /target
+/office/target
 /dist
 *.zip
 *.log
