@@ -133,6 +133,8 @@ const MENU_NATIVE: u32 = 0x7F00;
 /// 하위 메뉴를 몇 겹까지 읽을지
 const MENU_DEPTH: u32 = 4;
 const MORE_LABEL: &str = "더 보기";
+/// '더 보기'를 여는 글자. 맨 위에 남기는 탐색기 줄(core_group)의 글자(O·H·W·T·C·P·A·D·M·R)와 겹치지 않는 것
+const MORE_KEY: char = 'V';
 /// 맨 위 줄의 묶음: 사카두가 넣은 줄, 새 폴더 (나머지는 core_group)
 const GROUP_CUSTOM: u8 = 0;
 const GROUP_OPEN: u8 = 1;
@@ -474,7 +476,7 @@ fn group_lines(entries: Vec<crate::popup::Entry>, core: &[Option<u8>], tail: cra
     } else {
         more.push(Entry::Sep);
         more.push(tail);
-        out.push(Entry::sub(MORE_LABEL, more));
+        out.push(Entry::sub(&format!("{MORE_LABEL}(&{MORE_KEY})"), more));
     }
     (out, moved)
 }
@@ -508,11 +510,13 @@ fn read_menu(menu: HMENU, depth: u32, at: &[usize], icons: &mut Vec<crate::popup
         if info.cch > 1 && unsafe { GetMenuItemInfoW(menu, i, true, &mut info) }.is_err() {
             continue;
         }
-        let label = crate::popup::plain(&util::from_wide(&buf));
+        let raw = util::from_wide(&buf);
+        let label = crate::popup::plain(&raw);
         if label.trim().is_empty() {
             continue;
         }
-        let mut line = MenuLine::new(label);
+        // 그 줄을 고르는 글자는 탐색기 메뉴가 정한 것을 그대로 쓴다 ("복사(&C)"의 C)
+        let mut line = MenuLine::new(label).key(crate::popup::key_of(&raw));
         line.checked = info.fState.0 & MFS_CHECKED.0 != 0;
         line.disabled = info.fState.0 & MFS_DISABLED.0 != 0;
         if let Some(icon) = bitmap_icon(info.hbmpItem) {

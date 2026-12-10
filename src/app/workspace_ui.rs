@@ -519,7 +519,12 @@ pub(super) fn space_look_entries(index: usize) -> Option<Vec<crate::popup::Entry
     let mut spec = MenuLine::new(ws_icon::CUSTOM_SPEC);
     spec.disabled = true;
     icons.extend([Entry::Sep, Entry::check(ICON, "내 그림 고르기…", own_image), Entry::Item(0, spec)]);
-    Some(vec![Entry::sub("색", colors), Entry::sub("아이콘", icons)])
+    Some(vec![Entry::sub("색(&C)", colors), Entry::sub("아이콘(&I)", icons)])
+}
+
+/// 작업 공간 메뉴에서 i번째 공간을 고르는 글자: 앞의 아홉 공간은 1~9
+pub(super) fn space_key(i: usize) -> Option<char> {
+    char::from_digit(i as u32 + 1, 10).filter(|_| i < 9)
 }
 
 /// 작업 공간 메뉴에서 고른 명령을 실행한다. index는 메뉴를 연 공간 (PICK은 번호에 든 공간으로 바꾼다).
