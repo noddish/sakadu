@@ -35,6 +35,8 @@ pub struct Entry {
     pub attrs: u32,
     pub size: u64,
     pub modified: u64,
+    /// 만든 때 (FILETIME 단위). 모르면 0: Windows의 폴더 목록만 채운다 (압축 파일 안·내 PC·맥은 0)
+    pub created: u64,
     pub kind: Kind,
     pub free: u64,
     pub drive_type: u32,
@@ -60,6 +62,7 @@ impl Entry {
             attrs: 0,
             size: 0,
             modified: 0,
+            created: 0,
             kind,
             free: 0,
             drive_type: 0,
@@ -264,6 +267,7 @@ fn from_find_data(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     e.attrs = d.dwFileAttributes;
     e.size = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
     e.modified = filetime_u64(&d.ftLastWriteTime);
+    e.created = filetime_u64(&d.ftCreationTime);
     Some(e)
 }
 

@@ -8,7 +8,7 @@ use super::toolbar::draw_view_icon;
 use super::*;
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time_short};
 use crate::palette::{FOCUS_W, R_CTRL, R_ROW, alpha};
-use crate::pane::{Sort, Tab};
+use crate::pane::{OrderKey, Sort, Tab};
 
 /// 칸 안에서 마우스가 올라간 곳 (앱의 Hit을 그리기 직전에 바꿔 넘긴다)
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -409,11 +409,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             gfx.glyph(glyph, R::new(gx, g.header.t, gx + ICON, g.header.b), true, t.dim);
         }
     };
+    // 만든 날짜로 늘어놓은 동안에는 날짜 자리(열 머리글·정렬 칩·날짜 칸)가 만든 날짜를 보인다
+    let by_created = tab.arranged.key == OrderKey::Created;
+    let date_label = if by_created { OrderKey::Created.label() } else { DATE_HEADER };
     if s.view == ViewMode::Details {
         gfx.clip(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.b));
         header(gfx, (cols.name.0 - SP_XS, cols.name.1), "이름", SortKey::Name, false);
         if let Some(c) = cols.modified {
-            header(gfx, c, DATE_HEADER, SortKey::Modified, false);
+            header(gfx, c, date_label, SortKey::Modified, false);
         }
         if let Some(c) = cols.kind {
             header(gfx, c, "유형", SortKey::Type, false);
@@ -428,6 +431,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         for (key, label, cr) in sort_chips(gfx, g.header, s.sort.key) {
             let sorted = s.sort.key == key;
             let hot = p_hover == PaneHover::Header(key);
+            let label = if key == SortKey::Modified { date_label } else { label };
             if sorted {
                 gfx.fill_round(cr, cr.h() / 2.0, well(&t));
                 if t.high_contrast {
@@ -527,12 +531,15 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
         if let Some((l, rr)) = cols.modified {
             let avail = rr - l - SP_S * 2.0;
-            let fit = |gfx: &G| crate::listing::format_time_fit(e.modified, now, avail, |s| gfx.measure(s, Font::Meta));
+            let when = tab.arranged.date_of(e);
+            let fit = |gfx: &G| crate::listing::format_time_fit(when, now, avail, |s| gfx.measure(s, Font::Meta));
             // 드라이브의 날짜 칸은 비워 둔다 (남은 용량은 크기 칸에: drive_cell)
             let s = match e.kind {
+                // 만든 때를 모르는 항목(압축 파일 안)은 비워 둔다
+                _ if by_created && when == 0 => String::new(),
                 // 짧은 꼴도 열보다 넓으면 (앞날짜는 짧은 꼴에서도 긴 꼴로 나온다, 사용자가 열을 좁혔을 때도) 열에 맞춘 짧은 꼴로
                 Kind::File | Kind::Dir if short_dates => {
-                    let s = format_time_short(e.modified, now);
+                    let s = format_time_short(when, now);
                     if gfx.measure(&s, Font::Meta) > avail { fit(gfx) } else { s }
                 }
                 // 긴 꼴은 열이 좁으면 말줄임 대신 더 짧은 꼴로

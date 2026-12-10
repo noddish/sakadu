@@ -320,7 +320,7 @@ impl App {
             if g.header.contains(x, y) {
                 if pane.view != ViewMode::Details {
                     return match sort_chips(&self.gfx, g.header, pane.sort.key.column()).into_iter().find(|(_, _, r)| r.contains(x, y)) {
-                        Some((key, _, _)) => Hit::Header(p, key),
+                        Some((key, _, _)) => Hit::Header(p, pane.sort.key_at(key)),
                         None => Hit::Pane(p),
                     };
                 }
@@ -341,7 +341,7 @@ impl App {
                 } else {
                     SortKey::Name
                 };
-                return Hit::Header(p, key);
+                return Hit::Header(p, pane.sort.key_at(key));
             }
             // 자세히 보기의 가로 막대: 목록 아래 여백. 가늘어서 위아래로 조금 넉넉히 잡는다
             if let Some((track, thumb)) = self.hbar(p) {

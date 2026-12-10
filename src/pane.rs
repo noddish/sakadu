@@ -106,11 +106,13 @@ pub enum OrderKey {
     Modified,
     Type,
     Size,
+    /// 만든 날짜. 열 머리글에는 없고 정렬 메뉴로 고른다. 고르면 날짜 열이 만든 날짜를 보인다
+    Created,
 }
 
 impl OrderKey {
     /// 정렬 메뉴에 보이는 순서 (탐색기와 같다)
-    pub const ALL: [OrderKey; 4] = [OrderKey::Name, OrderKey::Modified, OrderKey::Type, OrderKey::Size];
+    pub const ALL: [OrderKey; 5] = [OrderKey::Name, OrderKey::Modified, OrderKey::Type, OrderKey::Size, OrderKey::Created];
 
     /// 세션 파일 값 (SortKey와 같은 숫자). 모르는 값은 이름
     pub fn from_u8(v: u8) -> OrderKey {
@@ -127,19 +129,20 @@ impl OrderKey {
             OrderKey::Modified => "수정한 날짜",
             OrderKey::Type => "유형",
             OrderKey::Size => "크기",
+            OrderKey::Created => "만든 날짜",
         }
     }
 
     /// 처음 고를 때의 방향: 날짜·크기는 큰 값(최신·큰 파일)부터 보는 경우가 많다
     pub fn starts_desc(self) -> bool {
-        matches!(self, OrderKey::Modified | OrderKey::Size)
+        matches!(self, OrderKey::Modified | OrderKey::Size | OrderKey::Created)
     }
 
-    /// 열 머리글·정렬 칩에서 이 기준을 나타내는 자리
+    /// 열 머리글·정렬 칩에서 이 기준을 나타내는 자리. 만든 날짜는 날짜 열에 보인다
     pub fn column(self) -> SortKey {
         match self {
             OrderKey::Name => SortKey::Name,
-            OrderKey::Modified => SortKey::Modified,
+            OrderKey::Modified | OrderKey::Created => SortKey::Modified,
             OrderKey::Type => SortKey::Type,
             OrderKey::Size => SortKey::Size,
         }
@@ -165,6 +168,16 @@ pub struct Arrange {
 }
 
 impl Arrange {
+    /// 열 머리글·정렬 칩의 자리(col)를 누르면 고르는 기준: 만든 날짜로 보는 동안에는 날짜 자리가 만든 날짜다
+    pub fn key_at(self, col: SortKey) -> OrderKey {
+        if col == SortKey::Modified && self.key == OrderKey::Created { OrderKey::Created } else { col.into() }
+    }
+
+    /// 날짜 열에 보일 때: 만든 날짜로 보는 동안에는 만든 때 (모르면 0), 아니면 수정한 때
+    pub fn date_of(self, e: &Entry) -> u64 {
+        if self.key == OrderKey::Created { e.created } else { e.modified }
+    }
+
     /// 기준을 고른다 (열 머리글·정렬 칩·정렬 메뉴): 같은 기준이면 방향을 뒤집고, 다른 기준이면 그 기준의 처음 방향으로
     pub fn toggled(self, key: OrderKey) -> Arrange {
         if self.key == key { Arrange { key, desc: !self.desc } } else { Arrange { key, desc: key.starts_desc() } }
@@ -632,6 +645,8 @@ pub fn order(a: &Entry, b: &Entry, arrange: Arrange) -> Ordering {
             OrderKey::Modified => a.modified.cmp(&b.modified).then_with(|| natural(a, b)),
             OrderKey::Size => a.size.cmp(&b.size).then_with(|| natural(a, b)),
             OrderKey::Type => cmp_ext(a.ext(), b.ext()).then_with(|| natural(a, b)),
+            // 만든 때를 모르는 목록(모두 0)은 이름순이 된다
+            OrderKey::Created => a.created.cmp(&b.created).then_with(|| natural(a, b)),
         };
         if arrange.desc { ord.reverse() } else { ord }
     })
@@ -1096,10 +1111,43 @@ mod tests {
         assert_eq!(a.toggled(OrderKey::Type), Arrange { key: OrderKey::Type, desc: false });
         for key in OrderKey::ALL {
             assert_eq!(OrderKey::from_u8(key.to_u8()), key);
-            assert_eq!(OrderKey::from(key.column()), key);
-            assert_eq!(key.to_u8(), key.column().to_u8(), "{key:?}: the session value is the SortKey value");
+            // 열 머리글에 있는 네 기준은 SortKey와 같은 값으로 저장된다 (예전 세션 파일·맥과 같은 뜻)
+            if key != OrderKey::Created {
+                assert_eq!(OrderKey::from(key.column()), key);
+                assert_eq!(key.to_u8(), key.column().to_u8(), "{key:?}: the session value is the SortKey value");
+            }
         }
         assert_eq!(OrderKey::from_u8(99), OrderKey::Name);
+        // 만든 날짜는 SortKey가 모르는 값(4)이라, 이 값을 모르는 쪽(맥·예전 판)은 이름순으로 읽는다
+        assert_eq!(OrderKey::Created.to_u8(), 4);
+        assert_eq!(SortKey::from_u8(OrderKey::Created.to_u8()), SortKey::Name);
+    }
+
+    /// 만든 날짜순: 폴더 먼저, 처음에는 최신부터. 만든 때를 모르는 목록(0)은 이름순이고, 날짜 열은 만든 때를 보인다
+    #[test]
+    fn sorts_by_created_date() {
+        let made = |name: &str, kind: Kind, created: u64| {
+            let mut e = item(name, kind, 100, 0);
+            e.created = created;
+            e
+        };
+        let by = Arrange::default().toggled(OrderKey::Created);
+        assert_eq!(by, Arrange { key: OrderKey::Created, desc: true });
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(vec![made("b.txt", Kind::File, 20), made("옛 폴더", Kind::Dir, 5), made("a.txt", Kind::File, 30), made("c.txt", Kind::File, 20)], by, false);
+        assert_eq!(names(&t), ["옛 폴더", "a.txt", "c.txt", "b.txt"]);
+        t.rebuild_view(by.toggled(OrderKey::Created), false);
+        assert_eq!(names(&t), ["옛 폴더", "b.txt", "c.txt", "a.txt"]);
+        assert_eq!(by.date_of(&t.entries[0]), 20);
+        assert_eq!(Arrange::default().date_of(&t.entries[0]), 100);
+        // 날짜 자리를 누르면: 만든 날짜로 보는 동안에는 만든 날짜의 방향을 뒤집고, 아니면 수정한 날짜
+        assert_eq!(by.key_at(SortKey::Modified), OrderKey::Created);
+        assert_eq!(by.key_at(SortKey::Size), OrderKey::Size);
+        assert_eq!(Arrange::default().key_at(SortKey::Modified), OrderKey::Modified);
+        assert_eq!(by.header(), Sort { key: SortKey::Modified, desc: true });
+        let mut unknown = Tab::new(2, Location::Dir("C:\\t".into()));
+        unknown.set_entries(vec![item("b.txt", Kind::File, 1, 0), item("a.txt", Kind::File, 2, 0)], Arrange { key: OrderKey::Created, desc: false }, false);
+        assert_eq!(names(&unknown), ["a.txt", "b.txt"]);
     }
 
     /// 성능: 1만 항목 가운데 몇 개를 고정한 폴더의 정렬 (cargo test --release bench_sort_with_pins -- --ignored --nocapture)

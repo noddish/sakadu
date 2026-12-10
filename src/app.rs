@@ -135,7 +135,7 @@ enum Hit {
     ViewMenuPanel,
     /// 창 조절 버튼 (최소화·최대화·닫기). 비클라이언트 메시지로만 정해진다
     Caption(caption::CaptionButton),
-    Header(usize, SortKey),
+    Header(usize, OrderKey),
     HeaderResize(usize, usize),
     Row(usize, usize),
     ListEmpty(usize),
