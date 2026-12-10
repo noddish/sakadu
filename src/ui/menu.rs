@@ -57,6 +57,8 @@ pub struct MenuLine {
     pub sub: bool,
     /// 2 이상이면 이어지는 같은 값의 줄들과 한 줄을 그 수의 열로 나눠 쓴다 (아이콘 고르기처럼 짧은 것이 많을 때)
     pub cols: u8,
+    /// 메뉴가 열린 동안 이 글자를 누르면 이 줄을 고른다 (영문 대문자나 숫자). 이름 뒤에 "(C)"로 보인다
+    pub key: Option<char>,
 }
 
 impl MenuLine {
@@ -87,6 +89,19 @@ impl MenuLine {
     pub fn cols(mut self, n: u8) -> MenuLine {
         self.cols = n;
         self
+    }
+
+    pub fn key(mut self, key: Option<char>) -> MenuLine {
+        self.key = key;
+        self
+    }
+
+    /// 화면에 보이는 이름: 고르는 글자가 있으면 뒤에 괄호로 붙인다 ("복사(C)". 탐색기의 한글 메뉴와 같은 꼴)
+    pub fn shown(&self) -> std::borrow::Cow<'_, str> {
+        match self.key {
+            Some(k) => format!("{}({k})", self.label).into(),
+            None => self.label.as_str().into(),
+        }
     }
 }
 
@@ -131,14 +146,14 @@ fn label_x(lines: &[MenuLine]) -> f32 {
 /// 가장 긴 줄이 들어가는 폭 (MENU_MIN_W보다 좁지 않게, max_w보다 넓지 않게)
 pub fn menu_width(g: &impl Canvas, lines: &[MenuLine], max_w: f32) -> f32 {
     // 여러 열로 놓는 줄은 가장 긴 것이 들어가는 칸을 열 수만큼 놓은 폭
-    let cells = lines.iter().filter(|l| l.cols > 1).map(|l| (label_x(lines) + g.measure(&l.label, Font::Normal).ceil() + COL_PAD) * l.cols as f32 - label_x(lines) - RIGHT_PAD).fold(0.0, f32::max);
+    let cells = lines.iter().filter(|l| l.cols > 1).map(|l| (label_x(lines) + g.measure(&l.shown(), Font::Normal).ceil() + COL_PAD) * l.cols as f32 - label_x(lines) - RIGHT_PAD).fold(0.0, f32::max);
     let widest = lines
         .iter()
         .filter(|l| l.cols <= 1)
         .map(|l| {
             let hint = if l.hint.is_empty() { 0.0 } else { g.measure(&l.hint, Font::Small) + 16.0 };
             let sub = if l.sub { 16.0 } else { 0.0 };
-            g.measure(&l.label, Font::Normal) + hint + sub
+            g.measure(&l.shown(), Font::Normal) + hint + sub
         })
         .fold(cells, f32::max);
     (MENU_PAD * 2.0 + label_x(lines) + widest + RIGHT_PAD).clamp(MENU_MIN_W.min(max_w), max_w.max(MENU_MIN_W.min(max_w)))
@@ -231,6 +246,14 @@ pub fn menu_step(lines: &[MenuLine], from: Option<usize>, down: bool) -> Option<
     None
 }
 
+/// 글자 키로 고른 줄: 그 글자(MenuLine::key)를 가진 쓸 수 있는 줄 가운데 가리킨 줄 다음 것 (끝에서는 처음으로 돈다)과,
+/// 그런 줄이 하나뿐인지. 하나뿐이면 부르는 쪽이 바로 실행하고, 여럿이면 가리키기만 한다 (누를 때마다 다음 줄)
+pub fn menu_key(lines: &[MenuLine], from: Option<usize>, key: char) -> Option<(usize, bool)> {
+    let hits: Vec<usize> = (0..lines.len()).filter(|i| !lines[*i].disabled && lines[*i].key == Some(key)).collect();
+    let next = hits.iter().copied().find(|i| from.is_none_or(|f| *i > f)).or(hits.first().copied())?;
+    Some((next, hits.len() == 1))
+}
+
 /// 그릴 메뉴: 자리, 줄, 가리킨 줄(마우스·키보드), 스크롤.
 /// card면 그림자와 흰 카드, 테두리까지 그린다 (창 안의 메뉴). Windows의 메뉴 창은 창이 곧 카드라 바탕만 칠하고 줄만 그린다
 pub struct MenuScene<'a> {
@@ -299,7 +322,7 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
             g.text(&line.hint, R::new(right - w, ir.t, right, ir.b), Font::Small, if line.disabled { t.faint } else { dim });
             right -= w + 16.0;
         }
-        g.text(&line.label, R::new(ir.l + x0, ir.t, right, ir.b), Font::Normal, ink);
+        g.text(&line.shown(), R::new(ir.l + x0, ir.t, right, ir.b), Font::Normal, ink);
     }
     // 줄이 메뉴보다 길면 오른쪽 끝에 가는 스크롤 막대 (더 있다는 표시)
     let max = menu_max_scroll(r, s.lines);
@@ -357,6 +380,29 @@ mod tests {
         assert_eq!(menu_step(&l, Some(0), false), Some(2));
         assert_eq!(menu_step(&l, None, false), Some(2));
         assert_eq!(menu_step(&[], None, true), None);
+    }
+
+    /// 글자 키: 하나뿐인 줄은 바로 고르고, 같은 글자가 여럿이면 가리킨 줄 다음 것으로 돈다. 쓸 수 없는 줄과 글자가 없는 줄은 건너뛴다
+    #[test]
+    fn letter_keys_pick_the_only_line_or_cycle_through_several() {
+        let mut l = lines(6);
+        l[0].key = Some('O');
+        l[1].key = Some('C');
+        l[3].key = Some('C');
+        l[4].key = Some('C');
+        l[4].disabled = true;
+        l[5].key = Some('D');
+        l[5].disabled = true;
+        assert_eq!(menu_key(&l, None, 'O'), Some((0, true)));
+        assert_eq!(menu_key(&l, Some(0), 'O'), Some((0, true)));
+        assert_eq!(menu_key(&l, None, 'C'), Some((1, false)));
+        assert_eq!(menu_key(&l, Some(1), 'C'), Some((3, false)));
+        assert_eq!(menu_key(&l, Some(3), 'C'), Some((1, false)), "wraps past the disabled line");
+        assert_eq!(menu_key(&l, Some(2), 'C'), Some((3, false)));
+        assert_eq!(menu_key(&l, None, 'D'), None, "a disabled line");
+        assert_eq!(menu_key(&l, None, 'X'), None);
+        assert_eq!(l[1].shown(), "줄 1(C)");
+        assert_eq!(l[2].shown(), "줄 2");
     }
 
     /// 여러 열로 놓는 줄은 한 줄을 나눠 쓰고, 그만큼 메뉴가 낮아진다. 구분선 뒤나 열 수가 다른 줄은 새 줄에서 시작한다

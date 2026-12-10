@@ -212,11 +212,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     };
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
     let custom: Vec<(u32, &str)> = if single_dir {
-        vec![(ID_OPEN_TAB, "새 탭에서 열기"), (ID_ADD_FAV, "모든 공간에 추가")]
+        vec![(ID_OPEN_TAB, "새 탭에서 열기(&B)"), (ID_ADD_FAV, "모든 공간에 추가(&F)")]
     } else if paths.len() == 1 {
-        vec![(ID_ADD_FAV, "모든 공간에 추가")]
+        vec![(ID_ADD_FAV, "모든 공간에 추가(&F)")]
     } else if paths.is_empty() {
-        vec![(ID_ADD_FAV, "이 폴더를 모든 공간에 추가")]
+        vec![(ID_ADD_FAV, "이 폴더를 모든 공간에 추가(&F)")]
     } else {
         Vec::new()
     };
