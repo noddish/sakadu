@@ -928,6 +928,8 @@ pub struct OpReport {
     pub cut: Option<CutLeft>,
     /// 내용이 바뀌었을 폴더들 (원래 자리와 놓은 자리). 창은 이 폴더를 보이는 칸을 바로 다시 읽는다
     pub dirs: Vec<String>,
+    /// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 되돌리기로 옮긴 것도 넣는다 (맨 위 고정이 따라간다)
+    pub moved: Vec<(String, String)>,
     /// 창이 이 알림을 처리할 때까지 작업 중으로 센다. 그 전에 끝나면 되돌리기 기록·잘라내기 뒤처리를 잃는다
     _running: Option<RunningOp>,
 }
@@ -978,7 +980,9 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         // 취소나 실패는 셸이 직접 안내 창을 띄우므로 여기서는 결과만 모은다
         let done = match &op {
             FileOp::Undo(u) => {
-                report.undone = Some(run_undo(owner.get(), u));
+                let mut undone = run_undo(owner.get(), u);
+                report.moved = std::mem::take(&mut undone.moved);
+                report.undone = Some(undone);
                 Vec::new()
             }
             _ => run_file_op(owner.get(), &op).unwrap_or_else(|e| {
@@ -987,6 +991,7 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
             }),
         };
         report.dirs = op_dirs(&op, &done);
+        report.moved.extend(crate::undo::moves(&done));
         report.undo = Undo::from_done(&done, crate::undo::stamp);
         report.cut = cut.map(|(seq, clip, id)| CutLeft { seq, left: crate::undo::not_moved(&clip, &done), clip, id });
         post_box(owner.get(), crate::WM_APP_FILEOP, Box::new(report));
@@ -1048,6 +1053,7 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
         },
     };
     out.done = handled.len();
+    out.moved = todo.moves_back(&handled);
     // 휴지통을 비워 사라진 항목은 다시 시도할 기록으로 남기지 않는다. 남기면 Ctrl+Z가 그것만 되풀이해
     // 그보다 앞선 작업(예: 그 전에 한 이름 바꾸기)을 되돌릴 수 없게 된다
     out.retry = todo.left_after(&[handled, gone].concat());

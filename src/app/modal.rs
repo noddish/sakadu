@@ -185,8 +185,7 @@ pub(super) struct PreparedMenu {
     extended: bool,
     menu: shell::ShellMenu,
     single_dir: bool,
-    /// 만들 때의 그 칸 정렬 ('정렬 기준' 줄의 체크). 띄울 때와 다르면 다시 만든다
-    sort: Option<Arrange>,
+    state: MenuState,
 }
 
 thread_local! {
@@ -227,8 +226,20 @@ fn picked_sort(sort: Arrange, id: u32) -> Option<Arrange> {
     }
 }
 
-/// sort: 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬). 항목 메뉴나 칸 없이 만드는 메뉴는 None
-pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, sort: Option<Arrange>) -> Option<(shell::ShellMenu, bool)> {
+/// 메뉴를 만들 때의 칸 상태: 사카두가 넣는 줄의 체크와 글이 여기서 나온다. 띄울 때와 다르면 미리 만든 메뉴를 버린다
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(super) struct MenuState {
+    /// 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬)
+    sort: Option<Arrange>,
+    /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
+    top: Option<bool>,
+}
+
+fn menu_state(pane: usize, paths: &[String]) -> MenuState {
+    with_app(|a| MenuState { sort: a.panes.get(pane).map(|p| p.sort), top: a.top_state(pane, paths) }).unwrap_or_default()
+}
+
+pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: MenuState) -> Option<(shell::ShellMenu, bool)> {
     use shell::Custom;
     let cm = if paths.is_empty() { shell::background_menu(hwnd, dir?) } else { shell::ui_object(hwnd, paths) }.ok()?;
     // 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다
@@ -247,8 +258,13 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     } else {
         Vec::new()
     };
-    if let Some(sort) = sort.filter(|_| paths.is_empty()) {
+    if let Some(sort) = state.sort.filter(|_| paths.is_empty()) {
         custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준", sort_lines(sort)));
+    }
+    match state.top {
+        Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기")),
+        Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정")),
+        None => {}
     }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
@@ -262,12 +278,12 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
 pub(super) fn prepare_menu(hwnd: HWND, pane: usize, paths: Vec<String>, dir: Option<String>) {
     let extended = key_down(VK_SHIFT);
     let t = std::time::Instant::now();
-    let sort = with_app(|a| a.panes[pane].sort);
+    let state = menu_state(pane, &paths);
     PREPARING_MENU.set(true);
-    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, sort);
+    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, state);
     PREPARING_MENU.set(false);
     crate::diag::log(|| format!("menu: prepared in {:?}", t.elapsed()));
-    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir, sort }));
+    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir, state }));
     if let Some(req) = SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take()) {
         show_menu(hwnd, req);
     }
@@ -279,14 +295,14 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         return;
     }
     let extended = key_down(VK_SHIFT);
-    let sort = with_app(|a| a.panes[req.pane].sort);
+    let state = menu_state(req.pane, &req.paths);
     let prepared = PREPARED_MENU
         .with(|m| m.borrow_mut().take())
-        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended && p.sort == sort);
+        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended && p.state == state);
     let reused = prepared.is_some();
     let (mut menu, single_dir) = match prepared {
         Some(p) => (p.menu, p.single_dir),
-        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, sort) {
+        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, state) {
             Some(b) => b,
             None => return,
         },
@@ -302,6 +318,10 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         if let Some(target) = paths.first().cloned().or(dir) {
             with_app(|a| a.add_favorite_path(&target, None));
         }
+        return;
+    }
+    if picked.id == ID_TOP_ON || picked.id == ID_TOP_OFF {
+        with_app(|a| a.pin_top(pane, &paths, picked.id == ID_TOP_ON));
         return;
     }
     // '정렬 기준'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)

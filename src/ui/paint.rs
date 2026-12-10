@@ -461,6 +461,9 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let focused = keyboard_here && vi == tab.cursor && (!e.selected || many_selected);
         let fg = if e.selected && active { t.sel_text } else { t.text };
         let renaming_here = s.rename_box.is_some() && vi == tab.cursor;
+        // 맨 위에 고정한 항목의 핀 (이름 오른쪽 끝, 타일은 오른쪽 위). 핀 자리만큼 이름이 줄어든다
+        let pin_c = if e.selected && active { fg } else { t.dim };
+        let pin_w = if e.top { ICON + SP_XS } else { 0.0 };
         if grid.cell == CellKind::Icon {
             // 작은 아이콘·목록: 칸 하나에 작은 아이콘과 이름
             let cell = R::new(it.l, it.t + 1.0, it.r - SP_XS, it.b - 1.0);
@@ -479,7 +482,10 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             if !renaming_here {
                 let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
                 let nr = icon_name_rect(it);
-                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
+                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+            }
+            if e.top {
+                draw_pin(gfx, R::new(cell.r - SP_XS - ICON, iy, cell.r - SP_XS, iy + ICON), true, pin_c);
             }
             continue;
         }
@@ -509,6 +515,9 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
                 let name = String::from_utf16_lossy(e.name());
                 gfx.text(&crate::typo::display_name(&name), cap, Font::Caption, if e.is_hidden() { t.faint } else { fg });
             }
+            if e.top {
+                draw_pin(gfx, R::new(tile.r - SP_HAIR - ICON, tile.t + SP_HAIR, tile.r - SP_HAIR, tile.t + SP_HAIR + ICON), true, pin_c);
+            }
             continue;
         }
         let y = it.t;
@@ -528,7 +537,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         art.icon(gfx, tab, e, R::new(cols.name.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, cols.name.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
         let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
         let nr = row_name_rect(cols.name, it);
-        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
+        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+        if e.top {
+            draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
+            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다)
+            if tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
+                gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
+            }
+        }
         if let Some((l, rr)) = cols.modified {
             let avail = rr - l - SP_S * 2.0;
             let when = tab.arranged.date_of(e);

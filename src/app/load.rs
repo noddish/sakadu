@@ -90,6 +90,12 @@ impl App {
         let ok = l.result.is_ok();
         let mut went_offline = false;
         let mut unfiltered = false;
+        // 이 폴더에서 맨 위에 고정한 이름: 목록을 적용하기 전에 넣어 두면 정렬과 같은 단계에서 맨 위로 간다 (깜빡임 없음).
+        // 끊긴 폴더의 기억한 목록에도 보인다. 압축 파일 안과 내 PC에는 고정이 없다
+        tab.tops = match tab.loc.dir() {
+            Some(dir) if !l.archive => self.tops.keys(dir),
+            _ => Default::default(),
+        };
         let restore = match l.result {
             Ok(entries) => {
                 if let Some(dir) = tab.loc.dir().filter(|_| !l.archive) {

@@ -87,6 +87,9 @@ pub const QUIT_OK: isize = 1;
 pub const QUIT_BUSY: isize = 2;
 const ID_OPEN_TAB: u32 = shell::MENU_CUSTOM;
 const ID_ADD_FAV: u32 = shell::MENU_CUSTOM + 1;
+/// 항목 메뉴의 '맨 위에 고정' / '맨 위 고정 풀기'
+const ID_TOP_ON: u32 = shell::MENU_CUSTOM + 2;
+const ID_TOP_OFF: u32 = shell::MENU_CUSTOM + 3;
 /// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
 const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
 const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
@@ -594,6 +597,8 @@ pub struct App {
     settings: Option<settings_ui::Settings>,
     /// Ctrl+F 검색에 넣은 폴더(공유폴더 등 디스크 인덱스 밖)
     folders: crate::folders::Folders,
+    /// 폴더별 '맨 위에 고정' (folder-tops.txt). 작업 공간과 상관없이 폴더에 붙는다
+    tops: sakadu::tops::Tops,
     /// 검색 패널을 열 때 보이는 칸에 열려 있던, 아직 검색에 넣지 않은 공유폴더·USB 폴더 (결과가 없으면 넣기 버튼)
     pal_outside: Option<String>,
 }
@@ -1098,6 +1103,7 @@ impl App {
             tip_shown: false,
             settings: None,
             folders: crate::folders::Folders::start(),
+            tops: sakadu::tops::Tops::load(),
             pal_outside: None,
         };
         unsafe {

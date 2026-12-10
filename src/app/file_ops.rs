@@ -158,6 +158,8 @@ impl App {
 
     pub(super) fn on_file_op(&mut self, r: shell::OpReport) {
         let _stage = crate::stall::stage("파일 작업 뒤처리");
+        // 맨 위 고정이 이름 바꾸기·폴더 옮기기(되돌리기도)를 따라간다. 다시 읽기 전에: 새 목록이 새 이름으로 고정된다
+        self.tops_follow(&r.moved);
         // 바뀐 폴더를 보이는 칸은 셸 변경 알림을 기다리지 않고 바로 다시 읽는다 (선택·스크롤은 지킨다)
         self.reload_dirs(&r.dirs);
         if let Some(u) = r.undo {
@@ -181,6 +183,82 @@ impl App {
         self.refresh_places();
         // 고정한 미리 보기 파일의 이름이 바뀌었거나 옮겨졌거나 지워졌을 수 있다
         self.preview_pin_check();
+    }
+
+    // ---------- 맨 위에 고정 (#122, sakadu::tops) ----------
+
+    /// 칸 p에서 paths를 맨 위에 고정하거나 풀 수 있으면 지금 상태: Some(true)면 모두 고정돼 있다 (메뉴가 '풀기'를 보인다).
+    /// 폴더가 아닌 곳(내 PC)·압축 파일 안·끊긴 목록, 그 폴더의 항목이 아닌 것(검색 결과)이 섞였으면 None
+    pub(super) fn top_state(&self, p: usize, paths: &[String]) -> Option<bool> {
+        let tab = self.panes.get(p)?.tab();
+        let dir = tab.loc.dir().filter(|_| !tab.in_archive && !tab.offline && !paths.is_empty())?;
+        let key = sakadu::tops::dir_key(dir);
+        let here = |path: &String| util::parent(path).is_some_and(|d| sakadu::tops::dir_key(&d) == key);
+        paths.iter().all(here).then(|| paths.iter().all(|path| self.tops.is_top(dir, util::file_name(path))))
+    }
+
+    /// 칸 p의 폴더에서 paths를 맨 위에 고정하거나(on) 푼다. 같은 폴더를 보이는 모든 탭이 함께 바뀐다
+    pub(super) fn pin_top(&mut self, p: usize, paths: &[String], on: bool) {
+        if self.top_state(p, paths).is_none() {
+            return;
+        }
+        let tab = self.panes[p].tab();
+        let Some(dir) = tab.loc.dir().map(String::from) else { return };
+        let names: Vec<String> = paths.iter().map(|path| util::file_name(path).to_string()).collect();
+        // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다)
+        let present: Option<HashSet<String>> = matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect());
+        match self.tops.change(&dir, &names, on, present.as_ref()) {
+            Err(sakadu::tops::Refused::Full) => self.flash(p, format!("한 폴더에는 {}개까지 고정할 수 있어요", sakadu::tops::MAX_PER_FOLDER)),
+            Ok(false) => {}
+            Ok(true) => {
+                let saved = self.tops.save();
+                self.refresh_tops();
+                let n = names.len();
+                match (saved, on) {
+                    (Err(e), _) => self.flash(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
+                    (Ok(()), true) if n > 1 => self.flash(p, format!("{n}개를 맨 위에 고정했어요")),
+                    (Ok(()), true) => self.flash(p, "맨 위에 고정했어요"),
+                    (Ok(()), false) => self.flash(p, "맨 위 고정을 풀었어요"),
+                }
+            }
+        }
+        self.invalidate();
+    }
+
+    /// 사카두가 옮기거나 이름을 바꾼 항목들 (원래 경로, 새 경로): 고정이 따라간다
+    pub(super) fn tops_follow(&mut self, moved: &[(String, String)]) {
+        let mut changed = false;
+        for (from, to) in moved {
+            changed |= self.tops.moved(from, to);
+        }
+        if changed {
+            if let Err(e) = self.tops.save() {
+                crate::diag::log(|| format!("tops: save failed: {e}"));
+            }
+            self.refresh_tops();
+        }
+    }
+
+    /// 고정이 바뀌었다: 모든 탭에 그 폴더의 고정을 다시 넣고, 바뀐 탭만 다시 늘어놓는다 (커서·선택은 같은 항목에 남는다)
+    fn refresh_tops(&mut self) {
+        let hidden = self.show_hidden;
+        for pane in &mut self.panes {
+            let sort = pane.sort;
+            for tab in &mut pane.tabs {
+                let keys = match tab.loc.dir() {
+                    Some(dir) if !tab.in_archive => self.tops.keys(dir),
+                    _ => Default::default(),
+                };
+                if tab.set_tops(keys) {
+                    tab.rebuild_view(sort, hidden);
+                }
+            }
+        }
+        for p in 0..self.layout.count() {
+            self.clamp_scroll(p);
+        }
+        self.layout_edits();
+        self.invalidate();
     }
 
     /// dirs 가운데 하나를 보이는 칸을 다시 읽는다. 트레이에 숨어 있으면 다시 보일 때 읽는다
