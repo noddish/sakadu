@@ -369,7 +369,7 @@ impl App {
             r,
             tabs: &pane.tabs,
             current: pane.active,
-            sort: pane.sort,
+            sort: pane.sort.header(),
             cols,
             view: pane.view,
             wide,

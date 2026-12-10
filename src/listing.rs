@@ -46,6 +46,8 @@ pub struct Entry {
     /// 항목 자체의 파일 번호 (맥의 inode. 링크면 링크의 번호). 모르면 0이고 Windows에서는 늘 0이다.
     /// 목록을 읽은 뒤 그 이름의 항목이 다른 것으로 바뀌지 않았는지 볼 때 쓴다
     pub file_id: u64,
+    /// 이 폴더에서 맨 위에 고정한 항목 (Tab이 고정한 이름과 맞춰 적는다: pane.rs의 순서 층)
+    pub top: bool,
 }
 
 impl Entry {
@@ -65,6 +67,7 @@ impl Entry {
             icon: -1,
             selected: false,
             file_id: 0,
+            top: false,
         }
     }
 

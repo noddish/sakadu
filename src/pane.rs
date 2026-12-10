@@ -97,6 +97,91 @@ impl Default for Sort {
     }
 }
 
+/// 정렬 메뉴의 기준. SortKey(열 머리글의 네 기준)와 같은 값을 쓰고 그 뒤에 메뉴로만 고르는 기준이 붙는다.
+/// SortKey에 값을 더하지 않고 따로 둔 까닭: 맥 앱이 SortKey를 빠짐없이 가려 쓰고 있어, 더하면 맥 빌드가 깨진다
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum OrderKey {
+    #[default]
+    Name,
+    Modified,
+    Type,
+    Size,
+}
+
+impl OrderKey {
+    /// 정렬 메뉴에 보이는 순서 (탐색기와 같다)
+    pub const ALL: [OrderKey; 4] = [OrderKey::Name, OrderKey::Modified, OrderKey::Type, OrderKey::Size];
+
+    /// 세션 파일 값 (SortKey와 같은 숫자). 모르는 값은 이름
+    pub fn from_u8(v: u8) -> OrderKey {
+        OrderKey::ALL.into_iter().find(|k| k.to_u8() == v).unwrap_or_default()
+    }
+
+    pub fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OrderKey::Name => "이름",
+            OrderKey::Modified => "수정한 날짜",
+            OrderKey::Type => "유형",
+            OrderKey::Size => "크기",
+        }
+    }
+
+    /// 처음 고를 때의 방향: 날짜·크기는 큰 값(최신·큰 파일)부터 보는 경우가 많다
+    pub fn starts_desc(self) -> bool {
+        matches!(self, OrderKey::Modified | OrderKey::Size)
+    }
+
+    /// 열 머리글·정렬 칩에서 이 기준을 나타내는 자리
+    pub fn column(self) -> SortKey {
+        match self {
+            OrderKey::Name => SortKey::Name,
+            OrderKey::Modified => SortKey::Modified,
+            OrderKey::Type => SortKey::Type,
+            OrderKey::Size => SortKey::Size,
+        }
+    }
+}
+
+impl From<SortKey> for OrderKey {
+    fn from(k: SortKey) -> OrderKey {
+        match k {
+            SortKey::Name => OrderKey::Name,
+            SortKey::Modified => OrderKey::Modified,
+            SortKey::Type => OrderKey::Type,
+            SortKey::Size => OrderKey::Size,
+        }
+    }
+}
+
+/// 목록 순서를 정하는 설정 (칸마다 하나). 순서의 층은 order에 있다
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Arrange {
+    pub key: OrderKey,
+    pub desc: bool,
+}
+
+impl Arrange {
+    /// 기준을 고른다 (열 머리글·정렬 칩·정렬 메뉴): 같은 기준이면 방향을 뒤집고, 다른 기준이면 그 기준의 처음 방향으로
+    pub fn toggled(self, key: OrderKey) -> Arrange {
+        if self.key == key { Arrange { key, desc: !self.desc } } else { Arrange { key, desc: key.starts_desc() } }
+    }
+
+    /// 열 머리글에 표시할 정렬 (화살표가 붙는 열과 방향)
+    pub fn header(self) -> Sort {
+        Sort { key: self.key.column(), desc: self.desc }
+    }
+}
+
+impl From<Sort> for Arrange {
+    fn from(s: Sort) -> Arrange {
+        Arrange { key: s.key.into(), desc: s.desc }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum LoadState {
     Loading,
@@ -157,6 +242,15 @@ pub struct Tab {
     pub offline: bool,
     /// 압축 파일 안을 셸로 읽은 목록 (목록이 올 때 정한다). 썸네일과 자동 미리 보기 카드를 만들지 않는다
     pub in_archive: bool,
+    /// 이 폴더에서 맨 위에 고정한 이름들 (top_key 꼴). 앱이 목록을 적용하기 전에 넣어 두면 set_entries가 항목에 표시한다
+    pub tops: std::collections::HashSet<String>,
+    /// 지금 view를 만든 순서 설정 (rebuild_view가 적는다). 그리는 쪽이 어느 기준으로 늘어놓았는지 볼 때 쓴다
+    pub arranged: Arrange,
+}
+
+/// 맨 위 고정에서 이름을 견주는 꼴: 대소문자와 한글 자모 나뉨을 가리지 않는다 (되살리기의 느슨한 이름과 같은 규칙)
+pub fn top_key(name: &str) -> String {
+    loose_key(name)
 }
 
 fn key_of(e: &Entry) -> String {
@@ -228,6 +322,8 @@ impl Tab {
             net_fix: None,
             offline: false,
             in_archive: false,
+            tops: std::collections::HashSet::new(),
+            arranged: Arrange::default(),
         }
     }
 
@@ -276,7 +372,28 @@ impl Tab {
         self.selected_iter().fold((0, 0), |(n, s), e| (n + 1, if e.is_dir() { s } else { s + e.size }))
     }
 
-    pub fn rebuild_view(&mut self, sort: Sort, show_hidden: bool) {
+    /// 고정한 이름(tops)을 항목에 표시한다. 고정이 없는 폴더는 이름을 만들지 않고 지우기만 한다
+    fn mark_tops(&mut self) {
+        let tops = &self.tops;
+        for e in &mut self.entries {
+            e.top = !tops.is_empty() && e.target.is_none() && tops.contains(&top_key(&e.name_string()));
+        }
+    }
+
+    /// 이 폴더의 고정한 이름을 바꾼다 (고정·풀기, 이름 바꾸기 따라가기). 바뀌었으면 true: 부른 쪽이 rebuild_view를 부른다
+    pub fn set_tops(&mut self, tops: std::collections::HashSet<String>) -> bool {
+        if self.tops == tops {
+            return false;
+        }
+        self.tops = tops;
+        self.mark_tops();
+        true
+    }
+
+    /// 걸러 보기·숨김으로 거르고 순서(order)대로 늘어놓는다. 맥 앱은 Sort를, Windows는 Arrange를 넘긴다
+    pub fn rebuild_view(&mut self, arrange: impl Into<Arrange>, show_hidden: bool) {
+        let arrange = arrange.into();
+        self.arranged = arrange;
         let keep = self.view.get(self.cursor).copied();
         let keep_anchor = self.view.get(self.anchor).copied();
         // 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있다: 양쪽을 합친 꼴로 맞춰 비교한다 (loose_key와 같은 규칙)
@@ -291,7 +408,7 @@ impl Tab {
             .collect();
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다
         if self.loc != Location::Computer {
-            view.sort_by(|&a, &b| compare(&entries[a as usize], &entries[b as usize], sort));
+            view.sort_by(|&a, &b| order(&entries[a as usize], &entries[b as usize], arrange));
         }
         // 화면에서 사라진 항목은 선택 해제해, 보이지 않는 파일이 지워지거나 옮겨지는 일을 막는다
         let mut visible = vec![false; entries.len()];
@@ -310,8 +427,9 @@ impl Tab {
     }
 
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
-    pub fn set_entries(&mut self, entries: Vec<Entry>, sort: Sort, show_hidden: bool) -> Option<Restore> {
+    pub fn set_entries(&mut self, entries: Vec<Entry>, arrange: impl Into<Arrange>, show_hidden: bool) -> Option<Restore> {
         self.entries = entries;
+        self.mark_tops();
         self.state = LoadState::Ready;
         self.view.clear();
         self.cursor = 0;
@@ -328,7 +446,7 @@ impl Tab {
                 self.entries[i].selected = true;
             }
         }
-        self.rebuild_view(sort, show_hidden);
+        self.rebuild_view(arrange, show_hidden);
         if let Some(r) = &restore {
             let found = cursor_entry.and_then(|i| self.view.iter().position(|&v| v as usize == i));
             self.cursor = found.unwrap_or(r.cursor_index.min(self.view.len().saturating_sub(1)));
@@ -498,20 +616,25 @@ pub fn child_toward(ancestor: &Location, current: &Location) -> Option<String> {
     }
 }
 
-pub fn compare(a: &Entry, b: &Entry, sort: Sort) -> Ordering {
-    // 폴더는 정렬 방향과 관계없이 항상 위
-    match (a.is_dir(), b.is_dir()) {
-        (true, false) => return Ordering::Less,
-        (false, true) => return Ordering::Greater,
-        _ => {}
-    }
-    let ord = match sort.key {
-        SortKey::Name => natural(a, b),
-        SortKey::Modified => a.modified.cmp(&b.modified).then_with(|| natural(a, b)),
-        SortKey::Size => a.size.cmp(&b.size).then_with(|| natural(a, b)),
-        SortKey::Type => cmp_ext(a.ext(), b.ext()).then_with(|| natural(a, b)),
-    };
-    if sort.desc { ord.reverse() } else { ord }
+/// 목록의 순서. 순서를 정하는 것은 모두 여기에 층으로 둔다 (위의 층이 같을 때만 아래 층을 본다):
+///
+/// 1. 맨 위 고정: 고정한 항목이 정렬 기준·방향과 상관없이 위
+/// 2. (분류 묶음이 들어올 자리: 묶음의 차례)
+/// 3. 폴더 먼저: 정렬 방향과 상관없이 폴더가 위
+/// 4. 정렬 기준과 방향
+/// 5. 이름 (기준 값이 같을 때. 방향을 따른다)
+///
+/// 고정 묶음 안에서도 3–5를 똑같이 쓴다. 걸러 보기·숨김 파일은 순서가 아니라 무엇을 보일지라서 rebuild_view가 먼저 거른다
+pub fn order(a: &Entry, b: &Entry, arrange: Arrange) -> Ordering {
+    b.top.cmp(&a.top).then_with(|| b.is_dir().cmp(&a.is_dir())).then_with(|| {
+        let ord = match arrange.key {
+            OrderKey::Name => natural(a, b),
+            OrderKey::Modified => a.modified.cmp(&b.modified).then_with(|| natural(a, b)),
+            OrderKey::Size => a.size.cmp(&b.size).then_with(|| natural(a, b)),
+            OrderKey::Type => cmp_ext(a.ext(), b.ext()).then_with(|| natural(a, b)),
+        };
+        if arrange.desc { ord.reverse() } else { ord }
+    })
 }
 
 /// 탐색기와 같은 자연 정렬 ("file2" < "file10")
@@ -570,7 +693,7 @@ impl ViewMode {
 pub struct Pane {
     pub tabs: Vec<Tab>,
     pub active: usize,
-    pub sort: Sort,
+    pub sort: Arrange,
     /// 수정한 날짜, 유형, 크기 열 너비(DIP)
     pub cols: [f32; 3],
     pub view: ViewMode,
@@ -790,6 +913,208 @@ mod tests {
         t.rebuild_view(desc, false);
         assert_eq!(t.entries[t.view[t.anchor] as usize].name_string(), "a.txt");
         assert_eq!(t.entries[t.view[t.cursor] as usize].name_string(), "c.txt");
+    }
+
+    // ---------- 순서의 층 (order) ----------
+
+    fn tops(names: &[&str]) -> std::collections::HashSet<String> {
+        names.iter().map(|n| top_key(n)).collect()
+    }
+
+    /// 이름, 종류, 수정한 때, 크기로 만든 항목
+    fn item(name: &str, kind: Kind, modified: u64, size: u64) -> Entry {
+        let mut e = Entry::from_str(name, kind);
+        (e.modified, e.size) = (modified, size);
+        e
+    }
+
+    fn sample() -> Vec<Entry> {
+        vec![
+            item("b.txt", Kind::File, 30, 5),
+            item("사진", Kind::Dir, 10, 0),
+            item("a.png", Kind::File, 40, 1),
+            item("c.txt", Kind::File, 20, 9),
+            item("자료", Kind::Dir, 50, 0),
+        ]
+    }
+
+    /// 층의 차례: 고정 → 폴더 먼저 → 기준과 방향 → 이름. 어느 기준·방향이든 고정한 것이 위, 그 안에서도 폴더가 위
+    #[test]
+    fn pinned_items_stay_on_top_under_every_sort() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["c.txt", "사진"]);
+        t.set_entries(sample(), Arrange::default(), false);
+        assert_eq!(names(&t), ["사진", "c.txt", "자료", "a.png", "b.txt"]);
+        for key in OrderKey::ALL {
+            for desc in [false, true] {
+                t.rebuild_view(Arrange { key, desc }, false);
+                let n = names(&t);
+                assert_eq!(&n[..2], ["사진", "c.txt"], "{key:?} desc={desc}: pinned first, the folder above the file");
+                assert_eq!(n[2], "자료", "{key:?} desc={desc}: then the other folder");
+            }
+        }
+        t.rebuild_view(Arrange { key: OrderKey::Size, desc: true }, false);
+        assert_eq!(names(&t), ["사진", "c.txt", "자료", "b.txt", "a.png"]);
+        t.rebuild_view(Arrange { key: OrderKey::Modified, desc: false }, false);
+        assert_eq!(names(&t), ["사진", "c.txt", "자료", "b.txt", "a.png"]);
+    }
+
+    /// 고정 묶음 안의 차례도 정렬 기준과 방향을 따른다
+    #[test]
+    fn pinned_items_are_sorted_among_themselves() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["a.png", "b.txt", "c.txt"]);
+        t.set_entries(sample(), Arrange::default(), false);
+        assert_eq!(names(&t), ["a.png", "b.txt", "c.txt", "사진", "자료"]);
+        t.rebuild_view(Arrange { key: OrderKey::Name, desc: true }, false);
+        assert_eq!(names(&t), ["c.txt", "b.txt", "a.png", "자료", "사진"]);
+        t.rebuild_view(Arrange { key: OrderKey::Size, desc: false }, false);
+        assert_eq!(&names(&t)[..3], ["a.png", "b.txt", "c.txt"]);
+    }
+
+    /// 고정이 없으면 예전 순서 그대로다 (맥 앱이 넘기는 Sort도 같은 순서)
+    #[test]
+    fn without_pins_the_order_is_the_old_one() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(sample(), Sort { key: SortKey::Modified, desc: true }, false);
+        assert_eq!(names(&t), ["자료", "사진", "a.png", "b.txt", "c.txt"]);
+        assert_eq!(t.arranged, Arrange { key: OrderKey::Modified, desc: true });
+        assert!(t.entries.iter().all(|e| !e.top));
+    }
+
+    /// 걸러 보기·숨김은 고정보다 먼저다: 걸러진 고정 항목은 보이지 않고 선택도 풀린다. 다시 보이면 다시 맨 위
+    #[test]
+    fn filter_and_hidden_come_before_pins() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["c.txt", ".secret"]);
+        let mut entries = sample();
+        let mut h = Entry::from_str(".secret", Kind::File);
+        h.attrs = ATTR_HIDDEN;
+        entries.push(h);
+        t.set_entries(entries, Arrange::default(), false);
+        assert_eq!(names(&t), ["c.txt", "사진", "자료", "a.png", "b.txt"]);
+        t.rebuild_view(Arrange::default(), true);
+        assert_eq!(&names(&t)[..2], [".secret", "c.txt"]);
+        t.select_all();
+        t.filter = "a".into();
+        t.rebuild_view(Arrange::default(), true);
+        assert_eq!(names(&t), ["a.png"]);
+        assert_eq!(t.selection_stats().0, 1);
+        t.filter = "txt".into();
+        t.rebuild_view(Arrange::default(), true);
+        assert_eq!(names(&t), ["c.txt", "b.txt"], "a pinned match leads the filtered list");
+    }
+
+    /// 키보드: Home은 첫 고정 항목, Shift 범위는 보이는 순서대로 고정 묶음의 경계를 넘는다
+    #[test]
+    fn keyboard_moves_across_the_pinned_boundary_in_view_order() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["c.txt"]);
+        t.set_entries(sample(), Arrange::default(), false);
+        t.move_cursor(3, false, false);
+        t.move_cursor(0, false, false);
+        assert_eq!(t.cursor_entry().unwrap().name_string(), "c.txt");
+        t.move_cursor(2, true, false);
+        let picked: Vec<String> = t.marked_paths().iter().map(|p| util::file_name(p).to_string()).collect();
+        assert_eq!(picked, ["c.txt", "사진", "자료"]);
+        t.move_cursor(usize::MAX, false, false);
+        assert_eq!(t.cursor_entry().unwrap().name_string(), "b.txt");
+    }
+
+    /// 고정을 바꾸면 항목은 자리를 옮기지만 커서·범위 기준·선택은 같은 항목에 남는다. 같은 고정을 다시 넣으면 바뀐 것이 없다
+    #[test]
+    fn pinning_keeps_the_cursor_anchor_and_selection_on_their_items() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.set_entries(sample(), Arrange::default(), false);
+        let at = |t: &Tab, n: &str| names(t).iter().position(|x| x == n).unwrap();
+        t.select_only(at(&t, "b.txt"));
+        t.move_cursor(at(&t, "a.png"), true, false);
+        assert!(t.set_tops(tops(&["b.txt"])));
+        t.rebuild_view(Arrange::default(), false);
+        assert_eq!(names(&t), ["b.txt", "사진", "자료", "a.png", "c.txt"]);
+        assert_eq!(t.cursor_entry().unwrap().name_string(), "a.png");
+        assert_eq!(t.entry_at(t.anchor).unwrap().name_string(), "b.txt");
+        assert_eq!(t.selection_stats().0, 2);
+        assert!(!t.set_tops(tops(&["B.TXT"])), "the same names in another case change nothing");
+        assert!(t.set_tops(tops(&[])));
+        t.rebuild_view(Arrange::default(), false);
+        assert_eq!(names(&t), ["사진", "자료", "a.png", "b.txt", "c.txt"]);
+        assert_eq!(t.cursor_entry().unwrap().name_string(), "a.png");
+    }
+
+    /// 다시 읽기(폴더 감시·F5·되돌리기): 고정한 항목이 없어진 목록에서는 아무것도 고정되지 않고, 같은 이름이 돌아오면 다시 맨 위.
+    /// 커서와 선택은 지금처럼 이름으로 되살아난다
+    #[test]
+    fn pins_survive_a_reload_and_come_back_with_the_name() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["c.txt"]);
+        t.set_entries(sample(), Arrange::default(), false);
+        t.select_only(3); // a.png
+        t.restore = Some(t.snapshot());
+        let gone: Vec<Entry> = sample().into_iter().filter(|e| e.name_string() != "c.txt").collect();
+        t.set_entries(gone, Arrange::default(), false);
+        assert_eq!(names(&t), ["사진", "자료", "a.png", "b.txt"]);
+        assert_eq!(t.cursor_entry().unwrap().name_string(), "a.png");
+        t.restore = Some(t.snapshot());
+        t.set_entries(sample(), Arrange::default(), false);
+        assert_eq!(names(&t), ["c.txt", "사진", "자료", "a.png", "b.txt"]);
+        assert_eq!(t.cursor_entry().unwrap().name_string(), "a.png");
+        assert_eq!(t.selection_stats().0, 1);
+    }
+
+    /// 고정한 이름은 대소문자와 한글 자모 나뉨을 가리지 않고 맞춘다
+    #[test]
+    fn pins_match_names_loosely() {
+        let nfd = "\u{110C}\u{116E}\u{1100}\u{1161}\u{11AB}\u{1107}\u{1169}\u{1100}\u{1169}.txt";
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["주간보고.txt", "README.md"]);
+        t.set_entries(vec![with_id("a.txt", 1), with_id(nfd, 2), with_id("Readme.MD", 3)], Arrange::default(), false);
+        assert_eq!(names(&t), ["Readme.MD", nfd, "a.txt"]);
+    }
+
+    /// "내 PC"는 정렬하지 않고, 이름과 경로가 다른 항목(드라이브·사용자 폴더)은 고정되지 않는다
+    #[test]
+    fn the_computer_list_is_neither_sorted_nor_pinned() {
+        let mut t = Tab::new(1, Location::Computer);
+        t.tops = tops(&["로컬 디스크 (D:)"]);
+        let drive = |name: &str, path: &str| {
+            let mut e = Entry::from_str(name, Kind::Drive);
+            e.target = Some(path.into());
+            e
+        };
+        t.set_entries(vec![drive("로컬 디스크 (C:)", "C:\\"), drive("로컬 디스크 (D:)", "D:\\")], Arrange { key: OrderKey::Name, desc: true }, false);
+        assert_eq!(names(&t), ["로컬 디스크 (C:)", "로컬 디스크 (D:)"]);
+        assert!(t.entries.iter().all(|e| !e.top));
+    }
+
+    /// 열 머리글을 누를 때의 규칙: 같은 기준이면 방향을 뒤집고, 다른 기준이면 그 기준의 처음 방향 (날짜·크기는 큰 값부터)
+    #[test]
+    fn choosing_a_key_toggles_or_starts_in_its_own_direction() {
+        let a = Arrange::default();
+        assert_eq!(a.toggled(OrderKey::Name), Arrange { key: OrderKey::Name, desc: true });
+        assert_eq!(a.toggled(OrderKey::Modified), Arrange { key: OrderKey::Modified, desc: true });
+        assert_eq!(a.toggled(OrderKey::Type), Arrange { key: OrderKey::Type, desc: false });
+        for key in OrderKey::ALL {
+            assert_eq!(OrderKey::from_u8(key.to_u8()), key);
+            assert_eq!(OrderKey::from(key.column()), key);
+            assert_eq!(key.to_u8(), key.column().to_u8(), "{key:?}: the session value is the SortKey value");
+        }
+        assert_eq!(OrderKey::from_u8(99), OrderKey::Name);
+    }
+
+    /// 성능: 1만 항목 가운데 몇 개를 고정한 폴더의 정렬 (cargo test --release bench_sort_with_pins -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn bench_sort_with_pins() {
+        let make = || (0..10_000).map(|i| Entry::from_str(&format!("파일_{i:05}.txt"), Kind::File)).collect::<Vec<_>>();
+        for pins in [0usize, 5] {
+            let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+            t.tops = (0..pins).map(|i| top_key(&format!("파일_{:05}.txt", i * 1000 + 7))).collect();
+            let entries = make();
+            let t0 = std::time::Instant::now();
+            t.set_entries(entries, Arrange::default(), false);
+            println!("{pins} pinned of 10000: set_entries {:?}", t0.elapsed());
+        }
     }
 
     /// 성능 측정: QP_BENCH_DIR 폴더를 열거·정렬·필터하는 시간 (cargo test --release -- --ignored --nocapture)

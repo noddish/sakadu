@@ -276,15 +276,16 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_sort(&mut self, p: usize, key: SortKey) {
+    /// 열 머리글·정렬 칩을 눌렀다: 같은 기준이면 방향을 뒤집고, 다른 기준이면 그 기준의 처음 방향으로
+    pub(super) fn toggle_sort(&mut self, p: usize, key: OrderKey) {
+        let sort = self.panes[p].sort.toggled(key);
+        self.set_sort(p, sort);
+    }
+
+    /// 칸 p의 정렬을 바꾸고 그 칸의 모든 탭을 다시 늘어놓는다
+    pub(super) fn set_sort(&mut self, p: usize, sort: Arrange) {
         let pane = &mut self.panes[p];
-        if pane.sort.key == key {
-            pane.sort.desc = !pane.sort.desc;
-        } else {
-            // 날짜·크기는 큰 값(최신·큰 파일)부터 보는 경우가 많다
-            pane.sort = Sort { key, desc: matches!(key, SortKey::Modified | SortKey::Size) };
-        }
-        let sort = pane.sort;
+        pane.sort = sort;
         for tab in &mut pane.tabs {
             tab.rebuild_view(sort, self.show_hidden);
         }
