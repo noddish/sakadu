@@ -4,6 +4,7 @@
 //! - `info<TAB>경로` → `ok<TAB>가로 세로;가로 세로;…` (쪽마다의 크기, DIP) 또는 `err<TAB>까닭`.
 //!   엑셀 문서에 이 도우미가 그리지 않는 그림·차트·도형이 있으면 끝에 `<TAB>drawings`가 붙는다
 //! - `page<TAB>경로<TAB>쪽(0부터)<TAB>긴 변 px` → `img<TAB>가로<TAB>세로` 줄 뒤에 가로×세로×4 바이트(BGRA, 흰 바탕) 또는 `err<TAB>까닭`
+//! - `drop` → `ok`: 읽어 둔 문서를 놓는다 (한동안 일이 없을 때 sakadu.exe가 보낸다. 글꼴 목록은 쥐고 있다)
 //!
 //! 입력이 닫히면 끝낸다 (sakadu.exe가 끝났거나 놓았다). 읽은 문서 하나는 다음 요청을 위해 쥐고 있다.
 #![windows_subsystem = "windows"]
@@ -12,6 +13,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 
 mod sheet;
+mod trim;
 
 /// 그림의 긴 변 상한 (sakadu.exe도 이보다 크게 달라지 않는다)
 const MAX_PX: u32 = 8192;
@@ -154,6 +156,11 @@ fn reply(out: &mut impl Write, cache: &mut Cache, line: &str) -> std::io::Result
                 Err(e) => writeln!(out, "err\t{}", one_line(&e)),
             }
         }
+        ["drop"] => {
+            cache.doc = None;
+            cache.key = None;
+            writeln!(out, "ok")
+        }
         _ => writeln!(out, "err\tunknown request"),
     }
 }
@@ -216,5 +223,14 @@ mod tests {
         let mut cache = Cache { key: None, doc: None };
         reply(&mut out, &mut cache, "page\tx.docx\tone\t100").unwrap();
         assert_eq!(out, b"err\tbad request\n");
+    }
+
+    #[test]
+    fn drop_lets_the_document_go() {
+        let mut out = Vec::new();
+        let mut cache = Cache { key: Some(("x.docx".into(), None, 1)), doc: None };
+        reply(&mut out, &mut cache, "drop").unwrap();
+        assert_eq!(out, b"ok\n");
+        assert!(cache.key.is_none() && cache.doc.is_none());
     }
 }
