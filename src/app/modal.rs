@@ -206,11 +206,22 @@ pub fn drop_prepared_menu() {
 /// 빈 곳 메뉴의 '정렬 기준' 줄: 기준들(지금 것에 체크), 구분선, 오름차순·내림차순 (탐색기의 정렬 메뉴와 같은 짜임)
 fn sort_lines(sort: Arrange) -> Vec<shell::CustomLine<'static>> {
     use shell::CustomLine;
-    let mut lines: Vec<CustomLine> = OrderKey::ALL.iter().map(|k| CustomLine::Item(ID_SORT_KEY + k.to_u8() as u32, k.label(), *k == sort.key)).collect();
+    let mut lines: Vec<CustomLine> = OrderKey::ALL.iter().map(|k| CustomLine::Item(ID_SORT_KEY + k.to_u8() as u32, sort_key_line(*k), *k == sort.key)).collect();
     lines.push(CustomLine::Sep);
-    lines.push(CustomLine::Item(ID_SORT_ASC, "오름차순", !sort.desc));
-    lines.push(CustomLine::Item(ID_SORT_DESC, "내림차순", sort.desc));
+    lines.push(CustomLine::Item(ID_SORT_ASC, "오름차순(&A)", !sort.desc));
+    lines.push(CustomLine::Item(ID_SORT_DESC, "내림차순(&D)", sort.desc));
     lines
+}
+
+/// '정렬 기준' 안의 줄 글: 기준 이름(OrderKey::label)에 그 줄을 고르는 글자를 붙인 것
+fn sort_key_line(key: OrderKey) -> &'static str {
+    match key {
+        OrderKey::Name => "이름(&N)",
+        OrderKey::Modified => "수정한 날짜(&M)",
+        OrderKey::Type => "유형(&T)",
+        OrderKey::Size => "크기(&S)",
+        OrderKey::Created => "만든 날짜(&C)",
+    }
 }
 
 /// '정렬 기준'에서 고른 줄대로 바꾼 정렬. 정렬 줄이 아니면 None.
@@ -259,11 +270,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         Vec::new()
     };
     if let Some(sort) = state.sort.filter(|_| paths.is_empty()) {
-        custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준", sort_lines(sort)));
+        custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
     }
     match state.top {
-        Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기")),
-        Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정")),
+        Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
+        Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
         None => {}
     }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
@@ -384,7 +395,19 @@ mod sort_menu_tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(checked, ["유형", "오름차순"]);
+        assert_eq!(checked, ["유형(&T)", "오름차순(&A)"]);
+        // 줄 글은 기준 이름에 고르는 글자를 붙인 것이고, 한 메뉴 안에서 글자가 겹치지 않는다
+        let mut keys: Vec<char> = Vec::new();
+        for l in sort_lines(now) {
+            if let CustomLine::Item(_, label, _) = l {
+                keys.push(crate::popup::key_of(label).expect(label));
+            }
+        }
+        assert!(OrderKey::ALL.iter().all(|k| sort_key_line(*k).starts_with(k.label())));
+        let n = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "{keys:?}");
         assert_eq!(sort_lines(now).len(), OrderKey::ALL.len() + 3);
         let id = |k: OrderKey| ID_SORT_KEY + k.to_u8() as u32;
         assert_eq!(picked_sort(now, id(OrderKey::Created)), Some(Arrange { key: OrderKey::Created, desc: true }));

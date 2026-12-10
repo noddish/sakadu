@@ -133,7 +133,7 @@ const MENU_NATIVE: u32 = 0x7F00;
 /// 하위 메뉴를 몇 겹까지 읽을지
 const MENU_DEPTH: u32 = 4;
 const MORE_LABEL: &str = "더 보기";
-/// '더 보기'를 여는 글자. 맨 위에 남기는 탐색기 줄(core_group)의 글자(O·H·W·T·C·P·A·D·M·R)와 겹치지 않는 것
+/// '더 보기'를 여는 글자. 맨 위에 남기는 탐색기 줄(core_group)의 글자(O·H·W·T·C·P·A·D·M·R), 사카두 줄의 글자(B·F·S·U)와 겹치지 않는 것
 const MORE_KEY: char = 'V';
 /// 맨 위 줄의 묶음: 사카두가 넣은 줄, 새 폴더 (나머지는 core_group)
 const GROUP_CUSTOM: u8 = 0;
