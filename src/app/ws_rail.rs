@@ -103,11 +103,11 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     use workspace_ui::space_cmd::*;
     let Some((is_current, count)) = with_app(|a| (a.workspaces.current == Some(index), a.workspaces.list.len())) else { return };
     let Some(look) = workspace_ui::space_look_entries(index) else { return };
-    let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기") } else { Entry::item(SWITCH, "이 공간으로 바꾸기") }];
+    let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기(&M)") } else { Entry::item(SWITCH, "이 공간으로 바꾸기(&O)") }];
     entries.extend(look);
     if count > 1 {
         entries.push(Entry::Sep);
-        entries.push(Entry::item(DELETE, "이 작업 공간 지우기…"));
+        entries.push(Entry::item(DELETE, "이 작업 공간 지우기…(&D)"));
     }
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
     workspace_ui::run_space_cmd(hwnd, index, cmd);
@@ -126,18 +126,20 @@ pub(super) fn show_workspace_menu(hwnd: HWND, pt: POINT) {
             .map(|(i, w)| {
                 let current = a.workspaces.current == Some(i);
                 let summary = if current { workspaces::summary(&a.screen_state()) } else { workspaces::summary(&w.state) };
-                (format!("{}\t{}", menu_text(&w.name), menu_text(&summary)), current)
+                // 앞의 아홉 공간은 숫자 키로 고른다
+                let key = workspace_ui::space_key(i).map(|k| format!("(&{k})")).unwrap_or_default();
+                (format!("{}{key}\t{}", menu_text(&w.name), menu_text(&summary)), current)
             })
             .collect();
         if !items.is_empty() {
             items.push((String::new(), false));
         }
         // 지금 작업 공간은 화면을 따라가니 "다른 이름으로 저장"이 아니라 지금 화면에서 새로 시작하는 것
-        items.push(("새 작업 공간 만들기 (지금 화면으로)".to_string(), false));
-        items.push(("이름 바꾸기".to_string(), false));
+        items.push(("새 작업 공간 만들기 (지금 화면으로)(&N)".to_string(), false));
+        items.push(("이름 바꾸기(&M)".to_string(), false));
         // 마지막 하나는 지우지 않는다
         if list.len() > 1 {
-            items.push(("이 작업 공간 지우기…".to_string(), false));
+            items.push(("이 작업 공간 지우기…(&D)".to_string(), false));
         }
         (items, list.len(), a.workspaces.current)
     }) else {
