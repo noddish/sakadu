@@ -258,6 +258,7 @@ final class PaneViewController: NSViewController {
         table.doubleAction = #selector(openClicked)
         table.onSpace = { [weak self] in self?.toggleQuickLook() }
         table.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        table.band = { [weak self] row in self?.bands[row] == nil ? 0 : FileRowView.bandHeight }
         table.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         table.onFocus = { [weak self] in self?.becameActive() }
         table.onOpen = { [weak self] in self?.openSelection() }
@@ -529,6 +530,8 @@ final class PaneViewController: NSViewController {
         fitColumns()
         updateHeaders()
         restoring = true
+        // 분류 머리글: 목록 보기에서 묶음의 첫 줄 위에 띠로 붙는다 (간단히 보기는 묶음을 순서로만 보인다)
+        bands = t.stop == .list ? Dictionary((t.listing?.sections ?? []).map { ($0.start, $0.label) }, uniquingKeysWith: { a, _ in a }) : [:]
         if icons {
             grid.iconSize = t.stop.iconSize ?? 80
             grid.reloadData()
@@ -739,6 +742,30 @@ final class PaneViewController: NSViewController {
         apply(s)
     }
 
+    // ── 분류 방법 (묶음: sakadu::group) ──
+
+    /// 분류 머리글이 붙는 줄(묶음의 첫 줄)과 그 글. 목록 보기에서만 있다
+    private(set) var bands: [Int: String] = [:]
+
+    func setGroup(_ group: GroupKey) {
+        guard tab.sort.group != group else { return }
+        rememberSelection()
+        var s = tab.sort
+        s.group = group
+        apply(s)
+    }
+
+    /// 확인용: 화면의 머리글들 (붙은 줄 번호, 글) 차례로. 줄 보기가 실제로 지닌 글을 읽는다
+    var debugBands: [(row: Int, label: String)] {
+        (0..<table.numberOfRows).compactMap { row in
+            (table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.bandText.map { (row, $0) }
+        }
+    }
+    /// 확인용: 그 줄의 전체 자리와 이름 칸의 자리 (머리글 띠가 있으면 칸은 띠 아래)
+    func debugRowRects(_ row: Int) -> (row: NSRect, cell: NSRect) { (table.rect(ofRow: row), table.frameOfCell(atColumn: 0, row: row)) }
+    /// 확인용: 목록의 그 자리(목록 좌표)를 누른 것처럼: 그 자리의 줄 (머리글 띠나 빈 곳이면 nil)
+    func debugRow(at point: NSPoint) -> Int? { table.itemRow(at: point) }
+
     // ── 맨 위에 고정 (폴더에 붙는다: sakadu::tops) ──
 
     /// 고른 것을 맨 위에 고정하거나 풀 수 있으면 지금 상태: true면 모두 고정돼 있다 (메뉴가 '풀기'를 보인다).
@@ -885,7 +912,13 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        FileRowView()
+        let v = FileRowView()
+        v.setBand(bands[row], nextHasBand: bands[row + 1] != nil)
+        return v
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        Tok.rowMac + (bands[row] == nil ? 0 : FileRowView.bandHeight)
     }
 
     // 끌어 놓기 (목록)

@@ -770,6 +770,7 @@ extension PaneViewController {
             // 정렬 기준: 메뉴 막대의 보기 › 정렬 기준과 같은 줄 (메인 창이 받는다)
             if let main = view.window?.windowController as? MainWindowController {
                 menu.addItem(withTitle: "정렬 기준", action: nil, keyEquivalent: "").submenu = MainWindowController.sortMenu(target: main)
+                menu.addItem(withTitle: "분류 방법", action: nil, keyEquivalent: "").submenu = MainWindowController.groupMenu(target: main)
             }
             menu.addItem(.separator())
             addPin()

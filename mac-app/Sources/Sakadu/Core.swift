@@ -19,6 +19,9 @@ nonisolated enum SortKey: UInt8, CaseIterable {
 /// 분류 방법 (group::GroupKey와 같은 번호)
 nonisolated enum GroupKey: UInt8, CaseIterable {
     case none = 0, name = 1, modified = 2, kind = 3, size = 4, created = 5
+
+    /// 분류 방법 메뉴에 보이는 이름과 차례 (정렬 기준 메뉴와 같은 말, 맨 앞에 없음)
+    static let menu: [(String, GroupKey)] = [("없음", .none), ("이름", .name), ("수정한 날짜", .modified), ("만든 날짜", .created), ("크기", .size), ("종류", .kind)]
 }
 
 /// 목록의 순서 (pane::Arrange): 정렬 기준과 방향, 분류 방법. 순서의 규칙은 공용 코드(pane::order)에 있다

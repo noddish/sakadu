@@ -1177,6 +1177,25 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     /// 정렬 기준 › 오름차순·내림차순 (tag 1이 내림차순): 기준은 그대로 두고 차례만 고른다
     @objc func sortDirection(_ sender: NSMenuItem) { panes.active.setSort(desc: sender.tag == 1) }
 
+    /// 보기 › 분류 방법: 목록을 묶음으로 나눈다 (묶음 안의 차례는 정렬 기준이 정한다)
+    @objc func groupBy(_ sender: NSMenuItem) {
+        guard let key = GroupKey(rawValue: UInt8(sender.tag)) else { return }
+        panes.active.setGroup(key)
+    }
+
+    /// 분류 방법 메뉴 (메뉴 막대의 보기, 목록 빈 곳의 우클릭)
+    static func groupMenu(target: AnyObject?) -> NSMenu {
+        let menu = NSMenu(title: "분류 방법")
+        for (title, key) in GroupKey.menu {
+            let item = NSMenuItem(title: title, action: #selector(groupBy(_:)), keyEquivalent: "")
+            item.tag = Int(key.rawValue)
+            item.target = target
+            menu.addItem(item)
+            if key == .none { menu.addItem(.separator()) }
+        }
+        return menu
+    }
+
     /// 정렬 기준 메뉴 (메뉴 막대의 보기, 목록 빈 곳의 우클릭). target이 nil이면 이 창이 응답 사슬에서 받는다
     static func sortMenu(target: AnyObject?) -> NSMenu {
         let menu = NSMenu(title: "정렬 기준")
@@ -1266,6 +1285,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return true
         case #selector(sortBy(_:)):
             item.state = Int(p.tab.sort.key.rawValue) == item.tag ? .on : .off
+            return true
+        case #selector(groupBy(_:)):
+            item.state = Int(p.tab.sort.group.rawValue) == item.tag ? .on : .off
             return true
         case #selector(sortDirection(_:)):
             item.state = p.tab.sort.desc == (item.tag == 1) ? .on : .off

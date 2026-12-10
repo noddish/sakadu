@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(view, "작게", #selector(MainWindowController.zoomOut(_:)), "-")
         view.addItem(.separator())
         view.addItem(withTitle: "정렬 기준", action: nil, keyEquivalent: "").submenu = MainWindowController.sortMenu(target: nil)
+        view.addItem(withTitle: "분류 방법", action: nil, keyEquivalent: "").submenu = MainWindowController.groupMenu(target: nil)
         view.addItem(.separator())
         for l in PaneLayout.allCases {
             add(view, l.name, #selector(MainWindowController.setLayout(_:)), "\(l.rawValue)", [.command, .option], tag: l.rawValue)
@@ -214,6 +215,9 @@ enum Snapshot {
         if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
         // --open 경로: 그 폴더(압축 파일 안도)를 연 모습
         if let path = value("--open") { w.panes.active.go(path) }
+        // --group 번호: 분류 방법 (1 이름, 2 수정한 날짜, 3 종류, 4 크기, 5 만든 날짜). --top 이름: 지금 폴더에서 그 이름을 맨 위에 고정한 모습.
+        // 고정은 설정 폴더에 적힌다: --config 폴더와 함께 써서 사용자의 설정을 건드리지 않는다
+        if let g = value("--group").flatMap(UInt8.init).flatMap(GroupKey.init(rawValue:)) { w.panes.active.setGroup(g) }
         // --search 검색어: 시험 폴더를 훑게 하고 찾기를 연 모습 (--search-root 폴더를 주면 그 폴더를). 빈 검색어면 안내.
         // --search-here를 더하면 지금 폴더로 좁힌 모습
         var demo: String?
@@ -229,6 +233,12 @@ enum Snapshot {
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
             // --pick 이름: 지금 폴더에서 그 이름 하나를 고른 모습 (미리 보기 카드)
             if let name = value("--pick") { SelfTest.pick(name, in: w.panes.active) }
+            if let name = value("--top"), value("--config") != nil {
+                SelfTest.pick(name, in: w.panes.active)
+                if w.panes.active.topState == false { w.toggleTop(nil) }
+                w.panes.active.select(rows: [])
+                w.panes.active.toast.hide()
+            }
             // --rename: 첫 줄의 이름 고치기 칸, --note 말: 알림
             if args.contains("--rename") {
                 w.panes.active.selectFirstRows(1)
@@ -500,6 +510,7 @@ enum SelfTest {
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
+            await groupChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
@@ -1469,6 +1480,90 @@ extension SelfTest {
               fileItem.map { !w.validateMenuItem($0) } == true && p.contextMenu(row: nil)?.items.contains { $0.title.contains("맨 위") } == false)
         pick("b.txt")
         w.toggleTop(nil)
+        p.go(NSHomeDirectory())
+        _ = await settle()
+    }
+
+    /// 분류 방법: 목록을 묶음으로 나누고 묶음의 첫 줄 위에 머리글 띠를 붙인다. 머리글은 줄이 아니다:
+    /// 고르기·방향키가 건너뛰고, 누르면 빈 곳처럼 선택이 풀린다. 고정한 것은 '고정됨' 한 묶음
+    static func groupChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("group")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let fm = FileManager.default
+        for name in ["a.txt", "b.txt", "c.md"] { fm.createFile(atPath: demo + "/" + name, contents: Data("x".utf8)) }
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func bands() -> [String] { p.debugBands.map { "\($0.row):\($0.label)" } }
+        func settle(_ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        p.go(demo)
+        _ = await settle()
+        let groupMenu = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.title == "분류 방법" }?.submenu }.first
+        func item(_ title: String) -> NSMenuItem? { groupMenu?.items.first { $0.title == title } }
+        check("분류 방법 메뉴: 없음이 맨 앞, 지금 것에 표시", groupMenu?.items.map(\.title) == ["없음", "", "이름", "수정한 날짜", "만든 날짜", "크기", "종류"]
+                  && item("없음").map { w.validateMenuItem($0) && $0.state == .on } == true && bands().isEmpty)
+        let blank = p.contextMenu(row: nil)?.items.first { $0.title == "분류 방법" }?.submenu
+        check("빈 곳 우클릭: 분류 방법", blank?.items.map(\.title) == groupMenu?.items.map(\.title))
+
+        if let kind = item("종류") { w.groupBy(kind) }
+        check("종류로 분류: 묶음마다 머리글, 폴더가 먼저", p.tab.sort == SortOrder(group: .kind)
+                  && names() == ["문서", "사진", "업무", "c.md", "a.txt", "b.txt"] && bands() == ["0:폴더", "3:MD 파일", "4:TXT 파일"]
+                  && item("종류").map { w.validateMenuItem($0) && $0.state == .on } == true)
+        let (first, second) = (p.debugRowRects(0), p.debugRowRects(1))
+        check("머리글 띠: 묶음의 첫 줄만 키가 크고, 칸은 띠 아래", first.row.height == Tok.rowMac + FileRowView.bandHeight && second.row.height == Tok.rowMac
+                  && first.cell.height == Tok.rowMac && first.cell.minY == first.row.minY + FileRowView.bandHeight)
+        check("머리글 띠를 누르면 줄이 아님 (빈 곳처럼)", p.debugRow(at: NSPoint(x: 40, y: first.row.minY + 6)) == nil
+                  && p.debugRow(at: NSPoint(x: 40, y: first.cell.midY)) == 0 && p.debugRow(at: NSPoint(x: 40, y: second.row.midY)) == 1)
+
+        // 방향키는 머리글을 건너뛴다 (머리글은 줄이 아니다): 폴더 묶음의 끝에서 아래로 가면 다음 묶음의 첫 항목
+        p.select(rows: [2])
+        let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0, windowNumber: w.window?.windowNumber ?? 0, context: nil,
+                                    characters: String(UnicodeScalar(NSDownArrowFunctionKey)!), charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!), isARepeat: false, keyCode: 125)!
+        p.table.keyDown(with: down)
+        check("방향키: 다음 묶음의 첫 항목으로", p.selectedItems.map(\.name) == ["c.md"])
+        p.renameSelection()
+        let editor = p.renaming?.field.frame ?? .zero, row3 = p.debugRowRects(3)
+        check("이름 고치기 칸: 머리글 띠 아래 그 줄에", p.renaming != nil && editor.minY >= row3.cell.minY - 4 && editor.maxY <= row3.cell.maxY + 4)
+        p.renaming?.end(nil)
+
+        // 묶음 안의 차례는 정렬 기준이 정하고, 같은 것을 보는 기준이면 묶음의 차례도 방향을 따른다
+        p.sort(by: .name)
+        check("분류한 채로 이름 내림차순: 묶음 안이 뒤집힘", p.tab.sort == SortOrder(key: .name, desc: true, group: .kind)
+                  && names() == ["업무", "사진", "문서", "c.md", "b.txt", "a.txt"] && bands() == ["0:폴더", "3:MD 파일", "4:TXT 파일"])
+        p.sort(by: .name)
+
+        // 고정한 것은 '고정됨' 한 묶음으로 맨 위
+        p.select(rows: [names().firstIndex(of: "b.txt") ?? 0])
+        w.toggleTop(nil)
+        check("분류와 고정: 고정한 것은 '고정됨' 묶음", names().first == "b.txt" && bands() == ["0:고정됨", "1:폴더", "4:MD 파일", "5:TXT 파일"]
+                  && p.selectedItems.map(\.name) == ["b.txt"])
+        w.toggleTop(nil)
+
+        // 날짜로 분류: 방금 만든 것들은 모두 '오늘'
+        if let byDate = item("수정한 날짜") { w.groupBy(byDate) }
+        check("수정한 날짜로 분류: 방금 만든 것은 '오늘'", bands() == ["0:오늘"])
+
+        // 간단히 보기는 묶음을 순서로만 보인다 (머리글 없음). 다시 목록으로 오면 머리글이 돌아온다
+        if let kind = item("종류") { w.groupBy(kind) }
+        p.setStop(.compact)
+        check("간단히 보기: 머리글 없이 순서만", bands().isEmpty && names() == ["문서", "사진", "업무", "c.md", "a.txt", "b.txt"] && p.debugRowRects(0).row.height == Tok.rowMac)
+        p.setStop(.list)
+        check("목록 보기로 돌아오면 머리글도", bands() == ["0:폴더", "3:MD 파일", "4:TXT 파일"])
+
+        // 저장: 분류는 정렬 값에 함께 적힌다 (세션 형식 그대로). 다시 켠 창에서도 그대로
+        w.saveNow()
+        let again = MainWindowController(persists: false)
+        await wait(0.4)
+        check("분류 방법: 다시 켜도 그대로", again.panes.active.tab.sort == SortOrder(group: .kind) && again.panes.active.tab.path == demo)
+        again.window?.close()
+
+        if let none = item("없음") { w.groupBy(none) }
+        check("분류 없음으로: 머리글이 사라지고 줄 높이가 돌아옴", bands().isEmpty && p.tab.sort == SortOrder() && p.debugRowRects(0).row.height == Tok.rowMac)
         p.go(NSHomeDirectory())
         _ = await settle()
     }

@@ -9,6 +9,27 @@ final class FileTableView: NSTableView {
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
     var onRename: (() -> Void)?
+    /// 그 줄 위에 붙는 분류 머리글의 높이 (묶음의 첫 줄만. 없으면 0). 줄 번호는 항목 번호 그대로다:
+    /// 머리글은 줄이 아니라 그 묶음 첫 줄의 위쪽 띠라서, 고르기·방향키·끌기가 머리글을 저절로 건너뛴다
+    var band: ((Int) -> CGFloat)?
+
+    /// 줄 안에서 칸이 놓이는 자리: 머리글 띠 아래 (맥이 칸을 놓을 때와 이름 고치기 칸·훑어보기가 이 자리를 쓴다)
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        var r = super.frameOfCell(atColumn: column, row: row)
+        let b = band?(row) ?? 0
+        if b > 0, r.height > b {
+            r.origin.y += b
+            r.size.height -= b
+        }
+        return r
+    }
+
+    /// 그 자리의 줄. 머리글 띠 위면 줄이 아니다 (빈 곳처럼 다룬다)
+    func itemRow(at point: NSPoint) -> Int? {
+        let r = row(at: point)
+        guard r >= 0 else { return nil }
+        return point.y - rect(ofRow: r).minY < (band?(r) ?? 0) ? nil : r
+    }
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -42,6 +63,12 @@ final class FileTableView: NSTableView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        // 머리글 띠를 누르면 빈 곳을 누른 것처럼 선택을 푼다 (그 아래 줄을 고르지 않는다)
+        if row(at: point) >= 0, itemRow(at: point) == nil {
+            deselectAll(nil)
+            return
+        }
         super.mouseDown(with: event)
     }
 
@@ -50,8 +77,7 @@ final class FileTableView: NSTableView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         window?.makeFirstResponder(self)
-        let r = row(at: convert(event.locationInWindow, from: nil))
-        return onMenu?(r >= 0 ? r : nil)
+        return onMenu?(itemRow(at: convert(event.locationInWindow, from: nil)))
     }
 }
 
@@ -61,11 +87,43 @@ final class FileRowView: NSTableRowView {
     override var isPreviousRowSelected: Bool { didSet { needsDisplay = true } }
     override var isNextRowSelected: Bool { didSet { needsDisplay = true } }
 
-    /// 둥글릴 모서리 (위, 아래)
-    var roundedEnds: (top: Bool, bottom: Bool) { (!isPreviousRowSelected, !isNextRowSelected) }
+    /// 분류 머리글 띠 (이 줄이 묶음의 첫 줄일 때): 줄 위쪽의 높이와 글. 다음 줄에 띠가 있으면 선택 덩어리가 여기서 끊긴다
+    static let bandHeight: CGFloat = 28
+    private(set) var band: CGFloat = 0
+    private var nextHasBand = false
+    private let bandLabel = NSTextField(labelWithString: "")
+
+    func setBand(_ label: String?, nextHasBand: Bool) {
+        band = label == nil ? 0 : Self.bandHeight
+        self.nextHasBand = nextHasBand
+        bandLabel.isHidden = label == nil
+        if let label {
+            if bandLabel.superview == nil { addSubview(bandLabel) }
+            bandLabel.attributedStringValue = NSAttributedString(string: label, attributes: TypeStyle.label.attrs(Pal.dim))
+            // 화면 읽기는 이 글을 머리글로 읽는다
+            bandLabel.setAccessibilityRole(.staticText)
+        }
+        needsLayout = true
+        needsDisplay = true
+    }
+    var bandText: String? { band > 0 ? bandLabel.stringValue : nil }
+
+    override func layout() {
+        super.layout()
+        guard band > 0 else { return }
+        let h = TypeStyle.label.line
+        // 줄 보기는 뒤집힌 좌표다 (minY가 위): 띠의 아래쪽에 글을 둔다
+        bandLabel.frame = NSRect(x: Tok.spL, y: isFlipped ? band - h - Tok.spXS : bounds.height - band + Tok.spXS, width: max(0, bounds.width - Tok.spL * 2), height: h)
+    }
+
+    /// 둥글릴 모서리 (위, 아래). 머리글 띠가 사이에 있으면 이어진 줄이 아니다
+    var roundedEnds: (top: Bool, bottom: Bool) { (!isPreviousRowSelected || band > 0, !isNextRowSelected || nextHasBand) }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: Tok.spS, dy: 0)
+        var r = bounds.insetBy(dx: Tok.spS, dy: 0)
+        // 머리글 띠는 고른 줄에 들지 않는다
+        r.size.height -= band
+        if isFlipped { r.origin.y += band }
         (isEmphasized ? Pal.selFill : NSColor.unemphasizedSelectedContentBackgroundColor).setFill()
         let ends = roundedEnds
         // 줄 보기는 뒤집힌 좌표다: minY가 위
