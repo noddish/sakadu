@@ -400,11 +400,17 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         return false
     }
 
+    /// 지금 칸의 강조 선 색 (지금 작업 공간의 색). 새로 생기는 칸에도 준다
+    var markColor: NSColor = .controlAccentColor {
+        didSet { panes.forEach { $0.markColor = markColor } }
+    }
+
     private func setActive(_ i: Int) {
         activeIndex = i
         for (k, p) in panes.enumerated() {
             p.isSplit = layout.count > 1
             p.isActive = k == i
+            p.markColor = markColor
         }
         updateCard()
         onChange?()
@@ -563,6 +569,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
         sidebar.commonFirst = store.side(.commonFirst)
+        // 지금 칸의 강조 선은 지금 작업 공간의 색으로 (색을 고르지 않은 공간은 맥의 강조 색)
+        panes.markColor = Pal.workspace(workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : "")
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
         onWorkspacesChange?()
     }

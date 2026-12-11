@@ -119,6 +119,11 @@ final class PaneViewController: NSViewController {
         didSet { showActive() }
     }
 
+    /// 지금 칸의 강조 선 색: 지금 작업 공간의 색 (메인 창이 맞춘다)
+    var markColor: NSColor = .controlAccentColor {
+        didSet { strip.markColor = markColor }
+    }
+
     /// 지금 칸 표시: 다른 칸은 바탕을 한 단계 가라앉히고(시안 B안 paneSunk) 지금 탭·경로 끝 글자를 흐리게 한다
     private func showActive() {
         let sunk = isSplit && !isActive
@@ -147,6 +152,7 @@ final class PaneViewController: NSViewController {
     /// 확인용
     var debugTabElements: [PressElement] { strip.debugElements }
     var debugTabStrip: FolderTabStrip { strip }
+    var debugMarkColor: NSColor { strip.markColor }
     var debugPathBar: PathBar { pathBar }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
     var debugShowsClose: Bool { strip.debugShowsClose(current) }

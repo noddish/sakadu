@@ -868,14 +868,30 @@ extension SelfTest {
         app.settings.show { model }
         check("설정의 작업 공간: 목록과 지금 공간을 보임", model.spaces.map(\.name) == names() && model.currentSpace == 1)
         let colorBefore = w.workspaceNames[1].1
+        let color0 = w.workspaceNames[0].1
         model.setColor(1, colorBefore == "green" ? "pink" : "green")
         let color = colorBefore == "green" ? "pink" : "green"
         check("색 고르기: 설정·사이드바·파일에 남음", model.spaces[1].color == color && w.workspaceNames[1].1 == color && fileText().contains("wscolor=\(color)"))
         model.setColor(1, "red")
         check("색 고르기: 없는 색은 받지 않음", model.spaces[1].color == color)
+        // 지금 칸의 강조 선: 지금 작업 공간의 색을 따른다 (모든 칸에. 색을 비우면 맥의 강조 색)
+        func sameColor(_ a: NSColor, _ b: NSColor) -> Bool {
+            var same = false
+            w.window?.effectiveAppearance.performAsCurrentDrawingAppearance {
+                same = a.usingColorSpace(.sRGB).map { [$0.redComponent, $0.greenComponent, $0.blueComponent] } == b.usingColorSpace(.sRGB).map { [$0.redComponent, $0.greenComponent, $0.blueComponent] }
+            }
+            return same
+        }
+        check("지금 칸의 강조 선: 지금 작업 공간의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), .controlAccentColor))
         model.setColor(1, "")
         check("색 고르기: '강조 색'은 색을 비움", w.workspaceNames[1].1.isEmpty)
+        check("지금 칸의 강조 선: 색을 비운 공간은 맥의 강조 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, .controlAccentColor) })
         model.setColor(1, color)
+        model.setColor(0, color == "green" ? "pink" : "green")
+        w.switchWorkspace(0)
+        check("지금 칸의 강조 선: 작업 공간을 바꾸면 그 공간의 색 (새로 짠 칸에도)", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color == "green" ? "pink" : "green")) })
+        w.switchWorkspace(1)
+        model.setColor(0, color0)
 
         // 아이콘: PNG 그림을 골라 넣는다 (사본이 임시 설정 폴더의 icons에 들어간다)
         let art = NSTemporaryDirectory() + "sakadu-selftest-icon-\(ProcessInfo.processInfo.processIdentifier)"
