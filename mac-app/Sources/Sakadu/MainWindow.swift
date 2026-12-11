@@ -535,6 +535,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         search.onShow = { [weak self] on in self?.showSearch(on) }
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
+        // 결과 줄의 우클릭 메뉴: 지금 칸이 맡는다 (알림도 그 칸에 뜬다)
+        search.onOpenInTab = { [weak self] hit in
+            guard let p = self?.panes.active else { return }
+            if hit.isFolder {
+                p.newTab(path: hit.path)
+            } else {
+                p.newTab(path: hit.parent)
+                p.go(hit.parent, select: hit.name)
+            }
+        }
+        search.onTrash = { [weak self] hit in
+            // 휴지통 창구는 그 파일의 번호를 받아 그때 그 항목일 때만 보낸다: 색인은 번호를 모르니 누른 지금 읽는다 (링크는 링크 자체)
+            let dir = hit.parent
+            let id = ((try? FileManager.default.attributesOfItem(atPath: hit.path))?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            FileDesk.shared.trash(in: dir, items: [(hit.name, id)]) { [weak self] o in self?.panes.active.apply(o, in: dir) }
+        }
+        search.onNote = { [weak self] note in self?.panes.active.toast.show(note) }
         panes.onVisit = { [weak self] path in self?.store.noteRecent(path) }
         commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
         commands.onClose = { [weak self] in self?.panes.active.focus() }

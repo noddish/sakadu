@@ -13,6 +13,10 @@ final class SearchController {
     /// 칸에서 그 자리를 연다 / 파일 자체를 연다 (창이 칸에 맡긴다)
     var onReveal: ((SearchHit) -> Void)?
     var onOpenItem: ((SearchHit) -> Void)?
+    /// 결과 줄의 우클릭 메뉴: 새 탭에서 열기, 휴지통으로 이동, 알릴 말 (창이 칸에 맡긴다)
+    var onOpenInTab: ((SearchHit) -> Void)?
+    var onTrash: ((SearchHit) -> Void)?
+    var onNote: ((String) -> Void)?
     /// 사이드바 자리에 결과를 보이거나 감춘다
     var onShow: ((Bool) -> Void)?
     /// 시험·창 그림: 홈 대신 훑을 폴더 (러너의 홈을 훑으면 권한 창이 뜬다)
@@ -52,6 +56,7 @@ final class SearchController {
             panel.hot = i
             if twice { openHit(openItem: true) } else { openHit(openItem: false) }
         }
+        panel.menuFor = { [weak self] row in self?.menu(row: row) }
         panel.isEmphasized = { [weak self] in self?.box.isEditing == true && self?.box.window?.isKeyWindow == true }
     }
 
@@ -240,6 +245,49 @@ final class SearchController {
         if openItem { onOpenItem?(hit) } else { onReveal?(hit) }
     }
 
+    // ── 결과에서 바로 하는 일 ──
+
+    /// 결과 줄의 우클릭 메뉴: 그 줄을 고르고 그 하나에 한다. 휴지통은 실수로 누르지 않게 맨 끝에 둔다 (칸의 메뉴와 같다)
+    func menu(row: Int) -> NSMenu? {
+        guard let r = result, r.hits.indices.contains(row) else { return nil }
+        hot = row
+        panel.hot = row
+        let hit = r.hits[row]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        add("열기", #selector(menuOpen(_:)))
+        if !hit.isFolder { add("폴더에서 보기", #selector(menuReveal(_:))) }
+        add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
+        menu.addItem(.separator())
+        add("복사", #selector(menuCopy(_:)))
+        add("경로 복사", #selector(menuCopyPath(_:)))
+        menu.addItem(.separator())
+        add("휴지통으로 이동", #selector(menuTrash(_:)))
+        return menu
+    }
+
+    private var hotHit: SearchHit? {
+        guard let r = result, r.hits.indices.contains(hot) else { return nil }
+        return r.hits[hot]
+    }
+
+    @objc private func menuOpen(_ sender: Any?) { openHit(openItem: true) }
+    @objc private func menuReveal(_ sender: Any?) { openHit(openItem: false) }
+    @objc private func menuOpenInTab(_ sender: Any?) { if let h = hotHit { onOpenInTab?(h) } }
+    @objc private func menuCopy(_ sender: Any?) { if let h = hotHit { FileClipboard.write([URL(fileURLWithPath: h.path)]) } }
+    /// 경로를 글자로 담는다 (말은 칸의 경로 복사와 같다)
+    @objc private func menuCopyPath(_ sender: Any?) {
+        guard let h = hotHit else { return }
+        FileClipboard.writeText(h.path)
+        onNote?("경로를 복사했어요: \(h.path)")
+    }
+    @objc private func menuTrash(_ sender: Any?) { if let h = hotHit { onTrash?(h) } }
+
     /// Esc: 글자가 있으면 지우고, 비어 있으면 닫는다
     private func escape() {
         if text.isEmpty {
@@ -403,6 +451,8 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var isEmphasized: (() -> Bool)?
     /// 찾는 곳을 눌렀다 (전체 ↔ 지금 폴더)
     var onScope: (() -> Void)?
+    /// 결과 줄의 우클릭 메뉴
+    var menuFor: ((Int) -> NSMenu?)?
     /// 읽지 못한 폴더 줄을 눌렀다 (맥의 설정을 연다)
     var onDenied: (() -> Void)?
     /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들: 다 훑은 뒤 아래 줄에 조용히 알린다
@@ -466,6 +516,12 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.delegate = self
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.onClick = { [weak self] row, twice in self?.onClick?(row, twice) }
+        table.menuFor = { [weak self] row in self?.menuFor?(row) }
+        // 결과 줄을 끌면 그 파일을 끈다 (칸·탭·사이드바의 폴더나 다른 앱에 놓는다)
+        table.dragURL = { [weak self] row in
+            guard let self, hits.indices.contains(row) else { return nil }
+            return URL(fileURLWithPath: hits[row].path)
+        }
         table.setAccessibilityLabel("찾은 결과 목록")
         scroll.documentView = table
         scroll.drawsBackground = false
@@ -689,16 +745,47 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugDenied: String? { deniedButton.isHidden ? nil : deniedButton.attributedTitle.string }
     var debugDeniedFits: Bool { layoutSubtreeIfNeeded(); return deniedButton.frame.minX >= Tok.spL - 1 && deniedButton.frame.maxX <= foot.bounds.maxX - Tok.spL + 1 }
     func debugPressDenied() { deniedButton.performClick(nil) }
+    /// 확인용: 그 줄을 끌면 실리는 파일
+    func debugDragURL(_ row: Int) -> URL? { table.dragURL?(row) }
 }
 
 /// 결과 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄, 두 번 누르면 연다
 final class SearchTable: NSTableView {
     var onClick: ((Int, Bool) -> Void)?
+    var menuFor: ((Int) -> NSMenu?)?
+    /// 그 줄을 끌 때 실을 파일
+    var dragURL: ((Int) -> URL?)?
+    private var downRow = -1
+    private var downAt = NSPoint.zero
+    private var dragging = false
 
     override func mouseDown(with event: NSEvent) {
+        downAt = convert(event.locationInWindow, from: nil)
+        downRow = self.row(at: downAt)
+        dragging = false
+        guard downRow >= 0 else { return }
+        onClick?(downRow, event.clickCount == 2)
+    }
+
+    /// 누른 줄을 조금(4pt) 넘게 끌면 그 파일을 끌기 시작한다. 따라다니는 그림은 그 파일의 아이콘
+    override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard !dragging, downRow >= 0, hypot(p.x - downAt.x, p.y - downAt.y) > 4, let url = dragURL?(downRow) else { return }
+        dragging = true
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        icon.size = NSSize(width: 32, height: 32)
+        item.setDraggingFrame(NSRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32), contents: icon)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        [.copy, .move, .generic]
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
-        guard row >= 0 else { return }
-        onClick?(row, event.clickCount == 2)
+        return row >= 0 ? menuFor?(row) : nil
     }
 }
 

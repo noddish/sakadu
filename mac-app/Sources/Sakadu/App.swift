@@ -2508,6 +2508,45 @@ extension SelfTest {
         await type("없는이름zz")
         check("맞는 것이 없으면 그렇다고", s.panel.hits.isEmpty && s.panel.debugHead == "결과 0개")
 
+        // 결과에서 바로 하는 일: 우클릭 메뉴와 끌기 (휴지통은 시험용 가짜 휴지통, 클립보드는 따로 둔 것)
+        let junk = demo + "/업무/버릴것.txt"
+        FileManager.default.createFile(atPath: junk, contents: Data("x".utf8))
+        await type("버릴것")
+        for _ in 0..<30 where s.panel.debugNames != ["버릴것.txt"] { await wait(0.2) }
+        let rowMenu = s.menu(row: 0)
+        func pressMenu(_ title: String) {
+            guard let i = rowMenu?.items.first(where: { $0.title == title }), let action = i.action else { return }
+            NSApp.sendAction(action, to: i.target, from: i)
+        }
+        check("결과 우클릭: 메뉴 (휴지통은 맨 끝)", rowMenu?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["열기", "폴더에서 보기", "새 탭에서 열기", "복사", "경로 복사", "휴지통으로 이동"])
+        pressMenu("경로 복사")
+        check("결과 우클릭: 경로 복사", FileClipboard.board.string(forType: .string) == junk)
+        pressMenu("복사")
+        check("결과 우클릭: 복사 (파일을 클립보드에)", FileClipboard.read() == [junk])
+        let tabsBefore = p.tabs.count
+        pressMenu("새 탭에서 열기")
+        await wait(0.6)
+        check("결과 우클릭: 새 탭에서 그 폴더를 열고 파일을 고름", p.tabs.count == tabsBefore + 1 && p.tab.path == demo + "/업무" && p.selectedItems.map(\.name) == ["버릴것.txt"])
+        p.closeTab()
+        // 새 탭이 키보드를 칸으로 가져갔다: 입력 칸으로 돌아온다 (결과는 그대로 남아 있다)
+        w.find(nil)
+        await wait(0.3)
+        check("결과 우클릭 뒤에도 결과가 남음", s.panel.debugNames == ["버릴것.txt"] && s.box.isEditing)
+        check("결과 줄을 끌면 그 파일이 실림", s.panel.debugDragURL(0)?.path == junk && s.panel.debugDragURL(9) == nil)
+        _ = p.performDrop(paths: [junk], copyOnly: true, to: demo + "/문서")
+        for _ in 0..<30 where !FileManager.default.fileExists(atPath: demo + "/문서/버릴것.txt") { await wait(0.2) }
+        check("끌어다 폴더에 놓으면 복사됨", FileManager.default.fileExists(atPath: demo + "/문서/버릴것.txt") && FileManager.default.fileExists(atPath: junk))
+        for _ in 0..<30 where s.panel.hits.count != 2 { await wait(0.2) }
+        let junkRow = s.panel.hits.firstIndex { $0.path == junk } ?? 0
+        _ = s.menu(row: junkRow)
+        pressMenu("휴지통으로 이동")
+        for _ in 0..<30 where FileManager.default.fileExists(atPath: junk) || s.panel.hits.count != 1 { await wait(0.2) }
+        check("결과 우클릭: 휴지통으로 이동", !FileManager.default.fileExists(atPath: junk))
+        check("결과 우클릭: 휴지통으로 보낸 것은 결과에서도 빠짐", s.panel.hits.map(\.path) == [demo + "/문서/버릴것.txt"])
+        try? FileManager.default.removeItem(atPath: demo + "/문서/버릴것.txt")
+        await type("제주")
+        check("결과 우클릭: 폴더는 '폴더에서 보기'가 없음", s.menu(row: 0)?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["열기", "새 탭에서 열기", "복사", "경로 복사", "휴지통으로 이동"])
+
         // 지금 폴더로 좁히기 (⌥⌘F, 머리 줄의 찾는 곳)
         let hereItem = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.action == #selector(MainWindowController.findHere(_:)) } }.first
         check("메뉴: 지금 폴더에서 찾기 ⌥⌘F", hereItem?.keyEquivalent == "f" && hereItem?.keyEquivalentModifierMask == [.command, .option])

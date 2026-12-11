@@ -598,7 +598,8 @@ final class PaneViewController: NSViewController {
 
     private func updateStatus() {
         guard let l = tab.listing else { pathBar.status = tab.loading ? "읽는 중…" : ""; return }
-        let rows = selectedRows
+        // 탭을 바꾸거나 닫은 직후에는 표가 아직 앞 탭의 선택을 지닌다: 이 목록에 없는 줄은 뺀다 (선택 항목 읽기와 같게)
+        let rows = selectedRows.filter { $0 < l.count }
         let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
         // 걸러 보는 중이고 고른 것이 없으면 몇 개 가운데 몇 개가 남았는지
         pathBar.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
