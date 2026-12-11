@@ -2483,7 +2483,15 @@ extension SelfTest {
 
         await press(#selector(NSResponder.insertNewline(_:)))
         let p = w.panes.active
-        check("Return: 그 파일의 폴더를 열고 파일을 고름", p.tab.path == demo + "/문서" && p.selectedItems.map(\.name) == ["2026 주간보고.xlsx"])
+        /// 폴더를 읽고 파일을 고르는 데 걸리는 시간이 그때그때 달라, 될 때까지 (길어도 3초) 기다린다
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<30 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        check("Return: 그 파일의 폴더를 열고 파일을 고름", await until { p.tab.path == demo + "/문서" && p.selectedItems.map(\.name) == ["2026 주간보고.xlsx"] })
         check("키보드는 입력 칸에 남음", s.box.isEditing)
 
         await type("2026")
