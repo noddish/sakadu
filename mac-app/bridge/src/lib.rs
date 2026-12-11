@@ -1355,7 +1355,16 @@ pub struct SakaduSearch {
     search: Option<search::Search>,
     finder: search::Finder,
     roots: Vec<CString>,
+    /// 맥이 접근을 묻는 폴더 (읽지 못한 것 가운데 이것만 알린다)
+    asking: Vec<String>,
     notify: Arc<Mutex<Notify>>,
+}
+
+impl SakaduSearch {
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것
+    fn denied(&self) -> Vec<String> {
+        search::asks_access(&self.finder.status().denied, &self.asking)
+    }
 }
 
 /// 색인의 지금 상태
@@ -1365,7 +1374,7 @@ pub struct SakaduSearchStatus {
     pub ready: bool,
     /// 색인에 든 이름 수
     pub entries: u64,
-    /// 권한이 없어 읽지 못한 폴더 수
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것의 수 (맥의 설정에서 허용할 수 있다)
     pub denied: u64,
 }
 
@@ -1567,18 +1576,32 @@ pub unsafe extern "C" fn sakadu_search_folder_remove(path: *const c_char) -> boo
 }
 
 /// 훑기를 시작한다 (바로 돌아온다). `n`이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더)를, 아니면 `roots`의 폴더만 훑는다.
+/// `roots`를 줄 때는 그 가운데 맥이 접근을 묻는 폴더로 칠 것도 `asking`에 준다 (시험. 앱의 범위에서는 공용 코드가 정한다).
 /// 색인이 바뀔 때마다(훑는 동안은 0.25초마다) 다른 줄에서 `on_change(ctx)`를 부른다. sakadu_search_free로 멈춘다
 ///
 /// # Safety
-/// `roots`는 `n`개의 NUL로 끝나는 UTF-8 경로를 가리키거나 (`n`이 0이면) null. `ctx`는 sakadu_search_free를 부를 때까지 유효해야 한다
+/// `roots`는 `n`개의, `asking`은 `n_asking`개의 NUL로 끝나는 UTF-8 경로를 가리키거나 (개수가 0이면) null.
+/// `ctx`는 sakadu_search_free를 부를 때까지 유효해야 한다
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sakadu_search_start(roots: *const *const c_char, n: usize, on_change: SakaduSearchChanged, ctx: *mut c_void) -> *mut SakaduSearch {
+pub unsafe extern "C" fn sakadu_search_start(
+    roots: *const *const c_char,
+    n: usize,
+    asking: *const *const c_char,
+    n_asking: usize,
+    on_change: SakaduSearchChanged,
+    ctx: *mut c_void,
+) -> *mut SakaduSearch {
     let home = std::env::var("HOME").map(|h| sakadu::util::normalize(&h)).unwrap_or_default();
     let given: Option<Vec<String>> = (n > 0 && !roots.is_null()).then(|| {
         // SAFETY: 부르는 쪽이 n개의 유효한 문자열을 넘긴다
         (0..n).filter_map(|k| unsafe { str_of(*roots.add(k)) }.map(str::to_string)).collect()
     });
-    let opts = search::app_options(&home, &search::Setting::load(), given);
+    let mut opts = search::app_options(&home, &search::Setting::load(), given);
+    if n > 0 && n_asking > 0 && !asking.is_null() {
+        // SAFETY: 부르는 쪽이 n_asking개의 유효한 문자열을 넘긴다
+        opts.protected = (0..n_asking).filter_map(|k| unsafe { str_of(*asking.add(k)) }.map(str::to_string)).collect();
+    }
+    let asking = opts.protected.clone();
     let names = opts.roots.iter().map(|r| c_string(r)).collect();
     let notify = Arc::new(Mutex::new(Notify { call: on_change, ctx }));
     let n2 = notify.clone();
@@ -1590,7 +1613,7 @@ pub unsafe extern "C" fn sakadu_search_start(roots: *const *const c_char, n: usi
         }
     });
     let finder = s.finder();
-    Box::into_raw(Box::new(SakaduSearch { search: Some(s), finder, roots: names, notify }))
+    Box::into_raw(Box::new(SakaduSearch { search: Some(s), finder, roots: names, asking, notify }))
 }
 
 /// 훑는 맨 위 폴더 수 (찾는 곳을 보여 줄 때)
@@ -1622,10 +1645,10 @@ pub unsafe extern "C" fn sakadu_search_status(s: *const SakaduSearch) -> SakaduS
     // SAFETY: 위와 같다
     let Some(s) = (unsafe { s.as_ref() }) else { return SakaduSearchStatus { ready: false, entries: 0, denied: 0 } };
     let st = s.finder.status();
-    SakaduSearchStatus { ready: st.ready, entries: st.entries as u64, denied: st.denied.len() as u64 }
+    SakaduSearchStatus { ready: st.ready, entries: st.entries as u64, denied: search::asks_access(&st.denied, &s.asking).len() as u64 }
 }
 
-/// 권한이 없어 읽지 못한 폴더들 (줄마다 이름과 경로. 어느 줄에서나). sakadu_rows_free로 푼다
+/// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들 (줄마다 이름과 경로. 어느 줄에서나). sakadu_rows_free로 푼다
 ///
 /// # Safety
 /// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
@@ -1634,7 +1657,7 @@ pub unsafe extern "C" fn sakadu_search_denied(s: *const SakaduSearch) -> *mut Sa
     let mut b = RowsBuilder::default();
     // SAFETY: 위와 같다
     if let Some(s) = unsafe { s.as_ref() } {
-        for d in &s.finder.status().denied {
+        for d in &s.denied() {
             b.push(0, false, true, sakadu::util::file_name(d), d);
         }
     }
@@ -2663,7 +2686,16 @@ mod tests {
         let roots = [root.as_ptr()];
         // SAFETY: 시험에서 만든 유효한 경로와 묶음
         unsafe {
-            let s = sakadu_search_start(roots.as_ptr(), 1, Some(changed), 7 as *mut c_void);
+            // 파일 권한으로 막힌 폴더는 맥이 접근을 묻는 폴더가 아니라 알리지 않는다
+            let s = sakadu_search_start(roots.as_ptr(), 1, ptr::null(), 0, Some(changed), 7 as *mut c_void);
+            assert!(sakadu_search_settle(s, 20_000));
+            let r = sakadu_search_denied(s);
+            assert_eq!((sakadu_rows_count(r), sakadu_search_status(s).denied), (0, 0));
+            sakadu_rows_free(r);
+            sakadu_search_free(s);
+            let locked = c_string(dir.join("잠김").to_str().unwrap());
+            let asking = [locked.as_ptr()];
+            let s = sakadu_search_start(roots.as_ptr(), 1, asking.as_ptr(), 1, Some(changed), 7 as *mut c_void);
             assert!(sakadu_search_settle(s, 20_000));
             assert!(sakadu_search_status(s).ready);
             assert_eq!(sakadu_search_root_count(s), 1 + search::Setting::load().folders.len());

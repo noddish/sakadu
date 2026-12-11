@@ -623,7 +623,8 @@ nonisolated final class SearchIndex: @unchecked Sendable {
 
     /// 훑기를 시작한다 (바로 돌아온다). roots가 비면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더).
     /// onChange는 다른 줄에서 불린다 (훑는 동안은 0.25초마다, 그 뒤로는 디스크가 바뀔 때)
-    init(roots: [String] = [], onChange: @escaping @Sendable () -> Void) {
+    /// asking은 roots를 줄 때(시험) 그 가운데 맥이 접근을 묻는 폴더로 칠 것
+    init(roots: [String] = [], asking: [String] = [], onChange: @escaping @Sendable () -> Void) {
         let notice = Notice(onChange)
         self.notice = notice
         let ctx = Unmanaged.passUnretained(notice).toOpaque()
@@ -633,8 +634,13 @@ nonisolated final class SearchIndex: @unchecked Sendable {
         }
         let copies = roots.map { strdup($0) }
         defer { copies.forEach { free($0) } }
+        let asks = asking.map { strdup($0) }
+        defer { asks.forEach { free($0) } }
         var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
-        let handle: OpaquePointer = ptrs.withUnsafeMutableBufferPointer { sakadu_search_start($0.baseAddress, $0.count, changed, ctx) }
+        var askPtrs: [UnsafePointer<CChar>?] = asks.map { UnsafePointer($0) }
+        let handle: OpaquePointer = ptrs.withUnsafeMutableBufferPointer { r in
+            askPtrs.withUnsafeMutableBufferPointer { a in sakadu_search_start(r.baseAddress, r.count, a.baseAddress, a.count, changed, ctx) }
+        }
         raw = handle
         self.roots = (0..<sakadu_search_root_count(handle)).compactMap { sakadu_search_root(handle, $0).map { String(cString: $0) } }
     }
@@ -671,7 +677,7 @@ nonisolated final class SearchIndex: @unchecked Sendable {
         return (0..<n).map { String(cString: items[$0].path) }
     }
 
-    /// 권한이 없어 읽지 못한 폴더들
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들 (맥의 설정에서 허용할 수 있다)
     var denied: [String] {
         guard let r = sakadu_search_denied(raw) else { return [] }
         defer { sakadu_rows_free(r) }

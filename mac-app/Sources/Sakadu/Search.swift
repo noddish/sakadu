@@ -17,6 +17,8 @@ final class SearchController {
     var onShow: ((Bool) -> Void)?
     /// 시험·창 그림: 홈 대신 훑을 폴더 (러너의 홈을 훑으면 권한 창이 뜬다)
     var roots: [String] = []
+    /// 시험: roots 가운데 맥이 접근을 묻는 폴더로 칠 것 (앱에서는 공용 코드가 정한다: 데스크탑·문서·다운로드, iCloud Drive)
+    var asking: [String] = []
     /// 맥의 설정을 여는 길 (시험은 가짜로 바꾼다)
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// 맥 설정의 '파일 및 폴더' (접근을 거절한 폴더를 다시 허용하는 곳. 예전 시제품과 같은 주소)
@@ -83,7 +85,7 @@ final class SearchController {
 
     private func startIndex() {
         guard index == nil else { return }
-        let idx = SearchIndex(roots: roots) { [weak self] in
+        let idx = SearchIndex(roots: roots, asking: asking) { [weak self] in
             Task { @MainActor in self?.indexChanged() }
         }
         index = idx
@@ -403,7 +405,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onScope: (() -> Void)?
     /// 읽지 못한 폴더 줄을 눌렀다 (맥의 설정을 연다)
     var onDenied: (() -> Void)?
-    /// 권한이 없어 읽지 못한 폴더들: 다 훑은 뒤 아래 줄에 조용히 알린다
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들: 다 훑은 뒤 아래 줄에 조용히 알린다
     var denied: [String] = [] { didSet { refreshFoot() } }
     var scope = "" { didSet { restyleScope() } }
     /// 지금 폴더로 좁혔다: 찾는 곳을 본문 색으로 보이고, 빈 검색어의 머리 글이 바뀐다

@@ -2440,12 +2440,18 @@ extension SelfTest {
         let locked = demo + "/잠김"
         try? FileManager.default.createDirectory(atPath: locked, withIntermediateDirectories: true)
         try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked)
+        // 하나 더: 맥이 접근을 묻는 폴더가 아닌 것 (파일 권한으로 막힌 폴더는 맥의 설정으로 풀 수 없어 알리지 않는다)
+        let blocked = demo + "/막힘"
+        try? FileManager.default.createDirectory(atPath: blocked, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: blocked)
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked)
             try? FileManager.default.removeItem(atPath: demo)
         }
         let s = w.search
         s.roots = [demo]
+        s.asking = [locked]
         var opened: [URL] = []
         s.openURL = { opened.append($0) }
         w.find(nil)
@@ -2467,7 +2473,7 @@ extension SelfTest {
 
         await type("보고 2026")
         check("찾는 곳이 머리 줄에 있음", s.panel.debugScopeInHead)
-        check("읽지 못한 폴더를 아래 줄에 알림", s.index?.denied == [locked] && s.panel.debugDenied == "‘잠김’ 폴더를 읽지 못했어요" && s.panel.debugDeniedFits)
+        check("읽지 못한 폴더는 맥이 접근을 묻는 것만 아래 줄에 알림", s.index?.denied == [locked] && s.panel.debugDenied == "‘잠김’ 폴더를 읽지 못했어요" && s.panel.debugDeniedFits)
         check("여럿이면 첫 이름과 수", SearchPanel.deniedText(["/a/문서", "/a/사진", "/b"]) == "‘문서’ 등 3곳을 읽지 못했어요" && SearchPanel.deniedText([]).isEmpty)
         s.panel.debugPressDenied()
         check("알림을 누르면 맥 설정의 '파일 및 폴더'를 엶", opened == [SearchController.privacyURL])

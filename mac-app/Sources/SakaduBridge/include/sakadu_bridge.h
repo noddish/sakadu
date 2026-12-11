@@ -186,11 +186,12 @@ SakaduRows *sakadu_search_folders(void);  // 줄마다 이름과 경로. sakadu_
 bool sakadu_search_folder_add(const char *path);
 bool sakadu_search_folder_remove(const char *path);
 // n이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더), 아니면 roots만 훑는다
-SakaduSearch *sakadu_search_start(const char *const *roots, size_t n, SakaduSearchChanged on_change, void *ctx);
+// roots를 줄 때는 맥이 접근을 묻는 폴더로 칠 것도 asking에 준다 (시험)
+SakaduSearch *sakadu_search_start(const char *const *roots, size_t n, const char *const *asking, size_t n_asking, SakaduSearchChanged on_change, void *ctx);
 size_t sakadu_search_root_count(const SakaduSearch *s);
 const char *sakadu_search_root(const SakaduSearch *s, size_t i);
 SakaduSearchStatus sakadu_search_status(const SakaduSearch *s);
-SakaduRows *sakadu_search_denied(const SakaduSearch *s);  // 권한이 없어 읽지 못한 폴더들. sakadu_rows_free로 푼다
+SakaduRows *sakadu_search_denied(const SakaduSearch *s);  // 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들. sakadu_rows_free로 푼다
 bool sakadu_search_covers(const SakaduSearch *s, const char *dir);  // dir이 훑는 범위 안인가
 bool sakadu_search_settle(const SakaduSearch *s, uint64_t ms);
 // scope가 NULL이 아니면 그 폴더 아래만

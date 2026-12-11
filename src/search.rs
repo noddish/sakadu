@@ -98,6 +98,13 @@ pub fn default_scope(home: &str, icloud: bool) -> (Vec<String>, Vec<String>) {
     (roots, protected)
 }
 
+/// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것 (거절했거나 아직 답하지 않았다: 맥의 설정에서 허용할 수 있다).
+/// 나머지(파일 권한으로 막힌 폴더)는 설정으로 풀 수 없어 알리지 않는다
+pub fn asks_access(denied: &[String], protected: &[String]) -> Vec<String> {
+    // 디스크가 준 이름은 한글이 나뉜 꼴일 수 있다: 합친 꼴로 맞춰 본다
+    denied.iter().filter(|d| protected.iter().any(|p| crate::util::eq_path(&hangul::compose(p), &hangul::compose(d)))).cloned().collect()
+}
+
 /// iCloud Drive 폴더 (홈의 라이브러리 안)
 pub fn icloud_drive(home: &str) -> String {
     crate::util::join(home, "Library/Mobile Documents/com~apple~CloudDocs")
@@ -1155,6 +1162,10 @@ mod tests {
         let s = Setting { on: true, icloud: true, folders: Vec::new() };
         assert_eq!(Setting::parse(&s.text()), s);
         assert_eq!(Setting::parse("sakadu-search 1\non=1\n"), Setting { on: true, icloud: false, folders: Vec::new() });
+        let denied = ["/Users/hong/Documents".to_string(), "/Users/hong/작업/잠김".to_string()];
+        assert_eq!(asks_access(&denied, &default_scope("/Users/hong", false).1), ["/Users/hong/Documents"]);
+        assert!(asks_access(&denied, &[]).is_empty());
+        assert_eq!(asks_access(&["/t/\u{110C}\u{1161}\u{11B7}".to_string()], &["/t/잠".to_string()]).len(), 1);
         let (roots, protected) = default_scope("/Users/hong", false);
         assert_eq!(roots, ["/Users/hong", "/Applications", "/System/Applications"]);
         assert_eq!(protected, ["/Users/hong/Desktop", "/Users/hong/Documents", "/Users/hong/Downloads"]);
