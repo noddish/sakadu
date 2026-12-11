@@ -19,6 +19,24 @@ final class PathBar: NSView {
     /// 경로 조각 위에 파일을 놓으면 그 폴더로 (칸이 잇는다). 놓을 조각은 선택 색으로 강조한다
     private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
 
+    /// 걸러 보기 (이 폴더에서 거르기): 켜면 경로 조각 자리가 입력 칸이 된다. 칸에 설명 글자는 넣지 않는다 (앞의 그림과 이름표로 알린다)
+    var filtering = false {
+        didSet {
+            guard filtering != oldValue else { return }
+            filterField.isHidden = !filtering
+            filterMark.isHidden = !filtering
+            clearButton.isHidden = !filtering
+            hover = nil
+            removeAllToolTips()
+            needsLayout = true
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
+    let filterField = FilterField()
+    let clearButton = IconButton(symbol: "xmark.circle.fill", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), pointSize: 11, radius: Tok.rRow)
+    private let filterMark = NSImageView()
+
     let viewButton = IconButton(symbol: "list.bullet", tip: "보기", key: "⌘− ⌘+", size: NSSize(width: 24, height: 20), pointSize: 12, radius: Tok.rRow)
     private let statusLabel = NSTextField(labelWithString: "")
     private var frames: [NSRect] = []
@@ -33,6 +51,14 @@ final class PathBar: NSView {
         statusLabel.lineBreakMode = .byClipping
         addSubview(viewButton)
         addSubview(statusLabel)
+        filterMark.image = .symbol("line.3.horizontal.decrease", "이 폴더에서 거르기", size: 11, weight: .medium)
+        filterMark.contentTintColor = Pal.dim
+        filterMark.toolTip = "이 폴더에서 거르기  ⇧⌘F"
+        clearButton.translatesAutoresizingMaskIntoConstraints = true
+        for v in [filterMark, filterField, clearButton] as [NSView] {
+            v.isHidden = true
+            addSubview(v)
+        }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("경로 막대")
@@ -43,7 +69,7 @@ final class PathBar: NSView {
 
     private func crumbAt(_ info: NSDraggingInfo) -> Int? {
         let p = convert(info.draggingLocation, from: nil)
-        return frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
+        return filtering ? nil : frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
     }
 
     private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
@@ -79,7 +105,7 @@ final class PathBar: NSView {
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
-    override func accessibilityChildren() -> [Any]? { elements + [viewButton, statusLabel] }
+    override func accessibilityChildren() -> [Any]? { (filtering ? [filterField, clearButton] : elements) + [viewButton, statusLabel] }
 
     /// 확인용
     var debugElements: [PressElement] { elements }
@@ -97,6 +123,11 @@ final class PathBar: NSView {
         statusLabel.frame = NSRect(x: bounds.width - Tok.spS - sw, y: midY - 8, width: sw, height: 16)
         viewButton.frame = NSRect(x: statusLabel.frame.minX - Tok.spS - 24, y: midY - 10, width: 24, height: 20)
         layoutCrumbs(maxX: viewButton.frame.minX - Tok.spS)
+        // 걸러 보기: 그림, 입력 칸, 풀기 단추가 경로 조각 자리를 쓴다
+        filterMark.frame = NSRect(x: Tok.spS + Tok.spXS, y: midY - 7, width: 14, height: 14)
+        clearButton.frame = NSRect(x: viewButton.frame.minX - Tok.spS - 20, y: midY - 10, width: 20, height: 20)
+        let fx = filterMark.frame.maxX + Tok.spXS
+        filterField.frame = NSRect(x: fx, y: midY - 9, width: max(0, clearButton.frame.minX - Tok.spXS - fx), height: 18)
     }
 
     private func textWidth(_ s: String) -> CGFloat {
@@ -131,6 +162,7 @@ final class PathBar: NSView {
         bounds.fill()
         Pal.sep.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
+        if filtering { return }
         for (k, c) in crumbs.enumerated() where k < frames.count {
             let r = frames[k]
             // 놓을 조각: 목록의 놓을 줄과 같은 선택 색
@@ -171,7 +203,7 @@ final class PathBar: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        let h = frames.firstIndex { $0.contains(p) }
+        let h = filtering ? nil : frames.firstIndex { $0.contains(p) }
         if h != hover {
             hover = h
             needsDisplay = true
@@ -187,6 +219,34 @@ final class PathBar: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if filtering { return }
         if let k = frames.firstIndex(where: { $0.contains(p) }) { onCrumb?(crumbs[k].path) }
+    }
+}
+
+/// 걸러 보기의 입력 칸: 테두리·바탕·안내 글자 없이 경로 막대에 놓인다. 키보드를 받으면 알린다 (그 칸이 지금 칸이 된다)
+final class FilterField: NSTextField {
+    var onFocus: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        font = TypeStyle.small.font
+        textColor = Pal.text
+        lineBreakMode = .byTruncatingTail
+        usesSingleLineMode = true
+        cell?.isScrollable = true
+        setAccessibilityLabel("이 폴더에서 거르기")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
     }
 }

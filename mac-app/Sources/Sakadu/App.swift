@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         add(edit, "찾기", #selector(MainWindowController.find(_:)), "f")
         add(edit, "지금 폴더에서 찾기", #selector(MainWindowController.findHere(_:)), "f", [.command, .option])
+        add(edit, "이 폴더에서 거르기", #selector(MainWindowController.filterHere(_:)), "f", [.command, .shift])
 
         let view = submenu(bar, "보기")
         add(view, "아이콘", #selector(MainWindowController.viewIcons(_:)), "1")
@@ -268,6 +269,11 @@ enum Snapshot {
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
             // --pick 이름: 지금 폴더에서 그 이름 하나를 고른 모습 (미리 보기 카드)
             if let name = value("--pick") { SelfTest.pick(name, in: w.panes.active) }
+            // --filter 글자: 지금 폴더를 그 글자로 거른 모습 (걸러 보기)
+            if let text = value("--filter") {
+                w.filterHere(nil)
+                w.panes.active.debugTypeFilter(text)
+            }
             if let name = value("--top"), value("--config") != nil {
                 SelfTest.pick(name, in: w.panes.active)
                 if w.panes.active.topState == false { w.toggleTop(nil) }
@@ -554,6 +560,7 @@ enum SelfTest {
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
             await sidebarOpenChecks(w, check: check, wait: wait)
+            await filterChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
@@ -1495,6 +1502,104 @@ extension SelfTest {
         } else {
             check("도구 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", false)
         }
+
+        p.go(NSHomeDirectory())
+        _ = await settle()
+    }
+
+    /// 걸러 보기 (이 폴더에서 거르기 ⇧⌘F): 경로 막대 자리의 입력 칸, 이름에 든 글자로 거르기, Esc로 풀기, 폴더를 옮기면 풀림
+    static func filterChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("filter")
+        defer {
+            try? FileManager.default.removeItem(atPath: demo)
+            try? FileManager.default.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-fake-trash-\(getpid())"))
+        }
+        let work = demo + "/업무".decomposedStringWithCanonicalMapping
+        for name in ["Report-1.TXT", "report-2.txt", "메모.md"] { FileManager.default.createFile(atPath: work + "/" + name, contents: Data("x".utf8)) }
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func selected() -> [String] { p.selectedItems.map { $0.name.precomposedStringWithCanonicalMapping } }
+        func settle(_ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        p.go(work)
+        _ = await settle { names().count == 5 }
+        let all = names()
+
+        let item = NSApp.mainMenu?.items.first { $0.title == "편집" }?.submenu?.items.first { $0.action == #selector(MainWindowController.filterHere(_:)) }
+        check("메뉴: 이 폴더에서 거르기 ⇧⌘F", item?.keyEquivalent == "f" && item?.keyEquivalentModifierMask == [.command, .shift])
+        check("거르기: 평소에는 입력 칸이 없고 경로가 보임", !p.debugFilter.shown && !p.debugPathBar.filtering)
+        w.filterHere(nil)
+        await wait(0.1)
+        check("거르기: ⇧⌘F로 경로 막대 자리에 입력 칸이 열리고 키보드를 받음", p.debugFilter.shown && p.debugFilter.typing && p.debugFilter.text.isEmpty
+              && p.debugPathBar.filterField.placeholderString == nil && names() == all)
+        p.debugTypeFilter("REPORT")
+        check("거르기: 이름에 든 글자로 (대소문자를 가리지 않음), 맞는 첫 항목을 고름", names() == ["Report-1.TXT", "report-2.txt"] && selected() == ["Report-1.TXT"])
+        p.select(rows: [])
+        check("거르기: 몇 개 가운데 몇 개인지", p.debugStatus == "5개 중 2개")
+        p.debugTypeFilter("견적")
+        check("거르기: 디스크에 풀려 적힌 한글 이름도 맞음", names() == ["견적서 2026.pdf"])
+        p.debugTypeFilter("없는 이름")
+        check("거르기: 맞는 것이 없으면 그렇다고 알림", names().isEmpty && p.debugMessage == "‘없는 이름’에 맞는 것이 없어요")
+        p.debugTypeFilter("report")
+        check("거르기: Return은 거른 채로 목록으로", p.debugFilterKey(#selector(NSResponder.insertNewline(_:))) && !p.debugFilter.typing && p.debugFilter.shown
+              && p.debugFilter.text == "report" && names().count == 2 && p.debugMessage == nil)
+
+        // 거른 채로: 정렬을 바꿔도, 폴더가 바뀌어 다시 읽어도 그대로
+        p.setSort(desc: true)
+        check("거르기: 정렬을 바꿔도 거른 채", names() == ["report-2.txt", "Report-1.TXT"])
+        p.setSort(desc: false)
+        FileManager.default.createFile(atPath: work + "/report-3.txt", contents: nil)
+        FileManager.default.createFile(atPath: work + "/다른 것.txt", contents: nil)
+        let reread = await settle { names().count == 3 }
+        check("거르기: 폴더가 바뀌어 다시 읽어도 거른 채 (맞는 것만 더 보임)", reread && names() == ["Report-1.TXT", "report-2.txt", "report-3.txt"] && p.tab.listing?.total == 7)
+
+        // 탭마다 따로: 새 탭에는 없고, 돌아오면 그대로
+        p.newTab()
+        _ = await settle()
+        check("거르기: 탭마다 따로 (새 탭은 거르지 않음)", !p.debugFilter.shown && names().count == 7)
+        p.closeTab()
+        _ = await settle()
+        check("거르기: 탭으로 돌아오면 거른 채 그대로", p.debugFilter.shown && p.debugFilter.text == "report" && names().count == 3)
+
+        // 새 폴더: 걸러 보기에 걸려 안 보일 테니 먼저 풀고 이름 칸을 연다
+        w.newFolder(nil)
+        let made = await settle { p.renaming != nil }
+        check("거르기: 새 폴더를 만들면 풀고 이름 칸을 엶", made && p.tab.filter.isEmpty && !p.debugFilter.shown && names().contains("새 폴더"))
+        p.renaming?.end(nil)
+        p.undo(nil)
+        _ = await settle { !names().contains("새 폴더") }
+
+        // Esc: 목록에서도, 입력 칸에서도 풀린다
+        w.filterHere(nil)
+        p.debugTypeFilter("메모")
+        p.focus()
+        check("거르기: 걸러 둔 채 목록에 있음", names() == ["메모.md"] && p.debugFilter.shown && !p.debugFilter.typing)
+        w.cancelOperation(nil)
+        check("거르기: 목록에서 Esc로 풀림 (경로가 다시 보임)", p.tab.filter.isEmpty && !p.debugFilter.shown && names().count == 7)
+        w.filterHere(nil)
+        p.debugTypeFilter("메모")
+        check("거르기: 입력 칸에서 Esc로 풀고 목록으로", p.debugFilterKey(#selector(NSResponder.cancelOperation(_:))) && p.tab.filter.isEmpty && !p.debugFilter.shown
+              && !p.debugFilter.typing && names().count == 7)
+        w.filterHere(nil)
+        await wait(0.1)
+        p.focus()
+        await wait(0.1)
+        check("거르기: 아무것도 치지 않고 떠나면 입력 칸이 닫힘", !p.debugFilter.shown)
+
+        // 다른 폴더로 가면 풀린다 (돌아와도 거르지 않는다)
+        w.filterHere(nil)
+        p.debugTypeFilter("report")
+        p.goUp()
+        _ = await settle { p.tab.path == demo }
+        check("거르기: 다른 폴더로 가면 풀림", p.tab.filter.isEmpty && !p.debugFilter.shown && names().count == 3)
+        p.goBack()
+        _ = await settle { p.tab.path == work }
+        check("거르기: 돌아와도 거르지 않음", !p.debugFilter.shown && names().count == 7)
 
         p.go(NSHomeDirectory())
         _ = await settle()

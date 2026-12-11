@@ -568,6 +568,8 @@ extension PaneViewController {
         if let note = o.note { toast.show(note, sticky: o.failed) }
         guard tab.path == dir else { return }
         if !o.select.isEmpty { tab.selection = o.select }
+        // 새로 만든 것이 걸러 보기에 걸려 안 보이면 이름 칸을 열 수 없다: 먼저 푼다 (Windows와 같다)
+        if o.rename != nil { clearFilter() }
         pendingRename = o.rename
         if o.select.isEmpty && o.rename == nil { rememberSelection() }
         loadCurrent()

@@ -55,7 +55,10 @@ enum ViewStop: Int, CaseIterable {
 
 /// 탭 하나: 지금 폴더, 방문 기록, 정렬, 보기 단계, 읽은 목록
 final class PaneTab {
-    var path: String
+    /// 다른 폴더로 가면 걸러 보기는 풀린다 (Windows와 같다)
+    var path: String { didSet { if path != oldValue { filter = "" } } }
+    /// 걸러 보기에 친 글자 (이 폴더에서 거르기). 비어 있으면 거르지 않는다. 저장하지 않는다
+    var filter = ""
     var back: [String] = []
     var forward: [String] = []
     var sort = SortOrder()
@@ -207,6 +210,10 @@ final class PaneViewController: NSViewController {
         pathBar.onCrumb = { [weak self] in self?.go($0) }
         pathBar.viewButton.target = self
         pathBar.viewButton.action = #selector(showViewStops(_:))
+        pathBar.filterField.delegate = self
+        pathBar.filterField.onFocus = { [weak self] in self?.becameActive() }
+        pathBar.clearButton.target = self
+        pathBar.clearButton.action = #selector(clearFilterClicked(_:))
 
         toast.translatesAutoresizingMaskIntoConstraints = false
         for v in [strip, tableScroll, gridScroll, message, pathBar, toast] as [NSView] { root.addSubview(v) }
@@ -503,7 +510,8 @@ final class PaneViewController: NSViewController {
         t.loading = false
         switch result {
         case .success(let l):
-            if t.sort != sort { l.resort(t.sort) }
+            // 걸러 보는 중이면 새로 읽은 목록도 거른다 (다시 늘어놓기까지 함께 한다)
+            if !t.filter.isEmpty { l.filter(t.filter, t.sort) } else if t.sort != sort { l.resort(t.sort) }
             t.listing = l
             t.error = nil
         case .failure(let e):
@@ -546,6 +554,8 @@ final class PaneViewController: NSViewController {
         let count = t.listing?.count ?? 0
         if let e = t.error {
             showMessage(e)
+        } else if let l = t.listing, count == 0, !t.filter.isEmpty, l.total > 0 {
+            showMessage("‘\(t.filter)’에 맞는 것이 없어요")
         } else if t.listing != nil && count == 0 {
             showMessage("폴더가 비어 있어요")
         } else {
@@ -567,6 +577,7 @@ final class PaneViewController: NSViewController {
         pathBar.viewButton.setSymbol(tab.stop.symbol, pointSize: 12)
         pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
         pathBar.viewButton.setAccessibilityValue(tab.stop.name)
+        syncFilterField()
         updateStatus()
     }
 
@@ -583,8 +594,78 @@ final class PaneViewController: NSViewController {
         guard let l = tab.listing else { pathBar.status = tab.loading ? "읽는 중…" : ""; return }
         let rows = selectedRows
         let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
-        pathBar.status = Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+        // 걸러 보는 중이고 고른 것이 없으면 몇 개 가운데 몇 개가 남았는지
+        pathBar.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
     }
+
+    // ── 걸러 보기 (이 폴더에서 거르기) ──
+
+    /// ⇧⌘F: 경로 막대 자리에 입력 칸을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
+    func beginFilter() {
+        guard tab.error == nil else { NSSound.beep(); return }
+        endRename()
+        pathBar.filtering = true
+        view.window?.makeFirstResponder(pathBar.filterField)
+    }
+
+    /// 거를 글자를 바꾼다. 글자를 치는 동안에는 맞는 첫 항목을 골라 Return으로 바로 열 수 있게 한다 (Windows와 같다)
+    func setFilter(_ text: String) {
+        let t = tab
+        guard t.filter != text else { return }
+        // 읽는 중이면 글자만 적어 둔다: 읽은 뒤에 거른다
+        guard let l = t.listing, !t.loading else { t.filter = text; return }
+        rememberSelection()
+        t.filter = text
+        l.filter(text, t.sort)
+        if !text.isEmpty { t.selection = l.count > 0 ? [l.name(at: 0)] : [] }
+        showBody()
+    }
+
+    /// 걸러 보기를 풀고 입력 칸을 닫는다. 걸러 보는 중도 입력 칸이 열린 것도 아니면 false (Esc를 다음 차례에 넘긴다)
+    @discardableResult
+    func clearFilter() -> Bool {
+        guard pathBar.filtering || !tab.filter.isEmpty else { return false }
+        let typing = pathBar.filterField.currentEditor() != nil
+        setFilter("")
+        pathBar.filterField.stringValue = ""
+        pathBar.filtering = false
+        if typing { focus() }
+        return true
+    }
+
+    @objc private func clearFilterClicked(_ sender: Any?) {
+        clearFilter()
+        focus()
+    }
+
+    /// 입력 칸을 지금 탭에 맞춘다: 걸러 보는 중이거나 글자를 치는 중이면 보인다
+    private func syncFilterField() {
+        let field = pathBar.filterField
+        let typing = field.currentEditor() != nil
+        if typing && tab.filter.isEmpty && !field.stringValue.isEmpty {
+            // 치는 중에 폴더가 바뀌어 풀렸다 (다른 탭, 다른 폴더): 칸을 닫고 목록에 키보드를 돌려준다
+            field.stringValue = ""
+            pathBar.filtering = false
+            focus()
+            return
+        }
+        if field.stringValue != tab.filter { field.stringValue = tab.filter }
+        pathBar.filtering = typing || !tab.filter.isEmpty
+    }
+
+    /// 확인용: 걸러 보기 입력 칸이 보이는지와 그 글자, 치는 중인지
+    var debugFilter: (shown: Bool, text: String, typing: Bool) {
+        (pathBar.filtering && !pathBar.filterField.isHidden, pathBar.filterField.stringValue, pathBar.filterField.currentEditor() != nil)
+    }
+    /// 확인용: 입력 칸에 글자를 친 것처럼 / 키를 누른 것처럼
+    func debugTypeFilter(_ text: String) {
+        pathBar.filterField.stringValue = text
+        setFilter(text)
+    }
+    func debugFilterKey(_ command: Selector) -> Bool {
+        control(pathBar.filterField, textView: NSTextView(), doCommandBy: command)
+    }
+    var debugStatus: String { pathBar.status }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
         let archive = Archive.of(path)
@@ -1119,6 +1200,35 @@ enum DragChip {
                 name.draw(with: NSRect(x: pad + Tok.icon + gap, y: (rect.height - h) / 2, width: textW, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             }
             return true
+        }
+    }
+}
+
+extension PaneViewController: NSTextFieldDelegate {
+    func controlTextDidChange(_ note: Notification) {
+        guard (note.object as? NSTextField) === pathBar.filterField else { return }
+        setFilter(pathBar.filterField.stringValue)
+    }
+
+    /// 입력 칸을 떠났다: 거르는 글자가 없으면 칸을 닫고 경로를 다시 보인다
+    func controlTextDidEndEditing(_ note: Notification) {
+        guard (note.object as? NSTextField) === pathBar.filterField else { return }
+        if tab.filter.isEmpty { pathBar.filtering = false }
+    }
+
+    /// Esc는 풀고 닫기, Return·↓·Tab은 거른 채로 목록으로
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === pathBar.filterField else { return false }
+        switch selector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            clearFilter()
+            focus()
+            return true
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
+            focus()
+            return true
+        default:
+            return false
         }
     }
 }
