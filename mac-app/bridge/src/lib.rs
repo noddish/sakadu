@@ -57,6 +57,8 @@ pub struct SakaduListing {
     dir: Option<String>,
     /// 숨김이라 목록에서 뺀 항목들의 이름 (pane::top_key 꼴): 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다
     hidden: Vec<String>,
+    /// 걸러 보기에 친 글자 (pane::filter_needle 꼴). 비어 있으면 거르지 않는다. 폴더를 다시 읽으면 화면이 다시 넣는다
+    filter: String,
 }
 
 impl SakaduListing {
@@ -72,6 +74,7 @@ impl SakaduListing {
             // 압축 파일 안에는 고정이 없다 (디스크의 폴더가 아니다)
             dir: sakadu::archive_path::archive_of(path).is_none().then(|| path.to_string()),
             hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
+            filter: String::new(),
         };
         l.read_tops();
         l
@@ -98,7 +101,8 @@ impl SakaduListing {
     fn sort(&mut self, arrange: Arrange) {
         let grouping = sakadu::group::Grouping::now(arrange);
         let entries = &self.entries;
-        let mut order: Vec<u32> = (0..entries.len() as u32).collect();
+        // 거르기가 먼저다: 고정·분류는 남은 것끼리 (Windows의 pane::Tab::rebuild_view와 같은 차례, 같은 규칙)
+        let mut order: Vec<u32> = (0..entries.len() as u32).filter(|&i| pane::filter_matches(&entries[i as usize].name_string(), &self.filter)).collect();
         order.sort_by(|&a, &b| pane::order(&entries[a as usize], &entries[b as usize], arrange, &grouping));
         self.view = order.iter().map(|&i| c_entry(&entries[i as usize], &self.names[i as usize])).collect();
         self.sections = sakadu::group::sections(entries, &order, &grouping).into_iter().map(|s| (s.start, s.len, c_string(&s.label))).collect();
@@ -227,6 +231,31 @@ pub unsafe extern "C" fn sakadu_listing_sort(l: *mut SakaduListing, sort_key: u8
     if let Some(l) = unsafe { l.as_mut() } {
         l.sort(sort_of(sort_key, sort_desc));
     }
+}
+
+/// 걸러 보기 (이 폴더에서 거르기): 이름에 text가 든 것만 남기고 다시 늘어놓는다. 빈 글자나 null이면 거르기를 푼다.
+/// 대소문자를 가리지 않고 한글은 합친 꼴로 맞춘다 (sakadu::pane::filter_matches. Windows와 같은 규칙).
+/// 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다
+///
+/// # Safety
+/// `l`은 sakadu_list_dir가 돌려준 풀지 않은 묶음, `text`는 null이거나 NUL로 끝나는 UTF-8 글자
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_filter(l: *mut SakaduListing, text: *const c_char, sort_key: u8, sort_desc: bool) {
+    // SAFETY: 부르는 쪽이 유효한 묶음과 글자를 넘긴다
+    if let Some(l) = unsafe { l.as_mut() } {
+        l.filter = pane::filter_needle(unsafe { str_of(text) }.unwrap_or(""));
+        l.sort(sort_of(sort_key, sort_desc));
+    }
+}
+
+/// 거르기 전의 항목 수 (숨김이라 뺀 것은 세지 않는다)
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_total(l: *const SakaduListing) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(0, |l| l.entries.len())
 }
 
 /// 이 폴더의 고정을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다 부른다).
@@ -2377,6 +2406,50 @@ mod tests {
             assert_eq!((CStr::from_ptr(row.name).to_str().unwrap(), CStr::from_ptr(row.path).to_str().unwrap()), ("사진", "/Volumes/NAS/사진"));
             sakadu_rows_free(r);
             assert!(sakadu_search_wanted() && sakadu_search_icloud());
+
+            // 걸러 보기: 이름에 든 글자로 (대소문자·풀린 한글을 가리지 않는다), 고정·분류는 남은 것끼리, 풀면 그대로
+            let sift = dir.join("sift");
+            std::fs::create_dir_all(sift.join("Report")).unwrap();
+            // "주간" 을 자모로 푼 이름 (맥의 디스크에 적히는 꼴)
+            for name in ["report-1.TXT", "notes.md", "\u{110c}\u{116e}\u{1100}\u{1161}\u{11ab} report.txt", "기타.md"] {
+                std::fs::write(sift.join(name), b"x").unwrap();
+            }
+            let sift_c = c_string(sift.to_str().unwrap());
+            let l = sakadu_list_dir(sift_c.as_ptr(), false, 0, false, ptr::null_mut());
+            let listed = |l: *const SakaduListing| -> Vec<String> {
+                std::slice::from_raw_parts(sakadu_listing_entries(l), sakadu_listing_count(l))
+                    .iter()
+                    .map(|e| sakadu::hangul::compose(CStr::from_ptr(e.name).to_str().unwrap()).into_owned())
+                    .collect()
+            };
+            assert_eq!((sakadu_listing_count(l), sakadu_listing_total(l)), (5, 5));
+            let typed = c_string("REPORT");
+            sakadu_listing_filter(l, typed.as_ptr(), 0, false);
+            assert_eq!(listed(l), ["Report", "report-1.TXT", "주간 report.txt"]);
+            assert_eq!((sakadu_listing_count(l), sakadu_listing_total(l)), (3, 5), "the total stays");
+            let typed = c_string("주간");
+            sakadu_listing_filter(l, typed.as_ptr(), 0, false);
+            assert_eq!(listed(l), ["주간 report.txt"], "a composed needle finds the decomposed name");
+            // 정렬을 바꿔도 거른 채로, 분류 묶음은 남은 것만 센다 (종류별: 0x30)
+            let typed = c_string("report");
+            sakadu_listing_filter(l, typed.as_ptr(), 0, false);
+            sakadu_listing_sort(l, 0, true);
+            assert_eq!(listed(l), ["Report", "주간 report.txt", "report-1.TXT"]);
+            sakadu_listing_sort(l, 0x30, false);
+            let in_sections: usize = (0..sakadu_listing_section_count(l))
+                .map(|i| {
+                    let mut len = 0;
+                    sakadu_listing_section(l, i, ptr::null_mut(), &mut len);
+                    len
+                })
+                .sum();
+            assert_eq!((sakadu_listing_count(l), in_sections), (3, 3));
+            let none = c_string("없는 이름");
+            sakadu_listing_filter(l, none.as_ptr(), 0, false);
+            assert_eq!((sakadu_listing_count(l), sakadu_listing_section_count(l)), (0, 0));
+            sakadu_listing_filter(l, ptr::null(), 0, false);
+            assert_eq!(sakadu_listing_count(l), 5, "clearing shows everything again");
+            sakadu_listing_free(l);
 
             // 맨 위에 고정: 폴더에 붙고(folder-tops.txt), 어떤 정렬에서도 위, 이름을 바꾸면 따라간다
             let work = dir.join("work");

@@ -125,6 +125,15 @@ nonisolated final class Listing: @unchecked Sendable {
         borrow()
     }
 
+    /// 걸러 보기: 이름에 text가 든 것만 남긴다 (빈 글자면 푼다). 규칙은 공용 코드 (대소문자·풀린 한글을 가리지 않는다)
+    func filter(_ text: String, _ sort: SortOrder) {
+        sakadu_listing_filter(raw, text, sort.code, sort.desc)
+        borrow()
+    }
+
+    /// 거르기 전의 항목 수
+    var total: Int { sakadu_listing_total(raw) }
+
     /// 이 폴더의 '맨 위에 고정'을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다)
     func retop(_ sort: SortOrder) {
         sakadu_listing_retop(raw, sort.code, sort.desc)

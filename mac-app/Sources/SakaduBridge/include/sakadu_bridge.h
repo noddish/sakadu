@@ -39,6 +39,11 @@ typedef struct SakaduListing SakaduListing;
 SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
 void sakadu_listing_sort(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 size_t sakadu_listing_count(const SakaduListing *l);
+// 걸러 보기 (이 폴더에서 거르기): 이름에 text가 든 것만 남기고 다시 늘어놓는다. 빈 글자나 NULL이면 푼다.
+// 대소문자를 가리지 않고 한글은 합친 꼴로 맞춘다 (Windows와 같은 규칙). 앞서 빌린 항목 배열은 더 쓰지 않는다.
+void sakadu_listing_filter(SakaduListing *l, const char *text, uint8_t sort_key, bool sort_desc);
+// 거르기 전의 항목 수
+size_t sakadu_listing_total(const SakaduListing *l);
 // 폴더별 '맨 위에 고정' (folder-tops.txt). l이 읽은 폴더에서 names를 고정하거나 풀고 바로 저장한다. 바뀌었으면 true.
 // note에 알릴 말 (없으면 NULL, sakadu_string_free), failed에 하지 못했는지. 압축 파일 안이면 아무것도 하지 않는다.
 // 바뀐 뒤에는 그 폴더를 보이는 목록마다 sakadu_listing_retop을 부른다 (고정을 다시 읽고 다시 늘어놓는다).

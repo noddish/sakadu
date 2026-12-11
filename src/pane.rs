@@ -329,6 +329,17 @@ impl<'a> Lookup<'a> {
     }
 }
 
+/// 걸러 보기(이 폴더에서 거르기)에 친 글자를 맞춰 볼 꼴로: 소문자, 한글은 합친 꼴.
+/// 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있어 양쪽을 합친 꼴로 맞춰 비교한다 (loose_key와 같은 규칙)
+pub fn filter_needle(typed: &str) -> String {
+    crate::hangul::compose(&typed.to_lowercase()).into_owned()
+}
+
+/// 이름이 걸러 보기에 맞는지 (needle은 filter_needle이 만든 것. 비어 있으면 모두 맞는다)
+pub fn filter_matches(name: &str, needle: &str) -> bool {
+    needle.is_empty() || crate::hangul::compose(&name.to_lowercase()).contains(needle)
+}
+
 impl Tab {
     pub fn new(id: u64, loc: Location) -> Tab {
         Tab {
@@ -426,14 +437,13 @@ impl Tab {
         self.arranged = arrange;
         let keep = self.view.get(self.cursor).copied();
         let keep_anchor = self.view.get(self.anchor).copied();
-        // 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있다: 양쪽을 합친 꼴로 맞춰 비교한다 (loose_key와 같은 규칙)
-        let needle = crate::hangul::compose(&self.filter.to_lowercase()).into_owned();
+        let needle = filter_needle(&self.filter);
         let entries = &self.entries;
         let mut view: Vec<u32> = (0..entries.len() as u32)
             .filter(|&i| {
                 let e = &entries[i as usize];
                 (show_hidden || !e.is_hidden())
-                    && (needle.is_empty() || crate::hangul::compose(&e.name_string().to_lowercase()).contains(&needle))
+                    && filter_matches(&e.name_string(), &needle)
             })
             .collect();
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다 (묶지도 않는다)
