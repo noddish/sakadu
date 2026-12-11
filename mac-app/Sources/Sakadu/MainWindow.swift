@@ -526,6 +526,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
         commands.onClose = { [weak self] in self?.panes.active.focus() }
         commands.onRun = { [weak self] item, place in self?.runCommand(item, place) }
+        commands.onRemove = { [weak self] item in self?.removeCommandRow(item) }
         // 쓸 수 있는 명령은 판을 열기 직전에 모은다 (칸에 키보드가 있을 때: 복사·붙여넣기 같은 명령은 칸이 받는다)
         commands.onWillOpen = { [weak self] in
             self?.menuCommands = CommandList.menuCommands(NSApp.mainMenu, in: self?.window, skip: [#selector(MainWindowController.showCommands(_:)), #selector(MainWindowController.pickWorkspace(_:))])
@@ -950,8 +951,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let split = panes.panes.count > 1
         for (pi, p) in panes.panes.enumerated() {
             for (ti, t) in p.tabs.enumerated() {
+                // 칸의 마지막 탭은 닫지 못한다
                 all.append(CommandItem(group: .tab, symbol: "square.on.square", label: t.title, sub: Fmt.displayPath(t.path),
-                                       keys: split ? "\(pi + 1)번 칸" : "", kind: .tab(pane: pi, tab: ti)))
+                                       keys: split ? "\(pi + 1)번 칸" : "", kind: .tab(pane: pi, tab: ti), remove: p.tabs.count > 1 ? "탭 닫기" : nil))
             }
         }
         func place(_ group: CommandItem.Group, _ symbol: String, _ s: SideItem) -> CommandItem {
@@ -959,7 +961,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
             let label = s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name
             return CommandItem(group: group, symbol: symbol, label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
-                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf)
+                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "즐겨찾기에서 빼기")
         }
         if workspaces.indices.contains(currentWorkspace) {
             all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, "pin", $0) }
@@ -970,7 +972,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let recent = store.recent
         for path in text.isEmpty ? Array(recent.prefix(CommandList.recentShown)) : recent {
             all.append(CommandItem(group: .recent, symbol: "clock", label: Fmt.displayName(path),
-                                   sub: Fmt.displayPath((path as NSString).deletingLastPathComponent), kind: .recent(path), alias: (path as NSString).lastPathComponent))
+                                   sub: Fmt.displayPath((path as NSString).deletingLastPathComponent), kind: .recent(path), alias: (path as NSString).lastPathComponent,
+                                   remove: "최근 위치에서 빼기"))
         }
         for (i, w) in workspaces.enumerated() where i != currentWorkspace {
             all.append(CommandItem(group: .workspace, symbol: "square.stack", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
@@ -981,6 +984,22 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             all.append(CommandItem(group: .search, symbol: "magnifyingglass", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
         }
         return CommandList.pick(all, typed: text, used: usedCommands)
+    }
+
+    /// 명령 메뉴의 줄에서 바로 치운다 (⌘⌫, 고른 줄의 ×): 탭은 닫고, 고정한 곳은 풀고, 즐겨찾기·최근 위치에서는 뺀다. 묻지 않는다
+    func removeCommandRow(_ item: CommandItem) {
+        switch item.kind {
+        case .tab(let pi, let ti):
+            guard panes.panes.indices.contains(pi) else { return }
+            panes.panes[pi].closeTab(ti)
+        case .place(let path, let isDir):
+            if item.group == .pin { togglePins([(path, isDir)]) } else { removeFavorite(path) }
+        case .recent(let path):
+            store.forgetRecent(path)
+            saveNow()
+        default:
+            break
+        }
     }
 
     /// 명령 메뉴에서 고른 줄을 연다. place: 지금 칸(Return), 옆 칸(⌥Return), 새 탭(⌘Return)

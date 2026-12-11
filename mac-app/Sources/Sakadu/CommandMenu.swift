@@ -44,6 +44,8 @@ struct CommandItem {
     var alias: String?
     /// 이름에서 친 글자에 맞은 곳 (굵게 보인다. 다른 이름으로 맞았거나 치지 않았으면 nil)
     var mark: NSRange?
+    /// 이 줄에서 바로 할 수 있는 치우기의 이름 (탭 닫기, 고정 풀기 …). ⌘⌫나 고른 줄의 ×로 한다. 치울 수 없는 줄은 nil
+    var remove: String?
 }
 
 /// 열 곳: 지금 칸(Return), 옆 칸(⌥Return), 새 탭(⌘Return). 공용 코드의 CmdOpen과 같다
@@ -175,6 +177,8 @@ final class CommandMenuController {
     var onRun: ((CommandItem, CommandOpen) -> Void)?
     /// 닫혔다 (키보드를 칸으로 돌려준다)
     var onClose: (() -> Void)?
+    /// 고른 줄을 치운다 (탭 닫기, 고정 풀기, 즐겨찾기·최근 위치에서 빼기). 판은 열린 채로 줄을 다시 채운다
+    var onRemove: ((CommandItem) -> Void)?
     /// 열기 직전 (칸에 키보드가 있을 때): 쓸 수 있는 명령을 이때 모은다
     var onWillOpen: (() -> Void)?
 
@@ -193,6 +197,7 @@ final class CommandMenuController {
         v.onText = { [weak self] t in self?.fill(t) }
         v.onRun = { [weak self] item, place in self?.run(item, place) }
         v.onClose = { [weak self] in self?.close() }
+        v.onRemove = { [weak self] item in self?.remove(item) }
         host.addSubview(v)
         view = v
         fill("")
@@ -214,6 +219,14 @@ final class CommandMenuController {
         close()
         onRun?(item, place)
     }
+
+    /// 줄을 치우고, 친 글자 그대로 다시 채운다. 고른 줄은 같은 자리에 둔다 (이어서 치울 수 있게)
+    private func remove(_ item: CommandItem) {
+        guard let v = view, item.remove != nil else { return }
+        let at = v.hot
+        onRemove?(item)
+        v.show(CommandList.rows(source?(v.field.stringValue) ?? []), hot: at)
+    }
 }
 
 /// 판과 그 뒤의 누르는 자리 (창 내용 전체를 덮는다)
@@ -221,6 +234,7 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
     var onText: ((String) -> Void)?
     var onRun: ((CommandItem, CommandOpen) -> Void)?
     var onClose: (() -> Void)?
+    var onRemove: ((CommandItem) -> Void)?
 
     static let width: CGFloat = 600  // 시안 .palette
     static let listMax: CGFloat = 380  // 시안 .pal-list
@@ -286,7 +300,8 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         table.dataSource = self
         table.delegate = self
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.onClick = { [weak self] row in self?.clicked(row) }
+        table.onClick = { [weak self] row, point in self?.clicked(row, point) }
+        table.onHover = { [weak self] row in self?.setHot(row) }
         table.setAccessibilityLabel("갈 곳과 명령")
         scroll.documentView = table
         scroll.drawsBackground = false
@@ -348,15 +363,20 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         return Tok.row
     }
 
-    /// 줄을 바꿔 보인다. 고른 줄은 첫 줄로
-    func show(_ r: [CommandRow]) {
+    /// 줄을 바꿔 보인다. 고른 줄은 첫 줄로 (keep을 주면 그 자리나 그 가까운 줄로: 줄을 치운 뒤)
+    func show(_ r: [CommandRow], hot keep: Int? = nil) {
         rows = r
-        hot = firstItem(from: 0, step: 1) ?? -1
+        if let keep {
+            let at = min(keep, rows.count - 1)
+            hot = firstItem(from: at, step: 1) ?? firstItem(from: at, step: -1) ?? -1
+        } else {
+            hot = firstItem(from: 0, step: 1) ?? -1
+        }
         table.reloadData()
         empty.isHidden = !rows.isEmpty
         scroll.isHidden = rows.isEmpty
         needsLayout = true
-        if hot >= 0 { table.scrollRowToVisible(0) }
+        if hot >= 0 { table.scrollRowToVisible(keep == nil ? 0 : hot) }
     }
 
     private func isItem(_ i: Int) -> Bool {
@@ -409,10 +429,23 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         onRun?(item, place)
     }
 
-    private func clicked(_ row: Int) {
+    private func clicked(_ row: Int, _ point: NSPoint) {
         guard isItem(row) else { return }
         setHot(row)
+        // 고른 줄의 ×를 누르면 열지 않고 치운다
+        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? CommandCell, cell.closeFrame(in: table).contains(point) {
+            removeHot()
+            return
+        }
         run(.here)
+    }
+
+    /// 고른 줄을 치운다 (탭 닫기, 고정 풀기 …). 치울 수 없는 줄이면 false
+    @discardableResult
+    private func removeHot() -> Bool {
+        guard rows.indices.contains(hot), case .item(let item) = rows[hot], item.remove != nil else { return false }
+        onRemove?(item)
+        return true
     }
 
     // 판 밖을 누르면 닫는다. 판 안의 빈 곳은 그대로 둔다
@@ -428,6 +461,11 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if event.keyCode == 36 || event.keyCode == 76, mods == .command {
             run(.newTab)
+            return true
+        }
+        // ⌘⌫: 고른 줄을 치운다. 치울 수 없는 줄이면 입력 칸의 글자를 줄 앞까지 지운다 (메뉴의 '휴지통으로 이동'으로 새지 않게 여기서 끝낸다)
+        if event.keyCode == 51, mods == .command {
+            if !removeHot() { (field.currentEditor() as? NSTextView)?.deleteToBeginningOfLine(nil) }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -477,6 +515,11 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
             let id = NSUserInterfaceItemIdentifier("item")
             let cell = tableView.makeView(withIdentifier: id, owner: nil) as? CommandCell ?? CommandCell(id: id)
             cell.set(item)
+            cell.onRemove = { [weak self] in
+                guard let self, let r = self.rows.firstIndex(where: { if case .item(let i) = $0 { return i.label == item.label && i.group == item.group && i.sub == item.sub } else { return false } }) else { return }
+                self.setHot(r)
+                self.removeHot()
+            }
             cell.restyle(hot: row == hot)
             return cell
         }
@@ -519,16 +562,38 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         _ = control(field, textView: editor, doCommandBy: sel)
     }
     func debugRun(_ place: CommandOpen) { run(place) }
+    /// ⌘⌫를 누른 것처럼 (치웠으면 true)
+    func debugRemove() -> Bool { removeHot() }
+    /// 고른 줄에 ×가 보이는지와 그 이름표
+    var debugClose: (shown: Bool, tip: String?) {
+        guard hot >= 0, let cell = table.view(atColumn: 0, row: hot, makeIfNecessary: true) as? CommandCell else { return (false, nil) }
+        return cell.debugClose
+    }
     func debugClickOutside() { onClose?() }
 }
 
 /// 줄 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄을 연다
 final class CommandTable: NSTableView {
-    var onClick: ((Int) -> Void)?
+    /// 누른 줄과 그 자리 (표의 좌표)
+    var onClick: ((Int, NSPoint) -> Void)?
+    /// 마우스가 올라간 줄: 그 줄을 고른다 (메뉴처럼. 고른 줄에만 ×가 보인다)
+    var onHover: ((Int) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: p)
+        if row >= 0 { onClick?(row, p) }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
-        if row >= 0 { onClick?(row) }
+        if row >= 0 { onHover?(row) }
     }
 }
 
@@ -574,12 +639,22 @@ final class CommandCell: NSTableCellView {
     private let name = NSTextField(labelWithString: "")
     private let sub = NSTextField(labelWithString: "")
     private let keys = NSTextField(labelWithString: "")
+    /// 고른 줄의 치우기 표시 (×). 치울 수 있는 줄을 골랐을 때만 보인다
+    private let close = NSImageView()
+    private var keysToEdge: NSLayoutConstraint!
+    private var keysToClose: NSLayoutConstraint!
     private var item: CommandItem?
+    /// 손쉬운 사용의 동작으로 치운다
+    var onRemove: (() -> Void)?
 
     init(id: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         identifier = id
-        for v in [icon, name, sub, keys] as [NSView] {
+        close.image = .symbol("xmark", nil, size: 10, weight: .semibold)
+        close.isHidden = true
+        keysToEdge = keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL)
+        keysToClose = keys.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -Tok.spS)
+        for v in [icon, name, sub, keys, close] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -598,8 +673,11 @@ final class CommandCell: NSTableCellView {
             sub.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: Tok.spS),
             sub.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
             sub.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -Tok.spS),
-            keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
+            keysToEdge,
             keys.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
+            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
+            close.centerYAnchor.constraint(equalTo: centerYAnchor),
+            close.widthAnchor.constraint(equalToConstant: 14),
         ])
     }
 
@@ -610,13 +688,29 @@ final class CommandCell: NSTableCellView {
         item = i
         icon.image = .symbol(i.symbol, nil, size: 13)
         setAccessibilityLabel([i.label, i.sub, i.keys].filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilityCustomActions(i.remove.map { [NSAccessibilityCustomAction(name: $0) { [weak self] in self?.onRemove?(); return true }] })
     }
+
+    /// × 자리 (넉넉하게: 줄의 오른쪽 끝까지). 보이지 않으면 빈 자리
+    func closeFrame(in view: NSView) -> NSRect {
+        guard !close.isHidden else { return .zero }
+        return convert(NSRect(x: close.frame.minX - Tok.spS, y: 0, width: bounds.maxX - close.frame.minX + Tok.spS, height: bounds.height), to: view)
+    }
+
+    var debugClose: (shown: Bool, tip: String?) { (!close.isHidden, close.toolTip) }
 
     func restyle(hot: Bool) {
         guard let i = item else { return }
         let text: NSColor = hot ? .alternateSelectedControlTextColor : Pal.text
         let dim: NSColor = hot ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.82) : Pal.dim
         icon.contentTintColor = dim
+        let removable = hot && i.remove != nil
+        close.isHidden = !removable
+        close.contentTintColor = dim
+        close.toolTip = i.remove.map { "\($0)  ⌘⌫" }
+        close.setAccessibilityLabel(i.remove)
+        keysToEdge.isActive = !removable
+        keysToClose.isActive = removable
         let label = NSMutableAttributedString(string: i.label, attributes: TypeStyle.body.attrs(text))
         // 맞은 글자는 굵게 (찾기 결과와 같은 표시)
         if let m = i.mark, m.location + m.length <= label.length {

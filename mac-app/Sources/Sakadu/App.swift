@@ -2306,6 +2306,63 @@ extension SelfTest {
         check("명령: 경로를 치면 디스크에서 찾기 줄이 없음", w.commands.view?.debugRows.contains { $0.hasPrefix("디스크에서") } == false)
         w.commands.close()
 
+        // 줄에서 바로 닫기·빼기 (⌘⌫, 고른 줄의 ×): 판은 열린 채로, 묻지 않고
+        func hotOn(_ typed: String, where ok: (CommandItem) -> Bool) -> CommandMenuView? {
+            if !w.commands.isOpen { w.showCommands(nil) }
+            guard let v = w.commands.view else { return nil }
+            v.debugType(typed)
+            var tries = 0
+            while let hot = v.debugHot, !ok(hot), tries < 60 {
+                v.debugPress(#selector(NSResponder.moveDown(_:)))
+                tries += 1
+            }
+            return v.debugHot.map(ok) == true ? v : nil
+        }
+        func isTab(_ i: CommandItem) -> Bool { if case .tab = i.kind { return true } else { return false } }
+        p.go("/usr")
+        await wait(0.3)
+        p.newTab(path: "/usr/lib")
+        await wait(0.3)
+        let tabCount = p.tabs.count
+        if let v = hotOn("lib", where: isTab) {
+            check("빼기: 고른 줄에 ×와 이름표 (탭 닫기 ⌘⌫)", v.debugClose.shown && v.debugClose.tip == "탭 닫기  ⌘⌫")
+            let closed = v.debugRemove()
+            check("빼기: ⌘⌫로 그 탭을 닫고 판은 열린 채, 친 글자 그대로", closed && p.tabs.count == tabCount - 1 && !p.tabs.contains { $0.path == "/usr/lib" }
+                  && w.commands.isOpen && v.field.stringValue == "lib" && !v.debugRows.contains("# 열린 탭"))
+        } else {
+            check("빼기: 열린 탭 줄을 고름", false)
+        }
+        if tabCount == 2, let v = hotOn("", where: isTab) {
+            check("빼기: 칸의 마지막 탭은 닫지 못함 (×가 없고 ⌘⌫는 줄을 치우지 않음)", !v.debugClose.shown && !v.debugRemove() && p.tabs.count == 1)
+        }
+        if let v = hotOn("lib", where: { $0.group == .recent }), let hot = v.debugHot, case .recent(let gone) = hot.kind {
+            let ok = v.debugClose.tip == "최근 위치에서 빼기  ⌘⌫" && v.debugRemove()
+            check("빼기: 최근 위치에서 뺌", ok && !w.commandItems("").contains { if case .recent(let r) = $0.kind { return r == gone } else { return false } })
+        } else {
+            check("빼기: 최근 위치 줄을 고름", false)
+        }
+        w.togglePins([("/usr/lib", true)])
+        if let v = hotOn("lib", where: { $0.group == .pin }) {
+            let ok = v.debugClose.tip == "고정 풀기  ⌘⌫" && v.debugRemove()
+            check("빼기: 고정한 곳은 고정을 풂", ok && !w.commandItems("").contains { $0.group == .pin && $0.label == "lib" })
+        } else {
+            check("빼기: 고정한 곳 줄을 고름", false)
+        }
+        // 즐겨찾기: 뺀 뒤 시험 설정 폴더의 파일을 처음대로 돌려놓는다 (뒤의 시험이 기본 즐겨찾기를 본다)
+        let favFile = configFolder + "/favorites.txt"
+        let favBefore = FileManager.default.contents(atPath: favFile)
+        if let v = hotOn("APPL", where: isFavorite) {
+            let ok = v.debugClose.tip == "즐겨찾기에서 빼기  ⌘⌫" && v.debugRemove()
+            check("빼기: 즐겨찾기에서 뺌", ok && !w.commandItems("").contains { $0.group == .favorite && $0.alias == "Applications" })
+        } else {
+            check("빼기: 즐겨찾기 줄을 고름", false)
+        }
+        w.commands.close()
+        if let favBefore { try? favBefore.write(to: URL(fileURLWithPath: favFile)) } else { try? FileManager.default.removeItem(atPath: favFile) }
+        try? FileManager.default.removeItem(atPath: configFolder + "/favorites.before-mac-app.txt")
+        w.debugSetPins(nil)
+        p.toast.hide()
+
         // 다른 작업 공간으로
         w.debugAddWorkspace()
         let spaces = w.workspaceNames.count, here = w.currentWorkspaceIndex
