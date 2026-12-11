@@ -1082,9 +1082,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private static let navID = NSToolbarItem.Identifier("nav")
     private static let layoutID = NSToolbarItem.Identifier("layout")
     private static let searchID = NSToolbarItem.Identifier("search")
+    private static let newFolderID = NSToolbarItem.Identifier("newFolder")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, Self.navID, .flexibleSpace, Self.layoutID, Self.searchID]
+        [.sidebarTrackingSeparator, Self.navID, .flexibleSpace, Self.newFolderID, Self.layoutID, Self.searchID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1148,6 +1149,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.menu = layoutMenu()
             if flag { layoutItem = item }
             return item
+        case Self.newFolderID:
+            let item = toolbarButton(id.rawValue, symbol: "folder.badge.plus", name: "새 폴더", key: "⇧⌘N", action: #selector(newFolder(_:)))
+            // 지금 칸에 따라 켜고 끈다 (메뉴의 새 폴더와 같은 규칙: validateToolbarItem)
+            item.autovalidates = true
+            return item
         case Self.searchID:
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "찾기"
@@ -1166,6 +1172,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return nil
         }
     }
+
+    /// 확인용: 도구 막대의 새 폴더 단추 (막대에서 뺐어도 볼 수 있게 새로 만든다)
+    var debugNewFolderItem: NSToolbarItem? {
+        window?.toolbar.flatMap { toolbar($0, itemForItemIdentifier: Self.newFolderID, willBeInsertedIntoToolbar: false) }
+    }
+    var debugToolbarDefaults: [String] { window?.toolbar.map { toolbarDefaultItemIdentifiers($0).map(\.rawValue) } ?? [] }
 
     /// 확인용: 도구 막대 단추의 이름표와 켜짐
     var debugToolbar: (backTip: String?, backOn: Bool, forwardTip: String?, layoutTip: String?, layoutMenu: [String], bordered: Bool) {
@@ -1363,3 +1375,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 }
 
+extension MainWindowController: NSToolbarItemValidation {
+    /// 스스로 켜고 끄는 도구 막대 단추 (새 폴더): 메뉴의 같은 항목과 같은 규칙
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        let p = panes.active
+        switch item.action {
+        case #selector(newFolder(_:)): return p.canChangeFiles || p.inArchive
+        default: return true
+        }
+    }
+}

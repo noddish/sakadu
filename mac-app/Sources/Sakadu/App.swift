@@ -392,6 +392,10 @@ enum SelfTest {
             check("도구 막대: 뒤로는 꺼지고 앞으로는 켜짐", !tb.backOn && p.canGoForward)
             check("도구 막대: 화면 나누기 메뉴 5개", tb.layoutMenu == PaneLayout.allCases.map(\.name))
             check("도구 막대: 사용자가 편집할 수 있음", w.window?.toolbar?.allowsUserCustomization == true)
+            let nf = w.debugNewFolderItem
+            check("도구 막대: 새 폴더 단추 (시스템 단추, 이름표, 처음부터 보임)",
+                  nf?.isBordered == true && nf?.toolTip == "새 폴더  ⇧⌘N" && nf?.image != nil && nf?.action == #selector(MainWindowController.newFolder(_:))
+                  && w.debugToolbarDefaults.contains("newFolder") && w.validateToolbarItem(nf!))
 
             p.newTab()
             await wait(0.3)
@@ -1480,6 +1484,17 @@ extension SelfTest {
         check("경로 복사: 여럿이면 한 줄에 하나", all.count == 3 && board.string(forType: .string) == all.joined(separator: "\n") && p.toast.text == "경로 3개를 복사했어요")
         let rowMenu = p.contextMenu(row: 0)?.items.map(\.title) ?? [], blankMenu = p.contextMenu(row: nil)?.items.map(\.title) ?? []
         check("우클릭: 고른 것과 빈 곳 둘 다 경로 복사", rowMenu.contains("경로 복사") && blankMenu.contains("경로 복사"))
+
+        // 도구 막대의 새 폴더 단추: 메뉴의 새 폴더와 같은 일 (폴더가 생기고 이름 칸이 뜬다)
+        if let nf = w.debugNewFolderItem, let act = nf.action {
+            NSApp.sendAction(act, to: nf.target, from: nf)
+            check("도구 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", await settle { p.renaming != nil } && names().contains("새 폴더"))
+            p.renaming?.end(nil)
+            p.undo(nil)
+            _ = await settle { !names().contains("새 폴더") }
+        } else {
+            check("도구 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", false)
+        }
 
         p.go(NSHomeDirectory())
         _ = await settle()
