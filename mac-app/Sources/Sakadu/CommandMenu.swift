@@ -60,9 +60,10 @@ enum CommandList {
     static let recentShown = 5
 
     /// 후보에서 친 글자에 맞는 것만 남긴다: 묶음 순서대로, 같은 묶음 안에서는 앞부분이 맞는 것부터 (공용 코드의 맞추기 규칙).
-    /// 경로 줄과 디스크에서 찾기 줄은 맞추지 않고 그대로 둔다
-    static func pick(_ all: [CommandItem], typed: String) -> [CommandItem] {
-        var out: [(Int, Int, Int, CommandItem)] = []
+    /// 경로 줄과 디스크에서 찾기 줄은 맞추지 않고 그대로 둔다.
+    /// used는 최근에 쓴 명령의 이름들 (최근 것이 앞): 명령 묶음 안에서 맞는 정도가 같으면 최근에 쓴 것이 먼저다
+    static func pick(_ all: [CommandItem], typed: String, used: [String] = []) -> [CommandItem] {
+        var out: [(Int, Int, Int, Int, CommandItem)] = []
         for (k, item) in all.enumerated() {
             let score: Int?
             switch item.kind {
@@ -79,10 +80,19 @@ enum CommandList {
                 item.label = item.label.precomposedStringWithCanonicalMapping
                 item.mark = CommandMatch.span(item.label, typed: typed)
             }
-            out.append((item.group.rawValue, score, k, item))
+            let recency = item.group == .command ? used.firstIndex(of: item.label) ?? used.count : 0
+            out.append((item.group.rawValue, score, recency, k, item))
         }
-        out.sort { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
-        return out.map(\.3)
+        out.sort { ($0.0, $0.1, $0.2, $0.3) < ($1.0, $1.1, $1.2, $1.3) }
+        return out.map(\.4)
+    }
+
+    /// 기억해 둘 최근 명령 수
+    static let usedKeep = 8
+
+    /// 방금 쓴 명령을 맨 앞에 적는다 (같은 것은 한 번만, usedKeep개까지)
+    static func note(used: [String], _ label: String) -> [String] {
+        Array(([label] + used.filter { $0 != label }).prefix(usedKeep))
     }
 
     /// 묶음이 바뀌는 곳에 이름 줄을 넣는다

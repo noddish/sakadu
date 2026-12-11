@@ -936,6 +936,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     /// 판을 열 때 메뉴 막대에서 모아 둔, 지금 쓸 수 있는 명령
     private var menuCommands: [CommandItem] = []
+    /// 명령 메뉴에서 최근에 쓴 명령의 이름들 (최근 것이 앞). 앱이 켜 있는 동안만 기억한다 (저장 형식에 자리가 없다)
+    private(set) var usedCommands: [String] = []
 
     /// 명령 메뉴의 줄: 친 글자가 경로면 그 경로 → 열린 탭 → 고정한 곳 → 즐겨찾기 → 최근 위치 → 다른 작업 공간 → 명령 → 디스크에서 찾기.
     /// 맞추기와 순서는 공용 규칙(CommandList.pick)
@@ -978,7 +980,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         if !text.isEmpty, !CommandMatch.looksLikePath(text) {
             all.append(CommandItem(group: .search, symbol: "magnifyingglass", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
         }
-        return CommandList.pick(all, typed: text)
+        return CommandList.pick(all, typed: text, used: usedCommands)
     }
 
     /// 명령 메뉴에서 고른 줄을 연다. place: 지금 칸(Return), 옆 칸(⌥Return), 새 탭(⌘Return)
@@ -1006,6 +1008,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case .workspace(let i):
             switchWorkspace(i)
         case .command(let menuItem):
+            usedCommands = CommandList.note(used: usedCommands, item.label)
             // 판이 닫혀 키보드가 칸으로 돌아온 뒤에 보낸다 (메뉴에서 고른 것과 같다)
             if let action = menuItem.action, let target = CommandList.receiver(of: menuItem, in: window) { NSApp.sendAction(action, to: target, from: menuItem) }
         case .searchDisk(let text):

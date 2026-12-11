@@ -2289,6 +2289,14 @@ extension SelfTest {
         await wait(0.4)
         let ranUp = await pick("위 폴더", where: isCommand)
         check("명령: 칸이 받는 명령도 실행 (위 폴더)", ranUp && p.tab.path == "/")
+        // 최근에 쓴 명령 먼저: 명령 묶음 안에서, 방금 쓴 것부터 (위 폴더 → 화면 나누기 → 숨김 파일 보기)
+        let usedFirst = w.commandItems("").filter(isCommand).prefix(3).map(\.label)
+        check("명령: 최근에 쓴 명령이 먼저 (방금 쓴 것부터)", w.usedCommands.count == 3 && usedFirst == w.usedCommands
+              && usedFirst.first?.contains("위 폴더") == true && usedFirst.dropFirst().first?.contains("좌우") == true)
+        let typedOrder = w.commandItems("보기").filter(isCommand).map(\.label)
+        check("명령: 글자를 쳐도 맞는 정도가 같으면 최근에 쓴 것이 먼저", typedOrder.first == w.usedCommands.last && typedOrder.count > 1)
+        check("명령: 최근 명령은 여덟 개까지, 같은 것은 한 번만", CommandList.note(used: (0..<8).map { "\($0)" }, "3") == ["3", "0", "1", "2", "4", "5", "6", "7"]
+              && CommandList.note(used: (0..<8).map { "\($0)" }, "새것").count == 8)
         let disk = await pick("없는이름zz")
         await wait(0.4)
         check("명령: 맞는 것이 없으면 디스크에서 찾기 줄만 남고, 고르면 찾기로 넘김", disk && w.search.isOpen && w.search.box.text == "없는이름zz")
