@@ -36,12 +36,14 @@ struct CommandItem {
 
     let group: Group
     let symbol: String
-    let label: String
+    var label: String
     var sub = ""
     var keys = ""
     let kind: Kind
     /// 맞춰 볼 다른 이름 (경로의 끝 이름 따위)
     var alias: String?
+    /// 이름에서 친 글자에 맞은 곳 (굵게 보인다. 다른 이름으로 맞았거나 치지 않았으면 nil)
+    var mark: NSRange?
 }
 
 /// 열 곳: 지금 칸(Return), 옆 칸(⌥Return), 새 탭(⌘Return). 공용 코드의 CmdOpen과 같다
@@ -70,7 +72,14 @@ enum CommandList {
                 let b = item.alias.flatMap { CommandMatch.score($0, typed: typed) }
                 score = [a, b].compactMap { $0 }.min()
             }
-            if let score { out.append((item.group.rawValue, score, k, item)) }
+            guard let score else { continue }
+            var item = item
+            // 맞은 곳은 합친 꼴의 이름에서 센다: 보이는 이름도 그 꼴로 둔다 (모습은 같다)
+            if case .goPath = item.kind {} else if case .searchDisk = item.kind {} else {
+                item.label = item.label.precomposedStringWithCanonicalMapping
+                item.mark = CommandMatch.span(item.label, typed: typed)
+            }
+            out.append((item.group.rawValue, score, k, item))
         }
         out.sort { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }
         return out.map(\.3)
@@ -485,6 +494,12 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         return i
     }
     var debugCard: NSRect { layoutSubtreeIfNeeded(); return lift.frame }
+    /// 줄마다 굵게 보일 글자 (없으면 빈 글)
+    var debugMarks: [String: String] {
+        var out: [String: String] = [:]
+        for case .item(let i) in rows { out[i.label] = i.mark.map { (i.label as NSString).substring(with: $0) } ?? "" }
+        return out
+    }
     func debugType(_ t: String) {
         field.stringValue = t
         onText?(t)
@@ -592,7 +607,12 @@ final class CommandCell: NSTableCellView {
         let text: NSColor = hot ? .alternateSelectedControlTextColor : Pal.text
         let dim: NSColor = hot ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.82) : Pal.dim
         icon.contentTintColor = dim
-        name.attributedStringValue = NSAttributedString(string: i.label, attributes: TypeStyle.body.attrs(text))
+        let label = NSMutableAttributedString(string: i.label, attributes: TypeStyle.body.attrs(text))
+        // 맞은 글자는 굵게 (찾기 결과와 같은 표시)
+        if let m = i.mark, m.location + m.length <= label.length {
+            label.addAttribute(.font, value: NSFont.systemFont(ofSize: TypeStyle.body.size, weight: .semibold), range: m)
+        }
+        name.attributedStringValue = label
         sub.attributedStringValue = NSAttributedString(string: i.sub, attributes: TypeStyle.small.attrs(dim, truncate: .byTruncatingHead))
         keys.attributedStringValue = NSAttributedString(string: i.keys, attributes: TypeStyle.body.attrs(dim))
     }

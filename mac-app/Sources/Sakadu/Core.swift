@@ -537,6 +537,12 @@ nonisolated enum CommandMatch {
         return s < 0 ? nil : Int(s)
     }
 
+    /// 이름에서 친 글자에 맞은 곳 (굵게 보일 곳). 이름은 합친 꼴로 넘긴다. 맞은 곳이 없으면 nil
+    static func span(_ name: String, typed: String) -> NSRange? {
+        var (at, len) = (UInt32(0), UInt32(0))
+        return sakadu_cmd_match(name, typed, &at, &len) ? NSRange(location: Int(at), length: Int(len)) : nil
+    }
+
     /// 친 글자가 경로처럼 보이는가 (/…, ~, ~/…, smb:// 같은 공유 주소)
     static func looksLikePath(_ typed: String) -> Bool { sakadu_cmd_looks_like_path(typed) }
 }

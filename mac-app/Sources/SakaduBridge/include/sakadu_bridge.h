@@ -207,6 +207,8 @@ void sakadu_search_free(SakaduSearch *s);
 // ── 명령 메뉴 ──
 // 이름이 친 글자에 맞는 정도: 0 앞부분, 1 가운데, 2 초성, 맞지 않으면 -1 (친 글자가 비면 0)
 int32_t sakadu_cmd_score(const char *name, const char *typed);
+// 이름에서 친 글자에 맞은 곳 (굵게 보일 곳): UTF-16 단위의 시작과 길이. 맞은 곳이 없으면 false. 이름은 합친 꼴(NFC)로 넘긴다
+bool sakadu_cmd_match(const char *name, const char *typed, uint32_t *start, uint32_t *len);
 bool sakadu_cmd_looks_like_path(const char *typed);  // /…, ~, ~/…, smb:// 같은 공유 주소
 
 // ── 미리 보기 카드 ──

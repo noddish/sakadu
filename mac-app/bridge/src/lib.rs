@@ -1416,6 +1416,28 @@ pub unsafe extern "C" fn sakadu_cmd_score(name: *const c_char, typed: *const c_c
     sakadu::ui::commands::score_typed(name, typed).map_or(-1, i32::from)
 }
 
+/// 명령 메뉴의 이름에서 친 글자에 맞은 곳 (굵게 보일 곳. sakadu::ui::commands::match_span): UTF-16 단위의 시작과 길이를 담고 true.
+/// 맞은 곳이 없으면 false. 이름은 합친 꼴(NFC)로 넘긴다
+///
+/// # Safety
+/// `name`, `typed`는 null이거나 NUL로 끝나는 UTF-8 문자열, `start`·`len`은 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_cmd_match(name: *const c_char, typed: *const c_char, start: *mut u32, len: *mut u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(name), Some(typed)) = (unsafe { str_of(name) }, unsafe { str_of(typed) }) else { return false };
+    if start.is_null() || len.is_null() {
+        return false;
+    }
+    let Some((at, n)) = sakadu::ui::commands::match_span(name, typed) else { return false };
+    let units = |from: usize, count: usize| name.chars().skip(from).take(count).map(char::len_utf16).sum::<usize>() as u32;
+    // SAFETY: 위에서 null이 아님을 보았다
+    unsafe {
+        *start = units(0, at);
+        *len = units(at, n);
+    }
+    true
+}
+
 /// 친 글자가 경로처럼 보이는가 (/…, ~, ~/…, smb:// 같은 공유 주소)
 ///
 /// # Safety
@@ -2144,6 +2166,14 @@ mod tests {
             unsafe { sakadu_cmd_score(n.as_ptr(), t.as_ptr()) }
         };
         assert_eq!((s("화면 나누기", "ㅎㅁ"), s("화면 나누기", "화면"), s("화면 나누기", "나누"), s("화면 나누기", "찾기"), s("화면 나누기", "")), (2, 0, 1, -1, 0));
+        let span = |name: &str, typed: &str| {
+            let (n, t) = (c_string(name), c_string(typed));
+            let (mut at, mut len) = (0u32, 0u32);
+            // SAFETY: 시험에서 만든 유효한 문자열과 포인터
+            unsafe { sakadu_cmd_match(n.as_ptr(), t.as_ptr(), &mut at, &mut len) }.then_some((at, len))
+        };
+        // 번호는 UTF-16 단위다 (😀은 두 칸)
+        assert_eq!((span("😀 화면 나누기", "나누"), span("화면 나누기", "ㅎㅁ"), span("화면", "찾기"), span("화면", "")), (Some((6, 2)), Some((0, 2)), None, None));
         let path = |t: &str| {
             let t = c_string(t);
             // SAFETY: 위와 같다
