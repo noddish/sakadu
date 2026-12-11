@@ -150,13 +150,13 @@ final class PreviewCardView: NSView {
         media.layer?.contents = nil
     }
 
-    /// 글의 앞부분을 고정 폭 글자로 보인다 (UTF-8로 읽히지 않으면 비워 둔다)
+    /// 글의 앞부분을 고정 폭 글자로 보인다 (글이 아닌 파일이면 비워 둔다)
     private func showText(_ path: String) {
         var body = ""
         if let h = FileHandle(forReadingAtPath: path) {
             defer { try? h.close() }
             let data = (try? h.read(upToCount: Self.textBytes)) ?? Data()
-            body = String(decoding: data, as: UTF8.self)
+            body = CardText.decode(data) ?? ""
         }
         text.attributedStringValue = NSAttributedString(string: body, attributes: TypeStyle.mono.attrs(Pal.text, truncate: .byCharWrapping))
         text.isHidden = false
@@ -185,4 +185,68 @@ final class PreviewCardView: NSView {
     var debugText: String? { text.isHidden ? nil : text.stringValue }
     func debugPressExpand() { expandButton.performClick(nil) }
     func debugPressClose() { closeButton.performClick(nil) }
+}
+
+/// 카드에 보일 글 읽기. 규칙은 Windows판(src/app/preview.rs의 decode_text)과 같다:
+/// 표식(BOM)이 있으면 그대로(UTF-8, UTF-16), NUL이 들어 있으면 글이 아니다, UTF-8로 읽히면 그대로
+/// (읽기를 자른 자리가 글자 중간이면 그 앞까지), 아니면 옛 한글 파일(CP949)로 읽는다
+nonisolated enum CardText {
+    /// 보일 줄 수와 한 줄의 글자 수 (넘는 것은 보이지 않는다: 카드가 그보다 크지 않다)
+    static let lines = 60
+    static let lineChars = 400
+
+    /// 글이 아니면(이진 파일) nil
+    static func decode(_ data: Data) -> String? {
+        let b = [UInt8](data)
+        let text: String
+        if b.starts(with: [0xEF, 0xBB, 0xBF]) {
+            text = String(decoding: b.dropFirst(3), as: UTF8.self)
+        } else if b.starts(with: [0xFF, 0xFE]) {
+            text = utf16(b.dropFirst(2), bigEndian: false)
+        } else if b.starts(with: [0xFE, 0xFF]) {
+            text = utf16(b.dropFirst(2), bigEndian: true)
+        } else if b.contains(0) {
+            return nil
+        } else if let s = utf8(b) {
+            text = s
+        } else {
+            text = korean(b)
+        }
+        return tidy(text)
+    }
+
+    /// UTF-8로 읽는다. 끝의 잘린 글자(세 바이트까지)는 버린다. 가운데가 UTF-8이 아니면 nil
+    private static func utf8(_ b: [UInt8]) -> String? {
+        if let s = String(bytes: b, encoding: .utf8) { return s }
+        for cut in 1...3 where cut <= b.count {
+            // 잘린 글자여야 한다: 첫 바이트가 그보다 긴 글자의 머리이고 나머지는 이어지는 바이트
+            let tail = b[(b.count - cut)...]
+            guard let lead = tail.first, tail.dropFirst().allSatisfy({ $0 & 0xC0 == 0x80 }) else { continue }
+            let want = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC2 ? 2 : 0
+            if want > cut, let s = String(bytes: b[..<(b.count - cut)], encoding: .utf8) { return s }
+        }
+        return nil
+    }
+
+    private static func utf16(_ b: ArraySlice<UInt8>, bigEndian: Bool) -> String {
+        let a = Array(b)
+        let units = stride(from: 0, to: a.count - 1, by: 2).map { i in bigEndian ? UInt16(a[i]) << 8 | UInt16(a[i + 1]) : UInt16(a[i + 1]) << 8 | UInt16(a[i]) }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    /// 옛 한글 파일 (CP949). 끝의 잘린 글자는 버리고, 그래도 읽히지 않으면 읽히는 글자만 남긴다
+    private static func korean(_ b: [UInt8]) -> String {
+        let cp949 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosKorean.rawValue)))
+        for cut in 0...min(1, b.count) {
+            if let s = String(bytes: b[..<(b.count - cut)], encoding: cp949) { return s }
+        }
+        return String(decoding: b, as: UTF8.self)
+    }
+
+    /// 앞쪽 줄만, 줄마다 앞쪽 글자만, 탭은 칸 넷으로
+    private static func tidy(_ s: String) -> String {
+        s.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(lines)
+            .map { String($0.prefix(lineChars)).replacingOccurrences(of: "\t", with: "    ") }
+            .joined(separator: "\n")
+    }
 }

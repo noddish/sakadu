@@ -2121,6 +2121,20 @@ extension SelfTest {
         _ = await until { pick("메모.txt", in: p) }
         await wait(0.3)
         check("카드: 글 파일은 앞부분을 보임", !card.isHidden && card.debugText == "첫 줄\n둘째 줄\n" && !card.hasImage)
+        // UTF-8이 아닌 글: 표식이 있는 UTF-16, 옛 한글(CP949). 이진 파일은 글로 보이지 않는다 (Windows판과 같은 규칙)
+        let utf16 = Data([0xFF, 0xFE]) + ("한글 메모".data(using: .utf16LittleEndian) ?? Data())
+        check("카드 글: UTF-16(표식)과 옛 한글(CP949)도 읽음", CardText.decode(utf16) == "한글 메모" && CardText.decode(Data([0xC7, 0xD1, 0xB1, 0xDB, 0x0A, 0x61])) == "한글\na"
+              && CardText.decode(Data([0xEF, 0xBB, 0xBF]) + Data("가".utf8)) == "가")
+        check("카드 글: 이진 파일은 글이 아님, 잘린 글자는 그 앞까지", CardText.decode(Data([0x50, 0x4B, 0x00, 0x03])) == nil && CardText.decode(Data("가나".utf8).dropLast()) == "가"
+              && CardText.decode(Data([0xC7, 0xD1, 0xB1])) == "한")
+        check("카드 글: 탭은 칸 넷으로, 앞쪽 줄만", CardText.decode(Data("a\tb".utf8)) == "a    b"
+              && CardText.decode(Data(String(repeating: "x\n", count: 200).utf8))?.split(separator: "\n").count == CardText.lines)
+        fm.createFile(atPath: (p.tab.path as NSString).appendingPathComponent("old.txt"), contents: Data([0xC7, 0xD1, 0xB1, 0xDB]))
+        _ = await until { pick("old.txt", in: p) }
+        await wait(0.3)
+        check("카드: 옛 한글 글 파일도 글로 보임", !card.isHidden && card.debugText == "한글")
+        _ = pick("메모.txt", in: p)
+        await wait(0.3)
         p.renameSelection()
         await wait(0.2)
         check("카드: 이름을 고치는 동안 숨김", p.renaming != nil && card.isHidden)
