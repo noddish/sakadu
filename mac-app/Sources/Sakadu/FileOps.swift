@@ -139,6 +139,12 @@ enum FileClipboard {
         board.writeObjects(urls as [NSURL])
     }
 
+    /// 글자를 담는다 (경로 복사)
+    static func writeText(_ text: String) {
+        board.clearContents()
+        board.setString(text, forType: .string)
+    }
+
     static func read() -> [String] {
         let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         return urls.map(\.path)
@@ -528,6 +534,14 @@ extension PaneViewController {
         FileClipboard.write(items.map(\.url))
     }
 
+    /// 고른 것의 경로를 글자로 담는다 (한 줄에 하나, 따옴표 없이). 고른 것이 없으면 지금 폴더. 규칙과 말은 Windows와 같다
+    func copyPaths() {
+        var paths = selectedItems.map(\.path)
+        if paths.isEmpty { paths = [tab.path] }
+        FileClipboard.writeText(paths.joined(separator: "\n"))
+        toast.show(paths.count == 1 ? "경로를 복사했어요: \(paths[0])" : "경로 \(paths.count)개를 복사했어요")
+    }
+
     /// 클립보드의 파일을 이 폴더로 복사하거나 (move면) 옮긴다
     func pasteFiles(move: Bool) {
         if refuseChange() { return }
@@ -755,6 +769,7 @@ extension PaneViewController {
             menu.addItem(.separator())
             add("이름 바꾸기", #selector(menuRename(_:)), on: canChange && n == 1)
             add("복사하기", #selector(copy(_:)))
+            add("경로 복사", #selector(menuCopyPaths(_:)))
             add("복제", #selector(duplicate(_:)), on: canChange)
             menu.addItem(.separator())
             // 맨 위에 고정: 이 폴더의 목록에서 (폴더에 붙는다). 아래의 고정하기는 사이드바의 고정한 곳이다
@@ -766,6 +781,7 @@ extension PaneViewController {
             add("새 폴더", #selector(menuNewFolder(_:)), on: canChange)
             add("붙여넣기", #selector(paste(_:)), on: canChange && FileClipboard.hasFiles)
             add("여기로 옮기기", #selector(pasteMove(_:)), on: canChange && FileClipboard.hasFiles)
+            add("경로 복사", #selector(menuCopyPaths(_:)))
             menu.addItem(.separator())
             // 정렬 기준: 메뉴 막대의 보기 › 정렬 기준과 같은 줄 (메인 창이 받는다)
             if let main = view.window?.windowController as? MainWindowController {
@@ -786,6 +802,7 @@ extension PaneViewController {
     @objc private func menuNewFolder(_ sender: Any?) { newFolder() }
     @objc private func menuReload(_ sender: Any?) { reload() }
     @objc private func menuTop(_ sender: Any?) { toggleTop() }
+    @objc private func menuCopyPaths(_ sender: Any?) { copyPaths() }
 
     // ── 메뉴 ──
 

@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(.separator())
         add(edit, "오려두기", #selector(NSText.cut(_:)), "x")
         add(edit, "복사하기", #selector(NSText.copy(_:)), "c")
+        add(edit, "경로 복사", #selector(MainWindowController.copyPaths(_:)), "c", [.command, .option])
         add(edit, "붙여넣기", #selector(NSText.paste(_:)), "v")
         add(edit, "여기로 옮기기", #selector(PaneViewController.pasteMove(_:)), "v", [.command, .option])
         add(edit, "전체 선택", #selector(NSText.selectAll(_:)), "a")
@@ -1459,6 +1460,26 @@ extension SelfTest {
         p.paste(nil)
         _ = await settle { names().contains("0.txt") }
         check("진행: 금방 끝나는 일에는 진행을 보이지 않음", !p.toast.isProgress && p.toast.text == "1개를 복사했어요" && !w.panes.active.cancelFileOp())
+
+        // 경로 복사 ⌥⌘C: 고른 것의 경로를 글자로 (한 줄에 하나), 고른 것이 없으면 지금 폴더
+        let board = FileClipboard.board
+        let pathItem = NSApp.mainMenu?.items.first { $0.title == "편집" }?.submenu?.items.first { $0.action == #selector(MainWindowController.copyPaths(_:)) }
+        check("메뉴: 경로 복사 ⌥⌘C", pathItem?.keyEquivalent == "c" && pathItem?.keyEquivalentModifierMask == [.command, .option])
+        p.select(rows: [])
+        w.copyPaths(nil)
+        check("경로 복사: 고른 것이 없으면 지금 폴더", board.string(forType: .string) == into && p.toast.text == "경로를 복사했어요: \(into)" && !FileClipboard.hasFiles)
+        p.select(rows: [0])
+        let one = p.selectedItems.first?.path ?? ""
+        w.copyPaths(nil)
+        check("경로 복사: 하나를 고르면 그 경로", !one.isEmpty && board.string(forType: .string) == one && p.toast.text == "경로를 복사했어요: \(one)")
+        for n in ["가.txt", "나.txt"] { FileManager.default.createFile(atPath: (into as NSString).appendingPathComponent(n), contents: nil) }
+        _ = await settle { names().contains("나.txt") }
+        p.select(rows: IndexSet(0..<(p.tab.listing?.count ?? 0)))
+        let all = p.selectedItems.map(\.path)
+        w.copyPaths(nil)
+        check("경로 복사: 여럿이면 한 줄에 하나", all.count == 3 && board.string(forType: .string) == all.joined(separator: "\n") && p.toast.text == "경로 3개를 복사했어요")
+        let rowMenu = p.contextMenu(row: 0)?.items.map(\.title) ?? [], blankMenu = p.contextMenu(row: nil)?.items.map(\.title) ?? []
+        check("우클릭: 고른 것과 빈 곳 둘 다 경로 복사", rowMenu.contains("경로 복사") && blankMenu.contains("경로 복사"))
 
         p.go(NSHomeDirectory())
         _ = await settle()
