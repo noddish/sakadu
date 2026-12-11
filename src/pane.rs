@@ -420,6 +420,11 @@ impl Tab {
         true
     }
 
+    /// 보이는 목록 맨 앞의 고정한 항목 수 (order가 고정한 항목을 맨 앞에 모은다). 목록 배치가 그만큼을 따라오는 묶음으로 둔다 (ui::sections)
+    pub fn pinned(&self) -> usize {
+        self.view.iter().take_while(|&&i| self.entries[i as usize].top).count()
+    }
+
     /// 걸러 보기·숨김으로 거르고 순서(order)대로 늘어놓는다. 맥 앱은 Sort를, Windows는 Arrange를 넘긴다
     pub fn rebuild_view(&mut self, arrange: impl Into<Arrange>, show_hidden: bool) {
         let arrange = arrange.into();
@@ -1372,9 +1377,26 @@ mod tests {
         t.tops = tops(&["c.txt", "자료"]);
         t.set_entries(sample(), by_type(), false);
         assert_eq!(groups(&t), [group("고정됨", &["자료", "c.txt"]), group("폴더", &["사진"]), group("PNG 파일", &["a.png"]), group("TXT 파일", &["b.txt"])]);
+        assert_eq!(t.pinned(), 2, "the pinned group is the head of the view");
         assert!(t.set_tops(Default::default()));
         t.rebuild_view(by_type(), false);
         assert_eq!(groups(&t)[0], group("폴더", &["사진", "자료"]));
+        assert_eq!(t.pinned(), 0);
+    }
+
+    /// 걸러 보기로 고정한 항목이 빠지면 맨 앞의 고정 수도 준다 (따라오는 묶음은 보이는 것만)
+    #[test]
+    fn pinned_counts_only_the_shown_head() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tops = tops(&["c.txt", "a.png"]);
+        t.set_entries(sample(), Arrange::default(), false);
+        assert_eq!(t.pinned(), 2);
+        t.filter = "c.".into();
+        t.rebuild_view(Arrange::default(), false);
+        assert_eq!(t.pinned(), 1);
+        t.filter = "b.".into();
+        t.rebuild_view(Arrange::default(), false);
+        assert_eq!(t.pinned(), 0);
     }
 
     /// 걸러 보기·숨김이 먼저다: 항목이 모두 빠진 묶음은 머리글도 없다. 다시 읽어도 묶음이 유지된다

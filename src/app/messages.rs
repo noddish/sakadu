@@ -395,15 +395,19 @@ impl App {
             }
             Drag::MarqueeArm { pane, x: x0, y: y0, additive } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
+                    let grid = self.grid(pane).map(|(_, g)| g);
                     let tab = self.panes[pane].tab_mut();
                     if !additive {
                         tab.clear_selection();
                     }
                     self.marquee_base = tab.selection_mask();
-                    // 시작점은 스크롤 0 기준으로 둔다 (목록 보기는 가로 스크롤)
+                    // 시작점은 스크롤 0 기준으로 둔다 (목록 보기는 가로 스크롤). 따라오는 고정 묶음 위에서 시작했으면 그 자리 그대로
                     let scroll = tab.scroll;
-                    let horiz = self.grid(pane).is_some_and(|(_, g)| g.horiz);
-                    let (x0, y0) = if horiz { (x0 + scroll, y0) } else { (x0, y0 + scroll) };
+                    let (x0, y0) = match &grid {
+                        Some(g) if g.horiz => (x0 + scroll, y0),
+                        Some(g) => (x0, g.unscrolled_y(y0, scroll)),
+                        None => (x0, y0 + scroll),
+                    };
                     self.update_marquee(pane, x0, y0, x, y);
                 }
             }
@@ -457,9 +461,10 @@ impl App {
             self.scroll_by(p, (pos - hi).min(40.0));
         }
         let tab = self.panes[p].tab_mut();
-        let (sx, sy) = if grid.horiz { (tab.scroll, 0.0) } else { (0.0, tab.scroll) };
-        let (t, b) = (y0.min(y + sy), y0.max(y + sy));
-        let (l, r) = (x0.min(x + sx), x0.max(x + sx));
+        // 끝점도 스크롤 0 기준으로 (따라오는 고정 묶음 위면 그 자리 그대로: 묶음까지 끌면 그 사이가 모두 들어간다)
+        let (cx, cy) = if grid.horiz { (x + tab.scroll, y) } else { (x, grid.unscrolled_y(y, tab.scroll)) };
+        let (t, b) = (y0.min(cy), y0.max(cy));
+        let (l, r) = (x0.min(cx), x0.max(cx));
         tab.select_marquee(&self.marquee_base, |vi| {
             let it = grid.item(vi, 0.0);
             it.l < r && it.r > l && it.t < b && it.b > t
@@ -663,7 +668,8 @@ impl App {
                 let tab = self.panes[p].tab();
                 if let Some((track, thumb)) = grid.bar(list, tab.view.len(), tab.scroll) {
                     let (start, ..) = grid.bar_span(track, thumb);
-                    let page = grid.page(list);
+                    // 따라오는 고정 묶음이 가리는 높이만큼 덜 넘긴다 (넘긴 뒤 묶음 바로 아래에 앞 화면의 끝 줄이 보이게)
+                    let page = grid.page(list) - grid.band_h(list);
                     self.scroll_by(p, if grid.along(x, y) < start { -page } else { page });
                 }
             }
