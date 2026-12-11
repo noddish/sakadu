@@ -572,8 +572,8 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
         if e.top {
             draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
-            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다)
-            if !grid.grouped() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
+            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다). 따라오는 묶음 아래로 줄이 지나가는 동안에는 pin_line이 긋는다
+            if !grid.grouped() && grid.pin_line(tab.scroll).is_none() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
                 gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
             }
         }
@@ -618,10 +618,10 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             }
         }
     }
-    // 고정 묶음 아래 경계선: 타일·아이콘 보기는 늘, 분류를 켰으면 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때.
-    // 자세히 보기는 마지막 고정 줄이 그렸다
+    // 고정 묶음 아래 경계선: 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때와, 타일·아이콘 보기에서 고정한 항목이 제 줄을 쓸 때.
+    // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다)
     if let Some(y) = grid.pin_line(tab.scroll) {
-        gfx.fill(R::new(dl.l + SP_S, y - 0.5, dl.r - LIST_R_INSET, y + 0.5), t.border);
+        gfx.fill(R::new(dl.l + SP_S, y, dl.r - LIST_R_INSET, y + 1.0), t.border);
     }
     gfx.unclip();
     gfx.clip(g.list);

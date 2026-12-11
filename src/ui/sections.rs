@@ -158,15 +158,20 @@ impl Sectioned {
         }
     }
 
-    /// 고정 묶음 아래 경계선의 y: 여러 칸 보기에서 고정한 항목이 제 줄을 쓰면 늘, 분류를 켰으면 묶음이 따라오며
-    /// 그 아래로 다른 항목이 지나갈 때(스크롤했을 때)만. 자세히 보기의 선은 마지막 고정 줄이 그린다 (ui::paint)
+    /// 고정 묶음 아래 경계선의 y (그 아래 1px에 긋는다): 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때(스크롤했을 때)는 늘,
+    /// 여러 칸 보기에서 고정한 항목이 제 줄을 쓰면 스크롤하지 않았어도. 그 밖에는 None:
+    /// 스크롤하지 않은 자세히 보기의 선은 마지막 고정 줄이 그리고 (ui::paint), 분류를 켰으면 다음 머리글이 나눈다
     pub fn pin_line(&self, scroll: f32) -> Option<f32> {
-        let first = self.secs.first().filter(|f| self.pins > 0 && f.start == 0 && f.len == self.pins && self.secs.len() > 1)?;
-        let headless = first.head == 0.0;
-        match self.band {
-            Some(b) => (headless || scroll > 0.0).then_some(b),
-            None => headless.then(|| self.grid.oy + self.secs[1].top - scroll),
+        if self.pins == 0 {
+            return None;
         }
+        if let Some(b) = self.band
+            && scroll > 0.0
+        {
+            return Some(b);
+        }
+        let first = self.secs.first().filter(|f| f.head == 0.0 && f.len == self.pins && self.secs.len() > 1)?;
+        Some(self.band.unwrap_or(self.grid.oy + first.top + self.rows(first) as f32 * self.grid.cell_h - scroll))
     }
 
     /// 화면의 y를 스크롤하지 않은 자리로 (네모 고르기의 끝점): 따라오는 묶음 위는 그대로, 그 아래는 스크롤만큼 더한다
@@ -520,6 +525,7 @@ mod tests {
         assert_eq!(s.band_h(list()), band - list().t);
         assert_eq!(s.below_band(list()).t, band);
         assert_eq!(s.pin_line(0.0), None, "the last pinned row draws its own line");
+        assert_eq!(s.pin_line(100.0), Some(band), "rows pass under the band: a crisp line at its edge");
         // 스크롤하지 않았을 때: Grid 그대로
         for vi in 0..n {
             assert_eq!(s.item(vi, 0.0), grid.item(vi, 0.0));
@@ -569,6 +575,7 @@ mod tests {
         assert_eq!(s.band(list()), None);
         assert_eq!(s.frozen_items(), 0..0);
         assert_eq!(s.band_h(list()), 0.0);
+        assert_eq!(s.pin_line(50.0), None, "it scrolls along: the last pinned row draws the line");
         assert_eq!(s.item(0, 50.0), grid.item(0, 50.0));
         assert_eq!(s.visible(list(), 50.0, 100), grid.visible(list(), 50.0, 100));
         // 다 고정했으면 고정 수는 보이는 항목 수까지만

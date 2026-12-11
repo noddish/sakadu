@@ -1125,6 +1125,7 @@ impl App {
                 _ => last,
             };
             tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+            Self::home_scroll(tab, vk);
             self.ensure_visible(p);
             return;
         }
@@ -1145,6 +1146,7 @@ impl App {
                 _ => last,
             };
             tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+            Self::home_scroll(tab, vk);
             self.ensure_visible(p);
             return;
         }
@@ -1163,7 +1165,15 @@ impl App {
             _ => last,
         };
         tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+        Self::home_scroll(tab, vk);
         self.ensure_visible(p);
+    }
+
+    /// Home은 목록의 처음으로: 첫 항목이 따라오는 고정 묶음에 있어 이미 보여도 목록을 맨 위로 올린다 (#122)
+    fn home_scroll(tab: &mut sakadu::pane::Tab, vk: VIRTUAL_KEY) {
+        if vk == VK_HOME {
+            tab.scroll = 0.0;
+        }
     }
 
     pub(super) fn escape(&mut self, p: usize) {
