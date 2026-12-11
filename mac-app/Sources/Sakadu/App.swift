@@ -2087,6 +2087,22 @@ extension SelfTest {
             check("카드: 칸의 오른쪽 아래에, 가장자리에서 24 띄워", abs(card.frame.maxX - (body.maxX - 24)) < 1 && abs(card.frame.maxY - (body.maxY - 24)) < 1 && abs(card.frame.width - 288) < 1)
             check("카드: 이름과 종류·크기", card.debugName == "그림.png" && card.debugDetail.contains(" · ") && card.debugDetail.hasSuffix(Fmt.bytes(UInt64(demoPNG().count))))
             check("카드: 그림이 그려짐 (맥이 만든 미리 보기 그림)", await until { card.hasImage })
+            // 크게 보기: 그림·글 자리를 누르면 놓인 칸을 채운다 (지금 칸이면 이름 자리 200은 남긴다. 자리 규칙은 공용 코드)
+            check("카드: 그림 자리의 이름표는 '크게 보기'", card.debugMediaTip == "크게 보기" && !w.panes.cardLarge)
+            card.debugPressMedia()
+            await wait(0.2)
+            check("카드: 그림 자리를 누르면 칸을 채움 (이름 자리와 가장자리는 남김)", w.panes.cardLarge && abs(card.frame.minX - (body.minX + 224)) < 1 && abs(card.frame.minY - (body.minY + 24)) < 1
+                  && abs(card.frame.maxX - (body.maxX - 24)) < 1 && abs(card.frame.maxY - (body.maxY - 24)) < 1 && card.debugMediaTip == "작게 보기")
+            check("카드: 커진 크기의 그림을 다시 받음", card.debugImageFor == card.frame.size)
+            card.debugPressMedia()
+            await wait(0.2)
+            check("카드: 다시 누르면 작게", !w.panes.cardLarge && abs(card.frame.width - 288) < 1 && card.debugMediaTip == "크게 보기")
+            card.debugPressMedia()
+            p.select(rows: [])
+            await wait(0.2)
+            check("카드: 카드가 사라지면 작게로 돌아감", card.isHidden && !w.panes.cardLarge)
+            pick("그림.png", in: p)
+            await wait(0.2)
         } else {
             check("카드: 칸이 좁으면 그 칸에는 놓지 않음", card.isHidden)
         }

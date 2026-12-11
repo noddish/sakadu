@@ -214,7 +214,8 @@ bool sakadu_cmd_looks_like_path(const char *typed);  // /…, ~, ~/…, smb:// �
 // ── 미리 보기 카드 ──
 int32_t sakadu_card_kind(const char *ext);  // 점 없는 확장자: 1 그림, 2 글, 0 미리 볼 수 없다
 // rects: 보이는 칸의 본문 자리 n개 (칸마다 왼쪽·위·오른쪽·아래, 위가 0). 놓인 칸의 번호를 돌려주고 out에 카드 자리 4개 값. 놓을 곳이 없으면 -1
-intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, float *out);
+// large면 크게 보기 (놓인 칸을 채운다)
+intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool large, float *out);
 
 // ── 폴더 감시 ──
 // 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.

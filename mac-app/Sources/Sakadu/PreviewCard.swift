@@ -14,6 +14,10 @@ final class PreviewCardView: NSView {
     var onExpand: (() -> Void)?
     /// 닫기 단추
     var onClose: (() -> Void)?
+    /// 그림·글 자리를 눌렀다: 크게·작게 (칸 관리자가 자리를 바꾼다)
+    var onResize: (() -> Void)?
+    /// 크게 보는 중인지 (이름표와 손쉬운 사용 동작의 이름이 바뀐다)
+    var large = false { didSet { nameResize() } }
 
     private(set) var item: FileItem?
     private(set) var kind: CardRule.Kind?
@@ -28,6 +32,8 @@ final class PreviewCardView: NSView {
     /// 그림을 맡긴 차례: 늦게 온 옛 그림은 버린다
     private var gen = 0
     private(set) var hasImage = false
+    /// 그림을 맡길 때의 카드 크기
+    private var imageFor = CGSize.zero
 
     override var isFlipped: Bool { true }
 
@@ -94,6 +100,7 @@ final class PreviewCardView: NSView {
             detail.topAnchor.constraint(equalTo: closeButton.centerYAnchor, constant: 1),
         ])
         recolor()
+        nameResize()
     }
 
     @available(*, unavailable)
@@ -117,15 +124,27 @@ final class PreviewCardView: NSView {
         }
     }
 
-    // 카드 위를 눌러도 아래 칸으로 가지 않는다
-    override func mouseDown(with event: NSEvent) {}
+    // 카드 위를 눌러도 아래 칸으로 가지 않는다. 그림·글 자리를 누르면 크게·작게
+    override func mouseDown(with event: NSEvent) {
+        if media.frame.contains(box.convert(event.locationInWindow, from: nil)) { onResize?() }
+    }
+
+    private func nameResize() {
+        let name = large ? "작게 보기" : "크게 보기"
+        media.toolTip = name
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: name) { [weak self] in self?.onResize?(); return true }])
+    }
 
     @objc private func expandClicked() { onExpand?() }
     @objc private func closeClicked() { onClose?() }
 
     /// 그 파일을 보인다. 같은 파일을 다시 보이라고 하면 그대로 둔다 (그림을 다시 받지 않는다)
     func show(_ i: FileItem, kind k: CardRule.Kind) {
-        if item?.path == i.path, item?.modified == i.modified, item?.size == i.size { return }
+        if item?.path == i.path, item?.modified == i.modified, item?.size == i.size {
+            // 같은 파일인데 카드 크기가 바뀌었으면(크게·작게) 그 크기의 그림을 다시 받는다
+            if k != .text, bounds.size != imageFor { loadImage(i.path, cover: k == .image) }
+            return
+        }
         item = i
         kind = k
         gen += 1
@@ -164,6 +183,8 @@ final class PreviewCardView: NSView {
 
     /// 맥이 만들어 주는 미리 보기 그림을 받는다 (뒷줄에서 만들고, 늦게 온 옛 그림은 버린다). 그림은 자리를 채우고, PDF 쪽은 다 보이게 넣는다
     private func loadImage(_ path: String, cover: Bool) {
+        gen += 1
+        imageFor = bounds.size
         let my = gen
         let scale = window?.backingScaleFactor ?? 2
         let size = CGSize(width: max(bounds.width, 288), height: max(bounds.height - Self.footH, 184))
@@ -185,6 +206,10 @@ final class PreviewCardView: NSView {
     var debugText: String? { text.isHidden ? nil : text.stringValue }
     func debugPressExpand() { expandButton.performClick(nil) }
     func debugPressClose() { closeButton.performClick(nil) }
+    /// 그림·글 자리를 누른 것처럼
+    func debugPressMedia() { onResize?() }
+    var debugMediaTip: String? { media.toolTip }
+    var debugImageFor: CGSize { imageFor }
 }
 
 /// 카드에 보일 글 읽기. 규칙은 Windows판(src/app/preview.rs의 decode_text)과 같다:

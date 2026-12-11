@@ -98,6 +98,12 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
             self.cardOff = self.card.item?.path
             self.updateCard()
         }
+        // 그림·글 자리를 누르면 크게(놓인 칸을 채운다)·작게. 카드가 사라지면 작게로 돌아간다 (Windows와 같다)
+        card.onResize = { [weak self] in
+            guard let self else { return }
+            self.cardLarge.toggle()
+            self.updateCard()
+        }
         root.addSubview(card)
         view = root
     }
@@ -114,6 +120,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
 
     /// 닫기 단추로 카드를 닫은 파일 (다른 것을 고르면 잊는다)
     private var cardOff: String?
+    /// 카드를 크게 보는 중인지 (카드가 떠 있는 동안)
+    private(set) var cardLarge = false
 
     /// 카드에 보일 파일: 지금 칸에서 고른 것이 하나이고 미리 볼 수 있는 파일일 때 (압축 파일 안은 디스크의 파일이 아니라 뺀다).
     /// 이름을 고치는 동안과 닫은 파일은 보이지 않는다
@@ -133,7 +141,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         let shown = Array(panes.prefix(layout.count))
         // 칸의 본문 자리를 이 뷰의 좌표로 (위가 0)
         let rects = shown.map { $0.view.convert($0.bodyRect, to: view) }
-        guard let target = cardTarget, activeIndex < shown.count, let place = CardRule.place(panes: rects, active: activeIndex) else {
+        guard let target = cardTarget, activeIndex < shown.count, let place = CardRule.place(panes: rects, active: activeIndex, large: cardLarge) else {
+            cardLarge = false
             if !card.isHidden {
                 card.isHidden = true
                 card.clear()
@@ -141,6 +150,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
             return
         }
         card.frame = place.frame
+        card.large = cardLarge
         card.show(target.item, kind: target.kind)
         card.isHidden = false
     }

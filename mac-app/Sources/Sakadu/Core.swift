@@ -564,11 +564,12 @@ nonisolated enum CardRule {
     }
 
     /// 카드를 놓을 칸과 자리 (위가 0인 좌표). panes는 보이는 칸의 본문 자리, active는 지금 칸. 놓을 곳이 없으면 nil
-    static func place(panes: [CGRect], active: Int) -> (host: Int, frame: CGRect)? {
+    /// large면 크게 보기: 놓인 칸을 채운다 (지금 칸이면 왼쪽의 이름 자리는 남긴다)
+    static func place(panes: [CGRect], active: Int, large: Bool = false) -> (host: Int, frame: CGRect)? {
         var v: [Float] = []
         for r in panes { v += [Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY)] }
         var out = [Float](repeating: 0, count: 4)
-        let host = sakadu_card_place(v, panes.count, active, &out)
+        let host = sakadu_card_place(v, panes.count, active, large, &out)
         guard host >= 0 else { return nil }
         return (host, CGRect(x: CGFloat(out[0]), y: CGFloat(out[1]), width: CGFloat(out[2] - out[0]), height: CGFloat(out[3] - out[1])))
     }
