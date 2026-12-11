@@ -432,6 +432,7 @@ impl App {
                             rows: vec![
                                 tip("걸러 보기", "목록에서 글자를 치면 지금 폴더에서 바로 걸러요 · Esc로 풀기".into()),
                                 tip("여러 개 고르기", "빈 곳이나 날짜 칸에서 끌면 네모 상자로 · Ctrl을 누르면 더하기".into()),
+                                tip("맨 위에 고정", format!("{} · 고른 파일·폴더를 이 폴더의 목록 맨 위에, 다시 누르면 풀기 · 스크롤해도 위에 남아요 · 우클릭 메뉴로도", k(Action::PinTop))),
                                 tip("탭 옮기기", "탭을 끌어 순서를 바꾸거나 다른 칸으로 · Ctrl+Tab 다음 탭".into()),
                                 tip("새 탭", format!("{} · 즐겨찾기 폴더·최근 위치·드라이브에서 고르기 · 글자를 치고 Enter로 바로", k(Action::NewTab))),
                                 tip("칸 이동", format!("Tab · Shift+Tab, 칸 나누기는 {}", layout_keys(&self.keys))),
