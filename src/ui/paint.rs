@@ -450,12 +450,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         }
     }
 
-    // 행·칸: 보이는 부분만 그린다
-    gfx.clip(g.list);
+    // 행·칸: 보이는 부분만 그린다. 맨 위에 고정한 항목이 따라오면(#122) 그 아래로 지나가는 것을 먼저 묶음 아래로 잘라 그리고,
+    // 고정한 항목을 그 위 묶음 자리에 그린다 (스크롤하지 않았으면 두 자리가 겹치지 않아 예전 그대로다)
     let sections = tab.shown_sections();
-    let grid = Sectioned::new(Grid::of(dl, s.view), sections);
+    let grid = Sectioned::of_tab(Grid::of(dl, s.view), tab, g.list);
+    let band = grid.band(g.list);
+    gfx.clip(grid.below_band(g.list));
     // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선
-    for k in grid.visible_headers(dl, tab.scroll) {
+    let head = |gfx: &G, k: usize| {
         let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
         let tr = R::new(h.l + SP_S, h.t + SP_XS, h.r, h.b);
         gfx.text(&section.label, tr, Font::Strong, t.text);
@@ -467,10 +469,24 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if line_l < h.r {
             gfx.fill(R::new(line_l, mid - 0.5, h.r, mid + 0.5), t.border);
         }
+    };
+    for k in grid.visible_headers(dl, tab.scroll).filter(|&k| grid.has_header(k)) {
+        head(gfx, k);
     }
     // 여러 개를 골랐으면 그중 포커스가 어느 것인지도 보인다
     let many_selected = tab.selection_stats().0 > 1;
-    for vi in grid.visible(dl, tab.scroll, tab.view.len()) {
+    let frozen = grid.frozen_items();
+    for vi in grid.visible(dl, tab.scroll, tab.view.len()).chain(frozen.clone()) {
+        if vi == frozen.start
+            && let Some(b) = band
+        {
+            // 따라오는 고정 묶음: 그 자리 안에만 (마지막 고정 줄 아래 선의 반 픽셀까지). '고정됨' 머리글도 여기서
+            gfx.unclip();
+            gfx.clip(R::new(b.l, b.t, b.r, b.b + 1.0));
+            if grid.has_header(0) {
+                head(gfx, 0);
+            }
+        }
         let e = &tab.entries[tab.view[vi] as usize];
         let it = grid.item(vi, tab.scroll);
         // 선택(바탕)과 키보드 포커스(테두리)는 따로 보인다. 포커스는 활성 칸에만, 선택한 하나와 겹치면 바탕만으로
@@ -556,8 +572,8 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
         if e.top {
             draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
-            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다)
-            if !grid.grouped() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
+            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다). 따라오는 묶음 아래로 줄이 지나가는 동안에는 pin_line이 긋는다
+            if !grid.grouped() && grid.pin_line(tab.scroll).is_none() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
                 gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
             }
         }
@@ -602,6 +618,13 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             }
         }
     }
+    // 고정 묶음 아래 경계선: 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때와, 타일·아이콘 보기에서 고정한 항목이 제 줄을 쓸 때.
+    // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다)
+    if let Some(y) = grid.pin_line(tab.scroll) {
+        gfx.fill(R::new(dl.l + SP_S, y, dl.r - LIST_R_INSET, y + 1.0), t.border);
+    }
+    gfx.unclip();
+    gfx.clip(g.list);
     // 이름 상자 테두리 (글자는 입력 상자가 그린다): 넓어진 상자가 이웃 칸·열을 덮도록 맨 나중에
     if let Some(er) = s.rename_box {
         gfx.fill_round(er, R_ROW, t.pane);
@@ -814,6 +837,32 @@ mod tests {
         assert_eq!(names.len(), visible);
         assert!(names.windows(2).all(|w| w[0] != w[1]));
         assert_eq!(art.type_names, visible);
+    }
+
+    /// 맨 위에 고정한 줄(#122)은 스크롤해도 같은 자리에 한 번만 그려지고, 다른 줄은 그 아래로 지나간다 (묶음 아래에 다 가려진 줄은 그리지 않는다)
+    #[test]
+    fn pinned_rows_are_drawn_in_place_while_scrolled() {
+        let mut p = tabs(200);
+        for e in &mut p[0].entries[..2] {
+            e.top = true;
+        }
+        let r = R::new(0.0, 0.0, 800.0, 400.0);
+        let draw = |p: &[Tab]| {
+            let mut g = Rec::default();
+            paint_pane_list(&mut g, &mut Art::default(), &Theme::LIGHT, &scene(p, r, Vec::new()));
+            g.texts.borrow().iter().cloned().zip(g.text_rects.borrow().iter().copied()).filter(|(s, _)| s.starts_with("파일")).collect::<Vec<(String, R)>>()
+        };
+        let at_rest = draw(&p);
+        let place = |rows: &[(String, R)], name: &str| rows.iter().filter(|(s, _)| s == name).map(|(_, r)| *r).collect::<Vec<R>>();
+        p[0].scroll = 300.0;
+        let scrolled = draw(&p);
+        for name in ["파일000.txt", "파일001.txt"] {
+            assert_eq!(place(&scrolled, name), place(&at_rest, name), "{name} stays where it was");
+        }
+        let band = place(&at_rest, "파일001.txt")[0].b;
+        let rest: Vec<&(String, R)> = scrolled.iter().filter(|(s, _)| s != "파일000.txt" && s != "파일001.txt").collect();
+        assert!(!rest.is_empty() && rest.iter().all(|(_, q)| q.b > band), "only rows that show below the band: {rest:?}");
+        assert!(scrolled.iter().filter(|(s, _)| s == "파일000.txt").count() == 1);
     }
 
     const GB: u64 = 1 << 30;
