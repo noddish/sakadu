@@ -225,6 +225,18 @@ impl App {
         self.invalidate();
     }
 
+    /// 단축키(Ctrl+P): 고른 항목(없으면 커서 항목)을 맨 위에 고정한다. 모두 고정돼 있으면 푼다 (우클릭 메뉴와 같은 규칙)
+    pub(super) fn toggle_pin_top(&mut self, p: usize) {
+        let paths = self.panes[p].tab().selected_paths();
+        if paths.is_empty() {
+            return self.flash(p, "고정할 파일이나 폴더가 없어요");
+        }
+        match self.top_state(p, &paths) {
+            Some(all) => self.pin_top(p, &paths, !all),
+            None => self.flash(p, "여기서는 맨 위에 고정할 수 없어요"),
+        }
+    }
+
     /// 사카두가 옮기거나 이름을 바꾼 항목들 (원래 경로, 새 경로): 고정이 따라간다
     pub(super) fn tops_follow(&mut self, moved: &[(String, String)]) {
         let mut changed = false;
