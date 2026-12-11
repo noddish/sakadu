@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fillWorkspaceMenu(w.workspaceList)
             settings.model?.refreshSpaces()
         }
+        w.onSideChange = { [weak self] in self?.settings.model?.refreshSide() }
         w.showWindow(nil)
         NSApp.activate()
         Snapshot.runIfAsked(window: w)
@@ -107,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
         add(view, "사이드바 보기", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])
+        add(view, "미리 보기 카드", #selector(MainWindowController.toggleCard(_:)), "", [])
         add(view, "다시 읽기", #selector(MainWindowController.reloadFolder(_:)), "r")
 
         let go = submenu(bar, "이동")
@@ -2173,6 +2175,31 @@ extension SelfTest {
         card.debugPressExpand()
         card.onExpand = expand
         check("카드: 훑어보기 단추가 눌림", expanded == 1 && expand != nil)
+
+        // 카드 끄기: 설정 창과 보기 메뉴 (세션의 autopreview. 임시 설정 폴더에 적힌다)
+        if let app = NSApp.delegate as? AppDelegate {
+            func sessionText() -> String { (try? String(contentsOfFile: configFolder + "/session.txt", encoding: .utf8)) ?? "" }
+            let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
+                                      places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
+                                      onPlaces: {}, side: w.sideDesk)
+            app.settings.forget()
+            app.settings.show { model }
+            let menu = NSApp.mainMenu?.items.first { $0.title == "보기" }?.submenu?.items.first { $0.action == #selector(MainWindowController.toggleCard(_:)) }
+            check("카드 설정: 처음에는 켜져 있음 (설정 창, 보기 메뉴)", model.showCard && w.store.side(.card) && menu.map { w.validateMenuItem($0) && $0.state == .on } == true)
+            model.showCard = false
+            await wait(0.2)
+            check("카드 설정: 끄면 바로 사라지고 세션 파일에 적힘", card.isHidden && !w.store.side(.card) && sessionText().contains("autopreview=0"))
+            pick("회의록.md", in: p)
+            await wait(0.2)
+            check("카드 설정: 꺼 두면 다른 파일을 골라도 뜨지 않음", card.isHidden && menu.map { w.validateMenuItem($0) && $0.state == .off } == true)
+            let again = MainWindowController(persists: false)
+            check("카드 설정: 다시 켜도 꺼진 채", !again.store.side(.card) && !again.panes.cardOn)
+            again.window?.close()
+            w.toggleCard(nil)
+            await wait(0.2)
+            check("카드 설정: 보기 메뉴로 켜면 다시 뜨고 설정 창도 따라옴", !card.isHidden && model.showCard && sessionText().contains("autopreview=1"))
+            app.settings.forget()
+        }
 
         await layout(before.layout)
         w.panes.paneDidActivate(p)

@@ -420,6 +420,8 @@ final class WorkspaceStore {
         case reuseTab = 1
         /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다
         case commonFirst = 2
+        /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다 (세션의 autopreview)
+        case card = 3
     }
     func side(_ which: Side) -> Bool { sakadu_workspaces_side(raw, which.rawValue) }
     /// 바뀌었으면 true

@@ -117,6 +117,14 @@ struct WorkspaceDesk {
     @Published var sideReuseTab = true { didSet { if sideReuseTab != oldValue { side?.set(.reuseTab, sideReuseTab) } } }
     /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다
     @Published var sideCommonFirst = false { didSet { if sideCommonFirst != oldValue { side?.set(.commonFirst, sideCommonFirst) } } }
+    /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다
+    @Published var showCard = true { didSet { if showCard != oldValue { side?.set(.card, showCard) } } }
+
+    /// 창 쪽에서 바뀐 값을 다시 읽는다 (보기 메뉴에서 카드를 켜고 껐을 때)
+    func refreshSide() {
+        guard let side else { return }
+        showCard = side.get(.card)
+    }
 
     /// 작업 공간들 (순서대로)과 지금 공간
     @Published private(set) var spaces: [WorkspaceInfo] = []
@@ -181,6 +189,7 @@ struct WorkspaceDesk {
             sideNewTab = side.get(.newTab)
             sideReuseTab = side.get(.reuseTab)
             sideCommonFirst = side.get(.commonFirst)
+            showCard = side.get(.card)
         }
         self.indexAtStartup = indexAtStartup
         self.save = save
@@ -228,6 +237,7 @@ struct SettingsView: View {
         Form {
             if !model.spaces.isEmpty { spacesSection }
             if model.side != nil { sideSection }
+            if model.side != nil { cardSection }
             Section {
                 Toggle("앱을 켤 때 파일 이름 모아 두기", isOn: $model.indexAtStartup)
             } header: {
@@ -290,6 +300,20 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
+    /// 미리 보기 카드: 켜고 끄기 (세션 파일의 autopreview)
+    var cardSection: some View {
+        Section {
+            Toggle("미리 보기 카드 보이기", isOn: $model.showCard)
+        } header: {
+            Text("미리 보기")
+        } footer: {
+            Text("그림·PDF·글 파일 하나를 고르면 옆 칸에 작은 미리 보기가 떠요. 꺼도 Space로 훑어볼 수 있어요.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     /// 사이드바: 폴더 줄을 눌렀을 때 어디에 열지 (Windows와 같은 설정, 같은 파일)
     var sideSection: some View {
         Section {

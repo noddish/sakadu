@@ -1232,14 +1232,27 @@ fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     }
 }
 
-/// 사이드바 설정 하나를 읽는다 (which는 side_flag의 번호). 모르는 번호면 false
+/// 세션의 켜고 끄는 설정: 사이드바의 것(side_flag)에 더해 3 미리 보기 카드(autopreview. 맥 앱의 값: 끄지 않았으면 켜져 있다)
+fn session_flag(s: &mut Session, which: u32) -> Option<&mut bool> {
+    match which {
+        3 => Some(&mut s.auto_preview),
+        _ => side_flag(&mut s.look, which),
+    }
+}
+
+/// 세션의 설정 하나를 읽는다 (which는 session_flag의 번호). 모르는 번호면 false
 ///
 /// # Safety
 /// `w`는 null이거나 풀지 않은 작업 공간 목록
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sakadu_workspaces_side(w: *const SakaduWorkspaces, which: u32) -> bool {
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
-    let mut look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    let base = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref());
+    if which == 3 {
+        // 세션 파일이 아직 없으면 켜져 있다
+        return base.is_none_or(|b| b.auto_preview);
+    }
+    let mut look = base.map(|b| b.look.clone()).unwrap_or_default();
     side_flag(&mut look, which).is_some_and(|f| *f)
 }
 
@@ -1255,7 +1268,7 @@ pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, wh
     if w.base.is_none() {
         w.base = w.list.session(None);
     }
-    let Some(flag) = w.base.as_mut().and_then(|b| side_flag(&mut b.look, which)) else { return false };
+    let Some(flag) = w.base.as_mut().and_then(|b| session_flag(b, which)) else { return false };
     let changed = *flag != on;
     *flag = on;
     changed

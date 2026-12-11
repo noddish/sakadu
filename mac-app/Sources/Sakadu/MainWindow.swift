@@ -118,6 +118,9 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         if pane === active { updateCard() }
     }
 
+    /// 미리 보기 카드를 쓰는지 (설정. 끄면 어떤 파일을 골라도 뜨지 않는다)
+    var cardOn = true { didSet { if cardOn != oldValue { updateCard() } } }
+
     /// 닫기 단추로 카드를 닫은 파일 (다른 것을 고르면 잊는다)
     private var cardOff: String?
     /// 카드를 크게 보는 중인지 (카드가 떠 있는 동안)
@@ -127,7 +130,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
     /// 이름을 고치는 동안과 닫은 파일은 보이지 않는다
     private var cardTarget: (item: FileItem, kind: CardRule.Kind)? {
         let p = active
-        guard !p.inArchive, p.renaming == nil else { return nil }
+        guard cardOn, !p.inArchive, p.renaming == nil else { return nil }
         let chosen = p.selectedItems
         if chosen.count != 1 || chosen[0].path != cardOff { cardOff = nil }
         guard chosen.count == 1, !chosen[0].isDir, chosen[0].path != cardOff, let kind = CardRule.kind(ext: chosen[0].ext) else { return nil }
@@ -554,6 +557,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
+        panes.cardOn = store.side(.card)
         panes.show(store.screen(store.current))
         // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
         store.follow(panes.screen)
@@ -889,8 +893,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     func setSide(_ which: WorkspaceStore.Side, _ on: Bool) {
         guard store.setSide(which, on) else { return }
         if which == .commonFirst { syncWorkspaces() }
+        if which == .card { panes.cardOn = on }
         saveNow()
+        onSideChange?()
     }
+
+    /// 세션의 설정이 바뀌었다 (설정 창이 열려 있으면 따라온다)
+    var onSideChange: (() -> Void)?
+
+    /// 보기 › 미리 보기 카드: 켜고 끈다 (설정 창의 것과 같은 값)
+    @objc func toggleCard(_ sender: Any?) { setSide(.card, !store.side(.card)) }
 
     /// 사이드바 줄을 누르거나 Return으로 연다 (Windows와 같은 규칙, 같은 설정): 그 폴더가 이미 탭에 열려 있으면(설정) 새로 열지 않고
     /// 그 탭으로 가고, 아니면 설정에 따라 새 탭이나 지금 탭에서 연다. flip(⌘를 누른 채)이면 반대로. 파일은 그냥 연다.
@@ -1409,6 +1421,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         case #selector(reopenClosedTab(_:)): return p.canReopenTab
         case #selector(togglePin(_:)):
             item.title = pinTitle
+            return true
+        case #selector(toggleCard(_:)):
+            item.state = store.side(.card) ? .on : .off
             return true
         case #selector(toggleTop(_:)):
             item.title = p.topTitle
