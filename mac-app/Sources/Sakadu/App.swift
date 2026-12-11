@@ -2547,6 +2547,40 @@ extension SelfTest {
         await type("제주")
         check("결과 우클릭: 폴더는 '폴더에서 보기'가 없음", s.menu(row: 0)?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["열기", "새 탭에서 열기", "복사", "경로 복사", "휴지통으로 이동"])
 
+        // 종류·수정한 날짜로 거르기 (머리 줄의 거르기 단추. 규칙과 이름은 공용 코드)
+        await type("제주 | 2026")
+        check("거르기 전: 폴더 하나와 문서 둘", s.panel.hits.count == 3 && !s.panel.debugFilterOn && s.panel.debugFilterTip == "거르기")
+        let fmenu = s.panel.filterMenu()
+        check("거르기 메뉴: 종류와 수정한 날짜, 지금 것에 체크", fmenu.items.filter { $0.action != nil }.map(\.title) == ["모든 종류", "폴더", "그림", "동영상", "소리", "문서", "압축 파일", "언제든", "하루 안", "7일 안", "30일 안", "1년 안"]
+              && fmenu.items.filter { $0.state == .on }.map(\.title) == ["모든 종류", "언제든"])
+        func pickFilter(_ title: String) async {
+            let m = s.panel.filterMenu()
+            guard let i = m.items.first(where: { $0.title == title }), let action = i.action else { return }
+            NSApp.sendAction(action, to: i.target, from: i)
+            await wait(0.4)
+        }
+        await pickFilter("폴더")
+        check("거르기: 폴더만", s.panel.debugNames == ["제주"] && s.panel.debugHead == "결과 1개" && s.panel.debugFilterOn && s.panel.debugFilterTip == "거르기: 폴더")
+        await pickFilter("문서")
+        check("거르기: 문서만", Set(s.panel.debugNames) == ["2026 주간보고.xlsx", "견적서 2026.pdf"] && s.panel.filterMenu().items.filter { $0.state == .on }.map(\.title) == ["문서", "언제든"])
+        // 한 파일을 40일 전에 고친 것으로 둔다
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -40 * 24 * 3600)], ofItemAtPath: demo + "/업무/견적서 2026.pdf")
+        await pickFilter("30일 안")
+        check("거르기: 종류와 날짜를 함께 (40일 전 것은 빠짐)", s.panel.debugNames == ["2026 주간보고.xlsx"] && s.panel.debugFilterTip == "거르기: 문서 · 30일 안")
+        await pickFilter("1년 안")
+        check("거르기: 1년 안이면 다시 나옴", s.panel.hits.count == 2)
+        await pickFilter("동영상")
+        check("거르기: 맞는 것이 없으면 무엇으로 거르는지 알림", s.panel.hits.isEmpty && s.panel.debugHelp.contains("‘동영상 · 1년 안’로 걸러 보고 있어요"))
+        await pickFilter("모든 종류")
+        await pickFilter("언제든")
+        check("거르기를 풀면 처음대로", s.panel.hits.count == 3 && !s.panel.debugFilterOn && s.filter.isNone)
+        await pickFilter("그림")
+        s.close()
+        await wait(0.3)
+        w.find(nil)
+        await wait(0.3)
+        check("찾기를 닫으면 거르기도 풀림", s.filter.isNone && !s.panel.debugFilterOn && s.box.isEditing)
+
         // 지금 폴더로 좁히기 (⌥⌘F, 머리 줄의 찾는 곳)
         let hereItem = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.action == #selector(MainWindowController.findHere(_:)) } }.first
         check("메뉴: 지금 폴더에서 찾기 ⌥⌘F", hereItem?.keyEquivalent == "f" && hereItem?.keyEquivalentModifierMask == [.command, .option])

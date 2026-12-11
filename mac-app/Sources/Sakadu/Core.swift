@@ -601,6 +601,34 @@ nonisolated struct SearchResult: Sendable {
     let micros: UInt64
 }
 
+/// 결과 거르기 (규칙과 이름은 Rust: sakadu::search): 종류 번호와, 수정한 지 며칠 안인지 (0이면 언제든)
+nonisolated struct SearchFilter: Sendable, Equatable {
+    var kind: UInt32 = 0
+    var days: UInt32 = 0
+    var isNone: Bool { kind == 0 && days == 0 }
+
+    /// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자
+    var label: String {
+        guard let c = sakadu_search_filter_label(kind, days) else { return "" }
+        defer { sakadu_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// 고를 수 있는 종류(번호는 순서대로)와 날짜(날 수, 이름)
+    static let choices: (kinds: [String], days: [(days: UInt32, name: String)]) = {
+        guard let r = sakadu_search_filters() else { return ([], []) }
+        defer { sakadu_rows_free(r) }
+        let n = sakadu_rows_count(r)
+        guard n > 0, let items = sakadu_rows_items(r) else { return ([], []) }
+        var kinds: [String] = [], days: [(UInt32, String)] = []
+        for i in 0..<n {
+            let name = String(cString: items[i].name)
+            if items[i].kind == 0 { kinds.append(name) } else { days.append((UInt32(String(cString: items[i].path)) ?? 0, name)) }
+        }
+        return (kinds, days)
+    }()
+}
+
 nonisolated struct SearchStatus: Sendable {
     var ready = false
     var entries = 0
@@ -697,8 +725,9 @@ nonisolated final class SearchIndex: @unchecked Sendable {
     func settle(ms: UInt64) -> Bool { sakadu_search_settle(raw, ms) }
 
     /// 이름으로 찾는다 (검색어 규칙은 Windows판과 같다). 위에서부터 limit개
-    func find(_ text: String, scope: String? = nil, limit: Int = 200) -> SearchResult {
-        guard let f = sakadu_search_find(raw, text, scope, limit) else { return SearchResult(query: text, hits: [], total: 0, micros: 0) }
+    /// filter로 종류와 수정한 날짜를 거른다 (날짜는 디스크에서 읽는다)
+    func find(_ text: String, scope: String? = nil, limit: Int = 200, filter: SearchFilter = SearchFilter()) -> SearchResult {
+        guard let f = sakadu_search_find(raw, text, scope, limit, filter.kind, filter.days) else { return SearchResult(query: text, hits: [], total: 0, micros: 0) }
         defer { sakadu_found_free(f) }
         let n = sakadu_found_count(f)
         var hits: [SearchHit] = []

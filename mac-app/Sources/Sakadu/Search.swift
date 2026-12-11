@@ -31,6 +31,8 @@ final class SearchController {
     var currentFolder: (() -> String?)?
     /// 지금 폴더 아래에서만 찾는다 (⌥⌘F, 머리 줄의 찾는 곳을 눌러 바꾼다). 닫으면 풀린다
     private(set) var narrowed = false
+    /// 종류·수정한 날짜로 거르기 (머리 줄의 거르기 단추). 닫으면 풀린다
+    private(set) var filter = SearchFilter()
 
     private(set) var index: SearchIndex?
     private(set) var isOpen = false
@@ -49,6 +51,7 @@ final class SearchController {
         box.onEditing = { [weak self] _ in self?.panel.restyleRows() }
         panel.onClose = { [weak self] in self?.close() }
         panel.onScope = { [weak self] in self?.toggleNarrow() }
+        panel.onFilter = { [weak self] f in self?.setFilter(f) }
         panel.onDenied = { [weak self] in self?.openURL(Self.privacyURL) }
         panel.onClick = { [weak self] i, twice in
             guard let self else { return }
@@ -137,6 +140,14 @@ final class SearchController {
         if isOpen { ask() }
     }
 
+    /// 거르기를 바꾼다: 같은 검색어로 다시 찾는다
+    func setFilter(_ f: SearchFilter) {
+        guard filter != f else { return }
+        filter = f
+        panel.filter = f
+        if isOpen { ask() }
+    }
+
     /// 창: 지금 칸이나 그 칸의 폴더가 바뀌었다. 좁혀 찾는 중이면 그 폴더로 다시 찾는다
     func folderChanged() {
         guard isOpen, narrowed else { return }
@@ -164,6 +175,8 @@ final class SearchController {
         guard isOpen else { return }
         isOpen = false
         narrowed = false
+        filter = SearchFilter()
+        panel.filter = filter
         text = ""
         result = nil
         seq += 1
@@ -197,8 +210,9 @@ final class SearchController {
             return
         }
         let limit = Self.limit
+        let filter = filter
         Task.detached(priority: .userInitiated) { [weak self] in
-            let r = idx.find(q, scope: scope, limit: limit)
+            let r = idx.find(q, scope: scope, limit: limit, filter: filter)
             await self?.received(r, seq: my)
         }
     }
@@ -453,6 +467,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onScope: (() -> Void)?
     /// 결과 줄의 우클릭 메뉴
     var menuFor: ((Int) -> NSMenu?)?
+    /// 거르기 메뉴에서 골랐다
+    var onFilter: ((SearchFilter) -> Void)?
+    /// 지금 거르기: 걸러 보는 동안 단추가 켜진 모습이고 이름표에 무엇으로 거르는지 적힌다
+    var filter = SearchFilter() { didSet { restyleFilter() } }
     /// 읽지 못한 폴더 줄을 눌렀다 (맥의 설정을 연다)
     var onDenied: (() -> Void)?
     /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들: 다 훑은 뒤 아래 줄에 조용히 알린다
@@ -477,6 +495,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var micros: UInt64 = 0
     private let head = NSTextField(labelWithString: "")
     private let closeButton = IconButton(symbol: "xmark", tip: "닫기", key: "Esc", size: CGSize(width: 24, height: 24), pointSize: 12, radius: Tok.rRow)
+    private let filterButton = IconButton(symbol: "line.3.horizontal.decrease", tip: "거르기", size: CGSize(width: 24, height: 24), pointSize: 12, radius: Tok.rRow)
     private let table = SearchTable()
     private let scroll = NSScrollView()
     private let help = NSTextField(wrappingLabelWithString: "")
@@ -500,6 +519,9 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         head.setContentCompressionResistancePriority(.required, for: .horizontal)
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
+        filterButton.target = self
+        filterButton.action = #selector(filterClicked)
+        filterButton.setAccessibilityLabel("거르기")
 
         let col = NSTableColumn(identifier: .init("hit"))
         col.resizingMask = .autoresizingMask
@@ -560,11 +582,12 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         deniedButton.isHidden = true
         deniedButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for v in [head, closeButton, scroll, help, foot, line, scopeLabel, timeLabel, spinner, deniedButton] as [NSView] {
+        for v in [filterButton, head, closeButton, scroll, help, foot, line, scopeLabel, timeLabel, spinner, deniedButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
         }
         addSubview(head)
         addSubview(closeButton)
+        addSubview(filterButton)
         addSubview(scroll)
         addSubview(help)
         addSubview(foot)
@@ -580,7 +603,9 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             head.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
             head.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
             scopeLabel.leadingAnchor.constraint(equalTo: head.trailingAnchor, constant: Tok.spS),
-            scopeLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -Tok.spS),
+            filterButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+            filterButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -Tok.spXS),
+            scopeLabel.trailingAnchor.constraint(lessThanOrEqualTo: filterButton.leadingAnchor, constant: -Tok.spS),
             scopeLabel.firstBaselineAnchor.constraint(equalTo: head.firstBaselineAnchor),
 
             scroll.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: Tok.spXS),
@@ -618,6 +643,52 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @objc private func scopeClicked() { onScope?() }
     @objc private func deniedClicked() { onDenied?() }
 
+    /// 거르기 메뉴: 종류와 수정한 날짜. 지금 것에 체크 (이름은 공용 코드의 것)
+    func filterMenu() -> NSMenu {
+        let menu = NSMenu()
+        let choices = SearchFilter.choices
+        menu.addItem(.sectionHeader(title: "종류"))
+        for (i, name) in choices.kinds.enumerated() {
+            let item = NSMenuItem(title: name, action: #selector(pickKind(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.state = UInt32(i) == filter.kind ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "수정한 날짜"))
+        for d in choices.days {
+            let item = NSMenuItem(title: d.name, action: #selector(pickDays(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = Int(d.days)
+            item.state = d.days == filter.days ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func filterClicked() {
+        filterMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: filterButton.bounds.maxY + Tok.spXS), in: filterButton)
+    }
+
+    @objc private func pickKind(_ sender: NSMenuItem) {
+        var f = filter
+        f.kind = UInt32(sender.tag)
+        onFilter?(f)
+    }
+
+    @objc private func pickDays(_ sender: NSMenuItem) {
+        var f = filter
+        f.days = UInt32(sender.tag)
+        onFilter?(f)
+    }
+
+    private func restyleFilter() {
+        filterButton.isOn = !filter.isNone
+        filterButton.tipName = filter.isNone ? "거르기" : "거르기: \(filter.label)"
+        filterButton.setAccessibilityValue(filter.isNone ? "거르지 않음" : filter.label)
+    }
+
     /// 읽지 못한 폴더를 알리는 말: 하나면 그 이름, 여럿이면 첫 이름과 수
     static func deniedText(_ folders: [String]) -> String {
         guard let first = folders.first else { return "" }
@@ -653,7 +724,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             if let n {
                 help.attributedStringValue = NSAttributedString(string: n, attributes: TypeStyle.small.attrs(Pal.dim, truncate: .byWordWrapping))
             } else {
-                help.attributedStringValue = empty ? Self.helpText() : Self.noneText(q, ready: ready)
+                help.attributedStringValue = empty ? Self.helpText() : Self.noneText(q, ready: ready, filter: filter)
             }
         }
         hot = min(h, max(0, hits.count - 1))
@@ -692,8 +763,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         return s
     }
 
-    static func noneText(_ q: String, ready: Bool) -> NSAttributedString {
-        let text = ready ? "‘\(q.trimmingCharacters(in: .whitespaces))’와 맞는 이름이 없어요." : "아직 이름을 모으는 중이에요. 찾는 대로 여기에 보여요."
+    /// 맞는 것이 없을 때의 말. 걸러 보는 중이면 무엇으로 거르는지와 푸는 곳도 알린다
+    static func noneText(_ q: String, ready: Bool, filter: SearchFilter = SearchFilter()) -> NSAttributedString {
+        var text = ready ? "‘\(q.trimmingCharacters(in: .whitespaces))’와 맞는 이름이 없어요." : "아직 이름을 모으는 중이에요. 찾는 대로 여기에 보여요."
+        if ready, !filter.isNone { text += " 지금 ‘\(filter.label)’로 걸러 보고 있어요. 위의 거르기 단추에서 풀 수 있어요." }
         return NSAttributedString(string: text, attributes: TypeStyle.small.attrs(Pal.dim, truncate: .byWordWrapping))
     }
 
@@ -745,6 +818,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugDenied: String? { deniedButton.isHidden ? nil : deniedButton.attributedTitle.string }
     var debugDeniedFits: Bool { layoutSubtreeIfNeeded(); return deniedButton.frame.minX >= Tok.spL - 1 && deniedButton.frame.maxX <= foot.bounds.maxX - Tok.spL + 1 }
     func debugPressDenied() { deniedButton.performClick(nil) }
+    /// 확인용: 거르기 단추의 켜진 모습과 이름표, 안내 글
+    var debugFilterOn: Bool { filterButton.isOn }
+    var debugFilterTip: String { filterButton.tipName }
+    var debugHelp: String { help.isHidden ? "" : help.attributedStringValue.string }
     /// 확인용: 그 줄을 끌면 실리는 파일
     func debugDragURL(_ row: Int) -> URL? { table.dragURL?(row) }
 }

@@ -26,7 +26,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// 변경 알림을 모으는 시간(초)
 const LATENCY: f64 = 0.3;
@@ -97,6 +97,98 @@ pub fn default_scope(home: &str, icloud: bool) -> (Vec<String>, Vec<String>) {
     }
     (roots, protected)
 }
+
+/// 결과를 거를 종류. 번호(code)는 화면과 주고받는 값이다
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Any,
+    Folder,
+    Image,
+    Video,
+    Audio,
+    Document,
+    Archive,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 7] = [Kind::Any, Kind::Folder, Kind::Image, Kind::Video, Kind::Audio, Kind::Document, Kind::Archive];
+
+    pub fn from_code(code: u32) -> Kind {
+        Kind::ALL.get(code as usize).copied().unwrap_or_default()
+    }
+
+    /// 메뉴에 보일 이름
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Any => "모든 종류",
+            Kind::Folder => "폴더",
+            Kind::Image => "그림",
+            Kind::Video => "동영상",
+            Kind::Audio => "소리",
+            Kind::Document => "문서",
+            Kind::Archive => "압축 파일",
+        }
+    }
+
+    /// 그 종류의 파일 확장자 (폴더와 모든 종류는 없다)
+    fn exts(self) -> &'static [&'static str] {
+        match self {
+            Kind::Any | Kind::Folder => &[],
+            Kind::Image => &["svg", "psd", "raw", "cr2", "cr3", "nef", "arw", "dng"],
+            Kind::Video => &["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "flv", "mpg", "mpeg", "ts"],
+            Kind::Audio => &["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aiff", "aif", "wma"],
+            Kind::Document => &[
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "txt", "md", "rtf", "csv", "pages", "numbers", "key", "odt", "ods", "odp",
+            ],
+            Kind::Archive => &["dmg", "iso", "pkg"],
+        }
+    }
+
+    /// 그 항목이 이 종류인가. 폴더는 폴더 종류에만 든다 (패키지 .app은 폴더로 치지 않는다)
+    pub fn accepts(self, is_dir: bool, path: &str) -> bool {
+        let name = crate::util::file_name(path);
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+        match self {
+            Kind::Any => true,
+            Kind::Folder => is_dir && ext != "app",
+            _ if is_dir => false,
+            Kind::Image => crate::ui::preview_card::IMAGE_EXTS.contains(&ext.as_str()) || self.exts().contains(&ext.as_str()),
+            Kind::Archive => crate::archive_path::EXTS.contains(&ext.as_str()) || self.exts().contains(&ext.as_str()),
+            _ => self.exts().contains(&ext.as_str()),
+        }
+    }
+}
+
+/// 수정한 날짜로 거를 때 고를 수 있는 날 수와 이름 (0은 거르지 않는다)
+pub const WITHIN: [(u32, &str); 5] = [(0, "언제든"), (1, "하루 안"), (7, "7일 안"), (30, "30일 안"), (365, "1년 안")];
+
+/// 결과 거르기: 종류와, 수정한 지 며칠 안인지 (0이면 날짜로 거르지 않는다)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub kind: Kind,
+    pub within_days: u32,
+}
+
+impl Filter {
+    pub fn is_none(&self) -> bool {
+        self.kind == Kind::Any && self.within_days == 0
+    }
+
+    /// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자
+    pub fn label(&self) -> String {
+        let day = WITHIN.iter().find(|(d, _)| *d == self.within_days && *d != 0).map(|(_, n)| *n);
+        match (self.kind, day) {
+            (Kind::Any, None) => String::new(),
+            (Kind::Any, Some(d)) => d.to_string(),
+            (k, None) => k.name().to_string(),
+            (k, Some(d)) => format!("{} · {d}", k.name()),
+        }
+    }
+}
+
+/// 거를 때 색인에서 받아 둘 결과 수의 배수: 이름으로 맞은 것 가운데 위에서부터 이만큼을 놓고 거른다
+const FILTER_WIDEN: usize = 20;
 
 /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것 (거절했거나 아직 답하지 않았다: 맥의 설정에서 허용할 수 있다).
 /// 나머지(파일 권한으로 막힌 폴더)는 설정으로 풀 수 없어 알리지 않는다
@@ -305,6 +397,25 @@ impl Finder {
         }
         hits.truncate(limit);
         Found { hits, total, took: started.elapsed() }
+    }
+
+    /// 이름으로 찾은 뒤 종류와 수정한 날짜로 거른다. 색인은 이름만 지니고 있어 날짜는 디스크에서 읽는다:
+    /// 이름으로 맞은 것 가운데 위에서부터 limit의 FILTER_WIDEN배까지만 놓고 거르고, 전체 수도 그 안에서 센다
+    pub fn find_filtered(&self, text: &str, scope: Option<&str>, limit: usize, filter: Filter, now: SystemTime) -> Found {
+        if filter.is_none() {
+            return self.find(text, scope, limit);
+        }
+        let started = Instant::now();
+        let mut found = self.find(text, scope, limit * FILTER_WIDEN);
+        let since = (filter.within_days > 0).then(|| now.checked_sub(Duration::from_secs(filter.within_days as u64 * 24 * 60 * 60)).unwrap_or(SystemTime::UNIX_EPOCH));
+        found.hits.retain(|(is_dir, path)| {
+            filter.kind.accepts(*is_dir, path)
+                && since.is_none_or(|s| std::fs::symlink_metadata(path).and_then(|m| m.modified()).is_ok_and(|m| m >= s))
+        });
+        found.total = found.hits.len();
+        found.hits.truncate(limit);
+        found.took = started.elapsed();
+        found
     }
 
     /// 색인의 지금 상태 (다른 줄에서도 읽는다)
@@ -873,6 +984,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         panic!("{what}: not seen within {SOON:?}");
+    }
+
+    /// 종류와 수정한 날짜로 거른다: 폴더는 폴더 종류에만(패키지는 빼고), 날짜는 디스크에서 읽는다
+    #[test]
+    fn search_filters_by_kind_and_date() {
+        // 시험 모듈은 색인의 Kind(항목 종류)도 들여온다: 여기서는 거르기의 종류를 쓴다
+        use crate::search::Kind;
+        let root = temp("filter");
+        std::fs::create_dir_all(root.join("여름")).unwrap();
+        std::fs::create_dir_all(root.join("여름.app")).unwrap();
+        std::fs::write(root.join("여름 사진.JPG"), b"x").unwrap();
+        std::fs::write(root.join("여름 계획.pdf"), b"x").unwrap();
+        std::fs::write(root.join("여름 노래.mp3"), b"x").unwrap();
+        let now = SystemTime::now();
+        let old = std::fs::File::options().write(true).open(root.join("여름 계획.pdf")).unwrap();
+        old.set_modified(now - Duration::from_secs(40 * 24 * 60 * 60)).unwrap();
+        drop(old);
+        let s = start(&root, Vec::new(), false);
+        assert!(s.settle(SOON));
+        let f = s.finder();
+        let names = |kind: Kind, within_days: u32| {
+            let mut v: Vec<String> = f.find_filtered("여름", None, 10, Filter { kind, within_days }, now).hits.iter().map(|(_, p)| crate::util::file_name(p).to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(Kind::Any, 0).len(), 5);
+        assert_eq!(names(Kind::Folder, 0), ["여름"]);
+        assert_eq!(names(Kind::Image, 0), ["여름 사진.JPG"]);
+        assert_eq!(names(Kind::Document, 0), ["여름 계획.pdf"]);
+        assert_eq!(names(Kind::Audio, 0), ["여름 노래.mp3"]);
+        assert!(names(Kind::Video, 0).is_empty() && names(Kind::Archive, 0).is_empty());
+        assert!(names(Kind::Document, 30).is_empty(), "40일 전에 고친 파일은 30일 안이 아니다");
+        assert_eq!(names(Kind::Document, 365), ["여름 계획.pdf"]);
+        assert_eq!(names(Kind::Any, 7).len(), 4);
+        let found = f.find_filtered("여름", None, 1, Filter { kind: Kind::Any, within_days: 7 }, now);
+        assert_eq!((found.hits.len(), found.total), (1, 4), "전체 수는 거른 뒤의 수");
+        assert_eq!((Kind::from_code(2), Kind::from_code(99)), (Kind::Image, Kind::Any));
+        assert_eq!(Filter { kind: Kind::Image, within_days: 7 }.label(), "그림 · 7일 안");
+        assert_eq!((Filter { kind: Kind::Any, within_days: 30 }.label(), Filter::default().label()), ("30일 안".to_string(), String::new()));
+        assert!(Kind::Archive.accepts(false, "/a/b.ZIP") && !Kind::Archive.accepts(true, "/a/b.zip") && Kind::Any.accepts(true, "/a"));
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 대소문자를 가리는 디스크에서는 대소문자만 다른 두 파일을 둘 다 찾는다 (CI가 그런 디스크에서도 돌린다. 보통 디스크에서는 한 파일이다)

@@ -1685,17 +1685,40 @@ pub unsafe extern "C" fn sakadu_search_settle(s: *const SakaduSearch, ms: u64) -
     unsafe { s.as_ref() }.and_then(|s| s.search.as_ref()).is_some_and(|s| s.settle(std::time::Duration::from_millis(ms)))
 }
 
+/// 거르기 메뉴의 줄들 (sakadu::search): 종류(kind 0, 번호는 순서대로 0부터)와 수정한 날짜(kind 1, 줄의 path가 날 수).
+/// sakadu_rows_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_filters() -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    for k in search::Kind::ALL {
+        b.push(0, false, false, k.name(), "");
+    }
+    for (days, name) in search::WITHIN {
+        b.push(1, false, false, name, &days.to_string());
+    }
+    b.finish()
+}
+
+/// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자. sakadu_string_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_filter_label(kind: u32, within_days: u32) -> *mut c_char {
+    c_string(&search::Filter { kind: search::Kind::from_code(kind), within_days }.label()).into_raw()
+}
+
 /// 이름으로 찾는다 (검색어 규칙: sakadu::query). `scope`가 null이 아니면 그 폴더 아래만. 위에서부터 `limit`개.
+/// `kind`(sakadu_search_filters의 종류 번호)와 `within_days`(수정한 지 며칠 안. 0이면 언제든)로 거른다.
 /// 어느 줄에서나 부를 수 있다 (색인을 읽기만 한다). sakadu_found_free로 푼다
 ///
 /// # Safety
 /// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. `text`는 NUL로 끝나는 UTF-8, `scope`는 null이거나 그렇다
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sakadu_search_find(s: *const SakaduSearch, text: *const c_char, scope: *const c_char, limit: usize) -> *mut SakaduFound {
+pub unsafe extern "C" fn sakadu_search_find(s: *const SakaduSearch, text: *const c_char, scope: *const c_char, limit: usize, kind: u32, within_days: u32) -> *mut SakaduFound {
     // SAFETY: 위와 같다
     let (Some(s), Some(text)) = (unsafe { s.as_ref() }, unsafe { str_of(text) }) else { return ptr::null_mut() };
     // SAFETY: 위와 같다
-    let found = s.finder.find(text, unsafe { str_of(scope) }, limit);
+    let filter = search::Filter { kind: search::Kind::from_code(kind), within_days };
+    // SAFETY: 위와 같다
+    let found = s.finder.find_filtered(text, unsafe { str_of(scope) }, limit, filter, std::time::SystemTime::now());
     let paths: Vec<CString> = found.hits.iter().map(|(_, p)| c_string(p)).collect();
     let hits = found
         .hits
@@ -2702,7 +2725,7 @@ mod tests {
             assert_eq!(CStr::from_ptr(sakadu_search_root(s, 0)), root.as_c_str());
             assert!(CALLS.load(Ordering::SeqCst) > 0);
             let q = c_string("보고 2026");
-            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10);
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10, 0, 0);
             assert_eq!((sakadu_found_count(f), sakadu_found_total(f)), (1, 1));
             let hit = &*sakadu_found_hits(f);
             let path = CStr::from_ptr(hit.path).to_str().unwrap();
@@ -2712,9 +2735,25 @@ mod tests {
             assert_eq!(sakadu_name_marks(q.as_ptr(), name.as_ptr(), marks.as_mut_ptr(), 4), 2);
             assert_eq!(&marks[..4], [0, 4, 7, 2]);
             sakadu_found_free(f);
+            // 종류로 거르기: 문서면 그대로, 그림이면 없다
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10, 5, 0);
+            assert_eq!(sakadu_found_count(f), 1);
+            sakadu_found_free(f);
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10, 2, 0);
+            assert_eq!((sakadu_found_count(f), sakadu_found_total(f)), (0, 0));
+            sakadu_found_free(f);
+            let rows = sakadu_search_filters();
+            assert_eq!(sakadu_rows_count(rows), 12);
+            let items = std::slice::from_raw_parts(sakadu_rows_items(rows), 12);
+            assert_eq!((CStr::from_ptr(items[2].name).to_str().unwrap(), items[2].kind), ("그림", 0));
+            assert_eq!((CStr::from_ptr(items[9].name).to_str().unwrap(), CStr::from_ptr(items[9].path).to_str().unwrap(), items[9].kind), ("7일 안", "7", 1));
+            sakadu_rows_free(rows);
+            let label = sakadu_search_filter_label(2, 7);
+            assert_eq!(CStr::from_ptr(label).to_str().unwrap(), "그림 · 7일 안");
+            sakadu_string_free(label);
             // 범위 밖 폴더로 좁히면 없다
             let other = c_string("/no/such/folder");
-            let f = sakadu_search_find(s, q.as_ptr(), other.as_ptr(), 10);
+            let f = sakadu_search_find(s, q.as_ptr(), other.as_ptr(), 10, 0, 0);
             assert_eq!(sakadu_found_count(f), 0);
             sakadu_found_free(f);
             // 범위 안팎, 읽지 못한 폴더

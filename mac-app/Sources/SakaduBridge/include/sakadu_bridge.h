@@ -195,7 +195,12 @@ SakaduRows *sakadu_search_denied(const SakaduSearch *s);  // 읽지 못한 폴�
 bool sakadu_search_covers(const SakaduSearch *s, const char *dir);  // dir이 훑는 범위 안인가
 bool sakadu_search_settle(const SakaduSearch *s, uint64_t ms);
 // scope가 NULL이 아니면 그 폴더 아래만
-SakaduFound *sakadu_search_find(const SakaduSearch *s, const char *text, const char *scope, size_t limit);
+// kind(sakadu_search_filters의 종류 번호)와 within_days(수정한 지 며칠 안. 0이면 언제든)로 거른다
+SakaduFound *sakadu_search_find(const SakaduSearch *s, const char *text, const char *scope, size_t limit, uint32_t kind, uint32_t within_days);
+// 거르기 메뉴의 줄들: 종류(kind 0, 번호는 순서대로 0부터)와 수정한 날짜(kind 1, path가 날 수). sakadu_rows_free로 푼다
+SakaduRows *sakadu_search_filters(void);
+// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자. sakadu_string_free로 푼다
+char *sakadu_search_filter_label(uint32_t kind, uint32_t within_days);
 size_t sakadu_found_count(const SakaduFound *f);
 const SakaduHit *sakadu_found_hits(const SakaduFound *f);
 uint64_t sakadu_found_total(const SakaduFound *f);
