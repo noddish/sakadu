@@ -91,7 +91,7 @@ impl App {
 
     /// WM_NCHITTEST에서 DefWindowProc가 HTCLIENT라고 한 곳을 다시 나눈다. None이면 그대로 HTCLIENT
     pub fn nc_hit(&self, lp: LPARAM) -> Option<u32> {
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
+        let mut pt = sakadu::win::point_of(lp);
         unsafe {
             let _ = ScreenToClient(self.hwnd, &mut pt);
         }
@@ -101,18 +101,10 @@ impl App {
             return Some(b.code());
         }
         // 위 가장자리: 창 크기 조절 (최대화했으면 없음). 양쪽 끝은 모서리 조절
-        if !unsafe { IsZoomed(self.hwnd) }.as_bool() {
-            let edge = crate::resize_border(self.hwnd);
-            if pt.y < edge {
-                let w = (self.w * s) as i32;
-                return Some(if pt.x < edge * 2 {
-                    HTTOPLEFT
-                } else if pt.x >= w - edge * 2 {
-                    HTTOPRIGHT
-                } else {
-                    HTTOP
-                });
-            }
+        if !unsafe { IsZoomed(self.hwnd) }.as_bool()
+            && let Some(hit) = crate::top_edge_hit(self.hwnd, pt, (self.w * s) as i32)
+        {
+            return Some(hit);
         }
         if y >= WORKBAR_H {
             return None;
@@ -142,13 +134,7 @@ impl App {
                     self.invalidate();
                 }
                 if !self.nc_tracking {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
-                        hwndTrack: self.hwnd,
-                        dwHoverTime: 0,
-                    };
-                    self.nc_tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+                    self.nc_tracking = sakadu::win::track_leave(self.hwnd, TME_LEAVE | TME_NONCLIENT);
                 }
                 None
             }

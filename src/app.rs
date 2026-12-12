@@ -1290,7 +1290,7 @@ impl App {
 
     /// lParam에 담긴 화면 좌표(휠 메시지 등)를 DIP로
     fn screen_dip_lp(&self, lp: LPARAM) -> (f32, f32) {
-        self.screen_dip(POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 })
+        self.screen_dip(sakadu::win::point_of(lp))
     }
 
     /// 마우스 커서 자리의 DIP. 커서 위치를 읽지 못하면 None

@@ -76,3 +76,15 @@ pub fn fs_name(root: &windows::core::HSTRING) -> Option<String> {
     unsafe { windows::Win32::Storage::FileSystem::GetVolumeInformationW(root, None, None, None, None, Some(&mut fs)) }.ok()?;
     Some(crate::util::from_wide(&fs))
 }
+
+/// 마우스 메시지의 LPARAM에 든 좌표 (음수일 수 있다: 여러 모니터, 창 밖으로 끌 때)
+pub fn point_of(lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::POINT {
+    windows::Win32::Foundation::POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 }
+}
+
+/// 마우스가 창을 떠날 때 알림을 받게 한다 (flags: TME_LEAVE, 테두리 영역이면 TME_LEAVE | TME_NONCLIENT). 걸었으면 true
+pub fn track_leave(hwnd: HWND, flags: windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT_FLAGS) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{TRACKMOUSEEVENT, TrackMouseEvent};
+    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: flags, hwndTrack: hwnd, dwHoverTime: 0 };
+    unsafe { TrackMouseEvent(&mut tme) }.is_ok()
+}

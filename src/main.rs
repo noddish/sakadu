@@ -628,6 +628,21 @@ pub fn resize_border(hwnd: HWND) -> i32 {
     }
 }
 
+/// 창 위 가장자리(테두리 두께 안)면 크기 조절 판정: 양쪽 끝(테두리 두 배)은 모서리. pt는 클라이언트 좌표, w는 클라이언트 너비(px)
+pub fn top_edge_hit(hwnd: HWND, pt: POINT, w: i32) -> Option<u32> {
+    let edge = resize_border(hwnd);
+    if pt.y >= edge {
+        return None;
+    }
+    Some(if pt.x < edge * 2 {
+        HTTOPLEFT
+    } else if pt.x >= w - edge * 2 {
+        HTTOPRIGHT
+    } else {
+        HTTOP
+    })
+}
+
 fn started_with_position() -> bool {
     use windows::Win32::System::Threading::{GetStartupInfoW, STARTF_USEPOSITION, STARTUPINFOW};
     let mut si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
