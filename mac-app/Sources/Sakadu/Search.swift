@@ -1124,7 +1124,9 @@ nonisolated struct SearchMeta: Sendable, Equatable {
 
     static func read(_ hit: SearchHit) -> SearchMeta {
         guard let a = try? FileManager.default.attributesOfItem(atPath: hit.path) else { return SearchMeta() }
-        return SearchMeta(modified: a[.modificationDate] as? Date, size: hit.isDir ? nil : (a[.size] as? NSNumber)?.uint64Value)
+        // 앱 같은 패키지는 색인에서 파일이지만 디스크에서는 폴더다: 폴더 자체의 크기(96 B 같은)를 보이지 않는다
+        let folder = hit.isDir || (a[.type] as? FileAttributeType) == .typeDirectory
+        return SearchMeta(modified: a[.modificationDate] as? Date, size: folder ? nil : (a[.size] as? NSNumber)?.uint64Value)
     }
 }
 
