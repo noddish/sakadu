@@ -1289,7 +1289,8 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
         // 폴더 줄 위가 아니면 줄 사이가 아니라 목록 전체(지금 폴더)에 놓는다
-        let onFolder = dropOperation == .on && (tab.listing.map { row < $0.count && $0[row].isFolder } ?? false)
+        // 목록 전체에 놓을 때 맥은 줄 번호로 -1을 준다: 목록을 읽기 전에 거른다
+        let onFolder = dropOperation == .on && row >= 0 && (tab.listing.map { row < $0.count && $0[row].isFolder } ?? false)
         guard let dest = dropFolder(onRow: onFolder ? row : nil) else { return [] }
         if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
         return self.dropOperation(info, to: dest)
