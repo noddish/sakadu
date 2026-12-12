@@ -3,7 +3,7 @@
 
 use super::glyph::*;
 use super::*;
-use crate::palette::{apca, mix};
+use crate::palette::{ink_on, mix};
 
 /// 공간 아이콘 한 변과 아이콘 사이 간격을 더한 거리
 pub const RAIL_ITEM: f32 = 32.0;
@@ -158,13 +158,6 @@ pub struct RailScene<'a> {
     pub drop: Option<usize>,
 }
 
-/// 색 면 위에 올릴 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
-fn ink_on(bg: Color) -> Color {
-    let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-    let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
-    if apca(white, bg) >= apca(black, bg) { white } else { black }
-}
-
 pub fn paint_rail(g: &impl Canvas, t: &Theme, s: &RailScene) {
     for (i, r) in &s.geom.spaces {
         paint_rail_space(g, t, s, *i, *r);
@@ -235,7 +228,7 @@ fn paint_rail_buttons(g: &impl Canvas, t: &Theme, s: &RailScene) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use crate::ui::test_canvas::Rec;
 
     /// 왼쪽 레일: top은 첫 아이콘의 위쪽, bottom은 레일의 아래 끝
     fn left(top: f32, bottom: f32, n: usize, current: usize, settings: bool) -> RailGeom {
@@ -323,34 +316,6 @@ mod tests {
         assert_eq!((RailSide::from_key(""), RailSide::from_key("middle")), (RailSide::Left, RailSide::Left));
     }
 
-    #[derive(Default)]
-    struct Rec {
-        fills: RefCell<Vec<(R, Color)>>,
-        strokes: RefCell<Vec<R>>,
-        /// 둥글지 않은 면 (칸 나누기 모양은 이것으로 그린다)
-        flats: RefCell<Vec<R>>,
-    }
-
-    impl Canvas for Rec {
-        fn fill(&self, r: R, _: Color) {
-            self.flats.borrow_mut().push(r);
-        }
-        fn fill_round(&self, r: R, _: f32, c: Color) {
-            self.fills.borrow_mut().push((r, c));
-        }
-        fn stroke_round(&self, r: R, _: f32, _: Color, _: f32) {
-            self.strokes.borrow_mut().push(r);
-        }
-        fn text(&self, _: &str, _: R, _: Font, _: Color) {}
-        fn measure(&self, _: &str, _: Font) -> f32 {
-            0.0
-        }
-        fn glyph(&self, _: u16, _: R, _: bool, _: Color) {}
-        fn glyph_font(&self, _: u16, _: R, _: Font, _: Color) {}
-        fn clip(&self, _: R) {}
-        fn unclip(&self) {}
-    }
-
     /// 지금 공간만 공간 색으로 채우고 고리를 두른다. 다른 공간은 옅은 면이다
     #[test]
     fn only_the_current_space_is_filled_with_its_color() {
@@ -361,7 +326,7 @@ mod tests {
         let m = left(10.0, 600.0, 2, 1, false);
         let g = Rec::default();
         paint_rail(&g, &t, &RailScene { geom: &m, spaces: &spaces, current: 1, hover: RailHover::None, drop: None });
-        let fills = g.fills.borrow();
+        let fills = g.rounds.borrow();
         let fill_of = |r: R| fills.iter().find(|(x, _)| *x == r).map(|(_, c)| *c).unwrap();
         assert_eq!(fill_of(m.spaces[1].1), orange);
         let other = fill_of(m.spaces[0].1);
@@ -389,7 +354,7 @@ mod tests {
             let (plain, custom, dropping) = (paint(false, None), paint(true, None), paint(true, Some(1)));
             // 기본 그림은 아이콘 자리 안에 무언가(둥근 면·선·면)를 더 그리고, 고른 그림이 있으면 그리지 않는다
             let marks = |g: &Rec| {
-                let all: Vec<R> = g.fills.borrow().iter().map(|(r, _)| *r).chain(g.strokes.borrow().iter().copied()).chain(g.flats.borrow().iter().copied()).collect();
+                let all: Vec<R> = g.rounds.borrow().iter().map(|(r, _)| *r).chain(g.strokes.borrow().iter().copied()).chain(g.flats.borrow().iter().copied()).collect();
                 all.into_iter().filter(|r| m.spaces.iter().any(|(_, item)| inside(rail_image_rect(*item), *r))).count()
             };
             assert!(marks(&plain) > 0, "the layout glyph is drawn inside the image place");
@@ -401,9 +366,9 @@ mod tests {
             // 지금 공간(0): 판이나 테두리가 그림 둘레에 있고, 일반 테마에서는 고리가 판 밖에 있다
             let around = |g: &Rec, k: usize| g.strokes.borrow().iter().filter(|r| inside(**r, m.spaces[k].1) && **r != m.spaces[k].1).count();
             if t.high_contrast {
-                assert!(custom.fills.borrow().iter().any(|(r, c)| *r == m.spaces[0].1 && *c == t.accent));
+                assert!(custom.rounds.borrow().iter().any(|(r, c)| *r == m.spaces[0].1 && *c == t.accent));
             } else {
-                assert!(custom.fills.borrow().iter().any(|(r, c)| *r == m.spaces[0].1 && *c == color));
+                assert!(custom.rounds.borrow().iter().any(|(r, c)| *r == m.spaces[0].1 && *c == color));
                 assert_eq!((around(&custom, 0), around(&custom, 1)), (1, 0), "the ring is around the current space only");
             }
             // 놓기 표시: 놓을 공간(1) 둘레에 고리가 하나 더 생긴다
@@ -422,7 +387,7 @@ mod tests {
             // 설정 단추판은 마우스를 올렸을 때만 그려진다
             let g = Rec::default();
             paint_rail(&g, &t, &RailScene { geom: &m, spaces: &spaces, current: 1, hover: RailHover::Settings, drop: None });
-            let drawn: Vec<R> = g.fills.borrow().iter().map(|(r, _)| *r).collect();
+            let drawn: Vec<R> = g.rounds.borrow().iter().map(|(r, _)| *r).collect();
             assert_eq!(drawn.len(), 5, "{side:?}: three spaces, add, settings");
             let expect = [RailHover::Space(0), RailHover::Space(1), RailHover::Space(2), RailHover::Add, RailHover::Settings];
             let (mut x, mut seen) = (m.rect.l + 0.5, [false; 5]);

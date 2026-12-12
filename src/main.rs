@@ -16,6 +16,8 @@ mod acl;
 mod service;
 mod shell;
 mod stall;
+#[cfg(test)]
+mod testutil;
 mod theme;
 mod thumbs;
 mod tray;

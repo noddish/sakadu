@@ -79,7 +79,7 @@ pub fn name_marks(q: &str, name: &str, sep: char) -> Vec<(usize, usize)> {
         }
     }
     for piece in pieces(q) {
-        let words: Vec<String> = piece.split_whitespace().filter(|w| !w.contains(sep)).map(|w| crate::hangul::compose(&w.to_lowercase()).into_owned()).collect();
+        let words: Vec<String> = piece.split_whitespace().filter(|w| !w.contains(sep)).map(crate::hangul::fold).collect();
         if words.is_empty() {
             continue;
         }
@@ -136,7 +136,7 @@ impl Merged {
 
     /// 점수가 높은 것부터(같으면 짧은 경로, 그다음 자연 정렬) limit개: (폴더 여부, 경로)
     pub fn into_sorted(mut self, limit: usize) -> Vec<(bool, String)> {
-        self.all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| crate::favorites::natural(&a.2, &b.2)));
+        self.all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| crate::natural::cmp_str(&a.2, &b.2)));
         self.all.truncate(limit);
         self.all.into_iter().map(|(_, d, p)| (d, p)).collect()
     }

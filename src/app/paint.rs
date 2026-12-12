@@ -57,16 +57,16 @@ impl App {
         let hot_x = both || matches!(self.drag, Drag::SplitX) || self.hover == Hit::SplitX;
         let hot_y = both || matches!(self.drag, Drag::SplitY) || self.hover == Hit::SplitY;
         if let (Some(r), true) = (sx, hot_x) {
-            let cx = (r.l + r.r) / 2.0;
+            let cx = r.cx();
             self.gfx.fill_round(R::new(cx - 1.5, r.t + 8.0, cx + 1.5, r.b - 8.0), 1.5, t.focus);
         }
         if let (Some(r), true) = (sy, hot_y) {
-            let cy = (r.t + r.b) / 2.0;
+            let cy = r.cy();
             self.gfx.fill_round(R::new(r.l + 8.0, cy - 1.5, r.r - 8.0, cy + 1.5), 1.5, t.focus);
         }
         let hot_side = matches!(self.drag, Drag::SideW { .. }) || self.hover == Hit::SideResize;
         if let (Some(r), true) = (self.side_resize_rect(), hot_side) {
-            let cx = (r.l + r.r) / 2.0;
+            let cx = r.cx();
             self.gfx.fill_round(R::new(cx - 1.5, r.t + 8.0, cx + 1.5, r.b - 8.0), 1.5, t.focus);
         }
         // 끄는 탭 칩은 모든 칸과 패널 위에 떠서 따라온다
@@ -249,21 +249,21 @@ impl App {
         // 세로 레일의 아이콘은 레일 안쪽 옆에(아래쪽 설정이 창 밖으로 나가지 않게), 가로 레일과 작업 줄 단추는 아래에.
         // 창 아래쪽 가까이(아래 레일, 시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
         let beside = match self.rail_side() {
-            side @ (RailSide::Left | RailSide::Right) if self.ws_view() == sakadu::ui::ws_switch::WsView::Rail && self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
+            side @ (RailSide::Left | RailSide::Right) if self.ws_view() == sakadu::ui::ws_switch::WsView::Rail && self.rail().rect.contains(b.cx(), b.cy()) => Some(side),
             _ => None,
         };
         let r = if let Some(side) = beside {
-            let cy = ((b.t + b.b) / 2.0).clamp(MARGIN + 14.0, (self.h - MARGIN - 14.0).max(MARGIN + 14.0));
+            let cy = (b.cy()).clamp(MARGIN + 14.0, (self.h - MARGIN - 14.0).max(MARGIN + 14.0));
             let l = if side == RailSide::Left { b.r + 8.0 } else { b.l - 8.0 - w };
             R::new(l, cy - 14.0, l + w, cy + 14.0)
         } else {
-            let l = ((b.l + b.r) / 2.0 - w / 2.0).clamp(MARGIN, (self.w - MARGIN - w).max(MARGIN));
+            let l = (b.cx() - w / 2.0).clamp(MARGIN, (self.w - MARGIN - w).max(MARGIN));
             if b.b + 36.0 > self.h - MARGIN { R::new(l, b.t - 36.0, l + w, b.t - 8.0) } else { R::new(l, b.b + 8.0, l + w, b.b + 36.0) }
         };
         let (bg, fg) = match () {
             _ if t.high_contrast => (t.pane, t.text),
             _ if t.dark => (Color { r: 0.24, g: 0.25, b: 0.27, a: 1.0 }, t.text),
-            _ => (t.text, Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+            _ => (t.text, Color::WHITE),
         };
         let fade = anim_progress(self.tip_at, TIP_FADE_MS);
         let pushed = fade.is_some_and(|f| {

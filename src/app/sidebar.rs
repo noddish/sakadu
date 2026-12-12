@@ -281,7 +281,7 @@ impl App {
     pub(super) fn side_list(&self) -> R {
         match self.side_panel_rect() {
             Some(r) => R::new(r.l, r.t + SIDE_HEADER_H, r.r, (r.b - SP_S).max(r.t + SIDE_HEADER_H)),
-            None => R::new(0.0, 0.0, 0.0, 0.0),
+            None => R::default(),
         }
     }
 
@@ -325,7 +325,7 @@ impl App {
     /// 화면 y가 구분선보다 위인가. 작업 공간 패널이 아니면 None
     fn side_above_divider(&self, y: f32) -> Option<bool> {
         let head = self.side_item_rect(Side::CommonHead)?;
-        Some(y < (head.t + head.b) / 2.0)
+        Some(y < head.cy())
     }
 
     /// 목록 좌표를 화면 좌표로 옮기는 양 (패널 왼쪽, 목록 위에서 스크롤만큼 뺀 것)
@@ -981,8 +981,7 @@ impl App {
         if let Some(tr) = title {
             if renaming_space {
                 let er = space_rename_box;
-                g.fill_round(er, R_ROW, t.pane);
-                g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                edit_frame(g, &t, er);
             } else if switch.is_none() {
                 g.text(&name, tr, Font::Title, t.text);
             }
@@ -1034,12 +1033,11 @@ impl App {
                     if editing_pin == Some(i) {
                         // 이름을 바꾸는 중: 입력 상자 테두리만 (글자는 입력 상자가 그린다)
                         let er = rename_box(r, r.l + LABEL_L);
-                        g.fill_round(er, R_ROW, t.pane);
-                        g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                        edit_frame(g, &t, er);
                     } else {
                         g.text(&f.name, R::new(r.l + LABEL_L, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
                         if sel_top == Some(fav_ui::TopSel::Pin(i)) {
-                            g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                            focus_ring(g, &t, r, R_ROW);
                         }
                     }
                 }
@@ -1077,7 +1075,7 @@ impl App {
                             // 이미 있는 것을 다시 넣으려 했을 때: 그 줄을 잠깐 강조
                             if flash_row == Some(row) {
                                 g.fill_round(r, R_ROW, t.accent_soft);
-                                g.stroke_round(r.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                                accent_ring(g, &t, r);
                             }
                             g.icon(icon, icon_at(r, lx - SP_S - ICON));
                             if editing != Some(row) {
@@ -1087,12 +1085,11 @@ impl App {
                     }
                     // 키보드 포커스 테두리 (이름을 바꾸는 중이면 입력 상자 테두리만)
                     if sel_row == Some(row) && editing != Some(row) {
-                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                        focus_ring(g, &t, r, R_ROW);
                     }
                     if editing == Some(row) {
                         let er = rename_box(r, lx);
-                        g.fill_round(er, R_ROW, t.pane);
-                        g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                        edit_frame(g, &t, er);
                     }
                 }
                 Side::Computer => {
@@ -1105,7 +1102,7 @@ impl App {
                     }
                     g.text("내 PC", R::new(r.l + LABEL_L, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
                     if sel_top == Some(fav_ui::TopSel::Computer) {
-                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                        focus_ring(g, &t, r, R_ROW);
                     }
                 }
                 Side::Place(i) => {
@@ -1115,14 +1112,14 @@ impl App {
                     // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 전체 용량을 모르면 막대도 없다
                     let mut name_r = r.r - SP_S;
                     if let Some(used) = drive_used(d.free, d.total) {
-                        let cy = (r.t + r.b) / 2.0;
+                        let cy = r.cy();
                         let bar = R::new(r.r - SP_S - PLACE_GAUGE_W, cy - PLACE_GAUGE_H / 2.0, r.r - SP_S, cy + PLACE_GAUGE_H / 2.0);
                         paint_gauge(g, &t, bar, used);
                         name_r = bar.l - SP_S;
                     }
                     g.text(&d.name, R::new(r.l + LABEL_L, r.t, name_r, r.b), Font::Normal, t.text);
                     if sel_top == Some(fav_ui::TopSel::Place(i)) {
-                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                        focus_ring(g, &t, r, R_ROW);
                     }
                 }
             }

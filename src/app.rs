@@ -12,7 +12,7 @@ pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, To
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time, list_dir};
 use crate::pane::*;
 use crate::shell::{self, FileOp, key_down, list_computer};
-use crate::theme::{Color, FOCUS_W, R_CTRL, R_ROW, Theme, alpha, colorref};
+use crate::theme::{Color, R_CTRL, R_ROW, Theme, alpha, colorref};
 use crate::{WM_APP_ICONS, WM_APP_LISTED, WM_APP_NOTIFY, WM_APP_SEARCH, session, util, with_app};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};

@@ -134,7 +134,7 @@ pub fn menu_height(lines: &[MenuLine]) -> f32 {
 
 /// 줄 앞 그림의 자리 (16×16, 체크 자리 다음)
 pub fn menu_icon_rect(row: R) -> R {
-    let (cx, cy) = (row.l + CHECK_W + (ICON_W - 4.0) / 2.0, (row.t + row.b) / 2.0);
+    let (cx, cy) = (row.l + CHECK_W + (ICON_W - 4.0) / 2.0, row.cy());
     R::new(cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0)
 }
 
@@ -308,7 +308,7 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
             MenuIcon::Layout(l) => draw_layout_icon(g, icon, l, dim),
             MenuIcon::View(v) => draw_view_icon(g, icon, v, dim),
             MenuIcon::Swatch(c) => {
-                let (cx, cy) = ((icon.l + icon.r) / 2.0, (icon.t + icon.b) / 2.0);
+                let (cx, cy) = (icon.cx(), icon.cy());
                 g.fill_round(R::new(cx - 6.0, cy - 6.0, cx + 6.0, cy + 6.0), 6.0, c);
             }
         }

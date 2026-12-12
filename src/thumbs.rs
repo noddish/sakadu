@@ -737,10 +737,7 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("sakadu-thumbs-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testutil::fresh_dir(&format!("thumbs-{tag}"))
     }
 
     /// SVG는 Direct2D로 그린다: 2:1 그림은 정사각형 판에 비율을 지켜 그린 뒤 빈 둘레를 잘라 2:1로

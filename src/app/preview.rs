@@ -1324,8 +1324,8 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             lines.extend(util::parent(&target.path));
             const LINE_H: f32 = 22.0;
             let total = img + 16.0 + LINE_H * lines.len() as f32;
-            let cx = (body.l + body.r) / 2.0;
-            let top = ((body.t + body.b) / 2.0 - total / 2.0).max(body.t);
+            let cx = body.cx();
+            let top = (body.cy() - total / 2.0).max(body.t);
             let ir = R::new(cx - img / 2.0, top, cx + img / 2.0, top + img);
             if !image(gfx, ir, (img * scale).round() as u32, false) {
                 gfx.icon(target.icon, R::new(cx - 16.0, top + img / 2.0 - 16.0, cx + 16.0, top + img / 2.0 + 16.0));
@@ -1337,7 +1337,7 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
         }
         // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
         Content::Info => {
-            let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
+            let (cx, cy) = (body.cx(), body.cy());
             let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
             if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
                 gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
@@ -1366,7 +1366,7 @@ fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, sour
     let px_of = |i: usize| pdf_px(v.pages[i], wpx, share);
     let key_of = |i: usize| pdf_key(source, modified, px_of(i), i);
     let request = |i: usize| Request { key: key_of(i), path: source.to_string(), px: px_of(i), only_thumb: false, page: Some(i as u32) };
-    let paper = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let paper = Color::WHITE;
     let ink = Color { r: 0.45, g: 0.46, b: 0.5, a: 1.0 };
     let mut want = Vec::new();
     let mut seen: Option<(usize, usize)> = None;

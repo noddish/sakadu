@@ -34,14 +34,7 @@ impl GroupKey {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            GroupKey::None => "없음",
-            GroupKey::Name => "이름",
-            GroupKey::Modified => "수정한 날짜",
-            GroupKey::Type => "유형",
-            GroupKey::Size => "크기",
-            GroupKey::Created => "만든 날짜",
-        }
+        self.order_key().map_or("없음", OrderKey::label)
     }
 
     /// 같은 것을 보는 정렬 기준: 그 기준으로 정렬하는 동안에는 묶음의 차례가 정렬 방향을 따른다
@@ -200,7 +193,7 @@ fn name_rank(name: &[u16]) -> u32 {
         0x30..=0x39 => NAME_DIGIT,
         0x41..=0x5A => NAME_LATIN + (c - 0x41) as u32,
         0x61..=0x7A => NAME_LATIN + (c - 0x61) as u32,
-        0xAC00..=0xD7A3 => NAME_HANGUL + INITIAL_GROUP[((c - 0xAC00) / 588) as usize],
+        0xAC00..=0xD7A3 => NAME_HANGUL + INITIAL_GROUP[crate::hangul::initial_index(c as u32)],
         0x1100..=0x1112 => NAME_HANGUL + INITIAL_GROUP[(c - 0x1100) as usize],
         // 홑 자모로 시작하는 이름 (ㄱ…ㅎ, U+3131…): 그 첫소리의 묶음에 둔다
         0x3131..=0x314E => INITIALS.iter().position(|i| *i as u32 == c as u32).map_or(NAME_REST, |i| NAME_HANGUL + i as u32),

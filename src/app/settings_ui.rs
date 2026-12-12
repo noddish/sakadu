@@ -41,7 +41,6 @@ const G_COLOR: u16 = 0xE790;
 const G_KEYBOARD: u16 = 0xE765;
 const G_HELP: u16 = 0xE897;
 const G_INFO: u16 = 0xE946;
-const G_CHEVRON_DOWN: u16 = 0xE70D;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -640,7 +639,7 @@ impl App {
             Item::Toggle { r, hit, .. } | Item::Seg { r, hit, .. } | Item::Swatch { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } if *hit == target => Some(*r),
             _ => None,
         })?;
-        let (cx, cy) = ((at.l + at.r) / 2.0, (at.t + at.b) / 2.0);
+        let (cx, cy) = (at.cx(), at.cy());
         items.iter().find_map(|item| match item {
             Item::Label { title, desc, t: name, d, body, row, .. } if row.contains(cx, cy) && !d.is_empty() => {
                 // 본문으로 늘 보이는 설명은 잘렸을 때만 말풍선으로 다 보여 준다
@@ -998,7 +997,7 @@ impl App {
                         // 끈 것: 옅은 면만으로는 바탕과 잘 구분되지 않아 테두리를 두른다
                         g.fill_round(*r, radius, alpha(t.text, if h { 0.16 } else { 0.10 }));
                         g.stroke_round(r.inset(0.5, 0.5), radius, t.faint, 1.0);
-                        knob(r.l + radius, if t.dark { t.dim } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } });
+                        knob(r.l + radius, if t.dark { t.dim } else { Color::WHITE });
                     }
                 }
                 // 칸 나누기 판과 같은 모양: 들어간 판 위에 고른 것만 흰 면
@@ -1239,7 +1238,7 @@ impl App {
     fn settings_press_focus(&mut self) -> bool {
         let Some(f) = self.settings.as_ref().and_then(|s| s.focus) else { return false };
         let Some((_, r)) = self.focus_stops().into_iter().find(|(h, _)| *h == f) else { return false };
-        let (x, y) = ((r.l + r.r) / 2.0, r.b);
+        let (x, y) = (r.cx(), r.b);
         match f {
             SetHit::Ctl(ctl, i) => {
                 if let Some(s) = &mut self.settings {
