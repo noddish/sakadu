@@ -666,14 +666,9 @@ pub fn child_toward(ancestor: &Location, current: &Location) -> Option<String> {
         Location::Computer => Some(util::segments(cur).first()?.1.clone()),
         Location::Start => None,
         Location::Dir(a) => {
-            // 한글처럼 여러 바이트인 글자 가운데를 자르지 않게 글자 경계에서만 비교한다
-            let head = cur.get(..a.len()).filter(|h| cur.len() > a.len() && util::eq_path(h, a))?;
-            let rest = &cur[head.len()..];
-            // "C:\tmp\a"는 "C:\tmp\ab"의 상위 폴더가 아니다 (구분자 바로 앞에서 끝나야 한다). 맥 경로는 '/'
+            // "C:\tmp\a"는 "C:\tmp\ab"의 상위 폴더가 아니다 (rest_under가 구분자 경계에서만 맞춘다). 맥 경로는 '/'
             let sep = if cur.starts_with('/') { '/' } else { '\\' };
-            if !a.ends_with(sep) && !rest.starts_with(sep) {
-                return None;
-            }
+            let rest = util::rest_under(cur, a, sep)?;
             rest.trim_start_matches(sep).split(sep).next().filter(|s| !s.is_empty()).map(String::from)
         }
     }

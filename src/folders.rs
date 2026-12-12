@@ -170,9 +170,7 @@ pub fn outside_disk_index(path: &str) -> bool {
 
 /// path가 root와 같거나 그 아래인가 (대소문자 무시)
 fn is_within(path: &str, root: &str) -> bool {
-    let (p, r) = (path.to_lowercase(), root.to_lowercase());
-    let r = r.trim_end_matches('\\');
-    p == r || p.starts_with(&format!("{r}\\"))
+    util::rest_under(path, root, '\\').is_some()
 }
 
 fn rel_path(root: &str, path: &str) -> String {

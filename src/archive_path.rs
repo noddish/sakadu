@@ -49,13 +49,8 @@ pub fn inside(path: &str) -> bool {
 /// 압축 파일 archive 안의 경로 path에서 압축 파일 뒤의 안쪽 경로 (맨 위면 ""). 조각은 압축 파일 안 이름처럼 '/'로 잇는다.
 /// path가 archive 자신이나 그 안이 아니면 None
 pub fn inner_path(path: &str, archive: &str) -> Option<String> {
-    // 한글처럼 여러 바이트인 글자 가운데를 자르지 않게 글자 경계에서만 비교한다
-    let head = path.get(..archive.len()).filter(|h| util::eq_path(h, archive))?;
-    let rest = &path[head.len()..];
     let sep = util::sep_of(archive);
-    if !rest.is_empty() && !rest.starts_with(sep) {
-        return None;
-    }
+    let rest = util::rest_under(path, archive, sep)?;
     Some(rest.split(sep).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/"))
 }
 

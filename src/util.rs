@@ -126,6 +126,16 @@ pub fn eq_path(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }
 
+/// path가 dir 자신이거나 그 안이면 dir 다음 부분: 같으면 "", 안이면 구분자(sep)로 시작하는 나머지. 아니면 None.
+/// 대소문자는 eq_path처럼 가리지 않는다. dir 끝의 구분자는 없는 것으로 본다 ("C:\"도 "/"도 뿌리로 맞는다).
+/// 한글처럼 여러 바이트인 글자 가운데를 자르지 않게 글자 경계에서만 비교한다
+pub fn rest_under<'a>(path: &'a str, dir: &str, sep: char) -> Option<&'a str> {
+    let d = dir.trim_end_matches(sep);
+    let head = path.get(..d.len()).filter(|h| eq_path(h, d))?;
+    let rest = &path[head.len()..];
+    (rest.is_empty() || rest.starts_with(sep)).then_some(rest)
+}
+
 /// 파일 이름에 쓸 수 없는 문자가 있으면 그 문자를 돌려준다
 pub fn invalid_name_char(name: &str) -> Option<char> {
     name.chars().find(|c| bad_name_char(*c))
@@ -516,6 +526,18 @@ mod tests {
         assert_eq!(ext_lower("Makefile"), "");
         assert_eq!(ext_lower("이름."), "");
         assert_eq!(ext_lower(".gitignore"), if cfg!(windows) { "gitignore" } else { "" });
+    }
+
+    /// 폴더 아래: 같은 경로는 "", 안은 구분자로 시작하는 나머지. 이름 중간("a"와 "ab")과 글자 가운데는 맞추지 않는다
+    #[test]
+    fn rest_under_rules() {
+        assert_eq!(rest_under("C:\\Tmp\\a", "c:\\tmp", '\\'), Some("\\a"));
+        assert_eq!(rest_under("C:\\tmp", "C:\\tmp\\", '\\'), Some(""));
+        assert_eq!(rest_under("C:\\tmp\\ab", "C:\\tmp\\a", '\\'), None);
+        assert_eq!(rest_under("C:\\tmp\\한글", "C:\\tmp\\a", '\\'), None);
+        assert_eq!(rest_under("C:\\사용자\\hong", "C:\\", '\\'), Some("\\사용자\\hong"));
+        assert_eq!(rest_under("/Users/hong", "/", '/'), Some("/Users/hong"));
+        assert_eq!(rest_under("C:\\tm", "C:\\tmp", '\\'), None);
     }
 
     /// 같은 파일: 실제 경로로 풀어 비교한다. 없는 파일은 같다고 하지 않는다

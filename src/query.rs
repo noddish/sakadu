@@ -42,7 +42,7 @@ pub fn scope_terms(dir: &str, sep: char) -> String {
 
 /// path가 dir 안에 있는가 (대소문자 무시: Windows)
 pub fn under(path: &str, dir: &str, sep: char) -> bool {
-    under_exact(&path.to_lowercase(), &dir.to_lowercase(), sep)
+    crate::util::rest_under(path, dir, sep).is_some_and(|r| !r.is_empty())
 }
 
 /// path가 dir 안에 있는가 (글자 그대로: 맥은 대소문자를 가리는 디스크에서 Work와 work가 다른 폴더다)
