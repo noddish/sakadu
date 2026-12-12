@@ -631,12 +631,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// SYSTEM으로 실행할 파일을 두는 곳. 환경 변수(ProgramFiles)가 아니라 시스템에 등록된 Program Files 폴더를 쓴다:
 /// 관리자 권한으로 띄운 설치에 바뀐 환경 변수가 넘어오면 사용자가 쓸 수 있는 폴더에서 서비스가 돌 수 있었다
 fn install_dir() -> PathBuf {
-    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-    let known = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.ok().map(|p| {
-        let s = unsafe { p.to_string() }.unwrap_or_default();
-        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const c_void)) };
-        s
-    });
+    let known = crate::shell::known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles);
     PathBuf::from(known.filter(|s| !s.is_empty()).unwrap_or_else(|| "C:\\Program Files".into())).join("Sakadu")
 }
 

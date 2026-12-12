@@ -42,10 +42,7 @@ pub fn pick_png(owner: HWND) -> Option<String> {
         dlg.SetOptions(dlg.GetOptions().ok()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
         dlg.SetTitle(w!("작업 공간 아이콘 고르기")).ok()?;
         dlg.Show(Some(owner)).ok()?;
-        let p = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const c_void));
-        s
+        display_name(&dlg.GetResult().ok()?, SIGDN_FILESYSPATH)
     }
 }
 
@@ -780,12 +777,19 @@ pub fn is_dir(path: &str) -> bool {
 }
 
 pub fn known_folder(id: &GUID) -> Option<String> {
-    unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const c_void));
-        s
-    }
+    take_pwstr(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?)
+}
+
+/// COM이 내준 글자(PWSTR)를 String으로 읽고 그 메모리를 돌려준다
+pub fn take_pwstr(p: PWSTR) -> Option<String> {
+    let s = unsafe { p.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(p.0 as *const c_void)) };
+    s
+}
+
+/// 셸 항목의 이름 (kind: 파일 경로, 부모 안에서의 이름 등)
+pub fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+    take_pwstr(unsafe { item.GetDisplayName(kind) }.ok()?)
 }
 
 // ---------- 아이콘·형식 이름 ----------
@@ -1118,11 +1122,7 @@ fn restore_found(owner: HWND, items: &[(String, String)], restored: &mut Vec<Str
                 break;
             }
             let Some(it) = one[0].take() else { break };
-            let path = it.GetDisplayName(SIGDN_FILESYSPATH).ok().and_then(|p| {
-                let s = p.to_string().ok();
-                CoTaskMemFree(Some(p.0 as *const c_void));
-                s
-            });
+            let path = display_name(&it, SIGDN_FILESYSPATH);
             let Some(p) = path.filter(|p| items.iter().any(|(b, _)| util::eq_path(b, p))) else { continue };
             seen.push(p.clone());
             let undelete = it
@@ -1275,10 +1275,7 @@ fn archive_paths(obj: &IDataObject) -> Option<Vec<String>> {
         let n = items.GetCount().ok()?;
         let mut paths = Vec::with_capacity(n as usize);
         for i in 0..n {
-            let raw = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok()?;
-            let path = raw.to_string().ok();
-            CoTaskMemFree(Some(raw.0 as *const c_void));
-            paths.push(path?);
+            paths.push(display_name(&items.GetItemAt(i).ok()?, SIGDN_DESKTOPABSOLUTEPARSING)?);
         }
         (!paths.is_empty() && paths.iter().all(|p| crate::archive::inside(p))).then_some(paths)
     }
