@@ -158,6 +158,9 @@ final class SearchController {
         if isOpen { ask() }
     }
 
+    /// 창: 날짜 꼴이 바뀌었다. 보이는 결과를 다시 그린다
+    func redraw() { if isOpen { ask() } }
+
     /// 창: 지금 칸이나 그 칸의 폴더가 바뀌었다. 좁혀 찾는 중이면 그 폴더로 다시 찾는다
     func folderChanged() {
         guard isOpen else { return }

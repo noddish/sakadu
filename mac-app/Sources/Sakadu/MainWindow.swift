@@ -834,7 +834,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     /// 설정 창이 사이드바 설정을 읽고 고치는 길
     var sideDesk: SideDesk {
-        SideDesk(get: { [weak self] in self?.store.side($0) ?? false }, set: { [weak self] in self?.setSide($0, $1) })
+        SideDesk(get: { [weak self] in self?.store.side($0) ?? false }, set: { [weak self] in self?.setSide($0, $1) },
+                 look: { [weak self] in self?.store.look($0) ?? 0 }, setLook: { [weak self] in self?.setLook($0, $1) })
     }
 
     /// 설정 창이 작업 공간을 읽고 고치는 길
@@ -955,6 +956,25 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         if which == .card { panes.cardOn = on }
         saveNow()
         onSideChange?()
+    }
+
+    /// 테마나 날짜 꼴을 바꾸고 바로 저장한다 (설정 창이 부른다)
+    func setLook(_ which: WorkspaceStore.Look, _ value: Int) {
+        guard store.setLook(which, value) else { return }
+        applyLook()
+        saveNow()
+    }
+
+    /// 세션의 테마와 날짜 꼴을 화면에 건다 (켤 때와 바꿀 때). 테마는 앱 전체(설정 창·메뉴 포함)에 건다
+    func applyLook() {
+        let theme = store.look(.theme)
+        NSApp.appearance = theme == 1 ? NSAppearance(named: .aqua) : theme == 2 ? NSAppearance(named: .darkAqua) : nil
+        let full = store.look(.dates) == 1
+        guard full != Fmt.fullDates else { return }
+        Fmt.fullDates = full
+        // 보이는 날짜를 새 꼴로 다시 그린다
+        panes.panes.forEach { $0.redrawRows() }
+        search.redraw()
     }
 
     /// 세션의 설정이 바뀌었다 (설정 창이 열려 있으면 따라온다)

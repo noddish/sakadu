@@ -449,6 +449,16 @@ final class WorkspaceStore {
         /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다 (세션의 autopreview)
         case card = 3
     }
+    /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
+    enum Look: UInt32 {
+        case theme = 0
+        case dates = 1
+    }
+    func look(_ which: Look) -> Int { Int(sakadu_workspaces_look(raw, which.rawValue)) }
+    /// 바뀌었으면 true
+    @discardableResult
+    func setLook(_ which: Look, _ value: Int) -> Bool { sakadu_workspaces_set_look(raw, which.rawValue, UInt32(max(0, value))) }
+
     func side(_ which: Side) -> Bool { sakadu_workspaces_side(raw, which.rawValue) }
     /// 바뀌었으면 true
     @discardableResult

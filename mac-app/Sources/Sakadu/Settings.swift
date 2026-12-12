@@ -30,6 +30,9 @@ struct SearchPlaces {
 struct SideDesk {
     var get: (WorkspaceStore.Side) -> Bool
     var set: (WorkspaceStore.Side, Bool) -> Void
+    /// 고르는 화면 설정: 테마, 날짜 꼴 (번호는 WorkspaceStore.Look)
+    var look: (WorkspaceStore.Look) -> Int = { _ in 0 }
+    var setLook: (WorkspaceStore.Look, Int) -> Void = { _, _ in }
 }
 
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
@@ -120,6 +123,11 @@ struct WorkspaceDesk {
     /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다
     @Published var showCard = true { didSet { if showCard != oldValue { side?.set(.card, showCard) } } }
 
+    /// 테마: 0 맥 설정을 따름, 1 밝게, 2 어둡게
+    @Published var theme = 0 { didSet { if theme != oldValue { side?.setLook(.theme, theme) } } }
+    /// 날짜 꼴: 0 "오늘 오후 2:32", 1 "2026-11-03 09:12"
+    @Published var dates = 0 { didSet { if dates != oldValue { side?.setLook(.dates, dates) } } }
+
     /// 창 쪽에서 바뀐 값을 다시 읽는다 (보기 메뉴에서 카드를 켜고 껐을 때)
     func refreshSide() {
         guard let side else { return }
@@ -190,6 +198,8 @@ struct WorkspaceDesk {
             sideReuseTab = side.get(.reuseTab)
             sideCommonFirst = side.get(.commonFirst)
             showCard = side.get(.card)
+            theme = side.look(.theme)
+            dates = side.look(.dates)
         }
         self.indexAtStartup = indexAtStartup
         self.save = save
@@ -236,6 +246,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             if !model.spaces.isEmpty { spacesSection }
+            if model.side != nil { lookSection }
             if model.side != nil { sideSection }
             if model.side != nil { cardSection }
             Section {
@@ -311,6 +322,23 @@ extension SettingsView {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// 화면: 테마와 날짜 꼴 (Windows와 같은 설정, 같은 파일)
+    var lookSection: some View {
+        Section {
+            Picker("테마", selection: $model.theme) {
+                Text("맥 설정 따르기").tag(0)
+                Text("밝게").tag(1)
+                Text("어둡게").tag(2)
+            }
+            Picker("날짜", selection: $model.dates) {
+                Text("오늘 오후 2:32").tag(0)
+                Text("2026-11-03 09:12").tag(1)
+            }
+        } header: {
+            Text("화면")
         }
     }
 

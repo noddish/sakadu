@@ -28,8 +28,18 @@ enum Fmt {
     }()
 
     /// 날짜 꼴: 오늘·어제는 시각까지 "오늘 오후 2:32" (같은 날 고친 파일을 가릴 수 있게), 올해는 "11월 2일", 그 전은 "2025. 3. 4."
+    /// 날짜를 늘 "2026-11-03 09:12" 꼴로 보인다 (설정의 날짜 꼴. 끄면 "오늘·어제" 꼴)
+    static var fullDates = false
+    private static let full: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
     static func date(_ d: Date?, now: Date = Date()) -> String {
         guard let d else { return "" }
+        if fullDates { return full.string(from: d) }
         let cal = Calendar.current
         if cal.isDate(d, inSameDayAs: now) { return "오늘 " + clock.string(from: d) }
         if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "어제 " + clock.string(from: d) }
@@ -42,6 +52,8 @@ enum Fmt {
     /// 좁은 자리의 날짜 꼴 (찾기 결과 줄): 오늘은 시각만 "오후 2:32", 어제는 "어제", 나머지는 date와 같다
     static func shortDate(_ d: Date?, now: Date = Date()) -> String {
         guard let d else { return "" }
+        // 좁은 자리라 날짜만 (시각은 이름표에 있다)
+        if fullDates { return String(full.string(from: d).prefix(10)) }
         let cal = Calendar.current
         if cal.isDate(d, inSameDayAs: now) { return clock.string(from: d) }
         if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "어제" }

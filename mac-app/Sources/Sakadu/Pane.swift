@@ -797,6 +797,12 @@ final class PaneViewController: NSViewController {
         }
     }
 
+    /// 목록의 글을 다시 그린다 (날짜 꼴이 바뀌었을 때). 고른 것과 스크롤은 그대로다
+    func redrawRows() {
+        guard !tab.stop.isIcons, table.numberOfRows > 0 else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<table.numberOfRows), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+    }
+
     /// 지금 탭에 맞춘다: 경로 입력을 연 뒤에 탭이나 폴더가 바뀌었으면 닫는다
     private func syncAddressField() {
         guard pathBar.addressing else { return }

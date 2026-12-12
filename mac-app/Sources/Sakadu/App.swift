@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.model?.refreshSpaces()
         }
         w.onSideChange = { [weak self] in self?.settings.model?.refreshSide() }
+        // 그림 찍기는 사용자의 테마를 따르지 않는다 (찍는 쪽이 밝게·어둡게를 정한다)
+        if !args.contains("--snapshot") { w.applyLook() }
         w.showWindow(nil)
         NSApp.activate()
         Snapshot.runIfAsked(window: w)
@@ -2247,6 +2249,24 @@ extension SelfTest {
         model.sideNewTab = true
         model.sideReuseTab = true
         check("설정의 사이드바: 다시 켜면 처음 값으로", w.store.side(.newTab) && w.store.side(.reuseTab) && sessionText().contains("sidenewtab=1\nreusetab=1\n"))
+        // 화면: 테마와 날짜 꼴 (세션 파일의 theme=·dates=. Windows와 같은 값)
+        let day = Date(timeIntervalSince1970: 1_793_664_720)  // 2026-11-03 무렵
+        let fullText = { () -> String in let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm"; return f.string(from: day) }()
+        check("설정의 화면: 처음은 맥 설정을 따르고 오늘·어제 꼴", model.theme == 0 && model.dates == 0 && NSApp.appearance == nil && !Fmt.fullDates && Fmt.date(Date()).hasPrefix("오늘 "))
+        model.theme = 2
+        check("설정의 화면: 어둡게를 고르면 바로 걸리고 세션 파일에 적힘", NSApp.appearance?.name == .darkAqua && sessionText().contains("theme=dark\n")
+              && w.window?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        model.theme = 1
+        check("설정의 화면: 밝게", NSApp.appearance?.name == .aqua && sessionText().contains("theme=light\n"))
+        model.dates = 1
+        check("설정의 화면: 날짜를 숫자 꼴로 바꾸면 바로 걸리고 세션 파일에 적힘", Fmt.fullDates && sessionText().contains("dates=full\n") && Fmt.date(day) == fullText
+              && Fmt.date(Date()).hasPrefix("20") && Fmt.shortDate(day) == String(fullText.prefix(10)))
+        let lookAgain = MainWindowController(persists: false)
+        check("설정의 화면: 다시 켜도 남음", lookAgain.store.look(.theme) == 1 && lookAgain.store.look(.dates) == 1)
+        lookAgain.window?.close()
+        model.theme = 0
+        model.dates = 0
+        check("설정의 화면: 처음 값으로 되돌림", NSApp.appearance == nil && !Fmt.fullDates && sessionText().contains("theme=system\n") && sessionText().contains("dates=relative\n"))
 
         // 구역 순서: 고정한 곳(이 공간의 것)과 즐겨찾기·위치 가운데 어느 쪽을 위에 둘지
         w.togglePin(nil)
