@@ -905,7 +905,7 @@ pub struct SakaduScreen(workspaces::Screen);
 /// `layout`은 sakadu_workspace_layout과 같은 번호, `active`는 지금 칸
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_screen_new(layout: u8, active: usize, show_hidden: bool) -> *mut SakaduScreen {
-    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, split: None, panes: Vec::new() })))
+    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, split: None, cols: Vec::new(), panes: Vec::new() })))
 }
 
 /// 칸 하나를 넣는다: 탭 경로 `n`개, 지금 탭, 정렬, 보기 (sakadu_workspace_pane과 같은 번호)
@@ -917,6 +917,40 @@ pub unsafe extern "C" fn sakadu_screen_pane(s: *mut SakaduScreen, tabs: *const *
     // SAFETY: 부르는 쪽이 유효한 화면과 문자열들을 넘긴다
     let (Some(s), tabs) = (unsafe { s.as_mut() }, unsafe { texts(tabs, n) }) else { return };
     s.0.panes.push(session::PaneState { tabs, active, cols: sakadu::pane::DEFAULT_COLS, sort_key, sort_desc, view });
+}
+
+/// 방금 넣은 칸의 열 너비를 넣는다 (날짜, 종류, 크기 열. 세션의 cols와 같은 차례).
+/// 넣지 않은 칸은 그 공간에 있던 너비를 그대로 둔다
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_cols(s: *mut SakaduScreen, date: f32, kind: f32, size: f32) {
+    // SAFETY: 부르는 쪽이 유효한 화면을 넘긴다
+    let Some(s) = (unsafe { s.as_mut() }) else { return };
+    let n = s.0.panes.len();
+    if n > 0 {
+        s.0.cols.resize(n, None);
+        s.0.cols[n - 1] = Some([date, kind, size]);
+    }
+}
+
+/// i번 작업 공간의 p번 칸에 적힌 열 너비를 `out`의 세 자리(날짜, 종류, 크기)에 담는다.
+/// 고친 적이 없으면(기본값 그대로면) false. 날짜 자리의 0은 '알아서'(Windows의 자동 너비)다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `out`은 null이거나 f32 셋을 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pane_cols(w: *const SakaduWorkspaces, i: usize, p: usize, out: *mut f32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(cols) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).and_then(|ws| ws.state.panes.get(p)).map(|pane| pane.cols) else { return false };
+    if out.is_null() || cols == sakadu::pane::DEFAULT_COLS {
+        return false;
+    }
+    let date = if cols[0] == sakadu::pane::DATE_AUTO { 0.0 } else { cols[0] };
+    // SAFETY: 부르는 쪽이 f32 셋을 쓸 수 있는 곳을 넘긴다
+    unsafe { std::slice::from_raw_parts_mut(out, 3) }.copy_from_slice(&[date, cols[1], cols[2]]);
+    true
 }
 
 /// 칸 사이 나눔 자리를 넣는다 (0~1의 비율: `x`는 세로 줄의 자리, `y`는 가로 줄의 자리. 나란히 세 칸이면 `y`가 둘째 세로 줄).
@@ -2357,8 +2391,13 @@ mod tests {
             sakadu_screen_pane(s, left.as_ptr(), 2, 1, 1, true, 5);
             let right = [c.as_ptr()];
             sakadu_screen_pane(s, right.as_ptr(), 1, 0, 3, false, 2);
+            // 열 너비: 둘째 칸만 넘긴다 (첫 칸은 기본값 그대로라 '고친 적 없음')
+            sakadu_screen_cols(s, 150.0, 200.0, 90.0);
             sakadu_workspaces_follow(w, s);
             sakadu_screen_free(s);
+            let mut cols = [0f32; 3];
+            assert!(!sakadu_workspace_pane_cols(w, 0, 0, cols.as_mut_ptr()) && !sakadu_workspace_pane_cols(w, 0, 9, cols.as_mut_ptr()));
+            assert!(sakadu_workspace_pane_cols(w, 0, 1, cols.as_mut_ptr()) && cols == [150.0, 200.0, 90.0]);
             assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 0)).to_str().unwrap(), "기본");
             // 최근 위치: 세션 파일이 없어도 적히고, 같은 폴더는 한 번만, 최근 것이 앞
             let recent = |w: *const SakaduWorkspaces| {

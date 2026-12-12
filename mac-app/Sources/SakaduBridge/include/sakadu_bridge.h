@@ -121,6 +121,10 @@ SakaduScreen *sakadu_screen_new(uint8_t layout, size_t active, bool show_hidden)
 void sakadu_screen_pane(SakaduScreen *s, const char *const *tabs, size_t n, size_t active, uint8_t sort_key, bool sort_desc, uint8_t view);
 // 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 넣지 않으면 있던 자리를 둔다
 void sakadu_screen_split(SakaduScreen *s, float x, float y);
+// 방금 넣은 칸의 열 너비 (날짜, 종류, 크기). 넣지 않은 칸은 있던 너비를 둔다
+void sakadu_screen_cols(SakaduScreen *s, float date, float kind, float size);
+// 그 칸에 적힌 열 너비를 out의 세 자리에 (날짜, 종류, 크기. 날짜의 0은 '알아서'). 고친 적이 없으면 false
+bool sakadu_workspace_pane_cols(const SakaduWorkspaces *w, size_t i, size_t p, float *out);
 void sakadu_screen_free(SakaduScreen *s);
 void sakadu_workspaces_follow(SakaduWorkspaces *w, const SakaduScreen *screen);  // 공간이 없으면 '기본'이 생긴다
 bool sakadu_workspaces_switch(SakaduWorkspaces *w, size_t i);                    // 먼저 follow로 지금 화면을 적어 둔다
