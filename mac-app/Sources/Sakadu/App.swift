@@ -2733,6 +2733,14 @@ extension SelfTest {
         _ = await until { pick("old.txt", in: p) }
         await wait(0.3)
         check("카드: 옛 한글 글 파일도 글로 보임", !card.isHidden && card.debugText == "한글")
+        // 이름 붙은 파이프: 열면 쓰는 쪽을 기다리며 멈춘다. 열지 않고 비워 둔다 (앱이 멈추지 않는다)
+        let pipe = (p.tab.path as NSString).appendingPathComponent("pipe.txt")
+        check("카드 글: 보통 파일이 아니면 열지 않음", mkfifo(pipe, 0o600) == 0 && CardText.read(pipe, upTo: 4096) == "")
+        if await until({ pick("pipe.txt", in: p) }) {
+            await wait(0.3)
+            check("카드: 파이프를 골라도 멈추지 않고 비워 둠", card.debugText == "")
+        }
+        try? fm.removeItem(atPath: pipe)
         _ = pick("메모.txt", in: p)
         await wait(0.3)
         p.renameSelection()

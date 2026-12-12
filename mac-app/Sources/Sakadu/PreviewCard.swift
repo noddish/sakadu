@@ -169,14 +169,20 @@ final class PreviewCardView: NSView {
         media.layer?.contents = nil
     }
 
-    /// 글의 앞부분을 고정 폭 글자로 보인다 (글이 아닌 파일이면 비워 둔다)
+    /// 글의 앞부분을 고정 폭 글자로 보인다 (글이 아닌 파일이면 비워 둔다).
+    /// 뒷줄에서 읽는다: 답이 없는 네트워크 디스크의 파일을 골라도 앱이 멈추지 않는다. 늦게 온 옛 글은 버린다
     private func showText(_ path: String) {
-        var body = ""
-        if let h = FileHandle(forReadingAtPath: path) {
-            defer { try? h.close() }
-            let data = (try? h.read(upToCount: Self.textBytes)) ?? Data()
-            body = CardText.decode(data) ?? ""
+        setText("")
+        let my = gen
+        let bytes = Self.textBytes
+        Task { [weak self] in
+            let body = await Task.detached(priority: .userInitiated) { CardText.read(path, upTo: bytes) }.value
+            guard let self, self.gen == my else { return }
+            self.setText(body)
         }
+    }
+
+    private func setText(_ body: String) {
         text.attributedStringValue = NSAttributedString(string: body, attributes: TypeStyle.mono.attrs(Pal.text, truncate: .byCharWrapping))
         text.isHidden = false
     }
@@ -219,6 +225,14 @@ nonisolated enum CardText {
     /// 보일 줄 수와 한 줄의 글자 수 (넘는 것은 보이지 않는다: 카드가 그보다 크지 않다)
     static let lines = 60
     static let lineChars = 400
+
+    /// 파일의 앞부분을 글로 읽는다. 보통 파일이 아니면(이름 붙은 파이프, 장치 …) 열지 않는다: 열기만 해도 쓰는 쪽을 기다리며 멈춘다
+    static func read(_ path: String, upTo bytes: Int) -> String {
+        var st = stat()
+        guard stat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, let h = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? h.close() }
+        return decode((try? h.read(upToCount: bytes)) ?? Data()) ?? ""
+    }
 
     /// 글이 아니면(이진 파일) nil
     static func decode(_ data: Data) -> String? {
