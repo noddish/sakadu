@@ -8,7 +8,7 @@ use super::start::{drive_used, paint_gauge};
 use super::toolbar::draw_view_icon;
 use super::*;
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time_short};
-use crate::palette::{FOCUS_W, R_CTRL, R_ROW, alpha};
+use crate::palette::{R_CTRL, R_ROW, alpha};
 use crate::pane::{OrderKey, Sort, Tab};
 
 /// 칸 안에서 마우스가 올라간 곳 (앱의 Hit을 그리기 직전에 바꿔 넘긴다)
@@ -496,19 +496,23 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         // 맨 위에 고정한 항목의 핀 (이름 오른쪽 끝, 타일은 오른쪽 위). 핀 자리만큼 이름이 줄어든다
         let pin_c = if e.selected && active { fg } else { t.dim };
         let pin_w = if e.top { ICON + SP_XS } else { 0.0 };
+        // 항목 바탕과 테두리: 고른 것·마우스가 올라간 것은 바탕, 끌어 놓을 곳이면 강조 테두리, 아니면 키보드 초점 테두리
+        let item_bg = |gfx: &G, r: R| {
+            if e.selected {
+                gfx.fill_round(r, R_ROW, if active { t.sel } else { t.sel_inactive });
+            } else if p_hover == PaneHover::Row(vi) {
+                gfx.fill_round(r, R_ROW, t.hover);
+            }
+            if s.drop_row == Some(vi) {
+                accent_ring(gfx, &t, r);
+            } else if focused {
+                focus_ring(gfx, &t, r, R_ROW);
+            }
+        };
         if grid.cell == CellKind::Icon {
             // 작은 아이콘·목록: 칸 하나에 작은 아이콘과 이름
             let cell = R::new(it.l, it.t + 1.0, it.r - SP_XS, it.b - 1.0);
-            if e.selected {
-                gfx.fill_round(cell, R_ROW, if active { t.sel } else { t.sel_inactive });
-            } else if p_hover == PaneHover::Row(vi) {
-                gfx.fill_round(cell, R_ROW, t.hover);
-            }
-            if s.drop_row == Some(vi) {
-                gfx.stroke_round(cell.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-            } else if focused {
-                gfx.stroke_round(cell.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
-            }
+            item_bg(gfx, cell);
             let iy = it.t + (ROW_H - ICON) / 2.0;
             art.icon(gfx, tab, e, R::new(it.l + ICON_ICON_L, iy, it.l + ICON_ICON_L + ICON, iy + ICON));
             if !renaming_here {
@@ -523,16 +527,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         }
         if let CellKind::Tile(thumb) = grid.cell {
             let tile = R::new(it.l + SP_XS, it.t + SP_XS, it.r - SP_XS, it.b - SP_XS);
-            if e.selected {
-                gfx.fill_round(tile, R_ROW, if active { t.sel } else { t.sel_inactive });
-            } else if p_hover == PaneHover::Row(vi) {
-                gfx.fill_round(tile, R_ROW, t.hover);
-            }
-            if s.drop_row == Some(vi) {
-                gfx.stroke_round(tile.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-            } else if focused {
-                gfx.stroke_round(tile.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
-            }
+            item_bg(gfx, tile);
             let cx = it.cx();
             let bx = R::new(cx - thumb / 2.0, it.t + SP_S, cx + thumb / 2.0, it.t + SP_S + thumb);
             let opacity = if e.is_hidden() { 0.55 } else { 1.0 };
@@ -554,16 +549,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         }
         let y = it.t;
         let row = R::new(dl.l + SP_S, y + 1.0, dl.r - LIST_R_INSET, y + ROW_H - 1.0);
-        if e.selected {
-            gfx.fill_round(row, R_ROW, if active { t.sel } else { t.sel_inactive });
-        } else if p_hover == PaneHover::Row(vi) {
-            gfx.fill_round(row, R_ROW, t.hover);
-        }
-        if s.drop_row == Some(vi) {
-            gfx.stroke_round(row.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-        } else if focused {
-            gfx.stroke_round(row.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
-        }
+        item_bg(gfx, row);
         // 고대비에서는 선택 바탕(Highlight) 위 글자를 모두 HighlightText로
         let dim = if e.selected && active && t.high_contrast { t.sel_text } else { t.dim };
         art.icon(gfx, tab, e, R::new(cols.name.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, cols.name.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
@@ -627,8 +613,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     gfx.clip(g.list);
     // 이름 상자 테두리 (글자는 입력 상자가 그린다): 넓어진 상자가 이웃 칸·열을 덮도록 맨 나중에
     if let Some(er) = s.rename_box {
-        gfx.fill_round(er, R_ROW, t.pane);
-        gfx.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+        edit_frame(gfx, &t, er);
     }
     gfx.unclip();
 

@@ -3,7 +3,7 @@
 
 use crate::draw::{Color, Font, R};
 use crate::pane::{Location, SortKey, ViewMode};
-use crate::palette::{Theme, alpha, mix};
+use crate::palette::{FOCUS_W, R_ROW, Theme, alpha, mix};
 use crate::util;
 
 pub mod commands;
@@ -883,6 +883,22 @@ pub fn crumbs(gfx: &impl Canvas, area: R, loc: &Location, root: Option<&str>) ->
         x += w + CHEV_W;
     }
     out
+}
+
+/// 키보드 초점 테두리: r 안쪽에 FOCUS_W 굵기로
+pub fn focus_ring(g: &impl Canvas, t: &Theme, r: R, radius: f32) {
+    g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), radius, t.focus, FOCUS_W);
+}
+
+/// 강조 색 테두리 (끌어 놓을 곳, 이름 고치기 상자)
+pub fn accent_ring(g: &impl Canvas, t: &Theme, r: R) {
+    g.stroke_round(r.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+}
+
+/// 이름 고치기 상자의 바탕과 테두리 (글자는 입력 상자가 그린다)
+pub fn edit_frame(g: &impl Canvas, t: &Theme, r: R) {
+    g.fill_round(r, R_ROW, t.pane);
+    accent_ring(g, t, r);
 }
 
 /// 아래로 부드럽게 번지는 그림자. 흐림 효과 대신 조금씩 내려가며 커지는 아주 옅은 둥근 사각형을 겹쳐,

@@ -981,8 +981,7 @@ impl App {
         if let Some(tr) = title {
             if renaming_space {
                 let er = space_rename_box;
-                g.fill_round(er, R_ROW, t.pane);
-                g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                edit_frame(g, &t, er);
             } else if switch.is_none() {
                 g.text(&name, tr, Font::Title, t.text);
             }
@@ -1034,12 +1033,11 @@ impl App {
                     if editing_pin == Some(i) {
                         // 이름을 바꾸는 중: 입력 상자 테두리만 (글자는 입력 상자가 그린다)
                         let er = rename_box(r, r.l + LABEL_L);
-                        g.fill_round(er, R_ROW, t.pane);
-                        g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                        edit_frame(g, &t, er);
                     } else {
                         g.text(&f.name, R::new(r.l + LABEL_L, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
                         if sel_top == Some(fav_ui::TopSel::Pin(i)) {
-                            g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                            focus_ring(g, &t, r, R_ROW);
                         }
                     }
                 }
@@ -1077,7 +1075,7 @@ impl App {
                             // 이미 있는 것을 다시 넣으려 했을 때: 그 줄을 잠깐 강조
                             if flash_row == Some(row) {
                                 g.fill_round(r, R_ROW, t.accent_soft);
-                                g.stroke_round(r.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                                accent_ring(g, &t, r);
                             }
                             g.icon(icon, icon_at(r, lx - SP_S - ICON));
                             if editing != Some(row) {
@@ -1087,12 +1085,11 @@ impl App {
                     }
                     // 키보드 포커스 테두리 (이름을 바꾸는 중이면 입력 상자 테두리만)
                     if sel_row == Some(row) && editing != Some(row) {
-                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                        focus_ring(g, &t, r, R_ROW);
                     }
                     if editing == Some(row) {
                         let er = rename_box(r, lx);
-                        g.fill_round(er, R_ROW, t.pane);
-                        g.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+                        edit_frame(g, &t, er);
                     }
                 }
                 Side::Computer => {
@@ -1105,7 +1102,7 @@ impl App {
                     }
                     g.text("내 PC", R::new(r.l + LABEL_L, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
                     if sel_top == Some(fav_ui::TopSel::Computer) {
-                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                        focus_ring(g, &t, r, R_ROW);
                     }
                 }
                 Side::Place(i) => {
@@ -1122,7 +1119,7 @@ impl App {
                     }
                     g.text(&d.name, R::new(r.l + LABEL_L, r.t, name_r, r.b), Font::Normal, t.text);
                     if sel_top == Some(fav_ui::TopSel::Place(i)) {
-                        g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
+                        focus_ring(g, &t, r, R_ROW);
                     }
                 }
             }

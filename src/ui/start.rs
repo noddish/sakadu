@@ -3,10 +3,10 @@
 //! 아이콘은 각 앱이 그린다 (StartArt). 최근 위치 목록(세션의 recent)을 고치는 규칙도 여기 있다 (명령 메뉴도 이 목록을 쓴다).
 //! 자리는 start_layout 한 곳에서 정해 그리기·누르기·키보드·스크롤이 같이 쓴다
 
-use super::{Canvas, PaneGeom, hover_fill, scroll_metrics, seg_track};
+use super::{Canvas, PaneGeom, focus_ring, hover_fill, scroll_metrics, seg_track};
 use crate::draw::{Color, Font, R};
 use crate::favorites::{Favorite, Favorites};
-use crate::palette::{FOCUS_W, R_CTRL, R_ROW, Theme, alpha};
+use crate::palette::{R_CTRL, R_ROW, Theme, alpha};
 use crate::pane::Location;
 use crate::util;
 
@@ -323,7 +323,7 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
             CARD_R
         };
         if focus == Some(i) {
-            g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), radius, t.focus, FOCUS_W);
+            focus_ring(g, t, r, radius);
         }
     }
     g.unclip();
