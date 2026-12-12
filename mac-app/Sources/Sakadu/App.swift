@@ -578,6 +578,7 @@ enum SelfTest {
             await addressChecks(w, check: check, wait: wait)
             await openTabChecks(w, check: check, wait: wait)
             await mouseChecks(w, check: check, wait: wait)
+            await thumbChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1284,6 +1285,32 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 아이콘 보기의 썸네일: 그림은 맥의 미리 보기 그림으로, 나머지는 종류 아이콘 (임시 폴더에서만)
+    static func thumbChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("thumb")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        try? demoPNG().write(to: URL(fileURLWithPath: demo + "/pic.png"))
+        FileManager.default.createFile(atPath: demo + "/memo.txt", contents: Data("x".utf8))
+        let p = w.panes.active
+        p.go(demo)
+        for _ in 0..<30 where !(p.tab.path == demo && (p.tab.listing?.count ?? 0) == 5 && !p.tab.loading) { await wait(0.1) }
+        func row(_ name: String) -> Int { p.tab.listing.flatMap { l in (0..<l.count).first { l.name(at: $0).precomposedStringWithCanonicalMapping == name } } ?? -1 }
+        let item = p.tab.listing.map { $0[row("pic.png")] }
+        check("썸네일: 그림과 PDF만 (글·폴더는 종류 아이콘)", item.map(Thumbs.wants) == true
+              && p.tab.listing.map { !Thumbs.wants($0[row("memo.txt")]) && !Thumbs.wants($0[row("문서")]) } == true)
+        let before = p.tab.stop
+        p.setStop(.iconM)
+        await wait(0.3)
+        check("썸네일: 받기 전에도 항목은 보임 (종류 아이콘으로)", p.debugIconName(row: row("pic.png")) == "pic.png")
+        for _ in 0..<40 where !p.debugIconThumb(row: row("pic.png")) { await wait(0.1) }
+        check("썸네일: 아이콘 보기에서 그림 파일은 그 그림으로", p.debugIconThumb(row: row("pic.png")))
+        check("썸네일: 글 파일과 폴더는 종류 아이콘 그대로", !p.debugIconThumb(row: row("memo.txt")) && !p.debugIconThumb(row: row("문서")))
+        check("썸네일: 받은 그림을 기억함", item.map { Thumbs.cached(Thumbs.key($0, side: ViewStop.iconM.iconSize ?? 80)) != nil } == true)
+        p.setStop(before)
+        p.go(NSHomeDirectory())
+        await wait(0.3)
     }
 
     /// 작은 마우스 조작: 탭 줄의 휠, 사이드바의 가운데 단추, 마우스 옆 단추 (실제 마우스 대신 그 동작을 부른다)

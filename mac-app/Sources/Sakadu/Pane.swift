@@ -1014,6 +1014,8 @@ final class PaneViewController: NSViewController {
         }
     }
     /// 확인용: 그 줄(항목 번호)의 아이콘 칸이 보이는 이름
+    /// 확인용: 아이콘 보기의 그 항목이 썸네일을 보이는 중인지
+    func debugIconThumb(row: Int) -> Bool { (grid.item(at: grid.indexPath(row: row)) as? IconItem)?.showsThumb == true }
     func debugIconName(row: Int) -> String? { (grid.item(at: grid.indexPath(row: row)) as? IconItem)?.debugName }
 
     /// 확인용: 그 줄의 전체 자리와 이름 칸의 자리 (머리글 띠가 있으면 칸은 띠 아래)

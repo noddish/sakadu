@@ -1,4 +1,5 @@
 import AppKit
+import QuickLookThumbnailing
 
 /// 아이콘 보기 (56·80·112·144). 칸 너비 = 아이콘 + 32, 이름은 두 줄까지.
 /// 선택: 아이콘 뒤 옅은 바탕, 이름에 선택 색 바탕 + 흰 글자 (시안 A안 .tile.sel). 다른 칸이면 회색.
@@ -173,7 +174,9 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
         let item = collectionView.makeItem(withIdentifier: IconGrid.itemID, for: indexPath)
         if let item = item as? IconItem, let g = grid, let l = g.pane?.tab.listing, g.row(indexPath) < l.count {
             let f = l[g.row(indexPath)]
-            if let g = grid { item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g, pinned: f.isTop) }
+            // 썸네일: 디스크의 그림·PDF만 (압축 파일 안은 디스크의 파일이 아니다)
+            let thumb = g.pane?.inArchive == false && Thumbs.wants(f) ? f : nil
+            item.configure(name: f.name, image: Kinds.icon(f), size: g.iconSize, grid: g, pinned: f.isTop, thumb: thumb)
         }
         return item
     }
@@ -258,6 +261,44 @@ final class IconGroupHead: NSView, NSCollectionViewElement {
     }
 }
 
+/// 아이콘 보기의 썸네일: 그림과 PDF 첫 쪽을 맥의 미리 보기 그림(QLThumbnailGenerator, 맥에 들어 있다)으로 받는다.
+/// 받기 전에는 종류 아이콘을 보이고, 받은 그림은 앱이 켜 있는 동안 기억한다 (파일이 바뀌면 다시 받는다)
+enum Thumbs {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 600
+        return c
+    }()
+
+    /// 썸네일을 보일 파일인지: 미리 보기 카드가 그림·쪽으로 보이는 것과 같다 (글은 종류 아이콘 그대로)
+    static func wants(_ f: FileItem) -> Bool {
+        guard !f.isDir, let kind = CardRule.kind(ext: f.ext) else { return false }
+        return kind == .image || kind == .page
+    }
+
+    /// 같은 파일(경로·수정한 때·크기)의 같은 크기 그림이면 같은 열쇠
+    static func key(_ f: FileItem, side: CGFloat) -> String {
+        "\(f.path)|\(f.modified?.timeIntervalSince1970 ?? 0)|\(f.size)|\(Int(side))"
+    }
+
+    static func cached(_ key: String) -> NSImage? { cache.object(forKey: key as NSString) }
+
+    /// 그림을 받아 기억하고 돌려준다 (화면 줄에서). 받지 못하면 nil
+    static func load(_ f: FileItem, side: CGFloat, scale: CGFloat, done: @escaping @MainActor (NSImage?) -> Void) {
+        let key = key(f, side: side)
+        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: f.path), size: CGSize(width: side, height: side), scale: scale, representationTypes: .thumbnail)
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
+            let image = rep?.cgImage
+            Task { @MainActor in
+                guard let image else { return done(nil) }
+                let made = NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale))
+                cache.setObject(made, forKey: key as NSString)
+                done(made)
+            }
+        }
+    }
+}
+
 final class IconItem: NSCollectionViewItem {
     private let icon = NSImageView()
     private let iconBack = NSView()
@@ -286,16 +327,42 @@ final class IconItem: NSCollectionViewItem {
         view = v
     }
 
-    func configure(name text: String, image: NSImage, size: CGFloat, grid: IconGrid, pinned: Bool = false) {
+    /// 지금 보이는 파일의 썸네일 열쇠 (늦게 온 다른 파일의 그림을 넣지 않는다)와, 썸네일이 보이는 중인지
+    private var thumbKey: String?
+    private(set) var showsThumb = false
+
+    func configure(name text: String, image: NSImage, size: CGFloat, grid: IconGrid, pinned: Bool = false, thumb: FileItem? = nil) {
+        showThumb(thumb, size: size, scale: grid.window?.backingScaleFactor ?? 2, fallback: image)
         self.text = text
         self.pinned = pinned
         pin.isHidden = !pinned
         pin.image = pinned ? PinMark.image(Pal.dim, size: FileCell.pinSize) : nil
         self.size = size
         self.grid = grid
-        icon.image = image
         restyle()
         view.needsLayout = true
+    }
+
+    private func showThumb(_ f: FileItem?, size: CGFloat, scale: CGFloat, fallback: NSImage) {
+        showsThumb = false
+        guard let f else {
+            thumbKey = nil
+            icon.image = fallback
+            return
+        }
+        let key = Thumbs.key(f, side: size)
+        thumbKey = key
+        if let have = Thumbs.cached(key) {
+            icon.image = have
+            showsThumb = true
+            return
+        }
+        icon.image = fallback
+        Thumbs.load(f, side: size, scale: scale) { [weak self] image in
+            guard let self, self.thumbKey == key, let image else { return }
+            self.icon.image = image
+            self.showsThumb = true
+        }
     }
 
     override var isSelected: Bool { didSet { restyle() } }
