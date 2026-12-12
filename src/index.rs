@@ -306,7 +306,7 @@ impl Query {
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
         for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = if posix { crate::hangul::compose(&w.to_lowercase()).into_owned() } else { w.to_lowercase().replace('/', "\\") };
+            let w = if posix { crate::hangul::fold(w) } else { w.to_lowercase().replace('/', "\\") };
             if w.contains(sep) {
                 path_terms.push(w);
             } else {

@@ -75,7 +75,7 @@ pub fn chosung(s: &str) -> String {
     const CHO: [char; 19] = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
     s.chars()
         .map(|c| match c as u32 {
-            0xAC00..=0xD7A3 => CHO[((c as u32 - 0xAC00) / 588) as usize],
+            0xAC00..=0xD7A3 => CHO[crate::hangul::initial_index(c as u32)],
             _ => c.to_ascii_lowercase(),
         })
         .collect()
@@ -103,13 +103,13 @@ pub fn score(name: &str, q: &str) -> Option<u8> {
 /// 친 글자 그대로 이름을 맞춘다 (새 맥 앱: 줄은 화면 쪽이 모으고 맞추기만 여기서 한다).
 /// 검색어 손질은 cmd_items와 같다: 앞뒤 공백을 떼고, 한글은 합친 꼴로, 소문자로
 pub fn score_typed(name: &str, typed: &str) -> Option<u8> {
-    score(name, &crate::hangul::compose(typed.trim()).to_lowercase())
+    score(name, &crate::hangul::fold(typed.trim()))
 }
 
 /// 이름에서 친 글자에 맞은 곳 (글자 번호로: 시작, 개수). score_typed와 같은 차례로 본다: 앞부분·가운데는 그 글자들,
 /// 초성으로 맞았으면 초성이 맞은 글자들. 맞지 않거나 친 글자가 비면 None. 이름은 합친 꼴(NFC)로 넘긴다: 번호가 그 글자들의 것이다
 pub fn match_span(name: &str, typed: &str) -> Option<(usize, usize)> {
-    let q: Vec<char> = crate::hangul::compose(typed.trim()).to_lowercase().chars().collect();
+    let q: Vec<char> = crate::hangul::fold(typed.trim()).chars().collect();
     if q.is_empty() {
         return None;
     }
@@ -155,7 +155,7 @@ pub struct CmdSource<'a> {
 /// 친 글자가 있으면 이름(또는 초성)이 맞는 것만, 같은 묶음 안에서는 앞부분이 맞는 것부터
 pub fn cmd_items(src: &CmdSource, text: &str) -> Vec<CmdItem> {
     let raw = text.trim();
-    let q = crate::hangul::compose(raw).to_lowercase();
+    let q = crate::hangul::fold(raw);
     let mut out: Vec<(u8, u8, CmdItem)> = Vec::new();
     if looks_like_path(raw) {
         out.push((0, 0, CmdItem::GoPath(raw.to_string())));

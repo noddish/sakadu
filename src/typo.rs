@@ -176,15 +176,7 @@ pub fn middle_ellipsis<'a>(name: &'a str, max_w: f32, measure: impl Fn(&str) -> 
 
     if ts >= MIN_HEAD && measure(&with_tail(MIN_HEAD)) <= max_w {
         // lo는 들어가는 것이 확인된 앞부분 길이
-        let (mut lo, mut hi) = (MIN_HEAD, ts);
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if measure(&with_tail(mid)) <= max_w {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
+        let lo = last_fitting(MIN_HEAD, ts, |k| measure(&with_tail(k)) <= max_w);
         return Cow::Owned(with_tail(lo));
     }
     Cow::Owned(end_ellipsis(name, &g, max_w, &measure))
@@ -195,16 +187,20 @@ fn end_ellipsis(name: &str, g: &[(usize, &str)], max_w: f32, measure: &impl Fn(&
     let n = g.len();
     let byte = |k: usize| if k >= n { name.len() } else { g[k].0 };
     let cand = |k: usize| format!("{}{}", name[..byte(k)].trim_end(), ELLIPSIS);
-    let (mut lo, mut hi) = (0usize, n);
+    cand(last_fitting(0, n, |k| measure(&cand(k)) <= max_w))
+}
+
+/// lo..=hi에서 fits가 참인 가장 큰 값, 하나도 없으면 lo (커질수록 참에서 거짓으로만 바뀐다고 본다)
+fn last_fitting(mut lo: usize, mut hi: usize, fits: impl Fn(usize) -> bool) -> usize {
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if measure(&cand(mid)) <= max_w {
+        if fits(mid) {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    cand(lo)
+    lo
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -400,19 +396,7 @@ mod tests {
     fn nfd_hangul_never_splits_syllables() {
         // '가나다라마바사아자차카타파하' 를 자모로 푼 NFD + 확장자
         let syll = "가나다라마바사아자차카타파하";
-        let nfd: String = syll
-            .chars()
-            .flat_map(|c| {
-                let s = c as u32 - 0xAC00;
-                let (l, v, t) = (s / 588, (s % 588) / 28, s % 28);
-                let mut v2 = vec![char::from_u32(0x1100 + l).unwrap(), char::from_u32(0x1161 + v).unwrap()];
-                if t > 0 {
-                    v2.push(char::from_u32(0x11A7 + t).unwrap());
-                }
-                v2
-            })
-            .collect::<String>()
-            + ".txt";
+        let nfd = crate::hangul::decompose(syll) + ".txt";
         let out = middle_ellipsis(&nfd, 9.0, w);
         for g in out.graphemes(true) {
             let c = g.chars().next().unwrap() as u32;

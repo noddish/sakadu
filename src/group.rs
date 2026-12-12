@@ -200,7 +200,7 @@ fn name_rank(name: &[u16]) -> u32 {
         0x30..=0x39 => NAME_DIGIT,
         0x41..=0x5A => NAME_LATIN + (c - 0x41) as u32,
         0x61..=0x7A => NAME_LATIN + (c - 0x61) as u32,
-        0xAC00..=0xD7A3 => NAME_HANGUL + INITIAL_GROUP[((c - 0xAC00) / 588) as usize],
+        0xAC00..=0xD7A3 => NAME_HANGUL + INITIAL_GROUP[crate::hangul::initial_index(c as u32)],
         0x1100..=0x1112 => NAME_HANGUL + INITIAL_GROUP[(c - 0x1100) as usize],
         // 홑 자모로 시작하는 이름 (ㄱ…ㅎ, U+3131…): 그 첫소리의 묶음에 둔다
         0x3131..=0x314E => INITIALS.iter().position(|i| *i as u32 == c as u32).map_or(NAME_REST, |i| NAME_HANGUL + i as u32),

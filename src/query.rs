@@ -79,7 +79,7 @@ pub fn name_marks(q: &str, name: &str, sep: char) -> Vec<(usize, usize)> {
         }
     }
     for piece in pieces(q) {
-        let words: Vec<String> = piece.split_whitespace().filter(|w| !w.contains(sep)).map(|w| crate::hangul::compose(&w.to_lowercase()).into_owned()).collect();
+        let words: Vec<String> = piece.split_whitespace().filter(|w| !w.contains(sep)).map(crate::hangul::fold).collect();
         if words.is_empty() {
             continue;
         }
