@@ -2253,6 +2253,17 @@ pub unsafe extern "C" fn sakadu_desk_paste(d: *const SakaduDesk, dir: *const c_c
     unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), how))) }
 }
 
+/// 끌어다 놓아 옮기기: n개 항목(전체 경로, 번호. 모르면 0)을 dir로 옮기되, 다른 디스크의 것은 복사만 한다 (원본은 그대로 둔다)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `paths`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_drop(d: *const SakaduDesk, dir: *const c_char, paths: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    use sakadu::jobs::desk::Paste;
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), Paste::Drop))) }
+}
+
 /// dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로)
 ///
 /// # Safety

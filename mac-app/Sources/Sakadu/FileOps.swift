@@ -103,6 +103,13 @@ nonisolated final class FileDesk: @unchecked Sendable {
         run({ d in Self.withCStrings(paths) { sakadu_desk_paste(d, dir, $0, ids, paths.count, move) } }, done: done)
     }
 
+    /// 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다)
+    @MainActor @discardableResult
+    func drop(into dir: String, paths: [String], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
+        let ids = paths.map { _ in UInt64(0) }
+        return run({ d in Self.withCStrings(paths) { sakadu_desk_drop(d, dir, $0, ids, paths.count) } }, done: done)
+    }
+
     /// dir 안의 항목들을 그 폴더에 복제한다 (번호를 붙인 이름으로)
     @MainActor @discardableResult
     func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
@@ -746,7 +753,10 @@ extension PaneViewController {
 
     func drop(paths: [String], to dest: String, move: Bool) {
         endRename()
-        watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in
+        // 옮기기는 끌어다 놓기의 길로: 여러 디스크의 것을 함께 끌어 왔으면 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다)
+        watch(move ? "옮기는 중" : "복사하는 중") {
+            move ? FileDesk.shared.drop(into: dest, paths: paths, done: $0) : FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: false, done: $0)
+        } then: { [weak self] o in
             guard let self else { return }
             // 폴더 줄 위에 놓았으면 보고 있는 폴더는 그대로다: 알리기만 하고 다시 읽는다
             if dest == self.tab.path {

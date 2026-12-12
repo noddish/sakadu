@@ -67,6 +67,9 @@ impl Progress {
 pub enum Paste {
     Copy,
     Move,
+    /// 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고, 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다).
+    /// 여러 디스크의 것을 한 번에 끌어 왔을 때도 하나씩 그렇게 한다
+    Drop,
 }
 
 /// 한 일의 결과: 화면이 할 것
@@ -330,6 +333,7 @@ impl Desk {
             let job = match how {
                 Paste::Copy => Job::Copy { src: src.clone(), dir: dir.to_string(), file_id },
                 Paste::Move => Job::Move { src: src.clone(), dir: dir.to_string(), file_id, or_copy: false },
+                Paste::Drop => Job::Move { src: src.clone(), dir: dir.to_string(), file_id, or_copy: true },
             };
             let result = run(&job);
             if matches!(result, Ok(Done::Copied { .. } | Done::Moved { .. } | Done::Crossed { .. })) {
@@ -636,6 +640,50 @@ mod tests {
         d.new_folder(&dir);
         assert!(!d.can_redo() && d.redo_name().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 끌어다 놓기: 같은 디스크의 것은 옮기고, 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다).
+    /// 한 번에 끌어 온 것에 두 디스크의 것이 섞여 있어도 하나씩 그렇게 하고, 함께 되돌린다.
+    /// 다른 디스크 쪽은 그 폴더를 CI가 알려 줄 때만 본다 (SAKADU_TEST_OTHER_VOLUME)
+    #[test]
+    fn dropping_moves_within_a_volume_and_only_copies_across() {
+        use std::os::unix::fs::MetadataExt;
+        let (dir, to) = (temp("drop-from"), temp("drop-to"));
+        let near = util::join(&dir, "가까이.txt");
+        std::fs::write(&near, b"near").unwrap();
+        let mut d = Desk::new();
+        let far_dir = crate::jobs::testing::other_volume().map(|o| util::join(&o, &format!("sakadu-desk-drop-{}", std::process::id())));
+        let far_dir = far_dir.filter(|f| {
+            let _ = std::fs::remove_dir_all(f);
+            std::fs::create_dir_all(f).unwrap();
+            std::fs::metadata(f).unwrap().dev() != std::fs::metadata(&to).unwrap().dev()
+        });
+        let Some(far_dir) = far_dir else {
+            // 디스크가 하나뿐: 옮기기만 본다
+            assert_eq!(d.paste(&to, vec![(near.clone(), 0)], Paste::Drop).note.as_deref(), Some("1개를 옮겼어요"));
+            assert!(!exists(&near) && exists(&util::join(&to, "가까이.txt")));
+            d.undo();
+            assert!(exists(&near));
+            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&to).unwrap();
+            return;
+        };
+        let far = util::join(&far_dir, "멀리.txt");
+        std::fs::write(&far, b"far").unwrap();
+        let far_id = id(&far);
+        // 같은 디스크의 것이 먼저여도 다른 디스크의 원본은 그대로 남는다
+        let out = d.paste(&to, vec![(near.clone(), 0), (far.clone(), 0)], Paste::Drop);
+        assert_eq!((out.note.as_deref(), out.failed), (Some("1개를 옮기고 1개를 복사했어요"), false));
+        assert!(!exists(&near) && exists(&util::join(&to, "가까이.txt")));
+        assert_eq!((id(&far), std::fs::read(&far).unwrap(), std::fs::read(util::join(&to, "멀리.txt")).unwrap()), (far_id, b"far".to_vec(), b"far".to_vec()), "원본은 제자리에 그대로");
+        // 함께 되돌린다: 옮긴 것은 돌아오고 복사본은 치운다. 다시 해도 원본은 남는다
+        assert!(!d.undo().failed);
+        assert!(exists(&near) && exists(&far) && !exists(&util::join(&to, "멀리.txt")) && !exists(&util::join(&to, "가까이.txt")));
+        assert!(!d.redo().failed);
+        assert!(!exists(&near) && exists(&far) && id(&far) == far_id && exists(&util::join(&to, "멀리.txt")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
+        std::fs::remove_dir_all(&far_dir).unwrap();
     }
 
     /// 되돌린 뒤 그 이름을 다른 항목이 차지하면: 다시 한 일은 다른 이름으로 생기고, 그 위에 쌓인 다시 실행은 버린다
