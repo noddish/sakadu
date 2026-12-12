@@ -95,7 +95,8 @@ pub fn reason(e: &io::Error) -> String {
         K::ReadOnlyFilesystem => "읽기 전용 디스크예요".to_string(),
         K::StorageFull => "디스크에 남은 자리가 없어요".to_string(),
         K::InvalidFilename => "쓸 수 없는 이름이에요".to_string(),
-        _ => e.to_string(),
+        // 나머지는 앱 전체의 오류 문장으로 (운영 체제의 원문을 그대로 보이지 않는다)
+        _ => crate::errtext::io(e),
     }
 }
 
@@ -417,6 +418,13 @@ mod tests {
         assert_eq!(reason(&io::Error::from(io::ErrorKind::PermissionDenied)), "권한이 없어요");
         assert_eq!(reason(&io::Error::from(io::ErrorKind::AlreadyExists)), "같은 이름이 이미 있어요");
         assert!(!reason(&io::Error::other("이상한 오류")).is_empty());
+    }
+
+    /// 파일 작업만의 말("항목")은 두고, 모르는 오류는 운영 체제 원문 대신 앱 전체의 말로
+    #[test]
+    fn unknown_reasons_use_common_text() {
+        assert_eq!(reason(&io::Error::from(io::ErrorKind::NotFound)), "항목을 찾을 수 없어요");
+        assert_eq!(reason(&io::Error::other("disk exploded")), "문제가 생겼어요");
     }
 
     /// 되돌리기 기록: 나중 것부터 나오고, 100개를 넘으면 가장 오래된 것을 잊는다

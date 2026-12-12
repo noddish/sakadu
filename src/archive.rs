@@ -23,7 +23,7 @@ pub fn enterable(path: &str) -> bool {
 }
 
 fn message(e: windows::core::Error) -> String {
-    sakadu::errtext::hresult(e.code().0)
+    sakadu::errtext::win(&e)
 }
 
 /// 셸이 이 파일을 폴더로 열 수 있는지 (그 형식을 읽는 압축 폴더가 이 PC에 있는지). 파일 내용은 읽지 않는다

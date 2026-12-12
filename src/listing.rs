@@ -232,7 +232,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
         Err(e) => {
             LAST_LIST_ERROR.set(e.code().0 as u32 & 0xFFFF);
-            return Err(crate::errtext::hresult(e.code().0));
+            return Err(crate::errtext::win(&e));
         }
     };
     let mut out = Vec::with_capacity(128);
@@ -250,7 +250,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
     // 끝까지 읽은 것과 도중에 끊긴 것(NAS 연결이 끊김 등)을 가른다: 끊긴 목록을 다 읽은 것으로 보이고 기억해 두지 않게
     if ended.code() != ERROR_NO_MORE_FILES.to_hresult() {
         LAST_LIST_ERROR.set(ended.code().0 as u32 & 0xFFFF);
-        return Err(crate::errtext::hresult(ended.code().0));
+        return Err(crate::errtext::win(&ended));
     }
     Ok(out)
 }

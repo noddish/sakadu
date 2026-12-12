@@ -32,6 +32,12 @@ pub fn hresult(hr: i32) -> String {
     if hr >> 16 == 0x8007 { win32(hr & 0xFFFF) } else { format!("문제가 생겼어요 (오류 {hr:#010x})") }
 }
 
+/// Windows API 오류의 까닭 (HRESULT로)
+#[cfg(windows)]
+pub fn win(e: &windows::core::Error) -> String {
+    hresult(e.code().0)
+}
+
 /// 파일을 읽고 쓰다 난 오류의 까닭
 pub fn io(e: &std::io::Error) -> String {
     #[cfg(windows)]

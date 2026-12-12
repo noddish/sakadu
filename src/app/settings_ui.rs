@@ -795,7 +795,7 @@ impl App {
                 let Some(path) = self.settings.as_ref().and_then(|s| s.candidates.get(i).cloned()) else { return };
                 let msg = match self.folders.add(&path) {
                     Ok(()) => format!("검색에 넣었어요: {path}"),
-                    Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
+                    Err(e) => crate::folders::save_failed(&e),
                 };
                 self.refresh_settings();
                 self.settings_note(msg);
