@@ -354,10 +354,19 @@ fn pipe_sddl() -> String {
     format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{IU_PIPE_ACCESS:#x};;;IU)")
 }
 
-fn pipe_security() -> Option<SECURITY_ATTRIBUTES> {
+/// 통로의 보안 속성. 보안 설명자는 시스템이 LocalAlloc으로 받아 준 메모리라 다 쓰면 LocalFree로 돌려준다
+struct PipeSecurity(SECURITY_ATTRIBUTES);
+
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.lpSecurityDescriptor))) };
+    }
+}
+
+fn pipe_security() -> Option<PipeSecurity> {
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(pipe_sddl()), 1, &mut sd, None).ok()? };
-    Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() })
+    Some(PipeSecurity(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() }))
 }
 
 /// 한 앱이 통로를 붙잡아 다른 앱(다른 사용자 포함)의 검색을 막지 못하게 하는 시간 한도
@@ -458,7 +467,7 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
                         4 << 20,
                         64 * 1024,
                         0,
-                        sa.as_ref().map(|s| s as *const _),
+                        sa.as_ref().map(|s| &s.0 as *const _),
                     )
                 };
                 if h.is_invalid() {
@@ -957,10 +966,10 @@ mod tests {
         let sa = pipe_security().expect("security descriptor");
         let h = HSTRING::from(name.as_str());
         let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa)) };
+        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa.0)) };
         assert!(!server.is_invalid());
         // 남이 이미 잡은 이름에는 첫 인스턴스를 만들 수 없다 (서비스가 가짜 통로에 끼지 않음)
-        let squat = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa)) };
+        let squat = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa.0)) };
         assert!(squat.is_invalid());
         let server = PipeHandle(server);
         let raw = server.0.0 as usize;
@@ -988,9 +997,9 @@ mod tests {
         let sa = pipe_security().expect("security descriptor");
         let h = HSTRING::from(name.as_str());
         let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, 1, 4096, 4096, 0, Some(&sa)) };
+        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, 1, 4096, 4096, 0, Some(&sa.0)) };
         assert!(!server.is_invalid());
-        let extra = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX, mode, 1, 4096, 4096, 0, Some(&sa)) };
+        let extra = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX, mode, 1, 4096, 4096, 0, Some(&sa.0)) };
         assert!(extra.is_invalid(), "a second instance must not be possible");
         let server = PipeHandle(server);
         let raw = server.0.0 as usize;
