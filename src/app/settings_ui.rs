@@ -1296,12 +1296,7 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::Service => {
             // 서비스 설치·제거는 관리자 권한이 필요하므로 UAC를 거쳐 따로 실행한다
             let installed = crate::service::is_installed();
-            if let Ok(exe) = std::env::current_exe() {
-                let arg = if installed { w!("--uninstall-service") } else { w!("--install-service") };
-                unsafe {
-                    windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(exe.as_os_str()), arg, PCWSTR::null(), SW_SHOWNORMAL);
-                }
-            }
+            crate::service::run_elevated(hwnd, installed);
         }
         Ctl::FolderRemove => {
             let Some((folders, path)) = with_app(|a| a.folders.list().get(index).map(|(p, _)| (a.folders.clone(), p.clone()))).flatten() else { return };

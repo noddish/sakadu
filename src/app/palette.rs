@@ -1154,11 +1154,7 @@ pub(super) struct PalMeta {
 
 //// 관리자 권한(UAC)으로 같은 실행 파일을 설치 모드로 띄운다 (App 빌림 밖에서)
 pub(super) fn install_service(hwnd: HWND) {
-    if let Ok(me) = std::env::current_exe() {
-        unsafe {
-            windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), w!("--install-service"), PCWSTR::null(), SW_SHOWNORMAL);
-        }
-    }
+    crate::service::run_elevated(hwnd, false);
 }
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)
