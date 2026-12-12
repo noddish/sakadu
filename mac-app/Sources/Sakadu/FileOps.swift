@@ -647,9 +647,34 @@ extension PaneViewController {
             if deferred { reload() }
             return
         }
-        FileDesk.shared.rename(in: ed.dir, from: ed.item.name, to: name, fileID: ed.item.fileID, showHidden: showHidden) { [weak self] o in
-            self?.apply(o, in: ed.dir)
+        let rename = { [weak self] in
+            guard let self else { return }
+            FileDesk.shared.rename(in: ed.dir, from: ed.item.name, to: name, fileID: ed.item.fileID, showHidden: self.showHidden) { [weak self] o in
+                self?.apply(o, in: ed.dir)
+            }
         }
+        // 파일의 확장자를 바꾸거나 지우면 한 번 묻는다 (Windows와 같다). 아니요면 친 이름 그대로 이름 칸을 다시 연다.
+        // 이름 칸이 닫히는 도중이라 한 박자 뒤에 묻는다
+        let ext = { (s: String) in (s as NSString).pathExtension.lowercased() }
+        guard !ed.item.isDir, !inArchive, ext(ed.item.name) != ext(name) else { return rename() }
+        DispatchQueue.main.async { [weak self] in
+            if Self.confirmExtension(ed.item.name, name) { return rename() }
+            guard let self, self.tab.path == ed.dir, self.renaming == nil else { return }
+            self.beginRename(named: ed.item.name)
+            self.renaming?.field.stringValue = name
+            if deferred { self.reloadAfterRename = true }
+        }
+    }
+
+    /// 확장자를 바꿀지 묻는다 (바꾸기 전 이름, 친 이름). 시험은 바꿔 끼운다
+    static var confirmExtension: (String, String) -> Bool = { old, new in
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "확장자를 바꿀까요?"
+        a.informativeText = "확장자를 바꾸면 파일을 열지 못할 수도 있어요.\n‘\(old)’ → ‘\(new)’"
+        a.addButton(withTitle: "바꾸기")
+        a.addButton(withTitle: "취소")
+        return a.runModal() == .alertFirstButtonReturn
     }
 
     // ── 끌어 놓기 ──

@@ -366,6 +366,9 @@ enum SelfTest {
         // 파일 작업 시험은 가짜 휴지통과 따로 둔 클립보드만 쓴다 (임시 폴더 밖을 건드리려 하면 멈춘다)
         FileDesk.testing()
         FileClipboard.board = NSPasteboard(name: .init("io.github.noddish.sakadu.selftest"))
+        // 확인 창은 시험 동안 띄우지 않는다 (맥이 잠겨 있으면 답할 수 없다). 묻는 시험은 그때만 가짜 답을 끼운다
+        PaneViewController.confirmExtension = { _, _ in true }
+        PaneViewController.confirmOpenMany = { _ in true }
         Task { @MainActor in
             var failed = 0
             func check(_ name: String, _ ok: Bool) {
@@ -579,6 +582,7 @@ enum SelfTest {
             await openTabChecks(w, check: check, wait: wait)
             await mouseChecks(w, check: check, wait: wait)
             await thumbChecks(w, check: check, wait: wait)
+            await confirmChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1285,6 +1289,91 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 묻고 하는 것: 확장자를 바꾸는 이름 바꾸기, 파일을 많이 열기 (임시 폴더에서만. 확인 창은 가짜 답으로)
+    static func confirmChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("confirm")
+        let many = demo + "/many"
+        defer {
+            try? FileManager.default.removeItem(atPath: demo)
+            try? FileManager.default.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-fake-trash-\(getpid())"))
+        }
+        let fm = FileManager.default
+        fm.createFile(atPath: demo + "/note.txt", contents: Data("x".utf8))
+        try? fm.createDirectory(atPath: many, withIntermediateDirectories: true)
+        for i in 1...16 { fm.createFile(atPath: many + "/f\(i).txt", contents: Data("x".utf8)) }
+        let p = w.panes.active
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func arrive(_ path: String, _ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if p.tab.path == path && p.tab.listing != nil && !p.tab.loading && FileDesk.shared.busy == 0 && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        let keepExt = PaneViewController.confirmExtension, keepMany = PaneViewController.confirmOpenMany, keepOpen = PaneViewController.openFiles
+        defer {
+            PaneViewController.confirmExtension = keepExt
+            PaneViewController.confirmOpenMany = keepMany
+            PaneViewController.openFiles = keepOpen
+        }
+        p.go(demo)
+        _ = await arrive(demo)
+
+        // 확장자를 바꾸면 묻는다
+        var asked: [[String]] = []
+        var answer = false
+        PaneViewController.confirmExtension = { asked.append([$0, $1]); return answer }
+        _ = pick("note.txt", in: p)
+        p.renameSelection()
+        p.renaming?.end("note.md")
+        await wait(0.3)
+        check("확장자 경고: 확장자를 바꾸면 묻는다 (바꾸기 전 이름, 친 이름)", asked == [["note.txt", "note.md"]])
+        check("확장자 경고: 아니요면 바꾸지 않고 친 이름 그대로 이름 칸을 다시 엶", names().contains("note.txt") && !names().contains("note.md") && p.renaming?.field.stringValue == "note.md")
+        answer = true
+        p.renaming?.end("note.md")
+        let renamed = await arrive(demo) { names().contains("note.md") }
+        check("확장자 경고: 예면 바꿈", renamed && asked.count == 2 && !names().contains("note.txt"))
+        _ = pick("note.md", in: p)
+        p.renameSelection()
+        p.renaming?.end("memo.md")
+        let same = await arrive(demo) { names().contains("memo.md") }
+        check("확장자 경고: 확장자가 그대로면 묻지 않음", same && asked.count == 2)
+        _ = pick("memo.md", in: p)
+        p.renameSelection()
+        p.renaming?.end("memo.MD")
+        _ = await arrive(demo) { names().contains("memo.MD") }
+        check("확장자 경고: 대소문자만 바꾸면 묻지 않음", asked.count == 2)
+        _ = pick("문서", in: p)
+        p.renameSelection()
+        p.renaming?.end("문서.v2")
+        let folder = await arrive(demo) { names().contains("문서.v2") }
+        check("확장자 경고: 폴더 이름은 묻지 않음", folder && asked.count == 2)
+
+        // 파일을 15개 넘게 열면 묻는다
+        var opened: [URL] = []
+        var counts: [Int] = []
+        var open = false
+        PaneViewController.openFiles = { opened += $0 }
+        PaneViewController.confirmOpenMany = { counts.append($0); return open }
+        p.go(many)
+        _ = await arrive(many) { names().count == 16 }
+        p.selectFirstRows(16)
+        p.openSelection()
+        await wait(0.4)
+        check("많이 열기: 16개를 열면 묻고, 아니요면 열지 않음", counts == [16] && opened.isEmpty)
+        open = true
+        p.openSelection()
+        for _ in 0..<20 where opened.count < 16 { await wait(0.1) }
+        check("많이 열기: 예면 모두 엶", counts == [16, 16] && opened.count == 16)
+        opened = []
+        p.selectFirstRows(15)
+        p.openSelection()
+        for _ in 0..<20 where opened.count < 15 { await wait(0.1) }
+        check("많이 열기: 15개까지는 묻지 않음", counts.count == 2 && opened.count == 15)
+        p.go(NSHomeDirectory())
+        await wait(0.3)
     }
 
     /// 아이콘 보기의 썸네일: 그림은 맥의 미리 보기 그림으로, 나머지는 종류 아이콘 (임시 폴더에서만)

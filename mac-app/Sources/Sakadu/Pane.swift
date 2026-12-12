@@ -896,6 +896,15 @@ final class PaneViewController: NSViewController {
     }
 
     /// 파일을 기본 앱으로 연다 (시험은 바꿔 끼워 앱을 띄우지 않는다)
+    static let openAskOver = 15
+    /// 파일 여럿을 한꺼번에 열지 묻는다 (개수). 시험은 바꿔 끼운다
+    static var confirmOpenMany: (Int) -> Bool = { count in
+        let a = NSAlert()
+        a.messageText = "파일 \(count)개를 한꺼번에 열까요?"
+        a.addButton(withTitle: "열기")
+        a.addButton(withTitle: "취소")
+        return a.runModal() == .alertFirstButtonReturn
+    }
     static var openFiles: ([URL]) -> Void = { urls in urls.forEach { NSWorkspace.shared.open($0) } }
 
     /// 고른 것을 연다: 폴더와 압축 파일은 들어가고(여럿이면 새 탭), 파일은 기본 앱으로.
@@ -903,6 +912,9 @@ final class PaneViewController: NSViewController {
     func openSelection() {
         let items = selectedItems
         guard !items.isEmpty else { return }
+        // 파일을 많이 열면 먼저 묻는다 (Windows와 같은 개수: 15개를 넘으면)
+        let fileCount = items.filter { !$0.isFolder }.count
+        if fileCount > Self.openAskOver, !Self.confirmOpenMany(fileCount) { return }
         if let archive = tab.listing?.archive {
             let files = items.filter { !$0.isFolder }.map(\.path)
             openItems(items, enter: [])
