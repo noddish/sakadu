@@ -2958,6 +2958,90 @@ extension SelfTest {
         await type("제주")
         check("결과 우클릭: 폴더는 '폴더에서 보기'가 없음", s.menu(row: 0)?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["열기", "새 탭에서 열기", "복사", "경로 복사", "휴지통으로 이동"])
 
+        // 결과 줄의 크기·수정한 날짜 (줄이 보일 때 디스크에서 읽는다)
+        try? Data(count: 2048).write(to: URL(fileURLWithPath: demo + "/업무/견적서 2026.pdf"))
+        try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3 * 24 * 3600)], ofItemAtPath: demo + "/업무/견적서 2026.pdf")
+        await type("견적서")
+        for _ in 0..<30 where s.panel.debugMeta(0)?.first?.isEmpty != false { await wait(0.1) }
+        check("결과 줄: 파일은 크기와 수정한 날짜가 보임", s.panel.debugNames == ["견적서 2026.pdf"]
+              && s.panel.debugMeta(0) == [Fmt.bytes(2048), Fmt.date(Date(timeIntervalSinceNow: -3 * 24 * 3600))])
+        await type("제주")
+        for _ in 0..<30 where s.panel.debugMeta(0)?.last?.isEmpty != false { await wait(0.1) }
+        check("결과 줄: 폴더는 날짜만 (크기는 비움)", s.panel.debugMeta(0)?.first == "" && s.panel.debugMeta(0)?.last?.isEmpty == false)
+        let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
+        check("결과 줄의 날짜 꼴: 오늘은 시각만, 어제는 '어제'", Fmt.shortDate(noon, now: noon) == "오후 12:00" && Fmt.shortDate(noon.addingTimeInterval(-24 * 3600), now: noon) == "어제"
+              && Fmt.shortDate(nil) == "" && Fmt.shortDate(noon.addingTimeInterval(-400 * 24 * 3600), now: noon) == Fmt.date(noon.addingTimeInterval(-400 * 24 * 3600), now: noon))
+
+        // 여럿 고르기: ⌘·⇧+누르기, ⇧↑·⇧↓. 고르기만 하고 그 폴더로 가지 않는다
+        for n in ["가", "나", "다", "라"] { FileManager.default.createFile(atPath: demo + "/업무/모음 \(n).txt", contents: Data("x".utf8)) }
+        FileManager.default.createFile(atPath: demo + "/문서/모음 마.txt", contents: Data("x".utf8))
+        await type("모음")
+        for _ in 0..<40 where s.panel.hits.count != 5 { await wait(0.2) }
+        let rowOf = { (n: String) in s.panel.hits.firstIndex { $0.name.precomposedStringWithCanonicalMapping == "모음 \(n).txt" } ?? -1 }
+        p.go(demo)
+        await wait(0.4)
+        w.find(nil)
+        await wait(0.3)
+        s.panel.onClick?(0, false)
+        await wait(0.5)
+        let wentTo = p.tab.path
+        check("여럿 고르기: 그냥 누르면 하나만 고르고 그 폴더로 감", s.panel.debugPickedRows == [0] && wentTo == s.panel.hits[0].parent)
+        s.panel.onPick?(2, false)
+        check("여럿 고르기: ⌘+누르면 넣음 (폴더는 그대로)", s.panel.debugPickedRows == [0, 2] && s.picked == [0, 2] && p.tab.path == wentTo)
+        s.panel.onPick?(2, false)
+        check("여럿 고르기: ⌘+다시 누르면 뺌", s.panel.debugPickedRows == [0] && s.hot == 0)
+        s.panel.onPick?(0, false)
+        check("여럿 고르기: 마지막 하나는 빼지 않음", s.panel.debugPickedRows == [0])
+        s.panel.onPick?(3, true)
+        check("여럿 고르기: ⇧+누르면 거기까지", s.panel.debugPickedRows == [0, 1, 2, 3] && s.hot == 3)
+        await press(#selector(NSResponder.moveUp(_:)))
+        check("여럿 고르기: ↑·↓는 다시 하나만", s.panel.debugPickedRows == [2])
+        await press(#selector(NSResponder.moveDownAndModifySelection(_:)))
+        await press(#selector(NSResponder.moveDownAndModifySelection(_:)))
+        check("여럿 고르기: ⇧↓로 넓힘", s.panel.debugPickedRows == [2, 3, 4])
+        await press(#selector(NSResponder.moveUpAndModifySelection(_:)))
+        check("여럿 고르기: ⇧↑로 되돌아오면 줄어듦", s.panel.debugPickedRows == [2, 3] && s.hot == 3)
+
+        // 고른 것 모두에 하는 일: 우클릭 메뉴, 끌기, Return
+        func titles(_ m: NSMenu?) -> [String] { m?.items.filter { !$0.isSeparatorItem }.map(\.title) ?? [] }
+        func pressIn(_ m: NSMenu?, _ title: String) {
+            guard let i = m?.items.first(where: { $0.title == title }), let action = i.action else { return }
+            NSApp.sendAction(action, to: i.target, from: i)
+        }
+        let manyMenu = s.menu(row: 2)
+        check("여럿: 고른 것 가운데 하나를 우클릭하면 고른 것은 그대로, '폴더에서 보기'는 없음", s.panel.debugPickedRows == [2, 3] && titles(manyMenu) == ["열기", "새 탭에서 열기", "복사", "경로 복사", "휴지통으로 이동"])
+        let two = [s.panel.hits[2].path, s.panel.hits[3].path]
+        pressIn(manyMenu, "경로 복사")
+        check("여럿: 경로 복사는 한 줄에 하나", FileClipboard.board.string(forType: .string) == two.joined(separator: "\n") && p.toast.text == "경로 2개를 복사했어요")
+        pressIn(manyMenu, "복사")
+        check("여럿: 복사는 모두 클립보드에", FileClipboard.read() == two)
+        check("여럿: 고른 것 가운데 하나를 끌면 모두, 다른 줄을 끌면 그 하나", s.panel.debugDragURLs(3).map(\.path) == two && s.panel.debugDragURLs(0).map(\.path) == [s.panel.hits[0].path])
+        let keepFiles = PaneViewController.openFiles, keepAsk = PaneViewController.confirmOpenMany
+        var files: [URL] = []
+        var asked: [Int] = []
+        PaneViewController.openFiles = { files += $0 }
+        PaneViewController.confirmOpenMany = { asked.append($0); return false }
+        await press(#selector(NSResponder.insertNewline(_:)))
+        check("여럿: Return은 고른 것을 모두 엶 (15개까지는 묻지 않음)", files.map(\.path) == two && asked.isEmpty)
+        PaneViewController.openFiles = keepFiles
+        PaneViewController.confirmOpenMany = keepAsk
+        check("여럿: 다른 줄을 우클릭하면 그 줄만 고름", titles(s.menu(row: 0)).contains("폴더에서 보기") && s.panel.debugPickedRows == [0])
+        // 휴지통: 폴더가 달라도 한꺼번에 (시험용 가짜 휴지통)
+        let ma = rowOf("마"), ga = rowOf("가")
+        s.panel.onClick?(ga, false)
+        s.panel.onPick?(ma, false)
+        let gone = [s.panel.hits[ga].path, s.panel.hits[ma].path]
+        pressIn(s.menu(row: ma), "휴지통으로 이동")
+        for _ in 0..<40 where gone.contains(where: FileManager.default.fileExists(atPath:)) || s.panel.hits.count != 3 { await wait(0.2) }
+        check("여럿: 휴지통으로 이동 (서로 다른 폴더의 것도)", !gone.contains(where: FileManager.default.fileExists(atPath:)) && s.panel.hits.count == 3)
+        check("여럿: 결과가 바뀌면 남은 줄 하나만 고름", s.panel.debugPickedRows.count == 1)
+        for n in ["나", "다", "라"] { try? FileManager.default.removeItem(atPath: demo + "/업무/모음 \(n).txt") }
+        try? FileManager.default.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-fake-trash-\(getpid())"))
+        p.go(demo)
+        await wait(0.4)
+        w.find(nil)
+        await wait(0.3)
+
         // 종류·수정한 날짜로 거르기 (머리 줄의 거르기 단추. 규칙과 이름은 공용 코드)
         await type("제주 | 2026")
         check("거르기 전: 폴더 하나와 문서 둘", s.panel.hits.count == 3 && !s.panel.debugFilterOn && s.panel.debugFilterTip == "거르기")

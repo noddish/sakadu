@@ -551,11 +551,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 p.go(hit.parent, select: hit.name)
             }
         }
-        search.onTrash = { [weak self] hit in
-            // 휴지통 창구는 그 파일의 번호를 받아 그때 그 항목일 때만 보낸다: 색인은 번호를 모르니 누른 지금 읽는다 (링크는 링크 자체)
-            let dir = hit.parent
-            let id = ((try? FileManager.default.attributesOfItem(atPath: hit.path))?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-            FileDesk.shared.trash(in: dir, items: [(hit.name, id)]) { [weak self] o in self?.panes.active.apply(o, in: dir) }
+        search.onTrash = { [weak self] hits in
+            // 휴지통 창구는 폴더 하나의 항목들을 받는다: 여럿이면 폴더마다 묶어 보낸다 (되돌리기도 폴더마다 한 번).
+            // 그 파일의 번호를 받아 그때 그 항목일 때만 보낸다: 색인은 번호를 모르니 누른 지금 읽는다 (링크는 링크 자체)
+            var dirs: [String] = []
+            var byDir: [String: [(String, UInt64)]] = [:]
+            for hit in hits {
+                let id = ((try? FileManager.default.attributesOfItem(atPath: hit.path))?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+                if byDir[hit.parent] == nil { dirs.append(hit.parent) }
+                byDir[hit.parent, default: []].append((hit.name, id))
+            }
+            for dir in dirs {
+                FileDesk.shared.trash(in: dir, items: byDir[dir] ?? []) { [weak self] o in self?.panes.active.apply(o, in: dir) }
+            }
         }
         search.onNote = { [weak self] note in self?.panes.active.toast.show(note) }
         panes.onVisit = { [weak self] path in self?.store.noteRecent(path) }
@@ -1131,7 +1139,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     /// 파일 자체를 연다 (⌘Return, 두 번 누르기). 폴더는 칸에서 들어간다
     private func openItem(_ hit: SearchHit) {
         if hit.isFolder { reveal(hit); return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: hit.path))
+        PaneViewController.openFiles([URL(fileURLWithPath: hit.path)])
     }
 
     var workspaceNames: [(String, String)] { workspaces.map { ($0.name, $0.color) } }

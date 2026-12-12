@@ -15,7 +15,7 @@ final class SearchController {
     var onOpenItem: ((SearchHit) -> Void)?
     /// 결과 줄의 우클릭 메뉴: 새 탭에서 열기, 휴지통으로 이동, 알릴 말 (창이 칸에 맡긴다)
     var onOpenInTab: ((SearchHit) -> Void)?
-    var onTrash: ((SearchHit) -> Void)?
+    var onTrash: (([SearchHit]) -> Void)?
     var onNote: ((String) -> Void)?
     /// 사이드바 자리에 결과를 보이거나 감춘다
     var onShow: ((Bool) -> Void)?
@@ -38,6 +38,9 @@ final class SearchController {
     private(set) var isOpen = false
     private(set) var result: SearchResult?
     private(set) var hot = 0
+    /// 고른 줄들 (hot은 늘 든다)과, ⇧로 넓힐 때의 기준 줄
+    private(set) var picked: Set<Int> = []
+    private var anchor = 0
     private var text = ""
     private var seq = 0
 
@@ -55,10 +58,15 @@ final class SearchController {
         panel.onDenied = { [weak self] in self?.openURL(Self.privacyURL) }
         panel.onClick = { [weak self] i, twice in
             guard let self else { return }
-            hot = i
-            panel.hot = i
+            pick(only: i)
             if twice { openHit(openItem: true) } else { openHit(openItem: false) }
         }
+        // ⌘·⇧를 누른 채 누르면 고르기만 한다 (그 폴더로 가지 않는다)
+        panel.onPick = { [weak self] i, range in
+            guard let self else { return }
+            if range { pick(through: i) } else { toggle(i) }
+        }
+        box.onExtend = { [weak self] d in self?.extend(d) }
         panel.menuFor = { [weak self] row in self?.menu(row: row) }
         panel.isEmphasized = { [weak self] in self?.box.isEditing == true && self?.box.window?.isKeyWindow == true }
     }
@@ -206,6 +214,9 @@ final class SearchController {
         guard let idx = index, note == nil, !q.trimmingCharacters(in: .whitespaces).isEmpty else {
             result = nil
             hot = 0
+            anchor = 0
+            picked = []
+            panel.picked = []
             panel.show(query: q, result: nil, ready: index?.status.ready ?? false, note: note)
             return
         }
@@ -222,8 +233,13 @@ final class SearchController {
         // 같은 검색어를 다시 찾은 것이면 (색인이 바뀌어서) 고른 줄을 그대로 둔다
         let same = result?.query == r.query
         let keep = same ? result.flatMap { old in old.hits.indices.contains(hot) ? old.hits[hot] : nil } : nil
+        // 여럿 고른 것도 같은 검색어면 그 항목들을 따라간다
+        let kept = same ? Set(picked.compactMap { i in result.flatMap { $0.hits.indices.contains(i) ? $0.hits[i] : nil } }.compactMap { r.hits.firstIndex(of: $0) }) : []
         result = r
         hot = keep.flatMap { k in r.hits.firstIndex(of: k) } ?? 0
+        anchor = hot
+        picked = r.hits.isEmpty ? [] : kept.union([hot])
+        panel.picked = picked
         showStatus()
         panel.show(query: text, result: r, ready: panel.status.ready, hot: hot)
     }
@@ -245,12 +261,69 @@ final class SearchController {
 
     private func move(_ d: Int) {
         guard let r = result, !r.hits.isEmpty else { return }
-        hot = max(0, min(r.hits.count - 1, hot + d))
+        pick(only: max(0, min(r.hits.count - 1, hot + d)))
+    }
+
+    // ── 여럿 고르기 ──
+
+    /// 그 줄 하나만 고른다
+    private func pick(only i: Int) {
+        hot = i
+        anchor = i
+        picked = [i]
+        panel.picked = picked
+        panel.hot = i
+    }
+
+    /// 기준 줄부터 그 줄까지 고른다 (⇧+누르기, ⇧↑·⇧↓)
+    private func pick(through i: Int) {
+        guard let r = result, r.hits.indices.contains(i) else { return }
+        let from = r.hits.indices.contains(anchor) ? anchor : i
+        hot = i
+        picked = Set(min(from, i)...max(from, i))
+        panel.picked = picked
+        panel.hot = i
+    }
+
+    /// 그 줄을 고른 것에 넣거나 뺀다 (⌘+누르기). 마지막 하나는 빼지 않는다
+    private func toggle(_ i: Int) {
+        guard let r = result, r.hits.indices.contains(i) else { return }
+        if picked.contains(i), picked.count > 1 {
+            picked.remove(i)
+            if hot == i { hot = picked.max() ?? i }
+        } else {
+            picked.insert(i)
+            hot = i
+        }
+        anchor = hot
+        panel.picked = picked
         panel.hot = hot
     }
 
+    private func extend(_ d: Int) {
+        guard let r = result, !r.hits.isEmpty else { return }
+        pick(through: max(0, min(r.hits.count - 1, hot + d)))
+    }
+
+    /// 일을 할 항목들: 고른 것 모두 (위에서부터)
+    private var targets: [SearchHit] {
+        guard let r = result else { return [] }
+        return picked.union(r.hits.indices.contains(hot) ? [hot] : []).sorted().filter { r.hits.indices.contains($0) }.map { r.hits[$0] }
+    }
+
+    /// 고른 것을 모두 연다: 파일은 기본 앱으로(많으면 먼저 묻는다. 칸과 같은 수), 폴더는 새 탭으로
+    private func openPicked() {
+        let hits = targets
+        let files = hits.filter { !$0.isFolder }.count
+        if files > PaneViewController.openAskOver, !PaneViewController.confirmOpenMany(files) { return }
+        for h in hits {
+            if h.isFolder { onOpenInTab?(h) } else { onOpenItem?(h) }
+        }
+    }
+
+    /// Return: 하나면 그 폴더에서 보기(⌘면 열기), 여럿이면 모두 연다 (여럿을 한 폴더에서 보일 수는 없다)
     private func enter(openItem: Bool) {
-        openHit(openItem: openItem)
+        if picked.count > 1 { openPicked() } else { openHit(openItem: openItem) }
     }
 
     private func openHit(openItem: Bool) {
@@ -261,11 +334,12 @@ final class SearchController {
 
     // ── 결과에서 바로 하는 일 ──
 
-    /// 결과 줄의 우클릭 메뉴: 그 줄을 고르고 그 하나에 한다. 휴지통은 실수로 누르지 않게 맨 끝에 둔다 (칸의 메뉴와 같다)
+    /// 결과 줄의 우클릭 메뉴: 여럿 고른 것 가운데 하나를 누르면 고른 것 모두에, 아니면 그 줄을 고르고 그 하나에 한다.
+    /// 휴지통은 실수로 누르지 않게 맨 끝에 둔다 (칸의 메뉴와 같다)
     func menu(row: Int) -> NSMenu? {
         guard let r = result, r.hits.indices.contains(row) else { return nil }
-        hot = row
-        panel.hot = row
+        let many = picked.count > 1 && picked.contains(row)
+        if !many { pick(only: row) }
         let hit = r.hits[row]
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -275,7 +349,7 @@ final class SearchController {
             menu.addItem(item)
         }
         add("열기", #selector(menuOpen(_:)))
-        if !hit.isFolder { add("폴더에서 보기", #selector(menuReveal(_:))) }
+        if !many, !hit.isFolder { add("폴더에서 보기", #selector(menuReveal(_:))) }
         add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
         menu.addItem(.separator())
         add("복사", #selector(menuCopy(_:)))
@@ -290,17 +364,24 @@ final class SearchController {
         return r.hits[hot]
     }
 
-    @objc private func menuOpen(_ sender: Any?) { openHit(openItem: true) }
+    @objc private func menuOpen(_ sender: Any?) { if picked.count > 1 { openPicked() } else { openHit(openItem: true) } }
     @objc private func menuReveal(_ sender: Any?) { openHit(openItem: false) }
-    @objc private func menuOpenInTab(_ sender: Any?) { if let h = hotHit { onOpenInTab?(h) } }
-    @objc private func menuCopy(_ sender: Any?) { if let h = hotHit { FileClipboard.write([URL(fileURLWithPath: h.path)]) } }
-    /// 경로를 글자로 담는다 (말은 칸의 경로 복사와 같다)
-    @objc private func menuCopyPath(_ sender: Any?) {
-        guard let h = hotHit else { return }
-        FileClipboard.writeText(h.path)
-        onNote?("경로를 복사했어요: \(h.path)")
+    @objc private func menuOpenInTab(_ sender: Any?) { targets.forEach { onOpenInTab?($0) } }
+    @objc private func menuCopy(_ sender: Any?) {
+        let hits = targets
+        if !hits.isEmpty { FileClipboard.write(hits.map { URL(fileURLWithPath: $0.path) }) }
     }
-    @objc private func menuTrash(_ sender: Any?) { if let h = hotHit { onTrash?(h) } }
+    /// 경로를 글자로 담는다: 한 줄에 하나 (말은 칸의 경로 복사와 같다)
+    @objc private func menuCopyPath(_ sender: Any?) {
+        let paths = targets.map(\.path)
+        guard !paths.isEmpty else { return }
+        FileClipboard.writeText(paths.joined(separator: "\n"))
+        onNote?(paths.count == 1 ? "경로를 복사했어요: \(paths[0])" : "경로 \(paths.count)개를 복사했어요")
+    }
+    @objc private func menuTrash(_ sender: Any?) {
+        let hits = targets
+        if !hits.isEmpty { onTrash?(hits) }
+    }
 
     /// Esc: 글자가 있으면 지우고, 비어 있으면 닫는다
     private func escape() {
@@ -334,6 +415,8 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
     var onOpen: (() -> Void)?
     var onText: ((String) -> Void)?
     var onMove: ((Int) -> Void)?
+    /// ⇧↑·⇧↓: 고른 것을 그쪽으로 넓힌다
+    var onExtend: ((Int) -> Void)?
     var onEnter: ((Bool) -> Void)?
     var onEscape: (() -> Void)?
     var onEndEmpty: (() -> Void)?
@@ -447,6 +530,8 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
         switch sel {
         case #selector(NSResponder.moveDown(_:)): onMove?(1)
         case #selector(NSResponder.moveUp(_:)): onMove?(-1)
+        case #selector(NSResponder.moveDownAndModifySelection(_:)): onExtend?(1)
+        case #selector(NSResponder.moveUpAndModifySelection(_:)): onExtend?(-1)
         case #selector(NSResponder.insertNewline(_:)):
             onEnter?(NSApp.currentEvent?.modifierFlags.contains(.command) == true)
         case #selector(NSResponder.cancelOperation(_:)): onEscape?()
@@ -462,6 +547,11 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
 final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onClose: (() -> Void)?
     var onClick: ((Int, Bool) -> Void)?
+    /// ⌘(넣고 빼기)·⇧(거기까지)를 누른 채 누름: (줄, ⇧인지)
+    var onPick: ((Int, Bool) -> Void)?
+    /// 고른 줄들 (hot도 고른 줄이다). hot보다 먼저 넣는다
+    var picked: Set<Int> = []
+    func isPicked(_ i: Int) -> Bool { i == hot || picked.contains(i) }
     var isEmphasized: (() -> Bool)?
     /// 찾는 곳을 눌렀다 (전체 ↔ 지금 폴더)
     var onScope: (() -> Void)?
@@ -538,6 +628,14 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.delegate = self
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.onClick = { [weak self] row, twice in self?.onClick?(row, twice) }
+        table.onPick = { [weak self] row, range in self?.onPick?(row, range) }
+        table.inMany = { [weak self] row in self.map { $0.picked.count > 1 && $0.picked.contains(row) } ?? false }
+        // 여럿 고른 것 가운데 하나를 끌면 모두 끈다
+        table.dragAll = { [weak self] row in
+            guard let self, hits.indices.contains(row) else { return [] }
+            let rows = picked.count > 1 && picked.contains(row) ? picked.sorted().filter { hits.indices.contains($0) } : [row]
+            return rows.map { URL(fileURLWithPath: hits[$0].path) }
+        }
         table.menuFor = { [weak self] row in self?.menuFor?(row) }
         // 결과 줄을 끌면 그 파일을 끈다 (칸·탭·사이드바의 폴더나 다른 앱에 놓는다)
         table.dragURL = { [weak self] row in
@@ -772,10 +870,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func restyleRows() {
         table.enumerateAvailableRowViews { row, i in
-            (row as? SearchRowView)?.isHot = i == hot
+            (row as? SearchRowView)?.isHot = isPicked(i)
             (row as? SearchRowView)?.keyFocus = isEmphasized?() ?? false
             row.needsDisplay = true
-            if let cell = row.view(atColumn: 0) as? SearchCell { cell.restyle(hot: i == hot, emphasized: isEmphasized?() ?? false) }
+            if let cell = row.view(atColumn: 0) as? SearchCell { cell.restyle(hot: isPicked(i), emphasized: isEmphasized?() ?? false) }
         }
     }
 
@@ -785,7 +883,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let v = SearchRowView()
-        v.isHot = row == hot
+        v.isHot = isPicked(row)
         v.keyFocus = isEmphasized?() ?? false
         return v
     }
@@ -795,7 +893,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? SearchCell ?? SearchCell(id: id)
         let h = hits[row]
         cell.set(hit: h, marks: SearchIndex.marks(query: query, name: h.name))
-        cell.restyle(hot: row == hot, emphasized: isEmphasized?() ?? false)
+        cell.restyle(hot: isPicked(row), emphasized: isEmphasized?() ?? false)
         return cell
     }
 
@@ -824,6 +922,13 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugHelp: String { help.isHidden ? "" : help.attributedStringValue.string }
     /// 확인용: 그 줄을 끌면 실리는 파일
     func debugDragURL(_ row: Int) -> URL? { table.dragURL?(row) }
+    func debugDragURLs(_ row: Int) -> [URL] { table.dragAll?(row) ?? [] }
+    /// 확인용: 고른 것으로 그려진 줄들, 그 줄의 크기·날짜 글자
+    var debugPickedRows: [Int] { hits.indices.filter { isPicked($0) } }
+    func debugMeta(_ row: Int) -> [String]? {
+        guard hits.indices.contains(row) else { return nil }
+        return (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SearchCell)?.debugMeta
+    }
 }
 
 /// 결과 목록: 키보드를 가져가지 않는다 (입력 칸에 남는다). 누르면 그 줄, 두 번 누르면 연다
@@ -832,6 +937,12 @@ final class SearchTable: NSTableView {
     var menuFor: ((Int) -> NSMenu?)?
     /// 그 줄을 끌 때 실을 파일
     var dragURL: ((Int) -> URL?)?
+    /// 그 줄을 끌 때 함께 실을 파일들 (여럿 고른 것 가운데 하나면 모두)
+    var dragAll: ((Int) -> [URL])?
+    var onPick: ((Int, Bool) -> Void)?
+    /// 그 줄이 여럿 고른 것 가운데 하나인지: 그러면 누를 때가 아니라 뗄 때 고른다 (끌 수 있게)
+    var inMany: ((Int) -> Bool)?
+    private var clickOnUp = false
     private var downRow = -1
     private var downAt = NSPoint.zero
     private var dragging = false
@@ -840,8 +951,17 @@ final class SearchTable: NSTableView {
         downAt = convert(event.locationInWindow, from: nil)
         downRow = self.row(at: downAt)
         dragging = false
+        clickOnUp = false
         guard downRow >= 0 else { return }
+        let mods = event.modifierFlags.intersection([.command, .shift])
+        if !mods.isEmpty, let onPick { return onPick(downRow, mods.contains(.shift)) }
+        if event.clickCount == 1, inMany?(downRow) == true { clickOnUp = true; return }
         onClick?(downRow, event.clickCount == 2)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if clickOnUp, !dragging, downRow >= 0 { onClick?(downRow, false) }
+        clickOnUp = false
     }
 
     /// 누른 줄을 조금(4pt) 넘게 끌면 그 파일을 끌기 시작한다. 따라다니는 그림은 그 파일의 아이콘
@@ -849,11 +969,17 @@ final class SearchTable: NSTableView {
         let p = convert(event.locationInWindow, from: nil)
         guard !dragging, downRow >= 0, hypot(p.x - downAt.x, p.y - downAt.y) > 4, let url = dragURL?(downRow) else { return }
         dragging = true
-        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
-        icon.size = NSSize(width: 32, height: 32)
-        item.setDraggingFrame(NSRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32), contents: icon)
-        beginDraggingSession(with: [item], event: event, source: self)
+        let all = dragAll?(downRow) ?? []
+        let items = (all.isEmpty ? [url] : all).enumerated().map { i, url in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            icon.size = NSSize(width: 32, height: 32)
+            // 여럿이면 조금씩 어긋나게 겹쳐 보인다
+            let d = CGFloat(min(i, 4)) * 4
+            item.setDraggingFrame(NSRect(x: p.x - 16 + d, y: p.y - 16 + d, width: 32, height: 32), contents: icon)
+            return item
+        }
+        beginDraggingSession(with: items, event: event, source: self)
     }
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -895,11 +1021,41 @@ final class SearchRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {}
 }
 
-/// 결과 한 줄: 아이콘 24, 이름(맞은 곳은 굵게), 그 아래 위 폴더
+/// 결과 줄 오른쪽의 크기와 수정한 날짜. 색인은 이름만 지녀서 줄이 보일 때 디스크에서 읽는다
+nonisolated struct SearchMeta: Sendable, Equatable {
+    var modified: Date?
+    /// 폴더는 크기를 보이지 않는다
+    var size: UInt64?
+
+    static func read(_ hit: SearchHit) -> SearchMeta {
+        guard let a = try? FileManager.default.attributesOfItem(atPath: hit.path) else { return SearchMeta() }
+        return SearchMeta(modified: a[.modificationDate] as? Date, size: hit.isDir ? nil : (a[.size] as? NSNumber)?.uint64Value)
+    }
+}
+
+/// 읽은 크기·날짜를 잠깐(5초) 기억한다: 색인이 바뀌어 결과를 다시 그릴 때 글자가 깜박이지 않게
+enum SearchMetaCache {
+    private static var kept: [String: (at: Date, meta: SearchMeta)] = [:]
+    static func get(_ path: String) -> (meta: SearchMeta, fresh: Bool)? {
+        kept[path].map { ($0.meta, Date().timeIntervalSince($0.at) < 5) }
+    }
+    static func put(_ path: String, _ meta: SearchMeta) {
+        if kept.count > 2000 { kept.removeAll() }
+        kept[path] = (Date(), meta)
+    }
+}
+
+/// 결과 한 줄: 아이콘 24, 이름(맞은 곳은 굵게)과 크기, 그 아래 위 폴더와 수정한 날짜
 final class SearchCell: NSTableCellView {
     private let icon = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let place = NSTextField(labelWithString: "")
+    private let sizeLabel = NSTextField(labelWithString: "")
+    private let dateLabel = NSTextField(labelWithString: "")
+    private var meta = SearchMeta()
+    private var hot = false
+    private var emphasized = false
+    var debugMeta: [String] { [sizeLabel.stringValue, dateLabel.stringValue] }
     private var hit: SearchHit?
     private var marks: [NSRange] = []
 
@@ -907,7 +1063,7 @@ final class SearchCell: NSTableCellView {
         super.init(frame: .zero)
         identifier = id
         icon.imageScaling = .scaleProportionallyUpOrDown
-        for v in [icon, name, place] as [NSView] {
+        for v in [icon, name, place, sizeLabel, dateLabel] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -915,17 +1071,28 @@ final class SearchCell: NSTableCellView {
         place.lineBreakMode = .byTruncatingHead
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         place.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for v in [sizeLabel, dateLabel] {
+            v.alignment = .right
+            v.setContentCompressionResistancePriority(.required, for: .horizontal)
+            v.setContentHuggingPriority(.required, for: .horizontal)
+            // 화면 읽기에는 줄의 이름표로 알린다
+            v.setAccessibilityElement(false)
+        }
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: Tok.spXL),
             icon.heightAnchor.constraint(equalToConstant: Tok.spXL),
             name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Tok.spS),
-            name.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spL),
+            name.trailingAnchor.constraint(lessThanOrEqualTo: sizeLabel.leadingAnchor, constant: -Tok.spS),
             name.bottomAnchor.constraint(equalTo: centerYAnchor, constant: 1),
+            sizeLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
+            sizeLabel.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor),
             place.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-            place.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spL),
+            place.trailingAnchor.constraint(lessThanOrEqualTo: dateLabel.leadingAnchor, constant: -Tok.spS),
             place.topAnchor.constraint(equalTo: centerYAnchor, constant: 1),
+            dateLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
+            dateLabel.firstBaselineAnchor.constraint(equalTo: place.firstBaselineAnchor),
         ])
     }
 
@@ -936,11 +1103,32 @@ final class SearchCell: NSTableCellView {
         hit = h
         marks = m
         icon.image = Kinds.icon(FileItem(name: h.name, path: h.path, size: 0, modified: nil, isDir: h.isDir, isHidden: false, fileID: 0))
-        setAccessibilityLabel("\(h.name), \(Fmt.displayPath(h.parent))")
-        toolTip = h.path
+        // 크기·날짜: 방금 읽은 것이 있으면 그대로, 없거나 오래됐으면 뒷줄에서 읽어 채운다 (느린 디스크가 화면을 멈추지 않게)
+        let known = SearchMetaCache.get(h.path)
+        meta = known?.meta ?? SearchMeta()
+        describe()
+        guard known?.fresh != true else { return }
+        Task { [weak self] in
+            let read = await Task.detached { SearchMeta.read(h) }.value
+            SearchMetaCache.put(h.path, read)
+            guard let self, self.hit == h, self.meta != read else { return }
+            self.meta = read
+            self.describe()
+            self.restyle(hot: self.hot, emphasized: self.emphasized)
+        }
+    }
+
+    /// 화면 읽기의 이름표와 이름표(툴팁): 이름, 위치, 크기, 수정한 날짜
+    private func describe() {
+        guard let h = hit else { return }
+        let more = [meta.size.map(Fmt.bytes), meta.modified.map { Fmt.date($0) }].compactMap { $0 }.filter { !$0.isEmpty }
+        setAccessibilityLabel(([h.name, Fmt.displayPath(h.parent)] + more).joined(separator: ", "))
+        toolTip = ([h.path] + (more.isEmpty ? [] : [more.joined(separator: " · ")])).joined(separator: "\n")
     }
 
     func restyle(hot: Bool, emphasized: Bool) {
+        self.hot = hot
+        self.emphasized = emphasized
         guard let h = hit else { return }
         let onFill = hot && emphasized
         let text: NSColor = onFill ? .alternateSelectedControlTextColor : Pal.text
@@ -950,5 +1138,7 @@ final class SearchCell: NSTableCellView {
         for r in marks where r.location + r.length <= len { s.addAttribute(.font, value: TypeStyle.strong.font, range: r) }
         name.attributedStringValue = s
         place.attributedStringValue = NSAttributedString(string: Fmt.displayPath(h.parent), attributes: TypeStyle.small.attrs(dim, truncate: .byTruncatingHead))
+        sizeLabel.attributedStringValue = NSAttributedString(string: meta.size.map(Fmt.bytes) ?? "", attributes: TypeStyle.small.attrs(dim, align: .right))
+        dateLabel.attributedStringValue = NSAttributedString(string: Fmt.shortDate(meta.modified), attributes: TypeStyle.small.attrs(dim, align: .right))
     }
 }

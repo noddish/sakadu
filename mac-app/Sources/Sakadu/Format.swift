@@ -39,6 +39,15 @@ enum Fmt {
     }
 
     /// 칸 아래 경로 막대의 개수·선택 글
+    /// 좁은 자리의 날짜 꼴 (찾기 결과 줄): 오늘은 시각만 "오후 2:32", 어제는 "어제", 나머지는 date와 같다
+    static func shortDate(_ d: Date?, now: Date = Date()) -> String {
+        guard let d else { return "" }
+        let cal = Calendar.current
+        if cal.isDate(d, inSameDayAs: now) { return clock.string(from: d) }
+        if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return "어제" }
+        return date(d, now: now)
+    }
+
     static func status(total: Int, selected: Int, selectedBytes: UInt64) -> String {
         if selected == 0 { return "\(total)개" }
         return "\(total)개 중 \(selected)개 선택" + (selectedBytes > 0 ? " · \(bytes(selectedBytes))" : "")
