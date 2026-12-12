@@ -426,10 +426,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("sakadu-folders-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testutil::fresh_dir(&format!("folders-{name}"))
     }
 
     fn wait_for(what: &str, f: impl Fn() -> bool) {

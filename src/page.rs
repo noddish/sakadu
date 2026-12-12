@@ -125,10 +125,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("sakadu-page-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testutil::fresh_dir(&format!("page-{tag}"))
     }
 
     /// 인터넷에서 받은 표시가 있거나 네트워크 경로면 찍지 않는다 (Edge를 띄우기 전에 멈춘다)
