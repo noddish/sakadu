@@ -174,12 +174,21 @@ pub fn hwp_text(path: &str) -> Option<String> {
 /// 한글 문서의 미리 보기 그림(PrvImage: PNG·GIF·BMP)을 px 안에 맞춘 그림으로
 fn hwp_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = read_stream(&hwp_storage(path)?, "PrvImage", 64 << 20)?;
+    decode_bytes(&wic()?, &bytes, px)
+}
+
+/// WIC 공장 (그림 읽기·줄이기)
+fn wic() -> Option<IWICImagingFactory> {
+    unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()
+}
+
+/// 메모리에 든 그림 파일(PNG·JPEG 등)의 첫 장을 wic_fit으로
+fn decode_bytes(wic: &IWICImagingFactory, bytes: &[u8], px: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let stream = wic.CreateStream().ok()?;
-        stream.InitializeFromMemory(&bytes).ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
         let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
-        wic_fit(&wic, &frame.cast().ok()?, px)
+        wic_fit(wic, &frame.cast().ok()?, px)
     }
 }
 
@@ -214,7 +223,7 @@ fn svg_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let wic = wic()?;
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
         let bmp = wic.CreateBitmap(px, px, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).ok()?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -246,17 +255,14 @@ fn psd_image(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat32bppRGBA;
     let picture = sakadu::psd::read(std::path::Path::new(path), px.saturating_mul(2).clamp(1, 4096))?;
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let wic = wic()?;
         match picture {
             Picture::Pixels { w, h, rgba } => {
                 let bmp = wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppRGBA, w * 4, &rgba).ok()?;
                 wic_fit(&wic, &bmp.cast().ok()?, px)
             }
             Picture::Jpeg { data, bgr } => {
-                let stream = wic.CreateStream().ok()?;
-                stream.InitializeFromMemory(&data).ok()?;
-                let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
-                let (w, h, mut out) = wic_fit(&wic, &frame.cast().ok()?, px)?;
+                let (w, h, mut out) = decode_bytes(&wic, &data, px)?;
                 // 옛 썸네일(리소스 1033)은 빨강과 파랑이 바뀌어 들어 있다
                 if bgr {
                     for p in out.as_chunks_mut::<4>().0 {
@@ -429,7 +435,7 @@ fn pdf_page_png(path: &str, px: u32, page: u32) -> Option<Vec<u8>> {
 /// 그림 파일(PNG 등)을 px 안에 맞춘 그림으로
 pub(crate) fn image_file(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let wic = wic()?;
         let frame = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
         wic_fit(&wic, &frame.cast().ok()?, px)
     }
@@ -485,13 +491,7 @@ impl KillJob {
 fn xmp_thumbnail(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     let data = read_head(path, 16 << 20)?;
     let jpeg = xmp_thumbnail_bytes(&data)?;
-    unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = wic.CreateStream().ok()?;
-        stream.InitializeFromMemory(&jpeg).ok()?;
-        let frame = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
-        wic_fit(&wic, &frame.cast().ok()?, px)
-    }
+    decode_bytes(&wic()?, &jpeg, px)
 }
 
 /// XMP의 `<xmpGImg:image>` 안 base64를 풀어 JPEG 바이트로 (줄바꿈은 `&#xA;`로 적혀 있기도 하다)
@@ -552,7 +552,7 @@ pub(crate) fn gif_frames(path: &str, px: u32, max_frames: usize, max_bytes: usiz
         }
     };
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let wic = wic()?;
         let dec = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let n = dec.GetFrameCount().ok()? as usize;
         if !(2..=max_frames).contains(&n) {
