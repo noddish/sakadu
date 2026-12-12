@@ -671,11 +671,7 @@ impl App {
         // 키보드가 사이드바에 있었으면 칸으로 돌려준다: 연 곳의 목록을 바로 다닐 수 있게 (고정한 곳·즐겨찾기를 열 때와 같다)
         self.fav_blur();
         let p = self.active;
-        if new_tab {
-            self.new_tab(p, Some(loc), true);
-        } else {
-            self.navigate(p, loc, None);
-        }
+        self.open_loc(p, loc, new_tab, true);
         self.close_peek();
     }
 
@@ -1164,12 +1160,7 @@ pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
     let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")]);
     if cmd == 1 || cmd == 2 {
         with_app(|a| {
-            let p = a.active;
-            if cmd == 2 {
-                a.new_tab(p, Some(loc), true);
-            } else {
-                a.navigate(p, loc, None);
-            }
+            a.open_loc(a.active, loc, cmd == 2, true);
             a.close_peek();
         });
     }
