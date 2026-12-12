@@ -142,7 +142,7 @@ final class PreviewCardView: NSView {
     func show(_ i: FileItem, kind k: CardRule.Kind) {
         if item?.path == i.path, item?.modified == i.modified, item?.size == i.size {
             // 같은 파일인데 카드 크기가 바뀌었으면(크게·작게) 그 크기의 그림을 다시 받는다
-            if k != .text, bounds.size != imageFor { loadImage(i.path, cover: k == .image) }
+            if k != .text, bounds.size != imageFor { loadImage(i.path, cover: k == .image && !large) }
             return
         }
         item = i
@@ -156,7 +156,7 @@ final class PreviewCardView: NSView {
         setAccessibilityLabel("미리 보기 카드, \(i.name)")
         switch k {
         case .text: showText(i.path)
-        case .image, .page: loadImage(i.path, cover: k == .image)
+        case .image, .page: loadImage(i.path, cover: k == .image && !large)
         }
     }
 
@@ -187,7 +187,7 @@ final class PreviewCardView: NSView {
         text.isHidden = false
     }
 
-    /// 맥이 만들어 주는 미리 보기 그림을 받는다 (뒷줄에서 만들고, 늦게 온 옛 그림은 버린다). 그림은 자리를 채우고, PDF 쪽은 다 보이게 넣는다
+    /// 맥이 만들어 주는 미리 보기 그림을 받는다 (뒷줄에서 만들고, 늦게 온 옛 그림은 버린다). 그림은 자리를 채우고, PDF 쪽은 다 보이게 넣는다. 크게 볼 때는 그림도 다 보이게 넣는다 (잘리지 않게)
     private func loadImage(_ path: String, cover: Bool) {
         gen += 1
         imageFor = bounds.size
@@ -215,6 +215,8 @@ final class PreviewCardView: NSView {
     /// 그림·글 자리를 누른 것처럼
     func debugPressMedia() { onResize?() }
     var debugMediaTip: String? { media.toolTip }
+    /// 확인용: 그림이 자리를 채우는지 (넘치는 곳은 잘린다). 아니면 다 보이게 넣는다
+    var debugCovers: Bool { media.layer?.contentsGravity == .resizeAspectFill }
     var debugImageFor: CGSize { imageFor }
 }
 
