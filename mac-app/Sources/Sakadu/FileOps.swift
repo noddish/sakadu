@@ -793,6 +793,12 @@ extension PaneViewController {
         if n > 0 {
             add("열기", #selector(menuOpen(_:)))
             if !tabbableSelection.isEmpty { add("새 탭에서 열기", #selector(menuOpenTabs(_:))) }
+            // 다른 앱으로 열기: 파일만 골랐을 때 (압축 파일 안의 것은 꺼내야 해서 뺀다)
+            if !inArchive, selectedItems.allSatisfy({ !$0.isFolder }) {
+                let item = NSMenuItem(title: "다른 앱으로 열기", action: nil, keyEquivalent: "")
+                item.submenu = openWithMenu(selectedItems.map { URL(fileURLWithPath: $0.path) })
+                menu.addItem(item)
+            }
             add("훑어보기", #selector(menuQuickLook(_:)))
             menu.addItem(.separator())
             add("이름 바꾸기", #selector(menuRename(_:)), on: canChange && n == 1)
@@ -821,6 +827,39 @@ extension PaneViewController {
             add("다시 읽기", #selector(menuReload(_:)))
         }
         return menu
+    }
+
+    /// 다른 앱으로 열기의 줄: 기본 앱이 맨 위, 그 아래 열 수 있는 앱들(이름 차례), 맨 끝에 직접 고르기
+    private func openWithMenu(_ files: [URL]) -> NSMenu {
+        let menu = NSMenu()
+        let (main, others) = OpenWith.apps(files)
+        func add(_ app: URL) {
+            let item = NSMenuItem(title: OpenWith.name(app), action: #selector(menuOpenWith(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = OpenWith.Pick(files: files, app: app)
+            let icon = NSWorkspace.shared.icon(forFile: app.path)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+            menu.addItem(item)
+        }
+        if let main {
+            add(main)
+            menu.addItem(.separator())
+        }
+        others.forEach(add)
+        if !others.isEmpty { menu.addItem(.separator()) }
+        let other = NSMenuItem(title: "기타…", action: #selector(menuOpenWith(_:)), keyEquivalent: "")
+        other.target = self
+        other.representedObject = OpenWith.Pick(files: files, app: nil)
+        menu.addItem(other)
+        return menu
+    }
+
+    @objc private func menuOpenWith(_ sender: NSMenuItem) {
+        guard let pick = sender.representedObject as? OpenWith.Pick else { return }
+        guard let app = pick.app ?? OpenWith.choose() else { return }
+        if pick.files.count > Self.openAskOver, !Self.confirmOpenMany(pick.files.count) { return }
+        OpenWith.open(pick.files, app)
     }
 
     @objc private func menuOpen(_ sender: Any?) { openSelection() }
@@ -864,4 +903,48 @@ extension PaneViewController {
 
 extension PaneViewController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool { validateFileMenu(item) ?? true }
+}
+
+/// 다른 앱으로 열기: 어떤 앱이 열 수 있는지는 맥에 묻는다. 시험은 길을 바꿔 끼운다
+enum OpenWith {
+    final class Pick: NSObject {
+        let files: [URL]
+        /// nil이면 직접 고른다 (기타…)
+        let app: URL?
+        init(files: [URL], app: URL?) {
+            self.files = files
+            self.app = app
+        }
+    }
+
+    /// 고른 파일을 모두 열 수 있는 앱들: 첫 파일의 기본 앱과 나머지 (이름 차례)
+    static var apps: ([URL]) -> (main: URL?, others: [URL]) = { files in
+        guard let first = files.first else { return (nil, []) }
+        var all = Set(NSWorkspace.shared.urlsForApplications(toOpen: first).map(\.standardizedFileURL))
+        for f in files.dropFirst() { all.formIntersection(NSWorkspace.shared.urlsForApplications(toOpen: f).map(\.standardizedFileURL)) }
+        var main = NSWorkspace.shared.urlForApplication(toOpen: first)?.standardizedFileURL
+        if let m = main, !all.contains(m) { main = nil }
+        let others = all.filter { $0 != main }.sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+        return (main, others)
+    }
+
+    static var open: ([URL], URL) -> Void = { files, app in
+        NSWorkspace.shared.open(files, withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    /// 기타…: 응용 프로그램 폴더에서 앱을 고르게 한다
+    static var choose: () -> URL? = {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "열기"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    static func name(_ app: URL) -> String {
+        let shown = FileManager.default.displayName(atPath: app.path)
+        return shown.hasSuffix(".app") ? String(shown.dropLast(4)) : shown
+    }
 }

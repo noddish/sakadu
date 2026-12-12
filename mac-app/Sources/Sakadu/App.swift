@@ -1539,6 +1539,24 @@ extension SelfTest {
         let folderMenu = p.contextMenu(row: row("문서"))
         check("새 탭에서 열기: 폴더의 우클릭 메뉴에 (열기 바로 아래)", folderMenu?.items.prefix(2).map(\.title) == ["열기", "새 탭에서 열기"])
         check("새 탭에서 열기: 파일의 우클릭 메뉴에는 없음", p.contextMenu(row: row("memo.txt"))?.items.contains { $0.title == "새 탭에서 열기" } == false)
+        // 다른 앱으로 열기: 파일의 우클릭 메뉴에 하위 메뉴로 (앱 목록과 여는 길은 가짜로 끼운다: 실제 앱을 띄우지 않는다)
+        let (oldApps, oldOpen, oldChoose) = (OpenWith.apps, OpenWith.open, OpenWith.choose)
+        let appA = URL(fileURLWithPath: "/Applications/가짜 A.app"), appB = URL(fileURLWithPath: "/Applications/가짜 B.app"), appC = URL(fileURLWithPath: "/Applications/가짜 C.app")
+        var openedWith: [(files: [String], app: String)] = []
+        OpenWith.apps = { _ in (appA, [appB]) }
+        OpenWith.open = { files, app in openedWith.append((files.map(\.lastPathComponent), app.lastPathComponent)) }
+        OpenWith.choose = { appC }
+        let fileMenu = p.contextMenu(row: row("memo.txt"))
+        let withMenu = fileMenu?.items.first { $0.title == "다른 앱으로 열기" }?.submenu
+        check("다른 앱으로 열기: 파일의 우클릭 메뉴에 (열기 바로 아래), 기본 앱이 맨 위",
+              fileMenu?.items.prefix(2).map(\.title) == ["열기", "다른 앱으로 열기"] && withMenu?.items.map(\.title) == ["가짜 A", "", "가짜 B", "", "기타…"])
+        check("다른 앱으로 열기: 폴더의 우클릭 메뉴에는 없음", folderMenu?.items.contains { $0.title == "다른 앱으로 열기" } == false)
+        for title in ["가짜 B", "기타…"] {
+            if let item = withMenu?.items.first(where: { $0.title == title }), let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+        }
+        check("다른 앱으로 열기: 고른 앱으로 그 파일을 열고, 기타…는 직접 고른 앱으로",
+              openedWith.map(\.app) == ["가짜 B.app", "가짜 C.app"] && openedWith.allSatisfy { $0.files == ["memo.txt"] })
+        (OpenWith.apps, OpenWith.open, OpenWith.choose) = (oldApps, oldOpen, oldChoose)
         if let item = p.contextMenu(row: row("문서"))?.items.first(where: { $0.title == "새 탭에서 열기" }), let action = item.action {
             NSApp.sendAction(action, to: item.target, from: item)
         }
