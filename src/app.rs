@@ -709,11 +709,9 @@ pub struct Probed {
 }
 
 fn spawn_probe(hwnd: HWND, id: u64, seq: u64, pane: usize, text: String, then: ProbeThen) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, crate::WM_APP_PROBED, true, move || {
         let result = resolve_input(&text);
-        post(owner.get(), crate::WM_APP_PROBED, Box::new(Probed { id, seq, pane, then, shown: text, result }));
+        Some(Probed { id, seq, pane, then, shown: text, result })
     });
 }
 
@@ -773,13 +771,6 @@ fn anim_progress(at: Option<std::time::Instant>, ms: f32) -> Option<f32> {
 fn default_locations() -> [Location; 4] {
     let known = |id| shell::known_folder(id).map(Location::Dir).unwrap_or(Location::Computer);
     [known(&FOLDERID_Profile), Location::Computer, known(&FOLDERID_Downloads), known(&FOLDERID_Documents)]
-}
-
-fn post<T>(hwnd: HWND, msg: u32, payload: Box<T>) {
-    let raw = Box::into_raw(payload);
-    if unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
-        drop(unsafe { Box::from_raw(raw) });
-    }
 }
 
 /// 파일마다 아이콘이 다른 형식. 나머지는 확장자별 아이콘을 쓴다
@@ -869,10 +860,10 @@ fn spawn_listing(hwnd: HWND, tab: u64, generation: u64, loc: Location) {
             _ => false,
         };
         let archive = archive.is_some();
-        post(owner.get(), WM_APP_LISTED, Box::new(Listed { tab, generation, result, gone, net, archive }));
+        shell::post_box(owner.get(), WM_APP_LISTED, Box::new(Listed { tab, generation, result, gone, net, archive }));
         if !special.is_empty() {
             let icons = special.into_iter().map(|(i, p)| (i, shell::icon_for_path(&p))).collect();
-            post(owner.get(), WM_APP_ICONS, Box::new(IconsReady { tab, generation, icons }));
+            shell::post_box(owner.get(), WM_APP_ICONS, Box::new(IconsReady { tab, generation, icons }));
         }
     });
 }

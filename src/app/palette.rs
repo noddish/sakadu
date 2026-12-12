@@ -115,8 +115,7 @@ impl PalGate {
 /// scope가 있으면 그 폴더 아래만 남긴다. 범위는 검색어 조각마다 경로 조건으로 덧붙여(scoped_query) 서비스와
 /// 넣은 폴더가 순위를 매기고 자르기 전에 거르게 하고, 받은 뒤 정확한 범위로 한 번 더 거른다 (결과의 검색어는 입력한 그대로 돌려준다)
 fn spawn_search(hwnd: HWND, seq: u64, query: Option<String>, scope: Option<String>, folders: crate::folders::Folders) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_SEARCH, false, move || {
         let reply = match &query {
             Some(q) => {
                 let limit = if scope.is_some() { SCOPE_LIMIT } else { PAL_LIMIT };
@@ -132,7 +131,7 @@ fn spawn_search(hwnd: HWND, seq: u64, query: Option<String>, scope: Option<Strin
             }
             None => SearchReply::Status(service::status()),
         };
-        post(owner.get(), WM_APP_SEARCH, Box::new(SearchDone { seq, query, scope, reply }));
+        Some(SearchDone { seq, query, scope, reply })
     });
 }
 
@@ -1178,14 +1177,13 @@ pub(super) fn install_service(hwnd: HWND) {
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)
 fn spawn_pal_meta(hwnd: HWND, round: u64, paths: Vec<String>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, crate::WM_APP_PALMETA, false, move || {
         use std::os::windows::fs::MetadataExt;
         let items = paths.into_iter().map(|p| {
             let m = std::fs::metadata(&p).ok().map(|m| (m.last_write_time(), if m.is_dir() { 0 } else { m.file_size() }));
             (p, m)
         });
-        shell::post_box(owner.get(), crate::WM_APP_PALMETA, Box::new(PalMeta { round, items: items.collect() }));
+        Some(PalMeta { round, items: items.collect() })
     });
 }
 

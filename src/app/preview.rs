@@ -264,8 +264,7 @@ fn in_trash(path: &str) -> bool {
 /// 같은 경로에 파일이 있으면 그 경로를 지킨다: 저장할 때 원본을 백업 이름(notes.txt~ 등)으로 바꾸고 새로 쓰는 프로그램은
 /// 번호가 바뀌지만 사용자에게는 같은 파일이다. 경로가 비었을 때만 번호로 옮겨 간 곳을 찾는다
 fn spawn_pin_check(hwnd: HWND, round: u64, path: String, id: Option<(u32, u64)>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         use std::os::windows::fs::MetadataExt;
         let at = match (crate::undo::file_id(&path), id) {
             (Some(_), _) => Some(path),
@@ -276,15 +275,13 @@ fn spawn_pin_check(hwnd: HWND, round: u64, path: String, id: Option<(u32, u64)>)
             let md = std::fs::metadata(&p).ok()?;
             Some(Found { id: crate::undo::file_id(&p), size: md.file_size(), modified: md.last_write_time(), dir: md.is_dir(), path: p })
         });
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Pin { round, found }));
+        Some(PreviewMsg::Pin { round, found })
     });
 }
 
 /// 그림 파일의 가로×세로를 뒤에서 읽는다 (WIC가 머리만 읽는다). 읽지 못하면 보내지 않는다
 fn spawn_dims(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let dims = unsafe {
             CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok().and_then(|f| {
                 let frame = f.CreateDecoderFromFilename(&HSTRING::from(path.as_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
@@ -293,26 +290,22 @@ fn spawn_dims(hwnd: HWND, seq: u64, path: String) {
                 (w > 0 && h > 0).then_some((w, h))
             })
         };
-        if let Some(dims) = dims {
-            post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Dims { seq, dims }));
-        }
+        dims.map(|dims| PreviewMsg::Dims { seq, dims })
     });
 }
 
 /// PDF 쪽마다의 크기를 뒤에서 읽는다 (PDF 프로세스를 한 번 띄운다)
 fn spawn_pdf_pages(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         let pages = crate::thumbs::pdf_pages(&path);
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::PdfPages { seq, pages }));
+        Some(PreviewMsg::PdfPages { seq, pages })
     });
 }
 
 /// Office 문서의 쪽마다의 크기를 도우미에게 뒤에서 받는다. 읽지 못하면 처리기가 있으면 처리기로, 없으면 셸 썸네일로.
 /// Office 문서 꼴(zip, 암호를 건 문서는 OLE 복합 파일)이 아니면 처리기에도 넘기지 않는다: 워드 처리기는 그런 파일에서 멈춘 채로 있다
 fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         // 엑셀 문서의 그림·차트·도형은 도우미가 그리지 않는다: 미리 보기 처리기가 있으면 그쪽으로
         let pages = crate::office::pages(&path).filter(|i| !(i.drawings && clsid.is_some())).map(|i| i.sizes);
         let clsid = clsid.filter(|_| pages.is_none() && crate::office::looks_like_office(&path));
@@ -321,7 +314,7 @@ fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
             (None, Some(clsid)) => PreviewMsg::Zone { seq, clsid, internet: crate::origin::from_internet(&path) },
             (None, None) => PreviewMsg::PdfPages { seq, pages: None },
         };
-        post(owner.get(), WM_APP_PREVIEW, Box::new(msg));
+        Some(msg)
     });
 }
 
@@ -421,15 +414,13 @@ const TEXT_LINE_CHARS: usize = 2000;
 
 /// 한글 문서: 미리 보기 그림이 있으면 그림으로, 없으면 미리 보기 글로
 fn spawn_hwp(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let msg = if crate::thumbs::hwp_has_image(&path) {
             PreviewMsg::HwpImage { seq }
         } else {
             PreviewMsg::Text { seq, text: crate::thumbs::hwp_text(&path).map(|s| tidy_text(&s)) }
         };
-        post(owner.get(), WM_APP_PREVIEW, Box::new(msg));
+        Some(msg)
     });
 }
 
@@ -448,31 +439,27 @@ fn ansi(b: &[u8]) -> String {
 }
 
 pub(super) fn spawn_text(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         use std::io::Read;
         let mut buf = Vec::new();
         let text = std::fs::File::open(&path).and_then(|f| f.take(TEXT_READ).read_to_end(&mut buf)).ok().and_then(|_| decode_text(&buf));
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Text { seq, text }));
+        Some(PreviewMsg::Text { seq, text })
     });
 }
 
 /// 압축 파일 안의 맨 위 항목을 글로 보인다 (폴더 먼저). 셸이 읽지 못하는 압축 파일은 정보만
 fn spawn_archive_list(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let text = crate::archive::opens_as_folder(&path).then(|| crate::archive::list(&path, &path).ok()).flatten().map(|v| sakadu::archive_path::archive_text(&v));
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Text { seq, text }));
+        Some(PreviewMsg::Text { seq, text })
     });
 }
 
 /// 미리 보기 처리기로 열기 전에 인터넷 표시를 뒤에서 확인한다 (네트워크 경로라도 창이 멈추지 않게)
 fn spawn_zone(hwnd: HWND, seq: u64, path: String, clsid: GUID) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         let internet = crate::origin::from_internet(&path);
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Zone { seq, clsid, internet }));
+        Some(PreviewMsg::Zone { seq, clsid, internet })
     });
 }
 

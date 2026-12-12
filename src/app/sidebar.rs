@@ -132,13 +132,11 @@ impl Default for Places {
 
 /// 드라이브 목록을 뒤에서 읽어 WM_APP_PLACES로 보낸다 (네트워크·광 드라이브가 느릴 수 있어 UI 스레드에서 읽지 않는다)
 pub(super) fn spawn_places(hwnd: HWND) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, crate::WM_APP_PLACES, true, move || {
         let drive = |e: crate::listing::Entry| Drive { name: e.name_string(), path: e.target.as_deref().unwrap_or_default().to_string(), icon: e.icon, free: e.free, total: e.size };
         let drives = shell::list_drives().into_iter().map(drive).collect();
         let known = shell::known_places().into_iter().map(|(k, e)| (k, drive(e))).collect();
-        shell::post_box(owner.get(), crate::WM_APP_PLACES, Box::new(Places { computer_icon: shell::computer_icon(), drives, known }));
+        Some(Places { computer_icon: shell::computer_icon(), drives, known })
     });
 }
 

@@ -142,12 +142,10 @@ impl App {
 }
 
 fn spawn_decode(hwnd: HWND, key: String, path: String, px: u32) {
-    let owner = shell::SendHwnd(hwnd);
     let mine = WANTED.load(std::sync::atomic::Ordering::SeqCst);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let keep = || WANTED.load(std::sync::atomic::Ordering::SeqCst) == mine;
         let frames = crate::thumbs::gif_frames(&path, px, MAX_FRAMES, MAX_BYTES, &keep);
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Gif { key, frames }));
+        Some(PreviewMsg::Gif { key, frames })
     });
 }
