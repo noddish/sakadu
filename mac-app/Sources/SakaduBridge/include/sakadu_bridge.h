@@ -154,6 +154,10 @@ bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                   
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
+/* 세션의 고르는 화면 설정 (Windows와 같은 값): which 0 테마(0 시스템, 1 밝게, 2 어둡게), 1 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴).
+   세션 파일이 없거나 모르는 값이면 0. set은 바뀌었으면 true */
+uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
+bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
 bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
 void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);

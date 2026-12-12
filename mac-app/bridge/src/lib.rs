@@ -1330,6 +1330,47 @@ pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, wh
     changed
 }
 
+/// 세션의 고르는 화면 설정 (Windows와 같은 값, 같은 자리): 0 테마(theme: system·light·dark), 1 날짜 꼴(dates: relative·full)
+const LOOK_KEYS: [&[&str]; 2] = [&["system", "light", "dark"], &["relative", "full"]];
+
+fn look_text(look: &mut session::Look, which: u32) -> Option<&mut String> {
+    match which {
+        0 => Some(&mut look.theme),
+        1 => Some(&mut look.dates),
+        _ => None,
+    }
+}
+
+/// 고르는 화면 설정 하나를 번호로 읽는다 (LOOK_KEYS의 차례). 세션 파일이 없거나 모르는 값이면 0 (기본값)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_look(w: *const SakaduWorkspaces, which: u32) -> u32 {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let mut look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    let Some(text) = look_text(&mut look, which) else { return 0 };
+    LOOK_KEYS[which as usize].iter().position(|k| k == text).unwrap_or(0) as u32
+}
+
+/// 고르는 화면 설정 하나를 바꾼다. 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true (모르는 번호면 그대로 두고 false)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, which: u32, value: u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let Some(key) = LOOK_KEYS.get(which as usize).and_then(|keys| keys.get(value as usize)) else { return false };
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(text) = w.base.as_mut().and_then(|b| look_text(&mut b.look, which)) else { return false };
+    let changed = text != key;
+    *text = key.to_string();
+    changed
+}
+
 /// 최근 위치에서 뺀다 (없어진 폴더)
 ///
 /// # Safety
@@ -2437,6 +2478,10 @@ mod tests {
             // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
             let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
             assert_eq!(side(w), [true, true, false, false]);
+            // 테마와 날짜 꼴: 기본값은 0, 바꾸면 세션 파일에 Windows와 같은 말로 적힌다
+            assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1), sakadu_workspaces_look(w, 9)), (0, 0, 0));
+            assert!(sakadu_workspaces_set_look(w, 0, 2) && !sakadu_workspaces_set_look(w, 0, 2) && sakadu_workspaces_set_look(w, 1, 1));
+            assert!(!sakadu_workspaces_set_look(w, 0, 3) && !sakadu_workspaces_set_look(w, 9, 0), "모르는 번호는 받지 않는다");
             assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
             let mut error = ptr::null_mut();
             assert!(sakadu_workspaces_save(w, &mut error), "저장");
@@ -2450,6 +2495,8 @@ mod tests {
             let w = sakadu_workspaces_load();
             assert_eq!(recent(w), ["/tmp/가", "/tmp/나"], "최근 위치는 세션 파일에 남는다");
             assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
+            assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
+            assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
             let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);
