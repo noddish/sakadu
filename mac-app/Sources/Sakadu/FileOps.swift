@@ -29,6 +29,15 @@ nonisolated final class FileDesk: @unchecked Sendable {
     @MainActor private(set) var redoName: String?
     /// 지금 뒷줄에서 하고 있는 작업의 번호 (run이 돌려준 것). 하는 것이 없으면 nil
     @MainActor private(set) var running: Int?
+    /// 맡은 일이 다 끝나면 부를 것들 (앱을 끌 때 기다린다)
+    @MainActor private var idleWaiters: [@MainActor () -> Void] = []
+
+    /// 맡은 일이 없으면 false. 있으면 다 끝났을 때(그 일의 뒷마무리까지 한 뒤) then을 부르기로 하고 true
+    @MainActor func waitUntilIdle(_ then: @escaping @MainActor () -> Void) -> Bool {
+        guard busy > 0 else { return false }
+        idleWaiters.append(then)
+        return true
+    }
     @MainActor private var lastID = 0
     /// 이만큼 넘게 걸릴 때만 진행을 보인다 (시험은 0으로 둔다)
     @MainActor static var progressDelay: TimeInterval = 0.5
@@ -78,6 +87,11 @@ nonisolated final class FileDesk: @unchecked Sendable {
                     self.undoName = name
                     self.redoName = redo
                     done(out)
+                    if self.busy == 0 {
+                        let waiting = self.idleWaiters
+                        self.idleWaiters = []
+                        waiting.forEach { $0() }
+                    }
                 }
             }
         }

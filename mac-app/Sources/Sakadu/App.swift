@@ -32,6 +32,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// 끄려 할 때 파일 작업(복사·옮기기 …)이 남아 있으면 다 끝난 뒤에 끈다:
+    /// 도중에 끄면 맡은 일이 말없이 버려지고, 복사하던 것의 임시 파일이 남을 수 있다
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Self.quitGate { NSApp.reply(toApplicationShouldTerminate: true) }
+    }
+
+    /// 지금 꺼도 되면 .terminateNow. 파일 작업이 남았으면 .terminateLater를 주고 다 끝났을 때 later를 부른다
+    static func quitGate(later: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
+        FileDesk.shared.waitUntilIdle(later) ? .terminateLater : .terminateNow
+    }
+
     /// 끌 때: 지금 화면을 지금 작업 공간에 적어 저장한다
     func applicationWillTerminate(_ notification: Notification) { main?.saveNow() }
 
@@ -2052,6 +2063,15 @@ extension SelfTest {
         FileClipboard.write([URL(fileURLWithPath: srcs[0])])
         p.paste(nil)
         _ = await settle { names().contains("0.txt") }
+        // 끄려 할 때 파일 작업이 남아 있으면 다 끝난 뒤에 끈다
+        check("끄기: 파일 작업이 없으면 바로", AppDelegate.quitGate { } == .terminateNow)
+        let (quitInto, quitCount) = ((demo as NSString).appendingPathComponent("quit-into"), 300)
+        try? FileManager.default.createDirectory(atPath: quitInto, withIntermediateDirectories: true)
+        var quitSaw = -1
+        FileDesk.shared.paste(into: quitInto, paths: Array(srcs.prefix(quitCount)), ids: Array(repeating: 0, count: quitCount), move: false) { _ in }
+        let gate = AppDelegate.quitGate { quitSaw = (try? FileManager.default.contentsOfDirectory(atPath: quitInto).count) ?? -1 }
+        _ = await settle { quitSaw >= 0 }
+        check("끄기: 파일 작업이 남았으면 다 끝난 뒤에", gate == .terminateLater && quitSaw == quitCount && FileDesk.shared.busy == 0)
         check("진행: 금방 끝나는 일에는 진행을 보이지 않음", !p.toast.isProgress && p.toast.text == "1개를 복사했어요" && !w.panes.active.cancelFileOp())
 
         // 경로 복사 ⌥⌘C: 고른 것의 경로를 글자로 (한 줄에 하나), 고른 것이 없으면 지금 폴더
