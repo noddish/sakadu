@@ -136,7 +136,7 @@ impl Merged {
 
     /// 점수가 높은 것부터(같으면 짧은 경로, 그다음 자연 정렬) limit개: (폴더 여부, 경로)
     pub fn into_sorted(mut self, limit: usize) -> Vec<(bool, String)> {
-        self.all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| crate::favorites::natural(&a.2, &b.2)));
+        self.all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| crate::natural::cmp_str(&a.2, &b.2)));
         self.all.truncate(limit);
         self.all.into_iter().map(|(_, d, p)| (d, p)).collect()
     }

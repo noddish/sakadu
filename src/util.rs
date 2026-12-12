@@ -151,6 +151,12 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
     base.map(|b| b.join("Sakadu"))
 }
 
+/// 사용자별 캐시·기록을 두는 폴더 %LOCALAPPDATA%\Sakadu (Windows만)
+#[cfg(windows)]
+pub fn local_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sakadu"))
+}
+
 fn config_dir_override() -> &'static std::sync::Mutex<Option<std::path::PathBuf>> {
     static DIR: std::sync::OnceLock<std::sync::Mutex<Option<std::path::PathBuf>>> = std::sync::OnceLock::new();
     DIR.get_or_init(Default::default)

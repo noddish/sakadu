@@ -186,7 +186,7 @@ fn mapped_remote(drive: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn net_connect(owner: windows::Win32::Foundation::HWND, share: &str, ask: bool) -> u32 {
     use windows::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_PROMPT, NETRESOURCEW, RESOURCETYPE_DISK, WNetUseConnectionW};
-    let remote: Vec<u16> = share.encode_utf16().chain(Some(0)).collect();
+    let remote = crate::util::wide(share);
     let nr = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpRemoteName: windows::core::PWSTR(remote.as_ptr() as *mut u16), ..Default::default() };
     let flags = if ask { CONNECT_INTERACTIVE | CONNECT_PROMPT } else { CONNECT_INTERACTIVE };
     unsafe { WNetUseConnectionW(Some(owner), &nr, windows::core::PCWSTR::null(), windows::core::PCWSTR::null(), flags, None, None, None) }.0

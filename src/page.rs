@@ -38,7 +38,7 @@ pub fn available() -> bool {
 
 /// 사카두가 Edge에 쓰는 자리: 따로 쓰는 프로필과 찍은 그림 캐시
 fn home() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Sakadu\page-preview"))
+    Some(sakadu::util::local_dir()?.join("page-preview"))
 }
 
 /// html 파일의 화면 그림(PNG) 경로. 캐시에 있으면 그것, 없으면 Edge로 찍는다. 찍지 못하면 None
