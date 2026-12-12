@@ -5,7 +5,6 @@
 use super::*;
 use crate::service::{self, SearchError, SearchResponse};
 use sakadu::query::{self, Merged, pieces as query_pieces, result_key as pal_key, unique_pieces};
-use windows::Win32::UI::Controls::EM_GETSEL;
 
 /// 범위 고르기 판 (PC 전체 · 지금 폴더의 이름): 패널 맨 위
 const S_SCOPE_T: f32 = 4.0;
@@ -241,12 +240,9 @@ pub(super) fn show_pal_menu(hwnd: HWND, pt: POINT) {
     }
 }
 
-/// 입력 상자에 선택한 글자가 있는지
+/// 입力 상자에 선택한 글자가 있는지
 fn edit_has_selection(edit: HWND) -> bool {
-    let (mut start, mut end) = (0u32, 0u32);
-    unsafe {
-        SendMessageW(edit, EM_GETSEL, Some(WPARAM(&mut start as *mut u32 as usize)), Some(LPARAM(&mut end as *mut u32 as isize)));
-    }
+    let (start, end) = edit_sel(edit);
     start != end
 }
 
@@ -391,9 +387,7 @@ impl App {
     /// (main.rs가 다시 넣는다) 지금 찾으려면 부르는 쪽이 찾는다
     pub(super) fn set_search_text(&self, q: &str) {
         if edit_text(self.search_edit) != q {
-            unsafe {
-                let _ = SetWindowTextW(self.search_edit, &HSTRING::from(q));
-            }
+            set_edit_text(self.search_edit, q);
         }
     }
 
@@ -419,9 +413,7 @@ impl App {
         self.layout_edits();
         self.focus();
         if !edit_text(self.search_edit).trim().is_empty() {
-            unsafe {
-                SendMessageW(self.search_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            }
+            set_edit_sel(self.search_edit, 0, -1);
             if !self.pal_current() {
                 self.pal_run_query();
             }

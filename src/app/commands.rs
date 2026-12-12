@@ -33,9 +33,7 @@ impl App {
         if self.view_menu.is_some() {
             self.close_view_menu();
         }
-        unsafe {
-            let _ = SetWindowTextW(self.cmd_edit, &HSTRING::new());
-        }
+        set_edit_text(self.cmd_edit, "");
         self.cmd = Some(CmdMenu::new(self.cmd_items("")));
         self.start_anim(|a| &mut a.cmd_at);
         self.layout_edits();
@@ -205,9 +203,7 @@ impl App {
                 if !self.pal_shown() {
                     self.open_palette();
                 }
-                unsafe {
-                    let _ = SetWindowTextW(self.search_edit, &HSTRING::from(q.as_str()));
-                }
+                set_edit_text(self.search_edit, &q);
                 self.pal_query_changed();
             }
         }

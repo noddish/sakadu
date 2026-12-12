@@ -11,12 +11,9 @@ impl App {
         let _stage = crate::stall::stage("그리기");
         // 목록이 마우스 아래에서 밀리면(휠·키보드 스크롤, 새로 고침) 강조된 줄이 엉뚱한 곳에 남지 않게 지금 자리로 맞춘다
         if matches!(self.drag, Drag::None) && matches!(self.hover, Hit::Row(..)) {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-                let _ = ScreenToClient(self.hwnd, &mut pt);
-            }
-            let h = self.hit(pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+            // 커서 위치를 읽지 못하면 (0, 0) 자리로 본다
+            let (x, y) = self.cursor_dip().unwrap_or_else(|| self.screen_dip(POINT::default()));
+            let h = self.hit(x, y);
             if h != self.hover {
                 self.hover = h;
             }

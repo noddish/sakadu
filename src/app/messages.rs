@@ -949,11 +949,7 @@ impl App {
 
     pub(super) fn on_wheel(&mut self, wp: WPARAM, lp: LPARAM) {
         let delta = hiword(wp.0) as i16 as f32;
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-        }
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let (x, y) = self.screen_dip_lp(lp);
         if self.settings.is_some() {
             self.settings_wheel(-delta / 120.0 * self.wheel_lines * ROW_H);
             return;
@@ -1024,11 +1020,7 @@ impl App {
     /// 가로 휠(터치패드 좌우, 기울이는 휠): 넘치는 자세히 보기와 목록 보기를 옆으로. 오른쪽으로 밀면 delta가 양수
     pub(super) fn on_hwheel(&mut self, wp: WPARAM, lp: LPARAM) {
         let delta = hiword(wp.0) as i16 as f32;
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-        }
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let (x, y) = self.screen_dip_lp(lp);
         if self.settings.is_some() || self.cmd.is_some() || self.view_menu.is_some() {
             return;
         }
@@ -1049,12 +1041,7 @@ impl App {
         if !matches!(self.drag, Drag::None) || !unsafe { GetCapture() }.is_invalid() {
             return;
         }
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_err() || unsafe { WindowFromPoint(pt) } != self.hwnd {
-            return;
-        }
-        let _ = unsafe { ScreenToClient(self.hwnd, &mut pt) };
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let Some((x, y)) = self.cursor_dip_over_me() else { return };
         if self.pane_rects().iter().any(|(_, r)| r.contains(x, y)) {
             self.on_set_cursor();
         }
@@ -1066,12 +1053,8 @@ impl App {
             Drag::SplitY => IDC_SIZENS,
             Drag::SplitXY => IDC_SIZEALL,
             _ => {
-                let mut pt = POINT::default();
-                unsafe {
-                    let _ = GetCursorPos(&mut pt);
-                    let _ = ScreenToClient(self.hwnd, &mut pt);
-                }
-                let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+                // 커서 위치를 읽지 못하면 (0, 0) 자리로 본다
+                let (x, y) = self.cursor_dip().unwrap_or_else(|| self.screen_dip(POINT::default()));
                 let hit = self.hit(x, y);
                 let under = self.pane_rects().into_iter().find(|(_, r)| r.contains(x, y)).map(|(q, _)| q);
                 let waiting = !self.probes.is_empty()

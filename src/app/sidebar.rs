@@ -556,13 +556,8 @@ impl App {
             return;
         }
         // 그 사이 돌아왔으면 그대로 둔다
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() && unsafe { WindowFromPoint(pt) } == self.hwnd {
-            unsafe {
-                let _ = ScreenToClient(self.hwnd, &mut pt);
-            }
-            let s = self.scale();
-            if self.side_inside(pt.x as f32 / s, pt.y as f32 / s) {
+        if let Some((x, y)) = self.cursor_dip_over_me() {
+            if self.side_inside(x, y) {
                 return;
             }
         }

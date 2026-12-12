@@ -654,6 +654,36 @@ fn edit_text(h: HWND) -> String {
     }
 }
 
+/// 입력 상자의 글자를 바꾼다
+fn set_edit_text(h: HWND, text: &str) {
+    unsafe {
+        let _ = SetWindowTextW(h, &HSTRING::from(text));
+    }
+}
+
+/// 입력 상자에서 글자 범위를 고른다 (to가 -1이면 끝까지, from과 같으면 캐럿만 둔다)
+fn set_edit_sel(h: HWND, from: usize, to: isize) {
+    unsafe {
+        SendMessageW(h, EM_SETSEL, Some(WPARAM(from)), Some(LPARAM(to)));
+    }
+}
+
+/// 입력 상자가 비어 있을 때 흐리게 보이는 안내 글 (초점이 있어도 보인다)
+fn set_cue(h: HWND, cue: &str) {
+    let cue = HSTRING::from(cue);
+    unsafe {
+        SendMessageW(h, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+    }
+}
+
+/// 입력 상자에서 고른 부분을 s로 바꾼다 (되돌리기로 취소할 수 있게)
+fn replace_sel(h: HWND, s: &str) {
+    let s = HSTRING::from(s);
+    unsafe {
+        SendMessageW(h, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(s.as_ptr() as isize)));
+    }
+}
+
 fn expand_env(s: &str) -> String {
     if !s.contains('%') {
         return s.to_string();
@@ -1110,14 +1140,9 @@ impl App {
             tops: sakadu::tops::Tops::load(),
             pal_outside: None,
         };
-        unsafe {
-            let cue = HSTRING::from("이 폴더에서 찾기");
-            SendMessageW(filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-            let cue = HSTRING::from("파일·폴더 이름");
-            SendMessageW(search_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-            let cue = HSTRING::from("폴더·탭·명령 이름");
-            SendMessageW(cmd_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-        }
+        set_cue(filter_edit, "이 폴더에서 찾기");
+        set_cue(search_edit, "파일·폴더 이름");
+        set_cue(cmd_edit, "폴더·탭·명령 이름");
         app.apply_edit_font();
         app.apply_window_theme();
         app.load_ws_icons();
@@ -1264,6 +1289,35 @@ impl App {
         let x = loword(lp.0 as usize) as i16 as f32;
         let y = hiword(lp.0 as usize) as i16 as f32;
         (x / self.scale(), y / self.scale())
+    }
+
+    /// 화면 좌표(픽셀)를 창 안 논리 좌표(DIP)로
+    fn screen_dip(&self, mut pt: POINT) -> (f32, f32) {
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        (pt.x as f32 / self.scale(), pt.y as f32 / self.scale())
+    }
+
+    /// lParam에 담긴 화면 좌표(휠 메시지 등)를 DIP로
+    fn screen_dip_lp(&self, lp: LPARAM) -> (f32, f32) {
+        self.screen_dip(POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 })
+    }
+
+    /// 마우스 커서 자리의 DIP. 커서 위치를 읽지 못하면 None
+    fn cursor_dip(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok()?;
+        Some(self.screen_dip(pt))
+    }
+
+    /// 커서가 이 창 위에 있을 때만 그 자리의 DIP (겹친 다른 창 위면 None: 그 아래 좌표를 우리 것으로 착각하지 않게)
+    fn cursor_dip_over_me(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() || unsafe { WindowFromPoint(pt) } != self.hwnd {
+            return None;
+        }
+        Some(self.screen_dip(pt))
     }
 
     fn to_screen(&self, x: f32, y: f32) -> POINT {
