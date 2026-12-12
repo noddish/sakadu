@@ -1660,6 +1660,29 @@ extension SelfTest {
         await wait(0.1)
         check("경로 입력: 닫으면 걸러 보기 칸이 돌아옴", !p.debugAddress.shown && p.debugFilter.shown && p.debugFilter.text == "회의")
         p.clearFilter()
+        // Tab 완성: 치던 폴더 이름을 채운다 (폴더만, 대소문자 가리지 않고)
+        let comp = demo + "/완성"
+        for name in ["alpha-one", "alpha-two", "Beta", "한글 폴더", ".숨김"] { try? FileManager.default.createDirectory(atPath: comp + "/" + name, withIntermediateDirectories: true) }
+        FileManager.default.createFile(atPath: comp + "/alpha.txt", contents: Data())
+        FileManager.default.createFile(atPath: comp + "/gamma.txt", contents: Data())
+        p.go(comp)
+        _ = await arrive(comp)
+        let tab = #selector(NSResponder.insertTab(_:))
+        func completes(_ typed: String) -> String {
+            w.typePath(nil)
+            let took = p.debugAddressKey(tab, typed: typed)
+            let text = p.debugAddress.text
+            _ = p.debugAddressKey(esc)
+            return took ? text : "(Tab을 받지 않음)"
+        }
+        check("경로 완성: 하나뿐이면 그 폴더 이름과 /", completes(comp + "/be") == comp + "/Beta/")
+        check("경로 완성: 여럿이면 함께 시작하는 데까지", completes(comp + "/al") == comp + "/alpha-")
+        check("경로 완성: 더 채울 것이 없으면 그대로", completes(comp + "/alpha-") == comp + "/alpha-" && completes(comp + "/없는") == comp + "/없는")
+        check("경로 완성: 파일은 채우지 않음", completes(comp + "/gam") == comp + "/gam")
+        check("경로 완성: 지금 폴더에서 세는 경로와 한글", completes("한") == "한글 폴더/" && completes("alpha-o") == "alpha-one/")
+        check("경로 완성: 숨긴 폴더는 .으로 시작할 때만", completes(comp + "/.") == comp + "/.숨김/" && completes("~") == "~/")
+        check("경로 완성: 채운 뒤에도 입력 칸은 열려 있고 Return으로 감", { w.typePath(nil); _ = p.debugAddressKey(tab, typed: "be"); return p.debugAddress.shown && p.debugAddressKey(enter) }())
+        check("경로 완성: 채운 폴더로 이동", await arrive(comp + "/Beta"))
         p.go(NSHomeDirectory())
         _ = await arrive(NSHomeDirectory())
     }

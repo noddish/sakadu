@@ -761,6 +761,42 @@ final class PaneViewController: NSViewController {
         }
     }
 
+    /// 경로 입력의 Tab 완성: 마지막 마디를 그 글자로 시작하는 폴더 이름으로 채운다 (맥의 "폴더로 이동"·셸과 같은 방식).
+    /// 하나면 그 이름과 "/", 여럿이면 함께 시작하는 데까지. 폴더만 본다 (파일·앱 같은 패키지는 빼고, 숨긴 것은 .으로 시작할 때만).
+    /// 대소문자는 가리지 않고, 한글은 합친 꼴로 맞춰 본다. 더 채울 것이 없으면 nil
+    enum AddressComplete {
+        static func complete(_ typed: String, base: String) -> String? {
+            if typed == "~" { return "~/" }
+            guard !typed.isEmpty, !typed.contains("://") else { return nil }
+            let cut = typed.range(of: "/", options: .backwards)
+            let head = cut.map { String(typed[..<$0.upperBound]) } ?? ""
+            let part = (cut.map { String(typed[$0.upperBound...]) } ?? typed).precomposedStringWithCanonicalMapping
+            guard !part.isEmpty else { return nil }
+            var dir = head.isEmpty ? base : (head as NSString).expandingTildeInPath
+            if !dir.hasPrefix("/") { dir = (base as NSString).appendingPathComponent(dir) }
+            let url = URL(fileURLWithPath: dir, isDirectory: true)
+            guard let items = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey]) else { return nil }
+            let names = items.compactMap { item -> String? in
+                let v = try? item.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+                guard v?.isDirectory == true, v?.isPackage != true else { return nil }
+                let name = item.lastPathComponent.precomposedStringWithCanonicalMapping
+                guard part.hasPrefix(".") || !name.hasPrefix(".") else { return nil }
+                return name.lowercased().hasPrefix(part.lowercased()) ? name : nil
+            }.sorted()
+            guard let first = names.first else { return nil }
+            if names.count == 1 { return head + first + "/" }
+            // 여럿: 모두가 함께 시작하는 데까지 (대소문자를 가리지 않고 세되, 글자는 첫 이름의 것)
+            var common = Array(first)
+            for name in names.dropFirst() {
+                let other = Array(name)
+                var n = 0
+                while n < common.count, n < other.count, String(common[n]).lowercased() == String(other[n]).lowercased() { n += 1 }
+                common = Array(common.prefix(n))
+            }
+            return common.count > part.count ? head + String(common) : nil
+        }
+    }
+
     /// 지금 탭에 맞춘다: 경로 입력을 연 뒤에 탭이나 폴더가 바뀌었으면 닫는다
     private func syncAddressField() {
         guard pathBar.addressing else { return }
@@ -1442,6 +1478,15 @@ extension PaneViewController: NSTextFieldDelegate {
             case #selector(NSResponder.cancelOperation(_:)):
                 endAddress()
                 focus()
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                // Tab: 치던 폴더 이름을 채운다 (맞는 것이 없거나 더 채울 것이 없으면 소리만)
+                if let done = AddressComplete.complete(pathBar.addressField.stringValue, base: tab.path) {
+                    pathBar.addressField.stringValue = done
+                    pathBar.addressField.currentEditor()?.selectedRange = NSRange(location: (done as NSString).length, length: 0)
+                } else {
+                    NSSound.beep()
+                }
                 return true
             default:
                 return false
