@@ -290,35 +290,31 @@ fn has_cased_non_ascii(terms: &[Vec<u8>]) -> bool {
 
 impl Query {
     pub fn parse(q: &str) -> Query {
-        let mut terms = Vec::new();
-        let mut path_terms = Vec::new();
-        for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = w.to_lowercase().replace('/', "\\");
-            if w.contains('\\') {
-                path_terms.push(w);
-            } else {
-                terms.push(w.into_bytes());
-            }
-        }
-        let cased = has_cased_non_ascii(&terms);
-        Query { terms, path_terms, posix: false, cased }
+        Self::parse_with(q, false)
     }
 
     /// 맥의 검색어: '/'가 든 낱말이 경로 낱말이다 ('\'는 이름의 글자일 뿐이다).
     /// 한글은 합친 꼴로 바꾼다: 인덱스의 이름도 합쳐 넣는다 (nametree.rs)
     pub fn parse_posix(q: &str) -> Query {
+        Self::parse_with(q, true)
+    }
+
+    /// 낱말을 소문자로 바꿔, 구분자가 든 것은 경로 낱말로 나눈다.
+    /// Windows는 '/'도 '\'로 바꿔 받고, 맥(posix)은 한글을 합친 꼴로 바꾼다
+    fn parse_with(q: &str, posix: bool) -> Query {
+        let sep = if posix { '/' } else { '\\' };
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
         for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = crate::hangul::compose(&w.to_lowercase()).into_owned();
-            if w.contains('/') {
+            let w = if posix { crate::hangul::compose(&w.to_lowercase()).into_owned() } else { w.to_lowercase().replace('/', "\\") };
+            if w.contains(sep) {
                 path_terms.push(w);
             } else {
                 terms.push(w.into_bytes());
             }
         }
         let cased = has_cased_non_ascii(&terms);
-        Query { terms, path_terms, posix: true, cased }
+        Query { terms, path_terms, posix, cased }
     }
 
     pub fn is_empty(&self) -> bool {

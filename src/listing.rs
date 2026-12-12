@@ -377,25 +377,7 @@ pub fn format_size(bytes: u64) -> String {
     if v < 10.0 { format!("{:.1} {}", v, UNITS[u]) } else { format!("{:.0} {}", v, UNITS[u]) }
 }
 
-/// 현지 시간 "2026-11-02 14:03" (일광 절약 시간 반영)
-#[cfg(windows)]
-pub fn format_time(ft: u64) -> String {
-    if ft == 0 {
-        return String::new();
-    }
-    let ft = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
-    let mut utc = SYSTEMTIME::default();
-    let mut local = SYSTEMTIME::default();
-    unsafe {
-        if FileTimeToSystemTime(&ft, &mut utc).is_err() || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err() {
-            return String::new();
-        }
-    }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute)
-}
-
-/// 현지 시간 "2026-11-02 14:03" (맥·리눅스)
-#[cfg(not(windows))]
+/// 현지 시간 "2026-11-02 14:03" (일광 절약 시간 반영). 0이거나 읽지 못하면 빈 글자
 pub fn format_time(ft: u64) -> String {
     if ft == 0 {
         return String::new();
