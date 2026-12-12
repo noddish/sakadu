@@ -580,9 +580,7 @@ impl App {
         } else {
             self.preview = Some(Preview::new());
         }
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.layout_edits();
         self.invalidate();
     }

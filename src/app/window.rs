@@ -175,9 +175,7 @@ impl App {
         self.w = wpx as f32 / self.scale();
         self.h = hpx as f32 / self.scale();
         self.gfx.resize(wpx, hpx);
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.side_clamp_scroll();
         self.pal_clamp_scroll();
         self.layout_edits();

@@ -469,9 +469,7 @@ impl App {
     }
 
     pub(super) fn after_resize_drag(&mut self) {
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.pal_clamp_scroll();
         self.layout_edits();
         self.invalidate();

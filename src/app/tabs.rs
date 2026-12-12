@@ -200,9 +200,7 @@ impl App {
                 tab.rebuild_view(sort, hidden);
             }
         }
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.layout_edits();
         self.invalidate();
     }
