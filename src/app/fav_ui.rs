@@ -601,7 +601,7 @@ impl App {
             let row = Row::Item { group, index };
             self.fav_select(row);
             self.fav_flash = Some(row);
-            unsafe { SetTimer(Some(self.hwnd), super::TIMER_FAV_FLASH, 1500, None) };
+            set_timer(self.hwnd, super::TIMER_FAV_FLASH, 1500);
             let p = self.active;
             self.flash(p, "이미 모든 공간에 있어요");
             return;

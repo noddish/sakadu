@@ -232,12 +232,10 @@ impl App {
     pub(super) fn update_tip(&mut self) {
         // 말풍선이 떠 있던 채로 옆 단추로 옮기면 곧바로 보인다 (Windows 말풍선의 다시 보이기와 같다)
         let follow = std::mem::replace(&mut self.tip_shown, false);
-        unsafe {
-            if self.tip().is_some() {
-                SetTimer(Some(self.hwnd), TIMER_TIP, if follow { 100 } else { 600 }, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
-            }
+        if self.tip().is_some() {
+            set_timer(self.hwnd, TIMER_TIP, if follow { 100 } else { 600 });
+        } else {
+            kill_timer(self.hwnd, TIMER_TIP);
         }
     }
 

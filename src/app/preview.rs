@@ -654,12 +654,10 @@ impl App {
         pv.scroll = 0.0;
         pv.layout = None;
         pv.dims = None;
-        unsafe {
-            if pv.target.is_some() {
-                SetTimer(Some(hwnd), timer_of(s), 120, None);
-            } else {
-                let _ = KillTimer(Some(hwnd), timer_of(s));
-            }
+        if pv.target.is_some() {
+            set_timer(hwnd, timer_of(s), 120);
+        } else {
+            kill_timer(hwnd, timer_of(s));
         }
         true
     }
@@ -710,9 +708,7 @@ impl App {
     }
 
     pub(super) fn start_preview_at(&mut self, s: Spot) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), timer_of(s));
-        }
+        kill_timer(self.hwnd, timer_of(s));
         let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
         let page_px = self.body_at(s).map(|b| self.px_at(s, b));
@@ -927,12 +923,10 @@ impl App {
         pv.scroll = 0.0;
         pv.layout = None;
         pv.dims = None;
-        unsafe {
-            if drive {
-                SetTimer(Some(self.hwnd), TIMER_PREVIEW, 120, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_PREVIEW);
-            }
+        if drive {
+            set_timer(self.hwnd, TIMER_PREVIEW, 120);
+        } else {
+            kill_timer(self.hwnd, TIMER_PREVIEW);
         }
         // 이전 대상의 처리기를 내린다
         self.pending.push(Deferred::PreviewSync);
@@ -1014,9 +1008,7 @@ impl App {
         pv.scroll = 0.0;
         pv.layout = None;
         pv.dims = None;
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_PREVIEW, 120, None);
-        }
+        set_timer(self.hwnd, TIMER_PREVIEW, 120);
         self.pending.push(Deferred::PreviewSync);
     }
 
@@ -1264,7 +1256,7 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
                 if waited >= 300 {
                     gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
                 } else {
-                    unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
+                    set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
                 }
             }
         }
@@ -1275,7 +1267,7 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             if waited >= 300 {
                 gfx.text("불러오는 중…", body, Font::Hint, t.faint);
             } else {
-                unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
+                set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
             }
         }
         Content::Image | Content::Thumb | Content::Page => {
@@ -1294,7 +1286,7 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
                     gfx.text("불러오는 중…", body, Font::Hint, t.faint);
                 } else {
                     // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
-                    unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
+                    set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
                 }
             }
         }

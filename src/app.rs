@@ -633,6 +633,18 @@ fn hiword(v: usize) -> u16 {
     ((v >> 16) & 0xFFFF) as u16
 }
 
+/// 창에 타이머를 건다 (같은 id가 이미 있으면 새 간격으로 다시 건다)
+fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+    unsafe { SetTimer(Some(hwnd), id, ms, None) };
+}
+
+/// 창의 타이머를 끈다 (걸려 있지 않으면 아무 일도 없다)
+fn kill_timer(hwnd: HWND, id: usize) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+}
+
 fn edit_text(h: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(h).max(0) as usize;
@@ -1124,9 +1136,7 @@ impl App {
     pub fn init(&mut self) {
         self.restore_workspace_if_needed();
         self.ensure_workspace();
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_DATES, 60_000, None);
-        }
+        set_timer(self.hwnd, TIMER_DATES, 60_000);
         unsafe {
             let _ = SHAutoComplete(self.addr_edit, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON | SHACF_AUTOAPPEND_FORCE_OFF);
             let target: IDropTarget = crate::droptarget::DropTarget::new(self.hwnd).into();

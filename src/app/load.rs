@@ -65,9 +65,7 @@ impl App {
         }
         if tab.loc != Location::Start {
             tab.loading_since = Some(std::time::Instant::now());
-            unsafe {
-                SetTimer(Some(self.hwnd), TIMER_LOADING, LOADING_SHOW_MS as u32 + 20, None);
-            }
+            set_timer(self.hwnd, TIMER_LOADING, LOADING_SHOW_MS as u32 + 20);
         }
         spawn_listing(self.hwnd, tab.id, tab.generation, tab.loc.clone());
     }
@@ -221,7 +219,7 @@ impl App {
             if went_offline {
                 self.flash(p, "연결이 끊겨 마지막으로 본 목록을 보여 줘요 · 다시 연결되면 저절로 새로 고쳐요");
             }
-            unsafe { SetTimer(Some(self.hwnd), TIMER_OFFLINE, 10_000, None) };
+            set_timer(self.hwnd, TIMER_OFFLINE, 10_000);
         }
         self.invalidate();
     }

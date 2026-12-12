@@ -170,7 +170,7 @@ impl App {
                 let p = self.active;
                 self.flash(p, text);
                 self.toast_undo = Some((p, self.undo_rev));
-                unsafe { SetTimer(Some(self.hwnd), TIMER_FLASH, UNDO_TOAST_MS, None) };
+                set_timer(self.hwnd, TIMER_FLASH, UNDO_TOAST_MS);
             }
         }
         if let Some(o) = r.undone {

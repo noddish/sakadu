@@ -12,7 +12,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             if crate::quit_would_lose_work(hwnd) {
                 crate::diag::log(|| "close: waiting for file operations".to_string());
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                SetTimer(Some(hwnd), TIMER_CLOSE_WAIT, 500, None);
+                set_timer(hwnd, TIMER_CLOSE_WAIT, 500);
             } else {
                 let _ = DestroyWindow(hwnd);
             }

@@ -455,11 +455,9 @@ impl App {
         self.side_before_search = None;
         self.pal_seq += 1;
         self.pal_gate.cancel();
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH);
+        kill_timer(self.hwnd, TIMER_SEARCH_READY);
+        kill_timer(self.hwnd, TIMER_SEARCH_AGAIN);
         self.focus();
     }
 
@@ -483,7 +481,7 @@ impl App {
     /// 폴더가 바뀌거나 파일 작업이 끝났다: 같은 검색어로 잠시 뒤 다시 찾는다 (고른 줄은 경로로 이어 간다)
     pub(super) fn pal_requery(&mut self) {
         if self.pal_shown() && !edit_text(self.search_edit).trim().is_empty() {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN, 700, None) };
+            set_timer(self.hwnd, TIMER_SEARCH_AGAIN, 700);
         }
     }
 
@@ -498,7 +496,7 @@ impl App {
     pub(super) fn pal_query_changed(&mut self) {
         if self.pal_shown() {
             self.pal_gate.edited();
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH, 40, None) };
+            set_timer(self.hwnd, TIMER_SEARCH, 40);
             self.invalidate();
         }
     }
@@ -529,9 +527,7 @@ impl App {
     }
 
     pub(super) fn pal_run_query(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH);
         let q = edit_text(self.search_edit);
         self.pal_seq += 1;
         // "현재 폴더" 범위: 지금 칸의 폴더 아래만 (내 PC처럼 폴더가 없으면 전체)
@@ -554,7 +550,7 @@ impl App {
         spawn_search(self.hwnd, self.pal_seq, Some(q), scope, self.folders.clone());
         // 넣은 폴더를 아직 훑는 중이면, 다 훑을 때까지 잠깐마다 다시 찾아 결과를 채운다
         if self.folders.list().iter().any(|(_, s)| *s == crate::folders::State::Scanning) {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH, 300, None) };
+            set_timer(self.hwnd, TIMER_SEARCH, 300);
         }
         self.invalidate();
     }
@@ -638,13 +634,11 @@ impl App {
 
     /// 서비스가 준비 중이면 잠시 뒤 준비됐는지 다시 묻는다
     fn pal_poll_ready(&mut self) {
-        unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH_READY, 1000, None) };
+        set_timer(self.hwnd, TIMER_SEARCH_READY, 1000);
     }
 
     pub(super) fn pal_ready_timer(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH_READY);
         if self.pal_shown() {
             spawn_search(self.hwnd, self.pal_seq, None, None, self.folders.clone());
         }
@@ -951,7 +945,7 @@ impl App {
         let stale = !self.pal_current() && !self.pal_results.is_empty();
         let stale_wait = self.pal_gate.typed.filter(|_| stale).map(|t| 150u128.saturating_sub(t.elapsed().as_millis())).filter(|ms| *ms > 0);
         if let Some(ms) = stale_wait {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_REDRAW, ms as u32, None) };
+            set_timer(self.hwnd, TIMER_REDRAW, ms as u32);
         }
         let dim = stale && stale_wait.is_none();
         if crate::diag::enabled() && matches!(status, PalStatus::Done { .. }) {

@@ -155,21 +155,17 @@ impl App {
         c.unreadable = false;
         c.since = std::time::Instant::now();
         c.target = want;
-        unsafe {
-            if c.target.is_some() {
-                SetTimer(Some(hwnd), TIMER_CARD, SETTLE_MS, None);
-            } else {
-                let _ = KillTimer(Some(hwnd), TIMER_CARD);
-                c.large = false;
-            }
+        if c.target.is_some() {
+            set_timer(hwnd, TIMER_CARD, SETTLE_MS);
+        } else {
+            kill_timer(hwnd, TIMER_CARD);
+            c.large = false;
         }
     }
 
     /// 잠깐 기다린 뒤: 카드를 띄우고, 글 파일이면 앞부분을 읽기 시작한다
     pub(super) fn start_card(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_CARD);
-        }
+        kill_timer(self.hwnd, TIMER_CARD);
         let hwnd = self.hwnd;
         let c = &mut self.card;
         let Some(t) = &c.target else { return };
@@ -300,7 +296,7 @@ impl App {
         let mut art = WinCardArt { key, path: &target.path, px, failed, frame, only_thumb, missing, drawn: false };
         paint_preview_card(gfx, &mut art, &t, &CardScene { geom: &m, name: &target.name, detail: &detail, body, note, large: card.large, hover });
         if !text && !art.drawn && !failed && waited < 300 {
-            unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
+            set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
         }
     }
 }

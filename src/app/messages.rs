@@ -107,7 +107,7 @@ impl App {
                         self.preview_pin_check();
                         // 비활성인 동안 남겨 둔 알림은 이제부터 잠시 뒤 지운다
                         if self.panes.iter().any(|pn| pn.tabs.iter().any(|t| t.message.is_some())) {
-                            SetTimer(Some(hwnd), TIMER_FLASH, FLASH_MS, None);
+                            set_timer(hwnd, TIMER_FLASH, FLASH_MS);
                         }
                     }
                     return None;
@@ -128,7 +128,7 @@ impl App {
                     if id == TIMER_SEARCH_READY {
                         self.pal_ready_timer();
                     } else if id == TIMER_SEARCH || id == palette::TIMER_SEARCH_AGAIN {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         // 패널을 닫은 뒤에 남은 타이머로 찾으면 결과는 버려지면서, 추가 폴더를 읽는 동안 0.3초마다 다시 찾는다
                         if self.pal_shown() {
                             self.pal_run_query();
@@ -144,42 +144,42 @@ impl App {
                     } else if id == TIMER_PROBE {
                         self.on_probe_timer();
                     } else if id == TIMER_REDRAW {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         self.invalidate();
                     } else if id == TIMER_LOADING {
                         // 읽는 중인 탭이 남아 있는 동안만 다시 그려 "불러오는 중…"을 띄운다
                         // 끊긴 네트워크 탭은 로딩 막대를 그리지 않는다: 10초마다 다시 읽는 동안 아무것도 안 바뀌는 화면을 초당 31번 그리지 않게 뺀다
                         let busy = (0..self.layout.count()).any(|p| self.panes[p].tab().loading_since.is_some() && !self.panes[p].tab().offline);
                         if !busy {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         } else if sidebar::motion_on() {
                             // 로딩 막대가 움직이도록 자주 다시 그린다
-                            SetTimer(Some(hwnd), id, 32, None);
+                            set_timer(hwnd, id, 32);
                         }
                         self.refresh_cursor();
                         self.invalidate();
                     } else if id == TIMER_FAV_FLASH {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         if self.fav_flash.take().is_some() {
                             self.invalidate();
                         }
                     } else if id == TIMER_FLASH {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         // 다른 앱을 쓰거나 트레이에 숨어 있는 동안 끝난 작업의 알림은 돌아왔을 때 보이게 남겨 둔다
                         if self.window_active && IsWindowVisible(hwnd).as_bool() {
                             self.clear_flash();
                         }
                     } else if id == TIMER_TIP {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         self.start_anim(|a| &mut a.tip_at);
                         self.tip_shown = true;
                         self.invalidate();
                     } else if id == TIMER_CLOSE_WAIT {
                         // 다시 띄웠으면 끝내지 않는다. 작업이 끝났으면 미뤄 둔 끝내기를 한다
                         if IsWindowVisible(hwnd).as_bool() {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         } else if !crate::quit_would_lose_work(hwnd) {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                             self.pending.push(Deferred::Close);
                         }
                     } else if id == TIMER_OFFLINE {
@@ -194,13 +194,13 @@ impl App {
                             }
                         }
                         if !any {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         }
                     } else if id == TIMER_WHEEL {
                         self.on_wheel_timer();
                     } else if id == TIMER_ANIM {
                         if !self.anims_running() {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         }
                         self.invalidate();
                     } else if id == TIMER_BAR_HOVER {
@@ -214,7 +214,7 @@ impl App {
                             self.invalidate();
                         }
                     } else if (TIMER_REFRESH..TIMER_REFRESH + 4).contains(&id) {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         let p = id - TIMER_REFRESH;
                         self.notify_pending[p] = false;
                         self.notify_read[p] = Some(std::time::Instant::now());
@@ -297,7 +297,7 @@ impl App {
                     // 이미 걸어 둔 다시 읽기가 있으면 그것이 이 변경까지 읽는다 (타이머를 늦추지 않아 긴 복사 중에도 목록이 따라온다)
                     if !self.notify_pending[p] {
                         self.notify_pending[p] = true;
-                        SetTimer(Some(hwnd), TIMER_REFRESH + p, notify_delay(self.notify_read[p].map(|t| t.elapsed())), None);
+                        set_timer(hwnd, TIMER_REFRESH + p, notify_delay(self.notify_read[p].map(|t| t.elapsed())));
                     }
                 }
                 _ => return None,
@@ -417,12 +417,8 @@ impl App {
                 if h != self.hover {
                     let on_toast = |h: Hit| matches!(h, Hit::Toast(_) | Hit::ToastUndo(_));
                     match (on_toast(self.hover), on_toast(h)) {
-                        (false, true) => unsafe {
-                            let _ = KillTimer(Some(self.hwnd), TIMER_FLASH);
-                        },
-                        (true, false) => unsafe {
-                            SetTimer(Some(self.hwnd), TIMER_FLASH, 3000, None);
-                        },
+                        (false, true) => kill_timer(self.hwnd, TIMER_FLASH),
+                        (true, false) => set_timer(self.hwnd, TIMER_FLASH, 3000),
                         _ => {}
                     }
                     self.hover = h;
@@ -524,9 +520,7 @@ impl App {
         };
         // 누르면 말풍선을 거두고 기다리던 것도 지운다 (누른 뒤에 말풍선·정보 카드가 뒤늦게 뜨지 않게)
         self.tip_shown = false;
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
-        }
+        kill_timer(self.hwnd, TIMER_TIP);
         // 마우스를 쓰면 시작 화면의 키보드 초점 테두리는 감춘다
         self.start_keys = false;
         if let Hit::Set(h) = hit {
@@ -1023,7 +1017,7 @@ impl App {
         let target = self.panes[p].tab().scroll;
         self.panes[p].tab_mut().scroll = cur;
         self.wheel = Some(Wheel { pane: p, tab: id, target, last: cur });
-        unsafe { SetTimer(Some(self.hwnd), TIMER_WHEEL, 15, None) };
+        set_timer(self.hwnd, TIMER_WHEEL, 15);
         self.on_wheel_timer();
     }
 

@@ -73,15 +73,13 @@ impl App {
         let Some(g) = self.gif.as_mut() else { return };
         if may && !g.ticking && !g.delays.is_empty() {
             g.ticking = true;
-            unsafe { SetTimer(Some(hwnd), TIMER_GIF, g.delays[g.at], None) };
+            set_timer(hwnd, TIMER_GIF, g.delays[g.at]);
         }
     }
 
     fn stop_gif(&mut self) {
         if let Some(g) = self.gif.take() {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_GIF);
-            }
+            kill_timer(self.hwnd, TIMER_GIF);
             if let Some(gfx) = self.anim_gfx(g.quick) {
                 gfx.clear_anim();
             }
@@ -90,9 +88,7 @@ impl App {
 
     /// 타이머: 다음 프레임으로. 창이 뒤로 갔으면 멈춘다 (돌아와 다시 그릴 때 sync_gif가 이어 간다)
     pub(super) fn on_gif_timer(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_GIF);
-        }
+        kill_timer(self.hwnd, TIMER_GIF);
         let may = self.gif_may_play();
         let hwnd = self.hwnd;
         let Some(g) = self.gif.as_mut() else { return };
@@ -102,7 +98,7 @@ impl App {
         }
         g.at = (g.at + 1) % g.delays.len();
         g.ticking = true;
-        unsafe { SetTimer(Some(hwnd), TIMER_GIF, g.delays[g.at], None) };
+        set_timer(hwnd, TIMER_GIF, g.delays[g.at]);
         if g.quick {
             self.invalidate_quick();
         } else {
