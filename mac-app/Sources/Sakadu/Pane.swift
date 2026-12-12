@@ -579,10 +579,24 @@ final class PaneViewController: NSViewController {
                 reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
             } else if i == current {
                 reload()
-            } else if !t.loading {
-                t.listing = nil
+            } else {
+                forget(t)
             }
         }
+    }
+
+    /// 숨은 탭의 목록을 버린다: 고를 때 다시 읽는다. 읽는 중이던 것도 버린다 (그 결과는 바뀌기 전의 모습일 수 있다)
+    private func forget(_ t: PaneTab) {
+        t.gen += 1
+        t.loading = false
+        t.listing = nil
+    }
+
+    /// 숨김 파일 보기가 바뀌었다: 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
+    func setShowHidden(_ on: Bool) {
+        showHidden = on
+        for (i, t) in tabs.enumerated() where i != current { forget(t) }
+        reload()
     }
 
     // ── 읽기 ──

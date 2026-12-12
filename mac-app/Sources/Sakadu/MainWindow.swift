@@ -469,10 +469,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
 
     func setShowHidden(_ on: Bool) {
         showHidden = on
-        for p in panes {
-            p.showHidden = on
-            p.reload()
-        }
+        for p in panes { p.setShowHidden(on) }
         onScreenChange?()
     }
 }
