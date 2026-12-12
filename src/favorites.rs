@@ -41,6 +41,9 @@ pub enum SortBy {
     Path,
 }
 
+/// 새로 만든 그룹의 이름 (만들자마자 이름을 고치게 한다. Windows 앱과 같다)
+pub const NEW_GROUP: &str = "새 그룹";
+
 const HEADER_V1: &str = "sakadu-favorites 1";
 const HEADER: &str = "sakadu-favorites 2";
 
@@ -130,6 +133,80 @@ impl Favorites {
         let section = self.section_mut(group).expect("checked above");
         section.push(fav);
         (group, section.len() - 1)
+    }
+
+    /// 그 경로를 즐겨찾기에 넣는다 (그룹 없는 자리 끝에, 이름은 경로의 끝). 이미 있으면 그대로 두고 false
+    pub fn add(&mut self, path: &str, is_dir: bool) -> bool {
+        if path.trim().is_empty() || self.find(path).is_some() {
+            return false;
+        }
+        self.push(None, Favorite { name: default_name(path), path: path.to_string(), is_dir });
+        true
+    }
+
+    /// 그 경로의 항목에 표시 이름을 붙인다 (맥 앱). 빈 이름이면 경로의 끝 이름으로 되돌린다. 바뀌었으면 true
+    pub fn name_item(&mut self, path: &str, name: &str) -> bool {
+        let Some((group, index)) = self.find(path) else { return false };
+        let name = Some(clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| default_name(path));
+        self.set_row_name(Row::Item { group, index }, name)
+    }
+
+    /// 그룹 g의 이름을 고친다 (맥 앱). 빈 이름이면 그대로 둔다. 바뀌었으면 true
+    pub fn name_group(&mut self, g: usize, name: &str) -> bool {
+        let name = clean_name(name);
+        !name.is_empty() && self.set_row_name(Row::Group(g), name)
+    }
+
+    /// 그 경로의 항목을 보이는 줄들 사이 gap번째 틈에 끌어 놓는다 (맥 앱. 틈은 끄는 줄도 센 번호: 0이면 맨 위).
+    /// 들어갈 곳은 item_gap_target이 정한다. 자리가 바뀌었으면 true
+    pub fn drop_item(&mut self, path: &str, gap: usize) -> bool {
+        let Some(from) = self.find(path) else { return false };
+        let rows = self.rows();
+        let dragged = rows.iter().position(|r| *r == Row::Item { group: from.0, index: from.1 });
+        let remaining: Vec<Row> = rows.iter().copied().filter(|r| *r != Row::Item { group: from.0, index: from.1 }).collect();
+        // 끄는 줄보다 아래의 틈은 그 줄을 빼면 하나 당겨진다. 빼낸 뒤의 번호로 고쳐 세어야 그룹 안의 자리가 맞다
+        let gap = if dragged.is_some_and(|d| gap > d) { gap - 1 } else { gap };
+        let renumbered: Vec<Row> = remaining
+            .iter()
+            .map(|r| match *r {
+                Row::Item { group, index } if group == from.0 && index > from.1 => Row::Item { group, index: index - 1 },
+                other => other,
+            })
+            .collect();
+        let (group, index) = self.item_gap_target(&renumbered, gap);
+        self.move_item_to(from, group, index).is_some_and(|to| to != from)
+    }
+
+    /// 그룹 g를 보이는 줄들 사이 gap번째 틈에 끌어 놓는다 (맥 앱. 틈은 끄는 그룹의 줄들도 센 번호).
+    /// 그룹은 그룹끼리만 자리를 바꾼다 (group_gap_target). 자리가 바뀌었으면 true
+    pub fn drop_group(&mut self, g: usize, gap: usize) -> bool {
+        if g >= self.groups.len() {
+            return false;
+        }
+        let rows = self.rows();
+        let mine = |r: &Row| matches!(r, Row::Group(x) if *x == g) || matches!(r, Row::Item { group: Some(x), .. } if *x == g);
+        let before = rows.iter().take(gap.min(rows.len())).filter(|r| mine(r)).count();
+        let remaining: Vec<Row> = rows.iter().copied().filter(|r| !mine(r)).collect();
+        let to = Self::group_gap_target(&remaining, gap.saturating_sub(before));
+        self.move_group(g, to).is_some_and(|at| at != g)
+    }
+
+    /// 모든 줄 (접힌 그룹 안의 항목도): 그룹 없는 항목, 그다음 그룹마다 머리 줄과 그 안 항목
+    pub fn all_rows(&self) -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..self.items.len()).map(|index| Row::Item { group: None, index }).collect();
+        for (g, group) in self.groups.iter().enumerate() {
+            rows.push(Row::Group(g));
+            rows.extend((0..group.items.len()).map(|index| Row::Item { group: Some(g), index }));
+        }
+        rows
+    }
+
+    /// 그 경로를 즐겨찾기에서 뺀다 (그룹 안에 있어도). 뺐으면 true
+    pub fn remove_path(&mut self, path: &str) -> bool {
+        match self.find(path) {
+            Some((group, index)) => self.remove_item(group, index).is_some(),
+            None => false,
+        }
     }
 
     pub fn remove_item(&mut self, group: Option<usize>, index: usize) -> Option<Favorite> {
@@ -315,6 +392,26 @@ pub fn save(favs: &Favorites) -> std::io::Result<()> {
     crate::util::write_config(&path, &serialize(favs))
 }
 
+/// 즐겨찾기 파일이 있는지 (맥 앱은 없을 때만 맥의 기본 폴더들을 보인다)
+pub fn exists() -> bool {
+    file_path().is_some_and(|p| p.exists())
+}
+
+/// 맥 앱의 고쳐 쓰기: 읽어서 change로 고치고, 바뀌었으면(true를 돌려주면) 저장한다. 바뀌었는지를 돌려준다.
+/// 이 앱이 처음 고쳐 쓰기 전의 파일은 한 번만 옆에 남긴다 ("favorites.before-mac-app.txt")
+pub fn update(change: impl FnOnce(&mut Favorites) -> bool) -> std::io::Result<bool> {
+    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    let mut favs = load();
+    if !change(&mut favs) {
+        return Ok(false);
+    }
+    if !crate::util::keep_first(&path, "before-mac-app") {
+        return Err(std::io::Error::other("전에 쓰던 즐겨찾기 파일의 사본을 남기지 못했어요"));
+    }
+    crate::util::write_config(&path, &serialize(&favs))?;
+    Ok(true)
+}
+
 /// 표시 이름에 저장 형식을 깨는 문자(탭·줄바꿈)가 들어가지 않게 정리
 pub fn clean_name(name: &str) -> String {
     name.chars().map(|c| if c == '\t' || c == '\r' || c == '\n' { ' ' } else { c }).collect::<String>().trim().to_string()
@@ -389,6 +486,70 @@ mod tests {
     use super::*;
 
     /// 아는 형식(빈 파일 포함)만 그대로 읽고, 모르는 머리 줄은 사본을 남길 대상이다
+    /// 넣기는 그룹 없는 자리 끝에 한 번만, 빼기는 그룹 안의 것도
+    #[test]
+    fn adding_and_removing_by_path() {
+        let os = crate::util::test_path;
+        let mut f = Favorites::default();
+        assert!(f.add(&os("/Users/hong/문서"), true) && f.add(&os("/Users/hong/메모.txt"), false));
+        assert!(!f.add(&os("/Users/hong/문서"), true) && !f.add("  ", true));
+        assert_eq!(f.items.iter().map(|x| (x.name.as_str(), x.is_dir)).collect::<Vec<_>>(), [("문서", true), ("메모.txt", false)]);
+        f.groups.push(Group { name: "일".into(), collapsed: true, items: vec![Favorite { name: "자료".into(), path: os("/자료"), is_dir: true }] });
+        assert!(f.remove_path(&os("/자료")) && f.groups[0].items.is_empty());
+        assert!(f.remove_path(&os("/Users/hong/문서")) && !f.remove_path(&os("/Users/hong/문서")));
+        assert_eq!(f.items.len(), 1);
+    }
+
+    /// 이름 붙이기: 빈 이름이면 항목은 경로의 끝 이름으로 돌아가고 그룹은 그대로다. 모든 줄에는 접힌 그룹 안의 것도 든다
+    #[test]
+    fn naming_items_and_groups() {
+        let os = crate::util::test_path;
+        let mut f = Favorites::default();
+        f.add(&os("/Users/hong/문서"), true);
+        let g = f.add_group(NEW_GROUP.into());
+        f.push(Some(g), Favorite { name: "자료".into(), path: os("/자료"), is_dir: true });
+        f.set_collapsed(g, true);
+        assert!(f.name_item(&os("/Users/hong/문서"), " 서류\t함 ") && !f.name_item(&os("/Users/hong/문서"), "서류 함") && !f.name_item(&os("/없음"), "x"));
+        assert_eq!(f.items[0].name, "서류 함");
+        assert!(f.name_item(&os("/Users/hong/문서"), "  ") && f.items[0].name == "문서");
+        assert!(f.name_item(&os("/자료"), "참고") && f.groups[0].items[0].name == "참고", "접힌 그룹 안의 것도");
+        assert!(f.name_group(g, "업무") && !f.name_group(g, "업무") && !f.name_group(g, "  ") && !f.name_group(9, "x"));
+        assert_eq!(f.groups[0].name, "업무");
+        assert_eq!(f.rows().len(), 2);
+        assert_eq!(f.all_rows(), [Row::Item { group: None, index: 0 }, Row::Group(0), Row::Item { group: Some(0), index: 0 }]);
+    }
+
+    /// 끌어 놓기: 틈은 보이는 줄(끄는 줄도 센다) 사이의 번호. 그룹 머리 바로 아래는 그 그룹 맨 앞, 접힌 그룹 아래는 그 그룹 끝
+    #[test]
+    fn dropping_into_gaps() {
+        let os = crate::util::test_path;
+        let names = |f: &Favorites| {
+            f.all_rows().iter().map(|r| match *r { Row::Group(g) => format!("#{}", f.groups[g].name), Row::Item { group, index } => f.item(group, index).unwrap().name.clone() }).collect::<Vec<_>>().join(" ")
+        };
+        let mut f = Favorites::default();
+        for p in ["/a", "/b", "/c"] {
+            f.add(&os(p), true);
+        }
+        let (x, y) = (f.add_group("x".into()), f.add_group("y".into()));
+        f.push(Some(x), fav("d", &os("/d")));
+        f.push(Some(y), fav("e", &os("/e")));
+        assert_eq!(names(&f), "a b c #x d #y e");
+        assert!(f.drop_item(&os("/a"), 3) && names(&f) == "b c a #x d #y e", "아래로: 그 틈에");
+        assert!(!f.drop_item(&os("/a"), 2) && !f.drop_item(&os("/a"), 3), "제 위·아래 틈은 제자리");
+        assert!(f.drop_item(&os("/a"), 0) && names(&f) == "a b c #x d #y e");
+        assert!(f.drop_item(&os("/b"), 4) && names(&f) == "a c #x b d #y e", "그룹 머리 바로 아래는 그 그룹 맨 앞");
+        assert!(f.drop_item(&os("/b"), 5) && names(&f) == "a c #x d b #y e", "같은 그룹 안에서 아래로");
+        assert!(f.drop_item(&os("/e"), 2) && names(&f) == "a c e #x d b #y", "그룹 밖으로");
+        f.set_collapsed(y, true);
+        assert!(f.drop_item(&os("/a"), 7) && names(&f) == "c e #x d b #y a" && !f.groups[y].collapsed, "접힌 그룹 아래는 그 그룹 끝 (펼친다)");
+        assert!(!f.drop_item(&os("/없음"), 0));
+        assert!(f.drop_group(y, 0) && names(&f) == "c e #y a #x d b", "그룹은 그룹끼리만: 맨 위에 놓아도 첫 그룹");
+        // 옮긴 뒤에는 그룹 번호가 바뀐다: y가 0번
+        assert!(!f.drop_group(0, 3) && !f.drop_group(0, 4) && !f.drop_group(9, 0), "제 줄들 사이는 제자리");
+        assert!(f.drop_group(0, 7) && names(&f) == "c e #x d b #y a");
+        assert!(f.drop_group(1, 2) && names(&f) == "c e #y a #x d b", "다른 그룹 머리 줄 위 틈이면 그 앞");
+    }
+
     #[test]
     fn only_known_headers_count_as_a_favorites_file() {
         assert!(known_format(""));

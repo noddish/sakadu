@@ -19,13 +19,10 @@ mod icons;
 #[cfg(target_os = "macos")]
 mod render;
 #[cfg(target_os = "macos")]
-mod search;
 #[cfg(target_os = "macos")]
 mod view;
 #[cfg(target_os = "macos")]
 mod volumes;
-#[cfg(target_os = "macos")]
-mod watch;
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -53,7 +50,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--index-bench") {
-        search::bench(&args);
+        sakadu::search::bench(&args);
         return;
     }
     if args.iter().any(|a| a == "--smoke") {

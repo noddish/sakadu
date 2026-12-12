@@ -35,7 +35,7 @@ pub struct Entry {
     pub attrs: u32,
     pub size: u64,
     pub modified: u64,
-    /// 만든 때 (FILETIME 단위). 모르면 0: Windows의 폴더 목록만 채운다 (압축 파일 안·내 PC·맥은 0)
+    /// 만든 때 (FILETIME 단위). 모르면 0: 디스크의 폴더 목록만 채운다 (압축 파일 안·내 PC는 0)
     pub created: u64,
     pub kind: Kind,
     pub free: u64,
@@ -290,6 +290,25 @@ pub fn filetime_of(t: std::time::SystemTime) -> u64 {
     }
 }
 
+/// 맥의 개인정보 보호가 막은 폴더(데스크탑·문서·다운로드 등)를 읽을 때 덧붙이는 안내: 어디서 허락하는지
+#[cfg(not(windows))]
+pub const PRIVACY_HINT: &str = "시스템 설정 › 개인정보 보호 및 보안 › 파일 및 폴더에서 사카두를 허락해 주세요";
+
+/// 폴더 읽기 오류의 글(`list_dir`이 준 것)을 화면에 쓸 말로 푼다 (시스템이 준 영어 글 대신 파일 작업 알림과 같은 말).
+/// `list_dir`의 글은 바꾸지 않는다: 끝의 OS 오류 번호 "(os error 2)"로 없어진 폴더를 가려내는 곳이 있다 (예전 맥 시제품 `dir_gone`).
+/// 맥의 개인정보 보호가 막으면(EPERM 1) 어디서 허락하는지 덧붙인다. 파일 권한이 없는 것(EACCES 13)에는 붙이지 않는다.
+/// OS 오류 번호가 없는 글(압축 파일의 알림 등)은 그대로 돌려준다
+#[cfg(not(windows))]
+pub fn explain(msg: &str) -> String {
+    let code = msg.strip_suffix(')').and_then(|m| m.rsplit_once("(os error ")).and_then(|(_, n)| n.parse::<i32>().ok());
+    let Some(code) = code else { return msg.to_string() };
+    let why = crate::fileops::reason(&std::io::Error::from_raw_os_error(code));
+    if cfg!(target_os = "macos") && code == 1 {
+        return format!("{why}\n{PRIVACY_HINT}");
+    }
+    why
+}
+
 /// 폴더 열거 (맥·리눅스). 심볼릭 링크는 가리키는 대상의 종류·크기를 쓰고, 대상이 없으면 링크 자체를 쓴다.
 /// 파일 번호(file_id)만은 늘 항목 자체의 것이다 (이름 바꾸기 같은 작업은 링크 자체에 한다).
 /// 숨김: 이름이 점으로 시작하거나, 맥 Finder의 '숨김' 표시(UF_HIDDEN)가 있는 항목
@@ -311,6 +330,8 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
             e.size = meta.len();
         }
         e.modified = meta.modified().map(filetime_of).unwrap_or(0);
+        // 만든 때를 주지 않는 파일 시스템(리눅스의 일부)에서는 0
+        e.created = meta.created().map(filetime_of).unwrap_or(0);
         e.file_id = own_id(&item, &meta);
         out.push(e);
     }
@@ -589,6 +610,20 @@ mod tests {
         assert!(entries.iter().any(|e| e.kind == Kind::Dir && e.name_string() == "sub" && !e.is_hidden()));
         assert!(entries.iter().any(|e| e.name_string() == ".숨김" && e.is_hidden()));
         assert!(list_dir("/__sakadu_does_not_exist__").is_err());
+        // 읽기 오류의 글은 OS 오류 번호로 끝난다 (없어진 폴더를 가려내는 곳이 이것을 본다). 화면에는 explain으로 풀어 쓴다
+        let raw = list_dir("/__sakadu_does_not_exist__").unwrap_err();
+        assert!(raw.ends_with("(os error 2)"), "{raw}");
+        assert_eq!(explain(&raw), "항목을 찾을 수 없어요");
+        assert_eq!(explain(&std::io::Error::from_raw_os_error(13).to_string()), "권한이 없어요");
+        let blocked = explain(&std::io::Error::from_raw_os_error(1).to_string());
+        if cfg!(target_os = "macos") {
+            assert_eq!(blocked, format!("권한이 없어요\n{PRIVACY_HINT}"));
+        } else {
+            assert_eq!(blocked, "권한이 없어요");
+        }
+        assert_eq!(explain("압축 파일을 읽지 못했어요"), "압축 파일을 읽지 못했어요", "번호가 없는 글은 그대로");
+        let odd = std::io::Error::from_raw_os_error(60).to_string();
+        assert_eq!(explain(&odd), odd, "모르는 오류는 시스템이 준 글 그대로");
     }
 
     /// 파일 번호: 항목마다 다르고, 그 경로를 따로 읽은 번호와 같다. 폴더를 가리키는 링크는 폴더로 보이되 번호는 링크 자체의 것이다

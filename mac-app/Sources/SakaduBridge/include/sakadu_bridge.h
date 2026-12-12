@@ -1,0 +1,295 @@
+// 사카두 맥 앱과 Rust 공용 코드 사이의 C 연결부 (mac-app/bridge/src/lib.rs와 짝).
+// 글자는 UTF-8, 끝에 NUL. Rust가 돌려준 것은 같은 이름의 *_free로 돌려준다.
+// 빌린 포인터(이름, 배열)는 그 묶음을 풀거나 다시 정렬하기 전까지만 쓴다.
+#ifndef SAKADU_BRIDGE_H
+#define SAKADU_BRIDGE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ── 판 ──
+const char *sakadu_core_version(void);
+void sakadu_string_free(char *s);
+
+// ── 폴더 읽기 ──
+#define SAKADU_ENTRY_DIR 1u
+#define SAKADU_ENTRY_HIDDEN 2u
+#define SAKADU_ENTRY_TOP 4u   // 이 폴더에서 맨 위에 고정한 항목
+
+// 정렬 값(sort_key)은 세션 파일의 것 그대로다: 아래 네 비트는 정렬 기준(0 이름, 1 고친 날짜, 2 종류, 3 크기, 4 만든 날짜),
+// 위 네 비트는 분류 방법(0 없음, 1 이름, 2 고친 날짜, 3 종류, 4 크기, 5 만든 날짜).
+// 차례는 공용 규칙(pane::order): 맨 위 고정 → 분류 묶음 → 폴더 먼저 → 정렬 기준 → 이름
+typedef struct SakaduEntry {
+    const char *name;   // 디스크에 적힌 이름 그대로
+    uint64_t size;      // 바이트 (폴더는 0)
+    int64_t modified;   // 유닉스 초 (모르면 0)
+    int64_t created;    // 만든 때, 유닉스 초 (모르면 0: 압축 파일 안)
+    uint64_t file_id;   // inode (모르면 0)
+    uint32_t flags;     // SAKADU_ENTRY_*
+} SakaduEntry;
+
+typedef struct SakaduListing SakaduListing;
+
+// 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다. 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다. 실패하면 NULL, error에 까닭 (sakadu_string_free)
+SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
+void sakadu_listing_sort(SakaduListing *l, uint8_t sort_key, bool sort_desc);
+size_t sakadu_listing_count(const SakaduListing *l);
+// 걸러 보기 (이 폴더에서 거르기): 이름에 text가 든 것만 남기고 다시 늘어놓는다. 빈 글자나 NULL이면 푼다.
+// 대소문자를 가리지 않고 한글은 합친 꼴로 맞춘다 (Windows와 같은 규칙). 앞서 빌린 항목 배열은 더 쓰지 않는다.
+void sakadu_listing_filter(SakaduListing *l, const char *text, uint8_t sort_key, bool sort_desc);
+// 거르기 전의 항목 수
+size_t sakadu_listing_total(const SakaduListing *l);
+// 폴더별 '맨 위에 고정' (folder-tops.txt). l이 읽은 폴더에서 names를 고정하거나 풀고 바로 저장한다. 바뀌었으면 true.
+// note에 알릴 말 (없으면 NULL, sakadu_string_free), failed에 하지 못했는지. 압축 파일 안이면 아무것도 하지 않는다.
+// 바뀐 뒤에는 그 폴더를 보이는 목록마다 sakadu_listing_retop을 부른다 (고정을 다시 읽고 다시 늘어놓는다).
+// 이름 바꾸기·옮기기와 그 되돌리기는 파일 작업 창구가 알아서 따라간다
+bool sakadu_tops_change(const SakaduListing *l, const char *const *names, size_t n, bool on, char **note, bool *failed);
+void sakadu_listing_retop(SakaduListing *l, uint8_t sort_key, bool sort_desc);
+// 분류 묶음 (분류를 끄면 0개). 머리글은 묶음을 풀거나 다시 정렬할 때까지 유효. start·len은 항목 배열에서의 자리
+size_t sakadu_listing_section_count(const SakaduListing *l);
+const char *sakadu_listing_section(const SakaduListing *l, size_t i, size_t *start, size_t *len);
+const SakaduEntry *sakadu_listing_entries(const SakaduListing *l);
+void sakadu_listing_free(SakaduListing *l);
+
+// ── 줄 묶음 (즐겨찾기, 작업 공간의 고정·탭) ──
+typedef struct SakaduRow {
+    uint32_t kind;      // 0 항목, 1 묶음 머리
+    bool collapsed;     // 묶음 머리가 접혀 있는지
+    bool is_dir;
+    const char *name;
+    const char *path;
+} SakaduRow;
+
+typedef struct SakaduRows SakaduRows;
+
+size_t sakadu_rows_count(const SakaduRows *r);
+const SakaduRow *sakadu_rows_items(const SakaduRows *r);
+void sakadu_rows_free(SakaduRows *r);
+
+// ── 압축 파일 ──
+char *sakadu_archive_of(const char *path);  // 압축 파일 자체나 그 안이면 그 압축 파일 (sakadu_string_free), 아니면 NULL
+bool sakadu_archive_enterable(const char *path);  // 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서
+// 압축 파일 안의 항목들을 새 임시 폴더에 꺼낸다 (뒷줄에서). 줄의 path가 꺼낸 경로 (같은 차례). 실패하면 NULL, error에 알릴 말
+SakaduRows *sakadu_archive_extract(const char *archive, const char *const *paths, size_t n, char **error);
+const char *sakadu_archive_note(uint32_t which);  // 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요 (풀지 않는다)
+
+// ── 즐겨찾기 ──
+SakaduRows *sakadu_favorites_load(void);
+bool sakadu_favorites_exist(void);  // 파일이 없을 때만 앱이 맥의 기본 폴더들을 보인다
+// 넣고 저장한다: 새로 넣은 개수 (저장하지 못했으면 -1, error는 sakadu_string_free로 푼다)
+intptr_t sakadu_favorites_add(const char *const *paths, const bool *is_dirs, size_t n, char **error);
+bool sakadu_favorites_remove(const char *path, char **error);
+// 줄의 차례 (sakadu_favorites_load): 그룹 없는 항목들, 그다음 그룹마다 머리 줄(kind 1)과 그 안의 항목들 (접힌 그룹도). 그룹 번호는 머리 줄의 차례.
+// 아래는 모두 고치고 저장한다: 바뀌었으면 true (저장하지 못했으면 false이고 error에 까닭)
+bool sakadu_favorites_name(const char *path, const char *name, char **error);              // 빈 이름이면 경로의 끝 이름으로
+bool sakadu_favorites_move(const char *path, intptr_t group, size_t index, char **error);  // group이 음수면 그룹 없음, index는 빼낸 뒤의 자리
+// 끌어 놓기: gap은 즐겨찾기 구역의 보이는 줄(끄는 줄도 센다) 사이 틈의 번호 (0이면 맨 위). 그룹은 그룹끼리만 자리를 바꾼다
+bool sakadu_favorites_drop(const char *path, size_t gap, char **error);
+bool sakadu_favorites_group_drop(size_t g, size_t gap, char **error);
+intptr_t sakadu_favorites_group_add(char **error);                                         // '새 그룹'을 맨 끝에. 그 번호 (못 했으면 -1)
+bool sakadu_favorites_group_name(size_t g, const char *name, char **error);                // 빈 이름이면 그대로
+bool sakadu_favorites_group_collapse(size_t g, bool collapsed, char **error);
+bool sakadu_favorites_group_move(size_t from, size_t to, char **error);                    // to는 옮긴 뒤의 자리
+bool sakadu_favorites_group_remove(size_t g, bool keep_items, char **error);               // keep_items면 그룹만 풀고, 아니면 안의 것도 지운다
+
+// ── 작업 공간 ──
+typedef struct SakaduWorkspaces SakaduWorkspaces;
+
+SakaduWorkspaces *sakadu_workspaces_load(void);
+size_t sakadu_workspaces_count(const SakaduWorkspaces *w);
+intptr_t sakadu_workspaces_current(const SakaduWorkspaces *w);  // 비었으면 -1
+const char *sakadu_workspace_name(const SakaduWorkspaces *w, size_t i);
+const char *sakadu_workspace_color(const SakaduWorkspaces *w, size_t i);
+SakaduRows *sakadu_workspace_pins(const SakaduWorkspaces *w, size_t i);
+// 화면 나누기 번호: 0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸
+uint8_t sakadu_workspace_layout(const SakaduWorkspaces *w, size_t i);
+size_t sakadu_workspace_active_pane(const SakaduWorkspaces *w, size_t i);
+bool sakadu_workspace_hidden(const SakaduWorkspaces *w, size_t i);
+size_t sakadu_workspace_pane_count(const SakaduWorkspaces *w, size_t i);
+// p번 칸의 탭들. 지금 탭, 정렬 열과 내림차순, 보기(0 자세히, 1 큰 아이콘, 2 아주 큰 아이콘, 3 보통 아이콘, 4 작은 아이콘, 5 간단히)
+SakaduRows *sakadu_workspace_pane(const SakaduWorkspaces *w, size_t i, size_t p, size_t *active, uint8_t *sort_key, bool *sort_desc, uint8_t *view);
+void sakadu_workspaces_free(SakaduWorkspaces *w);
+
+// 지금 화면을 작업 공간에 적고 저장한다 (화면 줄에서만 부른다)
+typedef struct SakaduScreen SakaduScreen;
+SakaduScreen *sakadu_screen_new(uint8_t layout, size_t active, bool show_hidden);
+void sakadu_screen_pane(SakaduScreen *s, const char *const *tabs, size_t n, size_t active, uint8_t sort_key, bool sort_desc, uint8_t view);
+// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 넣지 않으면 있던 자리를 둔다
+void sakadu_screen_split(SakaduScreen *s, float x, float y);
+// 방금 넣은 칸의 열 너비 (날짜, 종류, 크기). 넣지 않은 칸은 있던 너비를 둔다
+void sakadu_screen_cols(SakaduScreen *s, float date, float kind, float size);
+// 그 칸에 적힌 열 너비를 out의 세 자리에 (날짜, 종류, 크기. 날짜의 0은 '알아서'). 고친 적이 없으면 false
+bool sakadu_workspace_pane_cols(const SakaduWorkspaces *w, size_t i, size_t p, float *out);
+void sakadu_screen_free(SakaduScreen *s);
+void sakadu_workspaces_follow(SakaduWorkspaces *w, const SakaduScreen *screen);  // 공간이 없으면 '기본'이 생긴다
+bool sakadu_workspaces_switch(SakaduWorkspaces *w, size_t i);                    // 먼저 follow로 지금 화면을 적어 둔다
+intptr_t sakadu_workspaces_add(SakaduWorkspaces *w, const char *title);          // 지금 화면으로 새 공간, 그리로 옮긴다
+// 지금 공간의 고정 켜고 끄기: 1 고정했다, 0 풀었다, -1 한 일이 없다
+// 지금 공간의 고정한 줄: 이름 붙이기(빈 이름이면 경로의 끝 이름), 틈에 끌어 놓기(틈은 끄는 줄도 센 번호). 바뀌었으면 true
+bool sakadu_workspaces_name_pin(SakaduWorkspaces *w, const char *path, const char *name);
+bool sakadu_workspaces_drop_pin(SakaduWorkspaces *w, const char *path, size_t gap);
+int32_t sakadu_workspaces_toggle_pins(SakaduWorkspaces *w, const char *const *paths, const bool *is_dirs, size_t n);
+bool sakadu_workspaces_pinned(const SakaduWorkspaces *w, const char *path);
+bool sakadu_workspaces_rename(SakaduWorkspaces *w, size_t i, const char *name);  // 겹치면 번호를 붙인다
+bool sakadu_workspaces_set_color(SakaduWorkspaces *w, size_t i, const char *color);  // 빈 글자면 강조 색을 따른다
+const char *sakadu_workspace_color_choice(size_t n);                             // 고를 수 있는 n번째 색 (없으면 null, 풀지 않는다)
+bool sakadu_workspaces_move(SakaduWorkspaces *w, size_t from, size_t to);        // to는 옮긴 뒤의 자리
+// 고른 아이콘: 설정 폴더에 넣어 둔 PNG 사본의 경로 (sakadu_string_free로 푼다. 없으면 null). 넣을 때 decode는 그 그림이 풀리는지 앱이 본다
+char *sakadu_workspace_icon(const SakaduWorkspaces *w, size_t i);
+bool sakadu_workspaces_set_icon(SakaduWorkspaces *w, size_t i, const char *src, bool (*decode)(const char *path), char **error);
+bool sakadu_workspaces_reset_icon(SakaduWorkspaces *w, size_t i);
+// 고를 수 있는 기본 아이콘 (Windows와 같은 목록, wsicon=에 이름만 적힌다). k번째의 이름을 돌려주고 name에 보이는 이름 (둘 다 sakadu_string_free),
+// group_start에는 여기서 새 묶음이 시작하는지. 끝을 넘으면 null. 그림은 앱이 이름에 맞춰 그린다
+char *sakadu_builtin_icon(size_t k, char **name, bool *group_start);
+char *sakadu_workspace_builtin_icon(const SakaduWorkspaces *w, size_t i);         // 고르지 않았으면 null
+bool sakadu_workspaces_set_builtin_icon(SakaduWorkspaces *w, size_t i, const char *id);
+bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
+bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
+// 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에.
+// 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
+bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
+bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
+/* 세션의 고르는 화면 설정 (Windows와 같은 값): which 0 테마(0 시스템, 1 밝게, 2 어둡게), 1 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴).
+   세션 파일이 없거나 모르는 값이면 0. set은 바뀌었으면 true */
+uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
+bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
+// 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
+bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
+void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);
+SakaduRows *sakadu_workspaces_recent(const SakaduWorkspaces *w);  // 최근 것이 앞. sakadu_rows_free로 푼다
+bool sakadu_workspaces_save(const SakaduWorkspaces *w, char **error);            // workspaces.txt + session.txt
+
+// 확인용: 설정 폴더를 임시 폴더로 돌린다 (null이면 원래대로)
+void sakadu_config_dir_testing(const char *dir);
+
+// ── 이름 검색 ──
+// 색인: 폴더 이름을 메모리에만 두고 FSEvents로 최신으로 둔다. 찾기·상태는 어느 줄에서나, 기다리기·풀기는 만든 줄에서.
+typedef struct SakaduSearch SakaduSearch;
+typedef struct SakaduFound SakaduFound;
+
+// 색인이 바뀌었다 (다른 줄에서 불린다). sakadu_search_free가 돌아온 뒤로는 불리지 않는다
+typedef void (*SakaduSearchChanged)(void *ctx);
+
+typedef struct {
+    bool ready;        // 처음 훑기를 마쳤다
+    uint64_t entries;  // 색인에 든 이름 수
+    uint64_t denied;   // 권한이 없어 읽지 못한 폴더 수
+} SakaduSearchStatus;
+
+typedef struct {
+    const char *path;  // 전체 경로 (한글은 합친 꼴)
+    uint32_t name_at;  // 경로에서 이름이 시작하는 바이트 자리
+    bool is_dir;
+} SakaduHit;
+
+bool sakadu_search_wanted(void);    // 전에 검색을 쓴 적이 있다: 시작할 때 미리 훑어 둔다
+void sakadu_search_remember(void);  // 검색을 처음 썼다고 적는다 (설정 창에서 끈 뒤에는 다시 켜지 않는다)
+bool sakadu_search_set_wanted(bool on);  // 설정 창: 시작할 때 미리 훑을지를 적는다. 적지 못하면 false
+// 설정 창의 찾을 곳 (search.txt): iCloud Drive, 더 찾을 폴더. 고치는 것은 적지 못했거나 바뀐 것이 없으면 false
+bool sakadu_search_icloud(void);
+bool sakadu_search_set_icloud(bool on);
+SakaduRows *sakadu_search_folders(void);  // 줄마다 이름과 경로. sakadu_rows_free로 푼다
+bool sakadu_search_folder_add(const char *path);
+bool sakadu_search_folder_remove(const char *path);
+// n이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더), 아니면 roots만 훑는다
+// roots를 줄 때는 맥이 접근을 묻는 폴더로 칠 것도 asking에 준다 (시험)
+SakaduSearch *sakadu_search_start(const char *const *roots, size_t n, const char *const *asking, size_t n_asking, SakaduSearchChanged on_change, void *ctx);
+size_t sakadu_search_root_count(const SakaduSearch *s);
+const char *sakadu_search_root(const SakaduSearch *s, size_t i);
+SakaduSearchStatus sakadu_search_status(const SakaduSearch *s);
+SakaduRows *sakadu_search_denied(const SakaduSearch *s);  // 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들. sakadu_rows_free로 푼다
+bool sakadu_search_covers(const SakaduSearch *s, const char *dir);  // dir이 훑는 범위 안인가
+bool sakadu_search_settle(const SakaduSearch *s, uint64_t ms);
+// scope가 NULL이 아니면 그 폴더 아래만
+// kind(sakadu_search_filters의 종류 번호)와 within_days(수정한 지 며칠 안. 0이면 언제든)로 거른다
+SakaduFound *sakadu_search_find(const SakaduSearch *s, const char *text, const char *scope, size_t limit, uint32_t kind, uint32_t within_days);
+// 거르기 메뉴의 줄들: 종류(kind 0, 번호는 순서대로 0부터)와 수정한 날짜(kind 1, path가 날 수). sakadu_rows_free로 푼다
+SakaduRows *sakadu_search_filters(void);
+// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자. sakadu_string_free로 푼다
+char *sakadu_search_filter_label(uint32_t kind, uint32_t within_days);
+size_t sakadu_found_count(const SakaduFound *f);
+const SakaduHit *sakadu_found_hits(const SakaduFound *f);
+uint64_t sakadu_found_total(const SakaduFound *f);
+uint64_t sakadu_found_micros(const SakaduFound *f);
+void sakadu_found_free(SakaduFound *f);
+// 이름에서 검색어와 맞은 곳: out에 (시작, 길이)를 UTF-16 단위로 max개까지. 채운 수를 돌려준다
+size_t sakadu_name_marks(const char *query, const char *name, uint32_t *out, size_t max);
+void sakadu_search_free(SakaduSearch *s);
+
+// ── 명령 메뉴 ──
+// 이름이 친 글자에 맞는 정도: 0 앞부분, 1 가운데, 2 초성, 맞지 않으면 -1 (친 글자가 비면 0)
+int32_t sakadu_cmd_score(const char *name, const char *typed);
+// 이름에서 친 글자에 맞은 곳 (굵게 보일 곳): UTF-16 단위의 시작과 길이. 맞은 곳이 없으면 false. 이름은 합친 꼴(NFC)로 넘긴다
+bool sakadu_cmd_match(const char *name, const char *typed, uint32_t *start, uint32_t *len);
+bool sakadu_cmd_looks_like_path(const char *typed);  // /…, ~, ~/…, smb:// 같은 공유 주소
+
+// ── 미리 보기 카드 ──
+int32_t sakadu_card_kind(const char *ext);  // 점 없는 확장자: 1 그림, 2 글, 0 미리 볼 수 없다
+// rects: 보이는 칸의 본문 자리 n개 (칸마다 왼쪽·위·오른쪽·아래, 위가 0). 놓인 칸의 번호를 돌려주고 out에 카드 자리 4개 값. 놓을 곳이 없으면 -1
+// large면 크게 보기 (놓인 칸을 채운다)
+intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool large, float *out);
+
+// ── 탭 끌기 ──
+// 한 줄로 늘어선 탭을 끌 때 보일 자리. sizes: 각 너비 n개, origin: 첫 것의 자리, gap: 사이 간격.
+// skip: 이 줄에서 끌어낸 것의 번호 (없으면 -1). drop이면 이 줄에 놓으려는 것 (카드 가운데 center, 너비 width만큼 빈다).
+// targets에 각 자리의 시작 n개 (끌어낸 것은 NaN), end에 마지막 것 다음 자리. 놓을 자리(그 앞에 넣는다. 끝이면 n)를 돌려준다
+size_t sakadu_strip_plan(const float *sizes, size_t n, float origin, float gap, intptr_t skip, bool drop, float center, float width, float *targets,
+                         float *end);
+
+// ── 폴더 감시 ──
+// 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.
+typedef struct SakaduWatch SakaduWatch;
+
+// 폴더 하나가 바뀌었다 (다른 줄에서 불린다). dir은 sakadu_watch_set으로 준 경로 그대로, 부르는 동안만 유효하다
+typedef void (*SakaduWatchChanged)(void *ctx, const char *dir);
+
+SakaduWatch *sakadu_watch_start(SakaduWatchChanged on_change, void *ctx);  // 시작하지 못하면 NULL
+void sakadu_watch_set(const SakaduWatch *w, const char *const *dirs, size_t n);  // 감시할 폴더를 이것으로 맞춘다
+void sakadu_watch_wait(const SakaduWatch *w, const char *dir, uint64_t ms);  // 감시가 걸리기를 기다린다 (뒷줄에서, 읽기 전에)
+void sakadu_watch_free(SakaduWatch *w);  // 돌아온 뒤로는 알림이 오지 않는다
+
+// ── 파일 작업 ──
+// 창구가 작업을 실행하고 알릴 말·고를 이름과 되돌리기 기록을 정한다. 덮어쓰지 않고, 지우기는 휴지통으로만.
+// 오래 걸릴 수 있다: 뒷줄 하나에서 한 번에 하나씩 부른다. 결과는 sakadu_outcome_free로 푼다
+typedef struct SakaduDesk SakaduDesk;
+typedef struct SakaduOutcome SakaduOutcome;
+
+SakaduDesk *sakadu_desk_new(void);
+void sakadu_desk_free(SakaduDesk *d);
+// 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행. 하고 있으면 true, 한 개수와 전체 개수를 적는다. 일하는 동안 다른 줄에서 불러도 된다
+bool sakadu_desk_progress(const SakaduDesk *d, size_t *done, size_t *total);
+void sakadu_desk_cancel(const SakaduDesk *d);  // 지금 하는 일을 그만둔다 (하던 하나까지만 한다)
+bool sakadu_desk_can_undo(const SakaduDesk *d);
+char *sakadu_desk_undo_name(const SakaduDesk *d);  // 다음에 되돌릴 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
+SakaduOutcome *sakadu_desk_new_folder(const SakaduDesk *d, const char *dir);
+SakaduOutcome *sakadu_desk_rename(const SakaduDesk *d, const char *dir, const char *from, const char *to, uint64_t file_id, bool show_hidden);
+// names: dir 안의 이름 n개, ids: 목록에서 본 파일 번호 n개
+SakaduOutcome *sakadu_desk_trash(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
+// paths: 전체 경로 n개, ids: 파일 번호 n개 (모르면 NULL). move면 옮기고, 아니면 복사한다
+SakaduOutcome *sakadu_desk_paste(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n, bool move_items);
+// 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고 다른 디스크의 것은 복사만 한다 (원본은 그대로)
+SakaduOutcome *sakadu_desk_drop(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n);
+// dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로: "사진 2")
+SakaduOutcome *sakadu_desk_duplicate(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
+SakaduOutcome *sakadu_desk_undo(const SakaduDesk *d);
+char *sakadu_desk_redo_name(const SakaduDesk *d);  // 다음에 다시 실행할 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
+SakaduOutcome *sakadu_desk_redo(const SakaduDesk *d);  // 가장 나중에 되돌린 작업을 다시 한다
+const char *sakadu_outcome_note(const SakaduOutcome *o);  // 알릴 말 (없으면 NULL)
+bool sakadu_outcome_failed(const SakaduOutcome *o);  // 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
+size_t sakadu_outcome_select_count(const SakaduOutcome *o);
+const char *sakadu_outcome_select(const SakaduOutcome *o, size_t i);  // 다시 읽은 뒤 고를 이름
+const char *sakadu_outcome_rename(const SakaduOutcome *o);  // 다시 읽은 뒤 이름 고치기를 시작할 이름 (없으면 NULL)
+void sakadu_outcome_free(SakaduOutcome *o);
+size_t sakadu_stem_units(const char *name, bool is_dir);  // 이름을 고칠 때 미리 골라 둘 앞부분 (UTF-16 단위)
+void sakadu_jobs_testing(void);  // 시험 모드: 가짜 휴지통, 임시 폴더 밖은 멈춤 (--selftest만)
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

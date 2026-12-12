@@ -8,7 +8,7 @@
 
 use crate::favorites::{self, Favorite};
 use crate::pane::Location;
-use crate::session::{self, Session};
+use crate::session::{self, PaneState, Session};
 use crate::util;
 use std::path::PathBuf;
 
@@ -18,6 +18,9 @@ const NAME_MAX: usize = 40;
 
 /// 공간에 줄 수 있는 색 (palette::ACCENTS의 키). 새 공간에는 이 순서로 아직 쓰지 않은 색을 준다
 pub const COLORS: [&str; 6] = ["blue", "purple", "orange", "green", "pink", "teal"];
+
+/// 칸 사이 나눔 자리의 범위 (Windows 앱이 끌 때 묶는 값과 같다)
+pub const SPLIT_RANGE: (f32, f32) = (0.15, 0.85);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
@@ -49,6 +52,44 @@ impl Workspace {
             self.pins.len() - 1
         })
     }
+
+    /// 고정한 줄에 이름을 붙인다 (맥 앱). 빈 이름이면 경로의 끝 이름으로 돌아간다 (즐겨찾기의 name_item과 같다). 바뀌었으면 true
+    pub fn name_pin(&mut self, path: &str, name: &str) -> bool {
+        let Some(i) = self.pin_index(path) else { return false };
+        let name = Some(favorites::clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| favorites::default_name(path));
+        if self.pins[i].name == name {
+            return false;
+        }
+        self.pins[i].name = name;
+        true
+    }
+
+    /// 고정한 줄을 gap번째 틈에 끌어 놓는다 (맥 앱. 틈은 끄는 줄도 센 번호: gap이 줄 수와 같으면 맨 끝). 자리가 바뀌었으면 true
+    pub fn drop_pin(&mut self, path: &str, gap: usize) -> bool {
+        let Some(from) = self.pin_index(path) else { return false };
+        if gap > self.pins.len() || gap == from || gap == from + 1 {
+            return false;
+        }
+        let f = self.pins.remove(from);
+        self.pins.insert(if gap > from { gap - 1 } else { gap }, f);
+        true
+    }
+
+    /// 고정을 켜고 끈다 (⌃⌘T): 모두 이미 고정돼 있으면 모두 풀고, 아니면 아직 고정하지 않은 것을 고정한다.
+    /// 고정했으면 Some(true), 풀었으면 Some(false), 넘긴 것이 없으면 None
+    pub fn toggle_pins(&mut self, items: &[(String, bool)]) -> Option<bool> {
+        if items.is_empty() {
+            return None;
+        }
+        if items.iter().all(|(p, _)| self.pin_index(p).is_some()) {
+            self.pins.retain(|f| !items.iter().any(|(p, _)| util::eq_path(&f.path, p)));
+            return Some(false);
+        }
+        for (path, is_dir) in items {
+            self.pin(path, *is_dir);
+        }
+        Some(true)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -56,6 +97,28 @@ pub struct Workspaces {
     pub list: Vec<Workspace>,
     /// 지금 작업 공간. 목록이 비어 있지 않으면 늘 Some
     pub current: Option<usize>,
+}
+
+/// 화면에서 작업 공간이 따라가는 부분 (맥 앱이 넘긴다): 칸 나누기(ui::Layout::ALL의 번호), 지금 칸, 숨김 항목 보기, 칸마다의 탭·정렬·보기.
+/// 칸에 든 열 너비(PaneState.cols)는 보지 않는다: 열 너비는 따로 `cols`로 넘기고, 넘기지 않으면 follow가 있던 값을 그대로 둔다
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub layout: u8,
+    pub active: usize,
+    pub show_hidden: bool,
+    /// 칸 사이 나눔 자리 (세션의 split과 같은 비율). None이면 있던 값을 그대로 둔다
+    pub split: Option<(f32, f32)>,
+    /// 칸마다의 열 너비 (세션의 cols와 같은 차례: 날짜, 유형, 크기). 그 칸의 것이 없거나 None이면 있던 값을 그대로 둔다
+    pub cols: Vec<Option<[f32; 3]>>,
+    pub panes: Vec<PaneState>,
+}
+
+/// follow가 받는 열 너비의 범위 (벗어난 값은 묶는다)
+pub const COL_RANGE: (f32, f32) = (40.0, 800.0);
+
+/// 아무것도 열지 않은 화면 (세션 형식의 기본값)
+fn blank() -> Session {
+    session::parse(session::HEADER).expect("세션 머리 줄만 있는 글은 늘 읽힌다")
 }
 
 impl Workspaces {
@@ -120,6 +183,113 @@ impl Workspaces {
         true
     }
 
+    /// 지금 공간에 지금 화면을 적는다 (맥 앱. 공간이 하나도 없으면 '기본'을 만든다).
+    /// 화면이 넘기지 않는 값(열 너비, 미리 보기, 검색어. 나눔 자리는 넘기지 않았을 때)은 그 공간에 있던 그대로 둔다
+    pub fn follow(&mut self, screen: &Screen) {
+        self.ensure_one(blank);
+        if self.current.is_none_or(|c| c >= self.list.len()) {
+            self.current = Some(0);
+        }
+        let Some(w) = self.current_mut() else { return };
+        let s = &mut w.state;
+        // 열 너비: 화면이 넘긴 것(숫자가 아니면 받지 않는다)이 먼저, 없으면 있던 값
+        let given = |i: usize| screen.cols.get(i).copied().flatten().filter(|c| c.iter().all(|w| w.is_finite())).map(|c| c.map(|w| w.clamp(COL_RANGE.0, COL_RANGE.1)));
+        let panes: Vec<PaneState> = screen.panes.iter().enumerate().map(|(i, p)| PaneState { cols: given(i).unwrap_or_else(|| s.panes.get(i).map_or(p.cols, |old| old.cols)), ..p.clone() }).collect();
+        s.layout = screen.layout.min(4);
+        s.active = screen.active.min(panes.len().saturating_sub(1));
+        s.show_hidden = screen.show_hidden;
+        if let Some((x, y)) = screen.split.filter(|(x, y)| x.is_finite() && y.is_finite()) {
+            s.split = (x.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1), y.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1));
+        }
+        s.panes = panes;
+    }
+
+    /// 공간 i의 색을 고른다 (COLORS 가운데 하나, 빈 글자면 설정의 강조 색을 따른다). 바꿨으면 true
+    pub fn set_color(&mut self, i: usize, color: &str) -> bool {
+        if !color.is_empty() && !COLORS.contains(&color) {
+            return false;
+        }
+        match self.list.get_mut(i) {
+            Some(w) if w.color != color => {
+                w.color = color.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 공간 i로 바꾼다 (화면은 부르는 쪽이 먼저 follow로 적어 둔다). 바꿨으면 true
+    pub fn switch(&mut self, i: usize) -> bool {
+        if i >= self.list.len() || self.current == Some(i) {
+            return false;
+        }
+        self.current = Some(i);
+        true
+    }
+
+    /// 지금 화면으로 새 공간을 만들어 그리로 옮긴다 (예전 맥 시제품의 new_workspace와 같다). 그 공간의 번호.
+    /// 이름은 title(지금 폴더 이름. 비면 "작업 공간 N", 겹치면 번호를 붙인다), 색은 아직 쓰지 않은 색
+    pub fn add(&mut self, title: &str, default_color: &str) -> usize {
+        let title = clean_name(title);
+        let base = if title.is_empty() { format!("작업 공간 {}", self.list.len() + 1) } else { title };
+        let state = self.current().map_or_else(blank, |w| w.state.clone());
+        let mut ws = Workspace::new(self.unique_name(&base, None), state);
+        ws.color = self.next_color(default_color).to_string();
+        self.list.push(ws);
+        self.current = Some(self.list.len() - 1);
+        self.list.len() - 1
+    }
+
+    /// 공간 i의 이름을 고친다 (예전 맥 시제품의 commit_rename과 같다). 비었거나 그대로면 두고, 다른 공간과 겹치면 번호를 붙인다. 고쳤으면 true
+    pub fn rename(&mut self, i: usize, text: &str) -> bool {
+        let name = clean_name(text);
+        if i >= self.list.len() || name.is_empty() || self.list[i].name == name {
+            return false;
+        }
+        self.list[i].name = self.unique_name(&name, Some(i));
+        true
+    }
+
+    /// 시작할 때 (예전 맥 시제품의 open_saved와 같은 규칙): 지난번 화면(세션)이 지금 공간의 것이면 그 화면이 마지막으로 본 모습이다.
+    /// 공간이 하나도 없으면 지난번 화면이 '기본' 공간이 된다. 숨김 항목 보기는 작업 공간과 상관없이 지난번 값을 따른다
+    pub fn opening(&mut self, session: Option<&Session>) {
+        let Some(s) = session else { return };
+        if self.list.is_empty() {
+            self.ensure_one(|| s.clone());
+            return;
+        }
+        if self.current.is_none_or(|c| c >= self.list.len()) {
+            self.current = Some(0);
+        }
+        let same = s.ws.as_deref() == self.current_name();
+        if let Some(w) = self.current_mut() {
+            if same {
+                w.state = s.clone();
+            } else {
+                w.state.show_hidden = s.show_hidden;
+            }
+        }
+    }
+
+    /// 세션 파일에 적을 지금 화면: 지금 공간의 화면에, 작업 공간과 상관없는 값(창 자리, 모양, 새 탭, 최근 위치, 왼쪽 패널)은 base 그대로
+    pub fn session(&self, base: Option<&Session>) -> Option<Session> {
+        let w = self.current()?;
+        let mut s = w.state.clone();
+        if let Some(b) = base {
+            s.window = b.window;
+            s.maximized = b.maximized;
+            s.auto_preview = b.auto_preview;
+            s.new_tab = b.new_tab.clone();
+            s.recent = b.recent.clone();
+            s.side = b.side.clone();
+            s.side_w = b.side_w;
+            s.folded = b.folded.clone();
+            s.look = b.look.clone();
+        }
+        s.ws = Some(w.name.clone());
+        Some(s)
+    }
+
     /// 겹치지 않는 이름. 같은 이름이 있으면 뒤에 " 2", " 3"…을 붙인다. skip은 이름을 바꾸는 그 작업 공간
     pub fn unique_name(&self, base: &str, skip: Option<usize>) -> String {
         let taken = |n: &str| self.list.iter().enumerate().any(|(i, w)| Some(i) != skip && w.name.eq_ignore_ascii_case(n));
@@ -174,6 +344,23 @@ pub fn load() -> Workspaces {
 pub fn save(w: &Workspaces) -> std::io::Result<()> {
     let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
     crate::util::write_config(&path, &serialize(w))
+}
+
+/// 맥 앱의 저장: 작업 공간 파일과, 지금 공간의 화면을 담은 세션 파일을 함께 쓴다 (예전 맥 시제품이 끝낼 때 하던 것과 같다).
+/// 이 앱이 처음 고쳐 쓰기 전의 두 파일은 한 번만 옆에 남긴다 ("workspaces.before-mac-app.txt")
+pub fn save_with_session(w: &Workspaces, base: Option<&Session>) -> std::io::Result<()> {
+    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    let session_path = session::file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    for p in [&path, &session_path] {
+        if !util::keep_first(p, "before-mac-app") {
+            return Err(std::io::Error::other("전에 쓰던 설정 파일의 사본을 남기지 못했어요"));
+        }
+    }
+    util::write_config(&path, &serialize(w))?;
+    match w.session(base) {
+        Some(s) => util::write_config(&session_path, &session::serialize(&s)),
+        None => Ok(()),
+    }
 }
 
 pub fn serialize(w: &Workspaces) -> String {
@@ -306,6 +493,149 @@ mod tests {
         s.preview = pin.is_some();
         s.pin = pin.map(String::from);
         s
+    }
+
+    fn pane(tabs: &[&str], active: usize, sort: (u8, bool), view: u8) -> PaneState {
+        PaneState { tabs: tabs.iter().map(|t| t.to_string()).collect(), active, cols: crate::pane::DEFAULT_COLS, sort_key: sort.0, sort_desc: sort.1, view }
+    }
+
+    /// 고정한 줄의 이름과 순서 (맥 앱의 사이드바)
+    #[test]
+    fn pins_take_names_and_move() {
+        let os = crate::util::test_path;
+        let mut w = Workspace::new("일".into(), blank());
+        for p in ["/a/가", "/a/나", "/a/다"] {
+            w.pin(&os(p), true);
+        }
+        let names = |w: &Workspace| w.pins.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert!(w.name_pin(&os("/a/나"), " 자료\t모음 ") && !w.name_pin(&os("/a/나"), "자료 모음") && !w.name_pin(&os("/a/없음"), "x"));
+        assert_eq!(names(&w), ["가", "자료 모음", "다"]);
+        assert!(w.name_pin(&os("/a/나"), "  ") && !w.name_pin(&os("/a/나"), ""), "빈 이름이면 경로의 끝 이름");
+        assert_eq!(names(&w), ["가", "나", "다"]);
+        // 틈은 끄는 줄도 센 번호: 제자리(그 줄의 위·아래 틈)와 없는 틈은 그대로
+        assert!(!w.drop_pin(&os("/a/가"), 0) && !w.drop_pin(&os("/a/가"), 1) && !w.drop_pin(&os("/a/가"), 4) && !w.drop_pin(&os("/a/없음"), 0));
+        assert!(w.drop_pin(&os("/a/가"), 3));
+        assert_eq!(names(&w), ["나", "다", "가"]);
+        assert!(w.drop_pin(&os("/a/가"), 1));
+        assert_eq!(names(&w), ["나", "가", "다"]);
+        assert!(w.drop_pin(&os("/a/다"), 0));
+        assert_eq!(names(&w), ["다", "나", "가"]);
+    }
+
+    /// 지금 화면을 따라간다: 공간이 없으면 '기본'이 생기고, 화면이 넘기지 않는 값(열 너비, 고정, 미리 보기)과 다른 공간은 그대로다
+    #[test]
+    fn the_current_space_follows_the_screen() {
+        let mut w = Workspaces::default();
+        let screen = Screen { layout: 2, active: 1, show_hidden: true, split: None, cols: Vec::new(), panes: vec![pane(&["/a", "/b"], 1, (1, true), 5), pane(&["/c"], 0, (0, false), 4)] };
+        w.follow(&screen);
+        assert_eq!((w.list.len(), w.current_name()), (1, Some("기본")));
+        let s = &w.list[0].state;
+        assert_eq!((s.layout, s.active, s.show_hidden, &s.panes), (2, 1, true, &screen.panes));
+        assert_eq!(parse(&serialize(&w)).unwrap(), w, "저장한 것을 읽으면 같다");
+
+        let mut w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", Some("/x/p.pdf"))), Workspace::new("집".into(), state(0, &["/y"], "main", "", None))], current: Some(0) };
+        w.list[0].state.panes[0].cols = [111.0, 122.0, 133.0];
+        w.list[0].state.split = (0.3, 0.6);
+        w.list[0].pin("/x/자료", true);
+        let home = w.list[1].clone();
+        w.follow(&Screen { layout: 9, active: 7, show_hidden: false, split: None, cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        let s = &w.list[0].state;
+        assert_eq!((s.layout, s.active), (4, 0), "범위를 벗어난 값은 맞춘다");
+        assert_eq!((s.panes[0].tabs.as_slice(), s.panes[0].cols, s.panes[0].sort_key, s.panes[0].view), (["/z".to_string()].as_slice(), [111.0, 122.0, 133.0], 3, 1));
+        assert_eq!((s.split, s.preview, s.pin.as_deref(), w.list[0].pins.len()), ((0.3, 0.6), true, Some("/x/p.pdf"), 1));
+        assert_eq!(w.list[1], home);
+        // 나눔 자리를 넘기면 그것을 적는다 (끝에 너무 붙은 값은 묶는다)
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((0.02, 0.7)), cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        assert_eq!(w.list[0].state.split, (0.15, 0.7));
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((f32::NAN, 0.5)), cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        assert_eq!(w.list[0].state.split, (0.15, 0.7), "숫자가 아닌 값은 받지 않는다");
+        // 열 너비를 넘기면 그 칸의 것을 적는다 (벗어난 값은 묶고, 넘기지 않은 칸과 숫자가 아닌 값은 있던 그대로)
+        let two = vec![pane(&["/z"], 0, (3, false), 1), pane(&["/y"], 0, (0, false), 0)];
+        w.follow(&Screen { layout: 1, active: 0, show_hidden: false, split: None, cols: vec![None, Some([100.0, 5.0, 9000.0])], panes: two.clone() });
+        assert_eq!((w.list[0].state.panes[0].cols, w.list[0].state.panes[1].cols), ([111.0, 122.0, 133.0], [100.0, COL_RANGE.0, COL_RANGE.1]));
+        w.follow(&Screen { layout: 1, active: 0, show_hidden: false, split: None, cols: vec![Some([90.0, 91.0, 92.0]), Some([f32::NAN, 50.0, 50.0])], panes: two });
+        assert_eq!((w.list[0].state.panes[0].cols, w.list[0].state.panes[1].cols), ([90.0, 91.0, 92.0], [100.0, COL_RANGE.0, COL_RANGE.1]));
+        assert_eq!(parse(&serialize(&w)).unwrap(), w, "열 너비도 저장한 것을 읽으면 같다");
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: None, cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        // 색: 정해 둔 색과 빈 글자(강조 색을 따른다)만 받는다
+        assert!(w.set_color(1, "green") && !w.set_color(1, "green") && !w.set_color(1, "red") && !w.set_color(9, "blue"));
+        assert_eq!(w.list[1].color, "green");
+        assert!(w.set_color(1, "") && w.list[1].color.is_empty());
+    }
+
+    /// 고정 켜고 끄기: 하나라도 고정하지 않은 것이 있으면 고정하고(이미 있는 것은 그대로), 모두 고정돼 있으면 푼다
+    #[test]
+    fn pins_toggle_together() {
+        let mut w = Workspace::new("일".into(), state(0, &["/x"], "main", "", None));
+        let items = |v: &[(&str, bool)]| v.iter().map(|(p, d)| (crate::util::test_path(p), *d)).collect::<Vec<_>>();
+        assert_eq!(w.toggle_pins(&[]), None);
+        assert_eq!(w.toggle_pins(&items(&[("/x/자료", true)])), Some(true));
+        assert_eq!(w.toggle_pins(&items(&[("/x/자료", true), ("/x/견적.pdf", false)])), Some(true));
+        assert_eq!(w.pins.iter().map(|f| (f.name.as_str(), f.is_dir)).collect::<Vec<_>>(), [("자료", true), ("견적.pdf", false)]);
+        assert_eq!(w.toggle_pins(&items(&[("/x/견적.pdf", false)])), Some(false));
+        assert_eq!(w.pins.len(), 1);
+        assert_eq!(w.toggle_pins(&items(&[("/x/자료", true)])), Some(false));
+        assert!(w.pins.is_empty());
+    }
+
+    /// 새 공간은 지금 화면을 들고 생기고 그리로 옮겨 간다. 이름은 겹치지 않게, 색은 아직 쓰지 않은 것
+    #[test]
+    fn a_new_space_starts_from_the_current_screen() {
+        let mut w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", None))], current: Some(0) };
+        assert_eq!(w.add("일", "system"), 1);
+        assert_eq!((w.current, w.list[1].name.as_str(), w.list[1].color.as_str()), (Some(1), "일 2", COLORS[0]));
+        assert_eq!(w.list[1].state, w.list[0].state);
+        assert_eq!(w.add("  ", "system"), 2);
+        assert_eq!((w.list[2].name.as_str(), w.list[2].color.as_str()), ("작업 공간 3", COLORS[1]));
+        assert!(w.switch(0) && !w.switch(0) && !w.switch(9));
+        assert_eq!(w.current, Some(0));
+        let mut empty = Workspaces::default();
+        assert_eq!((empty.add("홈", "system"), empty.current_name()), (0, Some("홈")));
+        // 이름 고치기: 비었거나 그대로면 두고, 겹치면 번호를 붙인다
+        assert!(w.rename(1, "  사진\n선별 ") && w.list[1].name == "사진 선별");
+        assert!(!w.rename(1, "   ") && !w.rename(1, "사진 선별") && !w.rename(9, "가"));
+        assert!(w.rename(2, "일") && w.list[2].name == "일 2");
+    }
+
+    /// 시작할 때: 세션이 지금 공간의 것이면 그 화면으로, 다른 공간의 것이면 숨김 항목 보기만, 공간이 없으면 세션이 '기본' 공간이 된다
+    #[test]
+    fn opening_takes_the_last_screen_of_the_same_space() {
+        let two = || Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", None)), Workspace::new("집".into(), state(0, &["/y"], "main", "", None))], current: Some(1) };
+        let mut last = state(3, &["/last"], "main", "", None);
+        last.show_hidden = true;
+        last.ws = Some("집".into());
+        let mut w = two();
+        w.opening(Some(&last));
+        assert_eq!(w.list[1].state, last);
+        assert_eq!(w.list[0], two().list[0]);
+
+        last.ws = Some("일".into());
+        let mut w = two();
+        w.opening(Some(&last));
+        assert_eq!((w.list[1].state.layout, w.list[1].state.panes[0].tabs[0].as_str(), w.list[1].state.show_hidden), (0, "/y", true));
+
+        let mut w = Workspaces::default();
+        w.opening(Some(&last));
+        assert_eq!((w.current_name(), w.list[0].state.layout), (Some("기본"), 3));
+        let mut w = two();
+        w.opening(None);
+        assert_eq!(w, two());
+    }
+
+    /// 세션 파일에 적을 화면: 지금 공간의 화면과 그 이름, 작업 공간과 상관없는 값은 전에 있던 세션 그대로
+    #[test]
+    fn the_session_carries_the_current_screen_and_keeps_app_wide_values() {
+        let w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", None))], current: Some(0) };
+        let mut base = state(4, &["/old"], "favorites", "", None);
+        base.window = Some([1, 2, 3, 4]);
+        base.recent = vec!["/r".into()];
+        base.new_tab = session::NEW_TAB_SAME.into();
+        base.look.theme = "dark".into();
+        let s = w.session(Some(&base)).unwrap();
+        assert_eq!((s.layout, s.panes[0].tabs[0].as_str(), s.ws.as_deref()), (1, "/x", Some("일")));
+        assert_eq!((s.window, s.recent.as_slice(), s.new_tab.as_str(), s.look.theme.as_str(), s.side.as_str()), (Some([1, 2, 3, 4]), ["/r".to_string()].as_slice(), session::NEW_TAB_SAME, "dark", "favorites"));
+        assert_eq!(w.session(None).unwrap().ws.as_deref(), Some("일"));
+        assert_eq!(Workspaces::default().session(None), None);
     }
 
     #[test]

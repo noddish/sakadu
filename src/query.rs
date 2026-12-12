@@ -64,6 +64,39 @@ pub fn result_key_exact(text: &str, scope: Option<&str>) -> String {
     }
 }
 
+/// 결과 이름에서 검색어와 맞은 부분 (굵게 보일 곳): 이름의 바이트 범위들, 앞에서부터 겹치지 않게.
+/// 이름에 낱말이 모두 든 첫 조각의 낱말마다 처음 맞은 곳이다 (찾을 때와 같이 대소문자를 가리지 않고, 한글은 합친 꼴로 맞춘다).
+/// 경로 낱말(구분자 sep이 든 낱말)은 이름에 보이지 않는다. 맞는 조각이 없으면 (경로로만 걸린 결과) 비어 있다
+pub fn name_marks(q: &str, name: &str, sep: char) -> Vec<(usize, usize)> {
+    // 소문자로 바꾼 이름의 바이트마다 원래 이름의 글자 범위를 둔다 (소문자가 되며 길이가 바뀌는 글자도 있다)
+    let mut lower = String::with_capacity(name.len());
+    let mut origin: Vec<(usize, usize)> = Vec::with_capacity(name.len());
+    for (at, c) in name.char_indices() {
+        let span = (at, at + c.len_utf8());
+        for l in c.to_lowercase() {
+            lower.push(l);
+            origin.extend(std::iter::repeat_n(span, l.len_utf8()));
+        }
+    }
+    for piece in pieces(q) {
+        let words: Vec<String> = piece.split_whitespace().filter(|w| !w.contains(sep)).map(|w| crate::hangul::compose(&w.to_lowercase()).into_owned()).collect();
+        if words.is_empty() {
+            continue;
+        }
+        let Some(mut marks) = words.iter().map(|w| lower.find(w.as_str()).map(|k| (origin[k].0, origin[k + w.len() - 1].1))).collect::<Option<Vec<_>>>() else { continue };
+        marks.sort_unstable();
+        let mut out: Vec<(usize, usize)> = Vec::with_capacity(marks.len());
+        for (s, e) in marks {
+            match out.last_mut() {
+                Some(last) if s <= last.1 => last.1 = last.1.max(e),
+                _ => out.push((s, e)),
+            }
+        }
+        return out;
+    }
+    Vec::new()
+}
+
 /// 조각마다 찾은 결과를 합친다. 여러 조각에 걸린 항목은 가장 높은 점수로 한 번만 남는다
 #[derive(Default)]
 pub struct Merged {
@@ -187,6 +220,25 @@ mod tests {
         assert_eq!(result_key("보고", Some("/a/Work")), result_key("보고", Some("/a/work")));
         assert_ne!(result_key_exact("보고", Some("/a/Work")), result_key_exact("보고", Some("/a/work")));
         assert_eq!(scope_terms("/a/내 문서|백업", '/'), "/a/내 문서|백업/");
+    }
+
+    /// 결과 이름에서 굵게 보일 곳: 낱말이 모두 든 첫 조각의 낱말마다, 대소문자 없이, 겹치면 하나로. 경로 낱말은 보지 않는다
+    #[test]
+    fn name_marks_show_where_each_word_matched() {
+        let name = "2026 주간보고.xlsx";
+        let at = |s: &str| name.find(s).unwrap();
+        assert_eq!(name_marks("보고 2026", name, '/'), [(0, 4), (at("보고"), at(".xlsx"))]);
+        assert_eq!(name_marks("XLSX", name, '/'), [(at("xlsx"), name.len())]);
+        // 맞지 않는 조각은 건너뛰고, 경로 낱말은 이름에 보이지 않는다
+        assert_eq!(name_marks("회의 | 주간 업무/", name, '/'), [(at("주간"), at("보고"))]);
+        assert!(name_marks("업무/", name, '/').is_empty());
+        assert!(name_marks("회의", name, '/').is_empty());
+        // 겹치는 낱말은 하나로, 나뉜 꼴로 친 한글도 합친 꼴의 이름에서 찾는다
+        assert_eq!(name_marks("주간 간보", name, '/'), [(at("주간"), at("고"))]);
+        assert_eq!(name_marks("\u{1107}\u{1169}\u{1100}\u{1169}", name, '/'), [(at("보고"), at(".xlsx"))]);
+        // 소문자가 되며 길이가 바뀌는 글자 (İ)
+        assert_eq!(name_marks("i̇stanbul", "İstanbul.txt", '/'), [(0, "İstanbul".len())]);
+        assert_eq!(name_marks("견적", r"C:\견적.xlsx", '\\'), [(3, 9)]);
     }
 
     /// 맥은 대소문자만 다른 경로를 다른 항목으로 둔다 (같은 경로는 한 번)

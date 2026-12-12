@@ -1,0 +1,2983 @@
+//! 사카두 맥 앱(Swift 화면)과 Rust 공용 코드(`sakadu`) 사이의 얇은 C 연결부.
+//!
+//! 원칙
+//! - 화면은 Swift가, 판단과 저장 형식은 Rust가 맡는다. 여기는 둘을 잇기만 하고 규칙을 새로 두지 않는다.
+//! - 큰 목록(폴더 항목)은 Rust 메모리에 둔 채로 C 배열을 빌려준다: Swift는 보이는 줄만 읽고, 이름을 복사해 두지 않는다.
+//! - Rust가 만든 것은 Rust가 푼다: `*_free` 함수로 돌려받는다. 빌려준 포인터는 그 묶음을 풀기 전까지만 쓴다.
+//! - 글자는 모두 UTF-8, 끝에 NUL. 맥 파일 이름은 디스크에 적힌 그대로(NFD일 수 있다) 넘긴다: 경로로 다시 쓰기 때문이다.
+//!
+//! 머리 파일: `mac-app/Sources/SakaduBridge/include/sakadu_bridge.h` (함수를 더하거나 바꾸면 함께 고친다)
+
+use sakadu::favorites::{self, Favorite, Row};
+use sakadu::listing::Entry;
+use sakadu::pane::{self, Arrange};
+use sakadu::search;
+use sakadu::session::{self, Session};
+use sakadu::workspaces;
+use sakadu::ws_icon;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
+/// 항목 표시: 폴더
+pub const SAKADU_ENTRY_DIR: u32 = 1;
+/// 항목 표시: 숨김 (점으로 시작하거나 Finder 숨김 표시)
+pub const SAKADU_ENTRY_HIDDEN: u32 = 2;
+/// 항목 표시: 이 폴더에서 맨 위에 고정한 항목
+pub const SAKADU_ENTRY_TOP: u32 = 4;
+
+/// 폴더 항목 하나 (C 배열의 한 칸)
+#[repr(C)]
+pub struct SakaduEntry {
+    /// 디스크에 적힌 이름 그대로 (묶음을 풀 때까지 유효)
+    pub name: *const c_char,
+    /// 바이트 (폴더는 0)
+    pub size: u64,
+    /// 고친 시각, 1970-01-01 UTC부터 초. 모르면 0
+    pub modified: i64,
+    /// 만든 시각, 1970-01-01 UTC부터 초. 모르면 0 (압축 파일 안)
+    pub created: i64,
+    /// 항목 자체의 파일 번호 (inode). 모르면 0
+    pub file_id: u64,
+    /// SAKADU_ENTRY_* 비트
+    pub flags: u32,
+}
+
+/// 한 폴더를 읽은 결과. 순서는 Rust 규칙(pane::order: 맨 위 고정, 분류 묶음, 폴더 먼저, 정렬 기준, 이름)을 그대로 쓴다
+pub struct SakaduListing {
+    entries: Vec<Entry>,
+    /// entries와 같은 차례의 이름 (C 문자열)
+    names: Vec<CString>,
+    /// 늘어놓은 차례 (entries의 번호)
+    order: Vec<u32>,
+    view: Vec<SakaduEntry>,
+    /// 분류 묶음: view에서 시작하는 자리, 개수, 머리글 (분류를 끄면 비어 있다)
+    sections: Vec<(usize, usize, CString)>,
+    /// 읽은 폴더. 압축 파일 안이면 None (고정이 없다)
+    dir: Option<String>,
+    /// 숨김이라 목록에서 뺀 항목들의 이름 (pane::top_key 꼴): 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다
+    hidden: Vec<String>,
+    /// 걸러 보기에 친 글자 (pane::filter_needle 꼴). 비어 있으면 거르지 않는다. 폴더를 다시 읽으면 화면이 다시 넣는다
+    filter: String,
+}
+
+impl SakaduListing {
+    /// path를 읽은 항목들로 만든다. 숨김을 보이지 않으면 숨김 항목을 뺀다. 그 폴더의 고정을 읽어 표시한다
+    fn new(path: &str, items: Vec<Entry>, show_hidden: bool) -> SakaduListing {
+        let (items, gone): (Vec<Entry>, Vec<Entry>) = items.into_iter().partition(|e| show_hidden || !e.is_hidden());
+        let mut l = SakaduListing {
+            names: items.iter().map(|e| c_string(&e.name_string())).collect(),
+            entries: items,
+            order: Vec::new(),
+            view: Vec::new(),
+            sections: Vec::new(),
+            // 압축 파일 안에는 고정이 없다 (디스크의 폴더가 아니다)
+            dir: sakadu::archive_path::archive_of(path).is_none().then(|| path.to_string()),
+            hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
+            filter: String::new(),
+        };
+        l.read_tops();
+        l
+    }
+
+    /// 이 폴더의 고정을 파일에서 읽어 표시한다. 다시 늘어놓아야 차례에 보인다
+    fn read_tops(&mut self) {
+        let tops = self.dir.as_deref().map(|d| sakadu::tops::Tops::load().keys(d)).unwrap_or_default();
+        self.set_tops(&tops);
+    }
+
+    /// 지금 이 폴더에 있는 이름들 (숨김이라 뺀 것도): 고정을 손댈 때 없어진 이름을 치우는 데 쓴다
+    fn present(&self) -> std::collections::HashSet<String> {
+        self.entries.iter().map(|e| pane::top_key(&e.name_string())).chain(self.hidden.iter().cloned()).collect()
+    }
+
+    /// 고정한 이름들(pane::top_key 꼴)에 맞춰 항목의 고정 표시를 적는다. 다시 늘어놓아야 차례에 보인다
+    fn set_tops(&mut self, tops: &std::collections::HashSet<String>) {
+        for e in &mut self.entries {
+            e.top = !tops.is_empty() && tops.contains(&pane::top_key(&e.name_string()));
+        }
+    }
+
+    fn sort(&mut self, arrange: Arrange) {
+        let grouping = sakadu::group::Grouping::now(arrange);
+        let entries = &self.entries;
+        // 거르기가 먼저다: 고정·분류는 남은 것끼리 (Windows의 pane::Tab::rebuild_view와 같은 차례, 같은 규칙)
+        let mut order: Vec<u32> = (0..entries.len() as u32).filter(|&i| pane::filter_matches(&entries[i as usize].name_string(), &self.filter)).collect();
+        order.sort_by(|&a, &b| pane::order(&entries[a as usize], &entries[b as usize], arrange, &grouping));
+        self.view = order.iter().map(|&i| c_entry(&entries[i as usize], &self.names[i as usize])).collect();
+        self.sections = sakadu::group::sections(entries, &order, &grouping).into_iter().map(|s| (s.start, s.len, c_string(&s.label))).collect();
+        self.order = order;
+    }
+}
+
+fn c_entry(e: &Entry, name: &CString) -> SakaduEntry {
+    let mut flags = 0;
+    if e.is_dir() {
+        flags |= SAKADU_ENTRY_DIR;
+    }
+    if e.is_hidden() {
+        flags |= SAKADU_ENTRY_HIDDEN;
+    }
+    if e.top {
+        flags |= SAKADU_ENTRY_TOP;
+    }
+    SakaduEntry { name: name.as_ptr(), size: e.size, modified: unix_secs(e.modified), created: unix_secs(e.created), file_id: e.file_id, flags }
+}
+
+/// FILETIME(1601년부터 100ns) → 유닉스 초
+fn unix_secs(ft: u64) -> i64 {
+    if ft == 0 { 0 } else { (ft / 10_000_000) as i64 - 11_644_473_600 }
+}
+
+/// 세션 파일의 정렬 값 그대로: 아래 네 비트는 정렬 기준(pane::OrderKey), 위 네 비트는 분류 방법(group::GroupKey)
+fn sort_of(code: u8, desc: bool) -> Arrange {
+    Arrange::from_code(code, desc)
+}
+
+/// C 문자열을 빌려 읽는다. null이거나 UTF-8이 아니면 None
+///
+/// # Safety
+/// `s`는 null이거나 NUL로 끝나는 유효한 C 문자열이어야 한다
+unsafe fn str_of<'a>(s: *const c_char) -> Option<&'a str> {
+    if s.is_null() {
+        return None;
+    }
+    // SAFETY: 부르는 쪽이 NUL로 끝나는 유효한 문자열을 넘긴다
+    unsafe { CStr::from_ptr(s) }.to_str().ok()
+}
+
+/// NUL이 든 글자는 NUL 앞까지만 (맥 파일 이름·경로에는 NUL이 없다)
+/// 문자열 `n`개 (읽지 못한 것은 뺀다)
+///
+/// # Safety
+/// `list`는 null이거나 `n`개의 null 또는 NUL로 끝나는 문자열
+unsafe fn texts(list: *const *const c_char, n: usize) -> Vec<String> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: 부르는 쪽이 n개의 유효한 포인터를 넘긴다
+    (0..n).filter_map(|i| unsafe { str_of(*list.add(i)) }.map(str::to_string)).collect()
+}
+
+fn c_string(s: &str) -> CString {
+    CString::new(s).unwrap_or_else(|e| {
+        let end = e.nul_position();
+        CString::new(&s[..end]).unwrap_or_default()
+    })
+}
+
+fn give_string(s: &str) -> *mut c_char {
+    c_string(s).into_raw()
+}
+
+// ── 판 ─────────────────────────────────────────────────
+
+/// Rust 공용 코드의 판 ("0.13.0"). 앱이 끝날 때까지 유효하다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_core_version() -> *const c_char {
+    static VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+    VERSION.as_ptr().cast()
+}
+
+/// 이 연결부가 돌려준 글자를 푼다 (null이면 아무것도 하지 않는다)
+///
+/// # Safety
+/// `s`는 이 라이브러리가 돌려준 글자여야 하고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        // SAFETY: give_string이 into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { CString::from_raw(s) });
+    }
+}
+
+// ── 폴더 읽기 ──────────────────────────────────────────
+
+/// 폴더를 읽어 정렬한 묶음. 경로가 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다 (sakadu::archive_mac::list_dir).
+/// 읽지 못하면 null이고, `error`가 null이 아니면 까닭을 담는다 (sakadu_string_free로 푼다).
+/// 오래 걸릴 수 있다 (네트워크 폴더): 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `path`는 NUL로 끝나는 UTF-8 경로, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_list_dir(path: *const c_char, show_hidden: bool, sort_key: u8, sort_desc: bool, error: *mut *mut c_char) -> *mut SakaduListing {
+    let fail = |msg: &str| {
+        if !error.is_null() {
+            // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+            unsafe { *error = give_string(msg) };
+        }
+        ptr::null_mut()
+    };
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return fail("경로가 올바르지 않아요") };
+    match sakadu::archive_mac::list_dir(path) {
+        Ok(items) => {
+            let mut l = SakaduListing::new(path, items, show_hidden);
+            l.sort(sort_of(sort_key, sort_desc));
+            Box::into_raw(Box::new(l))
+        }
+        // 화면에 보일 말로 푼다 (시스템의 영어 글 대신. 규칙은 공용 코드 listing::explain)
+        Err(e) => fail(&sakadu::listing::explain(&e)),
+    }
+}
+
+/// 묶음을 다시 정렬한다. 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다 (sakadu_listing_entries로 다시 받는다)
+///
+/// # Safety
+/// `l`은 sakadu_list_dir가 돌려준 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_sort(l: *mut SakaduListing, sort_key: u8, sort_desc: bool) {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    if let Some(l) = unsafe { l.as_mut() } {
+        l.sort(sort_of(sort_key, sort_desc));
+    }
+}
+
+/// 걸러 보기 (이 폴더에서 거르기): 이름에 text가 든 것만 남기고 다시 늘어놓는다. 빈 글자나 null이면 거르기를 푼다.
+/// 대소문자를 가리지 않고 한글은 합친 꼴로 맞춘다 (sakadu::pane::filter_matches. Windows와 같은 규칙).
+/// 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다
+///
+/// # Safety
+/// `l`은 sakadu_list_dir가 돌려준 풀지 않은 묶음, `text`는 null이거나 NUL로 끝나는 UTF-8 글자
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_filter(l: *mut SakaduListing, text: *const c_char, sort_key: u8, sort_desc: bool) {
+    // SAFETY: 부르는 쪽이 유효한 묶음과 글자를 넘긴다
+    if let Some(l) = unsafe { l.as_mut() } {
+        l.filter = pane::filter_needle(unsafe { str_of(text) }.unwrap_or(""));
+        l.sort(sort_of(sort_key, sort_desc));
+    }
+}
+
+/// 거르기 전의 항목 수 (숨김이라 뺀 것은 세지 않는다)
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_total(l: *const SakaduListing) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(0, |l| l.entries.len())
+}
+
+/// 이 폴더의 고정을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다 부른다).
+/// 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다
+///
+/// # Safety
+/// `l`은 sakadu_list_dir가 돌려준 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_retop(l: *mut SakaduListing, sort_key: u8, sort_desc: bool) {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    if let Some(l) = unsafe { l.as_mut() } {
+        l.read_tops();
+        l.sort(sort_of(sort_key, sort_desc));
+    }
+}
+
+/// 폴더별 '맨 위에 고정'을 바꾼다 (sakadu::tops): 묶음 l이 읽은 폴더에서 names를 고정하거나(on) 풀고 바로 저장한다.
+/// 바뀌었으면 true. `note`가 null이 아니면 알릴 말을 담는다 (없으면 null. sakadu_string_free로 푼다):
+/// 고정했거나 풀었다는 말, 자리가 모자라거나 저장하지 못했다는 말 (그때 `failed`가 true).
+/// 압축 파일 안이면 아무것도 하지 않는다. 목록 자체는 바꾸지 않는다: 그 폴더를 보이는 목록마다 sakadu_listing_retop을 부른다
+///
+/// # Safety
+/// `l`은 풀지 않은 묶음, `names`는 n개의 NUL로 끝나는 UTF-8 글자, `note`·`failed`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, names: *const *const c_char, n: usize, on: bool, note: *mut *mut c_char, failed: *mut bool) -> bool {
+    use sakadu::tops;
+    let tell = |msg: Option<String>, fail: bool| {
+        // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+        unsafe {
+            if !note.is_null() {
+                *note = msg.map_or(ptr::null_mut(), |m| give_string(&m));
+            }
+            if !failed.is_null() {
+                *failed = fail;
+            }
+        }
+    };
+    tell(None, false);
+    // SAFETY: 부르는 쪽이 유효한 묶음과 n개의 글자를 넘긴다
+    let Some(l) = (unsafe { l.as_ref() }) else { return false };
+    let Some(dir) = l.dir.as_deref() else { return false };
+    // SAFETY: 위와 같다
+    let names: Vec<String> = unsafe { pairs(names, ptr::null(), n) }.into_iter().map(|(name, _)| name).collect();
+    let _one = tops_lock();
+    let mut all = tops::Tops::load();
+    match all.change(dir, &names, on, Some(&l.present())) {
+        Err(tops::Refused::Full) => tell(Some(tops::full_note()), true),
+        Ok(false) => {}
+        Ok(true) => match all.save() {
+            Ok(()) => {
+                tell(Some(tops::note(on, names.len())), false);
+                return true;
+            }
+            Err(e) => tell(Some(format!("고정을 저장하지 못했어요: {}", sakadu::fileops::reason(&e))), true),
+        },
+    }
+    false
+}
+
+/// 분류 묶음의 수 (분류를 끄면 0). 고정한 항목들은 '고정됨' 한 묶음이다
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_section_count(l: *const SakaduListing) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(0, |l| l.sections.len())
+}
+
+/// i번째 분류 묶음의 머리글. null이 아닌 곳에 항목 배열에서 시작하는 자리와 개수를 담는다.
+/// 글은 묶음을 풀거나 다시 정렬할 때까지 유효하다. 없는 번호면 null
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음, `start`·`len`은 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_section(l: *const SakaduListing, i: usize, start: *mut usize, len: *mut usize) -> *const c_char {
+    // SAFETY: 부르는 쪽이 유효한 묶음과 쓸 수 있는 포인터를 넘긴다
+    unsafe {
+        let Some((s, n, label)) = l.as_ref().and_then(|l| l.sections.get(i)) else { return ptr::null() };
+        if !start.is_null() {
+            *start = *s;
+        }
+        if !len.is_null() {
+            *len = *n;
+        }
+        label.as_ptr()
+    }
+}
+
+/// 항목 수
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_count(l: *const SakaduListing) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(0, |l| l.view.len())
+}
+
+/// 항목 배열 (정렬된 차례). 묶음을 풀거나 다시 정렬할 때까지 유효하다
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_entries(l: *const SakaduListing) -> *const SakaduEntry {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(ptr::null(), |l| l.view.as_ptr())
+}
+
+/// 묶음을 푼다
+///
+/// # Safety
+/// `l`은 null이거나 sakadu_list_dir가 돌려준 묶음이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_free(l: *mut SakaduListing) {
+    if !l.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(l) });
+    }
+}
+
+// ── 압축 파일 ──────────────────────────────────────────
+
+/// 경로가 압축 파일 자체이거나 그 안이면 그 압축 파일의 경로 (sakadu_string_free로 푼다), 아니면 null.
+/// 압축 확장자로 끝나는 조각만 디스크에 묻는다
+///
+/// # Safety
+/// `path`는 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_of(path: *const c_char) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let found = unsafe { str_of(path) }.and_then(sakadu::archive_path::archive_of);
+    found.map_or(ptr::null_mut(), |a| give_string(&a))
+}
+
+/// 열 때 폴더처럼 들어갈 압축 파일인지 (압축 파일 이름의 파일이고, 다른 압축 파일 안이 아니고, 읽을 수 있다).
+/// 파일의 앞부분을 읽는다: 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `path`는 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_enterable(path: *const c_char) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { str_of(path) }.is_some_and(sakadu::archive_mac::enterable)
+}
+
+/// 압축 파일 archive 안의 항목들(전체 경로)을 새 임시 폴더에 꺼낸다. 꺼낸 것들의 전체 경로를 같은 차례로 줄 묶음에 담는다
+/// (줄의 path, 이름은 name). 실패하면 null이고, `error`가 null이 아니면 알릴 말을 담는다 (sakadu_string_free).
+/// 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `archive`는 NUL로 끝나는 UTF-8, `paths`는 n개의 그런 글자, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_extract(archive: *const c_char, paths: *const *const c_char, n: usize, error: *mut *mut c_char) -> *mut SakaduRows {
+    let fail = |msg: &str| {
+        if !error.is_null() {
+            // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+            unsafe { *error = give_string(msg) };
+        }
+        ptr::null_mut()
+    };
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(archive) = (unsafe { str_of(archive) }) else { return fail("경로가 올바르지 않아요") };
+    // SAFETY: 위와 같다
+    let paths: Vec<String> = unsafe { pairs(paths, ptr::null(), n) }.into_iter().map(|(p, _)| p).collect();
+    match sakadu::archive_mac::extract(archive, &paths) {
+        Ok(out) => {
+            let mut b = RowsBuilder::default();
+            for p in &out {
+                let is_dir = std::fs::metadata(p).is_ok_and(|m| m.is_dir());
+                b.push(0, false, is_dir, sakadu::util::file_name(p), p);
+            }
+            b.finish()
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// 압축 파일 안의 알림 (공용 코드의 말): 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요. 앱이 끝날 때까지 유효하다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_archive_note(which: u32) -> *const c_char {
+    use sakadu::archive_mac::{EXTRACTING, NO_LOOK, READ_ONLY};
+    static NOTES: std::sync::OnceLock<[CString; 3]> = std::sync::OnceLock::new();
+    let notes = NOTES.get_or_init(|| [READ_ONLY, EXTRACTING, NO_LOOK].map(c_string));
+    notes.get(which as usize).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+// ── 줄 묶음 (작업 공간·즐겨찾기) ─────────────────────────
+
+/// 사이드바 같은 곳에 보일 한 줄
+#[repr(C)]
+pub struct SakaduRow {
+    /// 0 항목, 1 묶음 머리(즐겨찾기 그룹)
+    pub kind: u32,
+    /// 묶음 머리면 접혀 있는지
+    pub collapsed: bool,
+    pub is_dir: bool,
+    /// 보일 이름
+    pub name: *const c_char,
+    /// 경로 (묶음 머리는 빈 글자)
+    pub path: *const c_char,
+}
+
+/// 줄 묶음. 줄 안의 글자는 묶음을 풀 때까지 유효하다
+pub struct SakaduRows {
+    _strings: Vec<CString>,
+    rows: Vec<SakaduRow>,
+}
+
+#[derive(Default)]
+struct RowsBuilder {
+    strings: Vec<CString>,
+    rows: Vec<SakaduRow>,
+}
+
+impl RowsBuilder {
+    fn push(&mut self, kind: u32, collapsed: bool, is_dir: bool, name: &str, path: &str) {
+        let name = c_string(name);
+        let path = c_string(path);
+        self.rows.push(SakaduRow { kind, collapsed, is_dir, name: name.as_ptr(), path: path.as_ptr() });
+        self.strings.push(name);
+        self.strings.push(path);
+    }
+
+    fn item(&mut self, f: &Favorite) {
+        self.push(0, false, f.is_dir, &f.name, &f.path);
+    }
+
+    fn finish(self) -> *mut SakaduRows {
+        Box::into_raw(Box::new(SakaduRows { _strings: self.strings, rows: self.rows }))
+    }
+}
+
+/// 줄 수
+///
+/// # Safety
+/// `r`은 null이거나 풀지 않은 줄 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_rows_count(r: *const SakaduRows) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { r.as_ref() }.map_or(0, |r| r.rows.len())
+}
+
+/// 줄 배열
+///
+/// # Safety
+/// `r`은 null이거나 풀지 않은 줄 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_rows_items(r: *const SakaduRows) -> *const SakaduRow {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { r.as_ref() }.map_or(ptr::null(), |r| r.rows.as_ptr())
+}
+
+/// 줄 묶음을 푼다
+///
+/// # Safety
+/// `r`은 null이거나 이 라이브러리가 돌려준 줄 묶음이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_rows_free(r: *mut SakaduRows) {
+    if !r.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(r) });
+    }
+}
+
+// ── 즐겨찾기 ───────────────────────────────────────────
+
+/// 즐겨찾기 (어느 작업 공간에서나 보이는 것). 사이드바에 보일 차례대로: 그룹 없는 항목, 그다음 그룹 머리와 (펼친 그룹이면) 그 안 항목.
+/// 설정 폴더(~/Library/Application Support/Sakadu/favorites.txt)를 읽는다. 없으면 빈 묶음.
+/// 줄의 차례: 그룹 없는 항목들, 그다음 그룹마다 머리 줄(kind 1)과 그 안의 항목들 (접힌 그룹도). 그룹 번호는 머리 줄의 차례다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_favorites_load() -> *mut SakaduRows {
+    let favs = favorites::load();
+    let mut b = RowsBuilder::default();
+    // 접힌 그룹 안의 것도 넘긴다 (화면이 접고 펼친다. 명령 메뉴는 접힌 그룹 안의 것도 찾는다)
+    for row in favs.all_rows() {
+        match row {
+            Row::Group(g) => {
+                let group = &favs.groups[g];
+                b.push(1, group.collapsed, false, &group.name, "");
+            }
+            Row::Item { group: None, index } => b.item(&favs.items[index]),
+            Row::Item { group: Some(g), index } => b.item(&favs.groups[g].items[index]),
+        }
+    }
+    b.finish()
+}
+
+/// 즐겨찾기 파일이 있는지 (없을 때만 앱이 맥의 기본 폴더들을 보인다)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_favorites_exist() -> bool {
+    favorites::exists()
+}
+
+fn give_error(error: *mut *mut c_char, e: &std::io::Error) {
+    if !error.is_null() {
+        // SAFETY: 부르는 쪽이 null이거나 쓸 수 있는 포인터를 넘긴다
+        unsafe { *error = give_string(&e.to_string()) };
+    }
+}
+
+/// 즐겨찾기에 넣고 저장한다 (그룹 없는 자리 끝에, 이미 있는 것은 그대로). 새로 넣은 개수, 저장하지 못했으면 -1이고 `error`에 까닭
+///
+/// # Safety
+/// `paths`는 `n`개의 NUL로 끝나는 UTF-8 문자열, `is_dirs`는 `n`개의 값, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_add(paths: *const *const c_char, is_dirs: *const bool, n: usize, error: *mut *mut c_char) -> isize {
+    // SAFETY: 부르는 쪽이 n개의 값들을 넘긴다
+    let paths = unsafe { texts(paths, n) };
+    if is_dirs.is_null() || paths.len() != n {
+        return 0;
+    }
+    // SAFETY: is_dirs는 n개
+    let items: Vec<(String, bool)> = paths.into_iter().enumerate().map(|(i, p)| (p, unsafe { *is_dirs.add(i) })).collect();
+    let mut added = 0;
+    let done = favorites::update(|f| {
+        added = items.iter().filter(|(p, d)| f.add(p, *d)).count();
+        // 파일이 아직 없으면 넣은 것이 없어도 쓴다 (보이던 기본 폴더들을 그대로 적어 둘 때)
+        added > 0 || !favorites::exists()
+    });
+    match done {
+        Ok(_) => added as isize,
+        Err(e) => {
+            give_error(error, &e);
+            -1
+        }
+    }
+}
+
+/// 그 경로를 즐겨찾기에서 빼고 저장한다. 뺐으면 true. 저장하지 못했으면 false이고 `error`에 까닭
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_remove(path: *const c_char, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    match favorites::update(|f| f.remove_path(path)) {
+        Ok(done) => done,
+        Err(e) => {
+            give_error(error, &e);
+            false
+        }
+    }
+}
+
+/// 즐겨찾기를 읽어 change로 고치고, 바뀌었으면 저장한다. 바뀌어 저장했으면 true. 저장하지 못했으면 false이고 `error`에 까닭
+fn favorites_change(error: *mut *mut c_char, change: impl FnOnce(&mut favorites::Favorites) -> bool) -> bool {
+    match favorites::update(change) {
+        Ok(done) => done,
+        Err(e) => {
+            give_error(error, &e);
+            false
+        }
+    }
+}
+
+/// 그룹 번호: 음수면 그룹 없음
+fn group_of(g: isize) -> Option<usize> {
+    usize::try_from(g).ok()
+}
+
+/// 그 경로의 즐겨찾기에 표시 이름을 붙이고 저장한다 (빈 이름이면 경로의 끝 이름으로 되돌린다). 바뀌었으면 true
+///
+/// # Safety
+/// `path`·`name`은 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_name(path: *const c_char, name: *const c_char, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(path), Some(name)) = (unsafe { str_of(path) }, unsafe { str_of(name) }) else { return false };
+    favorites_change(error, |f| f.name_item(path, name))
+}
+
+/// 그 경로의 즐겨찾기를 그룹 `group`(음수면 그룹 없음)의 `index`번째 자리로 옮기고 저장한다.
+/// `index`는 그 항목을 빼낸 뒤의 자리다 (끝을 넘으면 끝). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_move(path: *const c_char, group: isize, index: usize, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    favorites_change(error, |f| {
+        let Some(from) = f.find(path) else { return false };
+        f.move_item_to(from, group_of(group), index).is_some_and(|to| to != from)
+    })
+}
+
+/// 그 경로의 즐겨찾기를 보이는 줄들 사이 `gap`번째 틈에 끌어 놓고 저장한다 (sakadu::favorites::drop_item.
+/// 틈은 즐겨찾기 구역의 보이는 줄을 끄는 줄까지 센 번호: 0이면 맨 위). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_drop(path: *const c_char, gap: usize, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    favorites_change(error, |f| f.drop_item(path, gap))
+}
+
+/// 그룹 g를 보이는 줄들 사이 `gap`번째 틈에 끌어 놓고 저장한다 (drop_group: 그룹은 그룹끼리만 자리를 바꾼다). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_drop(g: usize, gap: usize, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| f.drop_group(g, gap))
+}
+
+/// 새 그룹을 맨 끝에 만들고 저장한다 (이름은 '새 그룹': 만들자마자 화면이 이름을 고치게 한다). 그 그룹의 번호, 저장하지 못했으면 -1
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_add(error: *mut *mut c_char) -> isize {
+    let mut at = 0;
+    if favorites_change(error, |f| {
+        at = f.add_group(favorites::NEW_GROUP.to_string());
+        true
+    }) {
+        at as isize
+    } else {
+        -1
+    }
+}
+
+/// 그룹 g의 이름을 고치고 저장한다 (빈 이름이면 그대로). 바뀌었으면 true
+///
+/// # Safety
+/// `name`은 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_name(g: usize, name: *const c_char, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(name) = (unsafe { str_of(name) }) else { return false };
+    favorites_change(error, |f| f.name_group(g, name))
+}
+
+/// 그룹 g를 접거나 펼치고 저장한다. 바뀌었으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_collapse(g: usize, collapsed: bool, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| f.set_collapsed(g, collapsed))
+}
+
+/// 그룹 from을 자리 to로 옮기고 저장한다 (to는 옮긴 뒤의 자리, 끝을 넘으면 끝). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_move(from: usize, to: usize, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| f.move_group(from, to).is_some_and(|at| at != from))
+}
+
+/// 그룹 g를 없애고 저장한다: `keep_items`면 안의 항목은 그룹 없는 자리 끝으로 옮기고(그룹 풀기), 아니면 함께 지운다. 없앴으면 true
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_favorites_group_remove(g: usize, keep_items: bool, error: *mut *mut c_char) -> bool {
+    favorites_change(error, |f| {
+        if g >= f.groups.len() {
+            return false;
+        }
+        if keep_items { f.ungroup(g) } else { f.delete_group(g) }
+        true
+    })
+}
+
+// ── 작업 공간 ──────────────────────────────────────────
+
+/// 확인용: 설정 폴더를 `dir`로 돌린다 (앱의 자체 시험과 그림 찍기가 사용자의 설정 파일을 읽거나 쓰지 않게). null이면 원래 폴더로
+///
+/// # Safety
+/// `dir`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_config_dir_testing(dir: *const c_char) {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    sakadu::util::set_config_dir(unsafe { str_of(dir) }.map(std::path::PathBuf::from));
+}
+
+/// 작업 공간 목록 (workspaces.txt). 지금 작업 공간 번호는 sakadu_workspaces_current.
+/// 앱이 켜 있는 동안 하나를 들고 고쳐 쓴다 (화면 줄에서만 부른다)
+pub struct SakaduWorkspaces {
+    list: workspaces::Workspaces,
+    /// 시작할 때 읽은 세션: 작업 공간과 상관없는 값(모양, 최근 위치)을 저장할 때 그대로 돌려 쓴다
+    base: Option<Session>,
+    names: Vec<CString>,
+    colors: Vec<CString>,
+}
+
+impl SakaduWorkspaces {
+    fn new(list: workspaces::Workspaces, base: Option<Session>) -> SakaduWorkspaces {
+        let mut w = SakaduWorkspaces { list, base, names: Vec::new(), colors: Vec::new() };
+        w.refresh();
+        w
+    }
+
+    /// 목록을 고친 뒤: 빌려주는 이름·색 글자를 다시 만든다
+    fn refresh(&mut self) {
+        self.names = self.list.list.iter().map(|w| c_string(&w.name)).collect();
+        self.colors = self.list.list.iter().map(|w| c_string(&w.color)).collect();
+    }
+}
+
+/// 작업 공간과 지난번 화면을 읽는다 (~/Library/Application Support/Sakadu/workspaces.txt, session.txt). 없으면 빈 목록.
+/// 지난번 화면이 지금 공간의 것이면 그 화면이 지금 공간의 화면이 된다 (workspaces::opening)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_workspaces_load() -> *mut SakaduWorkspaces {
+    let mut list = workspaces::load();
+    let base = session::load();
+    list.opening(base.as_ref());
+    Box::into_raw(Box::new(SakaduWorkspaces::new(list, base)))
+}
+
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_count(w: *const SakaduWorkspaces) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.map_or(0, |w| w.list.list.len())
+}
+
+/// 지금 작업 공간 번호. 목록이 비었으면 -1
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_current(w: *const SakaduWorkspaces) -> isize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.current).map_or(-1, |c| c as isize)
+}
+
+/// i번 작업 공간 이름. 목록을 풀 때까지 유효하다 (없는 번호면 null)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_name(w: *const SakaduWorkspaces, i: usize) -> *const c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.names.get(i)).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// i번 작업 공간 색 이름 ("blue"·"purple"·…, 빈 글자면 강조 색을 따른다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_color(w: *const SakaduWorkspaces, i: usize) -> *const c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.colors.get(i)).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// i번 작업 공간에 고정한 폴더·파일 (사이드바 맨 위 구역). 없는 번호면 빈 묶음
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pins(w: *const SakaduWorkspaces, i: usize) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    if let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) {
+        for f in &ws.pins {
+            b.item(f);
+        }
+    }
+    b.finish()
+}
+
+/// i번 작업 공간의 화면 나누기 (0 한 칸, 1 좌우 두 칸, 2 위아래 두 칸, 3 세 칸, 4 네 칸). 없는 번호면 0
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_layout(w: *const SakaduWorkspaces, i: usize) -> u8 {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.layout.min(4))
+}
+
+/// i번 작업 공간의 지금 칸 번호
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_active_pane(w: *const SakaduWorkspaces, i: usize) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.active)
+}
+
+/// i번 작업 공간에 적힌 숨김 항목 보기
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_hidden(w: *const SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).is_some_and(|ws| ws.state.show_hidden)
+}
+
+/// i번 작업 공간에 적힌 칸 수 (화면 나누기의 칸 수보다 많을 수 있다: 접어 둔 칸도 적혀 있다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pane_count(w: *const SakaduWorkspaces, i: usize) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).map_or(0, |ws| ws.state.panes.len())
+}
+
+/// i번 작업 공간의 p번 칸에 열려 있던 탭들 (경로. 시작 화면은 "::start", 내 PC는 "::computer").
+/// null이 아닌 곳에 그 칸의 지금 탭 번호, 정렬 열(pane::SortKey의 번호)과 내림차순, 보기(pane::ViewMode의 번호)를 담는다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, 나머지는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pane(w: *const SakaduWorkspaces, i: usize, p: usize, active: *mut usize, sort_key: *mut u8, sort_desc: *mut bool, view: *mut u8) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    let (mut a, mut key, mut desc, mut v) = (0, 0, false, 0);
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    if let Some(pane) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).and_then(|ws| ws.state.panes.get(p)) {
+        for t in &pane.tabs {
+            b.push(0, false, true, t, t);
+        }
+        (a, key, desc, v) = (pane.active.min(pane.tabs.len().saturating_sub(1)), pane.sort_key, pane.sort_desc, pane.view);
+    }
+    // SAFETY: 부르는 쪽이 null이거나 쓸 수 있는 포인터를 넘긴다
+    unsafe {
+        if !active.is_null() {
+            *active = a;
+        }
+        if !sort_key.is_null() {
+            *sort_key = key;
+        }
+        if !sort_desc.is_null() {
+            *sort_desc = desc;
+        }
+        if !view.is_null() {
+            *view = v;
+        }
+    }
+    b.finish()
+}
+
+/// 지금 화면 (작업 공간이 따라갈 부분). sakadu_screen_pane으로 칸을 차례로 넣는다
+pub struct SakaduScreen(workspaces::Screen);
+
+/// `layout`은 sakadu_workspace_layout과 같은 번호, `active`는 지금 칸
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_screen_new(layout: u8, active: usize, show_hidden: bool) -> *mut SakaduScreen {
+    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, split: None, cols: Vec::new(), panes: Vec::new() })))
+}
+
+/// 칸 하나를 넣는다: 탭 경로 `n`개, 지금 탭, 정렬, 보기 (sakadu_workspace_pane과 같은 번호)
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면, `tabs`는 `n`개의 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_pane(s: *mut SakaduScreen, tabs: *const *const c_char, n: usize, active: usize, sort_key: u8, sort_desc: bool, view: u8) {
+    // SAFETY: 부르는 쪽이 유효한 화면과 문자열들을 넘긴다
+    let (Some(s), tabs) = (unsafe { s.as_mut() }, unsafe { texts(tabs, n) }) else { return };
+    s.0.panes.push(session::PaneState { tabs, active, cols: sakadu::pane::DEFAULT_COLS, sort_key, sort_desc, view });
+}
+
+/// 방금 넣은 칸의 열 너비를 넣는다 (날짜, 종류, 크기 열. 세션의 cols와 같은 차례).
+/// 넣지 않은 칸은 그 공간에 있던 너비를 그대로 둔다
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_cols(s: *mut SakaduScreen, date: f32, kind: f32, size: f32) {
+    // SAFETY: 부르는 쪽이 유효한 화면을 넘긴다
+    let Some(s) = (unsafe { s.as_mut() }) else { return };
+    let n = s.0.panes.len();
+    if n > 0 {
+        s.0.cols.resize(n, None);
+        s.0.cols[n - 1] = Some([date, kind, size]);
+    }
+}
+
+/// i번 작업 공간의 p번 칸에 적힌 열 너비를 `out`의 세 자리(날짜, 종류, 크기)에 담는다.
+/// 고친 적이 없으면(기본값 그대로면) false. 날짜 자리의 0은 '알아서'(Windows의 자동 너비)다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `out`은 null이거나 f32 셋을 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_pane_cols(w: *const SakaduWorkspaces, i: usize, p: usize, out: *mut f32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(cols) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)).and_then(|ws| ws.state.panes.get(p)).map(|pane| pane.cols) else { return false };
+    if out.is_null() || cols == sakadu::pane::DEFAULT_COLS {
+        return false;
+    }
+    let date = if cols[0] == sakadu::pane::DATE_AUTO { 0.0 } else { cols[0] };
+    // SAFETY: 부르는 쪽이 f32 셋을 쓸 수 있는 곳을 넘긴다
+    unsafe { std::slice::from_raw_parts_mut(out, 3) }.copy_from_slice(&[date, cols[1], cols[2]]);
+    true
+}
+
+/// 칸 사이 나눔 자리를 넣는다 (0~1의 비율: `x`는 세로 줄의 자리, `y`는 가로 줄의 자리. 나란히 세 칸이면 `y`가 둘째 세로 줄).
+/// 넣지 않으면 그 공간에 있던 자리를 그대로 둔다
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_split(s: *mut SakaduScreen, x: f32, y: f32) {
+    // SAFETY: 부르는 쪽이 유효한 화면을 넘긴다
+    if let Some(s) = unsafe { s.as_mut() } {
+        s.0.split = Some((x, y));
+    }
+}
+
+/// # Safety
+/// `s`는 null이거나 sakadu_screen_new가 돌려준 화면이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_free(s: *mut SakaduScreen) {
+    if !s.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(s) });
+    }
+}
+
+/// 지금 작업 공간에 지금 화면을 적는다 (파일에는 쓰지 않는다). 공간이 하나도 없으면 '기본'이 생긴다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `screen`은 null이거나 풀지 않은 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_follow(w: *mut SakaduWorkspaces, screen: *const SakaduScreen) {
+    // SAFETY: 부르는 쪽이 유효한 목록과 화면을 넘긴다
+    let (Some(w), Some(screen)) = (unsafe { w.as_mut() }, unsafe { screen.as_ref() }) else { return };
+    w.list.follow(&screen.0);
+    w.refresh();
+}
+
+/// i번 작업 공간으로 바꾼다 (지금 화면은 먼저 sakadu_workspaces_follow로 적어 둔다). 바꿨으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_switch(w: *mut SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_mut() }.is_some_and(|w| w.list.switch(i))
+}
+
+/// 지금 화면으로 새 작업 공간을 만들어 그리로 옮긴다. 이름은 `title`에서 (비면 "작업 공간 N", 겹치면 번호를 붙인다). 그 공간의 번호
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `title`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_add(w: *mut SakaduWorkspaces, title: *const c_char) -> isize {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), title) = (unsafe { w.as_mut() }, unsafe { str_of(title) }.unwrap_or("")) else { return -1 };
+    // 색을 정하지 않은 공간은 맥 설정의 강조 색을 쓴다 (예전 시제품과 같다)
+    let i = w.list.add(title, "system");
+    w.refresh();
+    i as isize
+}
+
+/// 지금 작업 공간의 고정한 줄에 이름을 붙인다 (빈 이름이면 경로의 끝 이름). 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, 나머지는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_name_pin(w: *mut SakaduWorkspaces, path: *const c_char, name: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path), Some(name)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }, unsafe { str_of(name) }) else { return false };
+    w.list.current_mut().is_some_and(|ws| ws.name_pin(path, name))
+}
+
+/// 지금 작업 공간의 고정한 줄을 gap번째 틈에 끌어 놓는다 (틈은 끄는 줄도 센 번호). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_drop_pin(w: *mut SakaduWorkspaces, path: *const c_char, gap: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return false };
+    w.list.current_mut().is_some_and(|ws| ws.drop_pin(path, gap))
+}
+
+/// 지금 작업 공간의 고정을 켜고 끈다: 모두 이미 고정돼 있으면 풀고, 아니면 고정한다. 1 고정했다, 0 풀었다, -1 한 일이 없다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `paths`는 `n`개의 NUL로 끝나는 UTF-8 문자열, `is_dirs`는 `n`개의 값
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_toggle_pins(w: *mut SakaduWorkspaces, paths: *const *const c_char, is_dirs: *const bool, n: usize) -> i32 {
+    // SAFETY: 부르는 쪽이 유효한 목록과 n개의 값들을 넘긴다
+    let (Some(w), paths) = (unsafe { w.as_mut() }, unsafe { texts(paths, n) }) else { return -1 };
+    if is_dirs.is_null() || paths.len() != n {
+        return -1;
+    }
+    // SAFETY: is_dirs는 n개
+    let items: Vec<(String, bool)> = paths.into_iter().enumerate().map(|(i, p)| (p, unsafe { *is_dirs.add(i) })).collect();
+    match w.list.current_mut().and_then(|ws| ws.toggle_pins(&items)) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
+    }
+}
+
+/// 지금 작업 공간에 그 경로가 고정돼 있는지
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_pinned(w: *const SakaduWorkspaces, path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_ref() }, unsafe { str_of(path) }) else { return false };
+    w.list.current().is_some_and(|ws| ws.pin_index(path).is_some())
+}
+
+/// i번 작업 공간의 이름을 고친다. 비었거나 그대로면 두고, 다른 공간과 겹치면 번호를 붙인다. 고쳤으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `name`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_rename(w: *mut SakaduWorkspaces, i: usize, name: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(name)) = (unsafe { w.as_mut() }, unsafe { str_of(name) }) else { return false };
+    let done = w.list.rename(i, name);
+    w.refresh();
+    done
+}
+
+/// i번 작업 공간의 색을 고른다 ("blue"·"purple"·"orange"·"green"·"pink"·"teal", 빈 글자면 강조 색을 따른다). 바꿨으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `color`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_color(w: *mut SakaduWorkspaces, i: usize, color: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(color)) = (unsafe { w.as_mut() }, unsafe { str_of(color) }) else { return false };
+    let done = w.list.set_color(i, color);
+    w.refresh();
+    done
+}
+
+/// 고를 수 있는 색의 개수와 n번째 색 이름 (풀지 않는다. 없는 번호면 null)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_workspace_color_choice(n: usize) -> *const c_char {
+    const NAMES: [&CStr; 6] = [c"blue", c"purple", c"orange", c"green", c"pink", c"teal"];
+    const { assert!(NAMES.len() == workspaces::COLORS.len()) };
+    NAMES.get(n).filter(|c| c.to_str().ok() == workspaces::COLORS.get(n).copied()).map_or(ptr::null(), |c| c.as_ptr())
+}
+
+/// 작업 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리). 지금 공간은 같은 공간을 따라간다. 옮겼으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_move(w: *mut SakaduWorkspaces, from: usize, to: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let done = w.list.move_space(from, to);
+    w.refresh();
+    done
+}
+
+/// i번 작업 공간의 칸 사이 나눔 자리 (sakadu_screen_split과 같은 비율). 없는 번호면 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `x`·`y`는 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_split(w: *const SakaduWorkspaces, i: usize, x: *mut f32, y: *mut f32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 자리를 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return false };
+    let (lo, hi) = workspaces::SPLIT_RANGE;
+    // SAFETY: 위와 같다
+    unsafe {
+        if let Some(x) = x.as_mut() {
+            *x = ws.state.split.0.clamp(lo, hi);
+        }
+        if let Some(y) = y.as_mut() {
+            *y = ws.state.split.1.clamp(lo, hi);
+        }
+    }
+    true
+}
+
+/// i번 작업 공간의 고른 아이콘: 설정 폴더에 넣어 둔 PNG 사본의 경로 (sakadu_string_free로 푼다).
+/// 고르지 않았거나 사본이 없으면 null (기본 그림으로 보인다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_icon(w: *const SakaduWorkspaces, i: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    ws_icon::dir()
+        .and_then(|dir| ws_icon::path_in(&dir, &ws.icon))
+        .filter(|p| p.is_file())
+        .and_then(|p| p.to_str().map(give_string))
+        .unwrap_or(ptr::null_mut())
+}
+
+/// i번 작업 공간의 아이콘을 PNG 파일 `src`로 바꾼다 (sakadu::ws_icon::assign: 사본을 설정 폴더에 넣고 식별자만 적는다).
+/// `decode`는 그 그림이 풀리는지 앱이 보는 함수다 (맥의 그림 풀기). 넣지 못하면 false이고 `error`에 알릴 말 (sakadu_string_free로 푼다).
+/// 파일에는 sakadu_workspaces_save로 적는다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `src`는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 자리.
+/// `decode`는 넘긴 경로를 부르는 동안만 읽는다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_icon(w: *mut SakaduWorkspaces, i: usize, src: *const c_char, decode: Option<extern "C" fn(*const c_char) -> bool>, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(src), Some(decode)) = (unsafe { w.as_mut() }, unsafe { str_of(src) }, decode) else { return false };
+    let Some(dir) = ws_icon::dir() else { return false };
+    if i >= w.list.list.len() {
+        return false;
+    }
+    let decode = |p: &std::path::Path| p.to_str().map(c_string).filter(|c| decode(c.as_ptr())).map(|_| ());
+    match ws_icon::assign(&mut w.list, i, &dir, std::path::Path::new(src), decode) {
+        Ok(_) => {
+            ws_icon::prune(&dir, &w.list);
+            true
+        }
+        Err(e) => {
+            if !error.is_null() {
+                // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다
+                unsafe { *error = give_string(&e.message()) };
+            }
+            false
+        }
+    }
+}
+
+/// 고를 수 있는 기본 아이콘의 k번째 (sakadu::ws_icon::BUILTIN의 차례): wsicon=에 적는 이름을 돌려주고 `name`에 보이는 이름을 넣는다
+/// (둘 다 sakadu_string_free로 푼다). `group_start`에는 여기서 새 묶음이 시작하는지 (메뉴의 구분선). 끝을 넘으면 null.
+/// 그림은 앱이 이름에 맞춰 그린다 (공용 코드의 글자 번호는 Windows 글꼴의 것이다)
+///
+/// # Safety
+/// `name`과 `group_start`는 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_builtin_icon(k: usize, name: *mut *mut c_char, group_start: *mut bool) -> *mut c_char {
+    let Some(b) = ws_icon::BUILTIN.get(k) else { return ptr::null_mut() };
+    // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다
+    unsafe {
+        if !name.is_null() {
+            *name = give_string(b.1);
+        }
+        if !group_start.is_null() {
+            *group_start = ws_icon::GROUP_STARTS.contains(&k);
+        }
+    }
+    give_string(b.0)
+}
+
+/// i번 작업 공간이 고른 기본 아이콘의 이름 (sakadu_string_free로 푼다). 기본 아이콘을 고르지 않았으면 null
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_builtin_icon(w: *const SakaduWorkspaces, i: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    if ws_icon::builtin(&ws.icon).is_some() { give_string(&ws.icon) } else { ptr::null_mut() }
+}
+
+/// i번 작업 공간의 아이콘을 기본 아이콘 `id`로 바꾼다 (sakadu::ws_icon::assign_builtin. 쓰지 않게 된 사본은 지운다).
+/// 모르는 이름이거나 이미 그 아이콘이면 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `id`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_builtin_icon(w: *mut SakaduWorkspaces, i: usize, id: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(id)) = (unsafe { w.as_mut() }, unsafe { str_of(id) }) else { return false };
+    let done = ws_icon::assign_builtin(&mut w.list, i, id);
+    if done && let Some(dir) = ws_icon::dir() {
+        ws_icon::prune(&dir, &w.list);
+    }
+    done
+}
+
+/// i번 작업 공간을 기본 그림으로 되돌린다 (쓰지 않게 된 사본은 지운다). 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_reset_icon(w: *mut SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let done = ws_icon::reset(&mut w.list, i);
+    if done && let Some(dir) = ws_icon::dir() {
+        ws_icon::prune(&dir, &w.list);
+    }
+    done
+}
+
+/// i번 작업 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true. 지금 공간이 바뀌었는지는 sakadu_workspaces_current로 본다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_remove(w: *mut SakaduWorkspaces, i: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let n = w.list.list.len();
+    w.list.remove(i);
+    w.refresh();
+    w.list.list.len() < n
+}
+
+/// 다녀간 폴더를 최근 위치 맨 앞에 둔다 (sakadu::ui::start::note_recent: 같은 폴더는 한 번만, 20개까지). 세션 파일에는 저장할 때 적힌다.
+/// 맨 앞이 이미 그 폴더면 그대로 두고 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces, path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return false };
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (최근 위치는 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(base) = w.base.as_mut() else { return false };
+    if base.recent.first().map(String::as_str) == Some(path) {
+        return false;
+    }
+    sakadu::ui::start::note_recent(&mut base.recent, &sakadu::pane::Location::Dir(path.to_string()))
+}
+
+/// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
+/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common). 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위)
+fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
+    match which {
+        0 => Some(&mut look.side_new_tab),
+        1 => Some(&mut look.reuse_tab),
+        2 => Some(&mut look.side_common_first),
+        _ => None,
+    }
+}
+
+/// 세션의 켜고 끄는 설정: 사이드바의 것(side_flag)에 더해 3 미리 보기 카드(autopreview. 맥 앱의 값: 끄지 않았으면 켜져 있다)
+fn session_flag(s: &mut Session, which: u32) -> Option<&mut bool> {
+    match which {
+        3 => Some(&mut s.auto_preview),
+        _ => side_flag(&mut s.look, which),
+    }
+}
+
+/// 세션의 설정 하나를 읽는다 (which는 session_flag의 번호). 모르는 번호면 false
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_side(w: *const SakaduWorkspaces, which: u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let base = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref());
+    if which == 3 {
+        // 세션 파일이 아직 없으면 켜져 있다
+        return base.is_none_or(|b| b.auto_preview);
+    }
+    let mut look = base.map(|b| b.look.clone()).unwrap_or_default();
+    side_flag(&mut look, which).is_some_and(|f| *f)
+}
+
+/// 사이드바 설정 하나를 바꾼다. 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, which: u32, on: bool) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (이 설정은 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(flag) = w.base.as_mut().and_then(|b| session_flag(b, which)) else { return false };
+    let changed = *flag != on;
+    *flag = on;
+    changed
+}
+
+/// 세션의 고르는 화면 설정 (Windows와 같은 값, 같은 자리): 0 테마(theme: system·light·dark), 1 날짜 꼴(dates: relative·full)
+const LOOK_KEYS: [&[&str]; 2] = [&["system", "light", "dark"], &["relative", "full"]];
+
+fn look_text(look: &mut session::Look, which: u32) -> Option<&mut String> {
+    match which {
+        0 => Some(&mut look.theme),
+        1 => Some(&mut look.dates),
+        _ => None,
+    }
+}
+
+/// 고르는 화면 설정 하나를 번호로 읽는다 (LOOK_KEYS의 차례). 세션 파일이 없거나 모르는 값이면 0 (기본값)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_look(w: *const SakaduWorkspaces, which: u32) -> u32 {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let mut look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    let Some(text) = look_text(&mut look, which) else { return 0 };
+    LOOK_KEYS[which as usize].iter().position(|k| k == text).unwrap_or(0) as u32
+}
+
+/// 고르는 화면 설정 하나를 바꾼다. 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true (모르는 번호면 그대로 두고 false)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, which: u32, value: u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let Some(key) = LOOK_KEYS.get(which as usize).and_then(|keys| keys.get(value as usize)) else { return false };
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(text) = w.base.as_mut().and_then(|b| look_text(&mut b.look, which)) else { return false };
+    let changed = text != key;
+    *text = key.to_string();
+    changed
+}
+
+/// 최근 위치에서 뺀다 (없어진 폴더)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_forget_recent(w: *mut SakaduWorkspaces, path: *const c_char) {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return };
+    if let Some(base) = w.base.as_mut() {
+        sakadu::ui::start::forget_recent(&mut base.recent, path);
+    }
+}
+
+/// 최근 위치들 (최근 것이 앞. 줄마다 이름과 경로). sakadu_rows_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_recent(w: *const SakaduWorkspaces) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    if let Some(base) = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()) {
+        for r in &base.recent {
+            b.push(0, false, true, sakadu::util::file_name(r), r);
+        }
+    }
+    b.finish()
+}
+
+/// 작업 공간 파일과 세션 파일에 저장한다 (workspaces::save_with_session). 못 했으면 false이고 `error`에 까닭 (sakadu_string_free로 푼다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_save(w: *const SakaduWorkspaces, error: *mut *mut c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_ref() }) else { return false };
+    match workspaces::save_with_session(&w.list, w.base.as_ref()) {
+        Ok(()) => true,
+        Err(e) => {
+            if !error.is_null() {
+                // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+                unsafe { *error = give_string(&e.to_string()) };
+            }
+            false
+        }
+    }
+}
+
+/// 작업 공간 목록을 푼다
+///
+/// # Safety
+/// `w`는 null이거나 sakadu_workspaces_load가 돌려준 목록이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_free(w: *mut SakaduWorkspaces) {
+    if !w.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(w) });
+    }
+}
+
+// ── 이름 검색 ──────────────────────────────────────────
+
+/// 색인이 바뀌었다는 알림 (색인의 주인 줄에서 불린다. 메인 줄이 아니다). ctx는 시작할 때 준 그대로
+pub type SakaduSearchChanged = Option<unsafe extern "C" fn(ctx: *mut c_void)>;
+
+/// 알림을 받을 곳. 풀 때 비운다: 푼 뒤에는 부르지 않는다 (부르는 동안에는 풀기가 기다린다)
+struct Notify {
+    call: SakaduSearchChanged,
+    ctx: *mut c_void,
+}
+
+// SAFETY: ctx는 부르는 쪽(Swift)이 넘긴 손잡이로, 알림 줄에서는 그대로 돌려줄 뿐 읽지 않는다.
+// 푼 뒤에 부르지 않는 것은 Mutex가 지킨다
+unsafe impl Send for Notify {}
+
+/// 이름 검색 색인 (sakadu::search). 찾기·상태는 어느 줄에서나, 기다리기·풀기는 만든 줄에서
+pub struct SakaduSearch {
+    search: Option<search::Search>,
+    finder: search::Finder,
+    roots: Vec<CString>,
+    /// 맥이 접근을 묻는 폴더 (읽지 못한 것 가운데 이것만 알린다)
+    asking: Vec<String>,
+    notify: Arc<Mutex<Notify>>,
+}
+
+impl SakaduSearch {
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것
+    fn denied(&self) -> Vec<String> {
+        search::asks_access(&self.finder.status().denied, &self.asking)
+    }
+}
+
+/// 색인의 지금 상태
+#[repr(C)]
+pub struct SakaduSearchStatus {
+    /// 처음 훑기를 마쳤다 (그 뒤로는 디스크가 바뀐 것을 따라간다)
+    pub ready: bool,
+    /// 색인에 든 이름 수
+    pub entries: u64,
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것의 수 (맥의 설정에서 허용할 수 있다)
+    pub denied: u64,
+}
+
+/// 찾은 결과 하나
+#[repr(C)]
+pub struct SakaduHit {
+    /// 전체 경로 (한글은 합친 꼴. 맥 디스크는 이 경로로도 연다)
+    pub path: *const c_char,
+    /// 경로에서 이름이 시작하는 바이트 자리 (마지막 '/' 뒤)
+    pub name_at: u32,
+    pub is_dir: bool,
+}
+
+/// 한 번 찾은 결과 묶음
+pub struct SakaduFound {
+    /// 결과의 경로 포인터가 가리키는 글자 (묶음을 풀 때까지 살려 두기만 한다)
+    #[allow(dead_code)]
+    paths: Vec<CString>,
+    hits: Vec<SakaduHit>,
+    total: u64,
+    micros: u64,
+}
+
+/// 앱이 시작할 때 미리 훑어 둘까: 전에 검색을 쓴 적이 있다 (설정 폴더의 search.txt)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_wanted() -> bool {
+    search::Setting::load().on
+}
+
+/// 검색을 처음 썼다고 적는다 (다음 실행부터 시작할 때 훑는다). 설정 창에서 끈 뒤에는 다시 켜지 않는다. 적지 못해도 검색은 된다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_remember() {
+    if let Err(e) = search::Setting::remember_first_use() {
+        sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+    }
+}
+
+/// 설정 창: 앱이 시작할 때 미리 훑을지를 적는다. 적지 못하면 false
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_set_wanted(on: bool) -> bool {
+    match search::Setting::set_on(on) {
+        Ok(()) => true,
+        Err(e) => {
+            sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+            false
+        }
+    }
+}
+
+// ── 명령 메뉴 ──────────────────────────────────────────
+
+/// 명령 메뉴에서 이름이 친 글자에 맞는 정도 (sakadu::ui::commands): 0 앞부분, 1 가운데, 2 초성, 맞지 않으면 -1.
+/// 친 글자가 비면 0
+///
+/// # Safety
+/// `name`, `typed`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_cmd_score(name: *const c_char, typed: *const c_char) -> i32 {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(name), Some(typed)) = (unsafe { str_of(name) }, unsafe { str_of(typed) }) else { return -1 };
+    sakadu::ui::commands::score_typed(name, typed).map_or(-1, i32::from)
+}
+
+/// 명령 메뉴의 이름에서 친 글자에 맞은 곳 (굵게 보일 곳. sakadu::ui::commands::match_span): UTF-16 단위의 시작과 길이를 담고 true.
+/// 맞은 곳이 없으면 false. 이름은 합친 꼴(NFC)로 넘긴다
+///
+/// # Safety
+/// `name`, `typed`는 null이거나 NUL로 끝나는 UTF-8 문자열, `start`·`len`은 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_cmd_match(name: *const c_char, typed: *const c_char, start: *mut u32, len: *mut u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(name), Some(typed)) = (unsafe { str_of(name) }, unsafe { str_of(typed) }) else { return false };
+    if start.is_null() || len.is_null() {
+        return false;
+    }
+    let Some((at, n)) = sakadu::ui::commands::match_span(name, typed) else { return false };
+    let units = |from: usize, count: usize| name.chars().skip(from).take(count).map(char::len_utf16).sum::<usize>() as u32;
+    // SAFETY: 위에서 null이 아님을 보았다
+    unsafe {
+        *start = units(0, at);
+        *len = units(at, n);
+    }
+    true
+}
+
+/// 친 글자가 경로처럼 보이는가 (/…, ~, ~/…, smb:// 같은 공유 주소)
+///
+/// # Safety
+/// `typed`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_cmd_looks_like_path(typed: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    unsafe { str_of(typed) }.is_some_and(|t| sakadu::ui::commands::looks_like_path(t.trim()))
+}
+
+// ── 미리 보기 카드 ─────────────────────────────────────
+
+/// 미리 보기 카드로 볼 수 있는 파일인지 (sakadu::ui::preview_card의 확장자 목록. Windows판과 같다): 1 그림, 2 글, 0 아니다.
+/// `ext`는 점 없는 확장자 (대소문자는 가리지 않는다)
+///
+/// # Safety
+/// `ext`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_card_kind(ext: *const c_char) -> i32 {
+    use sakadu::ui::preview_card::{IMAGE_EXTS, TEXT_EXTS};
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(ext) = (unsafe { str_of(ext) }) else { return 0 };
+    let ext = ext.to_lowercase();
+    if IMAGE_EXTS.contains(&ext.as_str()) {
+        1
+    } else if TEXT_EXTS.contains(&ext.as_str()) {
+        2
+    } else {
+        0
+    }
+}
+
+/// 카드를 놓을 자리 (sakadu::ui::preview_card::card_geom): 지금 칸이 아닌 칸의 오른쪽 아래, 칸이 하나면 넓을 때만 그 칸에.
+/// `rects`는 보이는 칸의 본문 자리 `n`개 (칸마다 왼쪽·위·오른쪽·아래, 위가 0인 좌표), `active`는 지금 칸의 번호.
+/// `large`면 크게 보기: 놓인 칸을 채운다 (지금 칸이면 왼쪽의 이름 자리는 남긴다).
+/// 놓을 수 있으면 놓인 칸의 번호를 돌려주고 `out`에 카드 자리(왼쪽·위·오른쪽·아래)를 적는다. 놓을 곳이 없으면 -1
+///
+/// # Safety
+/// `rects`는 `n * 4`개의 값, `out`은 값 4개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_card_place(rects: *const f32, n: usize, active: usize, large: bool, out: *mut f32) -> isize {
+    if rects.is_null() || out.is_null() {
+        return -1;
+    }
+    // SAFETY: 부르는 쪽이 n * 4개의 값을 넘긴다
+    let v = unsafe { std::slice::from_raw_parts(rects, n * 4) };
+    let panes: Vec<(usize, sakadu::draw::R)> = v.as_chunks::<4>().0.iter().enumerate().map(|(i, c)| (i, sakadu::draw::R::new(c[0], c[1], c[2], c[3]))).collect();
+    match sakadu::ui::preview_card::card_geom(&panes, active, large) {
+        Some(g) => {
+            // SAFETY: 부르는 쪽이 값 4개를 쓸 수 있는 곳을 넘긴다
+            unsafe { std::slice::from_raw_parts_mut(out, 4) }.copy_from_slice(&[g.card.l, g.card.t, g.card.r, g.card.b]);
+            g.host as isize
+        }
+        None => -1,
+    }
+}
+
+/// 한 줄로 늘어선 탭을 끌 때 보일 자리 (Windows와 같은 계산: `ui::side_flow::strip_plan`).
+/// `sizes`: 차례대로 각 너비, `origin`: 첫 것의 자리, `gap`: 사이 간격.
+/// `skip`: 이 줄에서 끌어낸 것의 번호 (없으면 -1). `drop`이면 이 줄에 놓으려는 것: 카드 가운데 `center`와 너비 `width`만큼 빈다.
+/// `targets`에 각 자리의 시작을 적고 (끌어낸 것은 NaN), `end`에 마지막 것 다음 자리를 적는다.
+/// 놓을 자리(원래 차례의 번호: 그 앞에 넣는다. 끝이면 n)를 돌려준다
+///
+/// # Safety
+/// `sizes`는 값 `n`개, `targets`는 값 `n`개를 쓸 수 있는 곳, `end`는 값 하나를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_strip_plan(
+    sizes: *const f32,
+    n: usize,
+    origin: f32,
+    gap: f32,
+    skip: isize,
+    drop: bool,
+    center: f32,
+    width: f32,
+    targets: *mut f32,
+    end: *mut f32,
+) -> usize {
+    if sizes.is_null() || targets.is_null() || end.is_null() {
+        return n;
+    }
+    // SAFETY: 부르는 쪽이 값 n개를 넘긴다
+    let sizes = unsafe { std::slice::from_raw_parts(sizes, n) };
+    let skip = usize::try_from(skip).ok();
+    let plan = sakadu::ui::side_flow::strip_plan(sizes, origin, gap, skip, drop.then_some((center, width)));
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다
+    let out = unsafe { std::slice::from_raw_parts_mut(targets, n) };
+    for (o, t) in out.iter_mut().zip(&plan.targets) {
+        *o = t.unwrap_or(f32::NAN);
+    }
+    // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳을 넘긴다
+    unsafe { *end = plan.end };
+    plan.insert
+}
+
+fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
+    let mut changed = false;
+    match search::Setting::update(|s| changed = change(s)) {
+        Ok(_) => changed,
+        Err(e) => {
+            sakadu::diag::log(|| format!("search: the setting could not be saved: {e}"));
+            false
+        }
+    }
+}
+
+/// 설정 창: iCloud Drive도 찾는가 (search.txt)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_icloud() -> bool {
+    search::Setting::load().icloud
+}
+
+/// 설정 창: iCloud Drive도 찾을지를 적는다. 적지 못하면 false
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_set_icloud(on: bool) -> bool {
+    search_setting(|s| {
+        s.icloud = on;
+        true
+    })
+}
+
+/// 설정 창: 더 찾을 폴더들 (줄마다 보일 이름과 경로). sakadu_rows_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_folders() -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    for f in &search::Setting::load().folders {
+        b.push(0, false, true, sakadu::util::file_name(f), f);
+    }
+    b.finish()
+}
+
+/// 설정 창: 더 찾을 폴더에 넣고 적는다. 이미 있거나 적지 못하면 false
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_folder_add(path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    search_setting(|s| s.add_folder(path))
+}
+
+/// 설정 창: 더 찾을 폴더에서 빼고 적는다. 없었거나 적지 못하면 false
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_folder_remove(path: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return false };
+    search_setting(|s| s.remove_folder(path))
+}
+
+/// 훑기를 시작한다 (바로 돌아온다). `n`이 0이면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더)를, 아니면 `roots`의 폴더만 훑는다.
+/// `roots`를 줄 때는 그 가운데 맥이 접근을 묻는 폴더로 칠 것도 `asking`에 준다 (시험. 앱의 범위에서는 공용 코드가 정한다).
+/// 색인이 바뀔 때마다(훑는 동안은 0.25초마다) 다른 줄에서 `on_change(ctx)`를 부른다. sakadu_search_free로 멈춘다
+///
+/// # Safety
+/// `roots`는 `n`개의, `asking`은 `n_asking`개의 NUL로 끝나는 UTF-8 경로를 가리키거나 (개수가 0이면) null.
+/// `ctx`는 sakadu_search_free를 부를 때까지 유효해야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_start(
+    roots: *const *const c_char,
+    n: usize,
+    asking: *const *const c_char,
+    n_asking: usize,
+    on_change: SakaduSearchChanged,
+    ctx: *mut c_void,
+) -> *mut SakaduSearch {
+    let home = std::env::var("HOME").map(|h| sakadu::util::normalize(&h)).unwrap_or_default();
+    let given: Option<Vec<String>> = (n > 0 && !roots.is_null()).then(|| {
+        // SAFETY: 부르는 쪽이 n개의 유효한 문자열을 넘긴다
+        (0..n).filter_map(|k| unsafe { str_of(*roots.add(k)) }.map(str::to_string)).collect()
+    });
+    let mut opts = search::app_options(&home, &search::Setting::load(), given);
+    if n > 0 && n_asking > 0 && !asking.is_null() {
+        // SAFETY: 부르는 쪽이 n_asking개의 유효한 문자열을 넘긴다
+        opts.protected = (0..n_asking).filter_map(|k| unsafe { str_of(*asking.add(k)) }.map(str::to_string)).collect();
+    }
+    let asking = opts.protected.clone();
+    let names = opts.roots.iter().map(|r| c_string(r)).collect();
+    let notify = Arc::new(Mutex::new(Notify { call: on_change, ctx }));
+    let n2 = notify.clone();
+    let s = search::Search::start(opts, move || {
+        let n = n2.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(call) = n.call {
+            // SAFETY: 부르는 쪽이 준 함수와 손잡이. 풀면 call이 비어 여기 오지 않는다
+            unsafe { call(n.ctx) };
+        }
+    });
+    let finder = s.finder();
+    Box::into_raw(Box::new(SakaduSearch { search: Some(s), finder, roots: names, asking, notify }))
+}
+
+/// 훑는 맨 위 폴더 수 (찾는 곳을 보여 줄 때)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_root_count(s: *const SakaduSearch) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.map_or(0, |s| s.roots.len())
+}
+
+/// 훑는 맨 위 폴더 하나 (색인을 풀 때까지 유효). 범위 밖이면 null
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_root(s: *const SakaduSearch, i: usize) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.and_then(|s| s.roots.get(i)).map_or(ptr::null(), |r| r.as_ptr())
+}
+
+/// 색인의 지금 상태 (어느 줄에서나)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_status(s: *const SakaduSearch) -> SakaduSearchStatus {
+    // SAFETY: 위와 같다
+    let Some(s) = (unsafe { s.as_ref() }) else { return SakaduSearchStatus { ready: false, entries: 0, denied: 0 } };
+    let st = s.finder.status();
+    SakaduSearchStatus { ready: st.ready, entries: st.entries as u64, denied: search::asks_access(&st.denied, &s.asking).len() as u64 }
+}
+
+/// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들 (줄마다 이름과 경로. 어느 줄에서나). sakadu_rows_free로 푼다
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_denied(s: *const SakaduSearch) -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    // SAFETY: 위와 같다
+    if let Some(s) = unsafe { s.as_ref() } {
+        for d in &s.denied() {
+            b.push(0, false, true, sakadu::util::file_name(d), d);
+        }
+    }
+    b.finish()
+}
+
+/// `dir`이 훑는 범위 안인가 (밖이면 그 폴더로 좁혀 찾아도 나오지 않는다: 홈의 라이브러리, 패키지 안, 다른 디스크)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. `dir`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_covers(s: *const SakaduSearch, dir: *const c_char) -> bool {
+    // SAFETY: 위와 같다
+    let (Some(s), Some(dir)) = (unsafe { s.as_ref() }, unsafe { str_of(dir) }) else { return false };
+    s.finder.covers(dir)
+}
+
+/// 할 일(읽을 폴더, 반영할 변경)이 없어질 때까지 `ms`밀리초까지 기다린다. 없어졌으면 true (시험·창 그림에서 쓴다)
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. 만든 줄에서 부른다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_settle(s: *const SakaduSearch, ms: u64) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.and_then(|s| s.search.as_ref()).is_some_and(|s| s.settle(std::time::Duration::from_millis(ms)))
+}
+
+/// 거르기 메뉴의 줄들 (sakadu::search): 종류(kind 0, 번호는 순서대로 0부터)와 수정한 날짜(kind 1, 줄의 path가 날 수).
+/// sakadu_rows_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_filters() -> *mut SakaduRows {
+    let mut b = RowsBuilder::default();
+    for k in search::Kind::ALL {
+        b.push(0, false, false, k.name(), "");
+    }
+    for (days, name) in search::WITHIN {
+        b.push(1, false, false, name, &days.to_string());
+    }
+    b.finish()
+}
+
+/// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자. sakadu_string_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_search_filter_label(kind: u32, within_days: u32) -> *mut c_char {
+    c_string(&search::Filter { kind: search::Kind::from_code(kind), within_days }.label()).into_raw()
+}
+
+/// 이름으로 찾는다 (검색어 규칙: sakadu::query). `scope`가 null이 아니면 그 폴더 아래만. 위에서부터 `limit`개.
+/// `kind`(sakadu_search_filters의 종류 번호)와 `within_days`(수정한 지 며칠 안. 0이면 언제든)로 거른다.
+/// 어느 줄에서나 부를 수 있다 (색인을 읽기만 한다). sakadu_found_free로 푼다
+///
+/// # Safety
+/// `s`는 sakadu_search_start가 돌려준, 아직 풀지 않은 색인. `text`는 NUL로 끝나는 UTF-8, `scope`는 null이거나 그렇다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_find(s: *const SakaduSearch, text: *const c_char, scope: *const c_char, limit: usize, kind: u32, within_days: u32) -> *mut SakaduFound {
+    // SAFETY: 위와 같다
+    let (Some(s), Some(text)) = (unsafe { s.as_ref() }, unsafe { str_of(text) }) else { return ptr::null_mut() };
+    // SAFETY: 위와 같다
+    let filter = search::Filter { kind: search::Kind::from_code(kind), within_days };
+    // SAFETY: 위와 같다
+    let found = s.finder.find_filtered(text, unsafe { str_of(scope) }, limit, filter, std::time::SystemTime::now());
+    let paths: Vec<CString> = found.hits.iter().map(|(_, p)| c_string(p)).collect();
+    let hits = found
+        .hits
+        .iter()
+        .zip(&paths)
+        .map(|((is_dir, p), c)| SakaduHit { path: c.as_ptr(), name_at: p.rfind('/').map_or(0, |k| k + 1) as u32, is_dir: *is_dir })
+        .collect();
+    Box::into_raw(Box::new(SakaduFound { paths, hits, total: found.total as u64, micros: found.took.as_micros() as u64 }))
+}
+
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_count(f: *const SakaduFound) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(0, |f| f.hits.len())
+}
+
+/// 결과 배열 (묶음을 풀 때까지 유효)
+///
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_hits(f: *const SakaduFound) -> *const SakaduHit {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(ptr::null(), |f| f.hits.as_ptr())
+}
+
+/// 맞는 것 전체 수 (돌려준 것보다 많을 수 있다)
+///
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_total(f: *const SakaduFound) -> u64 {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(0, |f| f.total)
+}
+
+/// 찾는 데 걸린 시간 (마이크로초)
+///
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준, 아직 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_micros(f: *const SakaduFound) -> u64 {
+    // SAFETY: 위와 같다
+    unsafe { f.as_ref() }.map_or(0, |f| f.micros)
+}
+
+/// # Safety
+/// `f`는 null이거나 sakadu_search_find가 돌려준 묶음이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_found_free(f: *mut SakaduFound) {
+    if !f.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(f) });
+    }
+}
+
+/// 이름에서 검색어와 맞은 곳 (굵게 보일 곳, sakadu::query::name_marks). `out`에 (시작, 길이)를 UTF-16 단위로 차례로 채운다
+/// (NSString의 범위와 같다). 채운 범위 수를 돌려준다 (`max`개까지)
+///
+/// # Safety
+/// `query`, `name`은 NUL로 끝나는 UTF-8. `out`은 `max * 2`칸을 쓸 수 있다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_name_marks(query: *const c_char, name: *const c_char, out: *mut u32, max: usize) -> usize {
+    // SAFETY: 위와 같다
+    let (Some(q), Some(name)) = (unsafe { str_of(query) }, unsafe { str_of(name) }) else { return 0 };
+    let marks = sakadu::query::name_marks(q, name, '/');
+    let utf16 = |byte: usize| name[..byte].encode_utf16().count() as u32;
+    let mut n = 0;
+    for (s, e) in marks.into_iter().take(max) {
+        let (a, b) = (utf16(s), utf16(e));
+        // SAFETY: n < max이고 out은 max * 2칸
+        unsafe {
+            *out.add(n * 2) = a;
+            *out.add(n * 2 + 1) = b - a;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// 색인을 멈추고 푼다. 돌아온 뒤로는 알림을 부르지 않는다
+///
+/// # Safety
+/// `s`는 null이거나 sakadu_search_start가 돌려준 색인이고, 한 번만 푼다. 만든 줄에서 부른다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_search_free(s: *mut SakaduSearch) {
+    if s.is_null() {
+        return;
+    }
+    // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+    let mut s = unsafe { Box::from_raw(s) };
+    // 알림부터 끊는다 (지금 부르는 중이면 끝나기를 기다린다)
+    s.notify.lock().unwrap_or_else(|e| e.into_inner()).call = None;
+    drop(s.search.take());
+}
+
+// ── 폴더 감시 ──────────────────────────────────────────
+
+/// 감시하는 폴더 하나가 바뀌었다는 알림 (감시하는 줄에서 불린다. 메인 줄이 아니다). dir은 sakadu_watch_set으로 준 경로 그대로이고,
+/// 부르는 동안만 유효하다
+pub type SakaduWatchChanged = Option<unsafe extern "C" fn(ctx: *mut c_void, dir: *const c_char)>;
+
+/// 알림을 받을 곳. 풀 때 비운다 (Notify와 같다)
+struct WatchNotify {
+    call: SakaduWatchChanged,
+    ctx: *mut c_void,
+}
+
+// SAFETY: Notify와 같다
+unsafe impl Send for WatchNotify {}
+
+/// 폴더 감시 (sakadu::watch). 감시할 폴더 맞추기·기다리기는 어느 줄에서나, 풀기는 만든 줄에서
+pub struct SakaduWatch {
+    watcher: Option<sakadu::watch::Watcher>,
+    handle: sakadu::watch::Handle,
+    notify: Arc<Mutex<WatchNotify>>,
+}
+
+/// 감시를 시작한다. 감시하는 폴더에 항목이 생기거나 없어지거나 이름이 바뀌면 (모아서) 다른 줄에서 on_change(ctx, 폴더)를 부른다.
+/// 시작하지 못하면 null (그때 앱은 감시 없이 돈다)
+///
+/// # Safety
+/// `ctx`는 sakadu_watch_free를 부를 때까지 유효해야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_start(on_change: SakaduWatchChanged, ctx: *mut c_void) -> *mut SakaduWatch {
+    let notify = Arc::new(Mutex::new(WatchNotify { call: on_change, ctx }));
+    let n2 = notify.clone();
+    let Some(watcher) = sakadu::watch::Watcher::start(move |dir| {
+        let n = n2.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(call) = n.call {
+            let dir = c_string(&dir);
+            // SAFETY: 부르는 쪽이 준 함수와 손잡이. 풀면 call이 비어 여기 오지 않는다
+            unsafe { call(n.ctx, dir.as_ptr()) };
+        }
+    }) else {
+        return ptr::null_mut();
+    };
+    let handle = watcher.handle();
+    Box::into_raw(Box::new(SakaduWatch { watcher: Some(watcher), handle, notify }))
+}
+
+/// 감시할 폴더를 이 n개로 맞춘다 (빠진 것은 그만 보고, 새로 든 것은 보기 시작한다)
+///
+/// # Safety
+/// `w`는 sakadu_watch_start가 돌려준, 아직 풀지 않은 감시. `dirs`는 n개의 NUL로 끝나는 UTF-8 경로 (n이 0이면 null이어도 된다)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_set(w: *const SakaduWatch, dirs: *const *const c_char, n: usize) {
+    // SAFETY: 위와 같다
+    let Some(w) = (unsafe { w.as_ref() }) else { return };
+    let list: Vec<String> = if dirs.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: 부르는 쪽이 n개의 유효한 문자열을 넘긴다
+        (0..n).filter_map(|k| unsafe { str_of(*dirs.add(k)) }.map(str::to_string)).collect()
+    };
+    if let Some(watcher) = &w.watcher {
+        watcher.set(list);
+    }
+}
+
+/// 폴더 dir의 감시가 걸릴 때까지 기다린다 (길어도 ms 밀리초). 폴더는 이 뒤에 읽는다: 그래야 읽는 사이의 변화도 알림으로 온다.
+/// 뒷줄에서 부른다
+///
+/// # Safety
+/// `w`는 sakadu_watch_start가 돌려준, 아직 풀지 않은 감시. `dir`은 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_wait(w: *const SakaduWatch, dir: *const c_char, ms: u64) {
+    // SAFETY: 위와 같다
+    let (Some(w), Some(dir)) = (unsafe { w.as_ref() }, unsafe { str_of(dir) }) else { return };
+    w.handle.wait_watched(dir, std::time::Duration::from_millis(ms));
+}
+
+/// 감시를 멈추고 푼다. 돌아온 뒤로는 알림이 오지 않는다
+///
+/// # Safety
+/// `w`는 null이거나 sakadu_watch_start가 돌려준 감시이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_watch_free(w: *mut SakaduWatch) {
+    if w.is_null() {
+        return;
+    }
+    // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+    let mut w = unsafe { Box::from_raw(w) };
+    w.notify.lock().unwrap_or_else(|e| e.into_inner()).call = None;
+    drop(w.watcher.take());
+}
+
+// ── 파일 작업 ──────────────────────────────────────────
+
+/// 파일 작업 창구 (sakadu::jobs::desk). 되돌리기 기록을 지닌다. 화면은 뒷줄 하나에서 한 번에 하나씩 부른다
+pub struct SakaduDesk {
+    desk: Mutex<sakadu::jobs::desk::Desk>,
+    /// 진행을 읽고 그만두게 하는 손잡이: 창구가 일하느라 잠겨 있는 동안에도 다른 줄에서 쓴다
+    progress: std::sync::Arc<sakadu::jobs::desk::Progress>,
+}
+
+/// 한 일의 결과: 알릴 말, 고를 이름들, 이름 고치기를 시작할 이름
+pub struct SakaduOutcome {
+    note: Option<CString>,
+    select: Vec<CString>,
+    rename: Option<CString>,
+    failed: bool,
+}
+
+fn give_outcome(o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
+    Box::into_raw(Box::new(SakaduOutcome {
+        note: o.note.as_deref().map(c_string),
+        select: o.select.iter().map(|n| c_string(n)).collect(),
+        rename: o.rename.as_deref().map(c_string),
+        failed: o.failed,
+    }))
+}
+
+/// 창구로 일을 한다 (창구가 없거나 경로가 글자가 아니면 null)
+///
+/// # Safety
+/// `d`는 null이거나 sakadu_desk_new가 돌려준, 아직 풀지 않은 창구
+unsafe fn with_desk(d: *const SakaduDesk, f: impl FnOnce(&mut sakadu::jobs::desk::Desk) -> Option<sakadu::jobs::desk::Outcome>) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    let Some(d) = (unsafe { d.as_ref() }) else { return ptr::null_mut() };
+    let mut desk = d.desk.lock().unwrap_or_else(|e| e.into_inner());
+    let out = f(&mut desk);
+    if let Some(out) = &out {
+        tops_follow(&out.moved);
+    }
+    out.map_or(ptr::null_mut(), give_outcome)
+}
+
+/// '맨 위에 고정' 파일을 읽어 고치고 쓰는 동안 잡는 자물쇠: 화면 줄의 고정·풀기와 파일 작업 줄의 따라가기가
+/// 겹치면 한쪽이 쓴 것을 다른 쪽이 덮어쓴다 (둘 다 파일 전체를 다시 쓴다)
+static TOPS: Mutex<()> = Mutex::new(());
+
+fn tops_lock() -> std::sync::MutexGuard<'static, ()> {
+    TOPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 사카두가 옮기거나 이름을 바꾼 항목들을 '맨 위에 고정'이 따라간다 (sakadu::tops::Tops::moved). 고정이 하나도 없으면 파일을 쓰지 않는다
+fn tops_follow(moved: &[(String, String)]) {
+    if moved.is_empty() {
+        return;
+    }
+    let _one = tops_lock();
+    let mut tops = sakadu::tops::Tops::load();
+    let mut changed = false;
+    for (from, to) in moved {
+        changed |= tops.moved(from, to);
+    }
+    if changed {
+        // 저장하지 못해도 파일 작업의 결과는 그대로 알린다 (고정만 따라가지 못한다)
+        let _ = tops.save();
+    }
+}
+
+/// n개의 (경로 또는 이름, 파일 번호). ids가 null이면 번호는 모두 0
+///
+/// # Safety
+/// `names`는 n개의 NUL로 끝나는 UTF-8 글자, `ids`는 null이거나 n개의 수
+unsafe fn pairs(names: *const *const c_char, ids: *const u64, n: usize) -> Vec<(String, u64)> {
+    if names.is_null() {
+        return Vec::new();
+    }
+    (0..n)
+        .filter_map(|k| {
+            // SAFETY: 부르는 쪽이 n개를 넘긴다
+            let name = unsafe { str_of(*names.add(k)) }?;
+            // SAFETY: 위와 같다
+            let id = if ids.is_null() { 0 } else { unsafe { *ids.add(k) } };
+            Some((name.to_string(), id))
+        })
+        .collect()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_desk_new() -> *mut SakaduDesk {
+    let desk = sakadu::jobs::desk::Desk::new();
+    let progress = desk.progress();
+    Box::into_raw(Box::new(SakaduDesk { desk: Mutex::new(desk), progress }))
+}
+
+/// 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행: 하고 있으면 true이고 한 개수와 전체 개수를 적는다.
+/// 창구가 일하는 동안 다른 줄에서 불러도 된다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구, `done`·`total`은 null이거나 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_progress(d: *const SakaduDesk, done: *mut usize, total: *mut usize) -> bool {
+    // SAFETY: 위와 같다
+    let Some((n, of)) = unsafe { d.as_ref() }.and_then(|d| d.progress.get()) else { return false };
+    // SAFETY: 위와 같다
+    unsafe {
+        if let Some(done) = done.as_mut() {
+            *done = n;
+        }
+        if let Some(total) = total.as_mut() {
+            *total = of;
+        }
+    }
+    true
+}
+
+/// 지금 하는 일을 그만두라고 알린다 (하던 하나까지만 한다). 하는 일이 없으면 아무 일도 없다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_cancel(d: *const SakaduDesk) {
+    // SAFETY: 위와 같다
+    if let Some(d) = unsafe { d.as_ref() } {
+        d.progress.cancel();
+    }
+}
+
+/// # Safety
+/// `d`는 null이거나 sakadu_desk_new가 돌려준 창구이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_free(d: *mut SakaduDesk) {
+    if !d.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(d) });
+    }
+}
+
+/// 되돌릴 작업이 있는지
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_can_undo(d: *const SakaduDesk) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { d.as_ref() }.is_some_and(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).can_undo())
+}
+
+/// 다음에 되돌릴 일의 이름 ("휴지통으로 이동"). 되돌릴 것이 없으면 null. `sakadu_string_free`로 푼다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_undo_name(d: *const SakaduDesk) -> *mut c_char {
+    // SAFETY: 위와 같다
+    let name = unsafe { d.as_ref() }.and_then(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).undo_name());
+    name.map_or(ptr::null_mut(), |n| c_string(n).into_raw())
+}
+
+/// 다음에 다시 실행할 일의 이름 ("휴지통으로 이동"). 다시 실행할 것이 없으면 null. `sakadu_string_free`로 푼다
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_redo_name(d: *const SakaduDesk) -> *mut c_char {
+    // SAFETY: 위와 같다
+    let name = unsafe { d.as_ref() }.and_then(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).redo_name());
+    name.map_or(ptr::null_mut(), |n| c_string(n).into_raw())
+}
+
+/// 가장 나중에 되돌린 작업을 다시 한다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_redo(d: *const SakaduDesk) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.redo())) }
+}
+
+/// dir 안에 새 폴더를 만든다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_new_folder(d: *const SakaduDesk, dir: *const c_char) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.new_folder(str_of(dir)?))) }
+}
+
+/// dir 안의 from을 to로 이름을 바꾼다 (file_id는 목록에서 본 번호)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, 글자는 NUL로 끝나는 UTF-8
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_rename(d: *const SakaduDesk, dir: *const c_char, from: *const c_char, to: *const c_char, file_id: u64, show_hidden: bool) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.rename(str_of(dir)?, str_of(from)?, str_of(to)?, file_id, show_hidden))) }
+}
+
+/// dir 안의 n개 항목(이름, 번호)을 휴지통으로 보낸다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `names`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_trash(d: *const SakaduDesk, dir: *const c_char, names: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.trash(str_of(dir)?, pairs(names, ids, n)))) }
+}
+
+/// n개 항목(전체 경로, 번호. 모르면 0)을 dir로 복사하거나 (move면) 옮긴다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `paths`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_paste(d: *const SakaduDesk, dir: *const c_char, paths: *const *const c_char, ids: *const u64, n: usize, move_items: bool) -> *mut SakaduOutcome {
+    use sakadu::jobs::desk::Paste;
+    let how = if move_items { Paste::Move } else { Paste::Copy };
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), how))) }
+}
+
+/// 끌어다 놓아 옮기기: n개 항목(전체 경로, 번호. 모르면 0)을 dir로 옮기되, 다른 디스크의 것은 복사만 한다 (원본은 그대로 둔다)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `paths`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_drop(d: *const SakaduDesk, dir: *const c_char, paths: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    use sakadu::jobs::desk::Paste;
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), Paste::Drop))) }
+}
+
+/// dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `names`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_duplicate(d: *const SakaduDesk, dir: *const c_char, names: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.duplicate(str_of(dir)?, pairs(names, ids, n)))) }
+}
+
+/// 가장 나중에 한 작업을 되돌린다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_undo(d: *const SakaduDesk) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.undo())) }
+}
+
+/// 이름을 고칠 때 미리 골라 둘 앞부분의 길이 (UTF-16 단위). 파일은 확장자 앞까지, 폴더와 확장자 없는 이름은 전체
+///
+/// # Safety
+/// `name`은 NUL로 끝나는 UTF-8
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_stem_units(name: *const c_char, is_dir: bool) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { str_of(name) }.map_or(0, |n| sakadu::fileops::stem_units(n, is_dir))
+}
+
+/// 시험 모드를 켠다 (앱의 --selftest만): 휴지통 대신 임시 폴더 안의 가짜 휴지통으로 보내고, 임시 폴더 밖을 건드리려 하면 멈춘다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_jobs_testing() {
+    sakadu::jobs::testing::enable();
+}
+
+/// 알릴 말 (없으면 null). 결과를 풀 때까지 유효
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_note(o: *const SakaduOutcome) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.and_then(|o| o.note.as_ref()).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// 하지 못한 것이 있는지 (알림을 닫을 때까지 남긴다)
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_failed(o: *const SakaduOutcome) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.is_some_and(|o| o.failed)
+}
+
+/// 고를 이름 수
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_select_count(o: *const SakaduOutcome) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.map_or(0, |o| o.select.len())
+}
+
+/// 고를 이름 하나 (범위 밖이면 null). 결과를 풀 때까지 유효
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_select(o: *const SakaduOutcome, i: usize) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.and_then(|o| o.select.get(i)).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// 이름 고치기를 시작할 이름 (없으면 null). 결과를 풀 때까지 유효
+///
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_rename(o: *const SakaduOutcome) -> *const c_char {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.and_then(|o| o.rename.as_ref()).map_or(ptr::null(), |s| s.as_ptr())
+}
+
+/// # Safety
+/// `o`는 null이거나 돌려받은 결과이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
+    if !o.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(o) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_menu_matching() {
+        let s = |name: &str, typed: &str| {
+            let (n, t) = (c_string(name), c_string(typed));
+            // SAFETY: 시험에서 만든 유효한 문자열
+            unsafe { sakadu_cmd_score(n.as_ptr(), t.as_ptr()) }
+        };
+        assert_eq!((s("화면 나누기", "ㅎㅁ"), s("화면 나누기", "화면"), s("화면 나누기", "나누"), s("화면 나누기", "찾기"), s("화면 나누기", "")), (2, 0, 1, -1, 0));
+        let span = |name: &str, typed: &str| {
+            let (n, t) = (c_string(name), c_string(typed));
+            let (mut at, mut len) = (0u32, 0u32);
+            // SAFETY: 시험에서 만든 유효한 문자열과 포인터
+            unsafe { sakadu_cmd_match(n.as_ptr(), t.as_ptr(), &mut at, &mut len) }.then_some((at, len))
+        };
+        // 번호는 UTF-16 단위다 (😀은 두 칸)
+        assert_eq!((span("😀 화면 나누기", "나누"), span("화면 나누기", "ㅎㅁ"), span("화면", "찾기"), span("화면", "")), (Some((6, 2)), Some((0, 2)), None, None));
+        let path = |t: &str| {
+            let t = c_string(t);
+            // SAFETY: 위와 같다
+            unsafe { sakadu_cmd_looks_like_path(t.as_ptr()) }
+        };
+        assert!(path("/usr") && path(" ~/문서") && path("smb://nas/share") && !path("문서") && !path(""));
+        // SAFETY: null은 맞지 않는 것으로 친다
+        assert!(unsafe { sakadu_cmd_score(ptr::null(), ptr::null()) } == -1 && !unsafe { sakadu_cmd_looks_like_path(ptr::null()) });
+    }
+
+    #[test]
+    fn preview_card_rules() {
+        let kind = |e: &str| {
+            let e = c_string(e);
+            // SAFETY: 시험에서 만든 유효한 문자열
+            unsafe { sakadu_card_kind(e.as_ptr()) }
+        };
+        assert_eq!((kind("JPG"), kind("heic"), kind("md"), kind("zip"), kind("")), (1, 1, 2, 0, 0));
+        // 두 칸 좌우: 지금 칸(0)이 아닌 오른쪽 칸의 오른쪽 아래에
+        let two = [0.0f32, 0.0, 500.0, 600.0, 500.0, 0.0, 1000.0, 600.0];
+        let mut out = [0.0f32; 4];
+        // SAFETY: 값 8개와 쓸 곳 4개
+        let host = unsafe { sakadu_card_place(two.as_ptr(), 2, 0, false, out.as_mut_ptr()) };
+        assert_eq!(host, 1);
+        assert_eq!((out[2], out[3]), (1000.0 - 24.0, 600.0 - 24.0));
+        assert!(out[0] >= 500.0 && out[2] - out[0] == 288.0 && out[3] - out[1] == 240.0, "{out:?}");
+        // 칸 하나: 넓으면 그 칸에, 좁으면 놓지 않는다
+        let wide = [0.0f32, 0.0, 900.0, 600.0];
+        let narrow = [0.0f32, 0.0, 400.0, 600.0];
+        // SAFETY: 위와 같다
+        unsafe {
+            assert_eq!(sakadu_card_place(wide.as_ptr(), 1, 0, false, out.as_mut_ptr()), 0);
+            // 크게 보기: 놓인 칸을 채운다 (다른 칸이면 가장자리 24만 남기고, 지금 칸이면 이름 자리 200도 남긴다)
+            assert_eq!(sakadu_card_place(two.as_ptr(), 2, 0, true, out.as_mut_ptr()), 1);
+            assert_eq!(out, [524.0, 24.0, 976.0, 576.0]);
+            assert_eq!(sakadu_card_place(wide.as_ptr(), 1, 0, true, out.as_mut_ptr()), 0);
+            assert_eq!(out, [224.0, 24.0, 876.0, 576.0]);
+            assert_eq!(sakadu_card_place(narrow.as_ptr(), 1, 0, false, out.as_mut_ptr()), -1);
+            assert_eq!(sakadu_card_place(ptr::null(), 1, 0, false, out.as_mut_ptr()), -1);
+        }
+    }
+
+    /// 탭 줄의 빈자리 계산을 그대로 넘긴다
+    #[test]
+    fn the_strip_plan_comes_through() {
+        let sizes = [100.0f32, 100.0, 100.0];
+        let mut targets = [0.0f32; 3];
+        let mut end = 0.0f32;
+        // SAFETY: 값 3개와 쓸 곳 3개, 1개
+        unsafe {
+            // 끌지 않을 때: 제자리
+            assert_eq!(sakadu_strip_plan(sizes.as_ptr(), 3, 0.0, 0.0, -1, false, 0.0, 0.0, targets.as_mut_ptr(), &mut end), 3);
+            assert_eq!((targets, end), ([0.0, 100.0, 200.0], 300.0));
+            // 첫 탭을 끌어 맨 뒤 위에: 나머지가 당겨지고 맨 뒤가 빈다
+            assert_eq!(sakadu_strip_plan(sizes.as_ptr(), 3, 0.0, 0.0, 0, true, 250.0, 100.0, targets.as_mut_ptr(), &mut end), 3);
+            assert!(targets[0].is_nan());
+            assert_eq!((targets[1], targets[2], end), (0.0, 100.0, 300.0));
+            // 다른 줄에서 온 탭을 가운데에: 그 자리가 빈다
+            assert_eq!(sakadu_strip_plan(sizes.as_ptr(), 3, 0.0, 0.0, -1, true, 140.0, 80.0, targets.as_mut_ptr(), &mut end), 1);
+            assert_eq!((targets, end), ([0.0, 180.0, 280.0], 380.0));
+            assert_eq!(sakadu_strip_plan(ptr::null(), 3, 0.0, 0.0, -1, false, 0.0, 0.0, targets.as_mut_ptr(), &mut end), 3);
+        }
+    }
+
+    /// 설정 폴더를 바꾸거나 읽는 시험은 하나씩 돈다 (설정 폴더는 프로세스에 하나다)
+    static CONFIG: Mutex<()> = Mutex::new(());
+
+    /// 화면을 적어 저장하고 다시 읽으면 같다. 설정 폴더는 임시 폴더로 돌린다 (사용자의 파일을 건드리지 않는다)
+    #[test]
+    fn the_screen_is_saved_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_c = c_string(dir.to_str().unwrap());
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(dir_c.as_ptr());
+            let w = sakadu_workspaces_load();
+            assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (0, -1));
+            let s = sakadu_screen_new(1, 1, true);
+            let (a, b, c) = (c_string("/tmp/가"), c_string("/tmp/나"), c_string("/tmp/다"));
+            let left = [a.as_ptr(), b.as_ptr()];
+            sakadu_screen_pane(s, left.as_ptr(), 2, 1, 1, true, 5);
+            let right = [c.as_ptr()];
+            sakadu_screen_pane(s, right.as_ptr(), 1, 0, 3, false, 2);
+            // 열 너비: 둘째 칸만 넘긴다 (첫 칸은 기본값 그대로라 '고친 적 없음')
+            sakadu_screen_cols(s, 150.0, 200.0, 90.0);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            let mut cols = [0f32; 3];
+            assert!(!sakadu_workspace_pane_cols(w, 0, 0, cols.as_mut_ptr()) && !sakadu_workspace_pane_cols(w, 0, 9, cols.as_mut_ptr()));
+            assert!(sakadu_workspace_pane_cols(w, 0, 1, cols.as_mut_ptr()) && cols == [150.0, 200.0, 90.0]);
+            assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 0)).to_str().unwrap(), "기본");
+            // 최근 위치: 세션 파일이 없어도 적히고, 같은 폴더는 한 번만, 최근 것이 앞
+            let recent = |w: *const SakaduWorkspaces| {
+                let r = sakadu_workspaces_recent(w);
+                let v: Vec<String> = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r)).iter().map(|t| CStr::from_ptr(t.path).to_str().unwrap().to_string()).collect();
+                sakadu_rows_free(r);
+                v
+            };
+            assert!(recent(w).is_empty());
+            assert!(sakadu_workspaces_note_recent(w, a.as_ptr()) && sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, c.as_ptr()));
+            assert!(!sakadu_workspaces_note_recent(w, c.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
+            assert_eq!(recent(w), ["/tmp/가", "/tmp/다", "/tmp/나"]);
+            sakadu_workspaces_forget_recent(w, c.as_ptr());
+            assert_eq!(recent(w), ["/tmp/가", "/tmp/나"]);
+            // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
+            let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
+            assert_eq!(side(w), [true, true, false, false]);
+            // 테마와 날짜 꼴: 기본값은 0, 바꾸면 세션 파일에 Windows와 같은 말로 적힌다
+            assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1), sakadu_workspaces_look(w, 9)), (0, 0, 0));
+            assert!(sakadu_workspaces_set_look(w, 0, 2) && !sakadu_workspaces_set_look(w, 0, 2) && sakadu_workspaces_set_look(w, 1, 1));
+            assert!(!sakadu_workspaces_set_look(w, 0, 3) && !sakadu_workspaces_set_look(w, 9, 0), "모르는 번호는 받지 않는다");
+            assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
+            let mut error = ptr::null_mut();
+            assert!(sakadu_workspaces_save(w, &mut error), "저장");
+            assert!(error.is_null());
+            sakadu_workspaces_free(w);
+            assert!(dir.join("workspaces.txt").exists() && dir.join("session.txt").exists());
+            let text = std::fs::read_to_string(dir.join("session.txt")).unwrap();
+            assert!(text.contains("sidenewtab=0\nreusetab=1\n") && text.contains("sidefirst=common"), "{text}");
+            assert!(!dir.join("workspaces.before-mac-app.txt").exists(), "전에 없던 파일은 사본도 없다");
+
+            let w = sakadu_workspaces_load();
+            assert_eq!(recent(w), ["/tmp/가", "/tmp/나"], "최근 위치는 세션 파일에 남는다");
+            assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
+            assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
+            assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
+            assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
+            assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
+            let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);
+            let r = sakadu_workspace_pane(w, 0, 0, &mut active, &mut key, &mut desc, &mut view);
+            let tabs: Vec<&str> = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r)).iter().map(|t| CStr::from_ptr(t.path).to_str().unwrap()).collect();
+            assert_eq!((tabs.as_slice(), active, key, desc, view), (["/tmp/가", "/tmp/나"].as_slice(), 1, 1, true, 5));
+            sakadu_rows_free(r);
+            let r = sakadu_workspace_pane(w, 0, 1, &mut active, &mut key, &mut desc, &mut view);
+            assert_eq!((sakadu_rows_count(r), active, key, desc, view), (1, 0, 3, false, 2));
+            sakadu_rows_free(r);
+            let r = sakadu_workspace_pane(w, 0, 7, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            assert_eq!(sakadu_rows_count(r), 0);
+            sakadu_rows_free(r);
+            // 새 공간을 만들면 그리로 옮기고, 지우면 남은 공간이 지금 것이 된다
+            let name = c_string("기본");
+            assert_eq!((sakadu_workspaces_add(w, name.as_ptr()), sakadu_workspaces_current(w)), (1, 1));
+            assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "기본 2");
+            assert!(sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 0) && !sakadu_workspaces_switch(w, 5));
+            // 고정: 켜고 끄기 (지금 공간에)
+            let (folder, file) = (c_string("/tmp/가"), c_string("/tmp/가/메모.txt"));
+            let (pins, dirs) = ([folder.as_ptr(), file.as_ptr()], [true, false]);
+            assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 2), 1);
+            assert!(sakadu_workspaces_pinned(w, file.as_ptr()));
+            let r = sakadu_workspace_pins(w, 0);
+            assert_eq!(sakadu_rows_count(r), 2);
+            sakadu_rows_free(r);
+            // 고정한 줄: 이름 붙이기와 순서 (파일이 폴더 위로)
+            let label = c_string("메모장");
+            assert!(sakadu_workspaces_name_pin(w, file.as_ptr(), label.as_ptr()) && !sakadu_workspaces_name_pin(w, file.as_ptr(), label.as_ptr()));
+            assert!(sakadu_workspaces_drop_pin(w, file.as_ptr(), 0) && !sakadu_workspaces_drop_pin(w, file.as_ptr(), 0));
+            assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 2), 0);
+            assert!(!sakadu_workspaces_pinned(w, file.as_ptr()));
+            assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 0), -1);
+            let new_name = c_string(" 일 ");
+            assert!(sakadu_workspaces_rename(w, 1, new_name.as_ptr()) && !sakadu_workspaces_rename(w, 1, new_name.as_ptr()));
+            assert_eq!(CStr::from_ptr(sakadu_workspace_name(w, 1)).to_str().unwrap(), "일");
+            // 색, 순서, 나눔 자리
+            let (green, red) = (c_string("green"), c_string("red"));
+            assert!(sakadu_workspaces_set_color(w, 1, green.as_ptr()) && !sakadu_workspaces_set_color(w, 1, red.as_ptr()));
+            assert_eq!(CStr::from_ptr(sakadu_workspace_color(w, 1)).to_str().unwrap(), "green");
+            assert_eq!(CStr::from_ptr(sakadu_workspace_color_choice(3)).to_str().unwrap(), "green");
+            assert!(sakadu_workspace_color_choice(6).is_null());
+            assert!(sakadu_workspaces_move(w, 1, 0) && !sakadu_workspaces_move(w, 0, 0) && !sakadu_workspaces_move(w, 0, 2));
+            assert_eq!((CStr::from_ptr(sakadu_workspace_name(w, 0)).to_str().unwrap(), sakadu_workspaces_current(w)), ("일", 1), "지금 공간은 같은 공간을 따라간다");
+            assert!(sakadu_workspaces_move(w, 0, 1));
+            let s = sakadu_screen_new(1, 0, false);
+            sakadu_screen_pane(s, right.as_ptr(), 1, 0, 0, false, 0);
+            sakadu_screen_split(s, 0.3, 0.99);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            let (mut x, mut y) = (0f32, 0f32);
+            assert!(sakadu_workspace_split(w, 0, &mut x, &mut y) && !sakadu_workspace_split(w, 9, &mut x, &mut y));
+            assert_eq!((x, y), (0.3, 0.85));
+            // 아이콘: PNG만, 풀리는 것만 넣고 사본의 경로를 준다. 되돌리면 사본도 지운다
+            extern "C" fn opens(_: *const c_char) -> bool {
+                true
+            }
+            extern "C" fn broken(_: *const c_char) -> bool {
+                false
+            }
+            let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0]);
+            let (good, text) = (dir.join("그림.png"), dir.join("글.png"));
+            std::fs::write(&good, &png).unwrap();
+            std::fs::write(&text, "그림이 아니다").unwrap();
+            let (good_c, text_c) = (c_string(good.to_str().unwrap()), c_string(text.to_str().unwrap()));
+            assert!(sakadu_workspace_icon(w, 1).is_null());
+            let mut why: *mut c_char = ptr::null_mut();
+            assert!(!sakadu_workspaces_set_icon(w, 1, text_c.as_ptr(), Some(opens), &mut why));
+            assert!(CStr::from_ptr(why).to_str().unwrap().contains("PNG"));
+            sakadu_string_free(why);
+            assert!(!sakadu_workspaces_set_icon(w, 1, good_c.as_ptr(), Some(broken), ptr::null_mut()) && sakadu_workspace_icon(w, 1).is_null());
+            assert!(!sakadu_workspaces_set_icon(w, 9, good_c.as_ptr(), Some(opens), ptr::null_mut()));
+            assert!(sakadu_workspaces_set_icon(w, 1, good_c.as_ptr(), Some(opens), ptr::null_mut()));
+            let icon = sakadu_workspace_icon(w, 1);
+            let copy = std::path::PathBuf::from(CStr::from_ptr(icon).to_str().unwrap());
+            sakadu_string_free(icon);
+            assert!(copy.starts_with(dir.join("icons")) && std::fs::read(&copy).unwrap() == png);
+            assert!(sakadu_workspaces_reset_icon(w, 1) && !sakadu_workspaces_reset_icon(w, 1));
+            assert!(sakadu_workspace_icon(w, 1).is_null() && !copy.exists());
+            // 기본 아이콘: 목록은 공용 코드의 차례 그대로, 고르면 이름만 적히고 넣어 둔 사본은 치운다
+            let builtin = |w: *const SakaduWorkspaces, i| {
+                let c = sakadu_workspace_builtin_icon(w, i);
+                let s = (!c.is_null()).then(|| CStr::from_ptr(c).to_str().unwrap().to_string());
+                sakadu_string_free(c);
+                s
+            };
+            let mut listed = Vec::new();
+            for k in 0.. {
+                let (mut name, mut start) = (ptr::null_mut(), false);
+                let id = sakadu_builtin_icon(k, &mut name, &mut start);
+                if id.is_null() {
+                    break;
+                }
+                listed.push((CStr::from_ptr(id).to_str().unwrap().to_string(), CStr::from_ptr(name).to_str().unwrap().to_string(), start));
+                sakadu_string_free(id);
+                sakadu_string_free(name);
+            }
+            assert_eq!(listed.len(), ws_icon::BUILTIN.len());
+            assert_eq!((listed[0].clone(), listed[3].clone()), (("day".to_string(), "일간".to_string(), false), ("project".to_string(), "프로젝트".to_string(), true)));
+            assert_eq!(listed.iter().filter(|l| l.2).count(), ws_icon::GROUP_STARTS.len());
+            assert!(sakadu_workspaces_set_icon(w, 1, good_c.as_ptr(), Some(opens), ptr::null_mut()) && copy.exists() && builtin(w, 1).is_none());
+            let (team, nope) = (c_string("team"), c_string("nope"));
+            assert!(!sakadu_workspaces_set_builtin_icon(w, 1, nope.as_ptr()) && !sakadu_workspaces_set_builtin_icon(w, 9, team.as_ptr()));
+            assert!(sakadu_workspaces_set_builtin_icon(w, 1, team.as_ptr()) && !sakadu_workspaces_set_builtin_icon(w, 1, team.as_ptr()));
+            assert_eq!(builtin(w, 1).as_deref(), Some("team"));
+            assert!(sakadu_workspace_icon(w, 1).is_null() && !copy.exists(), "고른 그림의 사본은 치운다");
+            assert!(sakadu_workspaces_save(w, ptr::null_mut()));
+            assert!(std::fs::read_to_string(dir.join("workspaces.txt")).unwrap().contains("wsicon=team"));
+            assert!(sakadu_workspaces_reset_icon(w, 1) && builtin(w, 1).is_none());
+            assert!(sakadu_workspaces_remove(w, 1) && !sakadu_workspaces_remove(w, 0));
+            assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
+            // 두 번째 저장: 처음 고쳐 쓰기 전의 모습이 한 번 남는다
+            assert!(sakadu_workspaces_save(w, ptr::null_mut()));
+            assert!(dir.join("workspaces.before-mac-app.txt").exists() && dir.join("session.before-mac-app.txt").exists());
+            sakadu_workspaces_free(w);
+            // 즐겨찾기: 넣고 빼면 파일에 남는다
+            assert!(!sakadu_favorites_exist());
+            assert_eq!(sakadu_favorites_add(pins.as_ptr(), dirs.as_ptr(), 2, ptr::null_mut()), 2);
+            assert_eq!(sakadu_favorites_add(pins.as_ptr(), dirs.as_ptr(), 2, ptr::null_mut()), 0);
+            assert!(sakadu_favorites_exist());
+            let r = sakadu_favorites_load();
+            assert_eq!(sakadu_rows_count(r), 2);
+            sakadu_rows_free(r);
+            assert!(sakadu_favorites_remove(folder.as_ptr(), ptr::null_mut()) && !sakadu_favorites_remove(folder.as_ptr(), ptr::null_mut()));
+            let r = sakadu_favorites_load();
+            assert_eq!(sakadu_rows_count(r), 1);
+            sakadu_rows_free(r);
+            // 그룹과 순서, 이름: 줄은 접힌 그룹 안의 것도 넘긴다
+            let listing = || {
+                let r = sakadu_favorites_load();
+                let rows = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r));
+                let out: Vec<String> = rows.iter().map(|x| format!("{}{}{}", if x.kind == 1 { "#" } else { "" }, CStr::from_ptr(x.name).to_str().unwrap(), if x.collapsed { "-" } else { "" })).collect();
+                sakadu_rows_free(r);
+                out.join(" ")
+            };
+            let none = ptr::null_mut();
+            assert_eq!(sakadu_favorites_add(pins.as_ptr(), dirs.as_ptr(), 2, none), 1);
+            let (kept, back) = (CStr::from_ptr(pins[1]).to_str().unwrap().rsplit('/').next().unwrap().to_string(), CStr::from_ptr(pins[0]).to_str().unwrap().rsplit('/').next().unwrap().to_string());
+            assert_eq!(listing(), format!("{kept} {back}"));
+            assert_eq!((sakadu_favorites_group_add(none), sakadu_favorites_group_add(none)), (0, 1));
+            let (work, blank, label) = (c_string("업무"), c_string("  "), c_string("서류"));
+            assert!(sakadu_favorites_group_name(0, work.as_ptr(), none) && !sakadu_favorites_group_name(0, blank.as_ptr(), none) && !sakadu_favorites_group_name(7, work.as_ptr(), none));
+            assert!(sakadu_favorites_move(pins[0], 0, 0, none) && !sakadu_favorites_move(pins[0], 0, 0, none) && !sakadu_favorites_move(pins[0], 5, 0, none));
+            assert!(sakadu_favorites_name(pins[0], label.as_ptr(), none) && !sakadu_favorites_name(pins[0], label.as_ptr(), none));
+            assert!(sakadu_favorites_group_collapse(0, true, none) && !sakadu_favorites_group_collapse(0, true, none));
+            assert_eq!(listing(), format!("{kept} #업무- 서류 #새 그룹"));
+            assert!(sakadu_favorites_group_move(1, 0, none) && !sakadu_favorites_group_move(0, 0, none));
+            assert_eq!(listing(), format!("{kept} #새 그룹 #업무- 서류"));
+            assert!(sakadu_favorites_move(pins[1], 1, usize::MAX, none));
+            assert_eq!(listing(), "#새 그룹 #업무 서류 ".to_string() + &kept, "그룹에 넣으면 펼친다");
+            assert!(sakadu_favorites_name(pins[0], blank.as_ptr(), none));
+            assert!(sakadu_favorites_group_remove(1, true, none) && !sakadu_favorites_group_remove(1, true, none));
+            assert_eq!(listing(), format!("{back} {kept} #새 그룹"), "그룹을 풀면 안의 것은 그룹 없는 자리 끝으로");
+            // 끌어 놓기: 보이는 줄 사이의 틈으로
+            assert!(sakadu_favorites_drop(pins[1], 0, none) && !sakadu_favorites_drop(pins[1], 0, none));
+            assert_eq!(listing(), format!("{kept} {back} #새 그룹"));
+            assert_eq!(sakadu_favorites_group_add(none), 1);
+            assert!(sakadu_favorites_group_drop(1, 0, none) && !sakadu_favorites_group_drop(0, 0, none) && sakadu_favorites_group_remove(0, true, none));
+            assert!(sakadu_favorites_drop(pins[0], 0, none));
+            assert!(sakadu_favorites_move(pins[0], 0, 0, none) && sakadu_favorites_group_remove(0, false, none));
+            assert_eq!(listing(), kept, "그룹을 지우면 안의 것도");
+            // 찾을 곳 설정: 켜 둔 값은 그대로 두고 iCloud와 더 찾을 폴더만 고친다
+            assert!(sakadu_search_set_wanted(true) && !sakadu_search_icloud());
+            assert!(sakadu_search_set_icloud(true) && sakadu_search_icloud() && sakadu_search_wanted());
+            let (usb, nas) = (c_string("/Volumes/USB 메모리"), c_string("/Volumes/NAS/사진"));
+            assert!(sakadu_search_folder_add(usb.as_ptr()) && sakadu_search_folder_add(nas.as_ptr()));
+            assert!(!sakadu_search_folder_add(usb.as_ptr()) && !sakadu_search_folder_add(ptr::null()));
+            assert!(sakadu_search_folder_remove(usb.as_ptr()) && !sakadu_search_folder_remove(usb.as_ptr()));
+            let r = sakadu_search_folders();
+            assert_eq!(sakadu_rows_count(r), 1);
+            let row = &*sakadu_rows_items(r);
+            assert_eq!((CStr::from_ptr(row.name).to_str().unwrap(), CStr::from_ptr(row.path).to_str().unwrap()), ("사진", "/Volumes/NAS/사진"));
+            sakadu_rows_free(r);
+            assert!(sakadu_search_wanted() && sakadu_search_icloud());
+
+            // 걸러 보기: 이름에 든 글자로 (대소문자·풀린 한글을 가리지 않는다), 고정·분류는 남은 것끼리, 풀면 그대로
+            let sift = dir.join("sift");
+            std::fs::create_dir_all(sift.join("Report")).unwrap();
+            // "주간" 을 자모로 푼 이름 (맥의 디스크에 적히는 꼴)
+            for name in ["report-1.TXT", "notes.md", "\u{110c}\u{116e}\u{1100}\u{1161}\u{11ab} report.txt", "기타.md"] {
+                std::fs::write(sift.join(name), b"x").unwrap();
+            }
+            let sift_c = c_string(sift.to_str().unwrap());
+            let l = sakadu_list_dir(sift_c.as_ptr(), false, 0, false, ptr::null_mut());
+            let listed = |l: *const SakaduListing| -> Vec<String> {
+                std::slice::from_raw_parts(sakadu_listing_entries(l), sakadu_listing_count(l))
+                    .iter()
+                    .map(|e| sakadu::hangul::compose(CStr::from_ptr(e.name).to_str().unwrap()).into_owned())
+                    .collect()
+            };
+            assert_eq!((sakadu_listing_count(l), sakadu_listing_total(l)), (5, 5));
+            let typed = c_string("REPORT");
+            sakadu_listing_filter(l, typed.as_ptr(), 0, false);
+            assert_eq!(listed(l), ["Report", "report-1.TXT", "주간 report.txt"]);
+            assert_eq!((sakadu_listing_count(l), sakadu_listing_total(l)), (3, 5), "the total stays");
+            let typed = c_string("주간");
+            sakadu_listing_filter(l, typed.as_ptr(), 0, false);
+            assert_eq!(listed(l), ["주간 report.txt"], "a composed needle finds the decomposed name");
+            // 정렬을 바꿔도 거른 채로, 분류 묶음은 남은 것만 센다 (종류별: 0x30)
+            let typed = c_string("report");
+            sakadu_listing_filter(l, typed.as_ptr(), 0, false);
+            sakadu_listing_sort(l, 0, true);
+            assert_eq!(listed(l), ["Report", "주간 report.txt", "report-1.TXT"]);
+            sakadu_listing_sort(l, 0x30, false);
+            let in_sections: usize = (0..sakadu_listing_section_count(l))
+                .map(|i| {
+                    let mut len = 0;
+                    sakadu_listing_section(l, i, ptr::null_mut(), &mut len);
+                    len
+                })
+                .sum();
+            assert_eq!((sakadu_listing_count(l), in_sections), (3, 3));
+            let none = c_string("없는 이름");
+            sakadu_listing_filter(l, none.as_ptr(), 0, false);
+            assert_eq!((sakadu_listing_count(l), sakadu_listing_section_count(l)), (0, 0));
+            sakadu_listing_filter(l, ptr::null(), 0, false);
+            assert_eq!(sakadu_listing_count(l), 5, "clearing shows everything again");
+            sakadu_listing_free(l);
+
+            // 맨 위에 고정: 폴더에 붙고(folder-tops.txt), 어떤 정렬에서도 위, 이름을 바꾸면 따라간다
+            let work = dir.join("work");
+            std::fs::create_dir_all(work.join("z-folder")).unwrap();
+            for name in ["a.txt", "b.txt", ".hidden"] {
+                std::fs::write(work.join(name), b"x").unwrap();
+            }
+            let work_c = c_string(work.to_str().unwrap());
+            let shown = |l: *const SakaduListing| -> String {
+                let items = std::slice::from_raw_parts(sakadu_listing_entries(l), sakadu_listing_count(l));
+                let mark = |e: &SakaduEntry| format!("{}{}", if e.flags & SAKADU_ENTRY_TOP != 0 { "*" } else { "" }, CStr::from_ptr(e.name).to_str().unwrap());
+                items.iter().map(mark).collect::<Vec<_>>().join(" ")
+            };
+            let l = sakadu_list_dir(work_c.as_ptr(), false, 0, false, ptr::null_mut());
+            assert_eq!(shown(l), "z-folder a.txt b.txt");
+            let (b, hidden) = (c_string("b.txt"), c_string(".hidden"));
+            let (mut note, mut failed) = (ptr::null_mut(), true);
+            assert!(sakadu_tops_change(l, [b.as_ptr(), hidden.as_ptr()].as_ptr(), 2, true, &mut note, &mut failed) && !failed);
+            assert_eq!(CStr::from_ptr(note).to_str().unwrap(), "2개를 맨 위에 고정했어요");
+            sakadu_string_free(note);
+            assert_eq!(shown(l), "z-folder a.txt b.txt", "the list changes when it is told to read the tops again");
+            sakadu_listing_retop(l, 0, false);
+            assert_eq!(shown(l), "*b.txt z-folder a.txt");
+            sakadu_listing_sort(l, 0, true);
+            assert_eq!(shown(l), "*b.txt z-folder a.txt", "pinned stays on top in any order");
+            // 분류를 켜면 고정한 것은 '고정됨' 한 묶음
+            sakadu_listing_sort(l, 3 << 4, false);
+            assert_eq!(CStr::from_ptr(sakadu_listing_section(l, 0, ptr::null_mut(), ptr::null_mut())).to_str().unwrap(), "고정됨");
+            assert!(!sakadu_tops_change(l, [b.as_ptr()].as_ptr(), 1, true, &mut note, &mut failed) && note.is_null(), "already pinned: nothing to say");
+            sakadu_listing_free(l);
+            // 이름을 바꾸면 고정이 새 이름을 따라가고, 되돌리면 돌아온다. 숨김이라 안 보이는 것의 고정도 남아 있다
+            let desk = sakadu_desk_new();
+            let c = c_string("c.txt");
+            let id = sakadu::fileops::inode(work.join("b.txt").to_str().unwrap()).unwrap();
+            sakadu_outcome_free(sakadu_desk_rename(desk, work_c.as_ptr(), b.as_ptr(), c.as_ptr(), id, false));
+            let l = sakadu_list_dir(work_c.as_ptr(), true, 0, false, ptr::null_mut());
+            assert_eq!(shown(l), "*.hidden *c.txt z-folder a.txt");
+            sakadu_outcome_free(sakadu_desk_undo(desk));
+            sakadu_listing_retop(l, 0, false);
+            assert_eq!(shown(l), "*.hidden z-folder a.txt c.txt", "the list is stale until it is read again, but the pin went back to b.txt");
+            sakadu_listing_free(l);
+            let l = sakadu_list_dir(work_c.as_ptr(), false, 0, false, ptr::null_mut());
+            assert_eq!(shown(l), "*b.txt z-folder a.txt");
+            assert!(sakadu_tops_change(l, [b.as_ptr()].as_ptr(), 1, false, &mut note, &mut failed));
+            assert_eq!(CStr::from_ptr(note).to_str().unwrap(), "맨 위 고정을 풀었어요");
+            sakadu_string_free(note);
+            sakadu_listing_free(l);
+            let text = std::fs::read_to_string(dir.join("folder-tops.txt")).unwrap();
+            assert!(text.contains("top=.hidden") && !text.contains("b.txt"), "{text}");
+            sakadu_desk_free(desk);
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_and_extracts_inside_a_zip() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src").join("자료");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("메모.txt"), b"memo").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let zip = dir.join("자료.zip");
+        let ok = std::process::Command::new("/usr/bin/ditto").args(["-c", "-k", "--norsrc", "--keepParent"]).arg(dir.join("src").join("자료")).arg(&zip).status().unwrap().success();
+        assert!(ok);
+        let zip_s = zip.to_str().unwrap().to_string();
+        let inner = c_string(&format!("{zip_s}/자료"));
+        let memo = c_string(&format!("{zip_s}/자료/메모.txt"));
+        // SAFETY: 시험에서 만든 유효한 경로와 묶음
+        unsafe {
+            let a = sakadu_archive_of(inner.as_ptr());
+            assert_eq!(CStr::from_ptr(a).to_str().unwrap(), zip_s);
+            sakadu_string_free(a);
+            assert!(sakadu_archive_of(c_string(dir.to_str().unwrap()).as_ptr()).is_null());
+            assert!(sakadu_archive_enterable(c_string(&zip_s).as_ptr()));
+            assert!(!sakadu_archive_enterable(inner.as_ptr()));
+            let l = sakadu_list_dir(inner.as_ptr(), false, 0, false, ptr::null_mut());
+            assert_eq!(sakadu_listing_count(l), 1);
+            assert_eq!(CStr::from_ptr((*sakadu_listing_entries(l)).name).to_str().unwrap(), "메모.txt");
+            sakadu_listing_free(l);
+            let list = [memo.as_ptr()];
+            let r = sakadu_archive_extract(c_string(&zip_s).as_ptr(), list.as_ptr(), 1, ptr::null_mut());
+            assert_eq!(sakadu_rows_count(r), 1);
+            let out = CStr::from_ptr((*sakadu_rows_items(r)).path).to_str().unwrap().to_string();
+            assert_eq!(std::fs::read(&out).unwrap(), b"memo");
+            sakadu_rows_free(r);
+            let _ = std::fs::remove_dir_all(std::path::Path::new(&out).parent().unwrap());
+            assert!(!sakadu_archive_note(0).is_null() && sakadu_archive_note(3).is_null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_sorted_with_dirs_first() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b-folder")).unwrap();
+        for name in ["file10.txt", "file2.txt", ".hidden"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let path = c_string(dir.to_str().unwrap());
+        // SAFETY: 시험에서 만든 유효한 경로와 묶음
+        unsafe {
+            let l = sakadu_list_dir(path.as_ptr(), false, 0, false, ptr::null_mut());
+            assert!(!l.is_null());
+            let n = sakadu_listing_count(l);
+            let items = std::slice::from_raw_parts(sakadu_listing_entries(l), n);
+            let names: Vec<&str> = items.iter().map(|e| CStr::from_ptr(e.name).to_str().unwrap()).collect();
+            assert_eq!(names, ["b-folder", "file2.txt", "file10.txt"]);
+            assert_eq!(items[0].flags & SAKADU_ENTRY_DIR, SAKADU_ENTRY_DIR);
+            assert!(items[1].modified > 1_600_000_000);
+
+            assert!(items.iter().all(|e| e.created > 1_600_000_000), "the Mac gives the time of creation");
+            assert_eq!(sakadu_listing_section_count(l), 0, "no grouping, no sections");
+
+            sakadu_listing_sort(l, 0, true);
+            let items = std::slice::from_raw_parts(sakadu_listing_entries(l), n);
+            assert_eq!(CStr::from_ptr(items[1].name).to_str().unwrap(), "file10.txt");
+
+            // 분류 방법: 정렬 값의 위 네 비트 (3 = 유형). 묶음마다 시작 자리·개수·머리글
+            sakadu_listing_sort(l, 3 << 4, false);
+            let sections: Vec<(usize, usize, String)> = (0..sakadu_listing_section_count(l))
+                .map(|i| {
+                    let (mut start, mut len) = (0, 0);
+                    let label = sakadu_listing_section(l, i, &mut start, &mut len);
+                    (start, len, CStr::from_ptr(label).to_str().unwrap().to_string())
+                })
+                .collect();
+            assert_eq!(sections, [(0, 1, "폴더".to_string()), (1, 2, "TXT 파일".to_string())]);
+            assert!(sakadu_listing_section(l, 9, ptr::null_mut(), ptr::null_mut()).is_null());
+            sakadu_listing_free(l);
+
+            let l = sakadu_list_dir(path.as_ptr(), true, 0, false, ptr::null_mut());
+            assert_eq!(sakadu_listing_count(l), 4);
+            sakadu_listing_free(l);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 이름 검색: 정해 준 폴더를 훑고, 나뉜 꼴로 저장된 한글 이름을 합친 꼴로 찾고, 맞은 곳을 UTF-16으로 알려 준다.
+    /// 디스크가 바뀌면 알림이 오고, 푼 뒤에는 오지 않는다
+    #[test]
+    fn search_finds_names_and_notifies_until_freed() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn changed(ctx: *mut c_void) {
+            assert_eq!(ctx as usize, 7);
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("문서")).unwrap();
+        // 읽지 못하는 폴더
+        std::fs::create_dir_all(dir.join("잠김")).unwrap();
+        std::fs::set_permissions(dir.join("잠김"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        // 주간보고 (맥이 저장하는 나뉜 꼴)
+        std::fs::write(dir.join("문서/2026 \u{110C}\u{116E}\u{1100}\u{1161}\u{11AB}\u{1107}\u{1169}\u{1100}\u{1169}.xlsx"), b"x").unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let root = c_string(dir.to_str().unwrap());
+        let roots = [root.as_ptr()];
+        // SAFETY: 시험에서 만든 유효한 경로와 묶음
+        unsafe {
+            // 파일 권한으로 막힌 폴더는 맥이 접근을 묻는 폴더가 아니라 알리지 않는다
+            let s = sakadu_search_start(roots.as_ptr(), 1, ptr::null(), 0, Some(changed), 7 as *mut c_void);
+            assert!(sakadu_search_settle(s, 20_000));
+            let r = sakadu_search_denied(s);
+            assert_eq!((sakadu_rows_count(r), sakadu_search_status(s).denied), (0, 0));
+            sakadu_rows_free(r);
+            sakadu_search_free(s);
+            let locked = c_string(dir.join("잠김").to_str().unwrap());
+            let asking = [locked.as_ptr()];
+            let s = sakadu_search_start(roots.as_ptr(), 1, asking.as_ptr(), 1, Some(changed), 7 as *mut c_void);
+            assert!(sakadu_search_settle(s, 20_000));
+            assert!(sakadu_search_status(s).ready);
+            assert_eq!(sakadu_search_root_count(s), 1 + search::Setting::load().folders.len());
+            assert_eq!(CStr::from_ptr(sakadu_search_root(s, 0)), root.as_c_str());
+            assert!(CALLS.load(Ordering::SeqCst) > 0);
+            let q = c_string("보고 2026");
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10, 0, 0);
+            assert_eq!((sakadu_found_count(f), sakadu_found_total(f)), (1, 1));
+            let hit = &*sakadu_found_hits(f);
+            let path = CStr::from_ptr(hit.path).to_str().unwrap();
+            assert!(path.ends_with("/문서/2026 주간보고.xlsx") && !hit.is_dir, "{path}");
+            let name = c_string(&path[hit.name_at as usize..]);
+            let mut marks = [0u32; 8];
+            assert_eq!(sakadu_name_marks(q.as_ptr(), name.as_ptr(), marks.as_mut_ptr(), 4), 2);
+            assert_eq!(&marks[..4], [0, 4, 7, 2]);
+            sakadu_found_free(f);
+            // 종류로 거르기: 문서면 그대로, 그림이면 없다
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10, 5, 0);
+            assert_eq!(sakadu_found_count(f), 1);
+            sakadu_found_free(f);
+            let f = sakadu_search_find(s, q.as_ptr(), ptr::null(), 10, 2, 0);
+            assert_eq!((sakadu_found_count(f), sakadu_found_total(f)), (0, 0));
+            sakadu_found_free(f);
+            let rows = sakadu_search_filters();
+            assert_eq!(sakadu_rows_count(rows), 12);
+            let items = std::slice::from_raw_parts(sakadu_rows_items(rows), 12);
+            assert_eq!((CStr::from_ptr(items[2].name).to_str().unwrap(), items[2].kind), ("그림", 0));
+            assert_eq!((CStr::from_ptr(items[9].name).to_str().unwrap(), CStr::from_ptr(items[9].path).to_str().unwrap(), items[9].kind), ("7일 안", "7", 1));
+            sakadu_rows_free(rows);
+            let label = sakadu_search_filter_label(2, 7);
+            assert_eq!(CStr::from_ptr(label).to_str().unwrap(), "그림 · 7일 안");
+            sakadu_string_free(label);
+            // 범위 밖 폴더로 좁히면 없다
+            let other = c_string("/no/such/folder");
+            let f = sakadu_search_find(s, q.as_ptr(), other.as_ptr(), 10, 0, 0);
+            assert_eq!(sakadu_found_count(f), 0);
+            sakadu_found_free(f);
+            // 범위 안팎, 읽지 못한 폴더
+            let inside = c_string(dir.join("문서").to_str().unwrap());
+            assert!(sakadu_search_covers(s, inside.as_ptr()) && !sakadu_search_covers(s, other.as_ptr()) && !sakadu_search_covers(s, ptr::null()));
+            let r = sakadu_search_denied(s);
+            assert_eq!((sakadu_rows_count(r), sakadu_search_status(s).denied), (1, 1));
+            let row = &*sakadu_rows_items(r);
+            assert_eq!(CStr::from_ptr(row.name).to_str().unwrap(), "잠김");
+            assert!(CStr::from_ptr(row.path).to_str().unwrap().ends_with("/잠김"));
+            sakadu_rows_free(r);
+            sakadu_search_free(s);
+        }
+        std::fs::set_permissions(dir.join("잠김"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let after = CALLS.load(Ordering::SeqCst);
+        std::fs::write(dir.join("푼 뒤.txt"), b"x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert_eq!(CALLS.load(Ordering::SeqCst), after, "no notice after free");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_folder_reports_error() {
+        let path = c_string("/no/such/folder/sakadu");
+        let mut err: *mut c_char = ptr::null_mut();
+        // SAFETY: 시험에서 만든 유효한 경로와 포인터
+        unsafe {
+            let l = sakadu_list_dir(path.as_ptr(), false, 0, false, &mut err);
+            assert!(l.is_null());
+            assert!(!err.is_null());
+            sakadu_string_free(err);
+        }
+    }
+}

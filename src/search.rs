@@ -17,16 +17,16 @@ mod fsevents;
 
 use crawl::{Listed, Rules};
 use fsevents::Change;
-use sakadu::hangul;
-use sakadu::index::Query;
-use sakadu::nametree::{NameTree, Place};
-use sakadu::query::{self, Merged};
+use crate::hangul;
+use crate::index::Query;
+use crate::nametree::{NameTree, Place};
+use crate::query::{self, Merged};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// 변경 알림을 모으는 시간(초)
 const LATENCY: f64 = 0.3;
@@ -89,7 +89,7 @@ pub struct Found {
 /// 맥이 접근을 묻는 폴더(데스크탑·문서·다운로드, iCloud Drive)도 함께 돌려준다: 나머지를 다 훑은 뒤 하나씩 읽는다
 pub fn default_scope(home: &str, icloud: bool) -> (Vec<String>, Vec<String>) {
     let mut roots = vec![home.to_string(), "/Applications".to_string(), "/System/Applications".to_string()];
-    let mut protected: Vec<String> = ["Desktop", "Documents", "Downloads"].iter().map(|d| sakadu::util::join(home, d)).collect();
+    let mut protected: Vec<String> = ["Desktop", "Documents", "Downloads"].iter().map(|d| crate::util::join(home, d)).collect();
     if icloud {
         let drive = icloud_drive(home);
         roots.push(drive.clone());
@@ -98,9 +98,127 @@ pub fn default_scope(home: &str, icloud: bool) -> (Vec<String>, Vec<String>) {
     (roots, protected)
 }
 
+/// 결과를 거를 종류. 번호(code)는 화면과 주고받는 값이다
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Any,
+    Folder,
+    Image,
+    Video,
+    Audio,
+    Document,
+    Archive,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 7] = [Kind::Any, Kind::Folder, Kind::Image, Kind::Video, Kind::Audio, Kind::Document, Kind::Archive];
+
+    pub fn from_code(code: u32) -> Kind {
+        Kind::ALL.get(code as usize).copied().unwrap_or_default()
+    }
+
+    /// 메뉴에 보일 이름
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Any => "모든 종류",
+            Kind::Folder => "폴더",
+            Kind::Image => "그림",
+            Kind::Video => "동영상",
+            Kind::Audio => "소리",
+            Kind::Document => "문서",
+            Kind::Archive => "압축 파일",
+        }
+    }
+
+    /// 그 종류의 파일 확장자 (폴더와 모든 종류는 없다)
+    fn exts(self) -> &'static [&'static str] {
+        match self {
+            Kind::Any | Kind::Folder => &[],
+            Kind::Image => &["svg", "psd", "raw", "cr2", "cr3", "nef", "arw", "dng"],
+            Kind::Video => &["mp4", "mov", "m4v", "avi", "mkv", "webm", "wmv", "flv", "mpg", "mpeg", "ts"],
+            Kind::Audio => &["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "aiff", "aif", "wma"],
+            Kind::Document => &[
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "hwp", "hwpx", "txt", "md", "rtf", "csv", "pages", "numbers", "key", "odt", "ods", "odp",
+            ],
+            Kind::Archive => &["dmg", "iso", "pkg"],
+        }
+    }
+
+    /// 그 항목이 이 종류인가. 폴더는 폴더 종류에만 든다 (패키지 .app은 폴더로 치지 않는다)
+    pub fn accepts(self, is_dir: bool, path: &str) -> bool {
+        let name = crate::util::file_name(path);
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+        match self {
+            Kind::Any => true,
+            Kind::Folder => is_dir && ext != "app",
+            _ if is_dir => false,
+            Kind::Image => crate::ui::preview_card::IMAGE_EXTS.contains(&ext.as_str()) || self.exts().contains(&ext.as_str()),
+            Kind::Archive => crate::archive_path::EXTS.contains(&ext.as_str()) || self.exts().contains(&ext.as_str()),
+            _ => self.exts().contains(&ext.as_str()),
+        }
+    }
+}
+
+/// 수정한 날짜로 거를 때 고를 수 있는 날 수와 이름 (0은 거르지 않는다)
+pub const WITHIN: [(u32, &str); 5] = [(0, "언제든"), (1, "하루 안"), (7, "7일 안"), (30, "30일 안"), (365, "1년 안")];
+
+/// 결과 거르기: 종류와, 수정한 지 며칠 안인지 (0이면 날짜로 거르지 않는다)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub kind: Kind,
+    pub within_days: u32,
+}
+
+impl Filter {
+    pub fn is_none(&self) -> bool {
+        self.kind == Kind::Any && self.within_days == 0
+    }
+
+    /// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자
+    pub fn label(&self) -> String {
+        let day = WITHIN.iter().find(|(d, _)| *d == self.within_days && *d != 0).map(|(_, n)| *n);
+        match (self.kind, day) {
+            (Kind::Any, None) => String::new(),
+            (Kind::Any, Some(d)) => d.to_string(),
+            (k, None) => k.name().to_string(),
+            (k, Some(d)) => format!("{} · {d}", k.name()),
+        }
+    }
+}
+
+/// 거를 때 색인에서 받아 둘 결과 수의 배수: 이름으로 맞은 것 가운데 위에서부터 이만큼을 놓고 거른다
+const FILTER_WIDEN: usize = 20;
+
+/// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것 (거절했거나 아직 답하지 않았다: 맥의 설정에서 허용할 수 있다).
+/// 나머지(파일 권한으로 막힌 폴더)는 설정으로 풀 수 없어 알리지 않는다
+pub fn asks_access(denied: &[String], protected: &[String]) -> Vec<String> {
+    // 디스크가 준 이름은 한글이 나뉜 꼴일 수 있다: 합친 꼴로 맞춰 본다
+    denied.iter().filter(|d| protected.iter().any(|p| crate::util::eq_path(&hangul::compose(p), &hangul::compose(d)))).cloned().collect()
+}
+
 /// iCloud Drive 폴더 (홈의 라이브러리 안)
 pub fn icloud_drive(home: &str) -> String {
-    sakadu::util::join(home, "Library/Mobile Documents/com~apple~CloudDocs")
+    crate::util::join(home, "Library/Mobile Documents/com~apple~CloudDocs")
+}
+
+/// 네트워크 디스크 위의 더한 폴더를 다시 훑는 간격 (맥은 다른 컴퓨터가 NAS에서 바꾼 것을 알려 주지 않는다. Windows의 RESCAN_UNWATCHED처럼)
+pub const RESCAN_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// 앱이 쓰는 색인 설정: 처음 정한 범위(default_scope)에 설정에서 더한 폴더를 더한다. 변경 기록을 받고,
+/// 네트워크 디스크 위의 폴더는 RESCAN_EVERY마다 다시 훑는다. roots를 주면 처음 정한 범위 대신 그것만 훑는다
+/// (시험: 러너의 홈 폴더를 훑으면 권한 창 때문에 멈출 수 있다)
+pub fn app_options(home: &str, setting: &Setting, roots: Option<Vec<String>>) -> Options {
+    let (mut roots, protected) = match roots {
+        Some(r) => (r, Vec::new()),
+        None => default_scope(home, setting.icloud),
+    };
+    for f in &setting.folders {
+        if !roots.contains(f) {
+            roots.push(f.clone());
+        }
+    }
+    Options { roots, home: home.to_string(), protected, threads: 3, packages_are_files: true, max_entries: usize::MAX, watch: true, rescan_every: Some(RESCAN_EVERY) }
 }
 
 /// 검색 설정 (설정 폴더의 search.txt): 켰는지, iCloud Drive도 찾는지, 더 찾을 폴더. 기본은 꺼짐
@@ -116,7 +234,7 @@ impl Setting {
     const HEADER: &str = "sakadu-search 1";
 
     fn path() -> Option<std::path::PathBuf> {
-        sakadu::util::config_dir().map(|d| d.join("search.txt"))
+        crate::util::config_dir().map(|d| d.join("search.txt"))
     }
 
     pub fn load() -> Setting {
@@ -125,6 +243,80 @@ impl Setting {
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.text())
+    }
+
+    /// 검색을 쓰기 시작했다고 적는다: 다음 실행부터 앱이 시작할 때 훑어 둔다 (색인은 저장하지 않는다). 이미 켜져 있으면 쓰지 않는다
+    pub fn remember_on() -> std::io::Result<()> {
+        let mut s = Setting::load();
+        if s.on {
+            return Ok(());
+        }
+        s.on = true;
+        s.save()
+    }
+
+    /// 처음 검색을 썼을 때만 켠다 (맥 앱의 ⌘F): 설정 파일이 아직 없을 때만 on=1로 적는다.
+    /// 파일이 있으면 건드리지 않는다: 사용자가 설정 창에서 끈 것(on=0)을 ⌘F가 다시 켜지 않는다
+    pub fn remember_first_use() -> std::io::Result<()> {
+        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        Setting::remember_first_use_at(&path)
+    }
+
+    fn remember_first_use_at(path: &std::path::Path) -> std::io::Result<()> {
+        if path.exists() {
+            return Ok(());
+        }
+        Setting { on: true, ..Setting::default() }.save_at(path)
+    }
+
+    /// 설정 창: 앱이 시작할 때 미리 훑을지를 적는다 (다른 값은 그대로 둔다)
+    pub fn set_on(on: bool) -> std::io::Result<()> {
+        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        Setting::set_on_at(&path, on)
+    }
+
+    fn set_on_at(path: &std::path::Path, on: bool) -> std::io::Result<()> {
+        Setting::update_at(path, |s| s.on = on).map(|_| ())
+    }
+
+    /// 설정 창: 지금 파일을 읽어 고치고 적는다 (고치지 않은 값은 그대로 둔다). 적은 설정을 돌려준다
+    pub fn update(change: impl FnOnce(&mut Setting)) -> std::io::Result<Setting> {
+        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
+        Setting::update_at(&path, change)
+    }
+
+    fn update_at(path: &std::path::Path, change: impl FnOnce(&mut Setting)) -> std::io::Result<Setting> {
+        let mut s = std::fs::read_to_string(path).ok().map_or_else(Setting::default, |t| Setting::parse(&t));
+        change(&mut s);
+        s.save_at(path)?;
+        Ok(s)
+    }
+
+    /// 더 찾을 폴더에 넣는다 (끝의 '/'는 뗀다). 절대 경로가 아니거나 이미 있으면 false
+    pub fn add_folder(&mut self, folder: &str) -> bool {
+        let folder = match folder.trim_end_matches('/') {
+            "" if folder.starts_with('/') => "/",
+            f => f,
+        };
+        if !folder.starts_with('/') || folder.contains('\n') || self.folders.iter().any(|f| f == folder) {
+            return false;
+        }
+        self.folders.push(folder.to_string());
+        true
+    }
+
+    /// 더 찾을 폴더에서 뺀다. 없었으면 false
+    pub fn remove_folder(&mut self, folder: &str) -> bool {
+        let before = self.folders.len();
+        self.folders.retain(|f| f != folder);
+        self.folders.len() != before
+    }
+
+    fn save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -165,7 +357,7 @@ pub struct Finder {
 }
 
 impl Finder {
-    /// 이름으로 찾는다. 검색어 규칙은 Windows 검색과 같다 (sakadu::query): '|'로 나눈 조각은 또는, 띄어 쓰면 모두 포함,
+    /// 이름으로 찾는다. 검색어 규칙은 Windows 검색과 같다 (crate::query): '|'로 나눈 조각은 또는, 띄어 쓰면 모두 포함,
     /// '/'가 든 낱말은 경로에서. scope가 있으면 그 폴더 아래만 남긴다
     pub fn find(&self, text: &str, scope: Option<&str>, limit: usize) -> Found {
         let started = Instant::now();
@@ -207,9 +399,34 @@ impl Finder {
         Found { hits, total, took: started.elapsed() }
     }
 
+    /// 이름으로 찾은 뒤 종류와 수정한 날짜로 거른다. 색인은 이름만 지니고 있어 날짜는 디스크에서 읽는다:
+    /// 이름으로 맞은 것 가운데 위에서부터 limit의 FILTER_WIDEN배까지만 놓고 거르고, 전체 수도 그 안에서 센다
+    pub fn find_filtered(&self, text: &str, scope: Option<&str>, limit: usize, filter: Filter, now: SystemTime) -> Found {
+        if filter.is_none() {
+            return self.find(text, scope, limit);
+        }
+        let started = Instant::now();
+        let mut found = self.find(text, scope, limit * FILTER_WIDEN);
+        let since = (filter.within_days > 0).then(|| now.checked_sub(Duration::from_secs(filter.within_days as u64 * 24 * 60 * 60)).unwrap_or(SystemTime::UNIX_EPOCH));
+        found.hits.retain(|(is_dir, path)| {
+            filter.kind.accepts(*is_dir, path)
+                && since.is_none_or(|s| std::fs::symlink_metadata(path).and_then(|m| m.modified()).is_ok_and(|m| m >= s))
+        });
+        found.total = found.hits.len();
+        found.hits.truncate(limit);
+        found.took = started.elapsed();
+        found
+    }
+
+    /// 색인의 지금 상태 (다른 줄에서도 읽는다)
+    pub fn status(&self) -> Status {
+        lock(&self.shared.status).clone()
+    }
+
     /// dir이 훑는 범위 안인가 (밖이면 '지금 폴더'로 찾아도 나오지 않는다: 홈의 라이브러리, 패키지 안, 다른 디스크)
     pub fn covers(&self, dir: &str) -> bool {
-        !matches!(read(&self.shared.tree).locate(dir), Place::Ignore)
+        // 색인의 이름은 한글을 합친 꼴이다 (find의 범위와 같게 맞춘다)
+        !matches!(read(&self.shared.tree).locate(&hangul::compose(dir)), Place::Ignore)
     }
 }
 
@@ -261,7 +478,7 @@ impl Search {
         // 오지 않고, 꺼진 서버면 듣기를 거는 동안 멈출 수 있다) 시간마다 다시 훑는다 (rescan_every)
         let stream = if opts.watch {
             let tx = tx.clone();
-            let local: Vec<String> = opts.roots.iter().filter(|r| !crate::volumes::on_network(r)).cloned().collect();
+            let local: Vec<String> = opts.roots.iter().filter(|r| !crate::disks::on_network(r)).cloned().collect();
             fsevents::Stream::start(&local, LATENCY, move |changes| {
                 let _ = tx.send(Msg::Changes(changes));
             })
@@ -328,7 +545,7 @@ fn rescan_network_roots(roots: Vec<String>, every: Duration, tx: Sender<Msg>) ->
     let (stop, wait) = channel::<()>();
     std::thread::spawn(move || {
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(every) {
-            for root in roots.iter().filter(|r| crate::volumes::on_network(r)) {
+            for root in roots.iter().filter(|r| crate::disks::on_network(r)) {
                 if tx.send(Msg::Rescan(root.clone())).is_err() {
                     return;
                 }
@@ -530,7 +747,7 @@ impl Owner {
                         .filter_map(|s| {
                             let name = tree.name(s)?;
                             let disk = on_disk.get(name).copied().unwrap_or(name);
-                            Some(Job { slot: s, path: sakadu::util::join(&job.path, disk), deep: job.deep })
+                            Some(Job { slot: s, path: crate::util::join(&job.path, disk), deep: job.deep })
                         })
                         .collect()
                 }
@@ -727,7 +944,7 @@ fn peak_memory() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sakadu::nametree::{Item, Kind};
+    use crate::nametree::{Item, Kind};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
@@ -767,6 +984,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         panic!("{what}: not seen within {SOON:?}");
+    }
+
+    /// 종류와 수정한 날짜로 거른다: 폴더는 폴더 종류에만(패키지는 빼고), 날짜는 디스크에서 읽는다
+    #[test]
+    fn search_filters_by_kind_and_date() {
+        // 시험 모듈은 색인의 Kind(항목 종류)도 들여온다: 여기서는 거르기의 종류를 쓴다
+        use crate::search::Kind;
+        let root = temp("filter");
+        std::fs::create_dir_all(root.join("여름")).unwrap();
+        std::fs::create_dir_all(root.join("여름.app")).unwrap();
+        std::fs::write(root.join("여름 사진.JPG"), b"x").unwrap();
+        std::fs::write(root.join("여름 계획.pdf"), b"x").unwrap();
+        std::fs::write(root.join("여름 노래.mp3"), b"x").unwrap();
+        let now = SystemTime::now();
+        let old = std::fs::File::options().write(true).open(root.join("여름 계획.pdf")).unwrap();
+        old.set_modified(now - Duration::from_secs(40 * 24 * 60 * 60)).unwrap();
+        drop(old);
+        let s = start(&root, Vec::new(), false);
+        assert!(s.settle(SOON));
+        let f = s.finder();
+        let names = |kind: Kind, within_days: u32| {
+            let mut v: Vec<String> = f.find_filtered("여름", None, 10, Filter { kind, within_days }, now).hits.iter().map(|(_, p)| crate::util::file_name(p).to_string()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(Kind::Any, 0).len(), 5);
+        assert_eq!(names(Kind::Folder, 0), ["여름"]);
+        assert_eq!(names(Kind::Image, 0), ["여름 사진.JPG"]);
+        assert_eq!(names(Kind::Document, 0), ["여름 계획.pdf"]);
+        assert_eq!(names(Kind::Audio, 0), ["여름 노래.mp3"]);
+        assert!(names(Kind::Video, 0).is_empty() && names(Kind::Archive, 0).is_empty());
+        assert!(names(Kind::Document, 30).is_empty(), "40일 전에 고친 파일은 30일 안이 아니다");
+        assert_eq!(names(Kind::Document, 365), ["여름 계획.pdf"]);
+        assert_eq!(names(Kind::Any, 7).len(), 4);
+        let found = f.find_filtered("여름", None, 1, Filter { kind: Kind::Any, within_days: 7 }, now);
+        assert_eq!((found.hits.len(), found.total), (1, 4), "전체 수는 거른 뒤의 수");
+        assert_eq!((Kind::from_code(2), Kind::from_code(99)), (Kind::Image, Kind::Any));
+        assert_eq!(Filter { kind: Kind::Image, within_days: 7 }.label(), "그림 · 7일 안");
+        assert_eq!((Filter { kind: Kind::Any, within_days: 30 }.label(), Filter::default().label()), ("30일 안".to_string(), String::new()));
+        assert!(Kind::Archive.accepts(false, "/a/b.ZIP") && !Kind::Archive.accepts(true, "/a/b.zip") && Kind::Any.accepts(true, "/a"));
+        drop(s);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// 대소문자를 가리는 디스크에서는 대소문자만 다른 두 파일을 둘 다 찾는다 (CI가 그런 디스크에서도 돌린다. 보통 디스크에서는 한 파일이다)
@@ -1026,9 +1285,40 @@ mod tests {
     fn search_setting_is_off_unless_turned_on() {
         assert_eq!(Setting::parse(""), Setting::default());
         assert_eq!(Setting::parse("other\non=1"), Setting::default());
+        // 처음 쓸 때만 켠다. 설정 창에서 끈 뒤에는 다시 켜지 않고, 끄고 켜도 다른 값은 그대로다
+        let dir = std::env::temp_dir().join(format!("sakadu-search-setting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("search.txt");
+        let read = || Setting::parse(&std::fs::read_to_string(&file).unwrap());
+        Setting::remember_first_use_at(&file).unwrap();
+        assert!(read().on, "first use turns it on");
+        std::fs::write(&file, "sakadu-search 1\non=1\nicloud=1\nfolder=/Volumes/NAS\n").unwrap();
+        Setting::set_on_at(&file, false).unwrap();
+        assert_eq!(read(), Setting { on: false, icloud: true, folders: vec!["/Volumes/NAS".to_string()] });
+        Setting::remember_first_use_at(&file).unwrap();
+        assert!(!read().on, "using search again does not undo the user's choice");
+        Setting::set_on_at(&file, true).unwrap();
+        assert!(read().on && read().icloud);
+        // 설정 창의 찾을 곳: 고친 값만 바뀌고 나머지는 그대로다
+        let s = Setting::update_at(&file, |s| {
+            s.icloud = false;
+            assert!(s.add_folder("/Volumes/USB 메모리/"));
+            assert!(!s.add_folder("/Volumes/NAS") && !s.add_folder("상대 경로") && !s.add_folder(""));
+        })
+        .unwrap();
+        assert_eq!(s, Setting { on: true, icloud: false, folders: vec!["/Volumes/NAS".to_string(), "/Volumes/USB 메모리".to_string()] });
+        assert_eq!(read(), s);
+        let s = Setting::update_at(&file, |s| assert!(s.remove_folder("/Volumes/NAS") && !s.remove_folder("/없음"))).unwrap();
+        assert_eq!((read().on, read().folders), (true, vec!["/Volumes/USB 메모리".to_string()]));
+        assert_eq!(read(), s);
+        std::fs::remove_dir_all(&dir).unwrap();
         let s = Setting { on: true, icloud: true, folders: Vec::new() };
         assert_eq!(Setting::parse(&s.text()), s);
         assert_eq!(Setting::parse("sakadu-search 1\non=1\n"), Setting { on: true, icloud: false, folders: Vec::new() });
+        let denied = ["/Users/hong/Documents".to_string(), "/Users/hong/작업/잠김".to_string()];
+        assert_eq!(asks_access(&denied, &default_scope("/Users/hong", false).1), ["/Users/hong/Documents"]);
+        assert!(asks_access(&denied, &[]).is_empty());
+        assert_eq!(asks_access(&["/t/\u{110C}\u{1161}\u{11B7}".to_string()], &["/t/잠".to_string()]).len(), 1);
         let (roots, protected) = default_scope("/Users/hong", false);
         assert_eq!(roots, ["/Users/hong", "/Applications", "/System/Applications"]);
         assert_eq!(protected, ["/Users/hong/Desktop", "/Users/hong/Documents", "/Users/hong/Downloads"]);
@@ -1047,6 +1337,13 @@ mod tests {
         assert_eq!(old, Setting { on: true, icloud: true, folders: Vec::new() });
         let twice = Setting::parse("sakadu-search 1\nfolder=/Volumes/A\nfolder=/Volumes/A\nfolder=상대 경로\n");
         assert_eq!(twice.folders, ["/Volumes/A"]);
+        // 앱의 색인 설정: 처음 정한 범위에 더한 폴더를 한 번씩 더한다. 범위를 정해 주면 그것만 (접근을 묻는 폴더 없이)
+        let s = Setting { on: true, icloud: false, folders: vec!["/Volumes/NAS/사진".to_string(), "/Applications".to_string()] };
+        let opts = app_options("/Users/hong", &s, None);
+        assert_eq!(opts.roots, ["/Users/hong", "/Applications", "/System/Applications", "/Volumes/NAS/사진"]);
+        assert_eq!((opts.protected.len(), opts.watch, opts.rescan_every), (3, true, Some(RESCAN_EVERY)));
+        let opts = app_options("/Users/hong", &s, Some(vec!["/tmp/시험".to_string()]));
+        assert_eq!((opts.roots, opts.protected), (vec!["/tmp/시험".to_string(), "/Volumes/NAS/사진".to_string(), "/Applications".to_string()], Vec::<String>::new()));
     }
 
     /// 더한 폴더는 그 자체가 다른 디스크가 붙은 자리여도 훑는다 (다른 맨 위 폴더 안에 붙어 있어도 막지 않는다).

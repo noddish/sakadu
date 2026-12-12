@@ -107,7 +107,7 @@ cargo test
 - 코드: `app.rs`(레이아웃·입력·그리기)와 `app/`(패널·검색·미리 보기·명령 메뉴·시작 화면·설정), `index.rs`·`service.rs`(검색 인덱스·서비스), `shell.rs`(셸 메뉴·파일 작업), `archive.rs`(압축 파일 안 읽기), `thumbs.rs`·`page.rs`(미리 보기 그림·html 화면 찍기), `listing.rs`(폴더 읽기)
 - Office 도우미: `office/`는 본체와 따로 된 작업 공간이에요(`cd office; cargo build --release`). 만든 `sakadu-office.exe`를 `sakadu.exe` 옆에 두면 훑어보기가 워드·파워포인트·엑셀 문서를 [Craft](https://github.com/storytold/wordcraft)(wordcraft·deckcraft·gridcraft, MIT OR Apache-2.0)로 직접 그려요(`src/office.rs`가 표준 입출력으로 주고받아요). 없으면 Windows 미리 보기 처리기로 보여요. 릴리스 묶음의 라이선스 고지 `sakadu-office-notices.txt`는 `office/notices.ps1`이 만들어요.
 - 공통 코드: `src/lib.rs`에 묶인 모듈(칸·탭 상태, 저장 형식, 이름 검색과 검색어 규칙, 자연 정렬)은 Windows API 없이도 빌드돼요. macOS 버전을 준비하려고 CI가 macOS에서 `cargo test --lib`로 확인해요.
-- 맥 시제품: `src/mac/` (`cargo build --features mac-app --bin sakadu-mac`). 맥 검색은 자체 색인(`src/mac/search.rs`)이에요: 켜면 홈 폴더와 응용 프로그램 폴더의 이름을 훑어 메모리에만 두고, 맥의 변경 기록(FSEvents)으로 최신으로 둬요.
+- 맥 시제품: `src/mac/` (`cargo build --features mac-app --bin sakadu-mac`). 맥 검색은 자체 색인(공용 코드 `src/search.rs`, 새 맥 앱 `mac-app/`도 함께 써요)이에요: 켜면 홈 폴더와 응용 프로그램 폴더의 이름을 훑어 메모리에만 두고, 맥의 변경 기록(FSEvents)으로 최신으로 둬요.
 
 기여는 환영해요. 큰 변경은 이슈로 먼저 이야기해 주세요.
 

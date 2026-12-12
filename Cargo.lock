@@ -256,6 +256,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakadu-bridge"
+version = "0.13.0"
+dependencies = [
+ "sakadu",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"

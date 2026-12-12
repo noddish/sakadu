@@ -1,0 +1,15 @@
+[package]
+name = "sakadu-bridge"
+version = "0.13.0"
+edition = "2024"
+description = "사카두 맥 앱(Swift 화면)과 Rust 공용 코드(sakadu) 사이의 얇은 C 연결부"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Swift 앱에 붙는 정적 라이브러리(libsakadu_bridge.a). 머리 파일은 mac-app/Sources/SakaduBridge/include/sakadu_bridge.h
+[lib]
+name = "sakadu_bridge"
+crate-type = ["staticlib"]
+
+[dependencies]
+sakadu = { path = "../.." }

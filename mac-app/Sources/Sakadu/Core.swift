@@ -1,0 +1,857 @@
+import Foundation
+import ImageIO
+import SakaduBridge
+
+/// Rust 공용 코드(sakadu)를 부르는 곳. C 연결부(sakadu_bridge.h)는 여기서만 쓴다.
+
+/// 정렬 기준 (pane::OrderKey와 같은 번호). 만든 날짜는 열 머리글에 없고 메뉴로만 고른다: 고르면 날짜 열이 만든 날짜를 보인다
+nonisolated enum SortKey: UInt8, CaseIterable {
+    case name = 0, modified = 1, kind = 2, size = 3, created = 4
+
+    /// 열 머리글에서 이 기준을 나타내는 자리 (pane::OrderKey::column)
+    var column: SortKey { self == .created ? .modified : self }
+    /// 정렬 기준 메뉴에 보이는 이름과 차례 (만든 날짜는 수정한 날짜 바로 아래)
+    static let menu: [(String, SortKey)] = [("이름", .name), ("수정한 날짜", .modified), ("만든 날짜", .created), ("크기", .size), ("종류", .kind)]
+    /// 처음 고를 때의 방향: 날짜·크기는 큰 값부터 (pane::OrderKey::starts_desc)
+    var startsDesc: Bool { self == .modified || self == .size || self == .created }
+}
+
+/// 분류 방법 (group::GroupKey와 같은 번호)
+nonisolated enum GroupKey: UInt8, CaseIterable {
+    case none = 0, name = 1, modified = 2, kind = 3, size = 4, created = 5
+
+    /// 분류 방법 메뉴에 보이는 이름과 차례 (정렬 기준 메뉴와 같은 말, 맨 앞에 없음)
+    static let menu: [(String, GroupKey)] = [("없음", .none), ("이름", .name), ("수정한 날짜", .modified), ("만든 날짜", .created), ("크기", .size), ("종류", .kind)]
+}
+
+/// 목록의 순서 (pane::Arrange): 정렬 기준과 방향, 분류 방법. 순서의 규칙은 공용 코드(pane::order)에 있다
+nonisolated struct SortOrder: Equatable, Sendable {
+    var key: SortKey = .name
+    var desc = false
+    var group: GroupKey = .none
+
+    /// 세션 파일의 정렬 값 (pane::Arrange::code): 아래 네 비트는 정렬 기준, 위 네 비트는 분류 방법
+    var code: UInt8 { key.rawValue | group.rawValue << 4 }
+
+    init(key: SortKey = .name, desc: Bool = false, group: GroupKey = .none) {
+        (self.key, self.desc, self.group) = (key, desc, group)
+    }
+
+    /// 모르는 값은 이름순, 분류 없음 (pane::Arrange::from_code)
+    init(code: UInt8, desc: Bool) {
+        self.init(key: SortKey(rawValue: code & 15) ?? .name, desc: desc, group: GroupKey(rawValue: code >> 4) ?? .none)
+    }
+}
+
+/// 분류 묶음 하나: 목록에서 start부터 count개, 머리글 (group::Section)
+nonisolated struct ListSection: Equatable, Sendable {
+    let start: Int
+    let count: Int
+    let label: String
+}
+
+/// 폴더 항목 하나 (보일 때 그 자리에서 만든다)
+nonisolated struct FileItem {
+    let name: String
+    let path: String
+    let size: UInt64
+    let modified: Date?
+    /// 만든 때. 모르면 nil (압축 파일 안)
+    var created: Date? = nil
+    /// 이 폴더에서 맨 위에 고정한 항목
+    var isTop = false
+    let isDir: Bool
+    let isHidden: Bool
+    /// 파일 번호 (inode). 파일 작업이 실행 직전에 그 항목인지 다시 본다. 모르면 0
+    let fileID: UInt64
+
+    var ext: String { (name as NSString).pathExtension.lowercased() }
+    /// 폴더처럼 생겼지만 파일 하나로 다루는 것 (.app 등). 확장자로만 판단한다 (디스크에 묻지 않는다)
+    var isPackage: Bool { isDir && Kinds.isPackageExt(ext) }
+    /// 안으로 들어가는 폴더
+    var isFolder: Bool { isDir && !isPackage }
+    var url: URL { URL(fileURLWithPath: path, isDirectory: isDir) }
+}
+
+nonisolated struct CoreError: Error, Sendable {
+    let message: String
+}
+
+/// 한 폴더를 읽은 결과. 항목은 Rust 메모리에 있고, 여기서는 빌려 읽기만 한다.
+/// 만든 뒤에는 메인 줄에서만 다룬다 (다시 정렬은 메인 줄에서).
+nonisolated final class Listing: @unchecked Sendable {
+    let path: String
+    /// 압축 파일 안을 읽었으면 그 압축 파일 (안은 읽기만 한다)
+    let archive: String?
+    private let raw: OpaquePointer
+    private var base: UnsafePointer<SakaduEntry>?
+    private(set) var count = 0
+    /// 분류 묶음 (분류를 끄면 비어 있다). 고정한 항목들은 '고정됨' 한 묶음
+    private(set) var sections: [ListSection] = []
+
+    private init(raw: OpaquePointer, path: String, archive: String?) {
+        self.raw = raw
+        self.path = path
+        self.archive = archive
+        borrow()
+    }
+
+    /// 늘어놓은 뒤에 항목 배열과 묶음을 다시 빌린다
+    private func borrow() {
+        base = sakadu_listing_entries(raw)
+        count = sakadu_listing_count(raw)
+        sections = (0..<sakadu_listing_section_count(raw)).compactMap { i in
+            var (start, len) = (0, 0)
+            guard let label = sakadu_listing_section(raw, i, &start, &len) else { return nil }
+            return ListSection(start: start, count: len, label: String(cString: label))
+        }
+    }
+
+    deinit { sakadu_listing_free(raw) }
+
+    /// 폴더를 읽는다 (압축 파일 자체나 그 안이면 압축 파일 안). 네트워크 폴더면 오래 걸릴 수 있어 메인 줄이 아닌 곳에서 부른다
+    static func load(path: String, showHidden: Bool, sort: SortOrder) -> Result<Listing, CoreError> {
+        var err: UnsafeMutablePointer<CChar>?
+        guard let raw = sakadu_list_dir(path, showHidden, sort.code, sort.desc, &err) else {
+            let msg = err.map { String(cString: $0) } ?? "폴더를 읽지 못했어요"
+            sakadu_string_free(err)
+            return .failure(CoreError(message: msg))
+        }
+        return .success(Listing(raw: raw, path: path, archive: Archive.of(path)))
+    }
+
+    func resort(_ sort: SortOrder) {
+        sakadu_listing_sort(raw, sort.code, sort.desc)
+        borrow()
+    }
+
+    /// 걸러 보기: 이름에 text가 든 것만 남긴다 (빈 글자면 푼다). 규칙은 공용 코드 (대소문자·풀린 한글을 가리지 않는다)
+    func filter(_ text: String, _ sort: SortOrder) {
+        sakadu_listing_filter(raw, text, sort.code, sort.desc)
+        borrow()
+    }
+
+    /// 거르기 전의 항목 수
+    var total: Int { sakadu_listing_total(raw) }
+
+    /// 이 폴더의 '맨 위에 고정'을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다)
+    func retop(_ sort: SortOrder) {
+        sakadu_listing_retop(raw, sort.code, sort.desc)
+        borrow()
+    }
+
+    /// 이 폴더에서 names를 맨 위에 고정하거나 푼다 (바로 저장한다). 바뀌었는지, 알릴 말, 하지 못했는지.
+    /// 목록은 그대로다: 바뀌었으면 이 폴더를 보이는 목록마다 retop을 부른다
+    func setTops(_ names: [String], on: Bool) -> (changed: Bool, note: String?, failed: Bool) {
+        let copies = names.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        var note: UnsafeMutablePointer<CChar>?
+        var failed = false
+        let changed = sakadu_tops_change(raw, &ptrs, ptrs.count, on, &note, &failed)
+        defer { sakadu_string_free(note) }
+        return (changed, note.map { String(cString: $0) }, failed)
+    }
+
+    func name(at i: Int) -> String {
+        guard let base, i >= 0, i < count else { return "" }
+        return String(cString: base[i].name)
+    }
+
+    subscript(i: Int) -> FileItem {
+        let e = base![i]
+        let name = String(cString: e.name)
+        let dir = e.flags & SAKADU_ENTRY_DIR != 0
+        return FileItem(
+            name: name,
+            path: (path as NSString).appendingPathComponent(name),
+            size: e.size,
+            modified: e.modified == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.modified)),
+            created: e.created == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.created)),
+            isTop: e.flags & SAKADU_ENTRY_TOP != 0,
+            isDir: dir,
+            isHidden: e.flags & SAKADU_ENTRY_HIDDEN != 0,
+            fileID: e.file_id
+        )
+    }
+
+    /// 이름으로 줄 번호 찾기 (선택 되살리기)
+    func index(of name: String) -> Int? {
+        (0..<count).first { self.name(at: $0) == name }
+    }
+}
+
+/// 압축 파일 (Rust: sakadu::archive_mac). 안은 폴더처럼 읽고, 파일을 열거나 복사하려면 임시 폴더에 꺼낸다
+nonisolated enum Archive {
+    /// 압축 파일 안의 알림 (공용 코드의 말)
+    static var readOnly: String { String(cString: sakadu_archive_note(0)) }
+    static var extracting: String { String(cString: sakadu_archive_note(1)) }
+    static var noLook: String { String(cString: sakadu_archive_note(2)) }
+
+    /// 경로가 압축 파일 자체나 그 안이면 그 압축 파일
+    static func of(_ path: String) -> String? {
+        guard let s = sakadu_archive_of(path) else { return nil }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
+    }
+
+    /// 열 때 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서 부른다
+    static func enterable(_ path: String) -> Bool { sakadu_archive_enterable(path) }
+
+    /// 압축 파일 안의 항목들(전체 경로)을 새 임시 폴더에 꺼낸다. 꺼낸 경로들 (같은 차례). 오래 걸릴 수 있다: 뒷줄에서 부른다
+    static func extract(_ archive: String, paths: [String]) -> Result<[String], CoreError> {
+        let copies = paths.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        var err: UnsafeMutablePointer<CChar>?
+        let rows = ptrs.withUnsafeMutableBufferPointer { sakadu_archive_extract(archive, UnsafePointer($0.baseAddress), $0.count, &err) }
+        guard let rows else {
+            let msg = err.map { String(cString: $0) } ?? "압축 파일에서 꺼내지 못했어요"
+            sakadu_string_free(err)
+            return .failure(CoreError(message: msg))
+        }
+        defer { sakadu_rows_free(rows) }
+        let n = sakadu_rows_count(rows)
+        guard n > 0, let items = sakadu_rows_items(rows) else { return .success([]) }
+        return .success((0..<n).map { String(cString: items[$0].path) })
+    }
+}
+
+/// 사이드바 한 줄 (즐겨찾기, 고정한 곳)
+struct SideItem: Equatable {
+    var name: String
+    var path: String
+    var isDir: Bool
+    var isGroup = false
+    var collapsed = false
+}
+
+struct WorkspaceInfo {
+    var name: String
+    var color: String
+    var pins: [SideItem]
+    /// 고른 아이콘 (설정 폴더에 넣어 둔 PNG 사본의 경로). nil이면 기본 그림
+    var icon: String? = nil
+    /// 고른 기본 아이콘의 이름 (공용 코드의 목록에 있는 것). nil이면 고르지 않았다
+    var builtin: String? = nil
+}
+
+/// 고를 수 있는 기본 아이콘 하나 (Windows와 같은 목록): 파일에 적는 이름, 보이는 이름, 여기서 새 묶음이 시작하는지
+struct BuiltinIcon: Equatable {
+    var id: String
+    var name: String
+    var groupStart: Bool
+}
+
+/// 칸 하나의 저장된 모습: 탭 경로들과 지금 탭, 정렬, 보기 단계 (저장 형식은 칸마다 하나씩이라 지금 탭의 것을 적는다)
+struct PaneScreen: Equatable {
+    var tabs: [String]
+    var active: Int
+    var sort = SortOrder()
+    var stop: ViewStop = .list
+    /// 목록 보기의 열 너비. nil이면 고친 적이 없다 (기본 너비)
+    var cols: ColWidths? = nil
+}
+
+/// 목록 보기의 열 너비 (이름 열은 남는 자리를 모두 쓴다)
+struct ColWidths: Equatable {
+    var date = Tok.dateColW
+    var kind = Tok.kindColW
+    var size = Tok.sizeColW
+
+    /// 이름 열에 이만큼은 남아야 한다: 종류 열까지 보일 때(시안: 기본 너비에서 칸이 560보다 좁으면 종류를 숨긴다)와 그보다 줄였을 때
+    static let nameWide: CGFloat = 212
+    static let nameNarrow: CGFloat = 160
+
+    /// 좁은 칸에서 숨길 열: 이름 열에 남는 너비가 모자라면 종류 → 크기 → 날짜 차례로 숨긴다
+    func hidden(avail: CGFloat) -> Set<String> {
+        if avail - (date + size + kind) >= Self.nameWide { return [] }
+        if avail - (date + size) >= Self.nameNarrow { return ["kind"] }
+        if avail - date >= Self.nameNarrow { return ["kind", "size"] }
+        return ["kind", "size", "date"]
+    }
+}
+
+/// 작업 공간이 따라가는 화면: 화면 나누기, 지금 칸, 숨김 항목 보기, 칸들 (접어 둔 칸도 든다)
+struct ScreenState: Equatable {
+    var layout: PaneLayout
+    var active: Int
+    var showHidden: Bool
+    var panes: [PaneScreen]
+    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). nil이면 있던 자리를 둔다
+    var split: SplitSpot? = nil
+}
+
+/// 칸 사이 나눔 자리 (세션 형식의 split과 같은 두 비율)
+struct SplitSpot: Equatable {
+    var x: CGFloat
+    var y: CGFloat
+
+    /// 칸이 같은 크기일 때의 자리
+    static func even(_ layout: PaneLayout) -> SplitSpot { layout == .three ? SplitSpot(x: 1.0 / 3, y: 2.0 / 3) : SplitSpot(x: 0.5, y: 0.5) }
+    /// 끌 수 있는 범위 (공용 코드의 SPLIT_RANGE와 같다)
+    static let range: ClosedRange<CGFloat> = 0.15...0.85
+
+    /// 반 픽셀쯤의 차이는 같은 자리로 본다 (창 크기에 따라 줄이 픽셀에 맞춰진다)
+    static func == (a: SplitSpot, b: SplitSpot) -> Bool { abs(a.x - b.x) < 0.004 && abs(a.y - b.y) < 0.004 }
+}
+
+/// 작업 공간 목록 (workspaces.txt + session.txt). 앱이 켜 있는 동안 하나를 들고, 화면이 바뀌면 지금 공간에 적어 저장한다.
+/// 규칙(이름, 색, 어느 화면으로 여는지)은 Rust 공용 코드가 정한다
+final class WorkspaceStore {
+    // 메인 줄에서만 쓴다. 푸는 것(deinit)만 줄을 가리지 않는다
+    private nonisolated(unsafe) let raw: OpaquePointer?
+
+    init() { raw = sakadu_workspaces_load() }
+
+    deinit { sakadu_workspaces_free(raw) }
+
+    /// 확인용: 설정 폴더를 임시 폴더로 돌린다 (자체 시험이 사용자의 설정 파일을 읽거나 쓰지 않게)
+    static func useTestingFolder(_ dir: String) { sakadu_config_dir_testing(dir) }
+
+    var count: Int { sakadu_workspaces_count(raw) }
+
+    /// 지금 공간 번호 (하나도 없으면 0)
+    var current: Int { max(0, Int(sakadu_workspaces_current(raw))) }
+
+    var list: [WorkspaceInfo] {
+        (0..<count).map { i in
+            var pins: [SideItem] = []
+            if let r = sakadu_workspace_pins(raw, i) {
+                pins = Core.rows(r)
+                sakadu_rows_free(r)
+            }
+            return WorkspaceInfo(name: sakadu_workspace_name(raw, i).map { String(cString: $0) } ?? "",
+                                 color: sakadu_workspace_color(raw, i).map { String(cString: $0) } ?? "", pins: pins, icon: icon(i), builtin: builtinIcon(i))
+        }
+    }
+
+    /// i번 공간에 적힌 화면 (없는 번호거나 칸이 하나도 적히지 않았으면 nil)
+    func screen(_ i: Int) -> ScreenState? {
+        guard i >= 0, i < count else { return nil }
+        var panes: [PaneScreen] = []
+        for p in 0..<sakadu_workspace_pane_count(raw, i) {
+            var active = 0, key: UInt8 = 0, desc = false, view: UInt8 = 0
+            guard let r = sakadu_workspace_pane(raw, i, p, &active, &key, &desc, &view) else { continue }
+            let tabs = Core.rows(r).map(\.path)
+            sakadu_rows_free(r)
+            // 열 너비: 고친 적이 있을 때만 (날짜의 0은 Windows의 '알아서': 맥의 기본 너비로)
+            var c = [Float](repeating: 0, count: 3)
+            let cols = sakadu_workspace_pane_cols(raw, i, p, &c) ? ColWidths(date: c[0] > 0 ? CGFloat(c[0]) : Tok.dateColW, kind: CGFloat(c[1]), size: CGFloat(c[2])) : nil
+            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(code: key, desc: desc), stop: ViewStop(saved: view), cols: cols))
+        }
+        guard !panes.isEmpty else { return nil }
+        var x: Float = 0.5, y: Float = 0.5
+        let split = sakadu_workspace_split(raw, i, &x, &y) ? SplitSpot(x: CGFloat(x), y: CGFloat(y)) : nil
+        return ScreenState(layout: PaneLayout(saved: sakadu_workspace_layout(raw, i)), active: sakadu_workspace_active_pane(raw, i),
+                           showHidden: sakadu_workspace_hidden(raw, i), panes: panes, split: split)
+    }
+
+    /// 지금 공간에 지금 화면을 적는다 (파일에는 쓰지 않는다). 공간이 하나도 없으면 '기본'이 생긴다
+    func follow(_ s: ScreenState) {
+        guard let screen = sakadu_screen_new(s.layout.saved, s.active, s.showHidden) else { return }
+        defer { sakadu_screen_free(screen) }
+        for p in s.panes {
+            let c = p.tabs.map { strdup($0) }
+            defer { c.forEach { free($0) } }
+            var ptrs = c.map { UnsafePointer<CChar>($0) }
+            sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.code, p.sort.desc, p.stop.saved)
+            // 날짜 너비 140은 형식에서 '알아서'라는 뜻이라, 꼭 그 값이면 1을 뺀다 (고친 너비가 기본으로 돌아가지 않게)
+            if let c = p.cols { sakadu_screen_cols(screen, Float(c.date.rounded() == 140 ? 139 : c.date), Float(c.kind), Float(c.size)) }
+        }
+        if let split = s.split { sakadu_screen_split(screen, Float(split.x), Float(split.y)) }
+        sakadu_workspaces_follow(raw, screen)
+    }
+
+    /// i번 공간의 고른 아이콘 (넣어 둔 PNG 사본의 경로). 없으면 nil
+    func icon(_ i: Int) -> String? {
+        guard i >= 0, let c = sakadu_workspace_icon(raw, i) else { return nil }
+        defer { sakadu_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// i번 공간의 아이콘을 그 PNG 파일로 바꾼다 (사본을 설정 폴더에 넣는다). 넣지 못했으면 알릴 말
+    func setIcon(_ i: Int, from path: String) -> String? {
+        guard i >= 0 else { return "아이콘을 바꾸지 못했어요." }
+        var err: UnsafeMutablePointer<CChar>?
+        // 그림이 실제로 풀리는지는 맥의 그림 풀기로 본다
+        let ok = sakadu_workspaces_set_icon(raw, i, path, { p in
+            guard let p, let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: String(cString: p)) as CFURL, nil) else { return false }
+            return CGImageSourceCreateImageAtIndex(src, 0, nil) != nil
+        }, &err)
+        defer { sakadu_string_free(err) }
+        return ok ? nil : err.map { String(cString: $0) } ?? "아이콘을 바꾸지 못했어요."
+    }
+
+    /// i번 공간을 기본 그림으로 되돌린다. 바뀌었으면 true
+    func resetIcon(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_reset_icon(raw, i) }
+
+    /// i번 공간이 고른 기본 아이콘의 이름 (고르지 않았으면 nil)
+    func builtinIcon(_ i: Int) -> String? {
+        guard i >= 0, let c = sakadu_workspace_builtin_icon(raw, i) else { return nil }
+        defer { sakadu_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// i번 공간의 아이콘을 기본 아이콘으로 바꾼다. 바꿨으면 true (모르는 이름이거나 이미 그 아이콘이면 false)
+    func setBuiltinIcon(_ i: Int, _ id: String) -> Bool { i >= 0 && sakadu_workspaces_set_builtin_icon(raw, i, id) }
+
+    /// 고를 수 있는 기본 아이콘들 (공용 코드가 정한 차례)
+    static let builtinIcons: [BuiltinIcon] = {
+        var all: [BuiltinIcon] = []
+        while true {
+            var name: UnsafeMutablePointer<CChar>?
+            var start = false
+            guard let id = sakadu_builtin_icon(all.count, &name, &start) else { break }
+            all.append(BuiltinIcon(id: String(cString: id), name: name.map { String(cString: $0) } ?? "", groupStart: start))
+            sakadu_string_free(id)
+            sakadu_string_free(name)
+        }
+        return all
+    }()
+
+    /// 고를 수 있는 색 이름들 (공용 코드가 정한 순서)
+    static var colorChoices: [String] {
+        (0...).lazy.map { sakadu_workspace_color_choice($0) }.prefix { $0 != nil }.map { String(cString: $0!) }
+    }
+
+    /// i번 공간의 색을 고른다 (빈 글자면 강조 색을 따른다). 바꿨으면 true
+    func setColor(_ i: Int, to color: String) -> Bool { i >= 0 && sakadu_workspaces_set_color(raw, i, color) }
+
+    /// 공간 from을 자리 to로 옮긴다 (to는 옮긴 뒤의 자리). 옮겼으면 true
+    func move(_ from: Int, to: Int) -> Bool { from >= 0 && to >= 0 && sakadu_workspaces_move(raw, from, to) }
+
+    /// i번 공간으로 바꾼다 (지금 화면은 먼저 follow로 적어 둔다). 바꿨으면 true
+    func switchTo(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_switch(raw, i) }
+
+    /// 지금 화면으로 새 공간을 만들어 그리로 옮긴다. 그 공간의 번호
+    @discardableResult
+    func add(title: String) -> Int { Int(sakadu_workspaces_add(raw, title)) }
+
+    /// 지금 공간의 고정을 켜고 끈다: 모두 이미 고정돼 있으면 풀고, 아니면 고정한다. 고정했으면 true, 풀었으면 false, 한 일이 없으면 nil
+    func togglePins(_ items: [(path: String, isDir: Bool)]) -> Bool? {
+        let c = items.map { strdup($0.path) }
+        defer { c.forEach { free($0) } }
+        var ptrs = c.map { UnsafePointer<CChar>($0) }
+        var dirs = items.map(\.isDir)
+        let r = sakadu_workspaces_toggle_pins(raw, &ptrs, &dirs, items.count)
+        return r < 0 ? nil : r == 1
+    }
+
+    /// 사이드바 설정 (세션 파일의 것, Windows와 같은 값). 저장할 때 세션 파일에 적힌다
+    enum Side: UInt32 {
+        /// 폴더 줄을 누르면 새 탭에서 연다 (끄면 지금 탭)
+        case newTab = 0
+        /// 그 폴더가 이미 열려 있으면 새로 열지 않고 그 탭으로 간다
+        case reuseTab = 1
+        /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다
+        case commonFirst = 2
+        /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다 (세션의 autopreview)
+        case card = 3
+    }
+    /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
+    enum Look: UInt32 {
+        case theme = 0
+        case dates = 1
+    }
+    func look(_ which: Look) -> Int { Int(sakadu_workspaces_look(raw, which.rawValue)) }
+    /// 바뀌었으면 true
+    @discardableResult
+    func setLook(_ which: Look, _ value: Int) -> Bool { sakadu_workspaces_set_look(raw, which.rawValue, UInt32(max(0, value))) }
+
+    func side(_ which: Side) -> Bool { sakadu_workspaces_side(raw, which.rawValue) }
+    /// 바뀌었으면 true
+    @discardableResult
+    func setSide(_ which: Side, _ on: Bool) -> Bool { sakadu_workspaces_set_side(raw, which.rawValue, on) }
+
+    /// 다녀간 폴더를 최근 위치 맨 앞에 둔다 (같은 폴더는 한 번만, 20개까지. 저장할 때 세션 파일에 적힌다)
+    @discardableResult
+    func noteRecent(_ path: String) -> Bool { sakadu_workspaces_note_recent(raw, path) }
+    func forgetRecent(_ path: String) { sakadu_workspaces_forget_recent(raw, path) }
+    /// 최근 위치들 (최근 것이 앞)
+    var recent: [String] {
+        guard let r = sakadu_workspaces_recent(raw) else { return [] }
+        defer { sakadu_rows_free(r) }
+        return Core.rows(r).map(\.path)
+    }
+
+    /// 지금 공간에 그 경로가 고정돼 있는지
+    func isPinned(_ path: String) -> Bool { sakadu_workspaces_pinned(raw, path) }
+    /// 지금 공간의 고정한 줄에 이름을 붙인다 (빈 이름이면 경로의 끝 이름) / gap번째 틈에 끌어 놓는다 (틈은 끄는 줄도 센 번호). 바뀌었으면 true
+    func namePin(_ path: String, _ name: String) -> Bool { sakadu_workspaces_name_pin(raw, path, name) }
+    func dropPin(_ path: String, gap: Int) -> Bool { sakadu_workspaces_drop_pin(raw, path, max(0, gap)) }
+
+    /// i번 공간의 이름을 고친다 (비었거나 그대로면 두고, 겹치면 번호가 붙는다). 고쳤으면 true
+    func rename(_ i: Int, to name: String) -> Bool { i >= 0 && sakadu_workspaces_rename(raw, i, name) }
+
+    /// i번 공간을 지운다 (마지막 하나는 지우지 않는다). 지웠으면 true
+    @discardableResult
+    func remove(_ i: Int) -> Bool { i >= 0 && sakadu_workspaces_remove(raw, i) }
+
+    /// 파일에 저장한다. 못 했으면 그 까닭
+    func save() -> String? {
+        var err: UnsafeMutablePointer<CChar>?
+        if sakadu_workspaces_save(raw, &err) { return nil }
+        defer { sakadu_string_free(err) }
+        return err.map { String(cString: $0) } ?? "저장하지 못했어요"
+    }
+}
+
+enum Core {
+    static var version: String { String(cString: sakadu_core_version()) }
+
+    /// 즐겨찾기 (어느 공간에서나 보이는 것). 파일이 아직 없으면 nil (사이드바가 맥의 기본 폴더들을 보인다)
+    static func favorites() -> [SideItem]? {
+        guard sakadu_favorites_exist(), let r = sakadu_favorites_load() else { return nil }
+        defer { sakadu_rows_free(r) }
+        return rows(r)
+    }
+
+    /// 즐겨찾기에 넣고 저장한다 (이미 있는 것은 그대로). 새로 넣은 개수, 저장하지 못했으면 그 까닭
+    static func addFavorites(_ items: [(path: String, isDir: Bool)]) -> Result<Int, CoreError> {
+        let c = items.map { strdup($0.path) }
+        defer { c.forEach { free($0) } }
+        var ptrs = c.map { UnsafePointer<CChar>($0) }
+        var dirs = items.map(\.isDir)
+        var err: UnsafeMutablePointer<CChar>?
+        let n = sakadu_favorites_add(&ptrs, &dirs, items.count, &err)
+        defer { sakadu_string_free(err) }
+        return n >= 0 ? .success(n) : .failure(CoreError(message: err.map { String(cString: $0) } ?? "저장하지 못했어요"))
+    }
+
+    /// 즐겨찾기를 고치고 저장하는 연결부 함수를 부른다. 바뀌었으면 true, 저장하지 못했으면 그 까닭
+    private static func favoriteChange(_ call: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Bool) -> Result<Bool, CoreError> {
+        var err: UnsafeMutablePointer<CChar>?
+        let done = call(&err)
+        defer { sakadu_string_free(err) }
+        return err.map { .failure(CoreError(message: String(cString: $0))) } ?? .success(done)
+    }
+
+    /// 그 경로의 즐겨찾기에 표시 이름을 붙인다 (빈 이름이면 원래 이름으로)
+    static func nameFavorite(_ path: String, _ name: String) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_name(path, name, $0) } }
+    /// 그 경로의 즐겨찾기를 그룹 group(nil이면 그룹 없음)의 index번째 자리로 옮긴다 (index는 그 항목을 빼낸 뒤의 자리)
+    static func moveFavorite(_ path: String, group: Int?, index: Int) -> Result<Bool, CoreError> {
+        favoriteChange { sakadu_favorites_move(path, group ?? -1, max(0, index), $0) }
+    }
+    /// 그 경로의 즐겨찾기를 보이는 줄들 사이 gap번째 틈에 끌어 놓는다 (틈은 끄는 줄도 센 번호)
+    static func dropFavorite(_ path: String, gap: Int) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_drop(path, max(0, gap), $0) } }
+    static func dropFavoriteGroup(_ g: Int, gap: Int) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_drop(g, max(0, gap), $0) } }
+    /// 새 그룹을 맨 끝에 만든다 ('새 그룹'). 그 그룹의 번호
+    static func addFavoriteGroup() -> Result<Int, CoreError> {
+        var at = -1
+        return favoriteChange { at = sakadu_favorites_group_add($0); return at >= 0 }.map { _ in at }
+    }
+    static func nameFavoriteGroup(_ g: Int, _ name: String) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_name(g, name, $0) } }
+    static func collapseFavoriteGroup(_ g: Int, _ collapsed: Bool) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_collapse(g, collapsed, $0) } }
+    /// 그룹 from을 자리 to로 (to는 옮긴 뒤의 자리)
+    static func moveFavoriteGroup(_ from: Int, to: Int) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_move(from, max(0, to), $0) } }
+    /// 그룹을 없앤다: keepItems면 안의 것은 그룹 없는 자리로 옮기고(그룹 풀기), 아니면 함께 지운다
+    static func removeFavoriteGroup(_ g: Int, keepItems: Bool) -> Result<Bool, CoreError> { favoriteChange { sakadu_favorites_group_remove(g, keepItems, $0) } }
+
+    /// 즐겨찾기에서 빼고 저장한다. 뺐으면 true
+    static func removeFavorite(_ path: String) -> Result<Bool, CoreError> {
+        var err: UnsafeMutablePointer<CChar>?
+        let done = sakadu_favorites_remove(path, &err)
+        defer { sakadu_string_free(err) }
+        return err == nil ? .success(done) : .failure(CoreError(message: String(cString: err!)))
+    }
+
+    static func rows(_ r: OpaquePointer) -> [SideItem] {
+        let n = sakadu_rows_count(r)
+        guard n > 0, let items = sakadu_rows_items(r) else { return [] }
+        return (0..<n).map { i in
+            let row = items[i]
+            return SideItem(
+                name: String(cString: row.name), path: String(cString: row.path), isDir: row.is_dir,
+                isGroup: row.kind == 1, collapsed: row.collapsed)
+        }
+    }
+}
+
+// ── 명령 메뉴 ──
+
+/// 명령 메뉴의 맞추기 규칙 (Rust: sakadu::ui::commands. Windows판과 같다)
+nonisolated enum CommandMatch {
+    /// 이름이 친 글자에 맞는 정도: 0 앞부분, 1 가운데, 2 초성. 맞지 않으면 nil (친 글자가 비면 0)
+    static func score(_ name: String, typed: String) -> Int? {
+        let s = sakadu_cmd_score(name, typed)
+        return s < 0 ? nil : Int(s)
+    }
+
+    /// 이름에서 친 글자에 맞은 곳 (굵게 보일 곳). 이름은 합친 꼴로 넘긴다. 맞은 곳이 없으면 nil
+    static func span(_ name: String, typed: String) -> NSRange? {
+        var (at, len) = (UInt32(0), UInt32(0))
+        return sakadu_cmd_match(name, typed, &at, &len) ? NSRange(location: Int(at), length: Int(len)) : nil
+    }
+
+    /// 친 글자가 경로처럼 보이는가 (/…, ~, ~/…, smb:// 같은 공유 주소)
+    static func looksLikePath(_ typed: String) -> Bool { sakadu_cmd_looks_like_path(typed) }
+}
+
+// ── 미리 보기 카드 ──
+
+/// 미리 보기 카드의 규칙 (Rust: sakadu::ui::preview_card. Windows판과 같다)
+nonisolated enum CardRule {
+    enum Kind { case image, text, page }
+
+    /// 카드로 볼 수 있는 파일인지: 그림·글은 공용 목록, PDF는 맥이 첫 쪽을 그려 줘서 더한다 (시안의 '쪽')
+    static func kind(ext: String) -> Kind? {
+        if ext.lowercased() == "pdf" { return .page }
+        switch sakadu_card_kind(ext) {
+        case 1: return .image
+        case 2: return .text
+        default: return nil
+        }
+    }
+
+    /// 카드를 놓을 칸과 자리 (위가 0인 좌표). panes는 보이는 칸의 본문 자리, active는 지금 칸. 놓을 곳이 없으면 nil
+    /// large면 크게 보기: 놓인 칸을 채운다 (지금 칸이면 왼쪽의 이름 자리는 남긴다)
+    static func place(panes: [CGRect], active: Int, large: Bool = false) -> (host: Int, frame: CGRect)? {
+        var v: [Float] = []
+        for r in panes { v += [Float(r.minX), Float(r.minY), Float(r.maxX), Float(r.maxY)] }
+        var out = [Float](repeating: 0, count: 4)
+        let host = sakadu_card_place(v, panes.count, active, large, &out)
+        guard host >= 0 else { return nil }
+        return (host, CGRect(x: CGFloat(out[0]), y: CGFloat(out[1]), width: CGFloat(out[2] - out[0]), height: CGFloat(out[3] - out[1])))
+    }
+}
+
+// ── 탭 끌기 ──
+
+/// 한 줄로 늘어선 탭을 끌 때 보일 자리 (Windows와 같은 계산)
+struct StripPlan: Equatable {
+    /// 각 탭의 시작 (이 줄에서 끌어낸 탭은 nil)
+    var targets: [CGFloat?]
+    /// 놓을 자리 (원래 차례의 번호: 그 앞에 넣는다. 끝이면 탭 수)
+    var insert: Int
+    /// 마지막 탭 다음 자리 (새 탭 단추가 놓일 곳)
+    var end: CGFloat
+
+    /// skip: 이 줄에서 끌어낸 탭. drop: 이 줄에 놓으려는 카드의 가운데와 너비
+    static func make(sizes: [CGFloat], origin: CGFloat, gap: CGFloat = 0, skip: Int? = nil, drop: (center: CGFloat, width: CGFloat)? = nil) -> StripPlan {
+        let v = sizes.map { Float($0) }
+        var out = [Float](repeating: 0, count: v.count)
+        var end: Float = 0
+        let insert = sakadu_strip_plan(v, v.count, Float(origin), Float(gap), skip ?? -1, drop != nil, Float(drop?.center ?? 0), Float(drop?.width ?? 0), &out, &end)
+        return StripPlan(targets: out.map { $0.isNaN ? nil : CGFloat($0) }, insert: insert, end: CGFloat(end))
+    }
+}
+
+// ── 이름 검색 ──
+
+/// 찾은 결과 하나
+nonisolated struct SearchHit: Sendable, Equatable {
+    /// 전체 경로 (한글은 합친 꼴. 맥 디스크는 이 경로로도 연다)
+    let path: String
+    let name: String
+    let isDir: Bool
+
+    var parent: String { (path as NSString).deletingLastPathComponent }
+    var isPackage: Bool { isDir && Kinds.isPackageExt((name as NSString).pathExtension.lowercased()) }
+    /// 안으로 들어가는 폴더 (패키지는 파일처럼)
+    var isFolder: Bool { isDir && !isPackage }
+}
+
+/// 한 번 찾은 결과
+nonisolated struct SearchResult: Sendable {
+    let query: String
+    let hits: [SearchHit]
+    /// 맞는 것 전체 수 (hits보다 많을 수 있다)
+    let total: Int
+    let micros: UInt64
+}
+
+/// 결과 거르기 (규칙과 이름은 Rust: sakadu::search): 종류 번호와, 수정한 지 며칠 안인지 (0이면 언제든)
+nonisolated struct SearchFilter: Sendable, Equatable {
+    var kind: UInt32 = 0
+    var days: UInt32 = 0
+    var isNone: Bool { kind == 0 && days == 0 }
+
+    /// 걸러 보는 것을 한 줄로 ("그림 · 7일 안"). 거르지 않으면 빈 글자
+    var label: String {
+        guard let c = sakadu_search_filter_label(kind, days) else { return "" }
+        defer { sakadu_string_free(c) }
+        return String(cString: c)
+    }
+
+    /// 고를 수 있는 종류(번호는 순서대로)와 날짜(날 수, 이름)
+    static let choices: (kinds: [String], days: [(days: UInt32, name: String)]) = {
+        guard let r = sakadu_search_filters() else { return ([], []) }
+        defer { sakadu_rows_free(r) }
+        let n = sakadu_rows_count(r)
+        guard n > 0, let items = sakadu_rows_items(r) else { return ([], []) }
+        var kinds: [String] = [], days: [(UInt32, String)] = []
+        for i in 0..<n {
+            let name = String(cString: items[i].name)
+            if items[i].kind == 0 { kinds.append(name) } else { days.append((UInt32(String(cString: items[i].path)) ?? 0, name)) }
+        }
+        return (kinds, days)
+    }()
+}
+
+nonisolated struct SearchStatus: Sendable {
+    var ready = false
+    var entries = 0
+    var denied = 0
+}
+
+/// 이름 검색 색인 (Rust: sakadu::search). 폴더 이름을 메모리에만 두고, 맥의 변경 기록으로 최신으로 둔다.
+/// 앱에 하나만 둔다. 찾기는 어느 줄에서나 (입력할 때마다 뒷줄에서 찾는다)
+nonisolated final class SearchIndex: @unchecked Sendable {
+    /// 색인이 바뀌었다는 알림을 받을 곳. C 쪽에는 손잡이(포인터)만 넘긴다
+    private final class Notice {
+        let call: @Sendable () -> Void
+        init(_ call: @escaping @Sendable () -> Void) { self.call = call }
+    }
+
+    private let raw: OpaquePointer
+    private let notice: Notice
+    /// 훑는 맨 위 폴더들
+    let roots: [String]
+
+    /// 훑기를 시작한다 (바로 돌아온다). roots가 비면 앱의 범위(홈·응용 프로그램, 설정에서 더한 폴더).
+    /// onChange는 다른 줄에서 불린다 (훑는 동안은 0.25초마다, 그 뒤로는 디스크가 바뀔 때)
+    /// asking은 roots를 줄 때(시험) 그 가운데 맥이 접근을 묻는 폴더로 칠 것
+    init(roots: [String] = [], asking: [String] = [], onChange: @escaping @Sendable () -> Void) {
+        let notice = Notice(onChange)
+        self.notice = notice
+        let ctx = Unmanaged.passUnretained(notice).toOpaque()
+        let changed: SakaduSearchChanged = { ctx in
+            guard let ctx else { return }
+            Unmanaged<Notice>.fromOpaque(ctx).takeUnretainedValue().call()
+        }
+        let copies = roots.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        let asks = asking.map { strdup($0) }
+        defer { asks.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        var askPtrs: [UnsafePointer<CChar>?] = asks.map { UnsafePointer($0) }
+        let handle: OpaquePointer = ptrs.withUnsafeMutableBufferPointer { r in
+            askPtrs.withUnsafeMutableBufferPointer { a in sakadu_search_start(r.baseAddress, r.count, a.baseAddress, a.count, changed, ctx) }
+        }
+        raw = handle
+        self.roots = (0..<sakadu_search_root_count(handle)).compactMap { sakadu_search_root(handle, $0).map { String(cString: $0) } }
+    }
+
+    // 알림을 끊고 멈춘 뒤에 notice를 놓는다 (deinit 본문이 먼저 돈다)
+    deinit { sakadu_search_free(raw) }
+
+    /// 전에 검색을 쓴 적이 있다: 앱이 시작할 때 미리 훑어 둔다
+    static var wanted: Bool { sakadu_search_wanted() }
+
+    /// 검색을 쓰기 시작했다고 적는다 (다음 실행부터 시작할 때 훑는다)
+    static func remember() { sakadu_search_remember() }
+
+    /// 설정 창: 앱을 켤 때 미리 훑을지를 적는다 (search.txt). 적지 못하면 false
+    static func setWanted(_ on: Bool) -> Bool { sakadu_search_set_wanted(on) }
+
+    /// 설정 창의 찾을 곳 (search.txt): iCloud Drive도 찾는가
+    static var icloud: Bool { sakadu_search_icloud() }
+    static func setICloud(_ on: Bool) -> Bool { sakadu_search_set_icloud(on) }
+    /// 더 찾을 폴더들 (외장 디스크·NAS의 폴더 따위)
+    static var folders: [String] {
+        guard let r = sakadu_search_folders() else { return [] }
+        defer { sakadu_rows_free(r) }
+        return paths(r)
+    }
+    /// 넣고 뺀다. 바뀐 것이 없거나 적지 못하면 false
+    static func addFolder(_ path: String) -> Bool { sakadu_search_folder_add(path) }
+    static func removeFolder(_ path: String) -> Bool { sakadu_search_folder_remove(path) }
+
+    /// 줄 묶음의 경로들 (어느 줄에서나)
+    private static func paths(_ r: OpaquePointer) -> [String] {
+        let n = sakadu_rows_count(r)
+        guard n > 0, let items = sakadu_rows_items(r) else { return [] }
+        return (0..<n).map { String(cString: items[$0].path) }
+    }
+
+    /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들 (맥의 설정에서 허용할 수 있다)
+    var denied: [String] {
+        guard let r = sakadu_search_denied(raw) else { return [] }
+        defer { sakadu_rows_free(r) }
+        return Self.paths(r)
+    }
+
+    /// dir이 훑는 범위 안인가 (밖이면 그 폴더로 좁혀 찾아도 나오지 않는다)
+    func covers(_ dir: String) -> Bool { sakadu_search_covers(raw, dir) }
+
+    var status: SearchStatus {
+        let s = sakadu_search_status(raw)
+        return SearchStatus(ready: s.ready, entries: Int(s.entries), denied: Int(s.denied))
+    }
+
+    /// 할 일이 없어질 때까지 기다린다 (시험·창 그림)
+    @discardableResult
+    func settle(ms: UInt64) -> Bool { sakadu_search_settle(raw, ms) }
+
+    /// 이름으로 찾는다 (검색어 규칙은 Windows판과 같다). 위에서부터 limit개
+    /// filter로 종류와 수정한 날짜를 거른다 (날짜는 디스크에서 읽는다)
+    func find(_ text: String, scope: String? = nil, limit: Int = 200, filter: SearchFilter = SearchFilter()) -> SearchResult {
+        guard let f = sakadu_search_find(raw, text, scope, limit, filter.kind, filter.days) else { return SearchResult(query: text, hits: [], total: 0, micros: 0) }
+        defer { sakadu_found_free(f) }
+        let n = sakadu_found_count(f)
+        var hits: [SearchHit] = []
+        if n > 0, let base = sakadu_found_hits(f) {
+            hits.reserveCapacity(n)
+            for i in 0..<n {
+                let h = base[i]
+                let path = String(cString: h.path)
+                let name = String(cString: h.path + Int(h.name_at))
+                hits.append(SearchHit(path: path, name: name, isDir: h.is_dir))
+            }
+        }
+        return SearchResult(query: text, hits: hits, total: Int(sakadu_found_total(f)), micros: sakadu_found_micros(f))
+    }
+
+    /// 이름에서 검색어와 맞은 곳 (굵게 보일 곳)
+    static func marks(query: String, name: String) -> [NSRange] {
+        var out = [UInt32](repeating: 0, count: 16)
+        let n = out.withUnsafeMutableBufferPointer { sakadu_name_marks(query, name, $0.baseAddress, 8) }
+        return (0..<n).map { NSRange(location: Int(out[$0 * 2]), length: Int(out[$0 * 2 + 1])) }
+    }
+}
+
+/// 폴더 감시 (Rust: sakadu::watch). 탭에 열린 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다.
+/// 하위 폴더 안의 일과 파일 내용만 바뀐 것은 오지 않는다. 맞추기·기다리기는 어느 줄에서나
+nonisolated final class FolderWatch: @unchecked Sendable {
+    private final class Notice {
+        let call: @Sendable (String) -> Void
+        init(_ call: @escaping @Sendable (String) -> Void) { self.call = call }
+    }
+
+    private let raw: OpaquePointer
+    private let notice: Notice
+    private var watched: [String] = []
+    private let lock = NSLock()
+
+    /// onChange(폴더)는 다른 줄에서 불린다. 감시를 시작하지 못하면 nil
+    init?(onChange: @escaping @Sendable (String) -> Void) {
+        let notice = Notice(onChange)
+        let ctx = Unmanaged.passUnretained(notice).toOpaque()
+        let changed: SakaduWatchChanged = { ctx, dir in
+            guard let ctx, let dir else { return }
+            Unmanaged<Notice>.fromOpaque(ctx).takeUnretainedValue().call(String(cString: dir))
+        }
+        guard let handle = sakadu_watch_start(changed, ctx) else { return nil }
+        raw = handle
+        self.notice = notice
+    }
+
+    // 알림을 끊고 멈춘 뒤에 notice를 놓는다
+    deinit { sakadu_watch_free(raw) }
+
+    /// 감시할 폴더를 이것으로 맞춘다 (같으면 그대로)
+    func set(_ dirs: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard dirs != watched else { return }
+        watched = dirs
+        let copies = dirs.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        ptrs.withUnsafeMutableBufferPointer { sakadu_watch_set(raw, $0.baseAddress, $0.count) }
+    }
+
+    /// 폴더의 감시가 걸릴 때까지 기다린다 (길어도 ms). 뒷줄에서, 폴더를 읽기 전에 부른다
+    func wait(_ dir: String, ms: UInt64 = 2000) { sakadu_watch_wait(raw, dir, ms) }
+}

@@ -1,7 +1,7 @@
 //! 맥 창: NSApplication 위임, NSWindow, 직접 그리는 NSView, 앱 메뉴, 입력 상자(NSTextField: 경로, 작업 공간 이름, 항목 이름)와
 //! 검색 입력 칸(NSTextField 하나 더: 검색하는 동안 늘 보이고, 칸에서 일하는 동안에도 검색어를 지킨다),
 //! 명령 메뉴(⌘K)의 입력 칸(또 하나: 판이 떠 있는 동안 키보드를 갖는다).
-//! 검색은 자체 색인(search.rs)을 이 쪽이 띄우고, 입력할 때마다 뒷줄에서 찾는다.
+//! 검색은 자체 색인(공용 코드 sakadu::search)을 이 쪽이 띄우고, 입력할 때마다 뒷줄에서 찾는다.
 //! 마우스·스크롤·키를 App으로 넘기고, 폴더 읽기·경로 확인·미리 보기 카드의 그림과 글 읽기·아이콘 보기의 썸네일 읽기는
 //! 뒷줄에서 하고 메인 줄(dispatch)로 돌려받는다. 파일 작업(새 폴더, 이름 바꾸기, 휴지통, 복사, 되돌리기)은 뒷줄 하나가 맡긴 순서대로 하나씩 한다.
 //! 클립보드에는 파일 주소로 담고 읽는다 (Finder와 주고받을 수 있다).
@@ -68,7 +68,7 @@ thread_local! {
     /// 파일 작업을 하는 뒷줄로 가는 길 (처음 맡길 때 그 줄을 만든다)
     static OPS: OnceCell<std::sync::mpsc::Sender<crate::fileops::Op>> = const { OnceCell::new() };
     /// 폴더 감시 (처음 쓸 때 띄운다). 띄우지 못했으면 None: 그때는 창이 다시 앞으로 올 때와 파일 작업 뒤에만 다시 읽는다
-    static WATCH: OnceCell<Option<crate::watch::Watcher>> = const { OnceCell::new() };
+    static WATCH: OnceCell<Option<sakadu::watch::Watcher>> = const { OnceCell::new() };
     /// 사이드바 줄의 움직임 때문에 다음 그림을 부탁해 두었다 (schedule_flow)
     static FLOW_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// 움직이는 gif의 다음 장 때문에 부탁해 둔 그림의 때 (schedule_frame)
@@ -1462,7 +1462,7 @@ fn pump() {
         });
     }
     for r in reqs {
-        let watch = WATCH.with(|cell| cell.get().and_then(|w| w.as_ref()).map(crate::watch::Watcher::handle));
+        let watch = WATCH.with(|cell| cell.get().and_then(|w| w.as_ref()).map(sakadu::watch::Watcher::handle));
         std::thread::spawn(move || {
             // 감시가 걸린 뒤에 읽는다: 감시보다 먼저 읽으면 읽은 뒤부터 감시가 걸리기까지의 변화를 놓친다.
             // 압축 파일 안은 감시하지 않으므로 기다리지 않는다 (압축 파일 안인지는 여기 뒷줄에서 디스크에 묻는다)
@@ -1498,7 +1498,7 @@ fn pump() {
 /// 쌓인 검색은 뒷줄에서 찾아 메인 줄로 돌려받는다
 fn pump_find() {
     if let Some(Some(opts)) = with_app(App::take_index_start) {
-        let index = crate::search::Search::start(opts, || {
+        let index = sakadu::search::Search::start(opts, || {
             DispatchQueue::main().exec_async(|| {
                 with_app(App::index_changed);
                 pump();
@@ -1563,7 +1563,7 @@ fn watch_dirs() {
     let Some(dirs) = with_app(|a| a.take_watch_dirs()).flatten() else { return };
     WATCH.with(|cell| {
         let watcher = cell.get_or_init(|| {
-            crate::watch::Watcher::start(|dir| {
+            sakadu::watch::Watcher::start(|dir| {
                 DispatchQueue::main().exec_async(move || {
                     with_app(|a| a.on_dir_changed(&dir));
                     pump();

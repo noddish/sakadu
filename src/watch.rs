@@ -77,21 +77,21 @@ impl Watcher {
         // SAFETY: 인자가 없는 시스템 호출이다
         let raw = unsafe { libc::kqueue() };
         if raw < 0 {
-            sakadu::diag::log(|| format!("watch: kqueue failed: {}", std::io::Error::last_os_error()));
+            crate::diag::log(|| format!("watch: kqueue failed: {}", std::io::Error::last_os_error()));
             return None;
         }
         // SAFETY: 방금 받은, 다른 곳에서 쓰지 않는 열린 번호다
         let kq = Arc::new(unsafe { OwnedFd::from_raw_fd(raw) });
         // 기다리는 줄을 깨우는 데 쓸 사건
         if !change(&kq, kev(0, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0)) {
-            sakadu::diag::log(|| format!("watch: no wake event: {}", std::io::Error::last_os_error()));
+            crate::diag::log(|| format!("watch: no wake event: {}", std::io::Error::last_os_error()));
             return None;
         }
         let (tx, rx) = channel();
         let (thread_kq, thread_tx) = (kq.clone(), tx.clone());
         let spawned = std::thread::Builder::new().name("watch".to_string()).spawn(move || run(thread_kq, thread_tx, rx, on_change));
         if let Err(e) = spawned {
-            sakadu::diag::log(|| format!("watch: no thread: {e}"));
+            crate::diag::log(|| format!("watch: no thread: {e}"));
             return None;
         }
         Some(Watcher { handle: Handle { kq, tx } })
@@ -174,7 +174,7 @@ impl State {
             }
         });
         if let Err(e) = opener {
-            sakadu::diag::log(|| format!("watch: no opener thread: {e}"));
+            crate::diag::log(|| format!("watch: no opener thread: {e}"));
             if let Some(dir) = self.opening.pop() {
                 self.answer(&dir);
             }
@@ -218,10 +218,10 @@ impl State {
                     if change(&self.kq, kev(file.as_raw_fd() as usize, libc::EVFILT_VNODE, libc::EV_ADD | libc::EV_CLEAR, WATCHED)) {
                         self.open.push((dir.clone(), file));
                     } else {
-                        sakadu::diag::log(|| format!("watch: cannot watch {dir}: {}", std::io::Error::last_os_error()));
+                        crate::diag::log(|| format!("watch: cannot watch {dir}: {}", std::io::Error::last_os_error()));
                     }
                 }
-                Err(e) => sakadu::diag::log(|| format!("watch: cannot open {dir}: {e}")),
+                Err(e) => crate::diag::log(|| format!("watch: cannot open {dir}: {e}")),
             }
         }
         // 감시를 건 다음에 답한다: 기다리던 쪽은 이제 그 폴더를 읽는다
@@ -250,7 +250,7 @@ fn run(kq: Arc<OwnedFd>, tx: Sender<Cmd>, rx: Receiver<Cmd>, on_change: impl Fn(
             if e.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
-            sakadu::diag::log(|| format!("watch: waiting failed: {e}"));
+            crate::diag::log(|| format!("watch: waiting failed: {e}"));
             return;
         }
         // 폴더의 변화를 먼저 본다 (그다음에 받은 명령이 그 폴더를 닫을 수 있다)
