@@ -11,7 +11,7 @@
 
 ## Decisions
 
-### 2026-12-08 맥 화면 시안 확정 (`design/mac-ui` 브랜치, 아직 push 안 함)
+### 2026-12-08 맥 화면 시안 확정 (`feat/macos` 브랜치, 2026-12-12에 `design/mac-ui`에서 이름 변경, 아직 push 안 함)
 
 - 맥 버전은 새로 만든다. `feat/mac-swift` 브랜치와 작업 폴더에 추적 안 된 채 남은 `macos/`는 쓰지 않는다 (사용자 결정).
 - 실제 앱은 **SwiftUI/AppKit 화면 + 기존 Rust 공용 코드(`src/lib.rs`)**로 만든다.
