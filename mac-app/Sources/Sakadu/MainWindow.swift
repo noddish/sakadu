@@ -51,6 +51,8 @@ final class HairSplitView: NSSplitView {
 /// 칸들을 화면 나누기에 맞춰 놓는다. 지금 칸이 사이드바·도구 막대·메뉴의 대상이다
 final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate {
     private(set) var panes: [PaneViewController] = []
+    /// 화면에 보이는 칸들. 칸을 줄이면 뒤의 칸은 접힌 채 남아 있다 (다시 늘리면 돌아온다): 가거나 고를 곳은 여기서만 찾는다
+    var shown: [PaneViewController] { Array(panes.prefix(layout.count)) }
     private(set) var layout: PaneLayout = .one
     private(set) var activeIndex = 0
     var onChange: (() -> Void)?
@@ -1060,8 +1062,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         if CommandMatch.looksLikePath(text) {
             all.append(CommandItem(group: .path, symbol: "arrow.right", label: text, kind: .goPath(text)))
         }
-        let split = panes.panes.count > 1
-        for (pi, p) in panes.panes.enumerated() {
+        // 보이는 칸의 탭만: 접힌 칸의 탭으로 가면 화면에 없는 칸이 지금 칸이 된다
+        let split = panes.shown.count > 1
+        for (pi, p) in panes.shown.enumerated() {
             for (ti, t) in p.tabs.enumerated() {
                 // 칸의 마지막 탭은 닫지 못한다
                 all.append(CommandItem(group: .tab, symbol: "square.on.square", label: t.title, sub: Fmt.displayPath(t.path),
@@ -1102,8 +1105,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     func removeCommandRow(_ item: CommandItem) {
         switch item.kind {
         case .tab(let pi, let ti):
-            guard panes.panes.indices.contains(pi) else { return }
-            panes.panes[pi].closeTab(ti)
+            guard panes.shown.indices.contains(pi) else { return }
+            panes.shown[pi].closeTab(ti)
         case .place(let path, let isDir):
             if item.group == .pin { togglePins([(path, isDir)]) } else { removeFavorite(path) }
         case .recent(let path):
@@ -1118,8 +1121,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     func runCommand(_ item: CommandItem, _ place: CommandOpen) {
         switch item.kind {
         case .tab(let pi, let ti):
-            guard panes.panes.indices.contains(pi) else { return }
-            let p = panes.panes[pi]
+            guard panes.shown.indices.contains(pi) else { return }
+            let p = panes.shown[pi]
             panes.paneDidActivate(p)
             p.selectTab(ti)
             p.focus()
@@ -1163,8 +1166,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         var target = panes.active
         var asTab = place == .newTab
         if place == .other {
-            if panes.panes.count > 1 {
-                target = panes.panes[(panes.activeIndex + 1) % panes.panes.count]
+            if panes.shown.count > 1 {
+                target = panes.shown[(panes.activeIndex + 1) % panes.shown.count]
                 panes.paneDidActivate(target)
             } else {
                 asTab = true

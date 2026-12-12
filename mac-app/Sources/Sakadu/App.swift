@@ -2970,6 +2970,14 @@ extension SelfTest {
         one.tag = PaneLayout.one.rawValue
         w.setLayout(one)
         await wait(0.5)
+        // 한 칸으로 줄이면 접힌 칸은 남아 있어도 가지 않는다: 그 칸의 탭은 줄에 없고, ⌥Return은 보이는 칸의 새 탭
+        let hiddenTab = w.commandItems("").contains { if case .tab(let pi, _) = $0.kind { return pi > 0 } else { return false } }
+        check("명령 메뉴: 접힌 칸의 탭은 줄에 없음", w.panes.panes.count > 1 && !hiddenTab)
+        let folded = p.tabs.count
+        let side = await pick("APPL", .other, where: isFavorite)
+        check("명령 메뉴: 한 칸이면 ⌥Return은 보이는 칸의 새 탭 (접힌 칸으로 가지 않음)", side && w.panes.activeIndex == 0 && p.tabs.count == folded + 1 && p.tab.path == "/Applications")
+        p.closeTab(p.current)
+        await wait(0.3)
         let before = p.tabs.count
         let newTab = await pick("APPL", .newTab, where: isFavorite)
         check("명령 메뉴: ⌘Return은 새 탭", newTab && p.tabs.count == before + 1 && p.tab.path == "/Applications")
