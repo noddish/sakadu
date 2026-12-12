@@ -458,11 +458,12 @@ impl Desk {
 
 /// 되돌려서 제자리로 돌아간 항목들 (되돌리기 전의 전체 경로, 돌아간 전체 경로). left는 되돌리지 못하고 남은 것들이다
 fn returned(undo: &Undo, left: &[(String, String)]) -> Vec<(String, String)> {
-    let stayed = |name: &str| left.iter().any(|(l, _)| util::file_name(l) == name);
+    // 옮기기의 남은 것은 원래 전체 경로로 온다: 이름만 보면 번호가 붙어 옮겨진 것("사진 2")을 놓치고 다른 폴더의 같은 이름과 섞인다
+    let stayed = |orig: &str| left.iter().any(|(l, _)| l == orig);
     match undo {
         Undo::Rename { dir, from, to, .. } if left.is_empty() => vec![(util::join(dir, to), util::join(dir, from))],
-        Undo::Move { to, items } => items.iter().filter(|(_, name, _)| !stayed(name)).map(|(src, name, _)| (util::join(to, name), src.clone())).collect(),
-        Undo::Across { to, items } => items.iter().filter(|c| !stayed(&c.name)).map(|c| (util::join(to, &c.name), c.orig.clone())).collect(),
+        Undo::Move { to, items } => items.iter().filter(|(src, _, _)| !stayed(src)).map(|(src, name, _)| (util::join(to, name), src.clone())).collect(),
+        Undo::Across { to, items } => items.iter().filter(|c| !stayed(&c.orig)).map(|c| (util::join(to, &c.name), c.orig.clone())).collect(),
         Undo::Group(parts) => parts.iter().flat_map(|u| returned(u, left)).collect(),
         _ => Vec::new(),
     }
@@ -684,6 +685,28 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&to).unwrap();
         std::fs::remove_dir_all(&far_dir).unwrap();
+    }
+
+    /// 번호가 붙어 옮겨진 것의 되돌리기가 막히면 (원래 자리를 다른 것이 차지했다) 돌아갔다고 알리지 않는다:
+    /// 알리면 '맨 위에 고정'이 상관없는 폴더로 따라간다
+    #[test]
+    fn a_failed_undo_of_a_renamed_move_reports_nothing_moved() {
+        let (from, to) = (temp("back-from"), temp("back-to"));
+        let (src, other) = (util::join(&from, "사진"), util::join(&from, "그림"));
+        for d in [&src, &other, &util::join(&to, "사진")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut d = Desk::new();
+        let out = d.paste(&to, vec![(src.clone(), id(&src)), (other.clone(), id(&other))], Paste::Move);
+        let there = util::join(&to, "사진 2");
+        assert_eq!(out.moved, vec![(src.clone(), there.clone()), (other.clone(), util::join(&to, "그림"))]);
+        // 그 사이 원래 자리에 다른 폴더가 생겼다
+        std::fs::create_dir_all(&src).unwrap();
+        let back = d.undo();
+        assert!(back.failed && exists(&there), "사진 2는 옮긴 자리에 그대로");
+        assert_eq!(back.moved, vec![(util::join(&to, "그림"), other.clone())], "돌아간 것만 알린다");
+        std::fs::remove_dir_all(&from).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
     }
 
     /// 되돌린 뒤 그 이름을 다른 항목이 차지하면: 다시 한 일은 다른 이름으로 생기고, 그 위에 쌓인 다시 실행은 버린다
