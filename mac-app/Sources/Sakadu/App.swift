@@ -3188,6 +3188,33 @@ extension SelfTest {
         defer { try? FileManager.default.removeItem(atPath: extra) }
         w.find(nil)
         await wait(0.3)
+        // 이 폴더도 찾기: 지금 칸의 폴더가 찾는 곳 밖이고 맞는 것이 없으면 권한다 (임시 설정 폴더의 search.txt에만 쓴다)
+        let offerTitle = "‘\(Fmt.displayName(extra))’ 폴더도 찾기"
+        check("이 폴더도 찾기: 찾는 곳 안의 폴더에서는 없음", { p.go(demo); return true }())
+        await wait(0.5)
+        await type("없는이름zz")
+        check("이 폴더도 찾기: 지금 폴더가 찾는 곳 안이면 권하지 않음", s.panel.hits.isEmpty && s.panel.debugOffer == nil)
+        p.go(extra)
+        await wait(0.5)
+        check("이 폴더도 찾기: 찾는 곳 밖의 폴더에서 맞는 것이 없으면 권함", s.panel.debugOffer == offerTitle)
+        await type("바다")
+        check("이 폴더도 찾기: 결과가 있으면 권하지 않음", s.panel.debugNames == ["바다.jpg"] && s.panel.debugOffer == nil)
+        w.findHere(nil)
+        await wait(0.4)
+        check("이 폴더도 찾기: 좁힌 폴더가 찾는 곳 밖일 때도 권함", s.panel.debugNote == SearchController.outsideText(extra) && s.panel.debugOffer == offerTitle)
+        let old = s.index
+        s.panel.debugPressOffer()
+        check("이 폴더도 찾기: 누르면 찾을 곳에 더하고 새로 모음", SearchIndex.folders == [extra] && s.index != nil && s.index !== old && s.index?.settle(ms: 10_000) == true
+              && p.toast.text == "‘\(Fmt.displayName(extra))’ 폴더를 찾을 곳에 더했어요")
+        for _ in 0..<30 where s.panel.hits.count != 1 { await wait(0.2) }
+        check("이 폴더도 찾기: 더한 폴더에서 좁혀 찾음 (단추는 사라짐)", s.panel.hits.map(\.path) == [extra + "/사진/제주/바다.jpg"] && s.panel.debugOffer == nil && s.panel.debugNote == nil)
+        // 되돌린다 (뒤의 시험이 더하기 전부터 본다)
+        w.findHere(nil)
+        _ = SearchIndex.removeFolder(extra)
+        s.placesChanged()
+        _ = s.index?.settle(ms: 10_000)
+        p.go(demo + "/업무")
+        await wait(0.5)
         await type("바다")
         check("더하기 전: 시험 폴더의 것만", s.panel.debugNames == ["바다.jpg"])
         let before = s.index

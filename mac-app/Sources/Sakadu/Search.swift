@@ -56,6 +56,7 @@ final class SearchController {
         panel.onScope = { [weak self] in self?.toggleNarrow() }
         panel.onFilter = { [weak self] f in self?.setFilter(f) }
         panel.onDenied = { [weak self] in self?.openURL(Self.privacyURL) }
+        panel.onOffer = { [weak self] folder in self?.addHere(folder) }
         panel.onClick = { [weak self] i, twice in
             guard let self else { return }
             pick(only: i)
@@ -158,7 +159,12 @@ final class SearchController {
 
     /// 창: 지금 칸이나 그 칸의 폴더가 바뀌었다. 좁혀 찾는 중이면 그 폴더로 다시 찾는다
     func folderChanged() {
-        guard isOpen, narrowed else { return }
+        guard isOpen else { return }
+        guard narrowed else {
+            // 전체에서 찾는 중: 결과는 그대로고, 맞는 것이 없을 때의 "이 폴더도 찾기"만 지금 폴더를 따라간다
+            if result?.hits.isEmpty == true, panel.offer != outsideFolder { ask() }
+            return
+        }
         refreshScope()
         ask()
     }
@@ -176,7 +182,26 @@ final class SearchController {
     /// 좁힌 폴더가 찾는 곳 밖일 때의 말 (홈의 라이브러리, 다른 디스크, 압축 파일 안)
     static func outsideText(_ folder: String?) -> String {
         guard let folder else { return "압축 파일 안은 찾는 곳이 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
-        return "이 폴더(\(Fmt.displayName(folder)))는 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요. 설정(⌘,)에서 찾을 곳에 더할 수도 있어요."
+        return "이 폴더(\(Fmt.displayName(folder)))는 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요. 아래를 누르면 이 폴더도 찾을 곳에 더해요."
+    }
+
+    /// 찾을 곳에 폴더를 더하는 길 (설정 파일 search.txt. 설정 창의 것과 같다)
+    var addPlace: (String) -> Bool = { SearchIndex.addFolder($0) }
+
+    /// 지금 칸의 폴더가 찾는 곳 밖이면 그 폴더 (압축 파일 안이거나 아직 모으지 않았으면 nil): 결과가 없을 때 "이 폴더도 찾기"를 권한다
+    private var outsideFolder: String? {
+        guard let idx = index, let f = currentFolder?(), !idx.covers(f) else { return nil }
+        return f
+    }
+
+    /// "이 폴더도 찾기": 찾을 곳에 더하고, 이름을 새로 모아 다시 찾는다 (Windows의 "이 폴더도 검색하기")
+    private func addHere(_ folder: String) {
+        guard addPlace(folder) else {
+            onNote?("찾을 곳을 저장하지 못했어요")
+            return
+        }
+        onNote?("‘\(Fmt.displayName(folder))’ 폴더를 찾을 곳에 더했어요")
+        placesChanged()
     }
 
     func close() {
@@ -211,6 +236,7 @@ final class SearchController {
         if narrowed, let idx = index {
             if let f = currentFolder?(), idx.covers(f) { scope = f } else { note = Self.outsideText(currentFolder?()) }
         }
+        panel.offer = outsideFolder
         guard let idx = index, note == nil, !q.trimmingCharacters(in: .whitespaces).isEmpty else {
             result = nil
             hot = 0
@@ -240,6 +266,7 @@ final class SearchController {
         anchor = hot
         picked = r.hits.isEmpty ? [] : kept.union([hot])
         panel.picked = picked
+        panel.offer = outsideFolder
         showStatus()
         panel.show(query: text, result: r, ready: panel.status.ready, hot: hot)
     }
@@ -563,6 +590,10 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var filter = SearchFilter() { didSet { restyleFilter() } }
     /// 읽지 못한 폴더 줄을 눌렀다 (맥의 설정을 연다)
     var onDenied: (() -> Void)?
+    /// 지금 칸의 폴더가 찾는 곳 밖이면 그 폴더: 결과가 없을 때 "이 폴더도 찾기"를 보인다. show보다 먼저 넣는다
+    var offer: String?
+    var onOffer: ((String) -> Void)?
+    private let offerButton = NSButton(title: "", target: nil, action: nil)
     /// 읽지 못한 폴더 가운데 맥이 접근을 묻는 것들: 다 훑은 뒤 아래 줄에 조용히 알린다
     var denied: [String] = [] { didSet { refreshFoot() } }
     var scope = "" { didSet { restyleScope() } }
@@ -679,6 +710,17 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         deniedButton.action = #selector(deniedClicked)
         deniedButton.isHidden = true
         deniedButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        offerButton.isBordered = false
+        offerButton.setButtonType(.momentaryChange)
+        offerButton.focusRingType = .none
+        offerButton.refusesFirstResponder = true
+        offerButton.lineBreakMode = .byTruncatingMiddle
+        offerButton.alignment = .left
+        offerButton.target = self
+        offerButton.action = #selector(offerClicked)
+        offerButton.isHidden = true
+        offerButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        offerButton.translatesAutoresizingMaskIntoConstraints = false
 
         for v in [filterButton, head, closeButton, scroll, help, foot, line, scopeLabel, timeLabel, spinner, deniedButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -695,6 +737,13 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         foot.addSubview(timeLabel)
         foot.addSubview(spinner)
         foot.addSubview(deniedButton)
+        // 안내 글 바로 아래 (안내 글이 붙은 뒤에 건다)
+        addSubview(offerButton)
+        NSLayoutConstraint.activate([
+            offerButton.topAnchor.constraint(equalTo: help.bottomAnchor, constant: Tok.spS),
+            offerButton.leadingAnchor.constraint(equalTo: help.leadingAnchor),
+            offerButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spL),
+        ])
         NSLayoutConstraint.activate([
             closeButton.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS),
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spS),
@@ -740,6 +789,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @objc private func closeClicked() { onClose?() }
     @objc private func scopeClicked() { onScope?() }
     @objc private func deniedClicked() { onDenied?() }
+    @objc private func offerClicked() { if let offer { onOffer?(offer) } }
 
     /// 거르기 메뉴: 종류와 수정한 날짜. 지금 것에 체크 (이름은 공용 코드의 것)
     func filterMenu() -> NSMenu {
@@ -824,6 +874,16 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             } else {
                 help.attributedStringValue = empty ? Self.helpText() : Self.noneText(q, ready: ready, filter: filter)
             }
+        }
+        // 결과가 없고(찾는 중이었거나, 좁힌 폴더가 찾는 곳 밖) 지금 폴더가 찾는 곳 밖이면: 이 폴더도 찾기
+        let offering = hits.isEmpty && (n != nil || !empty) ? offer : nil
+        offerButton.isHidden = offering == nil
+        if let offering {
+            let title = "‘\(Fmt.displayName(offering))’ 폴더도 찾기"
+            offerButton.attributedTitle = NSAttributedString(string: title, attributes: TypeStyle.small.attrs(.controlAccentColor, truncate: .byTruncatingMiddle))
+            offerButton.toolTip = Fmt.displayPath(offering) + "\n찾을 곳에 더해요 (설정에서 뺄 수 있어요)"
+            offerButton.setAccessibilityLabel(title)
+            offerButton.setAccessibilityHelp("이 폴더를 찾을 곳에 더하고 다시 찾아요")
         }
         hot = min(h, max(0, hits.count - 1))
         refreshFoot()
@@ -916,6 +976,9 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var debugDenied: String? { deniedButton.isHidden ? nil : deniedButton.attributedTitle.string }
     var debugDeniedFits: Bool { layoutSubtreeIfNeeded(); return deniedButton.frame.minX >= Tok.spL - 1 && deniedButton.frame.maxX <= foot.bounds.maxX - Tok.spL + 1 }
     func debugPressDenied() { deniedButton.performClick(nil) }
+    /// 확인용: "이 폴더도 찾기" 단추의 글 (안 보이면 nil)
+    var debugOffer: String? { offerButton.isHidden ? nil : offerButton.attributedTitle.string }
+    func debugPressOffer() { offerButton.performClick(nil) }
     /// 확인용: 거르기 단추의 켜진 모습과 이름표, 안내 글
     var debugFilterOn: Bool { filterButton.isOn }
     var debugFilterTip: String { filterButton.tipName }
