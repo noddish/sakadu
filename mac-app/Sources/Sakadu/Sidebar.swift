@@ -130,6 +130,7 @@ final class SidebarViewController: NSViewController {
         outline.target = self
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
+        outline.onRowKey = { [weak self] key in self?.rowKey(key) ?? false }
         outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         outline.onMiddle = { [weak self] in self?.openRowInTab($0) }
         outline.registerForDraggedTypes([.fileURL, Self.favoriteDragType])
@@ -178,6 +179,22 @@ final class SidebarViewController: NSViewController {
     }
 
     var isShowingSearch: Bool { searchPanel?.isHidden == false }
+
+    /// 고른 줄에서 누른 키: ⌘⌫는 그 줄을 치우고(고정 풀기, 즐겨찾기에서 빼기, 그룹 지우기), F2는 이름을 고친다.
+    /// 우클릭 메뉴의 같은 줄을 부른다 (규칙이 한 곳에 있게). 그 줄에 그런 메뉴가 없으면 false
+    func rowKey(_ key: SidebarOutline.RowKey) -> Bool {
+        let titles = key == .remove ? ["고정 풀기", "즐겨찾기에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
+        guard outline.selectedRow >= 0, let item = contextMenu(row: outline.selectedRow)?.items.first(where: { titles.contains($0.title) }),
+              let action = item.action else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
+
+    /// 확인용: 그 구역의 그 경로 줄을 고르고 키를 누른 것처럼
+    func debugRowKey(_ key: SidebarOutline.RowKey, path: String, section: String) -> Bool {
+        guard let r = favoriteRow(in: section, where: { $0.path == path }) else { return false }
+        outline.selectRowIndexes([r], byExtendingSelection: false)
+        return rowKey(key)
+    }
 
     /// 시험용: 그 경로 줄의 우클릭 메뉴 항목 이름들
     func debugMenuTitles(path: String) -> [String] {
@@ -920,8 +937,25 @@ final class SidebarOutline: NSOutlineView {
         onMiddle?(r)
     }
 
+    /// 고른 줄에서 누른 키: 치우기(⌘⌫), 이름 바꾸기(F2). 한 일이 있으면 true
+    enum RowKey { case remove, rename }
+    var onRowKey: ((RowKey) -> Bool)?
+
+    /// ⌘⌫는 메뉴 막대(휴지통으로 이동)보다 먼저 받는다: 키보드가 사이드바에 있을 때 칸의 파일이 휴지통으로 가지 않게.
+    /// 치울 수 없는 줄이면 소리만 낸다
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard event.type == .keyDown, mods == .command, event.keyCode == 51, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        if onRowKey?(.remove) != true { NSSound.beep() }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods.isEmpty, event.keyCode == 120, selectedRow >= 0 {  // F2
+            if onRowKey?(.rename) != true { NSSound.beep() }
+            return
+        }
         // ⌘Return은 마우스의 ⌘+클릭처럼 설정과 반대로 연다 (여는 쪽이 ⌘를 본다)
         if mods.isEmpty || (mods == .command && event.charactersIgnoringModifiers != " "), selectedRow >= 0,
            event.specialKey == .carriageReturn || event.specialKey == .enter || event.charactersIgnoringModifiers == " " {
