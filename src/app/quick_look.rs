@@ -405,20 +405,12 @@ impl App {
     /// 비클라이언트 판정: 위 가장자리는 크기 조절, 머리의 빈 곳은 끌어 옮기는 자리. 그 밖은 None(기본대로)
     pub(super) fn quick_nc_hit(&self, lp: LPARAM) -> Option<u32> {
         let q = self.quick.as_ref()?;
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
+        let mut pt = sakadu::win::point_of(lp);
         unsafe {
             let _ = ScreenToClient(q.hwnd, &mut pt);
         }
-        let edge = crate::resize_border(q.hwnd);
-        if pt.y < edge {
-            let w = client_px(q.hwnd).0;
-            return Some(if pt.x < edge * 2 {
-                HTTOPLEFT
-            } else if pt.x >= w - edge * 2 {
-                HTTOPRIGHT
-            } else {
-                HTTOP
-            });
+        if let Some(hit) = crate::top_edge_hit(q.hwnd, pt, client_px(q.hwnd).0) {
+            return Some(hit);
         }
         let s = self.quick_scale();
         let (x, y) = (pt.x as f32 / s, pt.y as f32 / s);
@@ -439,8 +431,7 @@ impl App {
                 let hit = self.quick_hit(x, y);
                 let Some(q) = self.quick.as_mut() else { return };
                 if !q.tracking {
-                    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                    q.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+                    q.tracking = sakadu::win::track_leave(hwnd, TME_LEAVE);
                 }
                 if hit != q.hover {
                     q.hover = hit;

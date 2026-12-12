@@ -432,9 +432,7 @@ impl App {
         crate::stall::step("작업 공간 바꾸기: 입력 상자");
         let filter = self.panes[self.active].tab().filter.clone();
         self.set_filter_edit_text(&filter);
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.layout_edits();
         crate::stall::step("작업 공간 바꾸기: 창 제목");
         self.update_title();

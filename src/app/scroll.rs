@@ -66,6 +66,13 @@ impl App {
         self.max_hscroll(p) > 0.0
     }
 
+    /// 보이는 모든 칸의 스크롤을 범위 안으로
+    pub(super) fn clamp_all(&mut self) {
+        for p in 0..self.layout.count() {
+            self.clamp_scroll(p);
+        }
+    }
+
     pub(super) fn clamp_scroll(&mut self, p: usize) {
         // 칸이 넓어지거나 열이 좁아지면 넘긴 양도 줄인다
         let max_x = self.max_hscroll(p);

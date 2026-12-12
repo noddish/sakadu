@@ -36,6 +36,21 @@ const WS_VIEWS: [(WsView, &str); 2] = [(WsView::Rail, "아이콘 나열"), (WsVi
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 /// 사이드바에서 위에 둘 묶음 (session::Look::side_common_first)
 const SIDE_ORDERS: [(bool, &str); 2] = [(false, "고정한 곳 먼저"), (true, "모든 공간 먼저")];
+
+/// 선택지 표(값, 이름)에서 값이 key인 자리. 없으면 or
+fn opt_index<K: PartialEq<Q>, Q: ?Sized>(table: &[(K, &str)], key: &Q, or: usize) -> usize {
+    table.iter().position(|o| o.0 == *key).unwrap_or(or)
+}
+
+/// 선택지 표의 이름들 (단추에 보일 글)
+fn opt_labels<K>(table: &[(K, &str)]) -> Vec<String> {
+    table.iter().map(|o| o.1.to_string()).collect()
+}
+
+/// 선택지 표의 i번째 값 (넘으면 마지막)
+fn opt_at<K: Copy>(table: &[(K, &str)], i: usize) -> K {
+    table[i.min(table.len() - 1)].0
+}
 const G_GEAR: u16 = 0xE713;
 const G_COLOR: u16 = 0xE790;
 const G_KEYBOARD: u16 = 0xE765;
@@ -312,42 +327,42 @@ impl App {
                 )
             }
             Page::Look => {
-                let theme = THEMES.iter().position(|t| t.0 == self.look.theme).unwrap_or(0);
+                let theme = opt_index(&THEMES, &self.look.theme, 0);
                 let accent = ACCENTS.iter().position(|a| a.0 == self.look.accent).unwrap_or(1);
                 let colors = ACCENTS.iter().map(|a| crate::theme::accent_color(a.0, self.theme.dark).unwrap_or(self.theme.accent)).collect();
                 let zoom = ZOOMS.iter().position(|z| *z == self.look.zoom).unwrap_or(1);
                 let font = if self.look.font.is_empty() { "기본 (Segoe UI)".to_string() } else { self.look.font.clone() };
-                let text = TEXT_LOOKS.iter().position(|t| t.0 == self.look.text).unwrap_or(2);
-                let dates = DATE_STYLES.iter().position(|d| d.0 == self.look.dates).unwrap_or(0);
-                let ws_view = WS_VIEWS.iter().position(|v| v.0 == self.ws_view()).unwrap_or(0);
-                let rail = RAIL_SIDES.iter().position(|s| s.0 == self.rail_side()).unwrap_or(0);
-                let wide = WIDE_COLS.iter().position(|w| w.0 == self.look.wide_cols).unwrap_or(0);
-                let side_order = SIDE_ORDERS.iter().position(|o| o.0 == self.look.side_common_first).unwrap_or(0);
+                let text = opt_index(&TEXT_LOOKS, &self.look.text, 2);
+                let dates = opt_index(&DATE_STYLES, &self.look.dates, 0);
+                let ws_view = opt_index(&WS_VIEWS, &self.ws_view(), 0);
+                let rail = opt_index(&RAIL_SIDES, &self.rail_side(), 0);
+                let wide = opt_index(&WIDE_COLS, &self.look.wide_cols, 0);
+                let side_order = opt_index(&SIDE_ORDERS, &self.look.side_common_first, 0);
                 (
                     "화면",
                     vec![Card {
                         header: String::new(),
                         rows: [
                             vec![
-                            row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(THEMES.iter().map(|t| t.1.to_string()).collect(), theme, Ctl::Theme)),
+                            row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(opt_labels(&THEMES), theme, Ctl::Theme)),
                             row_status("강조 색", ACCENTS[accent].1, "", Widget::Swatches(colors, accent)),
                             row("글꼴", "목록·메뉴·검색 창에 쓰는 글꼴", Widget::Drop(font, Ctl::Font)),
-                            row("글자 표시", "흐리면 선명하게, 색 번짐이 거슬리면 회색", Widget::Seg(TEXT_LOOKS.iter().map(|t| t.1.to_string()).collect(), text, Ctl::Text)),
+                            row("글자 표시", "흐리면 선명하게, 색 번짐이 거슬리면 회색", Widget::Seg(opt_labels(&TEXT_LOOKS), text, Ctl::Text)),
                             row("크기", "화면 전체를 크게 또는 작게", Widget::Seg(ZOOMS.iter().map(|z| format!("{z}%")).collect(), zoom, Ctl::Zoom)),
-                            row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(DATE_STYLES.iter().map(|d| d.1.to_string()).collect(), dates, Ctl::Dates)),
-                            row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(WIDE_COLS.iter().map(|w| w.1.to_string()).collect(), wide, Ctl::WideCols)),
-                            row("작업 공간 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위 단추를 눌러 목록에서 골라요", Widget::Seg(WS_VIEWS.iter().map(|v| v.1.to_string()).collect(), ws_view, Ctl::WsView)),
+                            row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(opt_labels(&DATE_STYLES), dates, Ctl::Dates)),
+                            row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(opt_labels(&WIDE_COLS), wide, Ctl::WideCols)),
+                            row("작업 공간 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위 단추를 눌러 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
                             ],
                             // 레일의 자리는 아이콘 나열일 때만 고른다 (드롭박스형에는 레일이 없다)
                             if self.ws_view() == WsView::Rail {
-                                vec![row("작업 공간 아이콘", "작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(RAIL_SIDES.iter().map(|s| s.1.to_string()).collect(), rail, Ctl::Rail))]
+                                vec![row("작업 공간 아이콘", "작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(opt_labels(&RAIL_SIDES), rail, Ctl::Rail))]
                             } else {
                                 Vec::new()
                             },
                             vec![row(
                                 "사이드바 순서",
                                 "이 공간에 고정한 곳과 모든 공간(내 PC·즐겨찾기) 가운데 어느 쪽을 위에 둘지 골라요",
-                                Widget::Seg(SIDE_ORDERS.iter().map(|o| o.1.to_string()).collect(), side_order, Ctl::SideOrder),
+                                Widget::Seg(opt_labels(&SIDE_ORDERS), side_order, Ctl::SideOrder),
                             )],
                         ]
                         .into_iter()
@@ -721,7 +736,7 @@ impl App {
                 self.save_session();
             }
             Ctl::Theme => {
-                self.look.theme = THEMES[i.min(THEMES.len() - 1)].0.to_string();
+                self.look.theme = opt_at(&THEMES, i).to_string();
                 self.apply_look(LookPart::Colors);
             }
             Ctl::Accent => {
@@ -733,21 +748,21 @@ impl App {
                 self.apply_look(LookPart::Zoom);
             }
             Ctl::Text => {
-                self.look.text = TEXT_LOOKS[i.min(TEXT_LOOKS.len() - 1)].0.to_string();
+                self.look.text = opt_at(&TEXT_LOOKS, i).to_string();
                 self.apply_look(LookPart::Text);
             }
             Ctl::Dates => {
-                self.look.dates = DATE_STYLES[i.min(DATE_STYLES.len() - 1)].0.to_string();
+                self.look.dates = opt_at(&DATE_STYLES, i).to_string();
                 self.save_session();
             }
             Ctl::WideCols => {
-                self.look.wide_cols = WIDE_COLS[i.min(WIDE_COLS.len() - 1)].0;
+                self.look.wide_cols = opt_at(&WIDE_COLS, i);
                 // 가로 스크롤을 끄면 밀려 있던 칸을 되돌리고, 이름 상자도 새 자리에 맞춘다
                 self.after_resize_drag();
                 self.save_session();
             }
             Ctl::WsView => {
-                self.look.spaces = WS_VIEWS[i.min(WS_VIEWS.len() - 1)].0.key().to_string();
+                self.look.spaces = opt_at(&WS_VIEWS, i).key().to_string();
                 // 레일 띠가 생기거나 없어지면 패널·칸·미리 보기 자리가 함께 바뀐다: 스크롤과 입력 상자를 새 자리에 맞춘다.
                 // 설정 줄도 다시 만든다 (레일 자리 줄은 아이콘 나열일 때만 있다)
                 self.side_clamp_scroll();
@@ -756,14 +771,14 @@ impl App {
                 self.refresh_settings();
             }
             Ctl::Rail => {
-                self.look.rail = RAIL_SIDES[i.min(RAIL_SIDES.len() - 1)].0.key().to_string();
+                self.look.rail = opt_at(&RAIL_SIDES, i).key().to_string();
                 // 레일이 옮겨 가면 패널·칸·미리 보기 자리가 함께 바뀐다: 스크롤과 입력 상자를 새 자리에 맞춘다
                 self.side_clamp_scroll();
                 self.after_resize_drag();
                 self.save_session();
             }
             Ctl::SideOrder => {
-                self.look.side_common_first = SIDE_ORDERS[i.min(SIDE_ORDERS.len() - 1)].0;
+                self.look.side_common_first = opt_at(&SIDE_ORDERS, i);
                 // 두 묶음의 자리가 바뀐다: 스크롤과 이름 입력 상자를 새 자리에 맞춘다
                 self.side_scroll = 0.0;
                 self.side_clamp_scroll();

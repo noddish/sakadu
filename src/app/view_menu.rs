@@ -166,8 +166,8 @@ impl App {
         let Some(m) = self.view_menu.as_mut() else { return false };
         let n = m.kind.len();
         match vk {
-            VK_UP => m.sel = (m.sel + n - 1) % n,
-            VK_DOWN => m.sel = (m.sel + 1) % n,
+            VK_UP => m.sel = util::wrap_step(m.sel, n, true),
+            VK_DOWN => m.sel = util::wrap_step(m.sel, n, false),
             VK_HOME | VK_PRIOR => m.sel = 0,
             VK_END | VK_NEXT => m.sel = n - 1,
             VK_RETURN | VK_SPACE => {

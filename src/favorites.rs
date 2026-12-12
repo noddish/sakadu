@@ -216,18 +216,9 @@ impl Favorites {
 
     /// 항목을 다른 자리로. to_index는 옮기기 전 기준(같은 섹션 안에서 뒤로 옮기면 하나 당겨진다). 새 위치를 돌려준다
     pub fn move_item(&mut self, from: (Option<usize>, usize), to_group: Option<usize>, to_index: usize) -> Option<(Option<usize>, usize)> {
-        if to_group.is_some_and(|g| g >= self.groups.len()) {
-            return None;
-        }
-        let fav = self.remove_item(from.0, from.1)?;
+        // 같은 구역에서 뒤로 옮기면 빼낸 자리만큼 당겨진다
         let to_index = if from.0 == to_group && to_index > from.1 { to_index - 1 } else { to_index };
-        if let Some(g) = to_group {
-            self.groups[g].collapsed = false;
-        }
-        let section = self.section_mut(to_group)?;
-        let at = to_index.min(section.len());
-        section.insert(at, fav);
-        Some((to_group, at))
+        self.move_item_to(from, to_group, to_index)
     }
 
     /// 항목을 빼낸 뒤 기준 자리(post_index)에 넣는다: 사이드바에서 끄는 줄을 빼고 보이는 빈자리 그대로. 새 위치를 돌려준다

@@ -307,14 +307,14 @@ pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, 
         }
         let step = match msg.message {
             WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => {
-                let mut p = POINT { x: (msg.lParam.0 & 0xFFFF) as i16 as i32, y: ((msg.lParam.0 >> 16) & 0xFFFF) as i16 as i32 };
+                let mut p = sakadu::win::point_of(msg.lParam);
                 unsafe {
                     let _ = ClientToScreen(msg.hwnd, &mut p);
                 }
                 with_open(|o| mouse(o, entries, fill, msg.message, p, &mut armed)).unwrap_or(Step::Done(0))
             }
             WM_MOUSEWHEEL => {
-                let p = POINT { x: (msg.lParam.0 & 0xFFFF) as i16 as i32, y: ((msg.lParam.0 >> 16) & 0xFFFF) as i16 as i32 };
+                let p = sakadu::win::point_of(msg.lParam);
                 let delta = ((msg.wParam.0 >> 16) & 0xFFFF) as i16 as f32;
                 with_open(|o| {
                     let theme = o.style.theme;
