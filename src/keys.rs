@@ -359,7 +359,13 @@ impl Keymap {
     }
 
     pub fn load() -> Keymap {
-        file_path().and_then(|p| crate::util::read_config(&p)).map(|t| Keymap::parse(&t)).unwrap_or_default()
+        let Some(path) = file_path() else { return Keymap::default() };
+        let Some(text) = crate::util::read_config(&path) else { return Keymap::default() };
+        // 알아보지 못한 형식이면 사본을 남긴다: 기본 키로 시작해 다음 저장 때 덮어쓰기 때문이다
+        if !known_format(&text) {
+            crate::util::keep_aside(&path);
+        }
+        Keymap::parse(&text)
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -370,6 +376,12 @@ impl Keymap {
 
 fn file_path() -> Option<PathBuf> {
     crate::util::config_dir().map(|d| d.join("keys.txt"))
+}
+
+/// 빈 파일이거나 아는 머리 줄로 시작하는지
+fn known_format(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}');
+    text.trim().is_empty() || text.lines().next().map(str::trim) == Some(HEADER)
 }
 
 #[cfg(test)]
@@ -401,6 +413,16 @@ mod tests {
         let m = Keymap::parse(&format!("{HEADER}\nsearch=Ctrl+Alt+J\ncommands=Ctrl+Alt+J\n"));
         assert_eq!(m.get(Action::Search), Combo::parse("Ctrl+Alt+J"));
         assert_eq!(m.get(Action::Commands), None);
+    }
+
+    /// 빈 파일과 아는 머리 줄만 알아본다 (나머지는 덮어쓰기 전에 사본을 남긴다)
+    #[test]
+    fn only_the_known_header_counts_as_a_keys_file() {
+        assert!(known_format(""));
+        assert!(known_format(&format!("{HEADER}\nsearch=Ctrl+F\n")));
+        assert!(known_format(&format!("\u{feff}{HEADER}\n")));
+        assert!(!known_format("search=Ctrl+F\n"));
+        assert!(!known_format("sakadu-keys 2\nsearch=Ctrl+F\n"));
     }
 
     #[test]
