@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ValidateRect};
+use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, InvalidateRect, MONITOR_DEFAULTTONULL, MonitorFromPoint, PAINTSTRUCT, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Controls::HIMAGELIST;
@@ -610,15 +610,7 @@ unsafe extern "system" fn menu_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 /// 그 자리가 있는 모니터의 작업 영역 (픽셀). 어느 모니터에도 없는 자리(화면 밖에 띄운 시험 창)면 그 자리 둘레를 넓게:
 /// 메뉴를 화면 안으로 끌어오지 않는다
 fn work_area(p: POINT) -> RECT {
-    unsafe {
-        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !mon.is_invalid() && GetMonitorInfoW(mon, &mut info).as_bool() {
-            info.rcWork
-        } else {
-            RECT { left: p.x - 4000, top: p.y - 4000, right: p.x + 4000, bottom: p.y + 4000 }
-        }
-    }
+    sakadu::win::work_area(unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONULL) }).unwrap_or(RECT { left: p.x - 4000, top: p.y - 4000, right: p.x + 4000, bottom: p.y + 4000 })
 }
 
 /// 메뉴 창 하나를 연다 (path는 맨 위 줄 목록에서 이 줄 목록의 자리). 줄이 없으면 None

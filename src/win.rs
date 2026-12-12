@@ -16,3 +16,13 @@ impl Drop for OwnedHandle {
         }
     }
 }
+
+/// 그 모니터의 작업 영역 (픽셀, 작업 표시줄을 뺀 자리). 모니터가 없거나 읽지 못하면 None
+pub fn work_area(mon: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    if mon.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(mon, &mut info) }.as_bool().then_some(info.rcWork)
+}

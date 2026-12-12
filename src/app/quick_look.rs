@@ -327,11 +327,7 @@ impl App {
             let _ = GetWindowRect(self.hwnd, &mut main);
         }
         // 화면 밖에 띄운 시험 창이면 본 창 둘레를 작업 영역으로 본다 (화면 안으로 끌어오지 않는다)
-        let area = unsafe {
-            let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if !mon.is_invalid() && GetMonitorInfoW(mon, &mut info).as_bool() { info.rcWork } else { main }
-        };
+        let area = sakadu::win::work_area(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL) }).unwrap_or(main);
         if let Some(r) = self.quick.as_ref().and_then(|q| q.placed)
             && r.left < area.right
             && r.right > area.left

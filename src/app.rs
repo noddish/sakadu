@@ -645,6 +645,11 @@ fn kill_timer(hwnd: HWND, id: usize) {
     }
 }
 
+/// 예·아니요로 묻는 확인 창. 예를 누르면 true
+fn ask_yes(hwnd: HWND, text: &str) -> bool {
+    (unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) }) == IDYES
+}
+
 fn edit_text(h: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(h).max(0) as usize;

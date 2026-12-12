@@ -1405,7 +1405,7 @@ fn toggle_default_fm(hwnd: HWND) {
                 바탕 화면·작업 표시줄은 그대로 탐색기가 맡고, 제어판·휴지통 같은 특수 폴더도 탐색기로 열립니다.\n\
                 현재 사용자에게만 적용되며, 설정에서 언제든 되돌릴 수 있습니다.\n\
                 Win+E는 탐색기가 이전 설정을 기억하고 있어서, 다시 로그인하거나 PC를 다시 시작한 뒤부터 바뀔 수 있습니다.\n\n계속할까요?";
-    if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+    if !ask_yes(hwnd, text) {
         return;
     }
     let r = defaultfm::copy_self().and_then(|exe| defaultfm::register(defaultfm::CLASSES, &exe));
