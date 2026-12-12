@@ -3,6 +3,7 @@
 //! Windows API가 필요한 부분은 `#[cfg(windows)]`로 묶어, 다른 OS(macOS 버전 준비)에서도 빌드·테스트되게 한다.
 
 pub mod archive_path;
+pub mod bytes;
 pub mod cfb;
 pub mod diag;
 pub mod draw;
@@ -25,5 +26,7 @@ pub mod tops;
 pub mod typo;
 pub mod ui;
 pub mod util;
+#[cfg(windows)]
+pub mod win;
 pub mod workspaces;
 pub mod ws_icon;

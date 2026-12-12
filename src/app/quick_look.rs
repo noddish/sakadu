@@ -234,7 +234,7 @@ impl App {
             }
             let _ = ShowWindow(q.host, SW_HIDE);
             let _ = ShowWindow(q.hwnd, SW_HIDE);
-            let _ = KillTimer(Some(main), TIMER_QUICK);
+            kill_timer(main, TIMER_QUICK);
         }
         // 다음에 열 때 새로 만든다 (그림·글자 비트맵을 들고 있지 않게)
         q.gfx.discard();
@@ -667,14 +667,14 @@ unsafe extern "system" fn quick_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let painted = with_app(|a| a.paint_quick()).is_some();
                 let _ = EndPaint(h, &ps);
                 if !painted {
-                    SetTimer(Some(h), TIMER_REDRAW, 30, None);
+                    set_timer(h, TIMER_REDRAW, 30);
                 }
                 after();
                 return LRESULT(0);
             }
             // '불러오는 중…'을 늦게 띄우거나, 그리지 못했던 것을 다시 그린다
             WM_TIMER => {
-                let _ = KillTimer(Some(h), wp.0);
+                kill_timer(h, wp.0);
                 let _ = InvalidateRect(Some(h), None, false);
                 return LRESULT(0);
             }

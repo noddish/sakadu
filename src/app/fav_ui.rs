@@ -345,16 +345,10 @@ impl App {
     /// 줄이 밀렸으니 마우스 아래 것을 다시 본다 (움직이기 전까지 엉뚱한 줄이 강조되지 않게).
     /// 마우스가 다른 창 위에 있으면 아무것도 가리키지 않는다 (겹친 창 아래 좌표를 우리 줄로 착각하지 않게)
     pub(super) fn refresh_hover(&mut self) {
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_err() || unsafe { WindowFromPoint(pt) } != self.hwnd {
-            self.hover = Hit::None;
-            return;
-        }
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-        }
-        let s = self.scale();
-        self.hover = self.hit(pt.x as f32 / s, pt.y as f32 / s);
+        self.hover = match self.cursor_dip_over_me() {
+            Some((x, y)) => self.hit(x, y),
+            None => Hit::None,
+        };
     }
 
     // ---------- 열기·추가·편집 ----------
@@ -496,10 +490,8 @@ impl App {
         }
         self.set_top(TopSel::Pin(i));
         self.edit_mode = EditMode::PinRename(i);
-        unsafe {
-            let _ = SetWindowTextW(self.rename_edit, &HSTRING::from(name));
-            SendMessageW(self.rename_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
+        set_edit_text(self.rename_edit, &name);
+        set_edit_sel(self.rename_edit, 0, -1);
         self.layout_edits();
         self.focus();
         self.invalidate();
@@ -601,7 +593,7 @@ impl App {
             let row = Row::Item { group, index };
             self.fav_select(row);
             self.fav_flash = Some(row);
-            unsafe { SetTimer(Some(self.hwnd), super::TIMER_FAV_FLASH, 1500, None) };
+            set_timer(self.hwnd, super::TIMER_FAV_FLASH, 1500);
             let p = self.active;
             self.flash(p, "이미 모든 공간에 있어요");
             return;
@@ -711,10 +703,8 @@ impl App {
         }
         self.fav_select(row);
         self.edit_mode = EditMode::FavRename(row);
-        unsafe {
-            let _ = SetWindowTextW(self.rename_edit, &HSTRING::from(name));
-            SendMessageW(self.rename_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
+        set_edit_text(self.rename_edit, &name);
+        set_edit_sel(self.rename_edit, 0, -1);
         self.layout_edits();
         self.focus();
         self.invalidate();

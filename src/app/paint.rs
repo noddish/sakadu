@@ -11,12 +11,9 @@ impl App {
         let _stage = crate::stall::stage("그리기");
         // 목록이 마우스 아래에서 밀리면(휠·키보드 스크롤, 새로 고침) 강조된 줄이 엉뚱한 곳에 남지 않게 지금 자리로 맞춘다
         if matches!(self.drag, Drag::None) && matches!(self.hover, Hit::Row(..)) {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-                let _ = ScreenToClient(self.hwnd, &mut pt);
-            }
-            let h = self.hit(pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+            // 커서 위치를 읽지 못하면 (0, 0) 자리로 본다
+            let (x, y) = self.cursor_dip().unwrap_or_else(|| self.screen_dip(POINT::default()));
+            let h = self.hit(x, y);
             if h != self.hover {
                 self.hover = h;
             }
@@ -232,12 +229,10 @@ impl App {
     pub(super) fn update_tip(&mut self) {
         // 말풍선이 떠 있던 채로 옆 단추로 옮기면 곧바로 보인다 (Windows 말풍선의 다시 보이기와 같다)
         let follow = std::mem::replace(&mut self.tip_shown, false);
-        unsafe {
-            if self.tip().is_some() {
-                SetTimer(Some(self.hwnd), TIMER_TIP, if follow { 100 } else { 600 }, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
-            }
+        if self.tip().is_some() {
+            set_timer(self.hwnd, TIMER_TIP, if follow { 100 } else { 600 });
+        } else {
+            kill_timer(self.hwnd, TIMER_TIP);
         }
     }
 

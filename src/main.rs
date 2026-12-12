@@ -365,7 +365,7 @@ fn forward_to_running(existing: HWND, path: &Option<String>) {
 }
 
 /// 떠 있는 다른 Sakadu 프로세스. 실행 파일 위치를 읽고 끝나기를 기다리는 데만 쓴다
-struct Process(HANDLE);
+struct Process(sakadu::win::OwnedHandle);
 
 impl Process {
     fn of_window(hwnd: HWND) -> Option<Process> {
@@ -376,14 +376,14 @@ impl Process {
             return None;
         }
         // 관리자 권한으로 떠 있어도 이 권한으로는 열린다
-        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(Process)
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(|h| Process(sakadu::win::OwnedHandle(h)))
     }
 
     fn exe(&self) -> Option<std::path::PathBuf> {
         use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
         let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
-        unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+        unsafe { QueryFullProcessImageNameW(self.0.0,PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
         Some(String::from_utf16_lossy(&buf[..len as usize]).into())
     }
 
@@ -392,7 +392,7 @@ impl Process {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
         loop {
             let mut code = 0u32;
-            if unsafe { windows::Win32::System::Threading::GetExitCodeProcess(self.0, &mut code) }.is_err() {
+            if unsafe { windows::Win32::System::Threading::GetExitCodeProcess(self.0.0, &mut code) }.is_err() {
                 return false;
             }
             if code != STILL_ACTIVE.0 as u32 {
@@ -406,11 +406,6 @@ impl Process {
     }
 }
 
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 /// 관리자 권한(UAC 상승)으로 실행 중인지. 알 수 없으면 None
 fn elevated(process: HANDLE) -> Option<bool> {
@@ -541,7 +536,7 @@ fn take_over(existing: HWND, lock: &mut StartupLock) -> TakeOver {
     // 관리자 권한 창에는 경로를 넘기지 못한다(UIPI). 일반 권한인 이쪽이 관리자 권한 창을 만나면 요청이 막혀(0) 안내 창으로 간다
     match elevated(unsafe { windows::Win32::System::Threading::GetCurrentProcess() }) {
         Some(false) => {}
-        Some(true) if elevated(process.0) == Some(true) => {}
+        Some(true) if elevated(process.0.0) == Some(true) => {}
         _ => return TakeOver::Forward,
     }
     diag::log(|| format!("take over: running {} differs from {}", theirs.display(), me.display()));
@@ -807,8 +802,8 @@ mod tests {
         let _ = child.wait();
         assert_eq!(theirs, mine);
         // 창으로 연 프로세스 핸들(PROCESS_QUERY_LIMITED_INFORMATION)로도 읽힌다
-        let limited = unsafe { windows::Win32::System::Threading::OpenProcess(windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }.map(Process).unwrap();
-        assert_eq!(elevated(limited.0), mine);
+        let limited = unsafe { windows::Win32::System::Threading::OpenProcess(windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }.map(|h| Process(sakadu::win::OwnedHandle(h))).unwrap();
+        assert_eq!(elevated(limited.0.0), mine);
     }
 
     #[test]

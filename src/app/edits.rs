@@ -81,10 +81,7 @@ impl App {
 
     /// 마우스가 칸 p의 이름 상자(테두리 안) 위에 있으면 그 자리의 글자 위치
     fn rename_char_at_cursor(&self, p: usize) -> Option<usize> {
-        let mut pt = POINT::default();
-        unsafe { GetCursorPos(&mut pt) }.ok()?;
-        let _ = unsafe { ScreenToClient(self.hwnd, &mut pt) };
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let (x, y) = self.cursor_dip()?;
         self.rename_box(p)?.contains(x, y).then(|| self.rename_char_at(x))
     }
 
@@ -95,9 +92,7 @@ impl App {
             return false;
         }
         let i = self.rename_char_at(x);
-        unsafe {
-            SendMessageW(self.rename_edit, EM_SETSEL, Some(WPARAM(i)), Some(LPARAM(i as isize)));
-        }
+        set_edit_sel(self.rename_edit, i, i as isize);
         self.focus();
         true
     }
@@ -208,11 +203,9 @@ impl App {
     pub(super) fn set_filter_edit_text(&self, s: &str) {
         if edit_text(self.filter_edit) != s {
             let n = s.encode_utf16().count();
-            unsafe {
-                let _ = SetWindowTextW(self.filter_edit, &HSTRING::from(s));
-                // 캐럿은 친 직후처럼 끝에 둔다 (칸·탭을 오간 뒤에도 Delete가 같은 뜻이 되게)
-                SendMessageW(self.filter_edit, EM_SETSEL, Some(WPARAM(n)), Some(LPARAM(n as isize)));
-            }
+            set_edit_text(self.filter_edit, s);
+            // 캐럿은 친 직후처럼 끝에 둔다 (칸·탭을 오간 뒤에도 Delete가 같은 뜻이 되게)
+            set_edit_sel(self.filter_edit, n, n as isize);
         }
     }
 
@@ -257,10 +250,7 @@ impl App {
         let tab = self.panes[p].tab();
         let cue = if tab.loc.dir().is_some() { "이 폴더에서 찾기" } else { "여기서 찾기" };
         self.find_open = Some((p, tab.id, tab.loc.clone()));
-        unsafe {
-            let cue = HSTRING::from(cue);
-            SendMessageW(self.filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-        }
+        set_cue(self.filter_edit, cue);
         self.layout_edits();
         self.focus();
         self.invalidate();
@@ -306,16 +296,12 @@ impl App {
         self.panes[p].tab_mut().hscroll = 0.0;
         self.edit_mode = EditMode::Rename(p);
         self.ensure_visible(p);
-        unsafe {
-            let _ = SetWindowTextW(self.rename_edit, &HSTRING::from(name));
-        }
+        set_edit_text(self.rename_edit, &name);
         // 상자를 이름에 맞게 넓힌 뒤에 고른다 (좁은 상자에서 고르면 글자가 밀려 앞부분이 가린 채로 남는다).
         // 마우스가 이름 상자 위에 있으면 가리킨 자리에 캐럿을 둔다. 아니면 탐색기처럼 확장자 앞까지 고른다
         self.layout_edits();
         let (from, to) = self.rename_char_at_cursor(p).map_or((0, stem), |i| (i, i));
-        unsafe {
-            SendMessageW(self.rename_edit, EM_SETSEL, Some(WPARAM(from)), Some(LPARAM(to as isize)));
-        }
+        set_edit_sel(self.rename_edit, from, to as isize);
         self.focus();
         self.invalidate();
     }
@@ -400,13 +386,9 @@ impl App {
                 Some(i) if i > 0 => typed[..i].encode_utf16().count(),
                 _ => typed.encode_utf16().count(),
             };
-            unsafe {
-                let _ = SetWindowTextW(self.rename_edit, &HSTRING::from(typed));
-            }
+            set_edit_text(self.rename_edit, &typed);
             self.layout_edits();
-            unsafe {
-                SendMessageW(self.rename_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(stem as isize)));
-            }
+            set_edit_sel(self.rename_edit, 0, stem as isize);
         }
     }
 
@@ -424,10 +406,8 @@ impl App {
         self.activate_pane(p);
         let text = self.panes[p].tab().loc.dir().unwrap_or("").to_string();
         self.edit_mode = EditMode::Address(p);
-        unsafe {
-            let _ = SetWindowTextW(self.addr_edit, &HSTRING::from(text));
-            SendMessageW(self.addr_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
+        set_edit_text(self.addr_edit, &text);
+        set_edit_sel(self.addr_edit, 0, -1);
         self.layout_edits();
         self.focus();
         self.invalidate();
@@ -449,9 +429,7 @@ impl App {
         let id = self.probe_next;
         self.probes.push((id, p, text.trim().to_string()));
         spawn_probe(self.hwnd, id, seq, p, text, then);
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_PROBE, 400, None);
-        }
+        set_timer(self.hwnd, TIMER_PROBE, 400);
     }
 
     /// 칸 p의 요청 번호를 올린다: 그 칸에서 아직 기다리는 경로 확인의 결과는 버려진다
@@ -464,18 +442,14 @@ impl App {
     /// 경로 확인이 오래 걸리면 기다리는 중임을 알린다. 기다리는 동안 몇 초마다 다시 띄워 알림이 사라지지 않게 한다
     pub(super) fn on_probe_timer(&mut self) {
         let Some((_, p, text)) = self.probes.first().cloned() else {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_PROBE);
-            }
+            kill_timer(self.hwnd, TIMER_PROBE);
             return;
         };
         let p = p.min(self.layout.count().saturating_sub(1));
         let msg = format!("여는 중… {text}");
         self.flash(p, msg.clone());
         self.probe_shown = Some((self.panes[p].tab().id, msg));
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_PROBE, 2500, None);
-        }
+        set_timer(self.hwnd, TIMER_PROBE, 2500);
     }
 
     /// 경로 확인 중이라고 띄운 알림만 지운다 (다른 알림은 그대로)
@@ -494,9 +468,7 @@ impl App {
         self.probes.retain(|(id, _, _)| *id != pr.id);
         self.clear_probe_note();
         if self.probes.is_empty() {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_PROBE);
-            }
+            kill_timer(self.hwnd, TIMER_PROBE);
         }
         self.refresh_cursor();
         let p = pr.pane.min(self.layout.count().saturating_sub(1));
@@ -598,7 +570,7 @@ impl App {
         self.toast_undo = None;
         self.panes[p].tab_mut().message = Some(msg.into());
         self.start_anim(|a| &mut a.toast_at);
-        unsafe { SetTimer(Some(self.hwnd), TIMER_FLASH, FLASH_MS, None) };
+        set_timer(self.hwnd, TIMER_FLASH, FLASH_MS);
         self.invalidate();
     }
 
@@ -606,7 +578,7 @@ impl App {
     pub(super) fn start_anim(&mut self, at: fn(&mut App) -> &mut Option<std::time::Instant>) {
         *at(self) = sidebar::motion_on().then(std::time::Instant::now);
         if at(self).is_some() {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_ANIM, 15, None) };
+            set_timer(self.hwnd, TIMER_ANIM, 15);
         }
     }
 
@@ -625,9 +597,7 @@ impl App {
     /// 휠 한 걸음: 목표 자리 쪽으로 남은 거리의 35%씩 (0.2초쯤에 닿는다)
     pub(super) fn on_wheel_timer(&mut self) {
         let Some(w) = self.wheel else {
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_WHEEL);
-            }
+            kill_timer(self.hwnd, TIMER_WHEEL);
             return;
         };
         let alive = w.pane < self.layout.count() && self.panes[w.pane].tab().id == w.tab && (self.panes[w.pane].tab().scroll - w.last).abs() < 0.5;
@@ -644,9 +614,7 @@ impl App {
         }
         if done {
             self.wheel = None;
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_WHEEL);
-            }
+            kill_timer(self.hwnd, TIMER_WHEEL);
         }
     }
 

@@ -10,7 +10,7 @@ use crate::index::{ROOT_RECORD, Volume};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -28,17 +28,8 @@ const STATE: u32 = 3;
 /// 기억해 둘 로그온 세션 수 (오래 안 쓴 것부터 버린다)
 const MAX_SESSIONS: usize = 8;
 
-/// 요청한 계정의 토큰 (AccessCheck용 가장 토큰)
-struct Token(HANDLE);
-unsafe impl Send for Token {}
-unsafe impl Sync for Token {}
-impl Drop for Token {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
+/// 요청한 계정의 토큰 (AccessCheck용 가장 토큰). 버릴 때 닫는다
+use sakadu::win::OwnedHandle as Token;
 
 /// 파이프로 요청한 계정
 pub struct Client {
@@ -437,6 +428,7 @@ fn can_list(token: &Token, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::CloseHandle;
 
     /// C:\ ─ Users ─ alice ─ secret ─ plan.txt
     ///             └ bob ─ notes.txt

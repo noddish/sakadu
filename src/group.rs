@@ -65,7 +65,7 @@ impl GroupKey {
 /// 하루 (FILETIME 단위: 100ns)
 const DAY: i64 = 864_000_000_000;
 /// 1601-01-01(FILETIME의 0)부터 1970-01-01까지의 날 수
-const DAYS_TO_1970: i64 = 134_774;
+pub(crate) const DAYS_TO_1970: i64 = 134_774;
 
 /// 날짜 묶음. 차례는 최근 것부터
 const DATE_LABELS: [&str; 9] = ["오늘", "어제", "이번 주", "지난주", "이번 달", "지난달", "올해", "오래전", "날짜 없음"];
