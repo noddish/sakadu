@@ -2338,6 +2338,9 @@ extension SelfTest {
         app.settings.forget()
         app.settings.show { model }
         check("설정의 사이드바: 지금 값을 보임 (길이 없으면 구역도 없음)", model.sideNewTab && model.sideReuseTab && model.side != nil && none.side == nil)
+        await wait(0.3)
+        let settingsH = app.settings.debugWindow?.frame.height ?? 0
+        check("설정 창: 화면의 쓸 수 있는 높이를 넘지 않음 (넘치면 안에서 스크롤)", settingsH > 100 && settingsH <= (NSScreen.main?.visibleFrame.height ?? 0))
         func sessionText() -> String { (try? String(contentsOfFile: configFolder + "/session.txt", encoding: .utf8)) ?? "" }
         model.sideNewTab = false
         check("설정의 사이드바: 끄면 세션 파일에 적힘", !w.store.side(.newTab) && sessionText().contains("sidenewtab=0\nreusetab=1\n"))
@@ -3249,6 +3252,11 @@ extension SelfTest {
         await type("제주")
         for _ in 0..<30 where s.panel.debugMeta(0)?.last?.isEmpty != false { await wait(0.1) }
         check("결과 줄: 폴더는 날짜만 (크기는 비움)", s.panel.debugMeta(0)?.first == "" && s.panel.debugMeta(0)?.last?.isEmpty == false)
+        // 앱 같은 패키지는 색인에서 파일로 오지만 디스크에서는 폴더다: 폴더 자체의 크기를 보이지 않는다
+        let pack = SearchMeta.read(SearchHit(path: NSTemporaryDirectory(), name: "가짜.app", isDir: false))
+        check("결과 줄: 속이 폴더인 것(앱)은 크기를 비움", pack.size == nil && pack.modified != nil)
+        check("사이드바: 기본 즐겨찾기의 그림이 저장한 즐겨찾기와 같음 (하나를 넣어도 바뀌지 않게)",
+              SidebarViewController.defaultFavorites().allSatisfy { $0.symbol == SidebarViewController.symbol(for: $0.path, isDir: true) })
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
         check("결과 줄의 날짜 꼴: 오늘은 시각만, 어제는 '어제'", Fmt.shortDate(noon, now: noon) == "오후 12:00" && Fmt.shortDate(noon.addingTimeInterval(-24 * 3600), now: noon) == "어제"
               && Fmt.shortDate(nil) == "" && Fmt.shortDate(noon.addingTimeInterval(-400 * 24 * 3600), now: noon) == Fmt.date(noon.addingTimeInterval(-400 * 24 * 3600), now: noon))
