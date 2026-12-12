@@ -323,7 +323,12 @@ impl App {
         let marquee = match self.drag {
             Drag::Marquee { pane, x0, y0, x, y } if pane == p => {
                 let scroll = self.panes[p].tab().scroll;
-                let (x0, y0) = if self.grid(p).is_some_and(|(_, g)| g.horiz) { (x0 - scroll, y0) } else { (x0, y0 - scroll) };
+                // 시작점은 스크롤 0 기준이다: 지금 화면으로 (따라오는 고정 묶음 아래로 가려진 자리는 묶음의 아래 끝에)
+                let (x0, y0) = match self.grid(p) {
+                    Some((_, g)) if g.horiz => (x0 - scroll, y0),
+                    Some((_, g)) => (x0, g.scrolled_y(y0, scroll)),
+                    None => (x0, y0 - scroll),
+                };
                 Some(R::new(x0.min(x), y0.min(y), x0.max(x), y0.max(y)))
             }
             _ => None,
