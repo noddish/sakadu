@@ -408,9 +408,10 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         return (0..<max(0, root.arrangedSubviews.count - 1)).compactMap { ratio(root, $0) } + rowSplits.compactMap { ratio($0, 0) }
     }
 
-    /// 그 폴더를 연 탭이 있으면 그 탭으로 간다 (지금 칸을 먼저 찾고, 그다음 다른 칸을 차례로). 없으면 false
+    /// 그 폴더를 연 탭이 있으면 그 탭으로 간다 (지금 칸을 먼저 찾고, 그다음 다른 칸을 차례로). 없으면 false.
+    /// 보이는 칸만 찾는다: 칸을 줄여 접어 둔 칸은 남아 있어도 화면에 없다
     func showTab(at path: String) -> Bool {
-        for p in [activeIndex] + panes.indices.filter({ $0 != activeIndex }) {
+        for p in [activeIndex] + panes.indices.prefix(layout.count).filter({ $0 != activeIndex }) {
             guard let t = panes[p].tabs.firstIndex(where: { $0.path == path }) else { continue }
             if panes[p].current != t { panes[p].selectTab(t) }
             if p != activeIndex { setActive(p) }

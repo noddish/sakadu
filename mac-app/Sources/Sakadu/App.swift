@@ -2245,6 +2245,21 @@ extension SelfTest {
         await wait(0.2)
         check("사이드바: 다른 칸에 열린 폴더면 그 칸으로", w.panes.activeIndex == other && paths(w.panes.panes[other]) == otherTabs && paths(w.panes.panes[first]) == start + ["/"])
 
+        // 칸을 하나로 줄이면 접힌 칸의 탭으로는 가지 않는다 (화면에 없는 칸이 지금 칸이 되면 안 된다)
+        w.panes.panes[1].go(NSTemporaryDirectory())
+        await wait(0.3)
+        let hiddenPath = w.panes.panes[1].tab.path
+        let oneItem = NSMenuItem()
+        oneItem.tag = PaneLayout.one.rawValue
+        w.setLayout(oneItem)
+        await wait(0.4)
+        check("사이드바: 접힌 칸에 열린 폴더는 열린 탭으로 치지 않음", !w.panes.showTab(at: hiddenPath) && w.panes.activeIndex == 0 && w.panes.panes.count > 1)
+        w.setLayout(two)
+        await wait(0.4)
+        w.panes.panes[1].go(apps)
+        w.panes.paneDidActivate(w.panes.panes[other])
+        await wait(0.3)
+
         // 설정을 끄면: 지금 탭에서 열고, 같은 폴더도 새로 연다. ⌘를 누른 채면 새 탭
         w.setSide(.newTab, false)
         w.setSide(.reuseTab, false)
