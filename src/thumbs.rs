@@ -638,13 +638,18 @@ fn trim_clear(w: u32, h: u32, px: Vec<u8>) -> (u32, u32, Vec<u8>) {
 }
 
 fn read_bitmap(hbmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    read_bitmap_within(hbmp, i32::MAX)
+}
+
+/// read_bitmap과 같되 가로·세로가 max를 넘는 그림은 읽지 않는다 (메뉴 아이콘처럼 작은 것만 받을 때)
+pub(crate) fn read_bitmap_within(hbmp: HBITMAP, max: i32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut bm = BITMAP::default();
         if GetObjectW(hbmp.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 {
             return None;
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        if w <= 0 || h <= 0 {
+        if w <= 0 || h <= 0 || w > max || h > max {
             return None;
         }
         let mut bi = BITMAPINFO {

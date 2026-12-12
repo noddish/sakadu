@@ -591,44 +591,12 @@ fn init_submenu(cm: &IContextMenu, sub: HMENU, index: u32) {
 
 /// 메뉴 줄의 비트맵을 아이콘 픽셀(미리 곱한 BGRA)로. 비트맵이 없거나 Windows가 그리는 특별한 값(HBMMENU_*)이면 None
 fn bitmap_icon(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<crate::popup::Icon> {
-    use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, GetDC, GetDIBits, GetObjectW, ReleaseDC};
     let v = hbm.0 as isize;
     if (-1..=11).contains(&v) {
         return None;
     }
-    unsafe {
-        let mut bm = BITMAP::default();
-        if GetObjectW(hbm.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 {
-            return None;
-        }
-        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        if w <= 0 || h <= 0 || w > 256 || h > 256 {
-            return None;
-        }
-        let mut bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
-            ..Default::default()
-        };
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        let dc = GetDC(None);
-        let lines = GetDIBits(dc, hbm, 0, h as u32, Some(px.as_mut_ptr() as *mut c_void), &mut bi, DIB_RGB_COLORS);
-        ReleaseDC(None, dc);
-        if lines == 0 {
-            return None;
-        }
-        // 알파가 없는 비트맵은 불투명으로. 알파가 있는데 미리 곱하지 않은 값이면 곱한다 (그리기 판은 미리 곱한 값을 받는다)
-        if bm.bmBitsPixel != 32 || px.chunks(4).all(|c| c[3] == 0) {
-            px.chunks_mut(4).for_each(|c| c[3] = 255);
-        } else if px.chunks(4).any(|c| c[0] > c[3] || c[1] > c[3] || c[2] > c[3]) {
-            for c in px.chunks_mut(4) {
-                let a = c[3] as u32;
-                for v in &mut c[..3] {
-                    *v = (*v as u32 * a / 255) as u8;
-                }
-            }
-        }
-        Some(crate::popup::Icon { w: w as u32, h: h as u32, pixels: px })
-    }
+    let (w, h, pixels) = crate::thumbs::read_bitmap_within(hbm, 256)?;
+    Some(crate::popup::Icon { w, h, pixels })
 }
 
 enum Verb<'a> {
