@@ -631,7 +631,7 @@ pub fn search_visible(vols: &[&Volume], q: &Query, limit: usize, visible: &(dyn 
 #[cfg(windows)]
 pub mod volume_io {
     use super::*;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE};
+    use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GENERIC_READ};
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
         OPEN_EXISTING,
@@ -673,15 +673,8 @@ pub mod volume_io {
         journal_id: u64,
     }
 
-    pub struct VolumeHandle(pub HANDLE);
-    unsafe impl Send for VolumeHandle {}
-    impl Drop for VolumeHandle {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
+    /// 볼륨 핸들. 버릴 때 닫는다
+    pub use crate::win::OwnedHandle as VolumeHandle;
 
     /// 고정 디스크 중 NTFS 볼륨의 드라이브 문자
     pub fn ntfs_drives() -> Vec<char> {

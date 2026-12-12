@@ -769,15 +769,8 @@ fn query_raw(req: &str) -> Result<String, SearchError> {
     transact(PIPE_NAME, req.as_bytes(), true)
 }
 
-/// 닫을 때 CloseHandle
-struct PipeHandle(HANDLE);
-impl Drop for PipeHandle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
+/// 통로 핸들. 버릴 때 CloseHandle
+use sakadu::win::OwnedHandle as PipeHandle;
 
 /// 서비스 관리자가 아는 검색 서비스의 프로세스 번호 (돌고 있지 않으면 None)
 fn service_pid() -> Option<u32> {

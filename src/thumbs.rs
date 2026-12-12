@@ -465,27 +465,19 @@ pub(crate) fn run_hidden(cmd: &mut std::process::Command, timeout: std::time::Du
 }
 
 /// 닫으면 안의 프로세스를 모두 끝내는 작업 개체 (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
-pub(crate) struct KillJob(windows::Win32::Foundation::HANDLE);
+pub(crate) struct KillJob(sakadu::win::OwnedHandle);
 
 impl KillJob {
     pub(crate) fn around(child: &std::process::Child) -> Option<KillJob> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
         unsafe {
-            let job = KillJob(CreateJobObjectW(None, None).ok()?);
+            let job = KillJob(sakadu::win::OwnedHandle(CreateJobObjectW(None, None).ok()?));
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &info as *const _ as *const c_void, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32).ok()?;
-            AssignProcessToJobObject(job.0, windows::Win32::Foundation::HANDLE(child.as_raw_handle())).ok()?;
+            SetInformationJobObject(job.0.0, JobObjectExtendedLimitInformation, &info as *const _ as *const c_void, size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32).ok()?;
+            AssignProcessToJobObject(job.0.0, windows::Win32::Foundation::HANDLE(child.as_raw_handle())).ok()?;
             Some(job)
-        }
-    }
-}
-
-impl Drop for KillJob {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(self.0);
         }
     }
 }

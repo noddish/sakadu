@@ -25,5 +25,7 @@ pub mod tops;
 pub mod typo;
 pub mod ui;
 pub mod util;
+#[cfg(windows)]
+pub mod win;
 pub mod workspaces;
 pub mod ws_icon;
