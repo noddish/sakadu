@@ -1296,12 +1296,7 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::Service => {
             // 서비스 설치·제거는 관리자 권한이 필요하므로 UAC를 거쳐 따로 실행한다
             let installed = crate::service::is_installed();
-            if let Ok(exe) = std::env::current_exe() {
-                let arg = if installed { w!("--uninstall-service") } else { w!("--install-service") };
-                unsafe {
-                    windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(exe.as_os_str()), arg, PCWSTR::null(), SW_SHOWNORMAL);
-                }
-            }
+            crate::service::run_elevated(hwnd, installed);
         }
         Ctl::FolderRemove => {
             let Some((folders, path)) = with_app(|a| a.folders.list().get(index).map(|(p, _)| (a.folders.clone(), p.clone()))).flatten() else { return };
@@ -1405,7 +1400,7 @@ fn toggle_default_fm(hwnd: HWND) {
                 바탕 화면·작업 표시줄은 그대로 탐색기가 맡고, 제어판·휴지통 같은 특수 폴더도 탐색기로 열립니다.\n\
                 현재 사용자에게만 적용되며, 설정에서 언제든 되돌릴 수 있습니다.\n\
                 Win+E는 탐색기가 이전 설정을 기억하고 있어서, 다시 로그인하거나 PC를 다시 시작한 뒤부터 바뀔 수 있습니다.\n\n계속할까요?";
-    if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+    if !ask_yes(hwnd, text) {
         return;
     }
     let r = defaultfm::copy_self().and_then(|exe| defaultfm::register(defaultfm::CLASSES, &exe));

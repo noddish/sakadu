@@ -29,7 +29,7 @@ use sakadu::{diag, favorites, index, keys, listing, pane, session, util, workspa
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -577,11 +577,7 @@ fn take_over(existing: HWND, lock: &mut StartupLock) -> TakeOver {
 
 /// 모니터 작업 영역(작업 표시줄 제외, 픽셀)
 fn work_area(monitor: HMONITOR) -> RECT {
-    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        let _ = GetMonitorInfoW(monitor, &mut mi);
-    }
-    mi.rcWork
+    sakadu::win::work_area(monitor).unwrap_or_default()
 }
 
 /// 처음 열 때의 창: 마우스가 있는 모니터 작업 영역의 가운데.

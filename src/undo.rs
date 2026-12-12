@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::*;
-use windows::Win32::System::Com::CoTaskMemFree;
+use crate::shell::display_name as name_of;
 use windows::Win32::UI::Shell::*;
 use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement};
 
@@ -349,15 +349,6 @@ impl Undo {
 pub fn not_moved(clip: &[String], done: &[Done]) -> Vec<String> {
     let moved: HashSet<String> = done.iter().filter(|d| matches!(d, Done::Moved { .. } | Done::Merged { from: Some(_), .. })).map(|d| d.source().to_lowercase()).collect();
     clip.iter().filter(|p| !moved.contains(&p.to_lowercase())).cloned().collect()
-}
-
-fn name_of(item: &IShellItem, kind: SIGDN) -> Option<String> {
-    unsafe {
-        let p = item.GetDisplayName(kind).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
-    }
 }
 
 /// 셸이 알려 온 결과 코드가 "정말 만들었거나 옮겼다"인지. 성공 코드라도 충돌 창에서 건너뛴 것(USER_IGNORED)이나

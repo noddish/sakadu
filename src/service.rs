@@ -215,6 +215,11 @@ enum Asker {
     Everyone,
 }
 
+/// 요청의 개수 한도: 없거나 숫자가 아니면 100, 많아야 500
+fn parse_limit(s: Option<&str>) -> usize {
+    s.and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500)
+}
+
 fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
     let mut parts = req.splitn(3, '\t');
     match parts.next() {
@@ -230,7 +235,7 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
             out
         }
         Some("Q") => {
-            let limit = parts.next().and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500);
+            let limit = parse_limit(parts.next());
             let q = Query::parse(parts.next().unwrap_or(""));
             let t = std::time::Instant::now();
             let vols = shared.vols.read().unwrap();
@@ -245,7 +250,7 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
         }
         // 여러 검색어를 한 번에 (엑셀 열을 붙여넣은 여러 줄 검색). 파이프를 한 번만 오가고 인덱스도 한 번만 잠근다
         Some("M") => {
-            let limit = parts.next().and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500);
+            let limit = parse_limit(parts.next());
             let qs: Vec<&str> = parts.next().unwrap_or("").split('\u{1F}').collect();
             if qs.len() > MAX_BATCH {
                 return format!("ERR\t검색어는 한 번에 {MAX_BATCH}개까지예요\n");
@@ -631,12 +636,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// SYSTEM으로 실행할 파일을 두는 곳. 환경 변수(ProgramFiles)가 아니라 시스템에 등록된 Program Files 폴더를 쓴다:
 /// 관리자 권한으로 띄운 설치에 바뀐 환경 변수가 넘어오면 사용자가 쓸 수 있는 폴더에서 서비스가 돌 수 있었다
 fn install_dir() -> PathBuf {
-    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-    let known = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.ok().map(|p| {
-        let s = unsafe { p.to_string() }.unwrap_or_default();
-        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const c_void)) };
-        s
-    });
+    let known = crate::shell::known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles);
     PathBuf::from(known.filter(|s| !s.is_empty()).unwrap_or_else(|| "C:\\Program Files".into())).join("Sakadu")
 }
 
@@ -848,11 +848,8 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
 pub fn query(q: &str, limit: usize) -> Result<SearchResponse, SearchError> {
     let text = query_raw(&format!("Q\t{limit}\t{q}"))?;
     let mut lines = text.lines();
-    let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    if head.first() != Some(&"OK") {
-        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
-    }
-    let hits = lines.filter_map(|l| l.split_once('\t')).map(|(k, p)| (k == "D", p.to_string())).collect();
+    let head = ok_head(lines.next())?;
+    let hits = lines.filter_map(parse_hit).collect();
     Ok(SearchResponse {
         total: head.get(1).and_then(|n| n.parse().ok()).unwrap_or(0),
         micros: head.get(2).and_then(|n| n.parse().ok()).unwrap_or(0),
@@ -885,10 +882,7 @@ pub fn query_many(qs: &[&str], limit: usize) -> Vec<Result<SearchResponse, Searc
 
 fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
     let mut lines = text.lines();
-    let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    if head.first() != Some(&"OK") {
-        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
-    }
+    ok_head(lines.next())?;
     let mut out = Vec::new();
     while let Some(line) = lines.next() {
         let f: Vec<&str> = line.split('\t').collect();
@@ -896,7 +890,7 @@ fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
             return Err(SearchError::Other("응답 오류".to_string()));
         }
         let n: usize = f[5].parse().unwrap_or(0);
-        let hits = lines.by_ref().take(n).filter_map(|l| l.split_once('\t')).map(|(k, p)| (k == "D", p.to_string())).collect();
+        let hits = lines.by_ref().take(n).filter_map(parse_hit).collect();
         out.push(SearchResponse {
             total: f[1].parse().unwrap_or(0),
             micros: f[2].parse().unwrap_or(0),
@@ -908,6 +902,30 @@ fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
     Ok(out)
 }
 
+/// 답의 첫 줄을 칸으로 나눈다. OK가 아니면 그 줄의 오류 글
+fn ok_head(first: Option<&str>) -> Result<Vec<&str>, SearchError> {
+    let head: Vec<&str> = first.unwrap_or("").split('\t').collect();
+    if head.first() != Some(&"OK") {
+        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
+    }
+    Ok(head)
+}
+
+/// 결과 한 줄 "D\t경로" (폴더) 또는 "F\t경로" (파일)
+fn parse_hit(line: &str) -> Option<(bool, String)> {
+    line.split_once('\t').map(|(k, p)| (k == "D", p.to_string()))
+}
+
+/// 관리자 권한(UAC)으로 같은 실행 파일을 서비스 설치(uninstall이면 제거) 모드로 띄운다
+pub fn run_elevated(hwnd: windows::Win32::Foundation::HWND, uninstall: bool) {
+    use windows::core::{HSTRING, PCWSTR, w};
+    let Ok(me) = std::env::current_exe() else { return };
+    let arg = if uninstall { w!("--uninstall-service") } else { w!("--install-service") };
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), arg, PCWSTR::null(), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    }
+}
+
 /// (인덱스 준비 완료, 항목 수)
 pub fn status() -> Result<(bool, usize), SearchError> {
     parse_status(&query_raw("S")?)
@@ -915,10 +933,7 @@ pub fn status() -> Result<(bool, usize), SearchError> {
 
 /// 상태 답을 읽는다. 오류 답(ERR)을 "아직 준비 중"으로 읽으면 검색창이 영영 준비 중으로 남는다
 fn parse_status(text: &str) -> Result<(bool, usize), SearchError> {
-    let head: Vec<&str> = text.lines().next().unwrap_or("").split('\t').collect();
-    if head.first() != Some(&"OK") {
-        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
-    }
+    let head = ok_head(text.lines().next())?;
     Ok((head.get(1) == Some(&"1"), head.get(2).and_then(|n| n.parse().ok()).unwrap_or(0)))
 }
 
@@ -1137,7 +1152,7 @@ mod tests {
         assert_eq!(batch.len(), 3);
         for (q, b) in qs.iter().zip(&batch) {
             let one = handle_request(&shared, &format!("Q\t10\t{q}"), Asker::Everyone);
-            let hits: Vec<(bool, String)> = one.lines().skip(1).filter_map(|l| l.split_once('\t')).map(|(k, p)| (k == "D", p.to_string())).collect();
+            let hits: Vec<(bool, String)> = one.lines().skip(1).filter_map(parse_hit).collect();
             assert_eq!(b.hits, hits, "{q}");
             assert_eq!(b.total, one.split('\t').nth(1).unwrap().parse::<usize>().unwrap());
             assert!(b.ready && b.failed.is_empty());

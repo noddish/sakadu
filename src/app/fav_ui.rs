@@ -97,7 +97,7 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
     if cmd == 6 {
         let (name, count) = group;
         let text = format!("‘{name}’ 그룹과 안에 든 즐겨찾기 {count}개를 지울까요?");
-        if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+        if !ask_yes(hwnd, &text) {
             return;
         }
     }

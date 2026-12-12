@@ -459,7 +459,7 @@ pub(super) fn confirm_delete_workspace(hwnd: HWND, index: usize) -> bool {
     };
     let after = next.map_or(String::new(), |n| format!("\n지우면 ‘{n}’ 작업 공간으로 바뀌어요."));
     let text = format!("‘{name}’ 작업 공간을 지울까요?\n이 공간에 고정한 것도 함께 지워져요.{after}");
-    unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) == IDYES }
+    ask_yes(hwnd, &text)
 }
 
 /// 작업 공간 메뉴의 명령 번호. 두 표시 방식의 메뉴(레일 아이콘 메뉴 ws_rail.rs, 드롭박스 메뉴 ws_drop.rs)가
