@@ -131,9 +131,13 @@ pub fn eq_path(a: &str, b: &str) -> bool {
 /// 한글처럼 여러 바이트인 글자 가운데를 자르지 않게 글자 경계에서만 비교한다
 pub fn rest_under<'a>(path: &'a str, dir: &str, sep: char) -> Option<&'a str> {
     let d = dir.trim_end_matches(sep);
-    let head = path.get(..d.len()).filter(|h| eq_path(h, d))?;
-    let rest = &path[head.len()..];
-    (rest.is_empty() || rest.starts_with(sep)).then_some(rest)
+    let ends_there = |i: usize| path[i..].is_empty() || path[i..].starts_with(sep);
+    // 보통은 dir과 같은 바이트 길이에서 맞는다
+    if path.get(..d.len()).is_some_and(|h| eq_path(h, d)) {
+        return ends_there(d.len()).then(|| &path[d.len()..]);
+    }
+    // 대문자와 소문자의 바이트 길이가 다른 글자(Ⱥ와 ⱥ)가 있으면 길이가 달라진다: 구분자 자리와 끝에서 하나씩 맞춰 본다
+    path.match_indices(sep).map(|(i, _)| i).chain([path.len()]).find(|&i| eq_path(&path[..i], d)).map(|i| &path[i..])
 }
 
 /// 파일 이름에 쓸 수 없는 문자가 있으면 그 문자를 돌려준다
@@ -584,6 +588,11 @@ mod tests {
         assert_eq!(rest_under("C:\\사용자\\hong", "C:\\", '\\'), Some("\\사용자\\hong"));
         assert_eq!(rest_under("/Users/hong", "/", '/'), Some("/Users/hong"));
         assert_eq!(rest_under("C:\\tm", "C:\\tmp", '\\'), None);
+        // 대소문자의 바이트 길이가 다른 글자: Ⱥ(2바이트)와 ⱥ(3바이트)
+        assert_eq!(rest_under("C:\\ⱥ\\file.txt", "C:\\Ⱥ", '\\'), Some("\\file.txt"));
+        assert_eq!(rest_under("C:\\Ⱥ\\file.txt", "C:\\ⱥ\\", '\\'), Some("\\file.txt"));
+        assert_eq!(rest_under("C:\\ⱥ", "C:\\Ⱥ", '\\'), Some(""));
+        assert_eq!(rest_under("C:\\ⱥb\\x", "C:\\Ⱥ", '\\'), None);
     }
 
     /// 같은 파일: 실제 경로로 풀어 비교한다. 없는 파일은 같다고 하지 않는다
