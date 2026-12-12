@@ -72,6 +72,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
     /// 끄는 탭 (TabDrag.swift): 떠서 마우스를 따라오는 카드와 끄는 동안의 값
     let tabCard = TabCardView()
     var tabDrag: TabDragState?
+    /// 탭을 끄는 동안 Esc를 받는 감시 (끝나면 뗀다)
+    var tabDragKeys: Any?
 
     override func loadView() {
         let root = PaneRootView()

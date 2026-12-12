@@ -63,6 +63,14 @@ extension PanesController {
             tabCard.frame = r
             view.addSubview(tabCard)  // 모든 칸과 미리 보기 카드 위에
             tabCard.isHidden = false
+            // 끄는 동안 Esc를 누르면 그만둔다 (키보드는 목록에 있어 따로 받는다. 다른 키는 그대로 보낸다)
+            if tabDragKeys == nil {
+                tabDragKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard event.keyCode == 53, self?.tabDrag != nil else { return event }
+                    self?.cancelTabDrag()
+                    return nil
+                }
+            }
             followTab(point)
         case .moved:
             followTab(point)
@@ -110,7 +118,18 @@ extension PanesController {
     }
 
     /// 탭을 놓았다: 보이던 빈자리 그대로 옮기고, 옮긴 탭은 카드 자리에서 새 자리로 미끄러져 들어간다
+    /// 끌기를 그만둔다 (Esc): 탭은 제자리로 돌아간다. 마우스 단추를 뗄 때까지의 움직임은 받지 않는다
+    func cancelTabDrag() {
+        guard tabDrag != nil else { return }
+        tabDrag?.to = nil
+        dropTab()
+    }
+
     private func dropTab() {
+        if let keys = tabDragKeys {
+            NSEvent.removeMonitor(keys)
+            tabDragKeys = nil
+        }
         guard let d = tabDrag else { return }
         tabDrag = nil
         tabCard.isHidden = true
