@@ -249,6 +249,27 @@ struct PaneScreen: Equatable {
     var active: Int
     var sort = SortOrder()
     var stop: ViewStop = .list
+    /// 목록 보기의 열 너비. nil이면 고친 적이 없다 (기본 너비)
+    var cols: ColWidths? = nil
+}
+
+/// 목록 보기의 열 너비 (이름 열은 남는 자리를 모두 쓴다)
+struct ColWidths: Equatable {
+    var date = Tok.dateColW
+    var kind = Tok.kindColW
+    var size = Tok.sizeColW
+
+    /// 이름 열에 이만큼은 남아야 한다: 종류 열까지 보일 때(시안: 기본 너비에서 칸이 560보다 좁으면 종류를 숨긴다)와 그보다 줄였을 때
+    static let nameWide: CGFloat = 212
+    static let nameNarrow: CGFloat = 160
+
+    /// 좁은 칸에서 숨길 열: 이름 열에 남는 너비가 모자라면 종류 → 크기 → 날짜 차례로 숨긴다
+    func hidden(avail: CGFloat) -> Set<String> {
+        if avail - (date + size + kind) >= Self.nameWide { return [] }
+        if avail - (date + size) >= Self.nameNarrow { return ["kind"] }
+        if avail - date >= Self.nameNarrow { return ["kind", "size"] }
+        return ["kind", "size", "date"]
+    }
 }
 
 /// 작업 공간이 따라가는 화면: 화면 나누기, 지금 칸, 숨김 항목 보기, 칸들 (접어 둔 칸도 든다)
@@ -314,7 +335,10 @@ final class WorkspaceStore {
             guard let r = sakadu_workspace_pane(raw, i, p, &active, &key, &desc, &view) else { continue }
             let tabs = Core.rows(r).map(\.path)
             sakadu_rows_free(r)
-            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(code: key, desc: desc), stop: ViewStop(saved: view)))
+            // 열 너비: 고친 적이 있을 때만 (날짜의 0은 Windows의 '알아서': 맥의 기본 너비로)
+            var c = [Float](repeating: 0, count: 3)
+            let cols = sakadu_workspace_pane_cols(raw, i, p, &c) ? ColWidths(date: c[0] > 0 ? CGFloat(c[0]) : Tok.dateColW, kind: CGFloat(c[1]), size: CGFloat(c[2])) : nil
+            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(code: key, desc: desc), stop: ViewStop(saved: view), cols: cols))
         }
         guard !panes.isEmpty else { return nil }
         var x: Float = 0.5, y: Float = 0.5
@@ -332,6 +356,8 @@ final class WorkspaceStore {
             defer { c.forEach { free($0) } }
             var ptrs = c.map { UnsafePointer<CChar>($0) }
             sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.code, p.sort.desc, p.stop.saved)
+            // 날짜 너비 140은 형식에서 '알아서'라는 뜻이라, 꼭 그 값이면 1을 뺀다 (고친 너비가 기본으로 돌아가지 않게)
+            if let c = p.cols { sakadu_screen_cols(screen, Float(c.date.rounded() == 140 ? 139 : c.date), Float(c.kind), Float(c.size)) }
         }
         if let split = s.split { sakadu_screen_split(screen, Float(split.x), Float(split.y)) }
         sakadu_workspaces_follow(raw, screen)

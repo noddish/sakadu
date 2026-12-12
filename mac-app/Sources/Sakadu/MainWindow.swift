@@ -182,7 +182,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         split = Self.usable(state?.split, for: layout)
         panes = (state?.panes ?? []).map { s in
             let kept = Self.usable(s.tabs, active: s.active)
-            return makePane(paths: kept.paths, active: kept.active, sort: s.sort, stop: s.stop)
+            return makePane(paths: kept.paths, active: kept.active, sort: s.sort, stop: s.stop, cols: s.cols)
         }
         if panes.isEmpty { panes = [makePane(paths: [NSHomeDirectory()])] }
         // 적힌 칸이 화면 나누기보다 적으면 첫 칸의 폴더로 채운다
@@ -219,8 +219,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         return (kept, min(at, kept.count - 1))
     }
 
-    private func makePane(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list) -> PaneViewController {
-        let p = PaneViewController(paths: paths, active: active, sort: sort, stop: stop)
+    private func makePane(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list, cols: ColWidths? = nil) -> PaneViewController {
+        let p = PaneViewController(paths: paths, active: active, sort: sort, stop: stop, cols: cols)
         p.delegate = self
         p.watch = watch
         p.showHidden = showHidden

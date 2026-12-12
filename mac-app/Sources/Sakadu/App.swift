@@ -583,6 +583,7 @@ enum SelfTest {
             await mouseChecks(w, check: check, wait: wait)
             await thumbChecks(w, check: check, wait: wait)
             await confirmChecks(w, check: check, wait: wait)
+            await columnChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1289,6 +1290,43 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 목록 보기의 열: 끌어 바꾼 너비를 작업 공간이 칸마다 기억하고, 좁은 칸에서는 종류 → 크기 → 날짜 차례로 숨긴다
+    static func columnChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let d = ColWidths()
+        check("좁은 칸: 기본 너비에서 560보다 좁으면 종류를 숨김", d.hidden(avail: 560).isEmpty && d.hidden(avail: 559) == ["kind"])
+        check("좁은 칸: 더 좁으면 크기, 그다음 날짜", d.hidden(avail: 356) == ["kind"] && d.hidden(avail: 355) == ["kind", "size"] && d.hidden(avail: 280) == ["kind", "size"] && d.hidden(avail: 279) == ["kind", "size", "date"])
+        check("좁은 칸: 열을 넓혀 두었으면 더 일찍 숨김", ColWidths(date: 200, kind: 152, size: 76).hidden(avail: 600) == ["kind"])
+
+        let p = w.panes.active
+        let before = p.tab.stop
+        p.setStop(.list)
+        await wait(0.2)
+        check("열 너비: 고친 적이 없으면 적지 않음 (기본 너비)", p.screen.cols == nil && p.debugColumnWidth("date") == Tok.dateColW)
+        p.debugDragColumn("date", to: 170)
+        p.debugDragColumn("size", to: 96)
+        await wait(0.2)
+        check("열 너비: 끌어 바꾸면 그 칸이 기억함 (다른 열은 그대로)", p.screen.cols == ColWidths(date: 170, kind: Tok.kindColW, size: 96))
+        w.saveNow()
+        let saved = w.store.screen(w.store.current)?.panes.first?.cols
+        check("열 너비: 작업 공간에 적힘", saved == ColWidths(date: 170, kind: Tok.kindColW, size: 96))
+        let again = MainWindowController(persists: false)
+        await wait(0.4)
+        let ap = again.panes.active
+        check("열 너비: 다시 켜도 그대로", ap.screen.cols == saved && ap.debugColumnWidth("date") == 170 && ap.debugColumnWidth("size") == 96 && ap.debugColumnWidth("kind") == Tok.kindColW)
+        again.window?.close()
+        // 형식에서 날짜 너비 140은 '알아서'라는 뜻: 꼭 그 값으로 끌어도 기본으로 돌아가지 않는다
+        p.debugDragColumn("date", to: 140)
+        await wait(0.1)
+        w.saveNow()
+        check("열 너비: 날짜를 꼭 140으로 두어도 기본으로 돌아가지 않음", w.store.screen(w.store.current)?.panes.first?.cols?.date == 139)
+        p.debugDragColumn("date", to: Tok.dateColW)
+        p.debugDragColumn("size", to: Tok.sizeColW)
+        await wait(0.1)
+        w.saveNow()
+        p.setStop(before)
+        await wait(0.2)
     }
 
     /// 묻고 하는 것: 확장자를 바꾸는 이름 바꾸기, 파일을 많이 열기 (임시 폴더에서만. 확인 창은 가짜 답으로)

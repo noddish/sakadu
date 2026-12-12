@@ -174,7 +174,11 @@ final class PaneViewController: NSViewController {
     private var popover: NSPopover?
     private var restoring = false
 
-    init(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list) {
+    /// 목록 보기의 열 너비 (사용자가 끌어 바꾼 것. nil이면 기본 너비). 작업 공간이 칸마다 기억한다
+    private(set) var colWidths: ColWidths?
+
+    init(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list, cols: ColWidths? = nil) {
+        colWidths = cols
         tabs = (paths.isEmpty ? [NSHomeDirectory()] : paths).map { PaneTab(path: $0) }
         for t in tabs {
             t.sort = sort
@@ -185,7 +189,7 @@ final class PaneViewController: NSViewController {
     }
 
     /// 저장할 이 칸의 모습 (정렬과 보기는 지금 탭의 것)
-    var screen: PaneScreen { PaneScreen(tabs: tabs.map(\.path), active: current, sort: tab.sort, stop: tab.stop) }
+    var screen: PaneScreen { PaneScreen(tabs: tabs.map(\.path), active: current, sort: tab.sort, stop: tab.stop, cols: colWidths) }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -306,9 +310,10 @@ final class PaneViewController: NSViewController {
             columns[c.identifier] = c
         }
         col("name", "이름", width: 320, lead: Tok.spL + Tok.icon + Tok.spS)
-        col("date", "수정한 날짜", width: Tok.dateColW)
-        col("size", "크기", width: Tok.sizeColW, align: .right, trail: Tok.spL)
-        col("kind", "종류", width: Tok.kindColW)
+        let widths = colWidths ?? ColWidths()
+        col("date", "수정한 날짜", width: widths.date)
+        col("size", "크기", width: widths.size, align: .right, trail: Tok.spL)
+        col("kind", "종류", width: widths.kind)
 
         tableScroll.documentView = table
         tableScroll.hasVerticalScroller = true
@@ -339,11 +344,40 @@ final class PaneViewController: NSViewController {
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        // 칸이 좁으면 종류 열을 숨긴다 (시안: 560 이하)
-        let narrow = view.bounds.width < 560
-        if columns[.init("kind")]?.isHidden != narrow && tab.stop == .list { columns[.init("kind")]?.isHidden = narrow }
+        hideColumns()
         fitColumns()
     }
+
+    /// 간단히 보기는 이름만. 목록 보기는 칸이 좁으면 종류 → 크기 → 날짜 차례로 숨긴다 (이름이 읽히게. 시안: 기본 너비에서 560보다 좁으면 종류)
+    private func hideColumns() {
+        guard !tab.stop.isIcons else { return }
+        let hide = tab.stop == .compact ? ["date", "size", "kind"] : (colWidths ?? ColWidths()).hidden(avail: view.bounds.width)
+        for id in ["date", "size", "kind"] {
+            let c = columns[.init(id)]
+            if c?.isHidden != hide.contains(id) { c?.isHidden = hide.contains(id) }
+        }
+    }
+
+    /// 열 머리의 경계를 끌어 너비를 바꿨다: 기억하고 저장하게 알린다 (이름 열은 남는 자리를 쓰니 적지 않는다)
+    func tableViewColumnDidResize(_ notification: Notification) {
+        guard let c = notification.userInfo?["NSTableColumn"] as? NSTableColumn, !c.isHidden else { return }
+        var w = colWidths ?? ColWidths()
+        switch c.identifier.rawValue {
+        case "date": w.date = c.width
+        case "size": w.size = c.width
+        case "kind": w.kind = c.width
+        default: return
+        }
+        guard w != (colWidths ?? ColWidths()) else { return }
+        colWidths = w
+        view.needsLayout = true
+        delegate?.paneDidChangeLook(self)
+    }
+
+    /// 확인용: 그 열을 그 너비로 끈 것처럼
+    func debugDragColumn(_ id: String, to width: CGFloat) { columns[.init(id)]?.width = width }
+    var debugHiddenColumns: [String] { ["date", "size", "kind"].filter { columns[.init($0)]?.isHidden == true } }
+    func debugColumnWidth(_ id: String) -> CGFloat { columns[.init(id)]?.width ?? 0 }
 
     /// 이름 열이 남는 너비를 모두 쓴다 (목록이 칸보다 넓어져 오른쪽 열이 가려지지 않게)
     private func fitColumns() {
@@ -603,7 +637,7 @@ final class PaneViewController: NSViewController {
         tableScroll.isHidden = icons
         gridScroll.isHidden = !icons
         let compact = t.stop == .compact
-        for id in ["date", "size", "kind"] { columns[.init(id)]?.isHidden = compact || (id == "kind" && view.bounds.width < 560) }
+        hideColumns()
         table.headerView = compact ? nil : (table.headerView ?? FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac)))
         fitColumns()
         updateHeaders()
