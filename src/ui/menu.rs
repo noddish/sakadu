@@ -238,7 +238,7 @@ pub fn menu_step(lines: &[MenuLine], from: Option<usize>, down: bool) -> Option<
         }
     };
     for _ in 0..n {
-        i = if down { (i + 1) % n } else { (i + n - 1) % n };
+        i = crate::util::wrap_step(i, n, !down);
         if !lines[i].disabled {
             return Some(i);
         }

@@ -771,6 +771,15 @@ pub const DEFAULT_COLS: [f32; 3] = [DATE_AUTO, 180.0, 84.0];
 pub const DATE_AUTO: f32 = 140.0;
 
 impl Pane {
+    /// t번째 탭을 빼서 돌려준다. 지금 탭은 같은 탭을 가리키게 (지금 탭을 뺐으면 그 앞 탭으로) 맞춘다
+    pub fn remove_tab(&mut self, t: usize) -> Tab {
+        let tab = self.tabs.remove(t);
+        if t < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        tab
+    }
+
     pub fn tab(&self) -> &Tab {
         &self.tabs[self.active]
     }

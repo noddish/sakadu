@@ -35,15 +35,11 @@ impl App {
             return;
         }
         let was_active = pane.active == t;
-        let closed = pane.tabs.remove(t);
+        let closed = pane.remove_tab(t);
         // Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다
         self.closed_tabs.push((p, closed.loc, closed.back, closed.fwd));
         if self.closed_tabs.len() > CLOSED_TABS_KEEP {
             self.closed_tabs.remove(0);
-        }
-        let pane = &mut self.panes[p];
-        if t < pane.active || pane.active >= pane.tabs.len() {
-            pane.active = pane.active.saturating_sub(1);
         }
         if was_active {
             self.after_tab_switch(p);
@@ -90,11 +86,7 @@ impl App {
             return;
         }
         let tab = if self.panes[p].tabs.len() > 1 {
-            let src = &mut self.panes[p];
-            let tab = src.tabs.remove(t);
-            if t < src.active || src.active >= src.tabs.len() {
-                src.active = src.active.saturating_sub(1);
-            }
+            let tab = self.panes[p].remove_tab(t);
             self.after_tab_switch(p);
             tab
         } else {
@@ -119,7 +111,7 @@ impl App {
     pub(super) fn cycle_tab(&mut self, p: usize, back: bool) {
         let n = self.panes[p].tabs.len();
         let a = self.panes[p].active;
-        self.activate_tab(p, if back { (a + n - 1) % n } else { (a + 1) % n });
+        self.activate_tab(p, util::wrap_step(a, n, back));
     }
 
     /// 탭을 바꾸면 그 탭을 다시 읽는다(보이지 않는 동안 바뀐 내용 반영)
@@ -166,7 +158,7 @@ impl App {
 
     pub(super) fn cycle_pane(&mut self, back: bool) {
         let n = self.layout.count();
-        let next = if back { (self.active + n - 1) % n } else { (self.active + 1) % n };
+        let next = util::wrap_step(self.active, n, back);
         self.activate_pane(next);
     }
 
