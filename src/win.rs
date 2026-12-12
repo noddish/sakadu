@@ -66,3 +66,13 @@ pub fn create_host(parent: HWND) -> HWND {
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS};
     unsafe { CreateWindowExW(WINDOW_EX_STYLE::default(), windows::core::w!("STATIC"), PCWSTR::null(), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 0, 0, Some(parent), None, None, None) }.unwrap_or_default()
 }
+
+/// GetDriveTypeW의 고정 디스크
+pub const DRIVE_FIXED: u32 = 3;
+
+/// 드라이브 뿌리("C:\")의 파일 시스템 이름 ("NTFS" 등). 읽지 못하면 None
+pub fn fs_name(root: &windows::core::HSTRING) -> Option<String> {
+    let mut fs = [0u16; 32];
+    unsafe { windows::Win32::Storage::FileSystem::GetVolumeInformationW(root, None, None, None, None, Some(&mut fs)) }.ok()?;
+    Some(crate::util::from_wide(&fs))
+}

@@ -1293,13 +1293,18 @@ pub fn log_exists_later(what: &'static str, paths: Vec<String>) {
     });
 }
 
+/// 붙여넣을 때 복사인지 옮기기인지 알리는 클립보드 형식 ("Preferred DropEffect")
+fn drop_effect_format() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
+}
+
 /// 클립보드의 파일 목록과 "잘라내기"였는지 여부
 pub fn clipboard_files() -> Option<(Vec<String>, bool)> {
     unsafe {
         let obj = OleGetClipboard().ok()?;
         let paths = dropped_paths(&obj)?;
         let mut fmt = hdrop_format();
-        fmt.cfFormat = RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16;
+        fmt.cfFormat = drop_effect_format() as u16;
         let is_move = match obj.GetData(&fmt) {
             Ok(mut m) => {
                 // HGLOBAL로 왔고 4바이트가 있을 때만 읽는다
@@ -1379,7 +1384,7 @@ fn hdrop_bytes(paths: &[String]) -> Vec<u8> {
 
 /// 파일 목록을 복사(cut이면 잘라내기)한 상태로 클립보드에 넣는다. 여러 폴더에 흩어진 파일도 한 번에 붙여넣을 수 있다
 pub fn set_clipboard_files(hwnd: HWND, paths: &[String], cut: bool) -> Result<()> {
-    let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    let effect = drop_effect_format();
     let value = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
     set_clipboard(hwnd, vec![(CF_HDROP.0 as u32, hdrop_bytes(paths)), (effect, value.0.to_le_bytes().to_vec())])
 }
@@ -1388,7 +1393,7 @@ pub fn set_clipboard_files(hwnd: HWND, paths: &[String], cut: bool) -> Result<()
 /// 탐색기 메뉴를 만들지 않으므로 셸 확장을 부르지 않아 바로 끝난다. 앱을 닫아도 붙여넣을 수 있게 클립보드에 내용을 넘겨 둔다
 pub fn put_files_on_clipboard(hwnd: HWND, paths: &[String], cut: bool) -> Result<()> {
     let obj: IDataObject = ui_object(hwnd, paths)?;
-    let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    let effect = drop_effect_format();
     // 탐색기와 같은 값: 복사는 복사·바로 가기, 잘라내기는 옮기기
     let value = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY | DROPEFFECT_LINK };
     let fmt = FORMATETC { cfFormat: effect as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };

@@ -5,7 +5,7 @@
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
 use windows::core::HSTRING;
 
-const DRIVE_FIXED: u32 = 3;
+use sakadu::win::DRIVE_FIXED;
 /// 볼륨이 이름 붙은 스트림을 지원한다 (인터넷 표시를 붙일 수 있다)
 const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
 

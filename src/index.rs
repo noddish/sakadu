@@ -619,7 +619,7 @@ pub mod volume_io {
     use super::*;
     use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GENERIC_READ};
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives,
         OPEN_EXISTING,
     };
     use windows::Win32::System::IO::DeviceIoControl;
@@ -628,7 +628,7 @@ pub mod volume_io {
     const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
     const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
-    const DRIVE_FIXED: u32 = 3;
+    use crate::win::DRIVE_FIXED;
 
     #[repr(C)]
     struct MftEnumDataV0 {
@@ -673,8 +673,7 @@ pub mod volume_io {
                 if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
                     return false;
                 }
-                let mut fs = [0u16; 32];
-                unsafe { GetVolumeInformationW(&root, None, None, None, None, Some(&mut fs)) }.is_ok() && crate::util::from_wide(&fs) == "NTFS"
+                crate::win::fs_name(&root).is_some_and(|fs| fs == "NTFS")
             })
             .collect()
     }
