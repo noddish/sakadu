@@ -581,6 +581,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
+        sidebar.onPinEdit = { [weak self] edit in self?.editPin(edit) }
         sidebar.onRemoveFavorite = { [weak self] path in self?.removeFavorite(path) }
         sidebar.onFavoriteEdit = { [weak self] edit in self?.editFavorites(edit) }
         sidebar.canAddFavorites = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
@@ -647,6 +648,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         saveNow()
         let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(items.count)개"
         panes.active.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
+    }
+
+    /// 고정한 줄을 고친다: 이름, 순서, 즐겨찾기로 옮기기. 바뀌면 바로 저장하고 사이드바를 다시 채운다
+    func editPin(_ edit: SidebarViewController.PinEdit) {
+        switch edit {
+        case .name(let path, let name):
+            guard store.namePin(path, name) else { return }
+        case .drop(let path, let gap):
+            guard store.dropPin(path, gap: gap) else { return }
+        case .toFavorites(let path):
+            // 즐겨찾기에 먼저 넣고, 넣어졌을 때만 이 공간에서 뺀다 (저장하지 못했는데 빼면 양쪽에서 사라진다. Windows와 같다)
+            guard let pin = (workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : []).first(where: { $0.path == path }) else { return }
+            if Core.favorites()?.contains(where: { !$0.isGroup && $0.path == path }) != true {
+                guard addFavorites([(path, pin.isDir)]) else { return }
+                // 붙여 둔 이름은 가지고 간다
+                if pin.name != (path as NSString).lastPathComponent { _ = Core.nameFavorite(path, pin.name) }
+            }
+            guard store.togglePins([(path, pin.isDir)]) == false else { return }
+            syncWorkspaces()
+            saveNow()
+            panes.active.toast.show("‘\(pin.name == (path as NSString).lastPathComponent ? Fmt.displayName(path) : pin.name)’ 즐겨찾기로 옮겼어요")
+            return
+        }
+        syncWorkspaces()
+        saveNow()
     }
 
     // ── 즐겨찾기 (어느 작업 공간에서나 보이는 것) ──

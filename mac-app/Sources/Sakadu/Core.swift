@@ -467,6 +467,9 @@ final class WorkspaceStore {
 
     /// 지금 공간에 그 경로가 고정돼 있는지
     func isPinned(_ path: String) -> Bool { sakadu_workspaces_pinned(raw, path) }
+    /// 지금 공간의 고정한 줄에 이름을 붙인다 (빈 이름이면 경로의 끝 이름) / gap번째 틈에 끌어 놓는다 (틈은 끄는 줄도 센 번호). 바뀌었으면 true
+    func namePin(_ path: String, _ name: String) -> Bool { sakadu_workspaces_name_pin(raw, path, name) }
+    func dropPin(_ path: String, gap: Int) -> Bool { sakadu_workspaces_drop_pin(raw, path, max(0, gap)) }
 
     /// i번 공간의 이름을 고친다 (비었거나 그대로면 두고, 겹치면 번호가 붙는다). 고쳤으면 true
     func rename(_ i: Int, to name: String) -> Bool { i >= 0 && sakadu_workspaces_rename(raw, i, name) }

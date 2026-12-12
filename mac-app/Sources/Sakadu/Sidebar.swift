@@ -75,6 +75,13 @@ final class SidebarViewController: NSViewController {
     private(set) var favoriteGroups: [String] = []
     /// 고정한 곳 줄의 우클릭 › 고정 풀기
     var onUnpin: ((String) -> Void)?
+    /// 고정한 곳 줄을 고쳤다: 이름 붙이기(빈 이름이면 원래 이름으로), 틈에 끌어 놓기(틈은 끄는 줄도 센 번호), 즐겨찾기로 옮기기
+    enum PinEdit: Equatable {
+        case name(String, String)
+        case drop(String, gap: Int)
+        case toFavorites(String)
+    }
+    var onPinEdit: ((PinEdit) -> Void)?
     /// 폴더 줄 위에 파일 놓기 (창이 지금 칸에 잇는다): 놓으면 무엇을 할지(경로들, ⌥로 복사만인지, 놓을 폴더), 놓기
     var dropOperation: (([String], Bool, String) -> NSDragOperation)?
     var performDrop: (([String], Bool, String) -> Bool)?
@@ -341,6 +348,8 @@ final class SidebarViewController: NSViewController {
         _ = add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
         if box.section.key == "pinned" {
             menu.addItem(.separator())
+            _ = add("이름 바꾸기…", #selector(menuRenamePin(_:)))
+            _ = add("즐겨찾기로 옮기기", #selector(menuPinToFavorites(_:)))
             _ = add("고정 풀기", #selector(menuUnpin(_:)))
         }
         if box.section.key == "favs" {
@@ -373,6 +382,13 @@ final class SidebarViewController: NSViewController {
         if sender.tag >= 0 { beginGroupRename(sender.tag) } else if let path = sender.representedObject as? String { beginFavoriteRename(path: path) }
     }
 
+    @objc private func menuRenamePin(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { beginPinRename(path: path) }
+    }
+    @objc private func menuPinToFavorites(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String { onPinEdit?(.toFavorites(path)) }
+    }
+
     @objc private func menuUngroup(_ sender: NSMenuItem) { onFavoriteEdit?(.removeGroup(sender.tag, keepItems: true)) }
     @objc private func menuDeleteGroup(_ sender: NSMenuItem) { onFavoriteEdit?(.removeGroup(sender.tag, keepItems: false)) }
 
@@ -395,6 +411,14 @@ final class SidebarViewController: NSViewController {
         beginRowRename(row: r) { [weak self] text in self?.onFavoriteEdit?(.name(path, text)) }
     }
 
+    /// 그 경로의 고정한 줄 이름을 고친다
+    func beginPinRename(path: String) {
+        endRowRename(commit: true)
+        endWorkspaceRename(commit: true)
+        guard let r = favoriteRow(in: "pinned", where: { $0.path == path }) else { return }
+        beginRowRename(row: r) { [weak self] text in self?.onPinEdit?(.name(path, text)) }
+    }
+
     /// 그룹 g의 이름을 고친다
     func beginGroupRename(_ g: Int) {
         endRowRename(commit: true)
@@ -403,10 +427,10 @@ final class SidebarViewController: NSViewController {
         beginRowRename(row: r) { [weak self] text in self?.onFavoriteEdit?(.nameGroup(g, text)) }
     }
 
-    /// 즐겨찾기 구역에서 그 조건에 맞는 줄의 번호 (목록의 줄 번호)
-    private func favoriteRow(where match: (Row) -> Bool) -> Int? {
+    /// 즐겨찾기 구역(key를 주면 그 구역)에서 그 조건에 맞는 줄의 번호 (목록의 줄 번호)
+    private func favoriteRow(in key: String = "favs", where match: (Row) -> Bool) -> Int? {
         (0..<outline.numberOfRows).first { r in
-            guard let box = outline.item(atRow: r) as? RowBox, box.section.key == "favs" else { return false }
+            guard let box = outline.item(atRow: r) as? RowBox, box.section.key == key else { return false }
             return match(box.section.rows[box.index])
         }
     }
@@ -425,7 +449,7 @@ final class SidebarViewController: NSViewController {
         f.usesSingleLineMode = true
         f.lineBreakMode = .byTruncatingTail
         f.delegate = self
-        f.setAccessibilityLabel(row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
+        f.setAccessibilityLabel(box.section.key == "pinned" ? "고정한 곳 이름" : row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
         let line = outline.rect(ofRow: r)
         let x = SidebarRowView.labelX(row)
         f.frame = NSRect(x: x - 2, y: line.midY - 11, width: max(40, line.width - x - Tok.spM + 2), height: 22)
@@ -557,18 +581,21 @@ final class SidebarViewController: NSViewController {
     enum FavoriteDrag: Equatable {
         case item(String)
         case group(Int)
+        /// 고정한 곳의 줄 (그 구역 안에서만 순서를 바꾼다)
+        case pin(String)
 
         var text: String {
             switch self {
             case .item(let path): "i:" + path
             case .group(let g): "g:\(g)"
+            case .pin(let path): "p:" + path
             }
         }
 
         init?(text: String?) {
             guard let text, text.count > 2 else { return nil }
             let rest = String(text.dropFirst(2))
-            if text.hasPrefix("i:") { self = .item(rest) } else if text.hasPrefix("g:"), let g = Int(rest) { self = .group(g) } else { return nil }
+            if text.hasPrefix("i:") { self = .item(rest) } else if text.hasPrefix("p:") { self = .pin(rest) } else if text.hasPrefix("g:"), let g = Int(rest) { self = .group(g) } else { return nil }
         }
     }
 
@@ -587,7 +614,9 @@ final class SidebarViewController: NSViewController {
     }
 
     private func favoriteDrag(of item: Any?) -> FavoriteDrag? {
-        guard let box = item as? RowBox, box.section.key == "favs" else { return nil }
+        guard let box = item as? RowBox else { return nil }
+        if box.section.key == "pinned" { return .pin(box.section.rows[box.index].path) }
+        guard box.section.key == "favs" else { return nil }
         let row = box.section.rows[box.index]
         if let g = row.groupHead { return .group(g) }
         return row.isPlaceholder || row.path.isEmpty ? nil : .item(row.path)
@@ -602,6 +631,12 @@ final class SidebarViewController: NSViewController {
     /// 그 자리에 놓으면 어디로 가는지. 즐겨찾기 구역 밖이면 nil.
     /// 구역 이름 위는 맨 끝, 줄 사이는 그 틈, 줄 위는 그 줄 위의 틈. 항목을 그룹 머리 줄 위에 놓으면 그 그룹의 끝
     private func favoriteTarget(_ drag: FavoriteDrag, item: Any?, index: Int) -> FavoriteTarget? {
+        // 고정한 줄은 고정한 곳 구역 안의 틈으로만 간다 (구역 이름 위는 맨 끝, 줄 위는 그 줄 위의 틈)
+        if case .pin = drag {
+            if let s = item as? Section, s.key == "pinned" { return .gap(index < 0 ? s.rows.count : index) }
+            guard let box = item as? RowBox, box.section.key == "pinned", index == NSOutlineViewDropOnItemIndex else { return nil }
+            return .gap(box.index)
+        }
         if let favs = favoritesSection(item) { return .gap(index < 0 ? favs.rows.count : index) }
         guard let box = item as? RowBox, box.section.key == "favs", index == NSOutlineViewDropOnItemIndex else { return nil }
         if case .item = drag, let g = box.section.rows[box.index].groupHead { return .into(g) }
@@ -614,6 +649,8 @@ final class SidebarViewController: NSViewController {
         case (.item(let path), .into(let g)): onFavoriteEdit?(.move(path, group: g, index: Int.max))
         case (.group(let g), .gap(let gap)): onFavoriteEdit?(.dropGroup(g, gap: gap))
         case (.group, .into): break
+        case (.pin(let path), .gap(let gap)): onPinEdit?(.drop(path, gap: gap))
+        case (.pin, .into): break
         }
     }
 
@@ -626,6 +663,13 @@ final class SidebarViewController: NSViewController {
     func debugDragFavorite(_ title: String, onto other: String) -> Bool {
         guard let drag = debugDrag(title), let r = favoriteRow(where: { $0.title == other }),
               let target = favoriteTarget(drag, item: outline.item(atRow: r), index: NSOutlineViewDropOnItemIndex) else { return false }
+        dropFavorite(drag, on: target)
+        return true
+    }
+    /// 확인용: 그 경로의 고정한 줄을 끌어 고정한 곳 구역의 gap번째 틈에 / 즐겨찾기 구역에 놓은 것처럼. 놓을 수 있었으면 true
+    func debugDragPin(path: String, toGap gap: Int, section key: String = "pinned") -> Bool {
+        guard let s = sections.first(where: { $0.key == key }), let r = favoriteRow(in: "pinned", where: { $0.path == path }),
+              let drag = favoriteDrag(of: outline.item(atRow: r)), let target = favoriteTarget(drag, item: s, index: gap) else { return false }
         dropFavorite(drag, on: target)
         return true
     }
@@ -642,7 +686,9 @@ final class SidebarViewController: NSViewController {
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
         // 즐겨찾기 줄을 끌어 순서를 바꾼다: 줄 위에 놓으면 그 줄 위의 틈으로 보인다 (그룹 머리 줄 위의 항목은 그 그룹으로)
         if let drag = favoriteDrag(info) {
-            guard let target = favoriteTarget(drag, item: item, index: index), let favs = sections.first(where: { $0.key == "favs" }) else { return [] }
+            var key = "favs"
+            if case .pin = drag { key = "pinned" }
+            guard let target = favoriteTarget(drag, item: item, index: index), let favs = sections.first(where: { $0.key == key }) else { return [] }
             if case .gap(let gap) = target { outlineView.setDropItem(favs, dropChildIndex: gap) }
             return .move
         }
