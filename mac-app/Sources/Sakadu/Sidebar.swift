@@ -285,9 +285,10 @@ final class SidebarViewController: NSViewController {
         let home = NSHomeDirectory()
         let list: [(String, String)] = [
             (home, "house"), (home + "/Desktop", "menubar.dock.rectangle"), (home + "/Documents", "doc"),
-            (home + "/Downloads", "arrow.down.circle"), ("/Applications", "square.grid.2x2"),
+            (home + "/Downloads", "arrow.down.circle"), ("/Applications", "app"),
         ]
-        return list.filter { FileManager.default.fileExists(atPath: $0.0) }.map { Row(title: Fmt.displayName($0.0), path: $0.0, symbol: $0.1) }
+        // 그림은 저장한 즐겨찾기와 같은 곳에서 정한다: 처음 하나를 넣었을 때 줄의 그림이 바뀌지 않게
+        return list.filter { FileManager.default.fileExists(atPath: $0.0) }.map { Row(title: Fmt.displayName($0.0), path: $0.0, symbol: symbol(for: $0.0, isDir: true)) }
     }
 
     static func places() -> [Row] {
