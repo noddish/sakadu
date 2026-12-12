@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
@@ -999,23 +999,7 @@ impl App {
         let (filter_edit, rename_edit, addr_edit, search_edit) =
             unsafe { (create_edit(hwnd, ID_FILTER), create_edit(hwnd, ID_RENAME), create_edit(hwnd, ID_ADDR), create_edit(hwnd, ID_SEARCH)) };
         let cmd_edit = unsafe { create_edit(hwnd, ID_CMD) };
-        let preview_host = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                0,
-                0,
-                Some(hwnd),
-                None,
-                None,
-                None,
-            )
-            .unwrap_or_default()
-        };
+        let preview_host = sakadu::win::create_host(hwnd);
         // 강조 색은 지금 작업 공간의 색을 따른다 (정하지 않았으면 설정의 강조 색)
         let workspaces = crate::workspaces::load();
         let accent = workspaces.current().map(|w| w.color.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| look.accent.clone());

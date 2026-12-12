@@ -10,9 +10,8 @@ use crate::theme::{Theme, colorref};
 use sakadu::draw::R;
 use sakadu::ui::menu::{MENU_COLS_MAX_H, MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_key, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR;
 use windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, InvalidateRect, MONITOR_DEFAULTTONULL, MonitorFromPoint, PAINTSTRUCT, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -560,21 +559,9 @@ fn register() -> bool {
     if REGISTERED.get() {
         return true;
     }
-    unsafe {
-        let Ok(instance) = GetModuleHandleW(None) else { return false };
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            // 창 그림자 (Windows 11에서는 둥근 모서리를 따라간다)
-            style: CS_DROPSHADOW,
-            lpfnWndProc: Some(menu_proc),
-            hInstance: instance.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        if RegisterClassExW(&wc) == 0 {
-            return false;
-        }
+    // 창 그림자 (Windows 11에서는 둥근 모서리를 따라간다)
+    if !sakadu::win::register_class(CLASS, Some(menu_proc), CS_DROPSHADOW) {
+        return false;
     }
     REGISTERED.set(true);
     true
@@ -672,10 +659,9 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
     };
     unsafe {
         // Windows 11: 둥근 모서리와 테두리 색 (Windows 10은 그대로 네모)
-        let corner = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const c_void, size_of_val(&corner) as u32);
+        sakadu::win::round_corners(hwnd);
         let border: COLORREF = colorref(style.theme.pane_border);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const c_void, size_of::<COLORREF>() as u32);
+        sakadu::win::dwm_set(hwnd, DWMWA_BORDER_COLOR, &border);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     Some(Level { hwnd, gfx, lines, picks, rect: RECT { left: x, top: y, right: x + wpx, bottom: y + hpx }, w, h: hpx as f32 / scale, sel: None, scroll: 0.0, from: None, icons: line_icons })

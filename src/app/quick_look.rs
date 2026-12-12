@@ -10,7 +10,6 @@
 use super::*;
 use super::media::{self, MediaHit};
 use super::preview::{BodyCtx, Preview, Spot, paint_body};
-use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 pub(super) const TIMER_QUICK: usize = 33;
@@ -79,21 +78,9 @@ fn register() -> bool {
     if DONE.load(Ordering::Relaxed) {
         return true;
     }
-    unsafe {
-        let Ok(instance) = GetModuleHandleW(None) else { return false };
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            // 크기를 바꾸면 다시 그린다
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(quick_proc),
-            hInstance: instance.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        if RegisterClassExW(&wc) == 0 {
-            return false;
-        }
+    // 크기를 바꾸면 다시 그린다
+    if !sakadu::win::register_class(CLASS, Some(quick_proc), CS_HREDRAW | CS_VREDRAW) {
+        return false;
     }
     DONE.store(true, Ordering::Relaxed);
     true
@@ -188,7 +175,7 @@ impl App {
         unsafe {
             // 창 테두리를 밝기에 맞춘다 (Windows 11의 1px 테두리)
             let dark = BOOL::from(dark);
-            let _ = DwmSetWindowAttribute(q.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
+            sakadu::win::dwm_set(q.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
             let _ = SetWindowPos(q.hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
         }
         // 놓인 모니터의 배율과 본 창의 글꼴·글자 방식을 따른다 (설정은 훑어보기를 닫은 채로만 바뀐다)
@@ -280,23 +267,8 @@ impl App {
             .ok()?;
             // 제목 줄 없는 틀로 다시 계산하게 한다 (WM_NCCALCSIZE)
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            let round = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, size_of_val(&round) as u32);
-            let host = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                0,
-                0,
-                Some(hwnd),
-                None,
-                None,
-                None,
-            )
-            .unwrap_or_default();
+            sakadu::win::round_corners(hwnd);
+            let host = sakadu::win::create_host(hwnd);
             let Ok(mut gfx) = Gfx::new(self.gfx.dpi, shell::system_imagelist(), &self.look.font) else {
                 let _ = DestroyWindow(hwnd);
                 return None;
