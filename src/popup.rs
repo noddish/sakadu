@@ -195,9 +195,7 @@ impl Level {
             }
             let key = j.to_string();
             let opacity = if self.lines[j].disabled { 0.4 } else { 1.0 };
-            if !self.gfx.thumb(&key, r, opacity) && self.gfx.add_thumb(key.clone(), icon.w, icon.h, &icon.pixels) {
-                self.gfx.thumb(&key, r, opacity);
-            }
+            self.gfx.image_alpha(&key, icon.w, icon.h, &icon.pixels, r, opacity);
         }
         // 그리기 장치를 잃어 이번 그림이 버려졌으면 다시 그리게 한다
         if self.gfx.end() {

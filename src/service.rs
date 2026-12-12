@@ -626,13 +626,6 @@ impl Drop for Sc {
 }
 
 /// 두 경로가 같은 파일인지 (대소문자·짧은 이름·.. 차이를 없애고 비교). 한쪽이 아직 없으면 다른 파일이다
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
-        _ => false,
-    }
-}
-
 /// SYSTEM으로 실행할 파일을 두는 곳. 환경 변수(ProgramFiles)가 아니라 시스템에 등록된 Program Files 폴더를 쓴다:
 /// 관리자 권한으로 띄운 설치에 바뀐 환경 변수가 넘어오면 사용자가 쓸 수 있는 폴더에서 서비스가 돌 수 있었다
 fn install_dir() -> PathBuf {
@@ -667,7 +660,7 @@ pub fn install() -> Result<(), String> {
         let target = dir.join("sakadu.exe");
         let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
         // 대소문자·짧은 이름만 다른 같은 파일이면 자기 자신 위로 복사하려다 실패한다 (그때는 옛 서비스를 이미 지운 뒤다)
-        if !same_file(&me, &target) {
+        if !sakadu::util::same_file(&me, &target) {
             // 이전 파일이 아직 잠겨 있을 수 있어 잠시 재시도
             let mut last = None;
             for _ in 0..20 {

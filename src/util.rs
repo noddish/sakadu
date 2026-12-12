@@ -128,13 +128,36 @@ pub fn eq_path(a: &str, b: &str) -> bool {
 
 /// 파일 이름에 쓸 수 없는 문자가 있으면 그 문자를 돌려준다
 pub fn invalid_name_char(name: &str) -> Option<char> {
-    name.chars().find(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (*c as u32) < 0x20)
+    name.chars().find(|c| bad_name_char(*c))
+}
+
+/// 두 경로가 같은 파일인지 (실제 경로로 풀어 대소문자 없이 비교한다). 어느 쪽이든 풀지 못하면 false
+pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => eq_path(&a.to_string_lossy(), &b.to_string_lossy()),
+        _ => false,
+    }
+}
+
+/// Windows 파일 이름에 쓸 수 없는 글자 (예약 글자와 제어 문자)
+pub fn bad_name_char(c: char) -> bool {
+    reserved_name_char(c) || (c as u32) < 0x20
+}
+
+/// Windows 파일 이름의 예약 글자 \ / : * ? " < > | (키 입력을 막을 때 쓴다: 제어 문자는 Backspace·Enter 같은 키라 막지 않는다)
+pub fn reserved_name_char(c: char) -> bool {
+    matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+}
+
+/// 이름에 쓸 수 없는 글자 c를 알리는 말
+pub fn bad_char_text(c: char) -> String {
+    if (c as u32) < 0x20 { "이름에 쓸 수 없는 제어 문자가 들어 있어요".to_string() } else { format!("이름에는 {c} 문자를 쓸 수 없어요") }
 }
 
 /// 파일·폴더 이름으로 쓸 수 없으면 그 까닭 (쓸 수 없는 문자, Windows 예약 이름)
 pub fn name_problem(name: &str) -> Option<String> {
     if let Some(c) = invalid_name_char(name) {
-        return Some(if (c as u32) < 0x20 { "이름에 쓸 수 없는 제어 문자가 들어 있어요".to_string() } else { format!("이름에는 {c} 문자를 쓸 수 없어요") });
+        return Some(bad_char_text(c));
     }
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let numbered = |p: &str| stem.len() == 4 && stem.starts_with(p) && matches!(stem.as_bytes()[3], b'1'..=b'9');
@@ -463,6 +486,29 @@ mod tests {
     fn invalid_chars() {
         assert_eq!(invalid_name_char("a?b"), Some('?'));
         assert_eq!(invalid_name_char("보고서 (최종).txt"), None);
+    }
+
+    /// 키 입력은 예약 글자만 막고(Backspace·Enter는 제어 문자라 통과), 붙여넣은 이름은 제어 문자까지 거른다
+    #[test]
+    fn reserved_and_control_chars() {
+        assert!(reserved_name_char('?') && bad_name_char('?'));
+        assert!(!reserved_name_char('\u{8}') && !reserved_name_char('\r'));
+        assert!(bad_name_char('\t') && bad_name_char('\u{1}'));
+        assert!(!bad_name_char('가') && !bad_name_char(' '));
+        assert_eq!(bad_char_text('*'), "이름에는 * 문자를 쓸 수 없어요");
+        assert_eq!(bad_char_text('\t'), "이름에 쓸 수 없는 제어 문자가 들어 있어요");
+    }
+
+    /// 같은 파일: 실제 경로로 풀어 비교한다. 없는 파일은 같다고 하지 않는다
+    #[test]
+    fn same_file_resolves_paths() {
+        let dir = std::env::temp_dir().join(format!("sakadu-same-file-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("sub"));
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(same_file(&file, &dir.join("sub").join("..").join("a.txt")));
+        assert!(!same_file(&file, &dir.join("없음.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 네트워크 공유 주소: 아는 앞부분만, 서버 이름이 있을 때만. 공백과 한글은 %로 바꾸고 이미 바꾼 것은 그대로

@@ -1090,7 +1090,7 @@ impl App {
         // 아래 한 줄: 지금 어떤지(고른 개수, 찾는 중, 준비 중)가 먼저, 아니면 지금 줄의 위치와 날짜.
         // 결과 수와 인덱스 크기는 범위 칸의 말풍선에, 여는 키는 도움말에 있다
         let foot = R::new(r.l + 16.0, r.b - S_FOOT_H, r.r - 12.0, r.b);
-        gfx.fill(R::new(r.l + 8.0, foot.t, r.r - 8.0, foot.t + 1.0), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+        gfx.fill(R::new(r.l + 8.0, foot.t, r.r - 8.0, foot.t + 1.0), divider(&t));
         let state = match &status {
             _ if picks > 0 => Some(format!("{picks}개 고름")),
             _ if dim => Some("찾는 중…".to_string()),

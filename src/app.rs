@@ -852,10 +852,6 @@ fn notify_delay(since_last_read: Option<std::time::Duration>) -> u32 {
 }
 
 /// 이름 상자에 넣지 않는 문자
-fn blocked_name_char(c: char) -> bool {
-    matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-}
-
 /// 휠 한 칸에 움직일 줄 수 (마우스 설정의 "한 번에 스크롤할 줄 수", 한 화면씩이면 10줄)
 fn wheel_lines() -> f32 {
     let mut n = 3u32;

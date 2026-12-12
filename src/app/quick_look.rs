@@ -563,7 +563,7 @@ impl App {
             g.text(open_label(target.kind), R::new(open.l + 14.0, open.t, open.r - 14.0, open.b), Font::Small, c(QuickHit::Open));
             g.glyph_font(G_CLOSE, close, Font::GlyphMid, c(QuickHit::Close));
         }
-        g.fill(R::new(0.0, HEAD_H - 1.0, w, HEAD_H), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+        g.fill(R::new(0.0, HEAD_H - 1.0, w, HEAD_H), divider(&t));
         let mut missing = Vec::new();
         let media_hover = match hover {
             QuickHit::Media(h) => Some(h),

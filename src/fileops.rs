@@ -20,7 +20,7 @@ pub fn mac_name_problem(name: &str, show_hidden: bool) -> Option<String> {
         return Some(format!("‘{name}’은 이름으로 쓸 수 없어요"));
     }
     if let Some(c) = name.chars().find(|c| matches!(c, '/' | ':') || (*c as u32) < 0x20) {
-        return Some(if (c as u32) < 0x20 { "이름에 쓸 수 없는 제어 문자가 들어 있어요".to_string() } else { format!("이름에는 {c} 문자를 쓸 수 없어요") });
+        return Some(util::bad_char_text(c));
     }
     if name.len() > NAME_MAX {
         return Some("이름이 너무 길어요".to_string());

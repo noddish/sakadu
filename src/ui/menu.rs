@@ -4,7 +4,7 @@
 //! Windows와 맥이 같이 쓴다
 
 use super::glyph::*;
-use super::{Canvas, Layout, draw_layout_icon, soft_shadow, toolbar::draw_view_icon, well};
+use super::{Canvas, Layout, divider, draw_layout_icon, soft_shadow, toolbar::draw_view_icon, well};
 use crate::draw::{Color, Font, R};
 use crate::palette::{R_PANE, R_ROW, Theme, alpha};
 use crate::pane::ViewMode;
@@ -282,7 +282,7 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
         }
         if line.sep_before {
             let y = ir.t - MENU_SEP_H / 2.0;
-            g.fill(R::new(r.l + MENU_PAD + 8.0, y - 0.5, r.r - MENU_PAD - 8.0, y + 0.5), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+            g.fill(R::new(r.l + MENU_PAD + 8.0, y - 0.5, r.r - MENU_PAD - 8.0, y + 0.5), divider(t));
         }
         let picked = s.sel == Some(i) && !line.disabled;
         // 가리킨 줄: 창 바탕과 같은 빛의 회색 (고대비는 선택 색)

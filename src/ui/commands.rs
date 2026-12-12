@@ -3,11 +3,11 @@
 //! 디스크 전체에서 찾기는 검색 패널이 맡고, 여기서는 마지막 줄로만 이어 준다
 
 use super::glyph::*;
-use super::{Canvas, MARGIN, RADIUS, WORKBAR_H, soft_shadow};
+use super::{Canvas, MARGIN, RADIUS, WORKBAR_H, divider, soft_shadow};
 use crate::draw::{Color, Font, R};
 use crate::favorites::{Favorite, Favorites};
 use crate::keys::{ACTIONS, Action};
-use crate::palette::{R_ROW, Theme, alpha};
+use crate::palette::{R_ROW, Theme};
 use crate::pane::Tab;
 use crate::util;
 use crate::workspaces::Workspaces;
@@ -343,7 +343,7 @@ pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme,
     g.stroke_round(r.inset(0.5, 0.5), RADIUS, t.pane_border, 1.0);
     // 입력 줄: 돋보기와 (입력 상자는 앱의 것), 아래 가는 선
     g.glyph(G_SEARCH, R::new(r.l + 16.0, r.t, r.l + 32.0, r.t + CMD_INPUT_H), false, t.dim);
-    g.fill(R::new(r.l, r.t + CMD_INPUT_H, r.r, r.t + CMD_INPUT_H + 1.0), if t.high_contrast { t.border } else { alpha(t.text, 0.07) });
+    g.fill(R::new(r.l, r.t + CMD_INPUT_H, r.r, r.t + CMD_INPUT_H + 1.0), divider(t));
 
     g.clip(list);
     if c.items.is_empty() {
