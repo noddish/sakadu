@@ -1257,6 +1257,7 @@ extension SelfTest {
         check("사이드바 키: ⌘⌫로 즐겨찾기에서 빼기 (고정한 곳의 같은 폴더는 그대로)", w.sidebar.debugRowKey(.remove, path: picked[0], section: "favs") && !favFile().contains(picked[0]) && fileText().contains(picked[0]))
         if keyFavBefore.isEmpty { try? FileManager.default.removeItem(atPath: config + "/favorites.txt") }
         check("사이드바 키: 되돌림 (준비)", pinTitles() == start)
+        check("사이드바 키: 글자를 치면 그 이름의 줄로 (줄의 보이는 이름을 알려 줌)", w.sidebar.debugTypeName(path: "/Library", section: "pinned") == start.first && start.first?.isEmpty == false)
         w.togglePin(nil)
         check("고정 풀기: 고른 것이 모두 고정돼 있으면 푼다", Array(w.sidebar.debugTitles.prefix(3)) == ["고정한 곳", Fmt.displayName("/Library"), "즐겨찾기"])
         w.sidebar.onUnpin?("/Library")
@@ -1750,6 +1751,10 @@ extension SelfTest {
         check("탭 끌기: 맨 뒤에 놓으면 맨 뒤로, 옮긴 탭이 지금 탭", order() == ["/Library", "/System", first] && p.current == 2 && p.tab.path == first)
         check("탭 끌기: 놓으면 카드가 사라지고 줄이 제자리로", w.panes.tabCard.isHidden && strip.debugDragSkip == nil && strip.debugDragGoals == nil)
         check("탭 끌기: 옮긴 탭의 목록이 그대로 보임", (p.tab.listing?.count ?? 0) > 0)
+        // 가끔 실패한다 (원인을 아직 모른다): 실패한 때의 모습을 적어 둔다
+        if (p.tab.listing?.count ?? 0) == 0 {
+            print("참고  탭 끌기 실패 때: 경로 \(p.tab.path), 읽는 중 \(p.tab.loading), 목록 \(p.tab.listing.map { "\($0.count)개" } ?? "없음"), 오류 \(p.tab.error ?? "없음"), 거른 글자 [\(p.tab.filter)]")
+        }
 
         w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: tw * 0.4)
         check("탭 끌기: 맨 앞에 놓으면 맨 앞으로", order() == [first, "/Library", "/System"] && p.current == 0)

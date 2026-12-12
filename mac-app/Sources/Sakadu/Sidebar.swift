@@ -995,6 +995,19 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
 
     func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { item is Section }
 
+    /// 글자를 치면 그 이름으로 시작하는 줄로 간다 (맥 목록의 기본 동작에 이름만 알려 준다). 구역 이름과 안내 글은 뺀다
+    func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
+        guard let box = item as? RowBox else { return nil }
+        let row = box.section.rows[box.index]
+        return row.isPlaceholder ? nil : row.title
+    }
+
+    /// 확인용: 그 구역의 그 경로 줄을 글자로 찾을 때 쓰는 이름
+    func debugTypeName(path: String, section: String) -> String? {
+        guard let r = favoriteRow(in: section, where: { $0.path == path }), let item = outline.item(atRow: r) else { return nil }
+        return outlineView(outline, typeSelectStringFor: nil, item: item)
+    }
+
     /// 열 수 있는 줄은 고를 수 있다 (키보드·VoiceOver로 옮겨 다니고 Return으로 연다). 구역 이름과 안내 글은 고르지 않는다
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         guard let box = item as? RowBox else { return false }
