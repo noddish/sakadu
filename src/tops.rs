@@ -62,24 +62,20 @@ pub fn dir_key(dir: &str) -> String {
     top_key(&util::normalize(dir))
 }
 
+const FILE: &str = "folder-tops.txt";
+
 pub fn file_path() -> Option<PathBuf> {
-    util::config_dir().map(|d| d.join("folder-tops.txt"))
+    util::config_file(FILE)
 }
 
 impl Tops {
     /// 저장된 고정을 읽는다. 파일이 없으면 빈 것, 형식이 다르면 사본을 남기고 빈 것
     pub fn load() -> Tops {
-        let Some(path) = file_path() else { return Tops::default() };
-        let Some(text) = util::read_config(&path) else { return Tops::default() };
-        Tops::parse(&text).unwrap_or_else(|| {
-            util::keep_aside(&path);
-            Tops::default()
-        })
+        util::load_config(FILE, Tops::parse).unwrap_or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-        util::write_config(&path, &self.serialize())
+        util::save_config(FILE, &self.serialize())
     }
 
     pub fn serialize(&self) -> String {
@@ -96,10 +92,7 @@ impl Tops {
 
     /// 머리 줄이 다르면 None. 모르는 줄, 폴더 없이 나온 이름, 빈 값은 건너뛴다. 같은 폴더가 두 번 나오면 합친다
     pub fn parse(text: &str) -> Option<Tops> {
-        let mut lines = text.trim_start_matches('\u{feff}').lines();
-        if lines.next()?.trim() != HEADER {
-            return None;
-        }
+        let lines = util::config_lines(text, HEADER)?;
         let mut tops = Tops::default();
         let mut at: Option<usize> = None;
         for line in lines {

@@ -8,7 +8,6 @@ use crate::listing::{self, Entry};
 use crate::util;
 use sakadu::bytes::{u32_at, utf16le_lossy};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -380,29 +379,20 @@ fn changed_dirs(buf: &[u8]) -> Vec<String> {
 
 // ---------- 목록 저장 ----------
 
-fn file_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Sakadu").join("search-folders.txt"))
-}
+const FILE: &str = "search-folders.txt";
 
+/// 알아보지 못한 형식이면 사본을 남긴다: 빈 목록으로 시작해 다음 저장 때 덮어쓰기 때문이다 (빈 파일은 아는 형식)
 pub fn load() -> Vec<String> {
-    let Some(path) = file_path() else { return Vec::new() };
-    let Some(text) = sakadu::util::read_config(&path) else { return Vec::new() };
-    // 알아보지 못한 형식이면 사본을 남긴다: 빈 목록으로 시작해 다음 저장 때 덮어쓰기 때문이다
-    if !known_format(&text) {
-        sakadu::util::keep_aside(&path);
-    }
-    parse(&text)
+    sakadu::util::load_config(FILE, |t| known_format(t).then(|| parse(t))).unwrap_or_default()
 }
 
 /// 빈 파일이거나 아는 머리 줄로 시작하는지
 fn known_format(text: &str) -> bool {
-    let text = text.trim_start_matches('\u{feff}');
-    text.trim().is_empty() || text.lines().next().map(str::trim) == Some(HEADER)
+    sakadu::util::known_config(text, &[HEADER])
 }
 
 fn save(paths: &[String]) -> std::io::Result<()> {
-    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    sakadu::util::write_config(&path, &serialize(paths))
+    sakadu::util::save_config(FILE, &serialize(paths))
 }
 
 fn serialize(paths: &[String]) -> String {
@@ -416,10 +406,7 @@ fn serialize(paths: &[String]) -> String {
 }
 
 fn parse(text: &str) -> Vec<String> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next().map(str::trim) != Some(HEADER) {
-        return Vec::new();
-    }
+    let Some(lines) = sakadu::util::config_lines(text, HEADER) else { return Vec::new() };
     lines.map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
@@ -427,7 +414,7 @@ fn parse(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn temp_dir(name: &str) -> PathBuf {
+    fn temp_dir(name: &str) -> std::path::PathBuf {
         crate::testutil::fresh_dir(&format!("folders-{name}"))
     }
 
