@@ -649,6 +649,19 @@ extension SelfTest {
         await wait(0.6)
         p.selectTab(p.current - 1)
         check("감시: 숨은 탭은 고를 때 따라감", await until { p.tab.path == demo && !p.tab.loading && !names().contains { $0.precomposedStringWithCanonicalMapping == "고친 이름.txt" } })
+        // 다른 앱에 갔다 오면: 그 사이 내용이 바뀐 파일(폴더 감시에 오지 않는다)의 크기가 따라간다
+        let grown = (demo as NSString).appendingPathComponent("자라는 파일.txt")
+        FileManager.default.createFile(atPath: grown, contents: Data("x".utf8))
+        func size(_ name: String) -> UInt64? {
+            guard let l = p.tab.listing else { return nil }
+            for i in 0..<l.count where l.name(at: i).precomposedStringWithCanonicalMapping == name { return l[i].size }
+            return nil
+        }
+        _ = await until { size("자라는 파일.txt") == 1 }
+        if let h = FileHandle(forWritingAtPath: grown) { h.seekToEndOfFile(); h.write(Data("yyyy".utf8)); try? h.close() }
+        await wait(0.3)
+        w.refreshAfterAway()
+        check("감시: 앱이 다시 앞에 오면 내용이 바뀐 파일도 따라감", await until { size("자라는 파일.txt") == 5 })
         // 읽는 도중에 숨은 탭이 된 것: 그 사이의 변화 알림을 버리지 않는다 (읽던 결과를 버리고 고를 때 다시 읽는다)
         let (mine, other) = (p.current, p.current + 1)
         let shown = p.tab
@@ -1788,6 +1801,7 @@ extension SelfTest {
         check("탭 끌기: 맨 뒤에 놓으면 맨 뒤로, 옮긴 탭이 지금 탭", order() == ["/Library", "/System", first] && p.current == 2 && p.tab.path == first)
         check("탭 끌기: 놓으면 카드가 사라지고 줄이 제자리로", w.panes.tabCard.isHidden && strip.debugDragSkip == nil && strip.debugDragGoals == nil)
         check("탭 끌기: 옮긴 탭의 목록이 그대로 보임", (p.tab.listing?.count ?? 0) > 0)
+        check("탭 끌기: 다시 읽기 전에도 보이는 줄이 옮긴 탭의 것", p.debugShownRows == (p.tab.listing?.count ?? -1))
         // 가끔 실패한다 (원인을 아직 모른다): 실패한 때의 모습을 적어 둔다
         if (p.tab.listing?.count ?? 0) == 0 {
             print("참고  탭 끌기 실패 때: 경로 \(p.tab.path), 읽는 중 \(p.tab.loading), 목록 \(p.tab.listing.map { "\($0.count)개" } ?? "없음"), 오류 \(p.tab.error ?? "없음"), 거른 글자 [\(p.tab.filter)]")

@@ -469,6 +469,8 @@ final class PaneViewController: NSViewController {
         tabs.insert(t, at: at)
         current = at
         refreshChrome()
+        // 온 탭의 목록과 고른 것을 바로 보인다: 다시 읽는 동안 앞 탭의 줄이 남아 있으면 고른 줄이 온 탭의 다른 항목을 가리킨다
+        showBody()
         loadCurrent()
         focus()
         delegate?.paneDidNavigate(self)
@@ -600,6 +602,16 @@ final class PaneViewController: NSViewController {
         showHidden = on
         for (i, t) in tabs.enumerated() where i != current { forget(t) }
         reload()
+    }
+
+    /// 앱이 다시 앞에 왔다: 다른 앱이 파일의 내용을 고친 것은 폴더 감시에 오지 않으니 (폴더에 생기고 없어지는 것만 온다) 다시 읽는다.
+    /// 지금 탭은 바로 (이름을 고치는 중이면 끝난 뒤에), 숨은 탭은 고를 때
+    func refreshAfterAway() {
+        var seen: [String] = []
+        for t in tabs where !seen.contains(t.path) {
+            seen.append(t.path)
+            folderChanged(t.path)
+        }
     }
 
     // ── 읽기 ──
@@ -915,6 +927,9 @@ final class PaneViewController: NSViewController {
     }
 
     // ── 선택 ──
+
+    /// 확인용: 지금 목록 보기에 놓인 줄 수
+    var debugShownRows: Int { table.numberOfRows }
 
     var selectedRows: [Int] {
         tab.stop.isIcons ? grid.selectedRows : Array(table.selectedRowIndexes)

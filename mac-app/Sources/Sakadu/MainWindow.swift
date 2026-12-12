@@ -498,6 +498,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     /// 저장하지 못했다고 이미 알렸다 (화면이 바뀔 때마다 되풀이해 알리지 않는다)
     private var saveFailed = false
 
+    private var away: NSObjectProtocol?
+
+    /// 앱이 다시 앞에 왔을 때: 칸마다 연 폴더를 다시 읽는다 (압축 파일 안은 디스크에서 바뀌지 않는다)
+    func refreshAfterAway() {
+        for p in panes.panes where !p.inArchive { p.refreshAfterAway() }
+    }
+
     init(persists: Bool = true) {
         self.persists = persists
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
@@ -509,6 +516,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         win.isReleasedWhenClosed = false
         win.tabbingMode = .disallowed
         super.init(window: win)
+        // 다른 앱에 갔다 오면 목록을 다시 읽는다 (예전 시제품의 refresh_shown과 같다). 시험 창은 스스로 부른다
+        if persists {
+            away = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshAfterAway() }
+            }
+        }
 
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
         side.minimumThickness = Tok.sidebarRange.0
