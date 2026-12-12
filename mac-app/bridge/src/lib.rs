@@ -299,6 +299,7 @@ pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, names: *con
     let Some(dir) = l.dir.as_deref() else { return false };
     // SAFETY: 위와 같다
     let names: Vec<String> = unsafe { pairs(names, ptr::null(), n) }.into_iter().map(|(name, _)| name).collect();
+    let _one = tops_lock();
     let mut all = tops::Tops::load();
     match all.change(dir, &names, on, Some(&l.present())) {
         Err(tops::Refused::Full) => tell(Some(tops::full_note()), true),
@@ -2084,11 +2085,20 @@ unsafe fn with_desk(d: *const SakaduDesk, f: impl FnOnce(&mut sakadu::jobs::desk
     out.map_or(ptr::null_mut(), give_outcome)
 }
 
+/// '맨 위에 고정' 파일을 읽어 고치고 쓰는 동안 잡는 자물쇠: 화면 줄의 고정·풀기와 파일 작업 줄의 따라가기가
+/// 겹치면 한쪽이 쓴 것을 다른 쪽이 덮어쓴다 (둘 다 파일 전체를 다시 쓴다)
+static TOPS: Mutex<()> = Mutex::new(());
+
+fn tops_lock() -> std::sync::MutexGuard<'static, ()> {
+    TOPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 사카두가 옮기거나 이름을 바꾼 항목들을 '맨 위에 고정'이 따라간다 (sakadu::tops::Tops::moved). 고정이 하나도 없으면 파일을 쓰지 않는다
 fn tops_follow(moved: &[(String, String)]) {
     if moved.is_empty() {
         return;
     }
+    let _one = tops_lock();
     let mut tops = sakadu::tops::Tops::load();
     let mut changed = false;
     for (from, to) in moved {
