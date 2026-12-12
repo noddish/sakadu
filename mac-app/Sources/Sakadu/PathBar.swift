@@ -14,7 +14,8 @@ final class PathBar: NSView {
     var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
     /// 지금 칸이면 마지막 조각을 진하게
     var paneActive = true { didSet { needsDisplay = true } }
-    var status = "" { didSet { statusLabel.attributedStringValue = NSAttributedString(string: status, attributes: TypeStyle.small.attrs(Pal.dim)); needsLayout = true } }
+    /// 개수 글자. 길이가 바뀌면 조각 자리도 바뀌니 다시 그린다 (조각은 손수 그린다: 자리만 다시 잡으면 옛 자리에 남는다)
+    var status = "" { didSet { statusLabel.attributedStringValue = NSAttributedString(string: status, attributes: TypeStyle.small.attrs(Pal.dim)); needsLayout = true; needsDisplay = true } }
     var onCrumb: ((String) -> Void)?
     /// 경로 조각 위에 파일을 놓으면 그 폴더로 (칸이 잇는다). 놓을 조각은 선택 색으로 강조한다
     private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
