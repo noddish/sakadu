@@ -34,14 +34,7 @@ impl GroupKey {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            GroupKey::None => "없음",
-            GroupKey::Name => "이름",
-            GroupKey::Modified => "수정한 날짜",
-            GroupKey::Type => "유형",
-            GroupKey::Size => "크기",
-            GroupKey::Created => "만든 날짜",
-        }
+        self.order_key().map_or("없음", OrderKey::label)
     }
 
     /// 같은 것을 보는 정렬 기준: 그 기준으로 정렬하는 동안에는 묶음의 차례가 정렬 방향을 따른다

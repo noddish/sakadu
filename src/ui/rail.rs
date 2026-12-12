@@ -3,7 +3,7 @@
 
 use super::glyph::*;
 use super::*;
-use crate::palette::{apca, mix};
+use crate::palette::{ink_on, mix};
 
 /// 공간 아이콘 한 변과 아이콘 사이 간격을 더한 거리
 pub const RAIL_ITEM: f32 = 32.0;
@@ -156,13 +156,6 @@ pub struct RailScene<'a> {
     pub hover: RailHover,
     /// 파일을 끌어 올려 둔 공간 (놓으면 그 공간에 고정된다)
     pub drop: Option<usize>,
-}
-
-/// 색 면 위에 올릴 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
-fn ink_on(bg: Color) -> Color {
-    let white = Color::WHITE;
-    let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
-    if apca(white, bg) >= apca(black, bg) { white } else { black }
 }
 
 pub fn paint_rail(g: &impl Canvas, t: &Theme, s: &RailScene) {

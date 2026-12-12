@@ -5,7 +5,7 @@
 
 use super::glyph::*;
 use super::*;
-use crate::palette::{apca, mix};
+use crate::palette::{ink_on, mix};
 
 /// 작업 공간을 보이는 방식 (화면 설정. 작업 공간마다가 아니라 창 하나의 설정이다)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,12 +82,6 @@ pub struct SwitchSpace<'a> {
 /// 공간 아이콘 자리 안에서 사용자가 고른 그림이 놓이는 곳
 pub fn switch_image_rect(icon: R) -> R {
     icon.inset(SP_HAIR, SP_HAIR)
-}
-
-fn ink_on(bg: Color) -> Color {
-    let white = Color::WHITE;
-    let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
-    if apca(white, bg) >= apca(black, bg) { white } else { black }
 }
 
 /// 공간 색으로 채운 판 위의 공간 아이콘 (칸 나누기 모양이나 고른 기본 아이콘)
