@@ -68,6 +68,7 @@ final class SearchController {
             if range { pick(through: i) } else { toggle(i) }
         }
         box.onExtend = { [weak self] d in self?.extend(d) }
+        box.onCopy = { [weak self] in self?.copyPicked() ?? false }
         panel.menuFor = { [weak self] row in self?.menu(row: row) }
         panel.isEmphasized = { [weak self] in self?.box.isEditing == true && self?.box.window?.isKeyWindow == true }
     }
@@ -394,16 +395,26 @@ final class SearchController {
     @objc private func menuOpen(_ sender: Any?) { if picked.count > 1 { openPicked() } else { openHit(openItem: true) } }
     @objc private func menuReveal(_ sender: Any?) { openHit(openItem: false) }
     @objc private func menuOpenInTab(_ sender: Any?) { targets.forEach { onOpenInTab?($0) } }
-    @objc private func menuCopy(_ sender: Any?) {
+    @objc private func menuCopy(_ sender: Any?) { copyPicked() }
+    @objc private func menuCopyPath(_ sender: Any?) { copyPickedPaths() }
+
+    /// 고른 결과를 파일로 담는다 (우클릭 › 복사, 입력 칸에서 고른 글자가 없을 때의 ⌘C). 담을 것이 없으면 false
+    @discardableResult
+    func copyPicked() -> Bool {
         let hits = targets
-        if !hits.isEmpty { FileClipboard.write(hits.map { URL(fileURLWithPath: $0.path) }) }
+        guard !hits.isEmpty else { return false }
+        FileClipboard.write(hits.map { URL(fileURLWithPath: $0.path) })
+        return true
     }
-    /// 경로를 글자로 담는다: 한 줄에 하나 (말은 칸의 경로 복사와 같다)
-    @objc private func menuCopyPath(_ sender: Any?) {
+
+    /// 고른 결과의 경로를 글자로 담는다: 한 줄에 하나 (말은 칸의 경로 복사와 같다. 우클릭 › 경로 복사, 입력 칸의 ⌥⌘C). 담을 것이 없으면 false
+    @discardableResult
+    func copyPickedPaths() -> Bool {
         let paths = targets.map(\.path)
-        guard !paths.isEmpty else { return }
+        guard !paths.isEmpty else { return false }
         FileClipboard.writeText(paths.joined(separator: "\n"))
         onNote?(paths.count == 1 ? "경로를 복사했어요: \(paths[0])" : "경로 \(paths.count)개를 복사했어요")
+        return true
     }
     @objc private func menuTrash(_ sender: Any?) {
         let hits = targets
@@ -444,13 +455,15 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
     var onMove: ((Int) -> Void)?
     /// ⇧↑·⇧↓: 고른 것을 그쪽으로 넓힌다
     var onExtend: ((Int) -> Void)?
+    /// ⌘C: 고른 결과를 파일로 담는다 (입력 칸에 고른 글자가 없을 때만. 담았으면 true)
+    var onCopy: (() -> Bool)?
     var onEnter: ((Bool) -> Void)?
     var onEscape: (() -> Void)?
     var onEndEmpty: (() -> Void)?
     var onEditing: ((Bool) -> Void)?
 
     private let button = IconButton(symbol: "magnifyingglass", tip: "찾기", key: "⌘F")
-    let field = NSSearchField()
+    let field = SearchField()
     /// 지금 너비 (접힘 32, 펼침 240). 도구 막대는 이 크기(intrinsicContentSize)를 따라 자리를 다시 잡는다
     private var span: CGFloat = Tok.ctrl
     private(set) var expanded = false
@@ -472,6 +485,7 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
         // 빈 칸에 시스템이 넣는 "검색" 글자도 넣지 않는다 (nil이면 시스템 글자가 보인다)
         field.placeholderString = ""
         field.delegate = self
+        field.onCopyKey = { [weak self] in self?.copyKey(textPicked: (self?.field.currentEditor()?.selectedRange.length ?? 0) > 0) ?? false }
         field.isHidden = true
         field.sendsSearchStringImmediately = true
         field.target = self
@@ -553,6 +567,9 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
         }
     }
 
+    /// 입력 칸의 ⌘C: 고른 글자가 있으면 그 글자를 담게 두고(false), 없으면 고른 결과를 파일로 담는다
+    func copyKey(textPicked: Bool) -> Bool { textPicked ? false : onCopy?() ?? false }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         switch sel {
         case #selector(NSResponder.moveDown(_:)): onMove?(1)
@@ -565,6 +582,18 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
         default: return false
         }
         return true
+    }
+}
+
+/// 찾기 입력 칸: ⌘C를 메뉴(글자 복사)보다 먼저 받아 본다
+final class SearchField: NSSearchField {
+    /// 치는 중의 ⌘C. 받아서 처리했으면 true (아니면 글자 복사로 넘어간다)
+    var onCopyKey: (() -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.type == .keyDown, mods == .command, event.charactersIgnoringModifiers == "c", currentEditor() != nil, onCopyKey?() == true { return true }
+        return super.performKeyEquivalent(with: event)
     }
 }
 

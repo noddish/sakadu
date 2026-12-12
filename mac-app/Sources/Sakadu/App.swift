@@ -3064,6 +3064,14 @@ extension SelfTest {
         check("결과 우클릭: 경로 복사", FileClipboard.board.string(forType: .string) == junk)
         pressMenu("복사")
         check("결과 우클릭: 복사 (파일을 클립보드에)", FileClipboard.read() == [junk])
+        // 결과의 복사 키: ⌘C는 입력 칸에 고른 글자가 없을 때 고른 결과를 파일로, ⌥⌘C는 고른 결과의 경로를
+        FileClipboard.writeText("비움")
+        check("결과 키: 입력 칸에 고른 글자가 있으면 ⌘C는 글자 복사로 넘김", !s.box.copyKey(textPicked: true) && FileClipboard.read().isEmpty)
+        check("결과 키: 고른 글자가 없으면 ⌘C가 고른 결과를 파일로 담음", s.box.copyKey(textPicked: false) && FileClipboard.read() == [junk])
+        FileClipboard.writeText("비움")
+        check("결과 키: 준비 (키보드가 찾기 입력 칸에)", s.box.isEditing)
+        w.copyPaths(nil)
+        check("결과 키: ⌥⌘C가 고른 결과의 경로를 담음 (칸의 것이 아니라)", FileClipboard.board.string(forType: .string) == junk && p.toast.text == "경로를 복사했어요: \(junk)")
         let tabsBefore = p.tabs.count
         pressMenu("새 탭에서 열기")
         await wait(0.6)

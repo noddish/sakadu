@@ -1371,7 +1371,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
     @objc func duplicateSelection(_ sender: Any?) { panes.active.duplicateSelection() }
     /// 편집 › 경로 복사 ⌥⌘C: 고른 것(없으면 지금 폴더)의 경로를 글자로 담는다
-    @objc func copyPaths(_ sender: Any?) { panes.active.copyPaths() }
+    @objc func copyPaths(_ sender: Any?) {
+        // 찾는 중(키보드가 찾기 입력 칸에)이면 고른 결과의 경로를 담는다
+        if search.isOpen, search.box.isEditing, search.copyPickedPaths() { return }
+        panes.active.copyPaths()
+    }
     /// 파일 › 맨 위에 고정: 고른 것을 이 폴더의 목록 맨 위에 둔다 (모두 고정돼 있으면 푼다)
     @objc func toggleTop(_ sender: Any?) { panes.active.toggleTop() }
 
