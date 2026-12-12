@@ -25,6 +25,14 @@ impl R {
     pub fn inset(&self, dx: f32, dy: f32) -> R {
         R::new(self.l + dx, self.t + dy, self.r - dx, self.b - dy)
     }
+    /// 가로 가운데
+    pub fn cx(&self) -> f32 {
+        (self.l + self.r) / 2.0
+    }
+    /// 세로 가운데
+    pub fn cy(&self) -> f32 {
+        (self.t + self.b) / 2.0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -76,4 +84,8 @@ pub struct Color {
     pub g: f32,
     pub b: f32,
     pub a: f32,
+}
+
+impl Color {
+    pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 }

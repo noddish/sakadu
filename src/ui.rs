@@ -62,7 +62,7 @@ pub mod glyph {
     pub const G_FILTER: u16 = 0xE71C;
     pub const G_LIST: u16 = 0xE8FD;
     pub const G_GRID: u16 = 0xF0E2;
-    pub const G_CHEVRON_DOWN: u16 = 0xE70D;
+    pub const G_CHEVRON_DOWN: u16 = G_SORT_DOWN;
     pub const G_SETTINGS: u16 = 0xE713;
     pub const G_MORE: u16 = 0xE712;
     pub const G_STAR: u16 = 0xE734;
@@ -900,7 +900,7 @@ pub fn soft_shadow(g: &impl Canvas, r: R, radius: f32, depth: f32, strength: f32
 }
 
 pub fn draw_layout_icon(g: &impl Canvas, r: R, layout: Layout, c: Color) {
-    let (cx, cy) = ((r.l + r.r) / 2.0, (r.t + r.b) / 2.0);
+    let (cx, cy) = (r.cx(), r.cy());
     let ic = R::new(cx - 9.0, cy - 7.0, cx + 9.0, cy + 7.0);
     g.stroke_round(ic, 2.0, c, 1.3);
     let v = |x: f32, t: f32, b: f32| g.fill(R::new(x - 0.65, t, x + 0.65, b), c);
@@ -1173,7 +1173,7 @@ mod tests {
             let c = split_cross(a, (0.5, 0.5), layout).unwrap();
             let (sx, sy) = splitters(a, (0.5, 0.5), layout);
             let (sx, sy) = (sx.unwrap(), sy.unwrap());
-            let mid = |r: R| ((r.l + r.r) / 2.0, (r.t + r.b) / 2.0);
+            let mid = |r: R| (r.cx(), r.cy());
             let (cx, cy) = mid(c);
             assert!(sx.contains(cx, cy) && (sy.contains(cx, cy) || (layout == Layout::Three && sy.l - cx <= GAP)), "{layout:?}");
             assert!(c.w() <= 20.0 && c.h() <= 20.0, "small target: {c:?}");
@@ -1247,7 +1247,7 @@ mod tests {
                 let shown = grid.visible(g.list, scroll, n);
                 for vi in 0..n {
                     let it = grid.item(vi, scroll);
-                    let (cx, cy) = ((it.l + it.r) / 2.0, (it.t + it.b) / 2.0);
+                    let (cx, cy) = (it.cx(), it.cy());
                     if !g.list.contains(cx, cy) {
                         continue;
                     }
@@ -1291,7 +1291,7 @@ mod tests {
             assert!(a.w() > 0.0 && a.l >= strip.l && a.r <= strip.r, "active tab visible: n={n} active={active} {a:?}");
             let add = add_rect(strip, &trs);
             assert!(add.r <= strip.r, "add button inside strip: n={n} {add:?}");
-            let (x, y) = ((a.l + a.r) / 2.0, (a.t + a.b) / 2.0);
+            let (x, y) = (a.cx(), a.cy());
             assert_eq!(trs.iter().filter(|r| r.contains(x, y)).count(), 1, "one tab under the cursor");
         }
         // 다 들어가면 칩마다 이름 길이대로 차례로

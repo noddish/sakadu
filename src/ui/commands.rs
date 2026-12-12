@@ -20,8 +20,6 @@ pub const CMD_ROW_H: f32 = 28.0;
 pub const CMD_ROWS: usize = 12;
 /// 치기 전에 보여 줄 최근 위치 수
 pub const RECENT_SHOWN: usize = 5;
-const G_RUN: u16 = 0xE76C;
-const G_WORKSPACE: u16 = 0xE8FD;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum CmdItem {
@@ -369,9 +367,9 @@ pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme,
         let ir = R::new(row.l + 12.0, y + 6.0, row.l + 28.0, y + 22.0);
         let item = &c.items[i];
         match item {
-            CmdItem::Workspace(..) => g.glyph(G_WORKSPACE, ir, false, dim),
+            CmdItem::Workspace(..) => g.glyph(G_LIST, ir, false, dim),
             CmdItem::SearchDisk(_) => g.glyph_font(G_SEARCH, ir, Font::GlyphMid, dim),
-            CmdItem::Command(_) => g.glyph(G_RUN, ir, true, dim),
+            CmdItem::Command(_) => g.glyph(G_CHEVRON, ir, true, dim),
             _ => art.icon(g, i, item, ir),
         }
         // 이름, 그 뒤에 흐린 위치. 오른쪽의 종류는 고른 줄에만 보인다 (단축키는 보이지 않는다)
@@ -504,7 +502,7 @@ mod tests {
         let mut m = CmdMenu::new((0..30).map(|i| CmdItem::Recent(format!("/r/{i}"))).collect());
         let r = m.rect(1280.0, 800.0);
         assert_eq!(r.h(), CMD_INPUT_H + 1.0 + 8.0 + CMD_ROWS as f32 * CMD_ROW_H + 8.0);
-        assert_eq!((r.l + r.r) / 2.0, 640.0);
+        assert_eq!(r.cx(), 640.0);
         let list = cmd_list(r);
         assert_eq!(m.hit(r, list.l + 10.0, list.t + CMD_ROW_H * 2.5), CmdHit::Row(2));
         assert_eq!(m.hit(r, r.l + 4.0, r.t + 4.0), CmdHit::Panel);

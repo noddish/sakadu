@@ -79,7 +79,7 @@ impl App {
             sakadu::ui::ws_switch::WsView::Rail => self.side_title_rect().map(|r| R::new(r.l - 4.0, r.t + 3.0, r.r, r.b - 3.0)),
             sakadu::ui::ws_switch::WsView::Dropdown => self.drop_rename_rect(),
         }
-        .unwrap_or(R::new(0.0, 0.0, 0.0, 0.0))
+        .unwrap_or_default()
     }
 
     /// 지금 화면 (창 위치·화면 설정까지. 작업 공간으로 쓸 때는 바꿀 때 그 부분을 쓰지 않는다)

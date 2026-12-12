@@ -210,7 +210,7 @@ impl App {
             } else if b == CaptionButton::Close && hovered {
                 let red = Color { r: 0.769, g: 0.169, b: 0.110, a: if pressed { 0.85 } else { 1.0 } };
                 g.fill(r, red);
-                fg = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+                fg = Color::WHITE;
             } else if hovered {
                 let a = match (t.dark, pressed) {
                     (false, false) => 0.06,

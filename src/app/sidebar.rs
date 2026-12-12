@@ -281,7 +281,7 @@ impl App {
     pub(super) fn side_list(&self) -> R {
         match self.side_panel_rect() {
             Some(r) => R::new(r.l, r.t + SIDE_HEADER_H, r.r, (r.b - SP_S).max(r.t + SIDE_HEADER_H)),
-            None => R::new(0.0, 0.0, 0.0, 0.0),
+            None => R::default(),
         }
     }
 
@@ -325,7 +325,7 @@ impl App {
     /// 화면 y가 구분선보다 위인가. 작업 공간 패널이 아니면 None
     fn side_above_divider(&self, y: f32) -> Option<bool> {
         let head = self.side_item_rect(Side::CommonHead)?;
-        Some(y < (head.t + head.b) / 2.0)
+        Some(y < head.cy())
     }
 
     /// 목록 좌표를 화면 좌표로 옮기는 양 (패널 왼쪽, 목록 위에서 스크롤만큼 뺀 것)
@@ -1115,7 +1115,7 @@ impl App {
                     // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 전체 용량을 모르면 막대도 없다
                     let mut name_r = r.r - SP_S;
                     if let Some(used) = drive_used(d.free, d.total) {
-                        let cy = (r.t + r.b) / 2.0;
+                        let cy = r.cy();
                         let bar = R::new(r.r - SP_S - PLACE_GAUGE_W, cy - PLACE_GAUGE_H / 2.0, r.r - SP_S, cy + PLACE_GAUGE_H / 2.0);
                         paint_gauge(g, &t, bar, used);
                         name_r = bar.l - SP_S;

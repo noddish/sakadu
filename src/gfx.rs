@@ -606,7 +606,7 @@ impl Gfx {
         };
         let (k, u) = (self.dpi / 96.0, size / 16.0);
         let snap = |v: f32| (v * k).round() / k;
-        let (ox, oy) = (snap((r.l + r.r) / 2.0 - size / 2.0), snap((r.t + r.b) / 2.0 - size / 2.0));
+        let (ox, oy) = (snap(r.cx() - size / 2.0), snap(r.cy() - size / 2.0));
         // 한 칸이 한 픽셀보다 작아도(작은 크기) 획은 한 픽셀은 남긴다
         let px = 1.0 / k;
         for &(x, y, w, h) in bars {
@@ -629,7 +629,7 @@ impl Gfx {
             _ => 16.0,
         };
         let (w, h) = (size * 0.56, size * 0.78);
-        let (cx, cy) = ((r.l + r.r) / 2.0, (r.t + r.b) / 2.0);
+        let (cx, cy) = (r.cx(), r.cy());
         let (l, t, rr, b) = (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0);
         let pt = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
         unsafe {

@@ -160,7 +160,7 @@ pub struct RailScene<'a> {
 
 /// 색 면 위에 올릴 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
 fn ink_on(bg: Color) -> Color {
-    let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let white = Color::WHITE;
     let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
     if apca(white, bg) >= apca(black, bg) { white } else { black }
 }

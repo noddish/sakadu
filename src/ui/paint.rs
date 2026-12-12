@@ -347,7 +347,7 @@ pub fn drive_cell(gfx: &impl Canvas, free: u64, total: u64, cell: R) -> DriveCel
         return DriveCell { text: text.map(str::to_string), bar: None, full: text == Some(NO_CAPACITY) };
     };
     // 막대는 글자 왼쪽에, 줄 가운데 높이로
-    let cy = (cell.t + cell.b) / 2.0;
+    let cy = cell.cy();
     let bar_left_of = |text_w: f32| {
         let r = cell.r - text_w - SP_S;
         R::new((r - GAUGE_W).max(cell.l), cy - GAUGE_H / 2.0, r, cy + GAUGE_H / 2.0)
@@ -533,12 +533,12 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             } else if focused {
                 gfx.stroke_round(tile.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
             }
-            let cx = (it.l + it.r) / 2.0;
+            let cx = it.cx();
             let bx = R::new(cx - thumb / 2.0, it.t + SP_S, cx + thumb / 2.0, it.t + SP_S + thumb);
             let opacity = if e.is_hidden() { 0.55 } else { 1.0 };
             if !art.thumbnail(gfx, tab, e, bx, thumb, opacity) {
                 // 썸네일이 오기 전까지는 작은 아이콘
-                let my = (bx.t + bx.b) / 2.0;
+                let my = bx.cy();
                 art.icon(gfx, tab, e, R::new(cx - ICON, my - ICON, cx + ICON, my + ICON));
             }
             let cap = R::new(tile.l + SP_XS, bx.b + SP_S, tile.r - SP_XS, tile.b);
@@ -640,7 +640,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let k = if p_hover == PaneHover::NetFix { 0.88 } else { 1.0 };
         gfx.fill_round(b, R_CTRL, Color { r: t.accent.r * k, g: t.accent.g * k, b: t.accent.b * k, a: 1.0 });
         let lw = gfx.measure(label, Font::Normal);
-        gfx.text(label, R::new(b.l + (b.w() - lw) / 2.0, b.t, b.r, b.b), Font::Normal, if t.dark { t.window } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } });
+        gfx.text(label, R::new(b.l + (b.w() - lw) / 2.0, b.t, b.r, b.b), Font::Normal, if t.dark { t.window } else { Color::WHITE });
     }
     // 연결이 끊겨 기억한 목록을 보이는 중이면 흐리게
     if tab.offline {

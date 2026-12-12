@@ -160,8 +160,8 @@ pub fn neighbor(rects: &[R], from: usize, nav: Nav) -> usize {
                 .map(|r| r.t)
                 .reduce(|a, b| if down { a.min(b) } else { a.max(b) });
             let Some(row_t) = row_t else { return from };
-            let cx = (cur.l + cur.r) / 2.0;
-            let off = |r: &R| ((r.l + r.r) / 2.0 - cx).abs();
+            let cx = cur.cx();
+            let off = |r: &R| (r.cx() - cx).abs();
             rects
                 .iter()
                 .enumerate()

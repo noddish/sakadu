@@ -57,7 +57,7 @@ pub struct SwitchGeom {
 /// title: 머리 줄에서 이름이 쓸 수 있는 자리 (왼쪽 여백부터 접기 단추 앞까지), name_w: 이름 글자의 폭.
 /// 단추는 이름 길이만큼만 차지하고, 자리가 모자라면 이름이 줄어든다 (아이콘과 꺾쇠는 늘 남는다)
 pub fn switch_geom(title: R, name_w: f32) -> SwitchGeom {
-    let cy = (title.t + title.b) / 2.0;
+    let cy = title.cy();
     let l = title.l - SP_XS;
     let icon = R::new(l + SP_XS, cy - SWITCH_ICON / 2.0, l + SP_XS + SWITCH_ICON, cy + SWITCH_ICON / 2.0);
     let name_l = icon.r + SP_S;
@@ -85,7 +85,7 @@ pub fn switch_image_rect(icon: R) -> R {
 }
 
 fn ink_on(bg: Color) -> Color {
-    let white = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let white = Color::WHITE;
     let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
     if apca(white, bg) >= apca(black, bg) { white } else { black }
 }
