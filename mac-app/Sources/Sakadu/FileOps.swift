@@ -767,6 +767,7 @@ extension PaneViewController {
         let canChange = canChangeFiles || inArchive
         if n > 0 {
             add("열기", #selector(menuOpen(_:)))
+            if !tabbableSelection.isEmpty { add("새 탭에서 열기", #selector(menuOpenTabs(_:))) }
             add("훑어보기", #selector(menuQuickLook(_:)))
             menu.addItem(.separator())
             add("이름 바꾸기", #selector(menuRename(_:)), on: canChange && n == 1)
@@ -798,6 +799,7 @@ extension PaneViewController {
     }
 
     @objc private func menuOpen(_ sender: Any?) { openSelection() }
+    @objc private func menuOpenTabs(_ sender: Any?) { openSelectionInTabs() }
     @objc private func menuQuickLook(_ sender: Any?) { toggleQuickLook() }
     @objc private func menuRename(_ sender: Any?) { renameSelection() }
     @objc private func menuTrash(_ sender: Any?) { trashSelection() }

@@ -66,6 +66,15 @@ final class IconGrid: NSCollectionView {
 
     /// 우클릭 메뉴: 누른 항목(빈 곳이면 nil)을 알려 주고 메뉴를 받는다
     var onMenu: ((Int?) -> NSMenu?)?
+    /// ⌘Return: 고른 폴더를 새 탭에서 연다
+    var onOpenTabs: (() -> Void)?
+    /// 가운데 단추로 누른 항목 (그 폴더를 새 탭에서 연다)
+    var onMiddle: ((Int) -> Void)?
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return super.otherMouseDown(with: event) }
+        onMiddle?(row(path))
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         window?.makeFirstResponder(self)
@@ -94,6 +103,11 @@ final class IconGrid: NSCollectionView {
         }
         if mods.contains(.command), event.specialKey == .downArrow {
             onOpen?()
+            return
+        }
+        // ⌘Return: 고른 폴더를 새 탭에서
+        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]) == .command {
+            onOpenTabs?()
             return
         }
         // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (시안). 하나면 시스템 키보드 탐색에 맡긴다

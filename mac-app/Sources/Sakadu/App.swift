@@ -576,6 +576,7 @@ enum SelfTest {
             await favoriteGroupChecks(w, check: check, wait: wait)
             await tabDragChecks(w, check: check, wait: wait)
             await addressChecks(w, check: check, wait: wait)
+            await openTabChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1282,6 +1283,56 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 목록의 폴더를 새 탭에서 열기: 우클릭 메뉴, ⌘Return, 가운데 단추 (임시 폴더에서만)
+    static func openTabChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("opentab")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        FileManager.default.createFile(atPath: demo + "/memo.txt", contents: Data("x".utf8))
+        let p = w.panes.active
+        while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
+        p.go(demo)
+        for _ in 0..<30 where !(p.tab.path == demo && (p.tab.listing?.count ?? 0) == 4 && !p.tab.loading) { await wait(0.1) }
+        func sub(_ name: String) -> String { demo + "/" + name.decomposedStringWithCanonicalMapping }
+        func row(_ name: String) -> Int { p.tab.listing.flatMap { l in (0..<l.count).first { l.name(at: $0).precomposedStringWithCanonicalMapping == name } } ?? -1 }
+        func paths() -> [String] { p.tabs.map(\.path) }
+        func closeExtra() { while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) } }
+
+        let folderMenu = p.contextMenu(row: row("문서"))
+        check("새 탭에서 열기: 폴더의 우클릭 메뉴에 (열기 바로 아래)", folderMenu?.items.prefix(2).map(\.title) == ["열기", "새 탭에서 열기"])
+        check("새 탭에서 열기: 파일의 우클릭 메뉴에는 없음", p.contextMenu(row: row("memo.txt"))?.items.contains { $0.title == "새 탭에서 열기" } == false)
+        if let item = p.contextMenu(row: row("문서"))?.items.first(where: { $0.title == "새 탭에서 열기" }), let action = item.action {
+            NSApp.sendAction(action, to: item.target, from: item)
+        }
+        await wait(0.3)
+        check("새 탭에서 열기: 메뉴를 누르면 그 폴더가 새 탭으로 (지금 탭 옆에, 지금 탭이 됨)", paths() == [demo, sub("문서")] && p.current == 1 && (p.tab.listing?.count ?? 0) > 0)
+        closeExtra()
+        await wait(0.2)
+
+        // ⌘Return: 고른 폴더마다 새 탭
+        p.select(rows: IndexSet([row("문서"), row("사진")]))
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: w.window?.windowNumber ?? 0, context: nil,
+                                   characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        p.table.keyDown(with: key)
+        await wait(0.3)
+        check("새 탭에서 열기: ⌘Return은 고른 폴더마다 새 탭", p.tabs.count == 3 && Set(paths().dropFirst()) == [sub("문서"), sub("사진")] && p.renaming == nil)
+        closeExtra()
+        await wait(0.2)
+
+        // 가운데 단추: 그 줄의 폴더를 새 탭에서. 고른 것은 건드리지 않는다
+        _ = pick("memo.txt", in: p)
+        p.openInTab(row: row("업무"))
+        await wait(0.3)
+        check("새 탭에서 열기: 가운데 단추로 누른 폴더가 새 탭으로", paths() == [demo, sub("업무")] && p.current == 1)
+        p.selectTab(0)
+        await wait(0.2)
+        check("새 탭에서 열기: 원래 탭의 선택은 그대로", p.selectedItems.map(\.name) == ["memo.txt"])
+        p.openInTab(row: row("memo.txt"))
+        check("새 탭에서 열기: 가운데 단추로 파일을 누르면 아무 일 없음", p.tabs.count == 2)
+        closeExtra()
+        p.go(NSHomeDirectory())
+        await wait(0.3)
     }
 
     /// 경로 입력: 경로 막대 자리의 입력 칸에 경로를 쳐서 가기 (임시 폴더와 시스템 폴더만 연다)

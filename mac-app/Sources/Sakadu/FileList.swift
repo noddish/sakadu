@@ -9,6 +9,15 @@ final class FileTableView: NSTableView {
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
     var onRename: (() -> Void)?
+    /// ⌘Return: 고른 폴더를 새 탭에서 연다
+    var onOpenTabs: (() -> Void)?
+    /// 가운데 단추로 누른 줄 (그 폴더를 새 탭에서 연다)
+    var onMiddle: ((Int) -> Void)?
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, let row = itemRow(at: convert(event.locationInWindow, from: nil)) else { return super.otherMouseDown(with: event) }
+        onMiddle?(row)
+    }
     /// 그 줄 위에 붙는 분류 머리글의 높이 (묶음의 첫 줄만. 없으면 0). 줄 번호는 항목 번호 그대로다:
     /// 머리글은 줄이 아니라 그 묶음 첫 줄의 위쪽 띠라서, 고르기·방향키·끌기가 머리글을 저절로 건너뛴다
     var band: ((Int) -> CGFloat)?
@@ -45,6 +54,11 @@ final class FileTableView: NSTableView {
         }
         if mods.contains(.command), event.specialKey == .downArrow {
             onOpen?()
+            return
+        }
+        // ⌘Return: 고른 폴더를 새 탭에서
+        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]) == .command {
+            onOpenTabs?()
             return
         }
         // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (시안). 하나면 시스템 키보드 탐색에 맡긴다

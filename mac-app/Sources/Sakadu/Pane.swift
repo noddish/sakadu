@@ -282,6 +282,8 @@ final class PaneViewController: NSViewController {
         table.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         table.onFocus = { [weak self] in self?.becameActive() }
         table.onOpen = { [weak self] in self?.openSelection() }
+        table.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
+        table.onMiddle = { [weak self] in self?.openInTab(row: $0) }
         table.onRename = { [weak self] in self?.renameSelection() }
         table.setAccessibilityLabel("파일 목록")
         // 끌어 놓기: 칸끼리, Finder와 주고받는다
@@ -322,6 +324,8 @@ final class PaneViewController: NSViewController {
         grid.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         grid.onFocus = { [weak self] in self?.becameActive() }
         grid.onOpen = { [weak self] in self?.openSelection() }
+        grid.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
+        grid.onMiddle = { [weak self] in self?.openInTab(row: $0) }
         grid.onRename = { [weak self] in self?.renameSelection() }
         gridScroll.documentView = grid
         gridScroll.hasVerticalScroller = true
@@ -915,6 +919,22 @@ final class PaneViewController: NSViewController {
             let rest = items.filter { !$0.isFolder && !enter.contains($0.path) }.map(\.url)
             if !rest.isEmpty { Self.openFiles(rest) }
         }
+    }
+
+    /// 고른 것 가운데 새 탭에서 열 수 있는 것 (폴더. 앱 같은 패키지는 파일이다)
+    var tabbableSelection: [FileItem] { selectedItems.filter(\.isFolder) }
+
+    /// ⌘Return, 우클릭 › 새 탭에서 열기: 고른 폴더마다 새 탭을 연다 (마지막 것이 지금 탭). 폴더가 없으면 보통 열기
+    func openSelectionInTabs() {
+        let folders = tabbableSelection
+        guard !folders.isEmpty else { openSelection(); return }
+        for f in folders { newTab(path: f.path) }
+    }
+
+    /// 가운데 단추: 그 줄이 폴더면 새 탭에서 연다 (고른 것은 그대로 둔다). 폴더가 아니면 아무 일도 없다
+    func openInTab(row: Int) {
+        guard let l = tab.listing, row < l.count, l[row].isFolder else { return }
+        newTab(path: l[row].path)
     }
 
     /// 폴더와 들어갈 압축 파일(enter)을 연다: 하나면 이 탭에서, 여럿이면 새 탭으로
