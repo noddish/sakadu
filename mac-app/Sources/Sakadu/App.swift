@@ -2032,6 +2032,23 @@ extension SelfTest {
         p.undo(nil)
         _ = await settle { !names().contains("새 폴더") }
 
+        // 새 폴더를 읽는 사이 다른 탭으로 가면: 거기에 같은 이름의 폴더가 있어도 그것의 이름 칸을 열지 않는다
+        let elsewhere = (demo as NSString).appendingPathComponent("elsewhere")
+        try? FileManager.default.createDirectory(atPath: elsewhere + "/새 폴더", withIntermediateDirectories: true)
+        let (origin, originDir) = (p.tab, p.tab.path)
+        p.newTab(path: elsewhere)
+        _ = await settle { names().contains("새 폴더") }
+        p.pendingRename = (origin, originDir, "새 폴더")
+        p.reload()
+        _ = await settle()
+        check("새 폴더: 읽는 사이 다른 탭으로 가면 거기의 같은 이름을 고치지 않음", p.renaming == nil && p.pendingRename == nil)
+        p.selectTab(p.current - 1)
+        p.pendingRename = (origin, originDir, "새 폴더")
+        p.selectTab(p.current + 1)
+        check("새 폴더: 탭을 바꾸면 기다리던 이름 고치기를 버림", p.pendingRename == nil)
+        p.closeTab(p.current)
+        _ = await settle()
+
         // 오래 걸리는 복사: 진행을 보이고, Esc로 그만두면 한 것만 남는다 (작은 파일 2000개. 시험은 기다리지 않고 바로 보인다)
         let (many, into) = ((demo as NSString).appendingPathComponent("many"), (demo as NSString).appendingPathComponent("into"))
         try? FileManager.default.createDirectory(atPath: many, withIntermediateDirectories: true)

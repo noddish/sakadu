@@ -104,7 +104,9 @@ final class PaneViewController: NSViewController {
     /// 이름을 고치는 동안 폴더가 바뀌었다: 끝나면 다시 읽는다
     var reloadAfterRename = false
     /// 다시 읽은 뒤 이름 고치기를 시작할 이름 (새 폴더)
-    var pendingRename: String?
+    /// 다시 읽은 뒤 이름 고치기를 시작할 것 (새 폴더): 만든 탭과 폴더를 함께 둔다.
+    /// 읽는 사이 다른 탭이나 폴더로 가면 버린다 (거기에 같은 이름의 것이 있으면 엉뚱한 것을 고치게 된다)
+    var pendingRename: (tab: PaneTab, dir: String, name: String)?
     /// 파일 작업의 알림
     let toast = ToastView()
     private(set) var tabs: [PaneTab]
@@ -393,6 +395,7 @@ final class PaneViewController: NSViewController {
 
     func selectTab(_ i: Int) {
         guard tabs.indices.contains(i), i != current else { return }
+        pendingRename = nil
         rememberSelection()
         current = i
         refreshChrome()
@@ -637,9 +640,9 @@ final class PaneViewController: NSViewController {
         guard t === tab else { return }
         showBody()
         refreshChrome()
-        if let name = pendingRename {
+        if let wait = pendingRename {
             pendingRename = nil
-            beginRename(named: name)
+            if wait.tab === t && t.path == wait.dir { beginRename(named: wait.name) }
         }
     }
 
