@@ -245,16 +245,9 @@ fn group_lines(sort: Arrange) -> Vec<shell::CustomLine<'static>> {
     lines
 }
 
-/// '분류 방법' 안의 줄 글: 이름(GroupKey::label)에 그 줄을 고르는 글자를 붙인 것 (정렬 기준과 같은 글자)
+/// ‘분류 방법’ 안의 줄 글: 없음밖에는 정렬 기준과 같은 글 (같은 글자로 고른다)
 fn group_key_line(key: GroupKey) -> &'static str {
-    match key {
-        GroupKey::None => "없음(&X)",
-        GroupKey::Name => "이름(&N)",
-        GroupKey::Modified => "수정한 날짜(&M)",
-        GroupKey::Type => "유형(&T)",
-        GroupKey::Size => "크기(&S)",
-        GroupKey::Created => "만든 날짜(&C)",
-    }
+    key.order_key().map_or("없음(&X)", sort_key_line)
 }
 
 /// '분류 방법'에서 고른 줄대로 바꾼 정렬 (묶음만 바뀐다). 분류 줄이 아니면 None

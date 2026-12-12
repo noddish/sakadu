@@ -544,13 +544,13 @@ impl App {
                 match rw.widget {
                     Widget::None => {}
                     Widget::Toggle(on, ctl) => {
-                        let tr = R::new(cr - TOGGLE_W, cy - TOGGLE_H / 2.0, cr, cy + TOGGLE_H / 2.0);
+                        let tr = R::new(cr - ww, cy - wh / 2.0, cr, cy + wh / 2.0);
                         wl = tr.l;
                         parts.push(Item::Toggle { r: tr, on, hit: SetHit::Ctl(ctl, 0) });
                     }
                     Widget::Seg(labels, on, ctl) => {
                         let widths: Vec<f32> = labels.iter().map(|t| g.measure(t, Font::Normal) + 24.0).collect();
-                        let mut x = cr - widths.iter().sum::<f32>();
+                        let mut x = cr - ww;
                         wl = x;
                         parts.push(Item::SegFrame(R::new(x, cy - half, cr, cy + half)));
                         for (k, (label, sw)) in labels.into_iter().zip(widths).enumerate() {
@@ -559,8 +559,7 @@ impl App {
                         }
                     }
                     Widget::Swatches(colors, on) => {
-                        let n = colors.len() as f32;
-                        let mut x = cr - n * 24.0 - (n - 1.0) * 12.0;
+                        let mut x = cr - ww;
                         wl = x;
                         for (k, color) in colors.into_iter().enumerate() {
                             parts.push(Item::Swatch { r: R::new(x, cy - 12.0, x + 24.0, cy + 12.0), color, on: k == on, hit: SetHit::Ctl(Ctl::Accent, k) });
@@ -568,21 +567,18 @@ impl App {
                         }
                     }
                     Widget::Drop(label, ctl) => {
-                        let bw = (g.measure(&label, Font::Normal) + 44.0).clamp(108.0, 260.0);
-                        let br = R::new(cr - bw, cy - half, cr, cy + half);
+                        let br = R::new(cr - ww, cy - half, cr, cy + half);
                         wl = br.l;
                         parts.push(Item::Button { r: br, label, chevron: true, hit: SetHit::Ctl(ctl, 0) });
                     }
                     Widget::Button(label, ctl, k) => {
-                        let bw = g.measure(&label, Font::Normal) + 32.0;
-                        let br = R::new(cr - bw, cy - half, cr, cy + half);
+                        let br = R::new(cr - ww, cy - half, cr, cy + half);
                         wl = br.l;
                         parts.push(Item::Button { r: br, label, chevron: false, hit: SetHit::Ctl(ctl, k) });
                     }
                     Widget::Key(label, capturing, ctl) => {
                         let shown = if capturing { "키를 누르세요…".to_string() } else { label.clone() };
-                        let bw = (g.measure(&shown, Font::Normal) + 28.0).max(96.0);
-                        let br = R::new(cr - bw, cy - half, cr, cy + half);
+                        let br = R::new(cr - ww, cy - half, cr, cy + half);
                         wl = br.l;
                         parts.push(Item::Key { r: br, label: shown, capturing, empty: label == "없음", hit: SetHit::Ctl(ctl, 0) });
                     }
@@ -1282,7 +1278,7 @@ fn layout_keys(keys: &Keymap) -> String {
     if all.iter().enumerate().all(|(i, l)| *l == format!("Ctrl+{}", i + 1)) { "Ctrl+1~5".to_string() } else { all.join(" · ") }
 }
 
-/// 줄 오른쪽 조작이 차지하는 (폭, 높이). settings_items의 배치와 같아야 한다
+/// 줄 오른쪽 조작이 차지하는 (폭, 높이). settings_items가 이 폭으로 조작을 놓는다 (줄을 내릴지 정할 때와 같은 값)
 fn widget_size(g: &Gfx, w: &Widget) -> (f32, f32) {
     match w {
         Widget::None => (0.0, 0.0),
