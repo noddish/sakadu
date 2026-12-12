@@ -1325,6 +1325,49 @@ extension SelfTest {
         check("탭 끌기: 제 칸의 목록 위에 놓으면 그대로 (누른 탭이 지금 탭이 될 뿐)", order() == ["/Library", first, "/System"] && w.panes.tabCard.isHidden && strip.debugDragSkip == nil)
         p.selectTab(1)
         await wait(0.3)
+
+        // 다른 칸으로 옮기기: 왼쪽 칸 [라이브러리, 처음 폴더, 시스템], 오른쪽 칸은 탭 하나
+        w.panes.setLayout(.twoH)
+        await wait(0.4)
+        let left = w.panes.panes[0], right = w.panes.panes[1]
+        while right.tabs.count > 1 { right.closeTab(right.tabs.count - 1) }
+        let other = right.tab.path
+        left.debugTabStrip.debugNoMotion = true
+        right.debugTabStrip.debugNoMotion = true
+        left.selectTab(2)
+        left.tab.stop = .compact
+        left.go("/System/Library")
+        await wait(0.4)
+        func lefts() -> [String] { left.tabs.map(\.path) }
+        func rights() -> [String] { right.tabs.map(\.path) }
+        let rw = right.debugTabStrip.slotRect(0).width
+        check("탭 끌기: 준비 (두 칸)", lefts() == ["/Library", first, "/System/Library"] && rights() == [other])
+
+        w.panes.debugDragTab(pane: 0, tab: 2, to: 1, x: rw * 0.4, hold: true)
+        check("탭 끌기: 다른 칸의 탭 줄 위에서는 그 줄에 빈자리가 생김",
+              right.debugTabStrip.debugDragGoals == [w.panes.tabCard.frame.width] && right.debugTabStrip.debugDragSkip == nil && left.debugTabStrip.debugDragSkip == 2)
+        w.panes.debugDropTab()
+        check("탭 끌기: 다른 칸의 탭 줄에 놓으면 그 자리로 옮기고 그 칸이 지금 칸",
+              lefts() == ["/Library", first] && rights() == ["/System/Library", other] && right.current == 0 && w.panes.active === right)
+        check("탭 끌기: 옮긴 탭은 방문 기록과 보기를 지닌 채로", right.tab.back == ["/System"] && right.tab.stop == .compact)
+        check("탭 끌기: 탭을 보낸 칸은 남은 탭을 보임", left.current == 1 && left.tab.path == first)
+        check("탭 끌기: 놓은 뒤 두 줄 모두 제자리", w.panes.tabCard.isHidden && left.debugTabStrip.debugDragGoals == nil && right.debugTabStrip.debugDragGoals == nil)
+        await wait(0.4)
+        check("탭 끌기: 옮긴 탭의 폴더를 받은 칸이 읽음", (right.tab.listing?.count ?? 0) > 0)
+
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: 0, onList: true)
+        check("탭 끌기: 다른 칸의 목록 위에 놓으면 그 칸의 맨 뒤로", lefts() == [first] && rights() == ["/System/Library", other, "/Library"] && right.current == 2)
+        // 탭이 늘면 탭 너비가 줄 수 있다: 지금 너비로 둘째 탭 앞쪽을 겨눈다
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: right.debugTabStrip.slotRect(0).width * 1.4)
+        check("탭 끌기: 하나뿐인 탭은 남고 받는 칸에 같은 폴더가 새 탭으로",
+              lefts() == [first] && rights() == ["/System/Library", first, other, "/Library"] && right.current == 1 && left.tabs[0] !== right.tabs[1])
+        await wait(0.4)
+        check("탭 끌기: 그 새 탭도 폴더를 읽음", (right.tab.listing?.count ?? 0) > 0 && (left.tab.listing?.count ?? 0) > 0)
+        check("탭 끌기: 옮긴 화면이 저장할 화면에 그대로", w.panes.screen.panes.prefix(2).map { $0.tabs.count } == [1, 4])
+        // 치운다
+        while right.tabs.count > 1 { right.closeTab(0) }
+        w.panes.setLayout(.one)
+        await wait(0.3)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)

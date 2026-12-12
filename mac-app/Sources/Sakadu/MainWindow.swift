@@ -422,7 +422,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         didSet { panes.forEach { $0.markColor = markColor } }
     }
 
-    private func setActive(_ i: Int) {
+    func setActive(_ i: Int) {
         activeIndex = i
         for (k, p) in panes.enumerated() {
             p.isSplit = layout.count > 1

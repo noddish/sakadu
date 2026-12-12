@@ -94,7 +94,6 @@ extension PanesController {
             }
             if strip.convert(strip.bounds, to: view).contains(at) {
                 // 탭 줄 위: 카드가 있는 자리에
-                guard q == d.from else { strip.clearDrag(); continue }
                 let center = strip.convert(NSPoint(x: card.midX, y: card.midY), from: view).x
                 d.to = (q, strip.showDrag(skip: skip, drop: (center, card.width)))
             } else if q == d.from {
@@ -102,7 +101,9 @@ extension PanesController {
                 strip.showDrag(skip: skip, drop: (strip.slotRect(d.tab).midX, card.width))
                 d.to = (q, d.tab)
             } else {
-                strip.clearDrag()
+                // 다른 칸의 목록 위: 그 칸의 맨 뒤로
+                strip.showDrag(skip: nil, drop: (.infinity, card.width))
+                d.to = (q, pane.tabs.count)
             }
         }
         tabDrag = d
@@ -114,17 +115,28 @@ extension PanesController {
         tabDrag = nil
         tabCard.isHidden = true
         let card = tabCard.frame
-        for (q, pane) in panes.enumerated() where q != d.from { pane.tabStrip.clearDrag() }
-        guard panes.indices.contains(d.from) else { return }
+        guard panes.indices.contains(d.from) else { return panes.forEach { $0.tabStrip.clearDrag() } }
         let src = panes[d.from]
         let strip = src.tabStrip
         let x = strip.convert(card.origin, from: view).x
-        guard let to = d.to, to.pane == d.from, to.at != d.tab, to.at != d.tab + 1 else {
+        guard let to = d.to, panes.indices.contains(to.pane), to.pane != d.from || (to.at != d.tab && to.at != d.tab + 1) else {
             // 제자리에 놓았거나 놓을 곳이 아니다: 돌아간다
+            for (q, pane) in panes.enumerated() where q != d.from { pane.tabStrip.clearDrag() }
             strip.slideIn(d.tab, fromX: x, keep: true)
             return
         }
-        strip.slideIn(src.moveTab(d.tab, before: to.at), fromX: x)
+        if to.pane == d.from {
+            strip.slideIn(src.moveTab(d.tab, before: to.at), fromX: x)
+            return
+        }
+        // 다른 칸으로: 그 칸의 그 자리에 넣고 그 칸을 지금 칸으로
+        let dst = panes[to.pane]
+        guard let tab = src.detachTab(d.tab) else { return panes.forEach { $0.tabStrip.clearDrag() } }
+        strip.clearDrag()
+        let at = min(to.at, dst.tabs.count)
+        dst.attachTab(tab, at: at)
+        setActive(to.pane)
+        dst.tabStrip.slideIn(at, fromX: dst.tabStrip.convert(card.origin, from: view).x)
     }
 
     /// 확인용: 든 탭을 그 자리에 놓는다

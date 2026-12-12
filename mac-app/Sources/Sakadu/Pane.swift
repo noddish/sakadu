@@ -394,6 +394,41 @@ final class PaneViewController: NSViewController {
         return to
     }
 
+    /// 다른 칸으로 보낼 탭을 떼어 낸다 (끌어 놓기). 방문 기록·정렬·보기·거른 글자는 탭이 지닌 채로 간다.
+    /// 칸에 하나뿐인 탭은 칸을 비울 수 없으니 남겨 두고, 같은 폴더의 새 탭을 준다 (Windows와 같다)
+    func detachTab(_ t: Int) -> PaneTab? {
+        guard tabs.indices.contains(t) else { return nil }
+        guard tabs.count > 1 else {
+            let copy = PaneTab(path: tab.path)
+            copy.stop = tab.stop
+            copy.sort = tab.sort
+            return copy
+        }
+        if t == current { rememberSelection() }
+        let gone = tabs.remove(at: t)
+        // 읽던 것은 버린다: 받는 칸이 다시 읽는다
+        gone.loading = false
+        gone.gen += 1
+        if current >= tabs.count || t < current { current = max(0, current - 1) }
+        refreshChrome()
+        showBody()
+        if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+        return gone
+    }
+
+    /// 다른 칸에서 온 탭을 그 자리에 넣고 지금 탭으로 한다. 폴더는 다시 읽는다
+    func attachTab(_ t: PaneTab, at i: Int) {
+        rememberSelection()
+        let at = min(max(i, 0), tabs.count)
+        tabs.insert(t, at: at)
+        current = at
+        refreshChrome()
+        loadCurrent()
+        focus()
+        delegate?.paneDidNavigate(self)
+    }
+
     func closeTab(_ i: Int? = nil) {
         let i = i ?? current
         guard tabs.count > 1, tabs.indices.contains(i) else { NSSound.beep(); return }
