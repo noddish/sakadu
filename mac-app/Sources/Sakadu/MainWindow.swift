@@ -1289,6 +1289,35 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func nextPane(_ sender: Any?) { panes.cycle(1) }
     @objc func previousPane(_ sender: Any?) { panes.cycle(-1) }
 
+    // ── 마우스의 옆 단추와 쓸어 넘기기: 뒤로·앞으로 (Windows의 마우스 뒤로·앞으로 단추와 같다) ──
+
+    /// 마우스 아래의 칸 (없으면 지금 칸)
+    private func pane(at point: NSPoint?) -> PaneViewController {
+        guard let point else { return panes.active }
+        return panes.panes.prefix(panes.layout.count).first { $0.view.convert($0.view.bounds, to: nil).contains(point) } ?? panes.active
+    }
+
+    /// 옆 단추(3: 뒤로, 4: 앞으로)를 눌렀다. 고치던 이름은 먼저 끝낸다. 처리했으면 true
+    @discardableResult
+    func sideButton(_ number: Int, at point: NSPoint?) -> Bool {
+        // 명령 메뉴가 덮고 있으면 뒤의 칸을 몰래 옮기지 않는다 (Windows와 같다)
+        guard number == 3 || number == 4, window?.attachedSheet == nil, !commands.isOpen else { return false }
+        let p = pane(at: point)
+        p.endRename()
+        if number == 3 { p.goBack() } else { p.goForward() }
+        return true
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if !sideButton(event.buttonNumber, at: event.locationInWindow) { super.otherMouseUp(with: event) }
+    }
+
+    /// 세 손가락으로 옆으로 쓸기 (맥 설정에서 켜 둔 경우에 온다): 오른쪽으로 쓸면 뒤로
+    override func swipe(with event: NSEvent) {
+        guard event.deltaX != 0 else { return super.swipe(with: event) }
+        sideButton(event.deltaX > 0 ? 3 : 4, at: event.locationInWindow)
+    }
+
     @objc func goBack(_ sender: Any?) { panes.active.goBack() }
     @objc func goForward(_ sender: Any?) { panes.active.goForward() }
     @objc func goUp(_ sender: Any?) { panes.active.goUp() }

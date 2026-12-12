@@ -431,8 +431,19 @@ final class FolderTabStrip: NSView {
     }
 
     override func otherMouseDown(with event: NSEvent) {
-        // 가운데 단추로 누르면 닫기
+        // 가운데 단추로 누르면 닫기 (옆 단추는 뒤로·앞으로라 창에 넘긴다)
+        guard event.buttonNumber == 2 else { return super.otherMouseDown(with: event) }
         if canClose, let t = tabAt(convert(event.locationInWindow, from: nil)) { onClose?(t) }
+    }
+
+    /// 탭 줄 위에서 마우스 휠을 굴리면 옆 탭으로 (1: 다음, -1: 이전. 끝에서 처음으로 돈다. Windows와 같다)
+    var onWheel: ((Int) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        // 트랙패드는 뺀다: 두 손가락으로 조금만 쓸어도 탭이 여러 개 넘어간다
+        guard !event.hasPreciseScrollingDeltas, items.count > 1 else { return super.scrollWheel(with: event) }
+        let d = event.scrollingDeltaY != 0 ? event.scrollingDeltaY : event.scrollingDeltaX
+        if d != 0 { onWheel?(d > 0 ? -1 : 1) }
     }
 
     override var mouseDownCanMoveWindow: Bool { false }

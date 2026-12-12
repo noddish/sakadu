@@ -200,6 +200,7 @@ final class PaneViewController: NSViewController {
         strip.onSelect = { [weak self] in self?.selectTab($0) }
         strip.onClose = { [weak self] in self?.closeTab($0) }
         strip.onAdd = { [weak self] in self?.newTab() }
+        strip.onWheel = { [weak self] in self?.cycleTab($0) }
         strip.onDrag = { [weak self] phase, at in self.map { $0.delegate?.paneTabDrag($0, phase, at: at) } }
         wireDrops(strip.drops)
         wireDrops(pathBar.drops)

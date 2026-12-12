@@ -124,6 +124,7 @@ final class SidebarViewController: NSViewController {
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
         outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        outline.onMiddle = { [weak self] in self?.openRowInTab($0) }
         outline.registerForDraggedTypes([.fileURL, Self.favoriteDragType])
         // 즐겨찾기 줄은 사이드바 안에서만 끌어 옮긴다 (밖으로는 끌려 나가지 않는다)
         outline.setDraggingSourceOperationMask(.move, forLocal: true)
@@ -703,6 +704,21 @@ final class SidebarViewController: NSViewController {
         onPick?(row.path, flip)
     }
 
+    /// 가운데 단추: 그 줄의 폴더를 새 탭에서 연다 (설정과 상관없이. 우클릭 › 새 탭에서 열기와 같다)
+    private func openRowInTab(_ r: Int) {
+        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return }
+        let row = box.section.rows[box.index]
+        var isDir: ObjCBool = false
+        guard row.groupHead == nil, !row.isPlaceholder, !row.path.isEmpty,
+              FileManager.default.fileExists(atPath: row.path, isDirectory: &isDir), isDir.boolValue else { return }
+        onOpenInTab?(row.path)
+    }
+
+    /// 확인용: 그 경로의 줄을 가운데 단추로 누른 것처럼
+    func debugMiddleClick(path: String) {
+        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }) { openRowInTab(r) }
+    }
+
     /// 확인용: 줄을 키보드로 고르고 Return을 누른 것처럼
     func debugSelectAndOpen(path: String) -> Bool {
         for r in 0..<outline.numberOfRows {
@@ -849,9 +865,19 @@ final class SidebarOutline: NSOutlineView {
         onMenu?(row(at: convert(event.locationInWindow, from: nil)))
     }
 
+    /// 가운데 단추로 누른 줄
+    var onMiddle: ((Int) -> Void)?
+
+    override func otherMouseDown(with event: NSEvent) {
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        guard event.buttonNumber == 2, r >= 0 else { return super.otherMouseDown(with: event) }
+        onMiddle?(r)
+    }
+
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if mods.isEmpty, selectedRow >= 0,
+        // ⌘Return은 마우스의 ⌘+클릭처럼 설정과 반대로 연다 (여는 쪽이 ⌘를 본다)
+        if mods.isEmpty || (mods == .command && event.charactersIgnoringModifiers != " "), selectedRow >= 0,
            event.specialKey == .carriageReturn || event.specialKey == .enter || event.charactersIgnoringModifiers == " " {
             onActivate?()
             return

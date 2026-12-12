@@ -577,6 +577,7 @@ enum SelfTest {
             await tabDragChecks(w, check: check, wait: wait)
             await addressChecks(w, check: check, wait: wait)
             await openTabChecks(w, check: check, wait: wait)
+            await mouseChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1283,6 +1284,58 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 작은 마우스 조작: 탭 줄의 휠, 사이드바의 가운데 단추, 마우스 옆 단추 (실제 마우스 대신 그 동작을 부른다)
+    static func mouseChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        w.panes.setLayout(.one)
+        await wait(0.3)
+        let p = w.panes.active
+        while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
+        let home = NSHomeDirectory()
+        p.go(home)
+        p.newTab(path: "/Library")
+        p.newTab(path: "/System")
+        await wait(0.3)
+        let strip = p.debugTabStrip
+        check("탭 줄 휠: 준비 (탭 셋, 셋째가 지금 탭)", p.tabs.count == 3 && p.current == 2 && strip.onWheel != nil)
+        strip.onWheel?(1)
+        check("탭 줄 휠: 아래로 굴리면 다음 탭 (끝에서 처음으로)", p.current == 0)
+        strip.onWheel?(-1)
+        check("탭 줄 휠: 위로 굴리면 이전 탭", p.current == 2)
+        while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
+        await wait(0.2)
+
+        // 마우스 옆 단추: 3 뒤로, 4 앞으로
+        p.go("/Library")
+        await wait(0.3)
+        check("옆 단추: 뒤로", w.sideButton(3, at: nil) && p.tab.path == home)
+        await wait(0.2)
+        check("옆 단추: 앞으로", w.sideButton(4, at: nil) && p.tab.path == "/Library")
+        check("옆 단추: 다른 단추는 받지 않음", !w.sideButton(2, at: nil) && !w.sideButton(5, at: nil) && p.tab.path == "/Library")
+        w.panes.setLayout(.twoH)
+        await wait(0.4)
+        let left = w.panes.panes[0], right = w.panes.panes[1]
+        let rightPath = right.tab.path
+        right.go("/usr")
+        await wait(0.3)
+        w.panes.paneDidActivate(left)
+        let overRight = right.view.convert(NSPoint(x: right.view.bounds.midX, y: right.view.bounds.midY), to: nil)
+        check("옆 단추: 마우스 아래의 칸이 움직임 (지금 칸이 아니어도)", w.sideButton(3, at: overRight) && right.tab.path == rightPath && left.tab.path == "/Library")
+        w.panes.setLayout(.one)
+        await wait(0.3)
+
+        // 사이드바의 가운데 단추: 폴더 줄을 새 탭에서 (설정과 상관없이)
+        let q = w.panes.active
+        while q.tabs.count > 1 { q.closeTab(q.tabs.count - 1) }
+        q.go("/usr")
+        await wait(0.3)
+        w.sidebar.debugMiddleClick(path: home)
+        await wait(0.3)
+        check("사이드바 가운데 단추: 그 폴더가 새 탭으로", q.tabs.map(\.path) == ["/usr", home] && q.current == 1)
+        while q.tabs.count > 1 { q.closeTab(q.tabs.count - 1) }
+        q.go(home)
+        await wait(0.3)
     }
 
     /// 목록의 폴더를 새 탭에서 열기: 우클릭 메뉴, ⌘Return, 가운데 단추 (임시 폴더에서만)
