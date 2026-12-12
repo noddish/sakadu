@@ -694,35 +694,7 @@ mod tests {
     use super::*;
     use crate::listing::Kind;
     use crate::pane::{DEFAULT_COLS, LoadState, Sort};
-    use std::cell::RefCell;
-
-    /// 그린 글자와 둥근 사각형을 적어 두는 가짜 그림판 (글자 폭은 한 글자에 7)
-    #[derive(Default)]
-    struct Rec {
-        texts: RefCell<Vec<String>>,
-        /// 글자마다 받은 자리 (texts와 같은 순서)
-        text_rects: RefCell<Vec<R>>,
-        rounds: RefCell<Vec<(R, Color)>>,
-    }
-
-    impl Canvas for Rec {
-        fn fill(&self, _: R, _: Color) {}
-        fn fill_round(&self, r: R, _: f32, c: Color) {
-            self.rounds.borrow_mut().push((r, c));
-        }
-        fn stroke_round(&self, _: R, _: f32, _: Color, _: f32) {}
-        fn text(&self, s: &str, r: R, _: Font, _: Color) {
-            self.texts.borrow_mut().push(s.to_string());
-            self.text_rects.borrow_mut().push(r);
-        }
-        fn measure(&self, s: &str, _: Font) -> f32 {
-            s.chars().count() as f32 * 7.0
-        }
-        fn glyph(&self, _: u16, _: R, _: bool, _: Color) {}
-        fn glyph_font(&self, _: u16, _: R, _: Font, _: Color) {}
-        fn clip(&self, _: R) {}
-        fn unclip(&self) {}
-    }
+    use crate::ui::test_canvas::Rec;
 
     /// 유형 이름을 몇 번 물었는지 센다
     #[derive(Default)]
