@@ -4,6 +4,7 @@
 //! 망가진 파일에서도 멈추거나 끝없이 돌지 않는다: 섹터 번호가 파일 밖이거나, 사슬이 고리를 이루거나, 스트림 크기만큼
 //! 이어지지 않으면 그 스트림은 None이다. build는 시험·그림용으로 맨 위 스트림만 담은 작은 파일을 만든다
 
+use crate::bytes::{u16_at, u32_at, utf16le_lossy};
 use std::io::{Read, Seek, SeekFrom};
 
 const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -47,14 +48,6 @@ pub struct Cfb<R> {
     fat: Vec<u32>,
     mini_fat: Vec<u32>,
     entries: Vec<Entry>,
-}
-
-fn u16_at(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-
-fn u32_at(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
 fn u32s(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
@@ -122,10 +115,11 @@ impl<R: Read + Seek> Cfb<R> {
             let s = cfb.read_sector(n)?;
             for e in s.as_chunks::<ENTRY>().0 {
                 let name_len = usize::from(u16_at(e, 0x40));
-                let units: Vec<u16> = e[..64].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take((name_len / 2).saturating_sub(1)).collect();
+                // 이름 길이는 끝의 NUL(2바이트)을 포함한다
+                let name = utf16le_lossy(&e[..((name_len / 2).saturating_sub(1) * 2).min(64)]);
                 let size = u64::from(u32_at(e, 0x78)) | (u64::from(u32_at(e, 0x7C)) << 32);
                 cfb.entries.push(Entry {
-                    name: String::from_utf16_lossy(&units),
+                    name,
                     kind: e[0x42],
                     left: u32_at(e, 0x44),
                     right: u32_at(e, 0x48),

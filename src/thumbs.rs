@@ -166,8 +166,7 @@ pub fn hwp_has_image(path: &str) -> bool {
 pub fn hwp_text(path: &str) -> Option<String> {
     // 미리 보기 글은 앞부분만 보인다: 64K자(UTF-16 128KB)까지만 읽는다. 길이가 수십 MB로 적힌 파일이 창을 멈추게 했다
     let b = read_stream(&hwp_storage(path)?, "PrvText", HWP_TEXT_MAX)?;
-    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    let s = String::from_utf16_lossy(&units);
+    let s = sakadu::bytes::utf16le_lossy(&b);
     let s = s.trim_end_matches('\0').trim();
     (!s.is_empty()).then(|| s.to_string())
 }

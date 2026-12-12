@@ -425,7 +425,7 @@ fn local_time(ft: u64) -> Option<LocalTime> {
     let unix = (ft as i64 - UNIX_EPOCH_FT as i64).div_euclid(10_000_000);
     let local = unix + utc_offset_secs(unix);
     let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = crate::group::civil_from_days(days);
     Some(LocalTime { year, month, day, hour: (secs / 3600) as u16, minute: (secs % 3600 / 60) as u16 })
 }
 
@@ -444,38 +444,13 @@ fn utc_offset_secs(_unix_secs: i64) -> i64 {
     0
 }
 
-/// day_number의 거꾸로: 1970-01-01부터 며칠째인지 → (년, 월, 일)
-#[cfg(not(windows))]
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
 /// 그 시각의 현지 시각 − UTC (FILETIME 단위, 분에 맞춘 값). 모르면 0. 날짜 묶음(group)이 현지 자정을 찾는 데 쓴다
 pub fn local_offset(ft: u64) -> i64 {
+    use crate::group::{DAYS_TO_1970, days_from_civil};
     const MINUTE: i64 = 600_000_000;
     let Some(t) = local_time(ft) else { return 0 };
-    // 134774: 1601-01-01부터 1970-01-01까지의 날 수
-    let local = (day_number(t.year, t.month, t.day) + 134_774) * 1440 + t.hour as i64 * 60 + t.minute as i64;
+    let local = (days_from_civil(t.year, t.month, t.day) + DAYS_TO_1970) * 1440 + t.hour as i64 * 60 + t.minute as i64;
     (local - (ft as i64).div_euclid(MINUTE)) * MINUTE
-}
-
-/// 날짜의 일련번호 (1970-01-01이 0). 두 날짜가 며칠 떨어졌는지 셀 때 쓴다
-fn day_number(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// 목록의 짧은 날짜: 1분 안이면 "방금", 오늘·어제는 "오늘 10:24"·"어제 18:40", 올해는 "11월 3일", 그 전은 "2025-03-04".
@@ -485,7 +460,8 @@ pub fn relative_label(t: LocalTime, now: LocalTime, secs: i64) -> String {
     if (-300..60).contains(&secs) {
         return "방금".to_string();
     }
-    let days = day_number(now.year, now.month, now.day) - day_number(t.year, t.month, t.day);
+    use crate::group::days_from_civil;
+    let days = days_from_civil(now.year, now.month, now.day) - days_from_civil(t.year, t.month, t.day);
     match days {
         0 => format!("오늘 {:02}:{:02}", t.hour, t.minute),
         1 => format!("어제 {:02}:{:02}", t.hour, t.minute),
@@ -638,7 +614,7 @@ mod tests {
     #[test]
     fn dates_round_trip_unix() {
         for (y, m, d) in [(1970, 1, 1), (2000, 2, 29), (2026, 11, 10), (1601, 1, 1), (2100, 12, 31)] {
-            assert_eq!(civil_from_days(day_number(y, m, d)), (y, m, d));
+            assert_eq!(crate::group::civil_from_days(crate::group::days_from_civil(y, m, d)), (y, m, d));
         }
         assert_eq!(filetime_of(std::time::UNIX_EPOCH), UNIX_EPOCH_FT);
         // 2027-01-15 08:00 UTC: 어느 시간대든 현지 날짜는 그 앞뒤 하루 안

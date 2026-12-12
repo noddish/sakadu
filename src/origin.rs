@@ -19,8 +19,7 @@ fn zone_is_internet(zone_identifier: &str) -> bool {
 fn zone_text(b: &[u8]) -> String {
     let utf16 = b.starts_with(&[0xFF, 0xFE]) || (b.len() >= 4 && b[1] == 0 && b[3] == 0);
     if utf16 {
-        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-        String::from_utf16_lossy(&units).trim_start_matches('\u{FEFF}').to_string()
+        sakadu::bytes::utf16le_lossy(b).trim_start_matches('\u{FEFF}').to_string()
     } else {
         String::from_utf8_lossy(b).into_owned()
     }

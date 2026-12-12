@@ -4,6 +4,7 @@
 //! 볼륨을 여는 데 관리자 권한이 필요하므로 검색 서비스(service.rs) 안에서 돌린다.
 //! 맥은 같은 인덱스를 '/'로 나눈 경로로 쓴다 (`Volume::posix`, `Query::parse_posix`): 칸 번호는 nametree.rs가 매긴다.
 
+use crate::bytes::{u16_at, u32_at, u64_at, utf16le_lossy};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -212,16 +213,6 @@ pub struct UsnRecord {
     pub name: String,
 }
 
-fn u16_at(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
-}
-fn u32_at(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
 /// USN_RECORD_V2 묶음을 해석한다. 다른 버전이나 잘린 레코드는 건너뛴다
 pub fn parse_records(buf: &[u8]) -> Vec<UsnRecord> {
     let mut out = Vec::new();
@@ -236,14 +227,13 @@ pub fn parse_records(buf: &[u8]) -> Vec<UsnRecord> {
             let name_len = u16_at(rec, 56) as usize;
             let name_off = u16_at(rec, 58) as usize;
             if name_off + name_len <= len {
-                let units: Vec<u16> = rec[name_off..name_off + name_len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 out.push(UsnRecord {
                     frn: u64_at(rec, 8),
                     parent: u64_at(rec, 16),
                     usn: u64_at(rec, 24) as i64,
                     reason: u32_at(rec, 40),
                     attrs: u32_at(rec, 52),
-                    name: String::from_utf16_lossy(&units),
+                    name: utf16le_lossy(&rec[name_off..name_off + name_len]),
                 });
             }
         }

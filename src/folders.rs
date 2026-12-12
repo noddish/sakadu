@@ -6,6 +6,7 @@
 use crate::index::{Hit, Query};
 use crate::listing::{self, Entry};
 use crate::util;
+use sakadu::bytes::{u32_at, utf16le_lossy};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -358,11 +359,9 @@ fn changed_dirs(buf: &[u8]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut off = 0;
     while off + 12 <= buf.len() {
-        let u32_at = |i: usize| u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize;
-        let (next, name_len) = (u32_at(off), u32_at(off + 8));
+        let (next, name_len) = (u32_at(buf, off) as usize, u32_at(buf, off + 8) as usize);
         let Some(name) = buf.get(off + 12..off + 12 + name_len) else { break };
-        let units: Vec<u16> = name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        let rel = String::from_utf16_lossy(&units);
+        let rel = utf16le_lossy(name);
         let parent = rel.rfind('\\').map(|i| rel[..i].to_string()).unwrap_or_default();
         if !out.iter().any(|d| util::eq_path(d, &parent)) {
             out.push(parent);
