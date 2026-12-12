@@ -1012,6 +1012,28 @@ pub unsafe extern "C" fn sakadu_workspaces_add(w: *mut SakaduWorkspaces, title: 
     i as isize
 }
 
+/// 지금 작업 공간의 고정한 줄에 이름을 붙인다 (빈 이름이면 경로의 끝 이름). 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, 나머지는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_name_pin(w: *mut SakaduWorkspaces, path: *const c_char, name: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path), Some(name)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }, unsafe { str_of(name) }) else { return false };
+    w.list.current_mut().is_some_and(|ws| ws.name_pin(path, name))
+}
+
+/// 지금 작업 공간의 고정한 줄을 gap번째 틈에 끌어 놓는다 (틈은 끄는 줄도 센 번호). 자리가 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_drop_pin(w: *mut SakaduWorkspaces, path: *const c_char, gap: usize) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 문자열을 넘긴다
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return false };
+    w.list.current_mut().is_some_and(|ws| ws.drop_pin(path, gap))
+}
+
 /// 지금 작업 공간의 고정을 켜고 끈다: 모두 이미 고정돼 있으면 풀고, 아니면 고정한다. 1 고정했다, 0 풀었다, -1 한 일이 없다
 ///
 /// # Safety
@@ -2454,6 +2476,10 @@ mod tests {
             let r = sakadu_workspace_pins(w, 0);
             assert_eq!(sakadu_rows_count(r), 2);
             sakadu_rows_free(r);
+            // 고정한 줄: 이름 붙이기와 순서 (파일이 폴더 위로)
+            let label = c_string("메모장");
+            assert!(sakadu_workspaces_name_pin(w, file.as_ptr(), label.as_ptr()) && !sakadu_workspaces_name_pin(w, file.as_ptr(), label.as_ptr()));
+            assert!(sakadu_workspaces_drop_pin(w, file.as_ptr(), 0) && !sakadu_workspaces_drop_pin(w, file.as_ptr(), 0));
             assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 2), 0);
             assert!(!sakadu_workspaces_pinned(w, file.as_ptr()));
             assert_eq!(sakadu_workspaces_toggle_pins(w, pins.as_ptr(), dirs.as_ptr(), 0), -1);

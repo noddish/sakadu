@@ -130,6 +130,9 @@ void sakadu_workspaces_follow(SakaduWorkspaces *w, const SakaduScreen *screen); 
 bool sakadu_workspaces_switch(SakaduWorkspaces *w, size_t i);                    // 먼저 follow로 지금 화면을 적어 둔다
 intptr_t sakadu_workspaces_add(SakaduWorkspaces *w, const char *title);          // 지금 화면으로 새 공간, 그리로 옮긴다
 // 지금 공간의 고정 켜고 끄기: 1 고정했다, 0 풀었다, -1 한 일이 없다
+// 지금 공간의 고정한 줄: 이름 붙이기(빈 이름이면 경로의 끝 이름), 틈에 끌어 놓기(틈은 끄는 줄도 센 번호). 바뀌었으면 true
+bool sakadu_workspaces_name_pin(SakaduWorkspaces *w, const char *path, const char *name);
+bool sakadu_workspaces_drop_pin(SakaduWorkspaces *w, const char *path, size_t gap);
 int32_t sakadu_workspaces_toggle_pins(SakaduWorkspaces *w, const char *const *paths, const bool *is_dirs, size_t n);
 bool sakadu_workspaces_pinned(const SakaduWorkspaces *w, const char *path);
 bool sakadu_workspaces_rename(SakaduWorkspaces *w, size_t i, const char *name);  // 겹치면 번호를 붙인다

@@ -53,6 +53,28 @@ impl Workspace {
         })
     }
 
+    /// 고정한 줄에 이름을 붙인다 (맥 앱). 빈 이름이면 경로의 끝 이름으로 돌아간다 (즐겨찾기의 name_item과 같다). 바뀌었으면 true
+    pub fn name_pin(&mut self, path: &str, name: &str) -> bool {
+        let Some(i) = self.pin_index(path) else { return false };
+        let name = Some(favorites::clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| favorites::default_name(path));
+        if self.pins[i].name == name {
+            return false;
+        }
+        self.pins[i].name = name;
+        true
+    }
+
+    /// 고정한 줄을 gap번째 틈에 끌어 놓는다 (맥 앱. 틈은 끄는 줄도 센 번호: gap이 줄 수와 같으면 맨 끝). 자리가 바뀌었으면 true
+    pub fn drop_pin(&mut self, path: &str, gap: usize) -> bool {
+        let Some(from) = self.pin_index(path) else { return false };
+        if gap > self.pins.len() || gap == from || gap == from + 1 {
+            return false;
+        }
+        let f = self.pins.remove(from);
+        self.pins.insert(if gap > from { gap - 1 } else { gap }, f);
+        true
+    }
+
     /// 고정을 켜고 끈다 (⌃⌘T): 모두 이미 고정돼 있으면 모두 풀고, 아니면 아직 고정하지 않은 것을 고정한다.
     /// 고정했으면 Some(true), 풀었으면 Some(false), 넘긴 것이 없으면 None
     pub fn toggle_pins(&mut self, items: &[(String, bool)]) -> Option<bool> {
@@ -475,6 +497,28 @@ mod tests {
 
     fn pane(tabs: &[&str], active: usize, sort: (u8, bool), view: u8) -> PaneState {
         PaneState { tabs: tabs.iter().map(|t| t.to_string()).collect(), active, cols: crate::pane::DEFAULT_COLS, sort_key: sort.0, sort_desc: sort.1, view }
+    }
+
+    /// 고정한 줄의 이름과 순서 (맥 앱의 사이드바)
+    #[test]
+    fn pins_take_names_and_move() {
+        let mut w = Workspace::new("일".into(), blank());
+        for p in ["/a/가", "/a/나", "/a/다"] {
+            w.pin(p, true);
+        }
+        let names = |w: &Workspace| w.pins.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert!(w.name_pin("/a/나", " 자료\t모음 ") && !w.name_pin("/a/나", "자료 모음") && !w.name_pin("/a/없음", "x"));
+        assert_eq!(names(&w), ["가", "자료 모음", "다"]);
+        assert!(w.name_pin("/a/나", "  ") && !w.name_pin("/a/나", ""), "빈 이름이면 경로의 끝 이름");
+        assert_eq!(names(&w), ["가", "나", "다"]);
+        // 틈은 끄는 줄도 센 번호: 제자리(그 줄의 위·아래 틈)와 없는 틈은 그대로
+        assert!(!w.drop_pin("/a/가", 0) && !w.drop_pin("/a/가", 1) && !w.drop_pin("/a/가", 4) && !w.drop_pin("/a/없음", 0));
+        assert!(w.drop_pin("/a/가", 3));
+        assert_eq!(names(&w), ["나", "다", "가"]);
+        assert!(w.drop_pin("/a/가", 1));
+        assert_eq!(names(&w), ["나", "가", "다"]);
+        assert!(w.drop_pin("/a/다", 0));
+        assert_eq!(names(&w), ["다", "나", "가"]);
     }
 
     /// 지금 화면을 따라간다: 공간이 없으면 '기본'이 생기고, 화면이 넘기지 않는 값(열 너비, 고정, 미리 보기)과 다른 공간은 그대로다
