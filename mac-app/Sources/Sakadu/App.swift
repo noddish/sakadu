@@ -432,6 +432,7 @@ enum SelfTest {
                       && els.last?.accessibilityLabel() == "새 탭" && els[2].accessibilityValue() as? Int == 1)
             check("손쉬운 사용: 탭 요소를 누르면 그 탭으로", els[0].accessibilityPerformPress() && p.current == 0)
             check("손쉬운 사용: 요소의 자리가 화면 위에 있음", els.allSatisfy { $0.accessibilityFrame().width > 0 })
+            check("손쉬운 사용: 탭·닫기·새 탭 요소가 켜진 것으로 읽힘", els.allSatisfy { $0.isAccessibilityEnabled() })
             p.selectTab(1)
             p.closeTab()
             check("탭 닫기", p.tabs.count == 1)
@@ -1947,6 +1948,15 @@ extension SelfTest {
         p.undoFileOp()
         check("경로 막대에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: lifted) })
 
+        // 좁은 칸의 깊은 경로: 조각이 개수 글자와 보기 단추 위로 넘어가지 않는다 (앞 조각부터 뺀다)
+        let narrow = PathBar(frame: NSRect(x: 0, y: 0, width: 300, height: Tok.pathBarH))
+        narrow.crumbs = (0..<12).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
+        narrow.status = "3개 중 1개 선택 · 152 KB"
+        let shown = narrow.debugCrumbFrames.filter { $0.width > 0 }
+        check("경로 막대: 좁으면 앞 조각부터 빼고 마지막 조각은 남김",
+              shown.count < 12 && (narrow.debugCrumbFrames.last?.width ?? 0) > 0 && narrow.debugCrumbFrames.first?.width == 0)
+        check("경로 막대: 조각이 보기 단추와 개수 글자 위로 넘어가지 않음", shown.allSatisfy { $0.maxX <= narrow.debugCrumbLimit })
+
         // 사이드바 줄 위에 놓기: 시험 폴더의 업무 폴더와 파일 하나를 고정한 곳에 둔다 (실제 폴더는 건드리지 않는다)
         let sheet = at("문서/2026 주간보고.xlsx")
         w.debugSetPins([SideItem(name: "업무", path: work, isDir: true), SideItem(name: "주간보고", path: sheet, isDir: false)])
@@ -2744,9 +2754,11 @@ extension SelfTest {
             check("카드: 그림 자리를 누르면 칸을 채움 (이름 자리와 가장자리는 남김)", w.panes.cardLarge && abs(card.frame.minX - (body.minX + 224)) < 1 && abs(card.frame.minY - (body.minY + 24)) < 1
                   && abs(card.frame.maxX - (body.maxX - 24)) < 1 && abs(card.frame.maxY - (body.maxY - 24)) < 1 && card.debugMediaTip == "작게 보기")
             check("카드: 커진 크기의 그림을 다시 받음", card.debugImageFor == card.frame.size)
+            check("카드: 크게 보면 그림이 잘리지 않게 다 보임", !card.debugCovers)
             card.debugPressMedia()
             await wait(0.2)
             check("카드: 다시 누르면 작게", !w.panes.cardLarge && abs(card.frame.width - 288) < 1 && card.debugMediaTip == "크게 보기")
+            check("카드: 작게 보면 그림이 자리를 채움", card.debugCovers)
             card.debugPressMedia()
             p.select(rows: [])
             await wait(0.2)
