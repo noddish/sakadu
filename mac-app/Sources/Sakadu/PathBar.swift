@@ -23,9 +23,7 @@ final class PathBar: NSView {
     var filtering = false {
         didSet {
             guard filtering != oldValue else { return }
-            filterField.isHidden = !filtering
-            filterMark.isHidden = !filtering
-            clearButton.isHidden = !filtering
+            showFields()
             hover = nil
             removeAllToolTips()
             needsLayout = true
@@ -33,6 +31,33 @@ final class PathBar: NSView {
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
     }
+    /// 경로 입력: 켜면 경로 조각 자리가 입력 칸이 된다 (걸러 보기보다 먼저다: 끝나면 걸러 보기 칸이 다시 보인다).
+    /// 칸에 설명 글자는 넣지 않는다 (앞의 그림과 이름표로 알린다)
+    var addressing = false {
+        didSet {
+            guard addressing != oldValue else { return }
+            showFields()
+            hover = nil
+            removeAllToolTips()
+            needsLayout = true
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
+    let addressField = FilterField()
+    private let addressMark = NSImageView()
+    /// 경로 조각이 없는 빈 곳을 눌렀다 (경로 입력을 연다)
+    var onEmptyClick: (() -> Void)?
+
+    private func showFields() {
+        addressField.isHidden = !addressing
+        addressMark.isHidden = !addressing
+        let filter = filtering && !addressing
+        filterField.isHidden = !filter
+        filterMark.isHidden = !filter
+        clearButton.isHidden = !filter
+    }
+
     let filterField = FilterField()
     let clearButton = IconButton(symbol: "xmark.circle.fill", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), pointSize: 11, radius: Tok.rRow)
     private let filterMark = NSImageView()
@@ -55,7 +80,11 @@ final class PathBar: NSView {
         filterMark.contentTintColor = Pal.dim
         filterMark.toolTip = "이 폴더에서 거르기  ⇧⌘F"
         clearButton.translatesAutoresizingMaskIntoConstraints = true
-        for v in [filterMark, filterField, clearButton] as [NSView] {
+        addressMark.image = .symbol("folder", "경로 입력", size: 11, weight: .medium)
+        addressMark.contentTintColor = Pal.dim
+        addressMark.toolTip = "경로 입력  ⌘L"
+        addressField.setAccessibilityLabel("경로 입력")
+        for v in [filterMark, filterField, clearButton, addressMark, addressField] as [NSView] {
             v.isHidden = true
             addSubview(v)
         }
@@ -69,7 +98,7 @@ final class PathBar: NSView {
 
     private func crumbAt(_ info: NSDraggingInfo) -> Int? {
         let p = convert(info.draggingLocation, from: nil)
-        return filtering ? nil : frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
+        return filtering || addressing ? nil : frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
     }
 
     private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
@@ -105,7 +134,20 @@ final class PathBar: NSView {
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
-    override func accessibilityChildren() -> [Any]? { (filtering ? [filterField, clearButton] : elements) + [viewButton, statusLabel] }
+    override func accessibilityChildren() -> [Any]? {
+        var list: [Any] = []
+        if addressing {
+            list.append(addressField)
+        } else if filtering {
+            list.append(filterField)
+            list.append(clearButton)
+        } else {
+            list.append(contentsOf: elements)
+        }
+        list.append(viewButton)
+        list.append(statusLabel)
+        return list
+    }
 
     /// 확인용
     var debugElements: [PressElement] { elements }
@@ -128,6 +170,9 @@ final class PathBar: NSView {
         clearButton.frame = NSRect(x: viewButton.frame.minX - Tok.spS - 20, y: midY - 10, width: 20, height: 20)
         let fx = filterMark.frame.maxX + Tok.spXS
         filterField.frame = NSRect(x: fx, y: midY - 9, width: max(0, clearButton.frame.minX - Tok.spXS - fx), height: 18)
+        // 경로 입력: 그림과 입력 칸이 보기 단추 앞까지 쓴다
+        addressMark.frame = filterMark.frame
+        addressField.frame = NSRect(x: fx, y: midY - 9, width: max(0, viewButton.frame.minX - Tok.spS - fx), height: 18)
     }
 
     private func textWidth(_ s: String) -> CGFloat {
@@ -162,7 +207,7 @@ final class PathBar: NSView {
         bounds.fill()
         Pal.sep.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
-        if filtering { return }
+        if filtering || addressing { return }
         for (k, c) in crumbs.enumerated() where k < frames.count {
             let r = frames[k]
             // 놓을 조각: 목록의 놓을 줄과 같은 선택 색
@@ -203,7 +248,7 @@ final class PathBar: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        let h = filtering ? nil : frames.firstIndex { $0.contains(p) }
+        let h = filtering || addressing ? nil : frames.firstIndex { $0.contains(p) }
         if h != hover {
             hover = h
             needsDisplay = true
@@ -219,8 +264,8 @@ final class PathBar: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if filtering { return }
-        if let k = frames.firstIndex(where: { $0.contains(p) }) { onCrumb?(crumbs[k].path) }
+        if filtering || addressing { return }
+        if let k = frames.firstIndex(where: { $0.contains(p) }) { onCrumb?(crumbs[k].path) } else { onEmptyClick?() }
     }
 }
 

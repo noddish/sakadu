@@ -116,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(go, "앞으로", #selector(MainWindowController.goForward(_:)), "]")
         let up = add(go, "위 폴더", #selector(MainWindowController.goUp(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!))
         up.keyEquivalentModifierMask = .command
+        add(go, "경로 입력", #selector(MainWindowController.typePath(_:)), "l")
         go.addItem(.separator())
         add(go, "홈", #selector(MainWindowController.goPlace(_:)), "h", [.command, .shift], tag: 0)
         add(go, "데스크탑", #selector(MainWindowController.goPlace(_:)), "d", [.command, .shift], tag: 1)
@@ -574,6 +575,7 @@ enum SelfTest {
             await spaceSettingsChecks(w, check: check, wait: wait)
             await favoriteGroupChecks(w, check: check, wait: wait)
             await tabDragChecks(w, check: check, wait: wait)
+            await addressChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1280,6 +1282,98 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 경로 입력: 경로 막대 자리의 입력 칸에 경로를 쳐서 가기 (임시 폴더와 시스템 폴더만 연다)
+    static func addressChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("address")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let p = w.panes.active
+        let bar = p.debugPathBar
+        let enter = #selector(NSResponder.insertNewline(_:)), esc = #selector(NSResponder.cancelOperation(_:))
+        func arrive(_ path: String) async -> Bool {
+            for _ in 0..<30 {
+                if p.tab.path == path && p.tab.listing != nil && !p.tab.loading { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        p.go(demo)
+        _ = await arrive(demo)
+
+        let item = NSApp.mainMenu?.items.first { $0.title == "이동" }?.submenu?.items.first { $0.action == #selector(MainWindowController.typePath(_:)) }
+        check("메뉴: 경로 입력 ⌘L", item?.keyEquivalent == "l" && item?.keyEquivalentModifierMask == .command)
+        check("경로 입력: 평소에는 입력 칸이 없고 경로가 보임", !p.debugAddress.shown && !bar.addressing)
+        w.typePath(nil)
+        await wait(0.1)
+        check("경로 입력: ⌘L로 경로 막대 자리에 입력 칸이 열리고 지금 경로가 든 채 키보드를 받음",
+              p.debugAddress.shown && p.debugAddress.typing && p.debugAddress.text == demo && bar.addressField.placeholderString == nil)
+        check("경로 입력: 지금 경로가 모두 골라져 있음", bar.addressField.currentEditor()?.selectedRange == NSRange(location: 0, length: (demo as NSString).length))
+        check("경로 입력: 손쉬운 사용 이름", bar.addressField.accessibilityLabel() == "경로 입력")
+
+        let went = p.debugAddressKey(enter, typed: "/usr/lib")
+        check("경로 입력: Return으로 그 폴더로 가고 칸이 닫힘", await arrive("/usr/lib") && went && !p.debugAddress.shown && p.tab.back.last == demo)
+        w.typePath(nil)
+        _ = p.debugAddressKey(esc, typed: "/usr/share")
+        await wait(0.2)
+        check("경로 입력: Esc는 가지 않고 닫음", p.tab.path == "/usr/lib" && !p.debugAddress.shown)
+
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: "~")
+        check("경로 입력: ~는 홈", await arrive(NSHomeDirectory()))
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: "  \"" + demo + "\"  ")
+        check("경로 입력: 앞뒤 빈칸과 따옴표는 뗌", await arrive(demo))
+        let work = demo + "/" + "업무".decomposedStringWithCanonicalMapping
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: "업무")
+        check("경로 입력: /로 시작하지 않으면 지금 폴더에서 셈", await arrive(work))
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: "../" + "문서/회의록.md")
+        let docs = demo + "/" + "문서".decomposedStringWithCanonicalMapping
+        let found = await arrive(docs)
+        await wait(0.2)
+        check("경로 입력: 파일 경로면 그 폴더에서 그 파일을 고름", found && p.selectedItems.map { $0.name.precomposedStringWithCanonicalMapping } == ["회의록.md"])
+
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: demo + "/nowhere")
+        await wait(0.2)
+        check("경로 입력: 없는 경로면 가지 않고 알림", p.tab.path == docs && !p.debugAddress.shown && !p.toast.isHidden && p.toast.text.contains("찾을 수 없어요"))
+        p.toast.hide()
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: "   ")
+        check("경로 입력: 비우고 Return이면 그대로", p.tab.path == docs && !p.debugAddress.shown)
+
+        var opened: [URL] = []
+        let realOpen = p.openURL
+        p.openURL = { opened.append($0) }
+        w.typePath(nil)
+        _ = p.debugAddressKey(enter, typed: "smb://server/share")
+        p.openURL = realOpen
+        check("경로 입력: 공유 주소는 맥에 맡김", opened.map(\.absoluteString) == ["smb://server/share"] && p.tab.path == docs)
+
+        // 경로 막대의 빈 곳을 눌러도 열린다. 치는 동안 탭이 바뀌면 닫힌다
+        bar.onEmptyClick?()
+        await wait(0.1)
+        check("경로 입력: 경로 막대의 빈 곳을 눌러도 열림", p.debugAddress.shown && p.debugAddress.text == docs)
+        p.newTab()
+        await wait(0.3)
+        check("경로 입력: 탭이 바뀌면 닫힘", !p.debugAddress.shown)
+        p.closeTab()
+        await wait(0.2)
+
+        // 걸러 보는 중에 열면 걸러 보기 칸 대신 보이고, 닫으면 걸러 보기 칸이 돌아온다
+        w.filterHere(nil)
+        p.debugTypeFilter("회의")
+        w.typePath(nil)
+        await wait(0.1)
+        check("경로 입력: 걸러 보는 중에는 걸러 보기 칸 대신 보임", p.debugAddress.shown && !p.debugFilter.shown && p.tab.filter == "회의")
+        _ = p.debugAddressKey(esc)
+        await wait(0.1)
+        check("경로 입력: 닫으면 걸러 보기 칸이 돌아옴", !p.debugAddress.shown && p.debugFilter.shown && p.debugFilter.text == "회의")
+        p.clearFilter()
+        p.go(NSHomeDirectory())
+        _ = await arrive(NSHomeDirectory())
     }
 
     /// 탭 끌기: 빈자리 계산, 같은 칸에서 순서 바꾸기, 다른 칸으로 옮기기 (실제로 마우스로 끄는 것은 해 보지 못한다)

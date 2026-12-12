@@ -1388,6 +1388,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     @objc func findHere(_ sender: Any?) { search.openNarrowed() }
     /// ⇧⌘F: 지금 칸의 목록을 이름으로 거른다 (하위 폴더는 보지 않는다)
     @objc func filterHere(_ sender: Any?) { panes.active.beginFilter() }
+    @objc func typePath(_ sender: Any?) { panes.active.beginAddress() }
 
     /// Esc가 칸에서 올라오면: 진행을 보이고 있는 파일 작업이 있으면 그만두고, 아니면 찾기가 열려 있으면 닫는다
     override func cancelOperation(_ sender: Any?) {

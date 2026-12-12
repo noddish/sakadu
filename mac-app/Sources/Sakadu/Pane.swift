@@ -220,6 +220,9 @@ final class PaneViewController: NSViewController {
         pathBar.onCrumb = { [weak self] in self?.go($0) }
         pathBar.viewButton.target = self
         pathBar.viewButton.action = #selector(showViewStops(_:))
+        pathBar.onEmptyClick = { [weak self] in self?.beginAddress() }
+        pathBar.addressField.delegate = self
+        pathBar.addressField.onFocus = { [weak self] in self?.becameActive() }
         pathBar.filterField.delegate = self
         pathBar.filterField.onFocus = { [weak self] in self?.becameActive() }
         pathBar.clearButton.target = self
@@ -637,6 +640,7 @@ final class PaneViewController: NSViewController {
         pathBar.viewButton.setSymbol(tab.stop.symbol, pointSize: 12)
         pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
         pathBar.viewButton.setAccessibilityValue(tab.stop.name)
+        syncAddressField()
         syncFilterField()
         updateStatus()
     }
@@ -657,6 +661,80 @@ final class PaneViewController: NSViewController {
         let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
         // 걸러 보는 중이고 고른 것이 없으면 몇 개 가운데 몇 개가 남았는지
         pathBar.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+    }
+
+    // ── 경로 입력 ──
+
+    /// 경로 입력을 연 탭과 그때의 경로: 치는 동안 탭이나 폴더가 바뀌면 그만둔다 (Windows와 같다)
+    private weak var addressTab: PaneTab?
+    private var addressPath = ""
+    /// 공유 주소(smb:// 따위)는 맥에 맡겨 연다 (시험은 가짜로 바꾼다)
+    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
+    /// ⌘L, 경로 막대의 빈 곳: 경로 조각 자리에 입력 칸을 열고 지금 경로를 모두 고른 채로 키보드를 준다
+    func beginAddress() {
+        endRename()
+        addressTab = tab
+        addressPath = tab.path
+        pathBar.addressField.stringValue = tab.path
+        pathBar.addressing = true
+        view.window?.makeFirstResponder(pathBar.addressField)
+        pathBar.addressField.currentEditor()?.selectAll(nil)
+    }
+
+    /// 경로 입력을 닫는다 (가지 않는다). 열려 있지 않았으면 false
+    @discardableResult
+    func endAddress() -> Bool {
+        guard pathBar.addressing else { return false }
+        let typing = pathBar.addressField.currentEditor() != nil
+        pathBar.addressing = false
+        addressTab = nil
+        if typing { focus() }
+        return true
+    }
+
+    /// 친 경로로 간다. 규칙은 ⌘K에 경로를 칠 때와 같다: ~는 홈, 폴더는 들어가고 파일은 그 폴더에서 고른다.
+    /// 더해서 앞뒤 빈칸과 따옴표는 떼고, /나 ~로 시작하지 않으면 지금 폴더에서 센다. 없으면 알린다
+    func commitAddress(_ typed: String) {
+        endAddress()
+        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        for q in ["\"", "'"] where text.count >= 2 && text.hasPrefix(q) && text.hasSuffix(q) { text = String(text.dropFirst().dropLast()) }
+        guard !text.isEmpty else { return }
+        if text.contains("://") {
+            if let url = URL(string: text) ?? text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) { openURL(url) }
+            return
+        }
+        var path = (text as NSString).expandingTildeInPath
+        if !path.hasPrefix("/") { path = (tab.path as NSString).appendingPathComponent(path) }
+        // . 과 .. 만 정리한다 (standardizingPath는 /private도 떼어 /private/var/… 가 다른 경로로 보인다)
+        path = URL(fileURLWithPath: path).standardized.path
+        var dir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &dir) {
+            if dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) {
+                go(path)
+            } else {
+                go((path as NSString).deletingLastPathComponent, select: (path as NSString).lastPathComponent)
+            }
+        } else if let zip = Archive.of(path), zip != path {
+            go(path)  // 압축 파일 안의 길
+        } else {
+            toast.show("‘\(Fmt.displayPath(path))’을(를) 찾을 수 없어요", sticky: true)
+        }
+    }
+
+    /// 지금 탭에 맞춘다: 경로 입력을 연 뒤에 탭이나 폴더가 바뀌었으면 닫는다
+    private func syncAddressField() {
+        guard pathBar.addressing else { return }
+        if addressTab !== tab || addressPath != tab.path { endAddress() }
+    }
+
+    /// 확인용: 경로 입력 칸이 보이는지와 그 글자, 치는 중인지 / 글자를 넣고 키를 누른 것처럼
+    var debugAddress: (shown: Bool, text: String, typing: Bool) {
+        (pathBar.addressing && !pathBar.addressField.isHidden, pathBar.addressField.stringValue, pathBar.addressField.currentEditor() != nil)
+    }
+    func debugAddressKey(_ command: Selector, typed: String? = nil) -> Bool {
+        if let typed { pathBar.addressField.stringValue = typed }
+        return control(pathBar.addressField, textView: NSTextView(), doCommandBy: command)
     }
 
     // ── 걸러 보기 (이 폴더에서 거르기) ──
@@ -1273,12 +1351,33 @@ extension PaneViewController: NSTextFieldDelegate {
 
     /// 입력 칸을 떠났다: 거르는 글자가 없으면 칸을 닫고 경로를 다시 보인다
     func controlTextDidEndEditing(_ note: Notification) {
+        // 경로 입력 칸을 떠나면 그만둔다
+        if (note.object as? NSTextField) === pathBar.addressField {
+            pathBar.addressing = false
+            addressTab = nil
+            return
+        }
         guard (note.object as? NSTextField) === pathBar.filterField else { return }
         if tab.filter.isEmpty { pathBar.filtering = false }
     }
 
     /// Esc는 풀고 닫기, Return·↓·Tab은 거른 채로 목록으로
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // 경로 입력: Return은 그 경로로, Esc는 그만두기
+        if control === pathBar.addressField {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)):
+                commitAddress(pathBar.addressField.stringValue)
+                focus()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                endAddress()
+                focus()
+                return true
+            default:
+                return false
+            }
+        }
         guard control === pathBar.filterField else { return false }
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
