@@ -222,8 +222,7 @@ impl App {
             .iter()
             .map(|it| match it {
                 CmdItem::Fav { path, is_dir: false, .. } | CmdItem::Pin { path, is_dir: false, .. } => {
-                    let ext = util::file_name(path).rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
-                    self.type_icon(&ext, false)
+                    self.type_icon(&util::ext_lower(path), false)
                 }
                 CmdItem::Tab { .. } | CmdItem::Fav { .. } | CmdItem::Pin { .. } | CmdItem::Recent(_) | CmdItem::GoPath(_) => folder_icon,
                 _ => -1,

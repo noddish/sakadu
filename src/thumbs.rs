@@ -87,7 +87,7 @@ fn worker() {
         };
         let made = match req.page {
             // 훑어보기의 Word·PowerPoint 쪽은 Office 도우미가 그린다 (office.rs)
-            Some(page) if crate::office::is_office_ext(&ext_lower(&req.path)) => crate::office::page_image(&req.path, req.px, page),
+            Some(page) if crate::office::is_office_ext(&sakadu::util::ext_lower(&req.path)) => crate::office::page_image(&req.path, req.px, page),
             Some(page) => pdf_page_image(&req.path, req.px, page),
             None => render(&req.path, req.px, req.only_thumb),
         };
@@ -99,7 +99,7 @@ fn worker() {
 /// 셸이 주는 그림: 사진·동영상·문서는 썸네일, 나머지는 큰 아이콘 (only_thumb이면 썸네일만).
 /// 한글 문서와 SVG는 직접 그린다 (못 그리면 셸에 맡겨 아이콘이라도)
 pub fn render(path: &str, px: u32, only_thumb: bool) -> Option<(u32, u32, Vec<u8>)> {
-    let own = match ext_lower(path).as_str() {
+    let own = match sakadu::util::ext_lower(path).as_str() {
         "hwp" => Some(hwp_image(path, px)),
         "svg" => Some(svg_image(path, px)),
         "psd" | "psb" => Some(psd_image(path, px)),
@@ -121,11 +121,6 @@ pub fn render(path: &str, px: u32, only_thumb: bool) -> Option<(u32, u32, Vec<u8
         let _ = DeleteObject(hbmp.into());
         r
     }
-}
-
-fn ext_lower(path: &str) -> String {
-    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
 }
 
 /// 한글 문서(HWP 5, OLE 복합 파일)를 읽기만 하는 저장소로 연다. 한글이 열어 두고 있어도 열리게 공유 모드는 막지 않는다

@@ -348,13 +348,6 @@ pub(super) fn is_image_ext(ext: &str) -> bool {
     IMAGE_EXTS.contains(&ext)
 }
 
-pub(super) fn ext_of(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() || name.starts_with('.') => ext.to_ascii_lowercase(),
-        _ => String::new(),
-    }
-}
-
 /// 확장자에 등록된 셸 확장(iid 종류)의 CLSID
 fn shell_extension(ext: &str, iid: PCWSTR) -> Option<GUID> {
     if ext.is_empty() {
@@ -723,13 +716,13 @@ impl App {
         // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다).
         // 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
         pv.source = None;
-        let mut ext = ext_of(&t.name);
+        let mut ext = util::ext_lower(&t.name);
         if t.kind == Kind::File && ext == "lnk"
             && crate::origin::trusted(&t.path)
             && let Some((target, false)) = shell::shortcut_target(&t.path)
             && crate::origin::on_fixed_disk(&target)
         {
-            ext = ext_of(util::file_name(&target));
+            ext = util::ext_lower(util::file_name(&target));
             // 그림 키·크기 판단·압축 파일 여부는 가리키는 파일의 것으로 한다 (바로 가기 자신의 시각이면 대상을 고쳐도 옛 그림이 남는다)
             // pv.target(고른 바로 가기 자신)은 그대로 둔다: 고른 것이 바뀌었는지는 그것과 비교한다
             if let Ok(md) = std::fs::metadata(&target) {
@@ -910,7 +903,7 @@ impl App {
         let name = util::file_name(path).to_string();
         // 드라이브 뿌리는 이름이 바뀌거나 옮겨지지 않으니 확인 없이 바로 보인다
         let drive = util::parent(path).is_none();
-        let ext = if drive { String::new() } else { ext_of(&name) };
+        let ext = if drive { String::new() } else { util::ext_lower(&name) };
         let key = if drive { "\\dir".to_string() } else { ext.clone() };
         let (type_name, icon) = self.types.entry(key).or_insert_with(|| shell::type_info(&ext, drive)).clone();
         let (kind, type_name) = if drive {
@@ -976,8 +969,8 @@ impl App {
             if moved {
                 let name = util::file_name(&f.path).to_string();
                 // 확장자가 바뀌었을 때만 종류·아이콘을 다시 정한다
-                if !f.dir && ext_of(&name) != ext_of(&t.name) {
-                    let ext = ext_of(&name);
+                if !f.dir && util::ext_lower(&name) != util::ext_lower(&t.name) {
+                    let ext = util::ext_lower(&name);
                     let (type_name, icon) = self.types.entry(ext.clone()).or_insert_with(|| shell::type_info(&ext, false)).clone();
                     t.type_name = type_name;
                     t.icon = icon;
@@ -1090,7 +1083,7 @@ impl App {
         let t = pv.target.as_ref()?;
         let body = self.body_at(s)?;
         let source = pv.source.clone().unwrap_or_else(|| t.path.clone());
-        if !matches!(pv.content, Content::Image) || ext_of(util::file_name(&source)) != "gif" {
+        if !matches!(pv.content, Content::Image) || util::ext_lower(util::file_name(&source)) != "gif" {
             return None;
         }
         let px = self.px_at(s, body);
@@ -1709,10 +1702,10 @@ mod tests {
 
     #[test]
     fn extensions() {
-        assert_eq!(ext_of("photo.JPG"), "jpg");
-        assert_eq!(ext_of(".gitignore"), "gitignore");
-        assert_eq!(ext_of("Makefile"), "");
-        assert_eq!(ext_of("a.tar.gz"), "gz");
+        assert_eq!(util::ext_lower("photo.JPG"), "jpg");
+        assert_eq!(util::ext_lower(".gitignore"), "gitignore");
+        assert_eq!(util::ext_lower("Makefile"), "");
+        assert_eq!(util::ext_lower("a.tar.gz"), "gz");
     }
 
     #[test]

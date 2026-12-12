@@ -105,7 +105,8 @@ impl Entry {
         }
         let n = self.name();
         match n.iter().rposition(|&c| c == b'.' as u16) {
-            Some(i) if i > 0 => &n[i + 1..],
+            // 점으로 시작하는 이름: Windows는 탐색기처럼 그 뒤를 확장자로, 맥은 Finder처럼 확장자 없음으로 (util::ext_lower와 같은 규칙)
+            Some(i) if i > 0 || cfg!(windows) => &n[i + 1..],
             _ => &[],
         }
     }
@@ -549,7 +550,7 @@ mod tests {
     #[test]
     fn extensions() {
         assert_eq!(Entry::from_str("a.TXT", Kind::File).ext_lower(), "txt");
-        assert_eq!(Entry::from_str(".gitignore", Kind::File).ext_lower(), "");
+        assert_eq!(Entry::from_str(".gitignore", Kind::File).ext_lower(), if cfg!(windows) { "gitignore" } else { "" });
         assert_eq!(Entry::from_str("noext", Kind::File).ext_lower(), "");
         assert_eq!(Entry::from_str("dir.d", Kind::Dir).ext_lower(), "");
     }

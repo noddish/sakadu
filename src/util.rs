@@ -131,6 +131,15 @@ pub fn invalid_name_char(name: &str) -> Option<char> {
     name.chars().find(|c| bad_name_char(*c))
 }
 
+/// 파일 이름(경로여도 된다)의 확장자, 소문자로. 없으면 "".
+/// 점으로 시작하는 이름(".gitignore")은 Windows에서는 탐색기처럼 "gitignore", 맥에서는 Finder처럼 확장자 없음으로 본다
+pub fn ext_lower(name: &str) -> String {
+    match file_name(name).rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() || cfg!(windows) => ext.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
 /// 두 경로가 같은 파일인지 (실제 경로로 풀어 대소문자 없이 비교한다). 어느 쪽이든 풀지 못하면 false
 pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -497,6 +506,16 @@ mod tests {
         assert!(!bad_name_char('가') && !bad_name_char(' '));
         assert_eq!(bad_char_text('*'), "이름에는 * 문자를 쓸 수 없어요");
         assert_eq!(bad_char_text('\t'), "이름에 쓸 수 없는 제어 문자가 들어 있어요");
+    }
+
+    /// 확장자: 소문자로, 경로면 이름만 본다. 점으로 시작하는 이름은 Windows만 확장자로 친다
+    #[test]
+    fn ext_lower_rules() {
+        assert_eq!(ext_lower("photo.JPG"), "jpg");
+        assert_eq!(ext_lower(&test_path("/사진/a.tar.GZ")), "gz");
+        assert_eq!(ext_lower("Makefile"), "");
+        assert_eq!(ext_lower("이름."), "");
+        assert_eq!(ext_lower(".gitignore"), if cfg!(windows) { "gitignore" } else { "" });
     }
 
     /// 같은 파일: 실제 경로로 풀어 비교한다. 없는 파일은 같다고 하지 않는다

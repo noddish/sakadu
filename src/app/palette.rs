@@ -1052,7 +1052,7 @@ impl App {
                 gfx.glyph(G_CHECK, R::new(row.r - 22.0, y, row.r - 8.0, y + PAL_ROW_H), true, t.text);
             }
             let name = util::file_name(path);
-            let ext = if *is_dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
+            let ext = if *is_dir { String::new() } else { util::ext_lower(name) };
             let key = if *is_dir { "\\dir".to_string() } else { ext.clone() };
             let icon = types.entry(key).or_insert_with(|| shell::type_info(&ext, *is_dir)).1;
             // 한 줄: 아이콘과 이름. 위치와 날짜는 지금 줄 것만 패널 아래에 보인다.
@@ -1196,9 +1196,8 @@ impl App {
         let (is_dir, path) = self.pal_results.get(self.pal_sel)?.clone();
         let (modified, size) = (*self.pal_meta.get(&path)?)?;
         let name = util::file_name(&path).to_string();
-        let ext = if is_dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
-        let key = if is_dir { "\\dir".to_string() } else { ext.clone() };
-        let (type_name, icon) = self.types.entry(key).or_insert_with(|| shell::type_info(&ext, is_dir)).clone();
+        let ext = if is_dir { String::new() } else { util::ext_lower(&name) };
+        let (type_name, icon) = self.type_of(&ext, is_dir);
         Some((path, name, is_dir, size, modified, type_name, icon))
     }
 }

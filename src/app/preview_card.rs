@@ -6,7 +6,7 @@
 //! (파일을 크게 보는 것은 Space의 훑어보기, quick_look.rs).
 //! 오른쪽 미리 보기 창(Alt+P, preview.rs)이나 훑어보기 창이 떠 있으면 그 창이 보여 주므로 카드는 뜨지 않는다
 
-use super::preview::{DRAWN_EXTS, IMAGE_EXTS, TEXT_EXTS, ext_of, image_px, next_seq, spawn_text, thumb_provider};
+use super::preview::{DRAWN_EXTS, IMAGE_EXTS, TEXT_EXTS, image_px, next_seq, spawn_text, thumb_provider};
 use super::*;
 use crate::thumbs::Request;
 use sakadu::ui::preview_card::{CardArt, CardBody, CardGeom, CardHover, CardScene, card_geom, paint_preview_card};
@@ -128,7 +128,7 @@ impl App {
         }
         let name = e.name_string();
         let path = tab.path_of(e)?;
-        let mut kind = card_kind(&ext_of(&name))?;
+        let mut kind = card_kind(&util::ext_lower(&name))?;
         // 찍지 못한 html(인터넷에서 받은 파일, 실패, 시간 초과)은 지금처럼 코드를 보인다
         if kind == CardKind::Page && px.is_some_and(|px| thumb_failed.contains(&thumb_key(&path, e.modified, px, true))) {
             kind = CardKind::Text;
@@ -211,7 +211,7 @@ impl App {
     pub(super) fn card_gif(&self) -> Option<(String, String, u32)> {
         let m = self.card_rects()?;
         let t = self.card.target.as_ref()?;
-        if t.kind != CardKind::Image || ext_of(&t.name) != "gif" {
+        if t.kind != CardKind::Image || util::ext_lower(&t.name) != "gif" {
             return None;
         }
         let px = image_px(m.body.w().max(m.body.h()), self.scale());

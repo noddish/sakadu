@@ -768,9 +768,8 @@ impl App {
         if row.b <= list.t || row.t >= list.b {
             return;
         }
-        let ext = if f.is_dir { String::new() } else { util::file_name(&f.path).rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
-        let key = if f.is_dir { "\\dir".to_string() } else { ext.clone() };
-        let (kind, icon) = self.types.entry(key).or_insert_with(|| shell::type_info(&ext, f.is_dir)).clone();
+        let ext = if f.is_dir { String::new() } else { util::ext_lower(&f.path) };
+        let (kind, icon) = self.type_of(&ext, f.is_dir);
         // 공유 폴더·네트워크 드라이브의 사진은 그림을 건너뛴다 (꺼져 있거나 잠든 NAS면 썸네일 작업이 오래 붙잡힌다)
         let root = &f.path[..util::root_len(&f.path)];
         let remote = f.path.starts_with("\\\\") || unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(root)) } == 4;
@@ -846,8 +845,13 @@ impl App {
 
     /// 확장자·폴더별 아이콘 (형식 캐시)
     pub(super) fn type_icon(&mut self, ext: &str, dir: bool) -> i32 {
+        self.type_of(ext, dir).1
+    }
+
+    /// 확장자(폴더면 dir)의 종류 이름과 아이콘. 한 번 물은 것은 기억해 둔다
+    pub(super) fn type_of(&mut self, ext: &str, dir: bool) -> (String, i32) {
         let key = if dir { "\\dir".to_string() } else { ext.to_string() };
-        self.types.entry(key).or_insert_with(|| shell::type_info(ext, dir)).1
+        self.types.entry(key).or_insert_with(|| shell::type_info(ext, dir)).clone()
     }
 
     /// 작업 공간 표시 (패널 밖에 그리는 것): 레일, 드롭박스형은 접힌 단추
@@ -930,18 +934,17 @@ impl App {
         };
         let dragging = plan.as_ref().map(|p| (p.dragged, p.card_t, p.card_h, p.gap_t));
         // 아이콘은 형식 캐시에서 (가변 빌림이 필요해 먼저 모아 둔다)
-        let ext_of = |path: &str| util::file_name(path).rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
         let kinds: Vec<(bool, String)> = fav_rows
             .iter()
             .filter_map(|r| match r {
-                Row::Item { group, index } => self.favs.item(*group, *index).map(|f| (f.is_dir, ext_of(&f.path))),
+                Row::Item { group, index } => self.favs.item(*group, *index).map(|f| (f.is_dir, util::ext_lower(&f.path))),
                 Row::Group(_) => None,
             })
             .collect();
         let fav_icon_vec: Vec<i32> = kinds.iter().map(|(d, e)| self.type_icon(e, *d)).collect();
         let mut fav_icons = fav_icon_vec.clone().into_iter();
         let pins = self.pins().to_vec();
-        let pin_icons: Vec<i32> = pins.iter().map(|f| self.type_icon(&ext_of(&f.path), f.is_dir)).collect();
+        let pin_icons: Vec<i32> = pins.iter().map(|f| self.type_icon(&util::ext_lower(&f.path), f.is_dir)).collect();
         // 끄는 줄의 카드: 아이콘과 이름 (그룹이면 안의 항목 수도)
         let (card_icon, card_name) = match dragging.map(|d| d.0) {
             Some(Side::Pin(i)) => (pin_icons.get(i).copied(), pins.get(i).map(|f| f.name.clone()).unwrap_or_default()),
