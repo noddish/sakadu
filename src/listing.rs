@@ -303,7 +303,8 @@ pub const PRIVACY_HINT: &str = "시스템 설정 › 개인정보 보호 및 보
 pub fn explain(msg: &str) -> String {
     let code = msg.strip_suffix(')').and_then(|m| m.rsplit_once("(os error ")).and_then(|(_, n)| n.parse::<i32>().ok());
     let Some(code) = code else { return msg.to_string() };
-    let why = crate::fileops::reason(&std::io::Error::from_raw_os_error(code));
+    // 파일 작업만의 말로 풀 수 있는 것만 바꾸고, 모르는 오류는 시스템이 준 글 그대로 둔다
+    let Some(why) = crate::fileops::own_reason(&std::io::Error::from_raw_os_error(code)) else { return msg.to_string() };
     if cfg!(target_os = "macos") && code == 1 {
         return format!("{why}\n{PRIVACY_HINT}");
     }
