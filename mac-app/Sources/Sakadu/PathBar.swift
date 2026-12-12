@@ -151,6 +151,9 @@ final class PathBar: NSView {
 
     /// 확인용
     var debugElements: [PressElement] { elements }
+    /// 확인용: 경로 조각들의 자리 (자리가 모자라 뺀 조각은 너비 0)와 조각이 쓸 수 있는 오른쪽 끝
+    var debugCrumbFrames: [NSRect] { layoutSubtreeIfNeeded(); return frames }
+    var debugCrumbLimit: CGFloat { layoutSubtreeIfNeeded(); return viewButton.frame.minX }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -193,9 +196,16 @@ final class PathBar: NSView {
             over -= cut
             i += 1
         }
+        // 아이콘만 남겨도 넘치면 앞 조각부터 뺀다: 개수 글자나 보기 단추 위로 넘어가지 않게 (마지막 조각은 늘 남긴다)
+        var first = 0
+        while over > 0 && first < widths.count - 1 {
+            over -= widths[first] + sepW + gap * 2
+            first += 1
+        }
         if over > 0, !widths.isEmpty { widths[widths.count - 1] = max(minW, widths[widths.count - 1] - over) }
         var x = Tok.spS
         frames = widths.enumerated().map { k, w in
+            if k < first { return .zero }
             let r = NSRect(x: x, y: (bounds.height - Tok.crumbH) / 2, width: w, height: Tok.crumbH)
             x += w + (k < widths.count - 1 ? sepW + gap * 2 : 0)
             return r
@@ -208,7 +218,7 @@ final class PathBar: NSView {
         Pal.sep.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
         if filtering || addressing { return }
-        for (k, c) in crumbs.enumerated() where k < frames.count {
+        for (k, c) in crumbs.enumerated() where k < frames.count && frames[k].width > 0 {
             let r = frames[k]
             // 놓을 조각: 목록의 놓을 줄과 같은 선택 색
             let drop = drops.hot == k
