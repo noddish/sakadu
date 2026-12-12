@@ -489,28 +489,30 @@ mod tests {
     /// 넣기는 그룹 없는 자리 끝에 한 번만, 빼기는 그룹 안의 것도
     #[test]
     fn adding_and_removing_by_path() {
+        let os = crate::util::test_path;
         let mut f = Favorites::default();
-        assert!(f.add("/Users/hong/문서", true) && f.add("/Users/hong/메모.txt", false));
-        assert!(!f.add("/Users/hong/문서", true) && !f.add("  ", true));
+        assert!(f.add(&os("/Users/hong/문서"), true) && f.add(&os("/Users/hong/메모.txt"), false));
+        assert!(!f.add(&os("/Users/hong/문서"), true) && !f.add("  ", true));
         assert_eq!(f.items.iter().map(|x| (x.name.as_str(), x.is_dir)).collect::<Vec<_>>(), [("문서", true), ("메모.txt", false)]);
-        f.groups.push(Group { name: "일".into(), collapsed: true, items: vec![Favorite { name: "자료".into(), path: "/자료".into(), is_dir: true }] });
-        assert!(f.remove_path("/자료") && f.groups[0].items.is_empty());
-        assert!(f.remove_path("/Users/hong/문서") && !f.remove_path("/Users/hong/문서"));
+        f.groups.push(Group { name: "일".into(), collapsed: true, items: vec![Favorite { name: "자료".into(), path: os("/자료"), is_dir: true }] });
+        assert!(f.remove_path(&os("/자료")) && f.groups[0].items.is_empty());
+        assert!(f.remove_path(&os("/Users/hong/문서")) && !f.remove_path(&os("/Users/hong/문서")));
         assert_eq!(f.items.len(), 1);
     }
 
     /// 이름 붙이기: 빈 이름이면 항목은 경로의 끝 이름으로 돌아가고 그룹은 그대로다. 모든 줄에는 접힌 그룹 안의 것도 든다
     #[test]
     fn naming_items_and_groups() {
+        let os = crate::util::test_path;
         let mut f = Favorites::default();
-        f.add("/Users/hong/문서", true);
+        f.add(&os("/Users/hong/문서"), true);
         let g = f.add_group(NEW_GROUP.into());
-        f.push(Some(g), Favorite { name: "자료".into(), path: "/자료".into(), is_dir: true });
+        f.push(Some(g), Favorite { name: "자료".into(), path: os("/자료"), is_dir: true });
         f.set_collapsed(g, true);
-        assert!(f.name_item("/Users/hong/문서", " 서류\t함 ") && !f.name_item("/Users/hong/문서", "서류 함") && !f.name_item("/없음", "x"));
+        assert!(f.name_item(&os("/Users/hong/문서"), " 서류\t함 ") && !f.name_item(&os("/Users/hong/문서"), "서류 함") && !f.name_item(&os("/없음"), "x"));
         assert_eq!(f.items[0].name, "서류 함");
-        assert!(f.name_item("/Users/hong/문서", "  ") && f.items[0].name == "문서");
-        assert!(f.name_item("/자료", "참고") && f.groups[0].items[0].name == "참고", "접힌 그룹 안의 것도");
+        assert!(f.name_item(&os("/Users/hong/문서"), "  ") && f.items[0].name == "문서");
+        assert!(f.name_item(&os("/자료"), "참고") && f.groups[0].items[0].name == "참고", "접힌 그룹 안의 것도");
         assert!(f.name_group(g, "업무") && !f.name_group(g, "업무") && !f.name_group(g, "  ") && !f.name_group(9, "x"));
         assert_eq!(f.groups[0].name, "업무");
         assert_eq!(f.rows().len(), 2);
@@ -520,26 +522,27 @@ mod tests {
     /// 끌어 놓기: 틈은 보이는 줄(끄는 줄도 센다) 사이의 번호. 그룹 머리 바로 아래는 그 그룹 맨 앞, 접힌 그룹 아래는 그 그룹 끝
     #[test]
     fn dropping_into_gaps() {
+        let os = crate::util::test_path;
         let names = |f: &Favorites| {
             f.all_rows().iter().map(|r| match *r { Row::Group(g) => format!("#{}", f.groups[g].name), Row::Item { group, index } => f.item(group, index).unwrap().name.clone() }).collect::<Vec<_>>().join(" ")
         };
         let mut f = Favorites::default();
         for p in ["/a", "/b", "/c"] {
-            f.add(p, true);
+            f.add(&os(p), true);
         }
         let (x, y) = (f.add_group("x".into()), f.add_group("y".into()));
-        f.push(Some(x), fav("d", "/d"));
-        f.push(Some(y), fav("e", "/e"));
+        f.push(Some(x), fav("d", &os("/d")));
+        f.push(Some(y), fav("e", &os("/e")));
         assert_eq!(names(&f), "a b c #x d #y e");
-        assert!(f.drop_item("/a", 3) && names(&f) == "b c a #x d #y e", "아래로: 그 틈에");
-        assert!(!f.drop_item("/a", 2) && !f.drop_item("/a", 3), "제 위·아래 틈은 제자리");
-        assert!(f.drop_item("/a", 0) && names(&f) == "a b c #x d #y e");
-        assert!(f.drop_item("/b", 4) && names(&f) == "a c #x b d #y e", "그룹 머리 바로 아래는 그 그룹 맨 앞");
-        assert!(f.drop_item("/b", 5) && names(&f) == "a c #x d b #y e", "같은 그룹 안에서 아래로");
-        assert!(f.drop_item("/e", 2) && names(&f) == "a c e #x d b #y", "그룹 밖으로");
+        assert!(f.drop_item(&os("/a"), 3) && names(&f) == "b c a #x d #y e", "아래로: 그 틈에");
+        assert!(!f.drop_item(&os("/a"), 2) && !f.drop_item(&os("/a"), 3), "제 위·아래 틈은 제자리");
+        assert!(f.drop_item(&os("/a"), 0) && names(&f) == "a b c #x d #y e");
+        assert!(f.drop_item(&os("/b"), 4) && names(&f) == "a c #x b d #y e", "그룹 머리 바로 아래는 그 그룹 맨 앞");
+        assert!(f.drop_item(&os("/b"), 5) && names(&f) == "a c #x d b #y e", "같은 그룹 안에서 아래로");
+        assert!(f.drop_item(&os("/e"), 2) && names(&f) == "a c e #x d b #y", "그룹 밖으로");
         f.set_collapsed(y, true);
-        assert!(f.drop_item("/a", 7) && names(&f) == "c e #x d b #y a" && !f.groups[y].collapsed, "접힌 그룹 아래는 그 그룹 끝 (펼친다)");
-        assert!(!f.drop_item("/없음", 0));
+        assert!(f.drop_item(&os("/a"), 7) && names(&f) == "c e #x d b #y a" && !f.groups[y].collapsed, "접힌 그룹 아래는 그 그룹 끝 (펼친다)");
+        assert!(!f.drop_item(&os("/없음"), 0));
         assert!(f.drop_group(y, 0) && names(&f) == "c e #y a #x d b", "그룹은 그룹끼리만: 맨 위에 놓아도 첫 그룹");
         // 옮긴 뒤에는 그룹 번호가 바뀐다: y가 0번
         assert!(!f.drop_group(0, 3) && !f.drop_group(0, 4) && !f.drop_group(9, 0), "제 줄들 사이는 제자리");

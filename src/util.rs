@@ -11,6 +11,13 @@ pub fn from_wide(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..end])
 }
 
+/// 시험용: "/a/b" 꼴로 적은 경로를 시험이 도는 OS의 꼴로 (Windows에서는 "C:\a\b").
+/// 경로에서 이름을 떼는 규칙이 OS마다 달라, 경로를 쓰는 규칙 시험은 그 OS의 경로로 본다
+#[cfg(test)]
+pub fn test_path(path: &str) -> String {
+    if cfg!(windows) { format!("C:{}", path.replace('/', "\\")) } else { path.to_string() }
+}
+
 /// 맥·리눅스 경로("/Users/…")인지. Windows에서는 늘 아니다
 fn unix_path(path: &str) -> bool {
     cfg!(not(windows)) && path.starts_with('/')
