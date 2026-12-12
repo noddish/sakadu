@@ -223,6 +223,13 @@ int32_t sakadu_card_kind(const char *ext);  // 점 없는 확장자: 1 그림, 2
 // large면 크게 보기 (놓인 칸을 채운다)
 intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool large, float *out);
 
+// ── 탭 끌기 ──
+// 한 줄로 늘어선 탭을 끌 때 보일 자리. sizes: 각 너비 n개, origin: 첫 것의 자리, gap: 사이 간격.
+// skip: 이 줄에서 끌어낸 것의 번호 (없으면 -1). drop이면 이 줄에 놓으려는 것 (카드 가운데 center, 너비 width만큼 빈다).
+// targets에 각 자리의 시작 n개 (끌어낸 것은 NaN), end에 마지막 것 다음 자리. 놓을 자리(그 앞에 넣는다. 끝이면 n)를 돌려준다
+size_t sakadu_strip_plan(const float *sizes, size_t n, float origin, float gap, intptr_t skip, bool drop, float center, float width, float *targets,
+                         float *end);
+
 // ── 폴더 감시 ──
 // 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.
 typedef struct SakaduWatch SakaduWatch;

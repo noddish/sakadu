@@ -1517,6 +1517,44 @@ pub unsafe extern "C" fn sakadu_card_place(rects: *const f32, n: usize, active: 
     }
 }
 
+/// 한 줄로 늘어선 탭을 끌 때 보일 자리 (Windows와 같은 계산: `ui::side_flow::strip_plan`).
+/// `sizes`: 차례대로 각 너비, `origin`: 첫 것의 자리, `gap`: 사이 간격.
+/// `skip`: 이 줄에서 끌어낸 것의 번호 (없으면 -1). `drop`이면 이 줄에 놓으려는 것: 카드 가운데 `center`와 너비 `width`만큼 빈다.
+/// `targets`에 각 자리의 시작을 적고 (끌어낸 것은 NaN), `end`에 마지막 것 다음 자리를 적는다.
+/// 놓을 자리(원래 차례의 번호: 그 앞에 넣는다. 끝이면 n)를 돌려준다
+///
+/// # Safety
+/// `sizes`는 값 `n`개, `targets`는 값 `n`개를 쓸 수 있는 곳, `end`는 값 하나를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_strip_plan(
+    sizes: *const f32,
+    n: usize,
+    origin: f32,
+    gap: f32,
+    skip: isize,
+    drop: bool,
+    center: f32,
+    width: f32,
+    targets: *mut f32,
+    end: *mut f32,
+) -> usize {
+    if sizes.is_null() || targets.is_null() || end.is_null() {
+        return n;
+    }
+    // SAFETY: 부르는 쪽이 값 n개를 넘긴다
+    let sizes = unsafe { std::slice::from_raw_parts(sizes, n) };
+    let skip = usize::try_from(skip).ok();
+    let plan = sakadu::ui::side_flow::strip_plan(sizes, origin, gap, skip, drop.then_some((center, width)));
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다
+    let out = unsafe { std::slice::from_raw_parts_mut(targets, n) };
+    for (o, t) in out.iter_mut().zip(&plan.targets) {
+        *o = t.unwrap_or(f32::NAN);
+    }
+    // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳을 넘긴다
+    unsafe { *end = plan.end };
+    plan.insert
+}
+
 fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
     let mut changed = false;
     match search::Setting::update(|s| changed = change(s)) {
@@ -2273,6 +2311,28 @@ mod tests {
             assert_eq!(out, [224.0, 24.0, 876.0, 576.0]);
             assert_eq!(sakadu_card_place(narrow.as_ptr(), 1, 0, false, out.as_mut_ptr()), -1);
             assert_eq!(sakadu_card_place(ptr::null(), 1, 0, false, out.as_mut_ptr()), -1);
+        }
+    }
+
+    /// 탭 줄의 빈자리 계산을 그대로 넘긴다
+    #[test]
+    fn the_strip_plan_comes_through() {
+        let sizes = [100.0f32, 100.0, 100.0];
+        let mut targets = [0.0f32; 3];
+        let mut end = 0.0f32;
+        // SAFETY: 값 3개와 쓸 곳 3개, 1개
+        unsafe {
+            // 끌지 않을 때: 제자리
+            assert_eq!(sakadu_strip_plan(sizes.as_ptr(), 3, 0.0, 0.0, -1, false, 0.0, 0.0, targets.as_mut_ptr(), &mut end), 3);
+            assert_eq!((targets, end), ([0.0, 100.0, 200.0], 300.0));
+            // 첫 탭을 끌어 맨 뒤 위에: 나머지가 당겨지고 맨 뒤가 빈다
+            assert_eq!(sakadu_strip_plan(sizes.as_ptr(), 3, 0.0, 0.0, 0, true, 250.0, 100.0, targets.as_mut_ptr(), &mut end), 3);
+            assert!(targets[0].is_nan());
+            assert_eq!((targets[1], targets[2], end), (0.0, 100.0, 300.0));
+            // 다른 줄에서 온 탭을 가운데에: 그 자리가 빈다
+            assert_eq!(sakadu_strip_plan(sizes.as_ptr(), 3, 0.0, 0.0, -1, true, 140.0, 80.0, targets.as_mut_ptr(), &mut end), 1);
+            assert_eq!((targets, end), ([0.0, 180.0, 280.0], 380.0));
+            assert_eq!(sakadu_strip_plan(ptr::null(), 3, 0.0, 0.0, -1, false, 0.0, 0.0, targets.as_mut_ptr(), &mut end), 3);
         }
     }
 

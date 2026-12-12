@@ -577,6 +577,27 @@ nonisolated enum CardRule {
     }
 }
 
+// ── 탭 끌기 ──
+
+/// 한 줄로 늘어선 탭을 끌 때 보일 자리 (Windows와 같은 계산)
+struct StripPlan: Equatable {
+    /// 각 탭의 시작 (이 줄에서 끌어낸 탭은 nil)
+    var targets: [CGFloat?]
+    /// 놓을 자리 (원래 차례의 번호: 그 앞에 넣는다. 끝이면 탭 수)
+    var insert: Int
+    /// 마지막 탭 다음 자리 (새 탭 단추가 놓일 곳)
+    var end: CGFloat
+
+    /// skip: 이 줄에서 끌어낸 탭. drop: 이 줄에 놓으려는 카드의 가운데와 너비
+    static func make(sizes: [CGFloat], origin: CGFloat, gap: CGFloat = 0, skip: Int? = nil, drop: (center: CGFloat, width: CGFloat)? = nil) -> StripPlan {
+        let v = sizes.map { Float($0) }
+        var out = [Float](repeating: 0, count: v.count)
+        var end: Float = 0
+        let insert = sakadu_strip_plan(v, v.count, Float(origin), Float(gap), skip ?? -1, drop != nil, Float(drop?.center ?? 0), Float(drop?.width ?? 0), &out, &end)
+        return StripPlan(targets: out.map { $0.isNaN ? nil : CGFloat($0) }, insert: insert, end: CGFloat(end))
+    }
+}
+
 // ── 이름 검색 ──
 
 /// 찾은 결과 하나

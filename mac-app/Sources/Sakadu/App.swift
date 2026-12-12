@@ -561,6 +561,7 @@ enum SelfTest {
             await watchChecks(w, check: check, wait: wait)
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
+            await tabDragChecks(w, check: check, wait: wait)
             await sidebarOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
@@ -1279,6 +1280,17 @@ extension SelfTest {
         check("즐겨찾기: 파일을 지우면 다시 기본 폴더들", favTitles() == defaults)
         pane.go(home)
         await wait(0.4)
+    }
+
+    /// 탭 끌기: 빈자리 계산, 같은 칸에서 순서 바꾸기, 다른 칸으로 옮기기 (실제로 마우스로 끄는 것은 해 보지 못한다)
+    static func tabDragChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        // 계산은 공용 코드 (Windows와 같다)
+        let three: [CGFloat] = [100, 100, 100]
+        check("탭 끌기: 끌지 않으면 제자리", StripPlan.make(sizes: three, origin: 0) == StripPlan(targets: [0, 100, 200], insert: 3, end: 300))
+        check("탭 끌기: 첫 탭을 맨 뒤로 끌면 나머지가 당겨지고 맨 뒤가 빔",
+              StripPlan.make(sizes: three, origin: 0, skip: 0, drop: (250, 100)) == StripPlan(targets: [nil, 0, 100], insert: 3, end: 300))
+        check("탭 끌기: 다른 칸에서 온 탭을 가운데에 놓으려 하면 그 자리가 빔",
+              StripPlan.make(sizes: three, origin: 0, drop: (140, 80)) == StripPlan(targets: [0, 180, 280], insert: 1, end: 380))
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)
