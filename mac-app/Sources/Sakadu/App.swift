@@ -561,7 +561,6 @@ enum SelfTest {
             await watchChecks(w, check: check, wait: wait)
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
-            await tabDragChecks(w, check: check, wait: wait)
             await sidebarOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
@@ -574,6 +573,7 @@ enum SelfTest {
             await splitChecks(w, check: check, wait: wait)
             await spaceSettingsChecks(w, check: check, wait: wait)
             await favoriteGroupChecks(w, check: check, wait: wait)
+            await tabDragChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1291,6 +1291,40 @@ extension SelfTest {
               StripPlan.make(sizes: three, origin: 0, skip: 0, drop: (250, 100)) == StripPlan(targets: [nil, 0, 100], insert: 3, end: 300))
         check("탭 끌기: 다른 칸에서 온 탭을 가운데에 놓으려 하면 그 자리가 빔",
               StripPlan.make(sizes: three, origin: 0, drop: (140, 80)) == StripPlan(targets: [0, 180, 280], insert: 1, end: 380))
+
+        // 같은 칸에서 순서 바꾸기: 홈, 라이브러리, 시스템
+        w.panes.setLayout(.one)
+        await wait(0.3)
+        let p = w.panes.active
+        while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
+        let first = p.tab.path
+        p.newTab(path: "/Library")
+        p.newTab(path: "/System")
+        await wait(0.4)
+        let strip = p.debugTabStrip
+        strip.debugNoMotion = true
+        let tw = strip.slotRect(0).width
+        func order() -> [String] { p.tabs.map(\.path) }
+        check("탭 끌기: 준비 (탭 셋)", order() == [first, "/Library", "/System"] && tw > 0)
+
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: tw * 2.5, hold: true)
+        check("탭 끌기: 끄는 동안 카드가 뜨고 그 탭은 줄에서 빠짐", !w.panes.tabCard.isHidden && w.panes.tabCard.title == p.tabs[0].title && strip.debugDragSkip == 0)
+        check("탭 끌기: 다른 탭이 당겨지고 놓을 자리가 빔", strip.debugDragGoals == [nil, 0, tw])
+        w.panes.debugDropTab()
+        check("탭 끌기: 맨 뒤에 놓으면 맨 뒤로, 옮긴 탭이 지금 탭", order() == ["/Library", "/System", first] && p.current == 2 && p.tab.path == first)
+        check("탭 끌기: 놓으면 카드가 사라지고 줄이 제자리로", w.panes.tabCard.isHidden && strip.debugDragSkip == nil && strip.debugDragGoals == nil)
+        check("탭 끌기: 옮긴 탭의 목록이 그대로 보임", (p.tab.listing?.count ?? 0) > 0)
+
+        w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: tw * 0.4)
+        check("탭 끌기: 맨 앞에 놓으면 맨 앞으로", order() == [first, "/Library", "/System"] && p.current == 0)
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: tw * 1.4)
+        check("탭 끌기: 가운데에 놓으면 가운데로", order() == ["/Library", first, "/System"] && p.current == 1)
+        w.panes.debugDragTab(pane: 0, tab: 1, to: 0, x: tw * 1.5)
+        check("탭 끌기: 제자리에 놓으면 그대로", order() == ["/Library", first, "/System"] && p.current == 1)
+        w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: 0, onList: true)
+        check("탭 끌기: 제 칸의 목록 위에 놓으면 그대로 (누른 탭이 지금 탭이 될 뿐)", order() == ["/Library", first, "/System"] && w.panes.tabCard.isHidden && strip.debugDragSkip == nil)
+        p.selectTab(1)
+        await wait(0.3)
     }
 
     /// 끌어 놓기: 무엇을 할지 정하는 규칙과, 놓은 뒤의 옮기기·되돌리기 (임시 폴더에서만. 실제로 마우스로 끄는 것은 해 보지 못한다)

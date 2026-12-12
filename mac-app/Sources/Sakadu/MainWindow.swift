@@ -69,6 +69,10 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
 
     var active: PaneViewController { panes[activeIndex] }
 
+    /// 끄는 탭 (TabDrag.swift): 떠서 마우스를 따라오는 카드와 끄는 동안의 값
+    let tabCard = TabCardView()
+    var tabDrag: TabDragState?
+
     override func loadView() {
         let root = PaneRootView()
         host.translatesAutoresizingMaskIntoConstraints = false
@@ -451,6 +455,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
 
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
+
+    func paneTabDrag(_ pane: PaneViewController, _ phase: TabDragPhase, at point: NSPoint) { dragTab(pane, phase, at: point) }
 
     /// 감시할 폴더를 탭들이 연 폴더로 맞춘다. 압축 파일 안은 디스크의 폴더가 아니라 뺀다 (예전 시제품·Windows와 같다)
     private func syncWatch() {

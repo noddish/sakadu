@@ -4,13 +4,26 @@ import AppKit
 /// 줄 높이 36, 탭 너비 최대 176에서 줄어든다. 고르지 않은 탭끼리는 가는 세로선으로 나눈다.
 /// 시안과 달리 첫 탭은 칸 왼쪽 끝과 줄 위 끝에 붙인다 (사용자 결정: 탭 옆·위에 남는 회색 띠가 거슬린다).
 /// 그래서 탭은 줄 높이를 다 쓰고, 칸 끝에 붙은 모서리는 둥글리지 않는다.
+/// 탭을 끄는 걸음 (탭 줄이 알리고, 칸 관리자가 떠 있는 탭과 놓을 곳을 정한다)
+enum TabDragPhase {
+    /// 그 탭을 끌기 시작했다 (함께 오는 자리는 처음 누른 자리)
+    case began(tab: Int)
+    case moved
+    case ended
+}
+
 final class FolderTabStrip: NSView {
     struct Item {
         var title: String
         var path: String
     }
 
-    var items: [Item] = [] { didSet { rebuildTips(); rebuildElements(); needsDisplay = true } }
+    var items: [Item] = [] {
+        didSet {
+            if items.count != oldValue.count { flow = nil }
+            rebuildTips(); rebuildElements(); needsDisplay = true
+        }
+    }
     var current = 0 { didSet { rebuildElements(); needsDisplay = true } }
     /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵고 진하게. 다른 칸의 지금 탭은 흐리게)
     var paneActive = true { didSet { needsDisplay = true } }
@@ -24,6 +37,8 @@ final class FolderTabStrip: NSView {
     var onSelect: ((Int) -> Void)?
     var onClose: ((Int) -> Void)?
     var onAdd: (() -> Void)?
+    /// 탭을 끈다: 걸음과 마우스 자리 (창 좌표)
+    var onDrag: ((TabDragPhase, NSPoint) -> Void)?
     /// 탭 위에 파일을 놓으면 그 탭의 폴더로 (칸이 잇는다). 놓을 탭은 선택 색으로 강조한다
     private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
 
@@ -80,9 +95,107 @@ final class FolderTabStrip: NSView {
         return max(56, min(Tok.tabMaxW, floor(room / CGFloat(items.count))))
     }
 
+    /// 탭이 그려지는 자리 (끄는 동안과 놓은 뒤에는 미끄러지는 중일 수 있다)
     private func tabRect(_ i: Int) -> NSRect {
+        var r = slotRect(i)
+        if let f = flow, f.count == items.count + 1 { r.origin.x = f[i] }
+        return r
+    }
+
+    /// 탭의 제자리 (끌지 않을 때의 자리)
+    func slotRect(_ i: Int) -> NSRect {
         NSRect(x: padX + CGFloat(i) * tabWidth, y: 0, width: tabWidth, height: bounds.height)
     }
+
+    // ── 탭 끌기: 빈자리를 만들며 비켜나기 (계산은 공용 코드 StripPlan, Windows와 같다) ──
+
+    /// 끄는 동안의 모습: 이 줄에서 끌어낸 탭과, 이 줄에 놓으려는 카드 (가운데는 이 줄의 좌표)
+    private var drag: (skip: Int?, drop: (center: CGFloat, width: CGFloat)?)?
+    /// 지금 그려지는 자리: 탭마다 왼쪽 끝, 마지막 하나는 새 탭 단추가 붙는 끝. 움직이지 않을 때는 nil (제자리)
+    private var flow: [CGFloat]?
+    private var flowTimer: Timer?
+    /// 확인용: 미끄러지지 않고 바로 옮긴다
+    var debugNoMotion = false
+    private var motion: Bool { !debugNoMotion && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private var slots: [CGFloat] { (0...items.count).map { padX + CGFloat($0) * tabWidth } }
+
+    private func plan() -> StripPlan {
+        StripPlan.make(sizes: items.map { _ in tabWidth }, origin: padX, skip: drag?.skip, drop: drag?.drop)
+    }
+
+    /// 가야 할 자리 (끄는 중이면 빈자리를 둔 자리, 아니면 제자리)
+    private var goals: [CGFloat] {
+        guard drag != nil else { return slots }
+        let p = plan()
+        let home = slots
+        return items.indices.map { p.targets[$0] ?? home[$0] } + [p.end]
+    }
+
+    /// 끄는 동안 부른다: 빈자리를 만들고, 놓을 자리(그 탭 앞에 넣는다. 끝이면 탭 수)를 돌려준다
+    @discardableResult
+    func showDrag(skip: Int?, drop: (center: CGFloat, width: CGFloat)?) -> Int {
+        drag = (skip, drop)
+        hoverTab = nil
+        hoverClose = false
+        hoverAdd = false
+        settle()
+        return plan().insert
+    }
+
+    /// 끌기가 끝났다 (이 줄과 상관없어졌다): 제자리로
+    func clearDrag() {
+        guard drag != nil else { return }
+        drag = nil
+        settle()
+    }
+
+    /// 놓은 탭이 카드가 있던 자리에서 제자리로 미끄러져 들어간다. keep이면 다른 탭도 지금 자리에서 제자리로 간다
+    func slideIn(_ i: Int, fromX x: CGFloat, keep: Bool = false) {
+        drag = nil
+        var f = keep ? flow.flatMap { $0.count == items.count + 1 ? $0 : nil } ?? slots : slots
+        if f.indices.contains(i) { f[i] = x }
+        flow = f
+        settle()
+    }
+
+    private func settle() {
+        needsDisplay = true
+        guard motion else {
+            flow = drag == nil ? nil : goals
+            return
+        }
+        if flow?.count != items.count + 1 { flow = slots }
+        guard flowTimer == nil else { return }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.flowStep() }
+        RunLoop.main.add(t, forMode: .common)
+        flowTimer = t
+    }
+
+    private func flowStep() {
+        let to = goals
+        guard var f = flow, f.count == to.count else { return flowStop() }
+        var moving = false
+        for i in f.indices {
+            let d = to[i] - f[i]
+            if abs(d) < 0.5 { f[i] = to[i] } else { f[i] += d * 0.3; moving = true }
+        }
+        flow = f
+        needsDisplay = true
+        if !moving { flowStop() }
+    }
+
+    private func flowStop() {
+        flowTimer?.invalidate()
+        flowTimer = nil
+        if drag == nil { flow = nil }
+        rebuildTips()
+        needsDisplay = true
+    }
+
+    /// 확인용: 끄는 동안 탭들이 가야 할 자리 (끌어낸 탭은 nil)와 끌어낸 탭
+    var debugDragGoals: [CGFloat?]? { drag.map { _ in plan().targets } }
+    var debugDragSkip: Int? { drag?.skip }
 
     private func closeRect(_ i: Int) -> NSRect {
         let r = tabRect(i)
@@ -121,7 +234,8 @@ final class FolderTabStrip: NSView {
     private var canClose: Bool { items.count > 1 }
 
     private var addRect: NSRect {
-        let x = padX + CGFloat(items.count) * tabWidth + Tok.spXS
+        let end = flow.flatMap { $0.count == items.count + 1 ? $0.last : nil } ?? padX + CGFloat(items.count) * tabWidth
+        let x = end + Tok.spXS
         return NSRect(x: x, y: (bounds.height - addSide) / 2, width: addSide, height: addSide)
     }
 
@@ -149,7 +263,7 @@ final class FolderTabStrip: NSView {
         Pal.sep.setFill()
         NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
 
-        for i in items.indices {
+        for i in items.indices where drag?.skip != i {
             let r = tabRect(i)
             let cur = i == current
             if cur {
@@ -287,10 +401,33 @@ final class FolderTabStrip: NSView {
                 onClose?(t)
             } else {
                 onSelect?(t)
+                pressed = (t, event.locationInWindow)
             }
         } else if event.clickCount == 2 {
             onAdd?()  // 빈 곳을 두 번 누르면 새 탭
         }
+    }
+
+    /// 누른 탭과 누른 자리 (창 좌표). 이만큼 움직여야 끌기로 본다 (Windows와 같은 거리)
+    private var pressed: (tab: Int, at: NSPoint)?
+    private var dragging = false
+    static let dragStart: CGFloat = 6
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let pr = pressed, items.indices.contains(pr.tab) else { return }
+        let p = event.locationInWindow
+        if !dragging {
+            guard hypot(p.x - pr.at.x, p.y - pr.at.y) >= Self.dragStart else { return }
+            dragging = true
+            onDrag?(.began(tab: pr.tab), pr.at)
+        }
+        onDrag?(.moved, p)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragging { onDrag?(.ended, event.locationInWindow) }
+        pressed = nil
+        dragging = false
     }
 
     override func otherMouseDown(with event: NSEvent) {

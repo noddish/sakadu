@@ -90,6 +90,8 @@ final class PaneTab {
     func paneDidChangeTops(_ pane: PaneViewController, dir: String)
     /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
+    /// 이 칸의 탭을 끈다: 걸음과 마우스 자리 (창 좌표)
+    func paneTabDrag(_ pane: PaneViewController, _ phase: TabDragPhase, at point: NSPoint)
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
@@ -152,6 +154,7 @@ final class PaneViewController: NSViewController {
     /// 확인용
     var debugTabElements: [PressElement] { strip.debugElements }
     var debugTabStrip: FolderTabStrip { strip }
+    var tabStrip: FolderTabStrip { strip }
     var debugMarkColor: NSColor { strip.markColor }
     var debugPathBar: PathBar { pathBar }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
@@ -197,6 +200,7 @@ final class PaneViewController: NSViewController {
         strip.onSelect = { [weak self] in self?.selectTab($0) }
         strip.onClose = { [weak self] in self?.closeTab($0) }
         strip.onAdd = { [weak self] in self?.newTab() }
+        strip.onDrag = { [weak self] phase, at in self.map { $0.delegate?.paneTabDrag($0, phase, at: at) } }
         wireDrops(strip.drops)
         wireDrops(pathBar.drops)
 
@@ -373,6 +377,21 @@ final class PaneViewController: NSViewController {
         loadCurrent()
         focus()
         delegate?.paneDidNavigate(self)
+    }
+
+    /// 탭을 이 칸 안에서 옮긴다 (끌어 놓기). at은 옮기기 전 차례의 번호: 그 탭 앞에 넣는다 (끝이면 탭 수).
+    /// 옮긴 탭이 지금 탭이 된다 (Windows와 같다). 옮긴 뒤의 번호를 돌려준다
+    @discardableResult
+    func moveTab(_ t: Int, before at: Int) -> Int {
+        guard tabs.indices.contains(t) else { return t }
+        let to = min(at > t ? at - 1 : at, tabs.count - 1)
+        guard to != t else { return t }
+        if t != current { selectTab(t) }
+        tabs.insert(tabs.remove(at: t), at: to)
+        current = to
+        refreshChrome()
+        delegate?.paneDidChangeLook(self)
+        return to
     }
 
     func closeTab(_ i: Int? = nil) {
