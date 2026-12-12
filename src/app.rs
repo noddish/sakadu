@@ -633,12 +633,54 @@ fn hiword(v: usize) -> u16 {
     ((v >> 16) & 0xFFFF) as u16
 }
 
+/// 창에 타이머를 건다 (같은 id가 이미 있으면 새 간격으로 다시 건다)
+fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+    unsafe { SetTimer(Some(hwnd), id, ms, None) };
+}
+
+/// 창의 타이머를 끈다 (걸려 있지 않으면 아무 일도 없다)
+fn kill_timer(hwnd: HWND, id: usize) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+}
+
 fn edit_text(h: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(h).max(0) as usize;
         let mut buf = vec![0u16; len + 1];
         let n = GetWindowTextW(h, &mut buf).max(0) as usize;
         String::from_utf16_lossy(&buf[..n])
+    }
+}
+
+/// 입력 상자의 글자를 바꾼다
+fn set_edit_text(h: HWND, text: &str) {
+    unsafe {
+        let _ = SetWindowTextW(h, &HSTRING::from(text));
+    }
+}
+
+/// 입력 상자에서 글자 범위를 고른다 (to가 -1이면 끝까지, from과 같으면 캐럿만 둔다)
+fn set_edit_sel(h: HWND, from: usize, to: isize) {
+    unsafe {
+        SendMessageW(h, EM_SETSEL, Some(WPARAM(from)), Some(LPARAM(to)));
+    }
+}
+
+/// 입력 상자가 비어 있을 때 흐리게 보이는 안내 글 (초점이 있어도 보인다)
+fn set_cue(h: HWND, cue: &str) {
+    let cue = HSTRING::from(cue);
+    unsafe {
+        SendMessageW(h, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+    }
+}
+
+/// 입력 상자에서 고른 부분을 s로 바꾼다 (되돌리기로 취소할 수 있게)
+fn replace_sel(h: HWND, s: &str) {
+    let s = HSTRING::from(s);
+    unsafe {
+        SendMessageW(h, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(s.as_ptr() as isize)));
     }
 }
 
@@ -709,11 +751,9 @@ pub struct Probed {
 }
 
 fn spawn_probe(hwnd: HWND, id: u64, seq: u64, pane: usize, text: String, then: ProbeThen) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, crate::WM_APP_PROBED, true, move || {
         let result = resolve_input(&text);
-        post(owner.get(), crate::WM_APP_PROBED, Box::new(Probed { id, seq, pane, then, shown: text, result }));
+        Some(Probed { id, seq, pane, then, shown: text, result })
     });
 }
 
@@ -773,13 +813,6 @@ fn anim_progress(at: Option<std::time::Instant>, ms: f32) -> Option<f32> {
 fn default_locations() -> [Location; 4] {
     let known = |id| shell::known_folder(id).map(Location::Dir).unwrap_or(Location::Computer);
     [known(&FOLDERID_Profile), Location::Computer, known(&FOLDERID_Downloads), known(&FOLDERID_Documents)]
-}
-
-fn post<T>(hwnd: HWND, msg: u32, payload: Box<T>) {
-    let raw = Box::into_raw(payload);
-    if unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
-        drop(unsafe { Box::from_raw(raw) });
-    }
 }
 
 /// 파일마다 아이콘이 다른 형식. 나머지는 확장자별 아이콘을 쓴다
@@ -869,10 +902,10 @@ fn spawn_listing(hwnd: HWND, tab: u64, generation: u64, loc: Location) {
             _ => false,
         };
         let archive = archive.is_some();
-        post(owner.get(), WM_APP_LISTED, Box::new(Listed { tab, generation, result, gone, net, archive }));
+        shell::post_box(owner.get(), WM_APP_LISTED, Box::new(Listed { tab, generation, result, gone, net, archive }));
         if !special.is_empty() {
             let icons = special.into_iter().map(|(i, p)| (i, shell::icon_for_path(&p))).collect();
-            post(owner.get(), WM_APP_ICONS, Box::new(IconsReady { tab, generation, icons }));
+            shell::post_box(owner.get(), WM_APP_ICONS, Box::new(IconsReady { tab, generation, icons }));
         }
     });
 }
@@ -1107,14 +1140,9 @@ impl App {
             tops: sakadu::tops::Tops::load(),
             pal_outside: None,
         };
-        unsafe {
-            let cue = HSTRING::from("이 폴더에서 찾기");
-            SendMessageW(filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-            let cue = HSTRING::from("파일·폴더 이름");
-            SendMessageW(search_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-            let cue = HSTRING::from("폴더·탭·명령 이름");
-            SendMessageW(cmd_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-        }
+        set_cue(filter_edit, "이 폴더에서 찾기");
+        set_cue(search_edit, "파일·폴더 이름");
+        set_cue(cmd_edit, "폴더·탭·명령 이름");
         app.apply_edit_font();
         app.apply_window_theme();
         app.load_ws_icons();
@@ -1133,9 +1161,7 @@ impl App {
     pub fn init(&mut self) {
         self.restore_workspace_if_needed();
         self.ensure_workspace();
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_DATES, 60_000, None);
-        }
+        set_timer(self.hwnd, TIMER_DATES, 60_000);
         unsafe {
             let _ = SHAutoComplete(self.addr_edit, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON | SHACF_AUTOAPPEND_FORCE_OFF);
             let target: IDropTarget = crate::droptarget::DropTarget::new(self.hwnd).into();
@@ -1263,6 +1289,35 @@ impl App {
         let x = loword(lp.0 as usize) as i16 as f32;
         let y = hiword(lp.0 as usize) as i16 as f32;
         (x / self.scale(), y / self.scale())
+    }
+
+    /// 화면 좌표(픽셀)를 창 안 논리 좌표(DIP)로
+    fn screen_dip(&self, mut pt: POINT) -> (f32, f32) {
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        (pt.x as f32 / self.scale(), pt.y as f32 / self.scale())
+    }
+
+    /// lParam에 담긴 화면 좌표(휠 메시지 등)를 DIP로
+    fn screen_dip_lp(&self, lp: LPARAM) -> (f32, f32) {
+        self.screen_dip(POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 })
+    }
+
+    /// 마우스 커서 자리의 DIP. 커서 위치를 읽지 못하면 None
+    fn cursor_dip(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok()?;
+        Some(self.screen_dip(pt))
+    }
+
+    /// 커서가 이 창 위에 있을 때만 그 자리의 DIP (겹친 다른 창 위면 None: 그 아래 좌표를 우리 것으로 착각하지 않게)
+    fn cursor_dip_over_me(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() || unsafe { WindowFromPoint(pt) } != self.hwnd {
+            return None;
+        }
+        Some(self.screen_dip(pt))
     }
 
     fn to_screen(&self, x: f32, y: f32) -> POINT {

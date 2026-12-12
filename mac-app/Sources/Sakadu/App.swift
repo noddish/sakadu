@@ -32,6 +32,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// 끄려 할 때 파일 작업(복사·옮기기 …)이 남아 있으면 다 끝난 뒤에 끈다:
+    /// 도중에 끄면 맡은 일이 말없이 버려지고, 복사하던 것의 임시 파일이 남을 수 있다
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Self.quitGate { NSApp.reply(toApplicationShouldTerminate: true) }
+    }
+
+    /// 지금 꺼도 되면 .terminateNow. 파일 작업이 남았으면 .terminateLater를 주고 다 끝났을 때 later를 부른다
+    static func quitGate(later: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
+        FileDesk.shared.waitUntilIdle(later) ? .terminateLater : .terminateNow
+    }
+
     /// 끌 때: 지금 화면을 지금 작업 공간에 적어 저장한다
     func applicationWillTerminate(_ notification: Notification) { main?.saveNow() }
 
@@ -638,6 +649,43 @@ extension SelfTest {
         await wait(0.6)
         p.selectTab(p.current - 1)
         check("감시: 숨은 탭은 고를 때 따라감", await until { p.tab.path == demo && !p.tab.loading && !names().contains { $0.precomposedStringWithCanonicalMapping == "고친 이름.txt" } })
+        // 다른 앱에 갔다 오면: 그 사이 내용이 바뀐 파일(폴더 감시에 오지 않는다)의 크기가 따라간다
+        let grown = (demo as NSString).appendingPathComponent("자라는 파일.txt")
+        FileManager.default.createFile(atPath: grown, contents: Data("x".utf8))
+        func size(_ name: String) -> UInt64? {
+            guard let l = p.tab.listing else { return nil }
+            for i in 0..<l.count where l.name(at: i).precomposedStringWithCanonicalMapping == name { return l[i].size }
+            return nil
+        }
+        _ = await until { size("자라는 파일.txt") == 1 }
+        if let h = FileHandle(forWritingAtPath: grown) { h.seekToEndOfFile(); h.write(Data("yyyy".utf8)); try? h.close() }
+        await wait(0.3)
+        w.refreshAfterAway()
+        check("감시: 앱이 다시 앞에 오면 내용이 바뀐 파일도 따라감", await until { size("자라는 파일.txt") == 5 })
+        // 읽는 도중에 숨은 탭이 된 것: 그 사이의 변화 알림을 버리지 않는다 (읽던 결과를 버리고 고를 때 다시 읽는다)
+        let (mine, other) = (p.current, p.current + 1)
+        let shown = p.tab
+        p.reload()
+        p.selectTab(other)
+        p.folderChanged(demo)
+        await wait(0.6)
+        check("감시: 읽는 중에 숨은 탭이 바뀌면 읽던 목록을 쓰지 않음", shown.listing == nil && !shown.loading)
+        p.selectTab(mine)
+        check("감시: 그 탭을 고르면 다시 읽음", await until { p.tab === shown && !shown.loading && shown.listing != nil })
+        // 숨김 파일 보기를 바꾸면 숨은 탭도 따라간다
+        FileManager.default.createFile(atPath: (demo as NSString).appendingPathComponent(".몰래"), contents: Data("x".utf8))
+        let hiddenBefore = w.showHidden
+        w.panes.setShowHidden(false)
+        _ = await until { !shown.loading && shown.listing != nil }
+        p.selectTab(other)
+        w.panes.setShowHidden(true)
+        p.selectTab(mine)
+        check("숨김 파일 보기: 켜면 숨은 탭도 고를 때 따라감", await until { !shown.loading && names().contains { $0.precomposedStringWithCanonicalMapping == ".몰래" } })
+        p.selectTab(other)
+        w.panes.setShowHidden(false)
+        p.selectTab(mine)
+        check("숨김 파일 보기: 끄면 숨은 탭도 고를 때 따라감", await until { !shown.loading && shown.listing != nil && !names().contains { $0.precomposedStringWithCanonicalMapping == ".몰래" } })
+        w.panes.setShowHidden(hiddenBefore)
         p.closeTab(p.current + 1)
         p.go(NSHomeDirectory())
         await wait(0.3)
@@ -1753,6 +1801,7 @@ extension SelfTest {
         check("탭 끌기: 맨 뒤에 놓으면 맨 뒤로, 옮긴 탭이 지금 탭", order() == ["/Library", "/System", first] && p.current == 2 && p.tab.path == first)
         check("탭 끌기: 놓으면 카드가 사라지고 줄이 제자리로", w.panes.tabCard.isHidden && strip.debugDragSkip == nil && strip.debugDragGoals == nil)
         check("탭 끌기: 옮긴 탭의 목록이 그대로 보임", (p.tab.listing?.count ?? 0) > 0)
+        check("탭 끌기: 다시 읽기 전에도 보이는 줄이 옮긴 탭의 것", p.debugShownRows == (p.tab.listing?.count ?? -1))
         // 가끔 실패한다 (원인을 아직 모른다): 실패한 때의 모습을 적어 둔다
         if (p.tab.listing?.count ?? 0) == 0 {
             print("참고  탭 끌기 실패 때: 경로 \(p.tab.path), 읽는 중 \(p.tab.loading), 목록 \(p.tab.listing.map { "\($0.count)개" } ?? "없음"), 오류 \(p.tab.error ?? "없음"), 거른 글자 [\(p.tab.filter)]")
@@ -1997,6 +2046,23 @@ extension SelfTest {
         p.undo(nil)
         _ = await settle { !names().contains("새 폴더") }
 
+        // 새 폴더를 읽는 사이 다른 탭으로 가면: 거기에 같은 이름의 폴더가 있어도 그것의 이름 칸을 열지 않는다
+        let elsewhere = (demo as NSString).appendingPathComponent("elsewhere")
+        try? FileManager.default.createDirectory(atPath: elsewhere + "/새 폴더", withIntermediateDirectories: true)
+        let (origin, originDir) = (p.tab, p.tab.path)
+        p.newTab(path: elsewhere)
+        _ = await settle { names().contains("새 폴더") }
+        p.pendingRename = (origin, originDir, "새 폴더")
+        p.reload()
+        _ = await settle()
+        check("새 폴더: 읽는 사이 다른 탭으로 가면 거기의 같은 이름을 고치지 않음", p.renaming == nil && p.pendingRename == nil)
+        p.selectTab(p.current - 1)
+        p.pendingRename = (origin, originDir, "새 폴더")
+        p.selectTab(p.current + 1)
+        check("새 폴더: 탭을 바꾸면 기다리던 이름 고치기를 버림", p.pendingRename == nil)
+        p.closeTab(p.current)
+        _ = await settle()
+
         // 오래 걸리는 복사: 진행을 보이고, Esc로 그만두면 한 것만 남는다 (작은 파일 2000개. 시험은 기다리지 않고 바로 보인다)
         let (many, into) = ((demo as NSString).appendingPathComponent("many"), (demo as NSString).appendingPathComponent("into"))
         try? FileManager.default.createDirectory(atPath: many, withIntermediateDirectories: true)
@@ -2028,6 +2094,15 @@ extension SelfTest {
         FileClipboard.write([URL(fileURLWithPath: srcs[0])])
         p.paste(nil)
         _ = await settle { names().contains("0.txt") }
+        // 끄려 할 때 파일 작업이 남아 있으면 다 끝난 뒤에 끈다
+        check("끄기: 파일 작업이 없으면 바로", AppDelegate.quitGate { } == .terminateNow)
+        let (quitInto, quitCount) = ((demo as NSString).appendingPathComponent("quit-into"), 300)
+        try? FileManager.default.createDirectory(atPath: quitInto, withIntermediateDirectories: true)
+        var quitSaw = -1
+        FileDesk.shared.paste(into: quitInto, paths: Array(srcs.prefix(quitCount)), ids: Array(repeating: 0, count: quitCount), move: false) { _ in }
+        let gate = AppDelegate.quitGate { quitSaw = (try? FileManager.default.contentsOfDirectory(atPath: quitInto).count) ?? -1 }
+        _ = await settle { quitSaw >= 0 }
+        check("끄기: 파일 작업이 남았으면 다 끝난 뒤에", gate == .terminateLater && quitSaw == quitCount && FileDesk.shared.busy == 0)
         check("진행: 금방 끝나는 일에는 진행을 보이지 않음", !p.toast.isProgress && p.toast.text == "1개를 복사했어요" && !w.panes.active.cancelFileOp())
 
         // 경로 복사 ⌥⌘C: 고른 것의 경로를 글자로 (한 줄에 하나), 고른 것이 없으면 지금 폴더
@@ -2200,6 +2275,21 @@ extension SelfTest {
         side.debugClick(path: apps)
         await wait(0.2)
         check("사이드바: 다른 칸에 열린 폴더면 그 칸으로", w.panes.activeIndex == other && paths(w.panes.panes[other]) == otherTabs && paths(w.panes.panes[first]) == start + ["/"])
+
+        // 칸을 하나로 줄이면 접힌 칸의 탭으로는 가지 않는다 (화면에 없는 칸이 지금 칸이 되면 안 된다)
+        w.panes.panes[1].go(NSTemporaryDirectory())
+        await wait(0.3)
+        let hiddenPath = w.panes.panes[1].tab.path
+        let oneItem = NSMenuItem()
+        oneItem.tag = PaneLayout.one.rawValue
+        w.setLayout(oneItem)
+        await wait(0.4)
+        check("사이드바: 접힌 칸에 열린 폴더는 열린 탭으로 치지 않음", !w.panes.showTab(at: hiddenPath) && w.panes.activeIndex == 0 && w.panes.panes.count > 1)
+        w.setLayout(two)
+        await wait(0.4)
+        w.panes.panes[1].go(apps)
+        w.panes.paneDidActivate(w.panes.panes[other])
+        await wait(0.3)
 
         // 설정을 끄면: 지금 탭에서 열고, 같은 폴더도 새로 연다. ⌘를 누른 채면 새 탭
         w.setSide(.newTab, false)
@@ -2709,6 +2799,14 @@ extension SelfTest {
         _ = await until { pick("old.txt", in: p) }
         await wait(0.3)
         check("카드: 옛 한글 글 파일도 글로 보임", !card.isHidden && card.debugText == "한글")
+        // 이름 붙은 파이프: 열면 쓰는 쪽을 기다리며 멈춘다. 열지 않고 비워 둔다 (앱이 멈추지 않는다)
+        let pipe = (p.tab.path as NSString).appendingPathComponent("pipe.txt")
+        check("카드 글: 보통 파일이 아니면 열지 않음", mkfifo(pipe, 0o600) == 0 && CardText.read(pipe, upTo: 4096) == "")
+        if await until({ pick("pipe.txt", in: p) }) {
+            await wait(0.3)
+            check("카드: 파이프를 골라도 멈추지 않고 비워 둠", card.debugText == "")
+        }
+        try? fm.removeItem(atPath: pipe)
         _ = pick("메모.txt", in: p)
         await wait(0.3)
         p.renameSelection()
@@ -2872,6 +2970,14 @@ extension SelfTest {
         one.tag = PaneLayout.one.rawValue
         w.setLayout(one)
         await wait(0.5)
+        // 한 칸으로 줄이면 접힌 칸은 남아 있어도 가지 않는다: 그 칸의 탭은 줄에 없고, ⌥Return은 보이는 칸의 새 탭
+        let hiddenTab = w.commandItems("").contains { if case .tab(let pi, _) = $0.kind { return pi > 0 } else { return false } }
+        check("명령 메뉴: 접힌 칸의 탭은 줄에 없음", w.panes.panes.count > 1 && !hiddenTab)
+        let folded = p.tabs.count
+        let side = await pick("APPL", .other, where: isFavorite)
+        check("명령 메뉴: 한 칸이면 ⌥Return은 보이는 칸의 새 탭 (접힌 칸으로 가지 않음)", side && w.panes.activeIndex == 0 && p.tabs.count == folded + 1 && p.tab.path == "/Applications")
+        p.closeTab(p.current)
+        await wait(0.3)
         let before = p.tabs.count
         let newTab = await pick("APPL", .newTab, where: isFavorite)
         check("명령 메뉴: ⌘Return은 새 탭", newTab && p.tabs.count == before + 1 && p.tab.path == "/Applications")

@@ -67,6 +67,9 @@ impl Progress {
 pub enum Paste {
     Copy,
     Move,
+    /// 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고, 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다).
+    /// 여러 디스크의 것을 한 번에 끌어 왔을 때도 하나씩 그렇게 한다
+    Drop,
 }
 
 /// 한 일의 결과: 화면이 할 것
@@ -118,6 +121,24 @@ struct Record {
 struct Redo {
     again: Again,
     name: &'static str,
+    /// 처음 했을 때 생긴 것들 (전체 경로). 다시 했을 때 다른 이름이 생기면 그 위에 쌓인 다시 실행 기록을 버린다:
+    /// 그 기록들은 이 이름으로 그 항목을 찾는다
+    made: Vec<String>,
+}
+
+/// 그 일로 생기거나 자리를 잡은 것들 (전체 경로, 이름 차례): 새 폴더, 바꾼 이름, 복사본, 옮겨 간 자리. 휴지통으로 보낸 일은 없다
+fn made(undo: &Undo) -> Vec<String> {
+    let mut v = match undo {
+        Undo::Rename { dir, to, .. } => vec![util::join(dir, to)],
+        Undo::NewFolder { dir, name, .. } => vec![util::join(dir, name)],
+        Undo::Trash { .. } => Vec::new(),
+        Undo::Copy { dir, items } => items.iter().map(|(name, _)| util::join(dir, name)).collect(),
+        Undo::Move { to, items } => items.iter().map(|(_, name, _)| util::join(to, name)).collect(),
+        Undo::Across { to, items } => items.iter().map(|c| util::join(to, &c.name)).collect(),
+        Undo::Group(parts) => parts.iter().flat_map(made).collect(),
+    };
+    v.sort();
+    v
 }
 
 /// 되돌린 일을 다시 하는 법: 그때 맡은 일을 그대로 다시 한다. 파일 번호는 적어 두지 않고 다시 할 때 그 이름의 것을 읽는다:
@@ -184,7 +205,7 @@ impl Desk {
     /// 하나도 하지 못했으면 남은 다시 실행 기록도 버린다 (그 일 위에 쌓인 것들이다)
     pub fn redo(&mut self) -> Outcome {
         let mut rest = std::mem::take(&mut self.redos);
-        let Some(Redo { again, .. }) = rest.pop() else { return Outcome::note("다시 실행할 작업이 없어요") };
+        let Some(Redo { again, made: first, .. }) = rest.pop() else { return Outcome::note("다시 실행할 작업이 없어요") };
         let before = self.undos.len();
         let out = match again {
             // 다시 만든 폴더는 고르기만 한다 (이름 고치기를 다시 시작하지 않는다)
@@ -201,7 +222,9 @@ impl Desk {
             Again::Put { dir, srcs, how, dup } => self.put(&dir, srcs.into_iter().map(|s| (s, 0)).collect(), how, dup),
         };
         // 한 것이 있으면 (기록이 하나 늘었다) 남은 것을 이어서 다시 실행할 수 있다
-        if self.undos.len() > before || (self.undos.len() == UNDO_MAX && !out.failed) {
+        // 다만 처음과 다른 이름이 생겼으면 (되돌린 뒤 그 이름을 다른 항목이 차지했다) 남은 것은 버린다:
+        // 남은 기록은 처음의 이름으로 항목을 찾아서, 그대로 이어 가면 상관없는 파일을 건드린다
+        if (self.undos.len() > before || (self.undos.len() == UNDO_MAX && !out.failed)) && self.undos.back().is_some_and(|r| made(&r.undo) == first) {
             self.redos = rest;
         }
         out
@@ -310,6 +333,7 @@ impl Desk {
             let job = match how {
                 Paste::Copy => Job::Copy { src: src.clone(), dir: dir.to_string(), file_id },
                 Paste::Move => Job::Move { src: src.clone(), dir: dir.to_string(), file_id, or_copy: false },
+                Paste::Drop => Job::Move { src: src.clone(), dir: dir.to_string(), file_id, or_copy: true },
             };
             let result = run(&job);
             if matches!(result, Ok(Done::Copied { .. } | Done::Moved { .. } | Done::Crossed { .. })) {
@@ -426,7 +450,7 @@ impl Desk {
         };
         // 다 되돌렸을 때만 다시 실행할 수 있다 (일부만 되돌린 것을 다시 하면 남은 것과 겹친다)
         if !failed {
-            self.redos.push(Redo { again, name });
+            self.redos.push(Redo { again, name, made: made(&undo) });
         }
         Outcome { note: Some(note), select, rename: None, failed, moved: back }
     }
@@ -434,11 +458,12 @@ impl Desk {
 
 /// 되돌려서 제자리로 돌아간 항목들 (되돌리기 전의 전체 경로, 돌아간 전체 경로). left는 되돌리지 못하고 남은 것들이다
 fn returned(undo: &Undo, left: &[(String, String)]) -> Vec<(String, String)> {
-    let stayed = |name: &str| left.iter().any(|(l, _)| util::file_name(l) == name);
+    // 옮기기의 남은 것은 원래 전체 경로로 온다: 이름만 보면 번호가 붙어 옮겨진 것("사진 2")을 놓치고 다른 폴더의 같은 이름과 섞인다
+    let stayed = |orig: &str| left.iter().any(|(l, _)| l == orig);
     match undo {
         Undo::Rename { dir, from, to, .. } if left.is_empty() => vec![(util::join(dir, to), util::join(dir, from))],
-        Undo::Move { to, items } => items.iter().filter(|(_, name, _)| !stayed(name)).map(|(src, name, _)| (util::join(to, name), src.clone())).collect(),
-        Undo::Across { to, items } => items.iter().filter(|c| !stayed(&c.name)).map(|c| (util::join(to, &c.name), c.orig.clone())).collect(),
+        Undo::Move { to, items } => items.iter().filter(|(src, _, _)| !stayed(src)).map(|(src, name, _)| (util::join(to, name), src.clone())).collect(),
+        Undo::Across { to, items } => items.iter().filter(|c| !stayed(&c.orig)).map(|c| (util::join(to, &c.name), c.orig.clone())).collect(),
         Undo::Group(parts) => parts.iter().flat_map(|u| returned(u, left)).collect(),
         _ => Vec::new(),
     }
@@ -615,6 +640,98 @@ mod tests {
         // 새 일을 하면 다시 실행할 것은 없다
         d.new_folder(&dir);
         assert!(!d.can_redo() && d.redo_name().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 끌어다 놓기: 같은 디스크의 것은 옮기고, 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다).
+    /// 한 번에 끌어 온 것에 두 디스크의 것이 섞여 있어도 하나씩 그렇게 하고, 함께 되돌린다.
+    /// 다른 디스크 쪽은 그 폴더를 CI가 알려 줄 때만 본다 (SAKADU_TEST_OTHER_VOLUME)
+    #[test]
+    fn dropping_moves_within_a_volume_and_only_copies_across() {
+        use std::os::unix::fs::MetadataExt;
+        let (dir, to) = (temp("drop-from"), temp("drop-to"));
+        let near = util::join(&dir, "가까이.txt");
+        std::fs::write(&near, b"near").unwrap();
+        let mut d = Desk::new();
+        let far_dir = crate::jobs::testing::other_volume().map(|o| util::join(&o, &format!("sakadu-desk-drop-{}", std::process::id())));
+        let far_dir = far_dir.filter(|f| {
+            let _ = std::fs::remove_dir_all(f);
+            std::fs::create_dir_all(f).unwrap();
+            std::fs::metadata(f).unwrap().dev() != std::fs::metadata(&to).unwrap().dev()
+        });
+        let Some(far_dir) = far_dir else {
+            // 디스크가 하나뿐: 옮기기만 본다
+            assert_eq!(d.paste(&to, vec![(near.clone(), 0)], Paste::Drop).note.as_deref(), Some("1개를 옮겼어요"));
+            assert!(!exists(&near) && exists(&util::join(&to, "가까이.txt")));
+            d.undo();
+            assert!(exists(&near));
+            std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&to).unwrap();
+            return;
+        };
+        let far = util::join(&far_dir, "멀리.txt");
+        std::fs::write(&far, b"far").unwrap();
+        let far_id = id(&far);
+        // 같은 디스크의 것이 먼저여도 다른 디스크의 원본은 그대로 남는다
+        let out = d.paste(&to, vec![(near.clone(), 0), (far.clone(), 0)], Paste::Drop);
+        assert_eq!((out.note.as_deref(), out.failed), (Some("1개를 옮기고 1개를 복사했어요"), false));
+        assert!(!exists(&near) && exists(&util::join(&to, "가까이.txt")));
+        assert_eq!((id(&far), std::fs::read(&far).unwrap(), std::fs::read(util::join(&to, "멀리.txt")).unwrap()), (far_id, b"far".to_vec(), b"far".to_vec()), "원본은 제자리에 그대로");
+        // 함께 되돌린다: 옮긴 것은 돌아오고 복사본은 치운다. 다시 해도 원본은 남는다
+        assert!(!d.undo().failed);
+        assert!(exists(&near) && exists(&far) && !exists(&util::join(&to, "멀리.txt")) && !exists(&util::join(&to, "가까이.txt")));
+        assert!(!d.redo().failed);
+        assert!(!exists(&near) && exists(&far) && id(&far) == far_id && exists(&util::join(&to, "멀리.txt")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
+        std::fs::remove_dir_all(&far_dir).unwrap();
+    }
+
+    /// 번호가 붙어 옮겨진 것의 되돌리기가 막히면 (원래 자리를 다른 것이 차지했다) 돌아갔다고 알리지 않는다:
+    /// 알리면 '맨 위에 고정'이 상관없는 폴더로 따라간다
+    #[test]
+    fn a_failed_undo_of_a_renamed_move_reports_nothing_moved() {
+        let (from, to) = (temp("back-from"), temp("back-to"));
+        let (src, other) = (util::join(&from, "사진"), util::join(&from, "그림"));
+        for d in [&src, &other, &util::join(&to, "사진")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let mut d = Desk::new();
+        let out = d.paste(&to, vec![(src.clone(), id(&src)), (other.clone(), id(&other))], Paste::Move);
+        let there = util::join(&to, "사진 2");
+        assert_eq!(out.moved, vec![(src.clone(), there.clone()), (other.clone(), util::join(&to, "그림"))]);
+        // 그 사이 원래 자리에 다른 폴더가 생겼다
+        std::fs::create_dir_all(&src).unwrap();
+        let back = d.undo();
+        assert!(back.failed && exists(&there), "사진 2는 옮긴 자리에 그대로");
+        assert_eq!(back.moved, vec![(util::join(&to, "그림"), other.clone())], "돌아간 것만 알린다");
+        std::fs::remove_dir_all(&from).unwrap();
+        std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    /// 되돌린 뒤 그 이름을 다른 항목이 차지하면: 다시 한 일은 다른 이름으로 생기고, 그 위에 쌓인 다시 실행은 버린다
+    /// (처음의 이름으로 찾으면 상관없는 파일을 건드린다)
+    #[test]
+    fn redo_drops_the_rest_when_a_recreated_name_differs() {
+        let dir = temp("redo-taken");
+        let a = util::join(&dir, "a.txt");
+        std::fs::write(&a, b"a").unwrap();
+        let mut d = Desk::new();
+        d.duplicate(&dir, vec![("a.txt".to_string(), id(&a))]);
+        let copy = util::join(&dir, "a 2.txt");
+        d.trash(&dir, vec![("a 2.txt".to_string(), id(&copy))]);
+        d.undo();
+        d.undo();
+        // 그 사이 다른 앱이 같은 이름의 다른 파일을 만들었다
+        std::fs::write(&copy, b"stranger").unwrap();
+        assert_eq!(d.redo().note.as_deref(), Some("1개를 복제했어요"));
+        assert!(exists(&util::join(&dir, "a 3.txt")), "복제본은 다른 이름으로 생긴다");
+        assert!(!d.can_redo(), "휴지통으로 보내기는 다시 하지 않는다");
+        assert_eq!(d.redo().note.as_deref(), Some("다시 실행할 작업이 없어요"));
+        assert_eq!(std::fs::read(&copy).unwrap(), b"stranger", "상관없는 파일은 그대로");
+        // 다시 한 복제는 되돌릴 수 있다
+        d.undo();
+        assert!(!exists(&util::join(&dir, "a 3.txt")) && exists(&copy));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

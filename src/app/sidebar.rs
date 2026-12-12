@@ -132,13 +132,11 @@ impl Default for Places {
 
 /// 드라이브 목록을 뒤에서 읽어 WM_APP_PLACES로 보낸다 (네트워크·광 드라이브가 느릴 수 있어 UI 스레드에서 읽지 않는다)
 pub(super) fn spawn_places(hwnd: HWND) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, crate::WM_APP_PLACES, true, move || {
         let drive = |e: crate::listing::Entry| Drive { name: e.name_string(), path: e.target.as_deref().unwrap_or_default().to_string(), icon: e.icon, free: e.free, total: e.size };
         let drives = shell::list_drives().into_iter().map(drive).collect();
         let known = shell::known_places().into_iter().map(|(k, e)| (k, drive(e))).collect();
-        shell::post_box(owner.get(), crate::WM_APP_PLACES, Box::new(Places { computer_icon: shell::computer_icon(), drives, known }));
+        Some(Places { computer_icon: shell::computer_icon(), drives, known })
     });
 }
 
@@ -454,9 +452,7 @@ impl App {
     /// 패널 머리의 접기 단추: 고정한 패널이든 잠시 띄운 패널이든 한 번에 닫는다.
     /// 다시 펼칠 때는 레일의 지금 공간 아이콘을 누른다. 닫은 직후 머무름 타이머가 패널을 다시 띄우지 않게 타이머도 끈다
     pub(super) fn side_collapse(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
-        }
+        kill_timer(self.hwnd, TIMER_BAR_HOVER);
         self.close_side();
     }
 
@@ -470,10 +466,8 @@ impl App {
             Some(Panel::Search) | None => self.side_anim = None,
             Some(_) => {}
         }
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SIDE_CLOSE);
-        }
+        kill_timer(self.hwnd, TIMER_BAR_HOVER);
+        kill_timer(self.hwnd, TIMER_SIDE_CLOSE);
         self.bar_arm = None;
         self.peek_leaving = false;
         if self.side_panel() != before {
@@ -512,12 +506,10 @@ impl App {
         };
         if over != self.bar_arm {
             self.bar_arm = over;
-            unsafe {
-                if over.is_some() {
-                    SetTimer(Some(self.hwnd), TIMER_BAR_HOVER, HOVER_OPEN_MS, None);
-                } else {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
-                }
+            if over.is_some() {
+                set_timer(self.hwnd, TIMER_BAR_HOVER, HOVER_OPEN_MS);
+            } else {
+                kill_timer(self.hwnd, TIMER_BAR_HOVER);
             }
         }
         // 나가는 순간부터 재고, 돌아오면 멈춘다 (밖에서 계속 움직여도 늦춰지지 않게)
@@ -525,12 +517,10 @@ impl App {
             let inside = self.side_inside(x, y);
             if inside && self.peek_leaving {
                 self.peek_leaving = false;
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), TIMER_SIDE_CLOSE);
-                }
+                kill_timer(self.hwnd, TIMER_SIDE_CLOSE);
             } else if !inside && !self.peek_leaving {
                 self.peek_leaving = true;
-                unsafe { SetTimer(Some(self.hwnd), TIMER_SIDE_CLOSE, PEEK_CLOSE_MS, None) };
+                set_timer(self.hwnd, TIMER_SIDE_CLOSE, PEEK_CLOSE_MS);
             }
         }
     }
@@ -543,19 +533,15 @@ impl App {
     /// 마우스가 창을 떠났다
     pub(super) fn side_mouse_left(&mut self) {
         self.bar_arm = None;
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
-            if self.side_floating() && !self.peek_leaving {
-                self.peek_leaving = true;
-                SetTimer(Some(self.hwnd), TIMER_SIDE_CLOSE, PEEK_CLOSE_MS, None);
-            }
+        kill_timer(self.hwnd, TIMER_BAR_HOVER);
+        if self.side_floating() && !self.peek_leaving {
+            self.peek_leaving = true;
+            set_timer(self.hwnd, TIMER_SIDE_CLOSE, PEEK_CLOSE_MS);
         }
     }
 
     pub(super) fn on_bar_hover_timer(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_BAR_HOVER);
-        }
+        kill_timer(self.hwnd, TIMER_BAR_HOVER);
         let Some(p) = self.bar_arm.take() else { return };
         if self.on_space_button(self.hover) && self.side_pinned.is_none() && self.side_panel() != Some(p) && matches!(self.drag, Drag::None) && self.settings.is_none() && self.edit_mode == EditMode::None {
             self.show_side(p, false);
@@ -563,22 +549,15 @@ impl App {
     }
 
     pub(super) fn on_side_close_timer(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SIDE_CLOSE);
-        }
+        kill_timer(self.hwnd, TIMER_SIDE_CLOSE);
         self.peek_leaving = false;
         // 끌거나 이름을 바꾸는 중, 키보드가 즐겨찾기에 있을 때, 패널의 메뉴가 떠 있을 때는 닫지 않는다
         if !self.side_floating() || !matches!(self.drag, Drag::None) || matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) || self.fav_focus || self.menu_open {
             return;
         }
         // 그 사이 돌아왔으면 그대로 둔다
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() && unsafe { WindowFromPoint(pt) } == self.hwnd {
-            unsafe {
-                let _ = ScreenToClient(self.hwnd, &mut pt);
-            }
-            let s = self.scale();
-            if self.side_inside(pt.x as f32 / s, pt.y as f32 / s) {
+        if let Some((x, y)) = self.cursor_dip_over_me() {
+            if self.side_inside(x, y) {
                 return;
             }
         }
@@ -763,17 +742,13 @@ impl App {
             return;
         }
         self.side_anim = Some(std::time::Instant::now());
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_SIDE_ANIM, 15, None);
-        }
+        set_timer(self.hwnd, TIMER_SIDE_ANIM, 15);
     }
 
     pub(super) fn on_side_anim_timer(&mut self) {
         if self.side_open_progress().is_none() {
             self.side_anim = None;
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), TIMER_SIDE_ANIM);
-            }
+            kill_timer(self.hwnd, TIMER_SIDE_ANIM);
         }
         self.invalidate();
     }

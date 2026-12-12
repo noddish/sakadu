@@ -21,6 +21,8 @@ pub enum Action {
     Commands,
     Favorites,
     AddFavorite,
+    /// 고른 항목을 이 폴더의 목록 맨 위에 고정하거나 푼다 (#122)
+    PinTop,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -48,11 +50,12 @@ pub enum Action {
 }
 
 /// (동작, 저장 이름, 화면 이름, 기본 키)
-pub const ACTIONS: [(Action, &str, &str, &str); 27] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 28] = [
     (Action::Search, "search", "검색", "Ctrl+F"),
     (Action::Commands, "commands", "명령 메뉴", "Ctrl+K"),
     (Action::Favorites, "favorites", "사이드바 목록으로 이동", "Ctrl+B"),
     (Action::AddFavorite, "add-favorite", "이 공간에 고정", "Ctrl+D"),
+    (Action::PinTop, "pin-top", "맨 위에 고정·풀기", "Ctrl+P"),
     (Action::NewTab, "new-tab", "새 탭", "Ctrl+T"),
     (Action::CloseTab, "close-tab", "탭 닫기", "Ctrl+W"),
     (Action::ReopenTab, "reopen-tab", "닫은 탭 다시 열기", "Ctrl+Shift+T"),
@@ -80,12 +83,13 @@ pub const ACTIONS: [(Action, &str, &str, &str); 27] = [
 ];
 
 /// 맥의 기본 키 (ACTIONS와 같은 순서). Finder 관례를 따른다: ⌘로 부르고, 이름 바꾸기는 Return.
-/// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동)
-pub const MAC_DEFAULTS: [&str; 27] = [
+/// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정)
+pub const MAC_DEFAULTS: [&str; 28] = [
     "Cmd+F",
     "Cmd+K",
     "",
     "Ctrl+Cmd+T",
+    "",
     "Cmd+T",
     "Cmd+W",
     "Shift+Cmd+T",
@@ -355,7 +359,13 @@ impl Keymap {
     }
 
     pub fn load() -> Keymap {
-        file_path().and_then(|p| crate::util::read_config(&p)).map(|t| Keymap::parse(&t)).unwrap_or_default()
+        let Some(path) = file_path() else { return Keymap::default() };
+        let Some(text) = crate::util::read_config(&path) else { return Keymap::default() };
+        // 알아보지 못한 형식이면 사본을 남긴다: 기본 키로 시작해 다음 저장 때 덮어쓰기 때문이다
+        if !known_format(&text) {
+            crate::util::keep_aside(&path);
+        }
+        Keymap::parse(&text)
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -366,6 +376,12 @@ impl Keymap {
 
 fn file_path() -> Option<PathBuf> {
     crate::util::config_dir().map(|d| d.join("keys.txt"))
+}
+
+/// 빈 파일이거나 아는 머리 줄로 시작하는지
+fn known_format(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}');
+    text.trim().is_empty() || text.lines().next().map(str::trim) == Some(HEADER)
 }
 
 #[cfg(test)]
@@ -399,6 +415,16 @@ mod tests {
         assert_eq!(m.get(Action::Commands), None);
     }
 
+    /// 빈 파일과 아는 머리 줄만 알아본다 (나머지는 덮어쓰기 전에 사본을 남긴다)
+    #[test]
+    fn only_the_known_header_counts_as_a_keys_file() {
+        assert!(known_format(""));
+        assert!(known_format(&format!("{HEADER}\nsearch=Ctrl+F\n")));
+        assert!(known_format(&format!("\u{feff}{HEADER}\n")));
+        assert!(!known_format("search=Ctrl+F\n"));
+        assert!(!known_format("sakadu-keys 2\nsearch=Ctrl+F\n"));
+    }
+
     #[test]
     fn combos_round_trip() {
         for s in ["Ctrl+F", "Ctrl+Shift+N", "Alt+P", "F5", "Ctrl+,", "Ctrl+Shift+2", "Ctrl+Alt+Space", "Ctrl+\\", "Shift+Cmd+N", "Ctrl+Cmd+T", "Cmd+Up", "Return"] {
@@ -419,6 +445,21 @@ mod tests {
         assert!(mac("Cmd+K") && mac("Shift+Cmd+N") && mac("Ctrl+Cmd+T") && mac("F5") && mac("Return") && mac("Cmd+Up"));
         // 맥: 수정 키 없는 글자, ⌥만, 편집 키, 시스템 키는 받지 않는다
         assert!(!mac("K") && !mac("Alt+P") && !mac("Cmd+C") && !mac("Cmd+Q") && !mac("Cmd+Space") && !mac("Shift+Cmd+4"));
+    }
+
+    /// Windows 기본 키: 모두 읽히고 Windows 규칙에 맞으며, 서로 겹치지 않는다 (맨 위에 고정 Ctrl+P가 이 공간에 고정 Ctrl+D와 따로)
+    #[test]
+    fn windows_defaults_are_usable_and_distinct() {
+        let mut seen = Vec::new();
+        for (_, save, _, s) in ACTIONS {
+            let c = Combo::parse(s).unwrap_or_else(|| panic!("{s}"));
+            assert!(c.usable_on(false), "{save} {s}");
+            assert!(!seen.contains(&c), "{s} twice");
+            seen.push(c);
+        }
+        if !cfg!(target_os = "macos") {
+            assert_eq!(Keymap::default().find(Combo::parse("Ctrl+P").unwrap()), Some(Action::PinTop));
+        }
     }
 
     /// 맥 기본 키: 모두 읽히고 맥 규칙에 맞으며, 서로 겹치지 않는다

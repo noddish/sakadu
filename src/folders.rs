@@ -6,6 +6,7 @@
 use crate::index::{Hit, Query};
 use crate::listing::{self, Entry};
 use crate::util;
+use sakadu::bytes::{u32_at, utf16le_lossy};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -358,11 +359,9 @@ fn changed_dirs(buf: &[u8]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut off = 0;
     while off + 12 <= buf.len() {
-        let u32_at = |i: usize| u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize;
-        let (next, name_len) = (u32_at(off), u32_at(off + 8));
+        let (next, name_len) = (u32_at(buf, off) as usize, u32_at(buf, off + 8) as usize);
         let Some(name) = buf.get(off + 12..off + 12 + name_len) else { break };
-        let units: Vec<u16> = name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        let rel = String::from_utf16_lossy(&units);
+        let rel = utf16le_lossy(name);
         let parent = rel.rfind('\\').map(|i| rel[..i].to_string()).unwrap_or_default();
         if !out.iter().any(|d| util::eq_path(d, &parent)) {
             out.push(parent);
@@ -384,7 +383,19 @@ fn file_path() -> Option<PathBuf> {
 }
 
 pub fn load() -> Vec<String> {
-    file_path().and_then(|p| sakadu::util::read_config(&p)).map(|t| parse(&t)).unwrap_or_default()
+    let Some(path) = file_path() else { return Vec::new() };
+    let Some(text) = sakadu::util::read_config(&path) else { return Vec::new() };
+    // 알아보지 못한 형식이면 사본을 남긴다: 빈 목록으로 시작해 다음 저장 때 덮어쓰기 때문이다
+    if !known_format(&text) {
+        sakadu::util::keep_aside(&path);
+    }
+    parse(&text)
+}
+
+/// 빈 파일이거나 아는 머리 줄로 시작하는지
+fn known_format(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}');
+    text.trim().is_empty() || text.lines().next().map(str::trim) == Some(HEADER)
 }
 
 fn save(paths: &[String]) -> std::io::Result<()> {
@@ -438,6 +449,16 @@ mod tests {
         let paths = vec!["\\\\nas\\scan".to_string(), "E:\\".to_string()];
         assert_eq!(parse(&serialize(&paths)), paths);
         assert!(parse("something else\nC:\\").is_empty());
+    }
+
+    /// 빈 파일과 아는 머리 줄만 알아본다 (나머지는 덮어쓰기 전에 사본을 남긴다)
+    #[test]
+    fn only_the_known_header_counts_as_a_folders_file() {
+        assert!(known_format(""));
+        assert!(known_format(&serialize(&["E:\\".to_string()])));
+        assert!(known_format(&format!("\u{feff}{HEADER}\n")));
+        assert!(!known_format("something else\nC:\\"));
+        assert!(!known_format("sakadu-search-folders 2\nE:\\\n"));
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             if crate::quit_would_lose_work(hwnd) {
                 crate::diag::log(|| "close: waiting for file operations".to_string());
                 let _ = ShowWindow(hwnd, SW_HIDE);
-                SetTimer(Some(hwnd), TIMER_CLOSE_WAIT, 500, None);
+                set_timer(hwnd, TIMER_CLOSE_WAIT, 500);
             } else {
                 let _ = DestroyWindow(hwnd);
             }
@@ -556,16 +556,14 @@ pub unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             WM_PASTE if id as i32 == ID_RENAME && with_app(|app| matches!(app.edit_mode, EditMode::Rename(_))).unwrap_or(false) => {
                 if let Some(text) = shell::clipboard_text(hwnd) {
                     let clean: String = text.lines().next().unwrap_or("").chars().filter(|c| !blocked_name_char(*c)).collect();
-                    let q = HSTRING::from(clean);
-                    SendMessageW(hwnd, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(q.as_ptr() as isize)));
+                    replace_sel(hwnd, &clean);
                     return LRESULT(0);
                 }
             }
             // 검색 상자에 여러 줄(엑셀 열 등)을 붙여넣으면 줄마다 `|`로 이어 한 번에 찾는다
             WM_PASTE if id as i32 == ID_SEARCH => {
                 if let Some(text) = shell::clipboard_text(hwnd).filter(|t| t.trim().contains('\n')) {
-                    let q = HSTRING::from(sakadu::query::lines_to_query(&text));
-                    SendMessageW(hwnd, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(q.as_ptr() as isize)));
+                    replace_sel(hwnd, &sakadu::query::lines_to_query(&text));
                     return LRESULT(0);
                 }
             }

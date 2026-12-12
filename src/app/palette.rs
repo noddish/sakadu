@@ -5,7 +5,6 @@
 use super::*;
 use crate::service::{self, SearchError, SearchResponse};
 use sakadu::query::{self, Merged, pieces as query_pieces, result_key as pal_key, unique_pieces};
-use windows::Win32::UI::Controls::EM_GETSEL;
 
 /// 범위 고르기 판 (PC 전체 · 지금 폴더의 이름): 패널 맨 위
 const S_SCOPE_T: f32 = 4.0;
@@ -115,8 +114,7 @@ impl PalGate {
 /// scope가 있으면 그 폴더 아래만 남긴다. 범위는 검색어 조각마다 경로 조건으로 덧붙여(scoped_query) 서비스와
 /// 넣은 폴더가 순위를 매기고 자르기 전에 거르게 하고, 받은 뒤 정확한 범위로 한 번 더 거른다 (결과의 검색어는 입력한 그대로 돌려준다)
 fn spawn_search(hwnd: HWND, seq: u64, query: Option<String>, scope: Option<String>, folders: crate::folders::Folders) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_SEARCH, false, move || {
         let reply = match &query {
             Some(q) => {
                 let limit = if scope.is_some() { SCOPE_LIMIT } else { PAL_LIMIT };
@@ -132,7 +130,7 @@ fn spawn_search(hwnd: HWND, seq: u64, query: Option<String>, scope: Option<Strin
             }
             None => SearchReply::Status(service::status()),
         };
-        post(owner.get(), WM_APP_SEARCH, Box::new(SearchDone { seq, query, scope, reply }));
+        Some(SearchDone { seq, query, scope, reply })
     });
 }
 
@@ -242,12 +240,9 @@ pub(super) fn show_pal_menu(hwnd: HWND, pt: POINT) {
     }
 }
 
-/// 입력 상자에 선택한 글자가 있는지
+/// 입力 상자에 선택한 글자가 있는지
 fn edit_has_selection(edit: HWND) -> bool {
-    let (mut start, mut end) = (0u32, 0u32);
-    unsafe {
-        SendMessageW(edit, EM_GETSEL, Some(WPARAM(&mut start as *mut u32 as usize)), Some(LPARAM(&mut end as *mut u32 as isize)));
-    }
+    let (start, end) = edit_sel(edit);
     start != end
 }
 
@@ -392,9 +387,7 @@ impl App {
     /// (main.rs가 다시 넣는다) 지금 찾으려면 부르는 쪽이 찾는다
     pub(super) fn set_search_text(&self, q: &str) {
         if edit_text(self.search_edit) != q {
-            unsafe {
-                let _ = SetWindowTextW(self.search_edit, &HSTRING::from(q));
-            }
+            set_edit_text(self.search_edit, q);
         }
     }
 
@@ -420,9 +413,7 @@ impl App {
         self.layout_edits();
         self.focus();
         if !edit_text(self.search_edit).trim().is_empty() {
-            unsafe {
-                SendMessageW(self.search_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            }
+            set_edit_sel(self.search_edit, 0, -1);
             if !self.pal_current() {
                 self.pal_run_query();
             }
@@ -456,11 +447,9 @@ impl App {
         self.side_before_search = None;
         self.pal_seq += 1;
         self.pal_gate.cancel();
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH);
+        kill_timer(self.hwnd, TIMER_SEARCH_READY);
+        kill_timer(self.hwnd, TIMER_SEARCH_AGAIN);
         self.focus();
     }
 
@@ -484,7 +473,7 @@ impl App {
     /// 폴더가 바뀌거나 파일 작업이 끝났다: 같은 검색어로 잠시 뒤 다시 찾는다 (고른 줄은 경로로 이어 간다)
     pub(super) fn pal_requery(&mut self) {
         if self.pal_shown() && !edit_text(self.search_edit).trim().is_empty() {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN, 700, None) };
+            set_timer(self.hwnd, TIMER_SEARCH_AGAIN, 700);
         }
     }
 
@@ -499,7 +488,7 @@ impl App {
     pub(super) fn pal_query_changed(&mut self) {
         if self.pal_shown() {
             self.pal_gate.edited();
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH, 40, None) };
+            set_timer(self.hwnd, TIMER_SEARCH, 40);
             self.invalidate();
         }
     }
@@ -530,9 +519,7 @@ impl App {
     }
 
     pub(super) fn pal_run_query(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH);
         let q = edit_text(self.search_edit);
         self.pal_seq += 1;
         // "현재 폴더" 범위: 지금 칸의 폴더 아래만 (내 PC처럼 폴더가 없으면 전체)
@@ -555,7 +542,7 @@ impl App {
         spawn_search(self.hwnd, self.pal_seq, Some(q), scope, self.folders.clone());
         // 넣은 폴더를 아직 훑는 중이면, 다 훑을 때까지 잠깐마다 다시 찾아 결과를 채운다
         if self.folders.list().iter().any(|(_, s)| *s == crate::folders::State::Scanning) {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH, 300, None) };
+            set_timer(self.hwnd, TIMER_SEARCH, 300);
         }
         self.invalidate();
     }
@@ -639,13 +626,11 @@ impl App {
 
     /// 서비스가 준비 중이면 잠시 뒤 준비됐는지 다시 묻는다
     fn pal_poll_ready(&mut self) {
-        unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH_READY, 1000, None) };
+        set_timer(self.hwnd, TIMER_SEARCH_READY, 1000);
     }
 
     pub(super) fn pal_ready_timer(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH_READY);
         if self.pal_shown() {
             spawn_search(self.hwnd, self.pal_seq, None, None, self.folders.clone());
         }
@@ -952,7 +937,7 @@ impl App {
         let stale = !self.pal_current() && !self.pal_results.is_empty();
         let stale_wait = self.pal_gate.typed.filter(|_| stale).map(|t| 150u128.saturating_sub(t.elapsed().as_millis())).filter(|ms| *ms > 0);
         if let Some(ms) = stale_wait {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_REDRAW, ms as u32, None) };
+            set_timer(self.hwnd, TIMER_REDRAW, ms as u32);
         }
         let dim = stale && stale_wait.is_none();
         if crate::diag::enabled() && matches!(status, PalStatus::Done { .. }) {
@@ -1178,14 +1163,13 @@ pub(super) fn install_service(hwnd: HWND) {
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)
 fn spawn_pal_meta(hwnd: HWND, round: u64, paths: Vec<String>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, crate::WM_APP_PALMETA, false, move || {
         use std::os::windows::fs::MetadataExt;
         let items = paths.into_iter().map(|p| {
             let m = std::fs::metadata(&p).ok().map(|m| (m.last_write_time(), if m.is_dir() { 0 } else { m.file_size() }));
             (p, m)
         });
-        shell::post_box(owner.get(), crate::WM_APP_PALMETA, Box::new(PalMeta { round, items: items.collect() }));
+        Some(PalMeta { round, items: items.collect() })
     });
 }
 

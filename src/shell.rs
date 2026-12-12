@@ -1078,6 +1078,17 @@ pub fn post_box<T>(hwnd: HWND, msg: u32, payload: Box<T>) {
     }
 }
 
+/// 뒤 스레드에서 f를 돌리고, 결과가 있으면 창 메시지로 넘긴다. com이면 그 스레드에서 COM(STA)을 켠다
+pub fn spawn_post<T: 'static>(hwnd: HWND, msg: u32, com: bool, f: impl FnOnce() -> Option<T> + Send + 'static) {
+    let owner = SendHwnd(hwnd);
+    std::thread::spawn(move || {
+        let _com = com.then(ComInit::sta);
+        if let Some(payload) = f() {
+            post_box(owner.get(), msg, Box::new(payload));
+        }
+    });
+}
+
 /// 휴지통 폴더를 열거해 기록해 둔 항목($Recycle.Bin 안 실제 파일 경로)을 찾고, 그 항목의 "복원" 동사를 실행한다.
 /// 셸이 삭제 직후 알려 주는 항목은 실제 파일이라 "복원"이 없으므로 휴지통 화면의 항목으로 다시 찾아야 한다.
 /// (복원한 휴지통 항목, 휴지통에 없는 항목의 원래 경로)를 돌려준다. 복원하다 실패한 항목은 어느 쪽에도 없다

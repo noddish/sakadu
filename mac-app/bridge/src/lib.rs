@@ -299,6 +299,7 @@ pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, names: *con
     let Some(dir) = l.dir.as_deref() else { return false };
     // SAFETY: 위와 같다
     let names: Vec<String> = unsafe { pairs(names, ptr::null(), n) }.into_iter().map(|(name, _)| name).collect();
+    let _one = tops_lock();
     let mut all = tops::Tops::load();
     match all.change(dir, &names, on, Some(&l.present())) {
         Err(tops::Refused::Full) => tell(Some(tops::full_note()), true),
@@ -2084,11 +2085,20 @@ unsafe fn with_desk(d: *const SakaduDesk, f: impl FnOnce(&mut sakadu::jobs::desk
     out.map_or(ptr::null_mut(), give_outcome)
 }
 
+/// '맨 위에 고정' 파일을 읽어 고치고 쓰는 동안 잡는 자물쇠: 화면 줄의 고정·풀기와 파일 작업 줄의 따라가기가
+/// 겹치면 한쪽이 쓴 것을 다른 쪽이 덮어쓴다 (둘 다 파일 전체를 다시 쓴다)
+static TOPS: Mutex<()> = Mutex::new(());
+
+fn tops_lock() -> std::sync::MutexGuard<'static, ()> {
+    TOPS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 사카두가 옮기거나 이름을 바꾼 항목들을 '맨 위에 고정'이 따라간다 (sakadu::tops::Tops::moved). 고정이 하나도 없으면 파일을 쓰지 않는다
 fn tops_follow(moved: &[(String, String)]) {
     if moved.is_empty() {
         return;
     }
+    let _one = tops_lock();
     let mut tops = sakadu::tops::Tops::load();
     let mut changed = false;
     for (from, to) in moved {
@@ -2251,6 +2261,17 @@ pub unsafe extern "C" fn sakadu_desk_paste(d: *const SakaduDesk, dir: *const c_c
     let how = if move_items { Paste::Move } else { Paste::Copy };
     // SAFETY: 위와 같다
     unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), how))) }
+}
+
+/// 끌어다 놓아 옮기기: n개 항목(전체 경로, 번호. 모르면 0)을 dir로 옮기되, 다른 디스크의 것은 복사만 한다 (원본은 그대로 둔다)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `paths`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_drop(d: *const SakaduDesk, dir: *const c_char, paths: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
+    use sakadu::jobs::desk::Paste;
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), Paste::Drop))) }
 }
 
 /// dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로)

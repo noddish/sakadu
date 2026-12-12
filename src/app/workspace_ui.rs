@@ -180,10 +180,8 @@ impl App {
         self.edit_mode = EditMode::WorkspaceRename;
         // 자리에 먼저 놓고 글자를 넣는다 (좁은 상자에서 통째로 고르면 앞부분이 밀린 채 남는다)
         self.layout_edits();
-        unsafe {
-            let _ = SetWindowTextW(self.rename_edit, &HSTRING::from(name));
-            SendMessageW(self.rename_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
+        set_edit_text(self.rename_edit, &name);
+        set_edit_sel(self.rename_edit, 0, -1);
         self.focus();
         self.invalidate();
     }

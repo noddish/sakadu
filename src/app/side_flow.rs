@@ -145,7 +145,7 @@ impl App {
     pub(super) fn side_flow_step(&mut self, keys: &[String], targets: &[Option<f32>]) -> Vec<Option<f32>> {
         let out = self.side_flow.step(keys, targets, std::time::Instant::now(), motion_on());
         if self.side_flow.moving {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_ANIM, 15, None) };
+            set_timer(self.hwnd, TIMER_ANIM, 15);
         }
         out
     }

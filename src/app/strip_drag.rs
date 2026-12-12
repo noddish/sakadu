@@ -110,7 +110,7 @@ impl App {
         let motion = motion_on() && (drag.is_some() || self.tab_flows[p].moving);
         let shown = self.tab_flows[p].step(&keys, &targets, std::time::Instant::now(), motion);
         if self.tab_flows[p].moving {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_ANIM, 15, None) };
+            set_timer(self.hwnd, TIMER_ANIM, 15);
         }
         let chips = trs
             .iter()
@@ -196,7 +196,7 @@ impl App {
         let motion = motion_on() && (drag.is_some() || self.rail_flow.moving);
         let shown = self.rail_flow.step(&keys, &targets, std::time::Instant::now(), motion);
         if self.rail_flow.moving {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_ANIM, 15, None) };
+            set_timer(self.hwnd, TIMER_ANIM, 15);
         }
         let spaces = geom
             .spaces

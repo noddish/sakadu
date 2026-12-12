@@ -511,9 +511,9 @@ impl Key {
     }
 }
 
-/// 맥에서 도는 동작 (단축키 표와 메뉴 막대, 설정의 단축키에 보인다). 사이드바 목록으로 이동은 맥에 아직 없다
+/// 맥에서 도는 동작 (단축키 표와 메뉴 막대, 설정의 단축키에 보인다). 사이드바 목록으로 이동·맨 위에 고정은 맥에 없다
 pub fn mac_runs(a: Action) -> bool {
-    !matches!(a, Action::Favorites)
+    !matches!(a, Action::Favorites | Action::PinTop)
 }
 
 /// 바꾸지 않는 기본 조작의 키 (App::key가 단축키 표 다음에 받는 것, 편집 메뉴의 실행 복귀). 단축키로 정하지 않는다:
@@ -5370,7 +5370,7 @@ impl App {
             Action::Refresh => self.refresh(p),
             // 설정 창에 단축키와 도움말이 있다
             Action::Settings | Action::Help => self.open_settings = true,
-            Action::Favorites => return false,
+            Action::Favorites | Action::PinTop => return false,
         }
         true
     }

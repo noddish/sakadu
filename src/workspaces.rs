@@ -502,22 +502,23 @@ mod tests {
     /// 고정한 줄의 이름과 순서 (맥 앱의 사이드바)
     #[test]
     fn pins_take_names_and_move() {
+        let os = crate::util::test_path;
         let mut w = Workspace::new("일".into(), blank());
         for p in ["/a/가", "/a/나", "/a/다"] {
-            w.pin(p, true);
+            w.pin(&os(p), true);
         }
         let names = |w: &Workspace| w.pins.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
-        assert!(w.name_pin("/a/나", " 자료\t모음 ") && !w.name_pin("/a/나", "자료 모음") && !w.name_pin("/a/없음", "x"));
+        assert!(w.name_pin(&os("/a/나"), " 자료\t모음 ") && !w.name_pin(&os("/a/나"), "자료 모음") && !w.name_pin(&os("/a/없음"), "x"));
         assert_eq!(names(&w), ["가", "자료 모음", "다"]);
-        assert!(w.name_pin("/a/나", "  ") && !w.name_pin("/a/나", ""), "빈 이름이면 경로의 끝 이름");
+        assert!(w.name_pin(&os("/a/나"), "  ") && !w.name_pin(&os("/a/나"), ""), "빈 이름이면 경로의 끝 이름");
         assert_eq!(names(&w), ["가", "나", "다"]);
         // 틈은 끄는 줄도 센 번호: 제자리(그 줄의 위·아래 틈)와 없는 틈은 그대로
-        assert!(!w.drop_pin("/a/가", 0) && !w.drop_pin("/a/가", 1) && !w.drop_pin("/a/가", 4) && !w.drop_pin("/a/없음", 0));
-        assert!(w.drop_pin("/a/가", 3));
+        assert!(!w.drop_pin(&os("/a/가"), 0) && !w.drop_pin(&os("/a/가"), 1) && !w.drop_pin(&os("/a/가"), 4) && !w.drop_pin(&os("/a/없음"), 0));
+        assert!(w.drop_pin(&os("/a/가"), 3));
         assert_eq!(names(&w), ["나", "다", "가"]);
-        assert!(w.drop_pin("/a/가", 1));
+        assert!(w.drop_pin(&os("/a/가"), 1));
         assert_eq!(names(&w), ["나", "가", "다"]);
-        assert!(w.drop_pin("/a/다", 0));
+        assert!(w.drop_pin(&os("/a/다"), 0));
         assert_eq!(names(&w), ["다", "나", "가"]);
     }
 
@@ -566,7 +567,7 @@ mod tests {
     #[test]
     fn pins_toggle_together() {
         let mut w = Workspace::new("일".into(), state(0, &["/x"], "main", "", None));
-        let items = |v: &[(&str, bool)]| v.iter().map(|(p, d)| (p.to_string(), *d)).collect::<Vec<_>>();
+        let items = |v: &[(&str, bool)]| v.iter().map(|(p, d)| (crate::util::test_path(p), *d)).collect::<Vec<_>>();
         assert_eq!(w.toggle_pins(&[]), None);
         assert_eq!(w.toggle_pins(&items(&[("/x/자료", true)])), Some(true));
         assert_eq!(w.toggle_pins(&items(&[("/x/자료", true), ("/x/견적.pdf", false)])), Some(true));

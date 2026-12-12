@@ -104,7 +104,9 @@ final class PaneViewController: NSViewController {
     /// 이름을 고치는 동안 폴더가 바뀌었다: 끝나면 다시 읽는다
     var reloadAfterRename = false
     /// 다시 읽은 뒤 이름 고치기를 시작할 이름 (새 폴더)
-    var pendingRename: String?
+    /// 다시 읽은 뒤 이름 고치기를 시작할 것 (새 폴더): 만든 탭과 폴더를 함께 둔다.
+    /// 읽는 사이 다른 탭이나 폴더로 가면 버린다 (거기에 같은 이름의 것이 있으면 엉뚱한 것을 고치게 된다)
+    var pendingRename: (tab: PaneTab, dir: String, name: String)?
     /// 파일 작업의 알림
     let toast = ToastView()
     private(set) var tabs: [PaneTab]
@@ -393,6 +395,7 @@ final class PaneViewController: NSViewController {
 
     func selectTab(_ i: Int) {
         guard tabs.indices.contains(i), i != current else { return }
+        pendingRename = nil
         rememberSelection()
         current = i
         refreshChrome()
@@ -466,6 +469,8 @@ final class PaneViewController: NSViewController {
         tabs.insert(t, at: at)
         current = at
         refreshChrome()
+        // 온 탭의 목록과 고른 것을 바로 보인다: 다시 읽는 동안 앞 탭의 줄이 남아 있으면 고른 줄이 온 탭의 다른 항목을 가리킨다
+        showBody()
         loadCurrent()
         focus()
         delegate?.paneDidNavigate(self)
@@ -579,9 +584,33 @@ final class PaneViewController: NSViewController {
                 reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
             } else if i == current {
                 reload()
-            } else if !t.loading {
-                t.listing = nil
+            } else {
+                forget(t)
             }
+        }
+    }
+
+    /// 숨은 탭의 목록을 버린다: 고를 때 다시 읽는다. 읽는 중이던 것도 버린다 (그 결과는 바뀌기 전의 모습일 수 있다)
+    private func forget(_ t: PaneTab) {
+        t.gen += 1
+        t.loading = false
+        t.listing = nil
+    }
+
+    /// 숨김 파일 보기가 바뀌었다: 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
+    func setShowHidden(_ on: Bool) {
+        showHidden = on
+        for (i, t) in tabs.enumerated() where i != current { forget(t) }
+        reload()
+    }
+
+    /// 앱이 다시 앞에 왔다: 다른 앱이 파일의 내용을 고친 것은 폴더 감시에 오지 않으니 (폴더에 생기고 없어지는 것만 온다) 다시 읽는다.
+    /// 지금 탭은 바로 (이름을 고치는 중이면 끝난 뒤에), 숨은 탭은 고를 때
+    func refreshAfterAway() {
+        var seen: [String] = []
+        for t in tabs where !seen.contains(t.path) {
+            seen.append(t.path)
+            folderChanged(t.path)
         }
     }
 
@@ -623,9 +652,9 @@ final class PaneViewController: NSViewController {
         guard t === tab else { return }
         showBody()
         refreshChrome()
-        if let name = pendingRename {
+        if let wait = pendingRename {
             pendingRename = nil
-            beginRename(named: name)
+            if wait.tab === t && t.path == wait.dir { beginRename(named: wait.name) }
         }
     }
 
@@ -898,6 +927,9 @@ final class PaneViewController: NSViewController {
     }
 
     // ── 선택 ──
+
+    /// 확인용: 지금 목록 보기에 놓인 줄 수
+    var debugShownRows: Int { table.numberOfRows }
 
     var selectedRows: [Int] {
         tab.stop.isIcons ? grid.selectedRows : Array(table.selectedRowIndexes)
@@ -1289,7 +1321,8 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
         // 폴더 줄 위가 아니면 줄 사이가 아니라 목록 전체(지금 폴더)에 놓는다
-        let onFolder = dropOperation == .on && (tab.listing.map { row < $0.count && $0[row].isFolder } ?? false)
+        // 목록 전체에 놓을 때 맥은 줄 번호로 -1을 준다: 목록을 읽기 전에 거른다
+        let onFolder = dropOperation == .on && row >= 0 && (tab.listing.map { row < $0.count && $0[row].isFolder } ?? false)
         guard let dest = dropFolder(onRow: onFolder ? row : nil) else { return [] }
         if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
         return self.dropOperation(info, to: dest)
