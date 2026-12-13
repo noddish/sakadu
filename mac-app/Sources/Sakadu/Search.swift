@@ -764,7 +764,8 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         addSubview(help)
         addSubview(foot)
         foot.addSubview(line)
-        // 찾는 곳은 결과 수 옆 머리 줄에 둔다: 맨 아래에 있으면 결과가 어디서 나왔는지 놓치기 쉽다
+        // 찾는 곳은 머리 줄 바로 아래에 한 줄을 따로 준다: 맨 아래에 있으면 결과가 어디서 나왔는지 놓치기 쉽고,
+        // 결과 수 옆에 두면 좁은 사이드바에서 거의 다 잘린다
         addSubview(scopeLabel)
         foot.addSubview(timeLabel)
         foot.addSubview(spinner)
@@ -781,18 +782,19 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spS),
             head.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
             head.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
-            scopeLabel.leadingAnchor.constraint(equalTo: head.trailingAnchor, constant: Tok.spS),
+            scopeLabel.leadingAnchor.constraint(equalTo: head.leadingAnchor),
+            head.trailingAnchor.constraint(lessThanOrEqualTo: filterButton.leadingAnchor, constant: -Tok.spS),
             filterButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
             filterButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -Tok.spXS),
-            scopeLabel.trailingAnchor.constraint(lessThanOrEqualTo: filterButton.leadingAnchor, constant: -Tok.spS),
-            scopeLabel.firstBaselineAnchor.constraint(equalTo: head.firstBaselineAnchor),
+            scopeLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spL),
+            scopeLabel.topAnchor.constraint(equalTo: closeButton.bottomAnchor),
 
-            scroll.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: Tok.spXS),
+            scroll.topAnchor.constraint(equalTo: scopeLabel.bottomAnchor, constant: Tok.spXS),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: foot.topAnchor),
 
-            help.topAnchor.constraint(equalTo: closeButton.bottomAnchor, constant: Tok.spS),
+            help.topAnchor.constraint(equalTo: scopeLabel.bottomAnchor, constant: Tok.spS),
             help.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
             help.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
 
@@ -1000,8 +1002,14 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// 확인용: 보이는 결과 이름들 (--selftest)
     var debugNames: [String] { hits.map(\.name) }
     var debugHead: String { head.stringValue }
-    /// 확인용: 찾는 곳이 머리 줄(결과 수 옆)에 있는지
-    var debugScopeInHead: Bool { layoutSubtreeIfNeeded(); return !scope.isEmpty && abs(scopeLabel.frame.midY - head.frame.midY) < 4 }
+    /// 확인용: 찾는 곳이 머리 줄 바로 아래에 (같은 왼쪽 끝, 겹치지 않게) 있는지
+    var debugScopeUnderHead: Bool {
+        layoutSubtreeIfNeeded()
+        return !scope.isEmpty && abs(scopeLabel.frame.minX - head.frame.minX) <= 4 && !scopeLabel.frame.intersects(head.frame)
+            && abs(scopeLabel.frame.midY - head.frame.midY) < 36 && !scopeLabel.frame.intersects(scroll.frame)
+    }
+    /// 확인용: 찾는 곳 글자가 잘리지 않고 다 보이는지
+    var debugScopeFits: Bool { layoutSubtreeIfNeeded(); return scopeLabel.intrinsicContentSize.width <= scopeLabel.frame.width + 0.5 }
     var debugNote: String? { note }
     func debugPressScope() { scopeLabel.performClick(nil) }
     /// 확인용: 아래 줄의 읽지 못한 폴더 알림 (안 보이면 nil)
