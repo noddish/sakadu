@@ -266,7 +266,7 @@ impl App {
 
     /// 검색 패널 자리 (다른 패널이 잠깐 가려도 같은 자리). 열려 있지 않으면 빈 사각형
     pub(super) fn pal_rect(&self) -> R {
-        if self.pal_shown() { self.side_panel_rect().unwrap_or(R::new(0.0, 0.0, 0.0, 0.0)) } else { R::new(0.0, 0.0, 0.0, 0.0) }
+        if self.pal_shown() { self.side_panel_rect().unwrap_or_default() } else { R::default() }
     }
 
     pub(super) fn pal_list(&self) -> R {
@@ -276,7 +276,7 @@ impl App {
 
     /// 입력 상자 자리: 도구 막대에서 늘어난 검색 입력 칸의 글자 자리
     pub(super) fn pal_input_rect(&self) -> R {
-        search_field_parts(&self.toolbar()).map_or(R::new(0.0, 0.0, 0.0, 0.0), |p| p.1)
+        search_field_parts(&self.toolbar()).map_or(R::default(), |p| p.1)
     }
 
     /// 범위 고르기 판 (패널 폭에 맞춘 두 칸)
@@ -295,7 +295,7 @@ impl App {
 
     /// 검색 닫기: 도구 막대 입력 칸의 오른쪽 끝
     pub(super) fn pal_close_rect(&self) -> R {
-        search_field_parts(&self.toolbar()).map_or(R::new(0.0, 0.0, 0.0, 0.0), |p| p.2)
+        search_field_parts(&self.toolbar()).map_or(R::default(), |p| p.2)
     }
 
     /// 범위 칸에 마우스를 올리면 보여 줄 개수 (전에는 패널 아래에 늘 적혀 있었다)
@@ -313,7 +313,7 @@ impl App {
 
     fn pal_install_button(&self) -> R {
         let list = self.pal_list();
-        let cx = (list.l + list.r) / 2.0;
+        let cx = list.cx();
         R::new(cx - 80.0, list.t + 148.0, cx + 80.0, list.t + 176.0)
     }
 
@@ -1154,11 +1154,7 @@ pub(super) struct PalMeta {
 
 //// 관리자 권한(UAC)으로 같은 실행 파일을 설치 모드로 띄운다 (App 빌림 밖에서)
 pub(super) fn install_service(hwnd: HWND) {
-    if let Ok(me) = std::env::current_exe() {
-        unsafe {
-            windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), w!("--install-service"), PCWSTR::null(), SW_SHOWNORMAL);
-        }
-    }
+    crate::service::run_elevated(hwnd, false);
 }
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)

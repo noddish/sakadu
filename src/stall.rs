@@ -85,7 +85,7 @@ fn record(secs: f32, answered: bool, stage: &str, msg: u32) {
         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
     );
     crate::diag::log(|| format!("stall: {}", line.trim_end()));
-    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sakadu")) else { return };
+    let Some(dir) = sakadu::util::local_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("slow.txt");
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES)

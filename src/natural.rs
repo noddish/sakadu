@@ -22,6 +22,11 @@ pub fn cmp_z(a: &[u16], b: &[u16]) -> Ordering {
     }
 }
 
+/// 문자열끼리 자연 정렬 ("2.주간" < "10.월간"). 탐색기와 같은 순서
+pub fn cmp_str(a: &str, b: &str) -> Ordering {
+    cmp_z(&crate::util::wide(a), &crate::util::wide(b))
+}
+
 #[cfg_attr(windows, allow(dead_code))]
 fn until_nul(w: &[u16]) -> &[u16] {
     &w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]

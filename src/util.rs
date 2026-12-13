@@ -2,6 +2,11 @@
 //! 경로 규칙은 Windows("C:\", "\\서버\공유")를 따른다. 맥·리눅스에서는 "/"로 시작하는 경로를 "/" 구분자로 다루고,
 //! 그 밖의 글자는 Windows 규칙 그대로 둔다 (Windows에서는 이 갈래가 아예 없다)
 
+/// n개를 돌아가며 한 칸 옮긴 자리 (back이면 앞으로). 끝에서 처음으로, 처음에서 끝으로 넘어간다
+pub fn wrap_step(i: usize, n: usize, back: bool) -> usize {
+    if back { (i + n - 1) % n } else { (i + 1) % n }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -149,6 +154,12 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
     #[cfg(not(windows))]
     let base = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library").join("Application Support"));
     base.map(|b| b.join("Sakadu"))
+}
+
+/// 사용자별 캐시·기록을 두는 폴더 %LOCALAPPDATA%\Sakadu (Windows만)
+#[cfg(windows)]
+pub fn local_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sakadu"))
 }
 
 fn config_dir_override() -> &'static std::sync::Mutex<Option<std::path::PathBuf>> {

@@ -290,35 +290,31 @@ fn has_cased_non_ascii(terms: &[Vec<u8>]) -> bool {
 
 impl Query {
     pub fn parse(q: &str) -> Query {
-        let mut terms = Vec::new();
-        let mut path_terms = Vec::new();
-        for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = w.to_lowercase().replace('/', "\\");
-            if w.contains('\\') {
-                path_terms.push(w);
-            } else {
-                terms.push(w.into_bytes());
-            }
-        }
-        let cased = has_cased_non_ascii(&terms);
-        Query { terms, path_terms, posix: false, cased }
+        Self::parse_with(q, false)
     }
 
     /// 맥의 검색어: '/'가 든 낱말이 경로 낱말이다 ('\'는 이름의 글자일 뿐이다).
     /// 한글은 합친 꼴로 바꾼다: 인덱스의 이름도 합쳐 넣는다 (nametree.rs)
     pub fn parse_posix(q: &str) -> Query {
+        Self::parse_with(q, true)
+    }
+
+    /// 낱말을 소문자로 바꿔, 구분자가 든 것은 경로 낱말로 나눈다.
+    /// Windows는 '/'도 '\'로 바꿔 받고, 맥(posix)은 한글을 합친 꼴로 바꾼다
+    fn parse_with(q: &str, posix: bool) -> Query {
+        let sep = if posix { '/' } else { '\\' };
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
         for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = crate::hangul::compose(&w.to_lowercase()).into_owned();
-            if w.contains('/') {
+            let w = if posix { crate::hangul::fold(w) } else { w.to_lowercase().replace('/', "\\") };
+            if w.contains(sep) {
                 path_terms.push(w);
             } else {
                 terms.push(w.into_bytes());
             }
         }
         let cased = has_cased_non_ascii(&terms);
-        Query { terms, path_terms, posix: true, cased }
+        Query { terms, path_terms, posix, cased }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -623,7 +619,7 @@ pub mod volume_io {
     use super::*;
     use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GENERIC_READ};
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives,
         OPEN_EXISTING,
     };
     use windows::Win32::System::IO::DeviceIoControl;
@@ -632,7 +628,7 @@ pub mod volume_io {
     const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
     const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
-    const DRIVE_FIXED: u32 = 3;
+    use crate::win::DRIVE_FIXED;
 
     #[repr(C)]
     struct MftEnumDataV0 {
@@ -677,8 +673,7 @@ pub mod volume_io {
                 if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
                     return false;
                 }
-                let mut fs = [0u16; 32];
-                unsafe { GetVolumeInformationW(&root, None, None, None, None, Some(&mut fs)) }.is_ok() && crate::util::from_wide(&fs) == "NTFS"
+                crate::win::fs_name(&root).is_some_and(|fs| fs == "NTFS")
             })
             .collect()
     }

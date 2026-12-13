@@ -195,6 +195,16 @@ impl Preview {
         }
     }
 
+    /// 처음부터 다시 읽는다: 늦게 온 앞선 결과를 버리고(seq) 내용·스크롤·배치를 비운다
+    fn restart(&mut self) {
+        self.seq = next_seq();
+        self.since = std::time::Instant::now();
+        self.content = Content::Waiting;
+        self.scroll = 0.0;
+        self.layout = None;
+        self.dims = None;
+    }
+
     /// 그림을 읽는 파일(바로 가기면 가리키는 파일)의 수정 시각
     fn content_modified(&self, t: &Target) -> u64 {
         if self.source.is_some() { self.source_modified } else { t.modified }
@@ -580,9 +590,7 @@ impl App {
         } else {
             self.preview = Some(Preview::new());
         }
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.layout_edits();
         self.invalidate();
     }
@@ -647,13 +655,8 @@ impl App {
         if same {
             return false;
         }
-        pv.seq = next_seq();
-        pv.since = std::time::Instant::now();
         pv.target = target;
-        pv.content = Content::Waiting;
-        pv.scroll = 0.0;
-        pv.layout = None;
-        pv.dims = None;
+        pv.restart();
         if pv.target.is_some() {
             set_timer(hwnd, timer_of(s), 120);
         } else {
@@ -917,12 +920,7 @@ impl App {
         };
         pv.target = Some(Target { path: path.to_string(), name, kind, size: 0, modified: 0, type_name, icon });
         pv.pin = Some(Pin { id, round: next_seq(), busy: false, again: false });
-        pv.seq = next_seq();
-        pv.since = std::time::Instant::now();
-        pv.content = Content::Waiting;
-        pv.scroll = 0.0;
-        pv.layout = None;
-        pv.dims = None;
+        pv.restart();
         if drive {
             set_timer(self.hwnd, TIMER_PREVIEW, 120);
         } else {
@@ -1002,12 +1000,7 @@ impl App {
     /// 같은 대상을 처음부터 다시 읽는다 (고정한 파일이 옮겨지거나 바뀌었을 때)
     fn preview_reload(&mut self) {
         let Some(pv) = self.preview.as_mut() else { return };
-        pv.seq = next_seq();
-        pv.since = std::time::Instant::now();
-        pv.content = Content::Waiting;
-        pv.scroll = 0.0;
-        pv.layout = None;
-        pv.dims = None;
+        pv.restart();
         set_timer(self.hwnd, TIMER_PREVIEW, 120);
         self.pending.push(Deferred::PreviewSync);
     }
@@ -1198,6 +1191,15 @@ impl App {
 }
 
 /// 미리 보기 내용을 그릴 때 필요한 것 (미리 보기 창과 훑어보기 창이 같이 쓴다)
+/// 읽기 시작한 지 0.3초가 지났으면 true ("불러오는 중…"을 띄울 때). 아직이면 그때 다시 그리게 타이머를 건다
+fn loading_due(since: std::time::Instant, hwnd: HWND) -> bool {
+    let waited = since.elapsed().as_millis();
+    if waited < 300 {
+        set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
+    }
+    waited >= 300
+}
+
 pub(super) struct BodyCtx<'a> {
     pub(super) t: Theme,
     /// 내용 자리 (그 창의 DIP)
@@ -1251,23 +1253,15 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
         Content::Media(p) => {
             media::paint(gfx, p, c, target.icon, &mut image);
             // 네트워크의 큰 파일처럼 여는 데 오래 걸리면 0.3초 뒤에 알린다
-            if !p.state().ready {
-                let waited = pv.since.elapsed().as_millis();
-                if waited >= 300 {
-                    gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
-                } else {
-                    set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
-                }
+            if !p.state().ready && loading_due(pv.since, hwnd) {
+                gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
             }
         }
         Content::Handler(_) if pv.handler_ready => {}
         Content::Handler(_) => {
             // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
-            let waited = pv.since.elapsed().as_millis();
-            if waited >= 300 {
+            if loading_due(pv.since, hwnd) {
                 gfx.text("불러오는 중…", body, Font::Hint, t.faint);
-            } else {
-                set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
             }
         }
         Content::Image | Content::Thumb | Content::Page => {
@@ -1279,14 +1273,11 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             };
             if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
                 let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
-                let waited = pv.since.elapsed().as_millis();
                 if failed {
                     gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
-                } else if waited >= 300 {
-                    gfx.text("불러오는 중…", body, Font::Hint, t.faint);
-                } else {
+                } else if loading_due(pv.since, hwnd) {
                     // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
-                    set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
+                    gfx.text("불러오는 중…", body, Font::Hint, t.faint);
                 }
             }
         }
@@ -1324,8 +1315,8 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             lines.extend(util::parent(&target.path));
             const LINE_H: f32 = 22.0;
             let total = img + 16.0 + LINE_H * lines.len() as f32;
-            let cx = (body.l + body.r) / 2.0;
-            let top = ((body.t + body.b) / 2.0 - total / 2.0).max(body.t);
+            let cx = body.cx();
+            let top = (body.cy() - total / 2.0).max(body.t);
             let ir = R::new(cx - img / 2.0, top, cx + img / 2.0, top + img);
             if !image(gfx, ir, (img * scale).round() as u32, false) {
                 gfx.icon(target.icon, R::new(cx - 16.0, top + img / 2.0 - 16.0, cx + 16.0, top + img / 2.0 + 16.0));
@@ -1337,7 +1328,7 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
         }
         // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
         Content::Info => {
-            let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
+            let (cx, cy) = (body.cx(), body.cy());
             let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
             if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
                 gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
@@ -1366,7 +1357,7 @@ fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, sour
     let px_of = |i: usize| pdf_px(v.pages[i], wpx, share);
     let key_of = |i: usize| pdf_key(source, modified, px_of(i), i);
     let request = |i: usize| Request { key: key_of(i), path: source.to_string(), px: px_of(i), only_thumb: false, page: Some(i as u32) };
-    let paper = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let paper = Color::WHITE;
     let ink = Color { r: 0.45, g: 0.46, b: 0.5, a: 1.0 };
     let mut want = Vec::new();
     let mut seen: Option<(usize, usize)> = None;

@@ -301,7 +301,7 @@ struct Lookup<'a> {
 
 /// 대소문자와 한글 자모 나뉨을 가리지 않는 이름
 fn loose_key(name: &str) -> String {
-    crate::hangul::compose(name).to_lowercase()
+    crate::hangul::fold(name)
 }
 
 impl<'a> Lookup<'a> {
@@ -332,12 +332,12 @@ impl<'a> Lookup<'a> {
 /// 걸러 보기(이 폴더에서 거르기)에 친 글자를 맞춰 볼 꼴로: 소문자, 한글은 합친 꼴.
 /// 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있어 양쪽을 합친 꼴로 맞춰 비교한다 (loose_key와 같은 규칙)
 pub fn filter_needle(typed: &str) -> String {
-    crate::hangul::compose(&typed.to_lowercase()).into_owned()
+    crate::hangul::fold(typed)
 }
 
 /// 이름이 걸러 보기에 맞는지 (needle은 filter_needle이 만든 것. 비어 있으면 모두 맞는다)
 pub fn filter_matches(name: &str, needle: &str) -> bool {
-    needle.is_empty() || crate::hangul::compose(&name.to_lowercase()).contains(needle)
+    needle.is_empty() || crate::hangul::fold(name).contains(needle)
 }
 
 impl Tab {
@@ -771,6 +771,15 @@ pub const DEFAULT_COLS: [f32; 3] = [DATE_AUTO, 180.0, 84.0];
 pub const DATE_AUTO: f32 = 140.0;
 
 impl Pane {
+    /// t번째 탭을 빼서 돌려준다. 지금 탭은 같은 탭을 가리키게 (지금 탭을 뺐으면 그 앞 탭으로) 맞춘다
+    pub fn remove_tab(&mut self, t: usize) -> Tab {
+        let tab = self.tabs.remove(t);
+        if t < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        tab
+    }
+
     pub fn tab(&self) -> &Tab {
         &self.tabs[self.active]
     }

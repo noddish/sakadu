@@ -51,7 +51,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         }
         Deferred::ConfirmOpen { pane, paths } => {
             let text = format!("파일 {}개를 한꺼번에 열까요?", paths.len());
-            if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) } == IDYES {
+            if ask_yes(hwnd, &text) {
                 for path in paths {
                     let dir = util::parent(&path);
                     open_one(hwnd, pane, &path, dir.as_deref(), false);
@@ -145,7 +145,7 @@ pub(super) fn with_menu(f: impl FnOnce()) {
 
 pub(super) fn remove_search_folder(hwnd: HWND, folders: &crate::folders::Folders, root: &str) {
     let text = format!("이 폴더를 검색에서 뺄까요?\n{root}");
-    if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+    if !ask_yes(hwnd, &text) {
         return;
     }
     let msg = match folders.remove(root) {

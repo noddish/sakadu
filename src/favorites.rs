@@ -2,8 +2,8 @@
 //! %APPDATA%\Sakadu\favorites.txt 에 줄마다 "item<TAB>표시 이름<TAB>경로<TAB>dir|file" 또는
 //! "group<TAB>그룹 이름<TAB>open|closed"로 저장한다. 그룹 줄 아래 항목이 그 그룹에 들고, 첫 그룹 앞은 그룹 없음이다.
 
-use crate::util::{self, wide};
-use std::cmp::Ordering;
+use crate::natural::cmp_str as natural;
+use crate::util;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -216,18 +216,9 @@ impl Favorites {
 
     /// 항목을 다른 자리로. to_index는 옮기기 전 기준(같은 섹션 안에서 뒤로 옮기면 하나 당겨진다). 새 위치를 돌려준다
     pub fn move_item(&mut self, from: (Option<usize>, usize), to_group: Option<usize>, to_index: usize) -> Option<(Option<usize>, usize)> {
-        if to_group.is_some_and(|g| g >= self.groups.len()) {
-            return None;
-        }
-        let fav = self.remove_item(from.0, from.1)?;
+        // 같은 구역에서 뒤로 옮기면 빼낸 자리만큼 당겨진다
         let to_index = if from.0 == to_group && to_index > from.1 { to_index - 1 } else { to_index };
-        if let Some(g) = to_group {
-            self.groups[g].collapsed = false;
-        }
-        let section = self.section_mut(to_group)?;
-        let at = to_index.min(section.len());
-        section.insert(at, fav);
-        Some((to_group, at))
+        self.move_item_to(from, to_group, to_index)
     }
 
     /// 항목을 빼낸 뒤 기준 자리(post_index)에 넣는다: 사이드바에서 끄는 줄을 빼고 보이는 빈자리 그대로. 새 위치를 돌려준다
@@ -474,11 +465,6 @@ pub fn parse(text: &str) -> Favorites {
 pub fn default_name(path: &str) -> String {
     let n = util::file_name(path);
     if n.is_empty() { path.to_string() } else { n.to_string() }
-}
-
-/// 탐색기와 같은 자연 정렬 ("2.주간" < "10.월간")
-pub fn natural(a: &str, b: &str) -> Ordering {
-    crate::natural::cmp_z(&wide(a), &wide(b))
 }
 
 #[cfg(test)]

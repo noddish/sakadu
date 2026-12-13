@@ -12,13 +12,13 @@ pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, To
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time, list_dir};
 use crate::pane::*;
 use crate::shell::{self, FileOp, key_down, list_computer};
-use crate::theme::{Color, FOCUS_W, R_CTRL, R_ROW, Theme, alpha, colorref};
+use crate::theme::{Color, R_CTRL, R_ROW, Theme, alpha, colorref};
 use crate::{WM_APP_ICONS, WM_APP_LISTED, WM_APP_NOTIFY, WM_APP_SEARCH, session, util, with_app};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
@@ -645,6 +645,11 @@ fn kill_timer(hwnd: HWND, id: usize) {
     }
 }
 
+/// 예·아니요로 묻는 확인 창. 예를 누르면 true
+fn ask_yes(hwnd: HWND, text: &str) -> bool {
+    (unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) }) == IDYES
+}
+
 fn edit_text(h: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(h).max(0) as usize;
@@ -994,23 +999,7 @@ impl App {
         let (filter_edit, rename_edit, addr_edit, search_edit) =
             unsafe { (create_edit(hwnd, ID_FILTER), create_edit(hwnd, ID_RENAME), create_edit(hwnd, ID_ADDR), create_edit(hwnd, ID_SEARCH)) };
         let cmd_edit = unsafe { create_edit(hwnd, ID_CMD) };
-        let preview_host = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                0,
-                0,
-                Some(hwnd),
-                None,
-                None,
-                None,
-            )
-            .unwrap_or_default()
-        };
+        let preview_host = sakadu::win::create_host(hwnd);
         // 강조 색은 지금 작업 공간의 색을 따른다 (정하지 않았으면 설정의 강조 색)
         let workspaces = crate::workspaces::load();
         let accent = workspaces.current().map(|w| w.color.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| look.accent.clone());
@@ -1301,7 +1290,7 @@ impl App {
 
     /// lParam에 담긴 화면 좌표(휠 메시지 등)를 DIP로
     fn screen_dip_lp(&self, lp: LPARAM) -> (f32, f32) {
-        self.screen_dip(POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 })
+        self.screen_dip(sakadu::win::point_of(lp))
     }
 
     /// 마우스 커서 자리의 DIP. 커서 위치를 읽지 못하면 None

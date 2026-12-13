@@ -97,7 +97,7 @@ fn show_group_menu(hwnd: HWND, g: usize, group: &(String, usize), collapsed: boo
     if cmd == 6 {
         let (name, count) = group;
         let text = format!("‘{name}’ 그룹과 안에 든 즐겨찾기 {count}개를 지울까요?");
-        if unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+        if !ask_yes(hwnd, &text) {
             return;
         }
     }
@@ -336,10 +336,7 @@ impl App {
         let n = self.favs.rows().len();
         self.fav_sel = keep.and_then(|r| self.favs.row_index(r)).unwrap_or(self.fav_sel).min(n.saturating_sub(1));
         self.save_favorites();
-        self.side_clamp_scroll();
-        self.refresh_hover();
-        self.layout_edits();
-        self.invalidate();
+        self.side_rows_moved();
     }
 
     /// 줄이 밀렸으니 마우스 아래 것을 다시 본다 (움직이기 전까지 엉뚱한 줄이 강조되지 않게).
@@ -360,8 +357,13 @@ impl App {
         if let Some(row) = select {
             self.fav_select(row);
         }
-        self.side_clamp_scroll();
         self.save_favorites();
+        self.side_rows_moved();
+    }
+
+    /// 사이드바 줄이 늘거나 줄거나 옮겨진 뒤: 스크롤을 범위 안으로, 마우스 아래 줄·입력 상자 자리를 다시 맞추고 다시 그린다
+    fn side_rows_moved(&mut self) {
+        self.side_clamp_scroll();
         self.refresh_hover();
         self.layout_edits();
         self.invalidate();
@@ -425,10 +427,7 @@ impl App {
     /// 고정한 것이 바뀐 뒤: 작업 공간 파일에 저장하고 줄 자리를 다시 맞춘다
     fn pins_changed(&mut self) {
         self.save_workspaces();
-        self.side_clamp_scroll();
-        self.refresh_hover();
-        self.layout_edits();
-        self.invalidate();
+        self.side_rows_moved();
     }
 
     /// 고정한 것을 연다 (즐겨찾기와 같다: 폴더는 이동, 파일은 실행. new_tab이면 새 탭)
@@ -551,10 +550,8 @@ impl App {
         if self.favs.find(&f.path).is_none() {
             let before = self.favs.clone();
             self.favs.push(None, f);
-            if let Err(e) = favorites::save(&self.favs) {
-                self.favs = before;
-                let p = self.active;
-                return self.flash(p, format!("모든 공간 목록을 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
+            if !self.save_favs_or_restore(self.active, before, "옮기지 않았어요") {
+                return;
             }
         }
         self.unpin(i);
@@ -634,20 +631,15 @@ impl App {
             self.flash(p, "이미 모든 공간에 있어요");
             return;
         };
-        match favorites::save(&self.favs) {
-            Ok(()) => {
-                self.fav_select(row);
-                self.side_clamp_scroll();
-                self.refresh_hover();
-                self.layout_edits();
-                self.flash(p, format!("모든 공간에 {added}개를 넣었어요"));
-            }
-            Err(e) => {
-                self.favs = before;
-                self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
-                self.side_clamp_scroll();
-                self.flash(p, format!("모든 공간 목록을 저장하지 못해 넣지 않았어요: {}", sakadu::errtext::io(&e)));
-            }
+        if self.save_favs_or_restore(p, before, "넣지 않았어요") {
+            self.fav_select(row);
+            self.side_clamp_scroll();
+            self.refresh_hover();
+            self.layout_edits();
+            self.flash(p, format!("모든 공간에 {added}개를 넣었어요"));
+        } else {
+            self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
+            self.side_clamp_scroll();
         }
         self.invalidate();
     }
@@ -670,14 +662,20 @@ impl App {
         let before = self.favs.clone();
         self.favs.remove_item(group, index);
         // 저장하지 못했으면 책갈피 표시도 원래대로 두고 오류만 보인다 (성공 문구로 덮지 않게)
+        if self.save_favs_or_restore(p, before, "바꾸지 않았어요") {
+            self.fav_changed(None);
+            self.flash(p, "모든 공간에서 뺐어요");
+        }
+    }
+
+    /// 즐겨찾기를 저장한다. 저장하지 못하면 before로 되돌리고 p 칸에 "저장하지 못해 {not_done}"를 알린다. 저장했으면 true
+    fn save_favs_or_restore(&mut self, p: usize, before: favorites::Favorites, not_done: &str) -> bool {
         match favorites::save(&self.favs) {
-            Ok(()) => {
-                self.fav_changed(None);
-                self.flash(p, "모든 공간에서 뺐어요");
-            }
+            Ok(()) => true,
             Err(e) => {
                 self.favs = before;
-                self.flash(p, format!("모든 공간 목록을 저장하지 못해 바꾸지 않았어요: {}", sakadu::errtext::io(&e)));
+                self.flash(p, format!("모든 공간 목록을 저장하지 못해 {not_done}: {}", sakadu::errtext::io(&e)));
+                false
             }
         }
     }

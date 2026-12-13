@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import QuickLookThumbnailing
 
 /// 옆 칸 미리 보기 카드 (시안 '미리 보기 카드'): 미리 볼 수 있는 파일 하나를 고르면 다른 칸의 오른쪽 아래에 뜨는 작은 카드.
@@ -29,6 +30,12 @@ final class PreviewCardView: NSView {
     private let expandButton = IconButton(symbol: "arrow.up.left.and.arrow.down.right", tip: "훑어보기", key: "Space", size: CGSize(width: Tok.row, height: Tok.row), pointSize: 12, radius: Tok.row / 2)
     private let closeButton = IconButton(symbol: "xmark", tip: "닫기", key: nil, size: CGSize(width: Tok.row, height: Tok.row), pointSize: 12, radius: Tok.row / 2)
     private let line = HairlineView()
+    /// 동영상·소리의 재생 단추 (그림 자리 가운데). 누르기 전에는 재생하지 않는다 (사용자 결정: 파일을 훑을 때 갑자기 소리가 나지 않게)
+    private let playButton = NSButton(title: "", target: nil, action: nil)
+    /// 재생 중일 때만 있는 맥의 재생 화면 (재생 막대는 맥의 것을 쓴다)
+    private var playerView: AVPlayerView?
+    /// 확인용: 시험은 소리가 나지 않게 0으로 둔다
+    static var testVolume: Float?
     /// 그림을 맡긴 차례: 늦게 온 옛 그림은 버린다
     private var gen = 0
     private(set) var hasImage = false
@@ -68,10 +75,22 @@ final class PreviewCardView: NSView {
         expandButton.action = #selector(expandClicked)
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
+        playButton.isBordered = false
+        playButton.imagePosition = .imageOnly
+        playButton.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "재생")?.withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
+        playButton.contentTintColor = .white
+        playButton.wantsLayer = true
+        playButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        playButton.layer?.cornerRadius = 22
+        playButton.toolTip = "재생"
+        playButton.setAccessibilityLabel("재생")
+        playButton.target = self
+        playButton.action = #selector(playClicked)
+        playButton.isHidden = true
         expandButton.setAccessibilityLabel("훑어보기")
         closeButton.setAccessibilityLabel("카드 닫기")
 
-        for v in [media, text, line, name, detail, expandButton, closeButton] as [NSView] {
+        for v in [media, text, playButton, line, name, detail, expandButton, closeButton] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(v)
         }
@@ -80,6 +99,10 @@ final class PreviewCardView: NSView {
             media.leadingAnchor.constraint(equalTo: box.leadingAnchor),
             media.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             media.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -Self.footH),
+            playButton.centerXAnchor.constraint(equalTo: media.centerXAnchor),
+            playButton.centerYAnchor.constraint(equalTo: media.centerYAnchor),
+            playButton.widthAnchor.constraint(equalToConstant: 44),
+            playButton.heightAnchor.constraint(equalToConstant: 44),
             text.topAnchor.constraint(equalTo: box.topAnchor, constant: Tok.spM),
             text.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: Tok.spL),
             text.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -Tok.spL),
@@ -124,9 +147,9 @@ final class PreviewCardView: NSView {
         }
     }
 
-    // 카드 위를 눌러도 아래 칸으로 가지 않는다. 그림·글 자리를 누르면 크게·작게
+    // 카드 위를 눌러도 아래 칸으로 가지 않는다. 그림·글 자리를 누르면 크게·작게 (재생 중에는 그 자리가 재생 화면의 것이다)
     override func mouseDown(with event: NSEvent) {
-        if media.frame.contains(box.convert(event.locationInWindow, from: nil)) { onResize?() }
+        if playerView == nil, media.frame.contains(box.convert(event.locationInWindow, from: nil)) { onResize?() }
     }
 
     private func nameResize() {
@@ -137,17 +160,47 @@ final class PreviewCardView: NSView {
 
     @objc private func expandClicked() { onExpand?() }
     @objc private func closeClicked() { onClose?() }
+    @objc private func playClicked() { startPlaying() }
+
+    private var playable: Bool { kind == .video || kind == .audio }
+
+    /// 카드 안에서 재생을 시작한다: 그림 자리에 맥의 재생 화면을 올린다
+    func startPlaying() {
+        guard let i = item, playable, playerView == nil else { return }
+        let v = AVPlayerView()
+        v.controlsStyle = .inline
+        v.player = AVPlayer(url: URL(fileURLWithPath: i.path))
+        if let volume = Self.testVolume { v.player?.volume = volume }
+        v.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(v, positioned: .above, relativeTo: playButton)
+        NSLayoutConstraint.activate([
+            v.topAnchor.constraint(equalTo: media.topAnchor), v.bottomAnchor.constraint(equalTo: media.bottomAnchor),
+            v.leadingAnchor.constraint(equalTo: media.leadingAnchor), v.trailingAnchor.constraint(equalTo: media.trailingAnchor),
+        ])
+        playerView = v
+        playButton.isHidden = true
+        v.player?.play()
+    }
+
+    /// 재생을 멈추고 재생 화면을 치운다 (다른 파일을 고르거나 카드가 사라질 때)
+    func stopPlaying() {
+        playerView?.player?.pause()
+        playerView?.removeFromSuperview()
+        playerView = nil
+        playButton.isHidden = !playable
+    }
 
     /// 그 파일을 보인다. 같은 파일을 다시 보이라고 하면 그대로 둔다 (그림을 다시 받지 않는다)
     func show(_ i: FileItem, kind k: CardRule.Kind) {
         if item?.path == i.path, item?.modified == i.modified, item?.size == i.size {
             // 같은 파일인데 카드 크기가 바뀌었으면(크게·작게) 그 크기의 그림을 다시 받는다
-            if k != .text, bounds.size != imageFor { loadImage(i.path, cover: k == .image) }
+            if k != .text, bounds.size != imageFor { loadImage(i.path, cover: k == .image && !large) }
             return
         }
         item = i
         kind = k
         gen += 1
+        stopPlaying()
         hasImage = false
         media.layer?.contents = nil
         text.isHidden = true
@@ -156,7 +209,7 @@ final class PreviewCardView: NSView {
         setAccessibilityLabel("미리 보기 카드, \(i.name)")
         switch k {
         case .text: showText(i.path)
-        case .image, .page: loadImage(i.path, cover: k == .image)
+        case .image, .page, .video, .audio: loadImage(i.path, cover: k == .image && !large)
         }
     }
 
@@ -165,6 +218,7 @@ final class PreviewCardView: NSView {
         item = nil
         kind = nil
         gen += 1
+        stopPlaying()
         hasImage = false
         media.layer?.contents = nil
     }
@@ -187,14 +241,16 @@ final class PreviewCardView: NSView {
         text.isHidden = false
     }
 
-    /// 맥이 만들어 주는 미리 보기 그림을 받는다 (뒷줄에서 만들고, 늦게 온 옛 그림은 버린다). 그림은 자리를 채우고, PDF 쪽은 다 보이게 넣는다
+    /// 맥이 만들어 주는 미리 보기 그림을 받는다 (뒷줄에서 만들고, 늦게 온 옛 그림은 버린다). 그림은 자리를 채우고, PDF 쪽은 다 보이게 넣는다. 크게 볼 때는 그림도 다 보이게 넣는다 (잘리지 않게)
     private func loadImage(_ path: String, cover: Bool) {
         gen += 1
         imageFor = bounds.size
         let my = gen
         let scale = window?.backingScaleFactor ?? 2
         let size = CGSize(width: max(bounds.width, 288), height: max(bounds.height - Self.footH, 184))
-        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size, scale: scale, representationTypes: .thumbnail)
+        // 소리 파일은 앨범 그림이 없으면 종류 아이콘을 받는다 (빈 카드가 되지 않게)
+        let types: QLThumbnailGenerator.Request.RepresentationTypes = kind == .audio ? [.thumbnail, .icon] : .thumbnail
+        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size, scale: scale, representationTypes: types)
         media.layer?.contentsGravity = cover ? .resizeAspectFill : .resizeAspect
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
             let image = rep?.cgImage
@@ -215,6 +271,14 @@ final class PreviewCardView: NSView {
     /// 그림·글 자리를 누른 것처럼
     func debugPressMedia() { onResize?() }
     var debugMediaTip: String? { media.toolTip }
+    var debugPlayShown: Bool { !playButton.isHidden }
+    func debugPressPlay() { playButton.performClick(nil) }
+    var debugHasPlayer: Bool { playerView != nil }
+    /// 재생이 실제로 굴러가는지 (맥이 파일을 읽어 재생을 시작했는지)
+    var debugPlaying: Bool { playerView?.player?.timeControlStatus == .playing }
+    var debugPlayFailed: Bool { playerView?.player?.currentItem?.status == .failed }
+    /// 확인용: 그림이 자리를 채우는지 (넘치는 곳은 잘린다). 아니면 다 보이게 넣는다
+    var debugCovers: Bool { media.layer?.contentsGravity == .resizeAspectFill }
     var debugImageFor: CGSize { imageFor }
 }
 

@@ -429,13 +429,7 @@ impl App {
                 }
                 self.side_track(x, y);
                 if !self.tracking {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: self.hwnd,
-                        dwHoverTime: 0,
-                    };
-                    self.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+                    self.tracking = sakadu::win::track_leave(self.hwnd, TME_LEAVE);
                 }
             }
         }
@@ -469,9 +463,7 @@ impl App {
     }
 
     pub(super) fn after_resize_drag(&mut self) {
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.pal_clamp_scroll();
         self.layout_edits();
         self.invalidate();

@@ -260,7 +260,7 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
 
 /// 보기 방식 그림 (16×16, r 가운데). 아이콘 글꼴에 여섯 가지가 한 벌로 없어서 직접 그린다
 pub fn draw_view_icon(g: &impl Canvas, r: R, view: ViewMode, c: Color) {
-    let (x, y) = ((r.l + r.r) / 2.0 - 8.0, (r.t + r.b) / 2.0 - 8.0);
+    let (x, y) = (r.cx() - 8.0, r.cy() - 8.0);
     let sq = |dx: f32, dy: f32, s: f32| R::new(x + dx, y + dy, x + dx + s, y + dy + s);
     // 가로 선: (dx0, dx1)을 dy 높이에, 두께 1.5
     let line = |dx0: f32, dx1: f32, dy: f32| g.fill_round(R::new(x + dx0, y + dy - 0.75, x + dx1, y + dy + 0.75), 0.75, c);

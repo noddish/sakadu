@@ -42,10 +42,7 @@ pub fn pick_png(owner: HWND) -> Option<String> {
         dlg.SetOptions(dlg.GetOptions().ok()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
         dlg.SetTitle(w!("작업 공간 아이콘 고르기")).ok()?;
         dlg.Show(Some(owner)).ok()?;
-        let p = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const c_void));
-        s
+        display_name(&dlg.GetResult().ok()?, SIGDN_FILESYSPATH)
     }
 }
 
@@ -780,12 +777,19 @@ pub fn is_dir(path: &str) -> bool {
 }
 
 pub fn known_folder(id: &GUID) -> Option<String> {
-    unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const c_void));
-        s
-    }
+    take_pwstr(unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?)
+}
+
+/// COM이 내준 글자(PWSTR)를 String으로 읽고 그 메모리를 돌려준다
+pub fn take_pwstr(p: PWSTR) -> Option<String> {
+    let s = unsafe { p.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(p.0 as *const c_void)) };
+    s
+}
+
+/// 셸 항목의 이름 (kind: 파일 경로, 부모 안에서의 이름 등)
+pub fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+    take_pwstr(unsafe { item.GetDisplayName(kind) }.ok()?)
 }
 
 // ---------- 아이콘·형식 이름 ----------
@@ -1118,11 +1122,7 @@ fn restore_found(owner: HWND, items: &[(String, String)], restored: &mut Vec<Str
                 break;
             }
             let Some(it) = one[0].take() else { break };
-            let path = it.GetDisplayName(SIGDN_FILESYSPATH).ok().and_then(|p| {
-                let s = p.to_string().ok();
-                CoTaskMemFree(Some(p.0 as *const c_void));
-                s
-            });
+            let path = display_name(&it, SIGDN_FILESYSPATH);
             let Some(p) = path.filter(|p| items.iter().any(|(b, _)| util::eq_path(b, p))) else { continue };
             seen.push(p.clone());
             let undelete = it
@@ -1275,10 +1275,7 @@ fn archive_paths(obj: &IDataObject) -> Option<Vec<String>> {
         let n = items.GetCount().ok()?;
         let mut paths = Vec::with_capacity(n as usize);
         for i in 0..n {
-            let raw = items.GetItemAt(i).ok()?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok()?;
-            let path = raw.to_string().ok();
-            CoTaskMemFree(Some(raw.0 as *const c_void));
-            paths.push(path?);
+            paths.push(display_name(&items.GetItemAt(i).ok()?, SIGDN_DESKTOPABSOLUTEPARSING)?);
         }
         (!paths.is_empty() && paths.iter().all(|p| crate::archive::inside(p))).then_some(paths)
     }
@@ -1296,13 +1293,18 @@ pub fn log_exists_later(what: &'static str, paths: Vec<String>) {
     });
 }
 
+/// 붙여넣을 때 복사인지 옮기기인지 알리는 클립보드 형식 ("Preferred DropEffect")
+fn drop_effect_format() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
+}
+
 /// 클립보드의 파일 목록과 "잘라내기"였는지 여부
 pub fn clipboard_files() -> Option<(Vec<String>, bool)> {
     unsafe {
         let obj = OleGetClipboard().ok()?;
         let paths = dropped_paths(&obj)?;
         let mut fmt = hdrop_format();
-        fmt.cfFormat = RegisterClipboardFormatW(w!("Preferred DropEffect")) as u16;
+        fmt.cfFormat = drop_effect_format() as u16;
         let is_move = match obj.GetData(&fmt) {
             Ok(mut m) => {
                 // HGLOBAL로 왔고 4바이트가 있을 때만 읽는다
@@ -1382,7 +1384,7 @@ fn hdrop_bytes(paths: &[String]) -> Vec<u8> {
 
 /// 파일 목록을 복사(cut이면 잘라내기)한 상태로 클립보드에 넣는다. 여러 폴더에 흩어진 파일도 한 번에 붙여넣을 수 있다
 pub fn set_clipboard_files(hwnd: HWND, paths: &[String], cut: bool) -> Result<()> {
-    let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    let effect = drop_effect_format();
     let value = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY };
     set_clipboard(hwnd, vec![(CF_HDROP.0 as u32, hdrop_bytes(paths)), (effect, value.0.to_le_bytes().to_vec())])
 }
@@ -1391,7 +1393,7 @@ pub fn set_clipboard_files(hwnd: HWND, paths: &[String], cut: bool) -> Result<()
 /// 탐색기 메뉴를 만들지 않으므로 셸 확장을 부르지 않아 바로 끝난다. 앱을 닫아도 붙여넣을 수 있게 클립보드에 내용을 넘겨 둔다
 pub fn put_files_on_clipboard(hwnd: HWND, paths: &[String], cut: bool) -> Result<()> {
     let obj: IDataObject = ui_object(hwnd, paths)?;
-    let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
+    let effect = drop_effect_format();
     // 탐색기와 같은 값: 복사는 복사·바로 가기, 잘라내기는 옮기기
     let value = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY | DROPEFFECT_LINK };
     let fmt = FORMATETC { cfFormat: effect as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };

@@ -16,6 +16,8 @@ mod acl;
 mod service;
 mod shell;
 mod stall;
+#[cfg(test)]
+mod testutil;
 mod theme;
 mod thumbs;
 mod tray;
@@ -27,7 +29,7 @@ use sakadu::{diag, favorites, index, keys, listing, pane, session, util, workspa
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -575,11 +577,7 @@ fn take_over(existing: HWND, lock: &mut StartupLock) -> TakeOver {
 
 /// 모니터 작업 영역(작업 표시줄 제외, 픽셀)
 fn work_area(monitor: HMONITOR) -> RECT {
-    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        let _ = GetMonitorInfoW(monitor, &mut mi);
-    }
-    mi.rcWork
+    sakadu::win::work_area(monitor).unwrap_or_default()
 }
 
 /// 처음 열 때의 창: 마우스가 있는 모니터 작업 영역의 가운데.
@@ -628,6 +626,21 @@ pub fn resize_border(hwnd: HWND) -> i32 {
         let dpi = GetDpiForWindow(hwnd).max(96);
         GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
     }
+}
+
+/// 창 위 가장자리(테두리 두께 안)면 크기 조절 판정: 양쪽 끝(테두리 두 배)은 모서리. pt는 클라이언트 좌표, w는 클라이언트 너비(px)
+pub fn top_edge_hit(hwnd: HWND, pt: POINT, w: i32) -> Option<u32> {
+    let edge = resize_border(hwnd);
+    if pt.y >= edge {
+        return None;
+    }
+    Some(if pt.x < edge * 2 {
+        HTTOPLEFT
+    } else if pt.x >= w - edge * 2 {
+        HTTOPRIGHT
+    } else {
+        HTTOP
+    })
 }
 
 fn started_with_position() -> bool {

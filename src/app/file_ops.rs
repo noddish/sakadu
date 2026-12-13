@@ -266,9 +266,7 @@ impl App {
                 }
             }
         }
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.layout_edits();
         self.invalidate();
     }
@@ -333,7 +331,7 @@ impl App {
         let bw = if undo { g.measure(TOAST_UNDO, Font::Normal) + 24.0 } else { 0.0 };
         let extra = if undo { bw + 8.0 } else { 0.0 };
         let tw = g.measure(m, Font::Normal).min((r.w() - 80.0 - extra).max(40.0));
-        let cx = (r.l + r.r) / 2.0;
+        let cx = r.cx();
         let w = tw + 30.0 + extra;
         let pill = R::new(cx - w / 2.0, list.b - 52.0, cx + w / 2.0, list.b - 16.0);
         let btn = undo.then(|| R::new(pill.r - 6.0 - bw, pill.t + 5.0, pill.r - 6.0, pill.b - 5.0));

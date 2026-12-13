@@ -192,6 +192,13 @@ pub fn apca(text: Color, bg: Color) -> f32 {
     if s.abs() < 0.1 { 0.0 } else { (s.abs() - 0.027) * 100.0 }
 }
 
+/// 색 면 위에 올릴 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
+pub fn ink_on(bg: Color) -> Color {
+    let white = Color::WHITE;
+    let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
+    if apca(white, bg) >= apca(black, bg) { white } else { black }
+}
+
 /// 단추판을 창 바탕에서 글자 색 쪽으로 옮기는 양: 밝은 테마(진하게), 어두운 테마(밝게)
 const CONTROL_LIGHT: f32 = 0.085;
 const CONTROL_DARK: f32 = 0.07;

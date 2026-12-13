@@ -25,7 +25,7 @@ const RESCAN_WATCHED: Duration = Duration::from_secs(6 * 3600);
 const RESCAN_UNWATCHED: Duration = Duration::from_secs(30 * 60);
 /// 연결되지 않을 때 다시 시도하는 간격
 const RETRY: Duration = Duration::from_secs(5 * 60);
-const DRIVE_FIXED: u32 = 3;
+use sakadu::win::DRIVE_FIXED;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -164,8 +164,7 @@ pub fn outside_disk_index(path: &str) -> bool {
         if GetDriveTypeW(&root) != DRIVE_FIXED {
             return true;
         }
-        let mut fs = [0u16; 32];
-        GetVolumeInformationW(&root, None, None, None, None, Some(&mut fs)).is_ok() && util::from_wide(&fs) != "NTFS"
+        sakadu::win::fs_name(&root).is_some_and(|fs| fs != "NTFS")
     }
 }
 
@@ -426,10 +425,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("sakadu-folders-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testutil::fresh_dir(&format!("folders-{name}"))
     }
 
     fn wait_for(what: &str, f: impl Fn() -> bool) {

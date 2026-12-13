@@ -598,7 +598,7 @@ pub(super) fn bar(body: R) -> Bar {
     let mute = R::new(strip.r - 4.0 - BTN, top, strip.r - 4.0, bottom);
     let elapsed = R::new(play.r + 8.0, strip.t, play.r + 8.0 + TIME_W, strip.b);
     let total = R::new(mute.l - 8.0 - TIME_W, strip.t, mute.l - 8.0, strip.b);
-    let mid = (strip.t + strip.b) / 2.0;
+    let mid = strip.cy();
     let track = R::new(elapsed.r + 8.0, mid - 2.0, (total.l - 8.0).max(elapsed.r + 8.0), mid + 2.0);
     Bar { stage, strip, play, elapsed, track, total, mute }
 }
@@ -676,7 +676,7 @@ pub(super) fn paint(gfx: &mut Gfx, p: &Player, c: &preview::BodyCtx, icon: i32, 
     } else if st.ready {
         // 소리 파일: 셸의 큰 그림 (앨범 그림, 없으면 종류의 큰 아이콘). 그것도 아직이면 작은 아이콘
         let side = b.stage.w().min(b.stage.h()).min(ART_MAX);
-        let (cx, cy) = ((b.stage.l + b.stage.r) / 2.0, (b.stage.t + b.stage.b) / 2.0);
+        let (cx, cy) = (b.stage.cx(), b.stage.cy());
         let ar = R::new(cx - side / 2.0, cy - side / 2.0, cx + side / 2.0, cy + side / 2.0);
         if side > 0.0 && !image(gfx, ar, (side * scale).round() as u32, false) {
             gfx.icon(icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
@@ -706,7 +706,7 @@ pub(super) fn paint(gfx: &mut Gfx, p: &Player, c: &preview::BodyCtx, icon: i32, 
             let x = tr.l + tr.w() * (now / st.duration).clamp(0.0, 1.0) as f32;
             gfx.fill_round(R::new(tr.l, tr.t, x, tr.b), tr.h() / 2.0, t.accent);
             let k = if hover == Some(MediaHit::Seek) || p.scrub.get().is_some() { 7.0 } else { 5.0 };
-            let mid = (tr.t + tr.b) / 2.0;
+            let mid = tr.cy();
             gfx.fill_round(R::new(x - k, mid - k, x + k, mid + k), k, t.accent);
         }
     }
@@ -736,9 +736,9 @@ mod tests {
             assert!(b.play.r < b.elapsed.l && b.elapsed.r < b.track.l && b.track.r < b.total.l && b.total.r < b.mute.l);
             assert!(b.track.w() > 100.0, "{w}: {:?}", b.track);
             assert!(b.stage.b < b.strip.t && b.strip.b == body.b);
-            assert_eq!(hit(&b, (b.play.l + b.play.r) / 2.0, (b.play.t + b.play.b) / 2.0), Some(MediaHit::Play));
-            assert_eq!(hit(&b, (b.track.l + b.track.r) / 2.0, b.strip.t + 2.0), Some(MediaHit::Seek));
-            assert_eq!(hit(&b, (b.stage.l + b.stage.r) / 2.0, (b.stage.t + b.stage.b) / 2.0), Some(MediaHit::Stage));
+            assert_eq!(hit(&b, b.play.cx(), b.play.cy()), Some(MediaHit::Play));
+            assert_eq!(hit(&b, b.track.cx(), b.strip.t + 2.0), Some(MediaHit::Seek));
+            assert_eq!(hit(&b, b.stage.cx(), b.stage.cy()), Some(MediaHit::Stage));
         }
     }
 
@@ -764,7 +764,7 @@ mod tests {
         // 아주 큰 화면에서도 긴 변은 FRAME_MAX까지
         let (w, h) = frame_px(R::new(0.0, 0.0, 4000.0, 2250.0), 2.0, (7680, 4320));
         assert!(w <= FRAME_MAX && h <= FRAME_MAX && w > h);
-        assert_eq!(frame_px(R::new(0.0, 0.0, 0.0, 0.0), 1.0, (640, 360)), (0, 0));
+        assert_eq!(frame_px(R::default(), 1.0, (640, 360)), (0, 0));
     }
 
     #[test]

@@ -509,11 +509,7 @@ impl App {
                 }
                 match pr.result {
                     Ok((loc, None)) => {
-                        if new_tab {
-                            self.new_tab(p, Some(loc), true);
-                        } else {
-                            self.navigate(p, loc, None);
-                        }
+                        self.open_loc(p, loc, new_tab, true);
                     }
                     Ok((Location::Dir(dir), Some(name))) => {
                         if new_tab {
@@ -529,11 +525,7 @@ impl App {
                     Err(_) if net_text(&pr.shown) => {
                         let path = pr.shown.trim().to_string();
                         let dir = if is_dir == Some(false) { util::parent(&path).unwrap_or(path.clone()) } else { path.clone() };
-                        if new_tab {
-                            self.new_tab(p, Some(Location::Dir(dir)), true);
-                        } else {
-                            self.navigate(p, Location::Dir(dir), None);
-                        }
+                        self.open_loc(p, Location::Dir(dir), new_tab, true);
                     }
                     Err(_) => self.flash(p, format!("즐겨찾기 항목을 찾을 수 없어요: {}", pr.shown)),
                 }

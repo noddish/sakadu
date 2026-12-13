@@ -108,11 +108,7 @@ impl App {
     /// 시작 화면에서 고른 위치로 간다. new_tab이면 새 탭에서(activate: 그 탭으로 옮겨 감), 아니면 이 탭에서
     pub(super) fn start_go(&mut self, p: usize, loc: Location, new_tab: bool, activate: bool) {
         self.start_keys = false;
-        if new_tab {
-            self.new_tab(p, Some(loc), activate);
-        } else {
-            self.navigate(p, loc, None);
-        }
+        self.open_loc(p, loc, new_tab, activate);
     }
 
     /// 마우스를 올려 두면 보여 줄 것: 경로, 드라이브는 남은 용량
