@@ -66,6 +66,9 @@ final class PathBar: NSView {
     let viewButton = IconButton(symbol: "list.bullet", tip: "보기", key: "⌘− ⌘+", size: NSSize(width: 24, height: 20), pointSize: 12, radius: Tok.rRow)
     private let statusLabel = NSTextField(labelWithString: "")
     private var frames: [NSRect] = []
+    /// 좁아서 앞 조각을 뺐을 때 맨 앞에 그리는 … 의 자리 (뺀 것이 없으면 빈 네모)
+    private var ellipsis = NSRect.zero
+    private var ellW: CGFloat { textWidth("…") + gap * 2 }
     private var hover: Int?
 
     override var isFlipped: Bool { true }
@@ -155,6 +158,7 @@ final class PathBar: NSView {
     /// 확인용: 경로 조각들의 자리 (자리가 모자라 뺀 조각은 너비 0)와 조각이 쓸 수 있는 오른쪽 끝
     var debugCrumbFrames: [NSRect] { layoutSubtreeIfNeeded(); return frames }
     var debugCrumbLimit: CGFloat { layoutSubtreeIfNeeded(); return viewButton.frame.minX }
+    var debugEllipsis: NSRect { layoutSubtreeIfNeeded(); return ellipsis }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -200,11 +204,16 @@ final class PathBar: NSView {
         // 아이콘만 남겨도 넘치면 앞 조각부터 뺀다: 개수 글자나 보기 단추 위로 넘어가지 않게 (마지막 조각은 늘 남긴다)
         var first = 0
         while over > 0 && first < widths.count - 1 {
+            // 뺀 것이 있으면 맨 앞에 … 을 그린다: 그 자리도 센다
+            if first == 0 { over += ellW }
             over -= widths[first] + sepW + gap * 2
             first += 1
         }
         if over > 0, !widths.isEmpty { widths[widths.count - 1] = max(minW, widths[widths.count - 1] - over) }
-        var x = Tok.spS
+        ellipsis = first > 0 ? NSRect(x: Tok.spS, y: (bounds.height - Tok.crumbH) / 2, width: ellW - gap * 2, height: Tok.crumbH) : .zero
+        // 앞 조각이 빠졌으면 이름표로 온전한 경로를 알린다
+        toolTip = first > 0 && !filtering && !addressing ? crumbs.last.map { Fmt.displayPath($0.path) } : nil
+        var x = Tok.spS + (first > 0 ? ellW : 0)
         frames = widths.enumerated().map { k, w in
             if k < first { return .zero }
             let r = NSRect(x: x, y: (bounds.height - Tok.crumbH) / 2, width: w, height: Tok.crumbH)
@@ -219,6 +228,10 @@ final class PathBar: NSView {
         Pal.sep.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: 1).fill()
         if filtering || addressing { return }
+        if ellipsis.width > 0 {
+            let er = NSRect(x: ellipsis.minX, y: ellipsis.midY - TypeStyle.small.line / 2, width: ellipsis.width, height: TypeStyle.small.line)
+            ("…" as NSString).draw(with: er, options: [.usesLineFragmentOrigin], attributes: TypeStyle.small.attrs(Pal.dim))
+        }
         for (k, c) in crumbs.enumerated() where k < frames.count && frames[k].width > 0 {
             let r = frames[k]
             // 놓을 조각: 목록의 놓을 줄과 같은 선택 색
