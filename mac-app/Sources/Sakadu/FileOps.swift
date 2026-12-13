@@ -637,8 +637,11 @@ extension PaneViewController {
                   let label = cell.textField else { return }
             let r = label.convert(label.bounds, to: table)
             let cellR = cell.convert(cell.bounds, to: table)
-            host = table
-            frame = NSRect(x: r.minX - 3, y: cellR.midY - (TypeStyle.body.line + 4) / 2, width: cellR.maxX - r.minX - Tok.spXS, height: TypeStyle.body.line + 4)
+            let inTable = NSRect(x: r.minX - 3, y: cellR.midY - (TypeStyle.body.line + 4) / 2, width: cellR.maxX - r.minX - Tok.spXS, height: TypeStyle.body.line + 4)
+            // 따라오는 고정한 줄이면 띠에 띄운다 (목록의 그 줄은 띠 밑에 가려 있을 수 있다. 고치는 동안 띠는 늘 보인다)
+            let banded = row < table.frozenRows
+            host = banded ? pinBand : table
+            frame = banded ? pinBand.fromTable(inTable) : inTable
             style = .body
             center = false
         }
@@ -647,6 +650,8 @@ extension PaneViewController {
             self?.renameEnded(ed, name)
         }
         renaming = editor
+        // 띠에 띄웠으면 띠가 먼저 보여야 칸이 키보드를 받는다
+        placePinBand()
         editor.begin()
         // 이름을 고치는 동안 미리 보기 카드를 숨긴다
         delegate?.paneDidSelect(self)
@@ -659,6 +664,7 @@ extension PaneViewController {
 
     private func renameEnded(_ ed: RenameEditor, _ name: String?) {
         if renaming === ed { renaming = nil }
+        placePinBand()
         delegate?.paneDidSelect(self)
         // 칸에 키보드를 돌려준다 (다른 곳을 눌러 끝났으면 그대로 둔다)
         if view.window?.firstResponder == nil || view.window?.firstResponder === view.window { focus() }

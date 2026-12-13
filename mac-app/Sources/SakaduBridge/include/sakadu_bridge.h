@@ -50,6 +50,8 @@ size_t sakadu_listing_total(const SakaduListing *l);
 // 이름 바꾸기·옮기기와 그 되돌리기는 파일 작업 창구가 알아서 따라간다
 bool sakadu_tops_change(const SakaduListing *l, const char *const *names, size_t n, bool on, char **note, bool *failed);
 void sakadu_listing_retop(SakaduListing *l, uint8_t sort_key, bool sort_desc);
+// 목록 맨 위의 고정한 줄들(높이 band)이 스크롤해도 목록 위에 남을지 (list_h: 목록 높이. 절반을 넘으면 함께 스크롤한다)
+bool sakadu_pin_band_freezes(float band, float list_h);
 // 분류 묶음 (분류를 끄면 0개). 머리글은 묶음을 풀거나 다시 정렬할 때까지 유효. start·len은 항목 배열에서의 자리
 size_t sakadu_listing_section_count(const SakaduListing *l);
 const char *sakadu_listing_section(const SakaduListing *l, size_t i, size_t *start, size_t *len);

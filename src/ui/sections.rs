@@ -21,6 +21,11 @@ pub const GROUP_HEAD_H: f32 = 32.0;
 /// 따라오는 고정 묶음은 목록 높이의 이만큼까지: 넘으면 함께 스크롤한다 (많이 고정하면 나머지를 볼 자리가 없다)
 pub const FREEZE_MAX: f32 = 0.5;
 
+/// 목록 위에서부터 `band`만큼 차지하는 고정 묶음이 따라올지 (`list_h`: 목록 높이). 맥 앱도 이 규칙을 쓴다
+pub fn freezes(band: f32, list_h: f32) -> bool {
+    band <= list_h * FREEZE_MAX
+}
+
 struct Sec {
     start: usize,
     len: usize,
@@ -101,7 +106,7 @@ impl Sectioned {
         };
         s.pins = pinned;
         let bottom = grid.oy + h;
-        if bottom - list.t <= list.h() * FREEZE_MAX {
+        if freezes(bottom - list.t, list.h()) {
             s.band = Some(bottom);
         }
         s
@@ -582,6 +587,10 @@ mod tests {
         let all = Sectioned::with_pins(grid, &[], 9, 3, list());
         assert_eq!(all.frozen_items(), 0..3);
         assert_eq!(all.visible(list(), 0.0, 3), 3..3);
+        // 맥 앱이 쓰는 같은 규칙: 절반까지는 따라오고 넘으면 함께 스크롤한다
+        assert!(freezes(100.0, 200.0));
+        assert!(!freezes(100.5, 200.0));
+        assert!(freezes(0.0, 0.0));
     }
 
     /// 타일·아이콘 보기 (분류 없음): 고정한 항목이 제 줄을 쓰고 나머지는 새 줄에서 시작한다. 그 사이에 선, 위·아래 키는 묶음을 넘는다

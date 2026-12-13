@@ -140,6 +140,11 @@ nonisolated final class Listing: @unchecked Sendable {
         borrow()
     }
 
+    /// 목록 맨 위의 고정한 줄들(높이 band)이 스크롤해도 목록 위에 남을지 (listHeight: 목록 높이. 절반을 넘으면 함께 스크롤한다. Windows와 같은 규칙)
+    static func pinBandFreezes(_ band: CGFloat, listHeight: CGFloat) -> Bool {
+        sakadu_pin_band_freezes(Float(band), Float(listHeight))
+    }
+
     /// 이 폴더에서 names를 맨 위에 고정하거나 푼다 (바로 저장한다). 바뀌었는지, 알릴 말, 하지 못했는지.
     /// 목록은 그대로다: 바뀌었으면 이 폴더를 보이는 목록마다 retop을 부른다
     func setTops(_ names: [String], on: Bool) -> (changed: Bool, note: String?, failed: Bool) {

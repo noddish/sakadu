@@ -272,6 +272,13 @@ pub unsafe extern "C" fn sakadu_listing_retop(l: *mut SakaduListing, sort_key: u
     }
 }
 
+/// 목록 위에서부터 `band`만큼 차지하는 고정한 줄들이 스크롤해도 목록 위에 남을지 (`list_h`: 목록 높이).
+/// 많이 고정해 목록 높이의 절반을 넘으면 함께 스크롤한다 (Windows와 같은 규칙: `ui::sections::freezes`)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_pin_band_freezes(band: f32, list_h: f32) -> bool {
+    sakadu::ui::sections::freezes(band, list_h)
+}
+
 /// 폴더별 '맨 위에 고정'을 바꾼다 (sakadu::tops): 묶음 l이 읽은 폴더에서 names를 고정하거나(on) 풀고 바로 저장한다.
 /// 바뀌었으면 true. `note`가 null이 아니면 알릴 말을 담는다 (없으면 null. sakadu_string_free로 푼다):
 /// 고정했거나 풀었다는 말, 자리가 모자라거나 저장하지 못했다는 말 (그때 `failed`가 true).

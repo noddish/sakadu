@@ -42,9 +42,56 @@ final class FileTableView: NSTableView {
 
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
-        if ok { onFocus?() }
+        if ok {
+            onFocus?()
+            onFocusChange?()
+        }
         return ok
     }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocusChange?() }
+        return ok
+    }
+
+    /// 키보드를 얻거나 잃었다 (선택 줄의 색이 바뀐다: 따라오는 고정 줄도 맞춘다)
+    var onFocusChange: (() -> Void)?
+
+    /// 스크롤해도 목록 위에 남는 고정한 줄 (#122): 앞의 몇 줄이 따라오는지와 그 높이 (머리글 띠까지). 따라오지 않으면 0
+    var frozenRows = 0
+    var frozenHeight: CGFloat = 0
+
+    /// 따라오는 고정한 줄은 늘 보여서 스크롤하지 않는다. 다른 줄은 그 띠에 가려지지 않는 자리로 (Windows와 같다)
+    override func scrollRowToVisible(_ row: Int) {
+        guard frozenHeight > 0, row >= 0, row < numberOfRows else { return super.scrollRowToVisible(row) }
+        if row < frozenRows { return }
+        let r = rect(ofRow: row)
+        if r.minY < visibleTop + frozenHeight {
+            scrollTop(to: r.minY - frozenHeight)
+        } else {
+            super.scrollRowToVisible(row)
+        }
+    }
+
+    private var clip: NSClipView? { enclosingScrollView?.contentView }
+
+    /// 열 머리 아래로 보이는 위 끝 (목록 좌표). 맨 위면 0. 열 머리가 목록 위에 겹쳐 놓이면 그 높이만큼은 보이지 않는 자리라 뺀다
+    var visibleTop: CGFloat {
+        guard let clip else { return visibleRect.minY }
+        return clip.bounds.minY + clip.contentInsets.top
+    }
+
+    /// 목록 좌표 y가 열 머리 바로 아래에 오게 스크롤한다 (끝을 넘지 않게. 가로 자리는 그대로)
+    func scrollTop(to y: CGFloat) {
+        guard let clip, let sv = enclosingScrollView else { return scroll(NSPoint(x: visibleRect.minX, y: max(0, y))) }
+        let want = NSRect(origin: NSPoint(x: clip.bounds.minX, y: y - clip.contentInsets.top), size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(want).origin)
+        sv.reflectScrolledClipView(clip)
+    }
+
+    /// 목록 맨 위로
+    func scrollToTop() { scrollTop(to: 0) }
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -233,7 +280,7 @@ final class FileCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private var text = ""
+    private(set) var text = ""
     private(set) var pinned = false
 
     func set(text: String, image: NSImage? = nil, pinned: Bool = false) {
@@ -258,6 +305,198 @@ final class FileCell: NSTableCellView {
         if role != .name { a[.font] = NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: style.weight) }
         label.attributedStringValue = NSAttributedString(string: text, attributes: a)
         if pinned { pin.image = PinMark.image(selected ? onFill.withAlphaComponent(0.82) : Pal.dim, size: Self.pinSize) }
+    }
+}
+
+/// 스크롤해도 목록 위에 남는 고정한 줄 (#122. Windows와 같다: 엑셀의 틀 고정처럼): 목록을 내려도 맨 위에 고정한 줄이 위에 남고, 나머지 줄은 그 아래로 지나간다.
+/// 맥 목록은 줄을 제자리에만 두어서, 고정한 줄을 같은 모양(FileRowView·FileCell)으로 이 띠에 다시 그린다.
+/// 목록을 내렸을 때만 보인다 (맨 위에서는 목록의 그 줄들이 바로 그 자리에 있다. 고정한 줄의 이름을 고치는 동안은 늘 보인다).
+/// 누르기·끌기·놓기·우클릭은 목록의 그 줄에 한 것과 같다: 고르기는 목록에, 열기·메뉴·놓기는 칸에 맡긴다.
+/// 화면 읽기는 이 띠의 줄을 읽지 않는다 (같은 줄을 목록에서 읽는다)
+final class PinBandView: NSView, NSDraggingSource {
+    override var isFlipped: Bool { true }
+    weak var table: FileTableView?
+    /// 띠의 줄 (목록의 0번 줄부터 차례로). 띠의 위 끝이 목록의 0번 줄 위 끝이다
+    private(set) var rows: [FileRowView] = []
+    /// 그 줄에 붙은 칸들 (rows와 같은 차례)
+    private var cells: [[FileCell]] = []
+    /// 목록이 가로로 밀린 만큼 (띠는 그만큼 왼쪽으로 그린다)
+    private(set) var shiftX: CGFloat = 0
+    var onOpen: (() -> Void)?
+    var onMenu: ((Int?) -> NSMenu?)?
+    var onMiddle: ((Int) -> Void)?
+    /// 끌기 시작할 때 실을 것과 따라다니는 조각 (줄 번호)
+    var dragItem: ((Int) -> NSPasteboardWriting?)?
+    var dragChip: ((Int) -> NSImage?)?
+    /// 그 줄(머리글 띠 위면 nil)에 놓으면: 강조할 줄(폴더 줄일 때)과 놓을 폴더. 칸이 정한다
+    var dropAt: ((Int?) -> (hot: Int?, dest: String?))?
+    /// 놓기의 판단·실행은 칸이 맡는다 (PaneViewController.wireDrops)
+    private(set) lazy var drops = FolderDropZone { [weak self] in self?.refreshSelection() }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 줄들을 바꿔 단다. 이름 고치기 칸처럼 줄이 아닌 것은 그대로 위에 남는다
+    func setRows(_ new: [(row: FileRowView, cells: [FileCell])], shiftX: CGFloat) {
+        rows.forEach { $0.removeFromSuperview() }
+        rows = new.map(\.row)
+        cells = new.map(\.cells)
+        self.shiftX = shiftX
+        for r in rows { addSubview(r, positioned: .below, relativeTo: nil) }
+        refreshSelection()
+        needsDisplay = true
+    }
+
+    /// 목록의 고른 줄과 같은 모양으로 (키보드가 목록에 있으면 강조 색, 아니면 회색). 끌어 온 것을 놓을 폴더 줄도 고른 색으로
+    func refreshSelection() {
+        guard let table else { return }
+        let emphasized = table.window?.isKeyWindow == true && table.window?.firstResponder === table
+        let hot = drops.hot
+        func on(_ i: Int) -> Bool { table.isRowSelected(i) || hot == i }
+        for (i, r) in rows.enumerated() {
+            r.isSelected = on(i)
+            r.isEmphasized = emphasized || hot == i
+            r.isPreviousRowSelected = i > 0 && on(i - 1)
+            r.isNextRowSelected = on(i + 1)
+            for c in cells[i] { c.backgroundStyle = r.interiorBackgroundStyle }
+            r.needsDisplay = true
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self)
+        guard let window else { return }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyChanged), name: name, object: window)
+        }
+    }
+
+    @objc private func keyChanged() { refreshSelection() }
+
+    /// 바탕은 목록과 같은 색, 아래 끝에 가는 선 (지나가는 줄과의 경계)
+    override func draw(_ dirtyRect: NSRect) {
+        // 제 자리만 칠한다: 맥은 하위 뷰를 잘라 그리지 않아 dirtyRect가 띠 밖(탭 줄·목록)까지 올 수 있다
+        (table?.backgroundColor ?? Pal.pane).setFill()
+        bounds.intersection(dirtyRect).fill()
+        Pal.sep.setFill()
+        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+    }
+
+    /// 띠의 그 자리에 놓인 목록의 줄. 머리글 띠 위나 줄이 없는 곳이면 nil (목록과 같다: 빈 곳처럼 다룬다)
+    func row(at point: NSPoint) -> Int? {
+        guard let i = rows.firstIndex(where: { $0.frame.minY <= point.y && point.y < $0.frame.maxY }) else { return nil }
+        return point.y - rows[i].frame.minY < rows[i].band ? nil : i
+    }
+
+    /// 목록 좌표의 자리를 띠 좌표로 (띠의 위 끝이 목록의 0번 줄 위 끝)
+    func fromTable(_ r: NSRect) -> NSRect { r.offsetBy(dx: -shiftX, dy: 0) }
+
+    /// 확인용: 띠의 줄들이 보이는 이름
+    var debugNames: [String] { cells.map { $0.first { $0.role == .name }?.text ?? "" } }
+
+    // ── 누르기: 목록의 그 줄을 누른 것과 같게 ──
+
+    private var pressRow: Int?
+    private var pressAt: NSPoint = .zero
+    /// 고른 것 가운데 하나를 그냥 눌렀다: 끌지 않고 떼면 그것만 고른다 (그 사이에 고른 것 모두를 끌 수 있게. 목록과 같다)
+    private var narrowOnUp = false
+    private var dragged = false
+
+    override func mouseDown(with event: NSEvent) {
+        guard let table else { return }
+        window?.makeFirstResponder(table)
+        let p = convert(event.locationInWindow, from: nil)
+        pressAt = p
+        dragged = false
+        narrowOnUp = false
+        guard let r = row(at: p) else {
+            pressRow = nil
+            table.deselectAll(nil)
+            return
+        }
+        pressRow = r
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods.contains(.command) {
+            if table.isRowSelected(r) { table.deselectRow(r) } else { table.selectRowIndexes([r], byExtendingSelection: true) }
+        } else if mods.contains(.shift), table.selectedRow >= 0 {
+            let a = table.selectedRow
+            table.selectRowIndexes(IndexSet(integersIn: min(a, r)...max(a, r)), byExtendingSelection: true)
+        } else if !table.isRowSelected(r) {
+            table.selectRowIndexes([r], byExtendingSelection: false)
+        } else {
+            narrowOnUp = table.numberOfSelectedRows > 1
+        }
+        if event.clickCount == 2, !mods.contains(.command), !mods.contains(.shift) { onOpen?() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let table, !dragged, pressRow != nil else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        guard hypot(p.x - pressAt.x, p.y - pressAt.y) > 3 else { return }
+        dragged = true
+        var items: [NSDraggingItem] = []
+        for (i, r) in table.selectedRowIndexes.enumerated() {
+            guard let w = dragItem?(r), let chip = dragChip?(r) else { continue }
+            let item = NSDraggingItem(pasteboardWriter: w)
+            item.setDraggingFrame(DragChip.frame(size: chip.size, pointer: p, index: i), contents: chip)
+            items.append(item)
+        }
+        guard !items.isEmpty else { return }
+        beginDraggingSession(with: items, event: event, source: self).draggingFormation = .none
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if narrowOnUp, !dragged, let r = pressRow { table?.selectRowIndexes([r], byExtendingSelection: false) }
+        narrowOnUp = false
+        pressRow = nil
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, let r = row(at: convert(event.locationInWindow, from: nil)) else { return super.otherMouseDown(with: event) }
+        onMiddle?(r)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        if let table { window?.makeFirstResponder(table) }
+        return onMenu?(row(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { [.copy, .move] }
+
+    // ── 놓기: 폴더 줄 위면 그 폴더, 아니면 지금 폴더 (목록과 같다) ──
+
+    private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
+        let at = dropAt?(row(at: convert(info.draggingLocation, from: nil)))
+        return drops.over(paths: FileDrag.paths(info), copyOnly: FileDrag.copyOnly(info), index: at?.hot, dest: at?.dest)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dragOver(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { drops.leave() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { drops.leave() }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let at = dropAt?(row(at: convert(sender.draggingLocation, from: nil)))
+        return drops.drop(paths: FileDrag.paths(sender), copyOnly: FileDrag.copyOnly(sender), dest: at?.dest)
+    }
+
+    /// 확인용: 그 줄(띠 좌표의 자리) 위로 끌고 와 놓은 것처럼
+    func debugDrop(_ paths: [String], at point: NSPoint) -> (hot: Int?, done: Bool) {
+        let at = dropAt?(row(at: point))
+        _ = drops.over(paths: paths, copyOnly: false, index: at?.hot, dest: at?.dest)
+        let hot = drops.hot
+        return (hot, drops.drop(paths: paths, copyOnly: false, dest: at?.dest))
+    }
+
+    // 화면 읽기: 띠의 줄은 목록에서 읽는다. 이름 고치기 칸처럼 줄이 아닌 것만 알린다
+    override func accessibilityChildren() -> [Any]? {
+        subviews.filter { v in !rows.contains { $0 === v } }
     }
 }
 
