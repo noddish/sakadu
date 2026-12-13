@@ -1956,6 +1956,11 @@ extension SelfTest {
         check("경로 막대: 좁으면 앞 조각부터 빼고 마지막 조각은 남김",
               shown.count < 12 && (narrow.debugCrumbFrames.last?.width ?? 0) > 0 && narrow.debugCrumbFrames.first?.width == 0)
         check("경로 막대: 조각이 보기 단추와 개수 글자 위로 넘어가지 않음", shown.allSatisfy { $0.maxX <= narrow.debugCrumbLimit })
+        let ell = narrow.debugEllipsis, firstShown = shown.first ?? .zero
+        check("경로 막대: 앞 조각을 빼면 맨 앞에 … 을 그리고 이름표에 온전한 경로", ell.width > 0 && ell.maxX <= firstShown.minX && narrow.toolTip?.isEmpty == false)
+        let wide = PathBar(frame: NSRect(x: 0, y: 0, width: 900, height: Tok.pathBarH))
+        wide.crumbs = (0..<3).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
+        check("경로 막대: 다 들어가면 … 도 이름표도 없음", wide.debugEllipsis.width == 0 && wide.toolTip == nil)
 
         // 사이드바 줄 위에 놓기: 시험 폴더의 업무 폴더와 파일 하나를 고정한 곳에 둔다 (실제 폴더는 건드리지 않는다)
         let sheet = at("문서/2026 주간보고.xlsx")
@@ -3151,7 +3156,8 @@ extension SelfTest {
         }
 
         await type("보고 2026")
-        check("찾는 곳이 머리 줄에 있음", s.panel.debugScopeInHead)
+        check("찾는 곳이 머리 줄 바로 아래에 있음", s.panel.debugScopeUnderHead)
+        check("찾는 곳 글자가 잘리지 않음", s.panel.debugScopeFits)
         check("읽지 못한 폴더는 맥이 접근을 묻는 것만 아래 줄에 알림", s.index?.denied == [locked] && s.panel.debugDenied == "‘잠김’ 폴더를 읽지 못했어요" && s.panel.debugDeniedFits)
         check("여럿이면 첫 이름과 수", SearchPanel.deniedText(["/a/문서", "/a/사진", "/b"]) == "‘문서’ 등 3곳을 읽지 못했어요" && SearchPanel.deniedText([]).isEmpty)
         s.panel.debugPressDenied()
