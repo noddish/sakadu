@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Quartz
 import ScreenCaptureKit
 
@@ -2709,6 +2710,45 @@ extension SelfTest {
     }
 
     /// 시험에 쓸 작은 그림 (PNG)
+    /// 짧은 소리 파일 (3초의 조용한 소리. 8kHz, 16비트, 한 줄)
+    static func demoWAV() -> Data {
+        let samples = 24000
+        var d = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + samples * 2)); d.append(contentsOf: Array("WAVEfmt ".utf8))
+        u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16)
+        d.append(contentsOf: Array("data".utf8)); u32(UInt32(samples * 2))
+        d.append(Data(count: samples * 2))
+        return d
+    }
+
+    /// 짧은 동영상 파일 (1초, 160×120, 차츰 밝아지는 회색). 맥의 기능으로 만든다
+    static func makeDemoMOV(_ path: String) async -> Bool {
+        try? FileManager.default.removeItem(atPath: path)
+        guard let writer = try? AVAssetWriter(outputURL: URL(fileURLWithPath: path), fileType: .mov) else { return false }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 120,
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { return false }
+        writer.startSession(atSourceTime: .zero)
+        for f in 0..<15 {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 160, 120, kCVPixelFormatType_32BGRA, nil, &made)
+            guard let buffer = made else { return false }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer), Int32(40 + f * 12), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            for _ in 0..<100 where !input.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 10_000_000) }
+            if !adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: 15)) { return false }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        return writer.status == .completed
+    }
+
     static func demoPNG() -> Data {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()
@@ -2809,6 +2849,42 @@ extension SelfTest {
         _ = await until { pick("메모.txt", in: p) }
         await wait(0.3)
         check("카드: 글 파일은 앞부분을 보임", !card.isHidden && card.debugText == "첫 줄\n둘째 줄\n" && !card.hasImage)
+        // 동영상·소리: 맥이 재생하는 형식만 카드로 보인다 (종류 규칙은 맥 쪽에서 더한다)
+        check("카드: 동영상·소리 형식을 알아봄 (맥이 재생하지 못하는 것은 뺌)",
+              CardRule.kind(ext: "MP4") == .video && CardRule.kind(ext: "mov") == .video && CardRule.kind(ext: "mp3") == .audio && CardRule.kind(ext: "wav") == .audio
+                  && CardRule.kind(ext: "mkv") == nil && CardRule.kind(ext: "ogg") == nil)
+        fm.createFile(atPath: (p.tab.path as NSString).appendingPathComponent("소리.wav"), contents: demoWAV())
+        _ = await until { pick("소리.wav", in: p) }
+        await wait(0.3)
+        check("카드: 소리 파일을 고르면 뜸 (글이 아니라 그림 자리로)", !card.isHidden && card.debugName == "소리.wav" && card.kind == .audio && card.debugText == nil)
+        check("썸네일: 동영상·소리는 아이콘 보기에서 종류 아이콘 그대로", p.selectedItems.first.map { !Thumbs.wants($0) } == true)
+        // 재생: 단추를 눌러야 시작한다 (사용자 결정). 시험은 소리가 나지 않게 한다
+        PreviewCardView.testVolume = 0
+        check("카드: 소리 파일에는 재생 단추가 보이고 누르기 전에는 재생하지 않음", card.debugPlayShown && !card.debugHasPlayer)
+        card.debugPressPlay()
+        check("카드: 재생 단추를 누르면 그 자리에서 재생 (단추는 숨음)", card.debugHasPlayer && !card.debugPlayShown)
+        check("카드: 소리가 실제로 재생됨", await until { card.debugPlaying })
+        w.panes.updateCard()
+        check("카드: 같은 파일을 다시 맞춰도 재생이 이어짐", card.debugHasPlayer)
+        _ = await until { pick("메모.txt", in: p) }
+        await wait(0.3)
+        check("카드: 다른 파일을 고르면 재생을 멈추고, 글 파일에는 재생 단추가 없음", !card.debugHasPlayer && !card.debugPlayShown && card.debugText != nil)
+        let made = await makeDemoMOV((p.tab.path as NSString).appendingPathComponent("영상.mov"))
+        check("카드 시험 준비: 짧은 동영상 파일을 만듦", made)
+        if made {
+            _ = await until { pick("영상.mov", in: p) }
+            await wait(0.3)
+            check("카드: 동영상은 재생 단추와 첫 장면 그림", !card.isHidden && card.kind == .video && card.debugPlayShown)
+            check("카드: 동영상의 첫 장면 그림이 그려짐", await until { card.hasImage })
+            card.debugPressPlay()
+            check("카드: 동영상이 실제로 재생됨", await until { card.debugPlaying })
+            card.debugPressMedia()
+            await wait(0.2)
+            card.debugPressClose()
+            await wait(0.2)
+            check("카드: 닫으면 재생도 멈춤", card.isHidden && !card.debugHasPlayer)
+        }
+        PreviewCardView.testVolume = nil
         // UTF-8이 아닌 글: 표식이 있는 UTF-16, 옛 한글(CP949). 이진 파일은 글로 보이지 않는다 (Windows판과 같은 규칙)
         let utf16 = Data([0xFF, 0xFE]) + ("한글 메모".data(using: .utf16LittleEndian) ?? Data())
         check("카드 글: UTF-16(표식)과 옛 한글(CP949)도 읽음", CardText.decode(utf16) == "한글 메모" && CardText.decode(Data([0xC7, 0xD1, 0xB1, 0xDB, 0x0A, 0x61])) == "한글\na"

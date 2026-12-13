@@ -38,6 +38,8 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Quartz"),
                 .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("AVKit"),
+                .linkedFramework("AVFoundation"),
             ] + sdkLink
         ),
     ]
