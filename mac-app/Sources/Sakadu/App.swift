@@ -25,7 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 그림 찍기는 사용자의 테마를 따르지 않는다 (찍는 쪽이 밝게·어둡게를 정한다)
         if !args.contains("--snapshot") { w.applyLook() }
         w.showWindow(nil)
-        NSApp.activate()
+        // 확인용 실행(자체 시험, 그림 찍기)은 앞으로 나오지 않는다: 사용자가 하던 일을 가리지 않게.
+        // 실제 창을 찍는 --real은 Snapshot이 스스로 앞으로 가져온다
+        if !args.contains("--selftest") && !args.contains("--snapshot") { NSApp.activate() }
         Snapshot.runIfAsked(window: w)
         SelfTest.runIfAsked(window: w)
     }
@@ -432,6 +434,7 @@ enum SelfTest {
                       && els.last?.accessibilityLabel() == "새 탭" && els[2].accessibilityValue() as? Int == 1)
             check("손쉬운 사용: 탭 요소를 누르면 그 탭으로", els[0].accessibilityPerformPress() && p.current == 0)
             check("손쉬운 사용: 요소의 자리가 화면 위에 있음", els.allSatisfy { $0.accessibilityFrame().width > 0 })
+            check("손쉬운 사용: 탭·닫기·새 탭 요소가 켜진 것으로 읽힘", els.allSatisfy { $0.isAccessibilityEnabled() })
             p.selectTab(1)
             p.closeTab()
             check("탭 닫기", p.tabs.count == 1)
@@ -1947,6 +1950,20 @@ extension SelfTest {
         p.undoFileOp()
         check("경로 막대에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: lifted) })
 
+        // 좁은 칸의 깊은 경로: 조각이 개수 글자와 보기 단추 위로 넘어가지 않는다 (앞 조각부터 뺀다)
+        let narrow = PathBar(frame: NSRect(x: 0, y: 0, width: 300, height: Tok.pathBarH))
+        narrow.crumbs = (0..<12).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
+        narrow.status = "3개 중 1개 선택 · 152 KB"
+        let shown = narrow.debugCrumbFrames.filter { $0.width > 0 }
+        check("경로 막대: 좁으면 앞 조각부터 빼고 마지막 조각은 남김",
+              shown.count < 12 && (narrow.debugCrumbFrames.last?.width ?? 0) > 0 && narrow.debugCrumbFrames.first?.width == 0)
+        check("경로 막대: 조각이 보기 단추와 개수 글자 위로 넘어가지 않음", shown.allSatisfy { $0.maxX <= narrow.debugCrumbLimit })
+        let ell = narrow.debugEllipsis, firstShown = shown.first ?? .zero
+        check("경로 막대: 앞 조각을 빼면 맨 앞에 … 을 그리고 이름표에 온전한 경로", ell.width > 0 && ell.maxX <= firstShown.minX && narrow.toolTip?.isEmpty == false)
+        let wide = PathBar(frame: NSRect(x: 0, y: 0, width: 900, height: Tok.pathBarH))
+        wide.crumbs = (0..<3).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
+        check("경로 막대: 다 들어가면 … 도 이름표도 없음", wide.debugEllipsis.width == 0 && wide.toolTip == nil)
+
         // 사이드바 줄 위에 놓기: 시험 폴더의 업무 폴더와 파일 하나를 고정한 곳에 둔다 (실제 폴더는 건드리지 않는다)
         let sheet = at("문서/2026 주간보고.xlsx")
         w.debugSetPins([SideItem(name: "업무", path: work, isDir: true), SideItem(name: "주간보고", path: sheet, isDir: false)])
@@ -2328,6 +2345,9 @@ extension SelfTest {
         app.settings.forget()
         app.settings.show { model }
         check("설정의 사이드바: 지금 값을 보임 (길이 없으면 구역도 없음)", model.sideNewTab && model.sideReuseTab && model.side != nil && none.side == nil)
+        await wait(0.3)
+        let settingsH = app.settings.debugWindow?.frame.height ?? 0
+        check("설정 창: 화면의 쓸 수 있는 높이를 넘지 않음 (넘치면 안에서 스크롤)", settingsH > 100 && settingsH <= (NSScreen.main?.visibleFrame.height ?? 0))
         func sessionText() -> String { (try? String(contentsOfFile: configFolder + "/session.txt", encoding: .utf8)) ?? "" }
         model.sideNewTab = false
         check("설정의 사이드바: 끄면 세션 파일에 적힘", !w.store.side(.newTab) && sessionText().contains("sidenewtab=0\nreusetab=1\n"))
@@ -2744,9 +2764,11 @@ extension SelfTest {
             check("카드: 그림 자리를 누르면 칸을 채움 (이름 자리와 가장자리는 남김)", w.panes.cardLarge && abs(card.frame.minX - (body.minX + 224)) < 1 && abs(card.frame.minY - (body.minY + 24)) < 1
                   && abs(card.frame.maxX - (body.maxX - 24)) < 1 && abs(card.frame.maxY - (body.maxY - 24)) < 1 && card.debugMediaTip == "작게 보기")
             check("카드: 커진 크기의 그림을 다시 받음", card.debugImageFor == card.frame.size)
+            check("카드: 크게 보면 그림이 잘리지 않게 다 보임", !card.debugCovers)
             card.debugPressMedia()
             await wait(0.2)
             check("카드: 다시 누르면 작게", !w.panes.cardLarge && abs(card.frame.width - 288) < 1 && card.debugMediaTip == "크게 보기")
+            check("카드: 작게 보면 그림이 자리를 채움", card.debugCovers)
             card.debugPressMedia()
             p.select(rows: [])
             await wait(0.2)
@@ -3136,7 +3158,8 @@ extension SelfTest {
         }
 
         await type("보고 2026")
-        check("찾는 곳이 머리 줄에 있음", s.panel.debugScopeInHead)
+        check("찾는 곳이 머리 줄 바로 아래에 있음", s.panel.debugScopeUnderHead)
+        check("찾는 곳 글자가 잘리지 않음", s.panel.debugScopeFits)
         check("읽지 못한 폴더는 맥이 접근을 묻는 것만 아래 줄에 알림", s.index?.denied == [locked] && s.panel.debugDenied == "‘잠김’ 폴더를 읽지 못했어요" && s.panel.debugDeniedFits)
         check("여럿이면 첫 이름과 수", SearchPanel.deniedText(["/a/문서", "/a/사진", "/b"]) == "‘문서’ 등 3곳을 읽지 못했어요" && SearchPanel.deniedText([]).isEmpty)
         s.panel.debugPressDenied()
@@ -3237,6 +3260,11 @@ extension SelfTest {
         await type("제주")
         for _ in 0..<30 where s.panel.debugMeta(0)?.last?.isEmpty != false { await wait(0.1) }
         check("결과 줄: 폴더는 날짜만 (크기는 비움)", s.panel.debugMeta(0)?.first == "" && s.panel.debugMeta(0)?.last?.isEmpty == false)
+        // 앱 같은 패키지는 색인에서 파일로 오지만 디스크에서는 폴더다: 폴더 자체의 크기를 보이지 않는다
+        let pack = SearchMeta.read(SearchHit(path: NSTemporaryDirectory(), name: "가짜.app", isDir: false))
+        check("결과 줄: 속이 폴더인 것(앱)은 크기를 비움", pack.size == nil && pack.modified != nil)
+        check("사이드바: 기본 즐겨찾기의 그림이 저장한 즐겨찾기와 같음 (하나를 넣어도 바뀌지 않게)",
+              SidebarViewController.defaultFavorites().allSatisfy { $0.symbol == SidebarViewController.symbol(for: $0.path, isDir: true) })
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
         check("결과 줄의 날짜 꼴: 오늘은 시각만, 어제는 '어제'", Fmt.shortDate(noon, now: noon) == "오후 12:00" && Fmt.shortDate(noon.addingTimeInterval(-24 * 3600), now: noon) == "어제"
               && Fmt.shortDate(nil) == "" && Fmt.shortDate(noon.addingTimeInterval(-400 * 24 * 3600), now: noon) == Fmt.date(noon.addingTimeInterval(-400 * 24 * 3600), now: noon))
