@@ -80,7 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "새 폴더", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
         add(file, "이름 바꾸기", #selector(MainWindowController.renameSelection(_:)), "")
         add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
-        add(file, "맨 위에 고정", #selector(MainWindowController.toggleTop(_:)), "", [])
+        // ⌃⌘P: Windows의 Ctrl+P 자리. ⌘P는 맥 관례로 프린트라 비워 두고, 사이드바 고정(⌃⌘T)과 같은 ⌃⌘ 묶음에 둔다
+        add(file, "맨 위에 고정", #selector(MainWindowController.toggleTop(_:)), "p", [.control, .command])
         add(file, "즐겨찾기에 추가", #selector(MainWindowController.addFavorite(_:)), "", [])
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
@@ -2432,6 +2433,22 @@ extension SelfTest {
         let rowMenu = p.contextMenu(row: p.selectedRows.first)?.items.map(\.title) ?? []
         let fileItem = NSApp.mainMenu?.items.first { $0.title == "파일" }?.submenu?.items.first { $0.action == #selector(MainWindowController.toggleTop(_:)) }
         check("맨 위에 고정: 우클릭 메뉴와 파일 메뉴에 있음", rowMenu.contains("맨 위에 고정") && fileItem.map { w.validateMenuItem($0) && $0.title == "맨 위에 고정" } == true)
+        check("맨 위에 고정: 메뉴 막대에 ⌃⌘P", fileItem?.keyEquivalent == "p" && fileItem?.keyEquivalentModifierMask == [.control, .command])
+        // 메뉴 막대 전체에서 같은 키·같은 보조 키를 가진 항목이 둘이면 한쪽은 눌리지 않는다
+        var keys: [String: String] = [:], clash: [String] = []
+        func walk(_ m: NSMenu) {
+            for item in m.items {
+                if let sub = item.submenu { walk(sub) }
+                guard !item.keyEquivalent.isEmpty, !item.isAlternate else { continue }
+                // 대문자 키는 ⇧를 뜻한다 ("T"와 ⇧+"t"는 같은 키)
+                let upper = item.keyEquivalent != item.keyEquivalent.lowercased()
+                let mods = item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]).union(upper ? .shift : [])
+                let k = item.keyEquivalent.lowercased() + "|\(mods.rawValue)"
+                if let other = keys[k] { clash.append("\(other) · \(item.title)") } else { keys[k] = item.title }
+            }
+        }
+        if let bar = NSApp.mainMenu { walk(bar) }
+        check("메뉴 막대 단축키가 서로 겹치지 않음" + (clash.isEmpty ? "" : " (\(clash.joined(separator: ", ")))"), clash.isEmpty)
         w.toggleTop(nil)
         check("맨 위에 고정: 맨 위로 오고 핀 표시, 고른 것은 그대로", names().first == "b.txt" && p.debugPinMarks == ["b.txt"]
                   && p.selectedItems.map(\.name) == ["b.txt"] && p.toast.text == "맨 위에 고정했어요" && fileText().contains("top=b.txt"))
