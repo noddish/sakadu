@@ -2709,6 +2709,19 @@ extension SelfTest {
     }
 
     /// 시험에 쓸 작은 그림 (PNG)
+    /// 아주 짧은 소리 파일 (0.3초의 조용한 소리. 8kHz, 16비트, 한 줄)
+    static func demoWAV() -> Data {
+        let samples = 2400
+        var d = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + samples * 2)); d.append(contentsOf: Array("WAVEfmt ".utf8))
+        u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16)
+        d.append(contentsOf: Array("data".utf8)); u32(UInt32(samples * 2))
+        d.append(Data(count: samples * 2))
+        return d
+    }
+
     static func demoPNG() -> Data {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()
@@ -2809,6 +2822,15 @@ extension SelfTest {
         _ = await until { pick("메모.txt", in: p) }
         await wait(0.3)
         check("카드: 글 파일은 앞부분을 보임", !card.isHidden && card.debugText == "첫 줄\n둘째 줄\n" && !card.hasImage)
+        // 동영상·소리: 맥이 재생하는 형식만 카드로 보인다 (종류 규칙은 맥 쪽에서 더한다)
+        check("카드: 동영상·소리 형식을 알아봄 (맥이 재생하지 못하는 것은 뺌)",
+              CardRule.kind(ext: "MP4") == .video && CardRule.kind(ext: "mov") == .video && CardRule.kind(ext: "mp3") == .audio && CardRule.kind(ext: "wav") == .audio
+                  && CardRule.kind(ext: "mkv") == nil && CardRule.kind(ext: "ogg") == nil)
+        fm.createFile(atPath: (p.tab.path as NSString).appendingPathComponent("소리.wav"), contents: demoWAV())
+        _ = await until { pick("소리.wav", in: p) }
+        await wait(0.3)
+        check("카드: 소리 파일을 고르면 뜸 (글이 아니라 그림 자리로)", !card.isHidden && card.debugName == "소리.wav" && card.kind == .audio && card.debugText == nil)
+        check("썸네일: 동영상·소리는 아이콘 보기에서 종류 아이콘 그대로", p.selectedItems.first.map { !Thumbs.wants($0) } == true)
         // UTF-8이 아닌 글: 표식이 있는 UTF-16, 옛 한글(CP949). 이진 파일은 글로 보이지 않는다 (Windows판과 같은 규칙)
         let utf16 = Data([0xFF, 0xFE]) + ("한글 메모".data(using: .utf16LittleEndian) ?? Data())
         check("카드 글: UTF-16(표식)과 옛 한글(CP949)도 읽음", CardText.decode(utf16) == "한글 메모" && CardText.decode(Data([0xC7, 0xD1, 0xB1, 0xDB, 0x0A, 0x61])) == "한글\na"

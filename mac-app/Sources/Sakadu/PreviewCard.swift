@@ -156,7 +156,7 @@ final class PreviewCardView: NSView {
         setAccessibilityLabel("미리 보기 카드, \(i.name)")
         switch k {
         case .text: showText(i.path)
-        case .image, .page: loadImage(i.path, cover: k == .image && !large)
+        case .image, .page, .video, .audio: loadImage(i.path, cover: k == .image && !large)
         }
     }
 
@@ -194,7 +194,9 @@ final class PreviewCardView: NSView {
         let my = gen
         let scale = window?.backingScaleFactor ?? 2
         let size = CGSize(width: max(bounds.width, 288), height: max(bounds.height - Self.footH, 184))
-        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size, scale: scale, representationTypes: .thumbnail)
+        // 소리 파일은 앨범 그림이 없으면 종류 아이콘을 받는다 (빈 카드가 되지 않게)
+        let types: QLThumbnailGenerator.Request.RepresentationTypes = kind == .audio ? [.thumbnail, .icon] : .thumbnail
+        let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size, scale: scale, representationTypes: types)
         media.layer?.contentsGravity = cover ? .resizeAspectFill : .resizeAspect
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
             let image = rep?.cgImage

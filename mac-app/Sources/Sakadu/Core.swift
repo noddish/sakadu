@@ -592,11 +592,19 @@ nonisolated enum CommandMatch {
 
 /// 미리 보기 카드의 규칙 (Rust: sakadu::ui::preview_card. Windows판과 같다)
 nonisolated enum CardRule {
-    enum Kind { case image, text, page }
+    enum Kind { case image, text, page, video, audio }
 
-    /// 카드로 볼 수 있는 파일인지: 그림·글은 공용 목록, PDF는 맥이 첫 쪽을 그려 줘서 더한다 (시안의 '쪽')
+    /// 맥이 따로 넣는 것 없이 재생하는 동영상·소리 (mkv·webm·avi·wmv·ogg 같은 것은 맥이 재생하지 못해 카드로 보이지 않는다)
+    static let videoExts: Set<String> = ["mp4", "mov", "m4v"]
+    static let audioExts: Set<String> = ["mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "caf"]
+
+    /// 카드로 볼 수 있는 파일인지: 그림·글은 공용 목록, PDF는 맥이 첫 쪽을 그려 줘서 더한다 (시안의 '쪽').
+    /// 동영상·소리도 맥 쪽에서 더한다 (맥이 재생하는 형식만)
     static func kind(ext: String) -> Kind? {
-        if ext.lowercased() == "pdf" { return .page }
+        let e = ext.lowercased()
+        if e == "pdf" { return .page }
+        if videoExts.contains(e) { return .video }
+        if audioExts.contains(e) { return .audio }
         switch sakadu_card_kind(ext) {
         case 1: return .image
         case 2: return .text
