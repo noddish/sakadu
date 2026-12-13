@@ -625,8 +625,11 @@ extension PaneViewController {
             guard let cell = grid.item(at: path) as? IconItem else { return }
             let r = cell.view.convert(cell.nameFrame, to: grid)
             let w = max(r.width, min(cell.view.frame.width + Tok.spL, 220))
-            host = grid
-            frame = NSRect(x: r.midX - w / 2, y: r.minY, width: w, height: TypeStyle.small.line + 6)
+            let inGrid = NSRect(x: r.midX - w / 2, y: r.minY, width: w, height: TypeStyle.small.line + 6)
+            // 따라오는 고정한 아이콘이면 격자 밖(스크롤 뷰)에 띄운다: 스크롤해도 아이콘과 함께 제자리에 있다
+            let banded = grid.isFrozen(row: row)
+            host = banded ? gridHost : grid
+            frame = banded ? grid.convert(inGrid, to: gridHost) : inGrid
             style = .small
             center = true
         } else {

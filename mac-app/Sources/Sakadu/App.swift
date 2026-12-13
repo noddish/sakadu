@@ -301,10 +301,7 @@ enum Snapshot {
                 w.panes.active.toast.hide()
             }
             // --scroll-end: 목록을 끝까지 내린 모습 (고정한 줄이 위에 남는지)
-            if args.contains("--scroll-end") {
-                let t = w.panes.active.table
-                t.scrollRowToVisible(t.numberOfRows - 1)
-            }
+            if args.contains("--scroll-end") { w.panes.active.debugScrollToEnd() }
             // --rename: 첫 줄의 이름 고치기 칸, --note 말: 알림
             if args.contains("--rename") {
                 w.panes.active.selectFirstRows(1)
@@ -592,6 +589,7 @@ enum SelfTest {
             await filterChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
+            await iconPinChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
@@ -2662,6 +2660,130 @@ extension SelfTest {
         pin(["받는 폴더", "f70.txt"])
         _ = await settle()
         check("고정 줄: 다 풀면 띠가 없음", t.frozenRows == 0 && p.pinBand.isHidden && !names().isEmpty)
+        p.go(NSHomeDirectory())
+        _ = await settle()
+    }
+
+    /// 아이콘 보기의 맨 위 고정 (Windows #122와 같다): 분류를 켜지 않았으면 고정한 아이콘이 제 줄을 쓰고 나머지는 새 줄에서.
+    /// 고정한 아이콘(분류를 켰으면 '고정됨' 머리글까지)은 스크롤해도 위에 남고, 목록 높이의 절반을 넘으면 함께 스크롤한다
+    static func iconPinChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let fm = FileManager.default
+        let demo = makeDemoFolder("iconpin")
+        defer { try? fm.removeItem(atPath: demo) }
+        let dir = demo + "/많이"
+        try? fm.createDirectory(atPath: dir + "/" + "받는 폴더".decomposedStringWithCanonicalMapping, withIntermediateDirectories: true)
+        for i in 1...80 { fm.createFile(atPath: dir + String(format: "/f%02d.txt", i), contents: Data("x".utf8)) }
+        let p = w.panes.active
+        let g = p.grid
+        func names() -> [String] { p.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        func settle(_ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        func pin(_ list: [String]) {
+            p.select(rows: IndexSet(list.compactMap { names().firstIndex(of: $0) }))
+            w.toggleTop(nil)
+        }
+        /// 배치가 놓은 자리 (따라오는 동안은 내려 놓은 자리)와 화면의 아이콘 칸이 놓인 자리
+        func frame(_ row: Int) -> NSRect { g.flow.layoutAttributesForItem(at: g.indexPath(row: row))?.frame ?? .zero }
+        func shown(_ row: Int) -> NSRect? { g.item(at: g.indexPath(row: row))?.view.frame }
+        func toEnd() {
+            g.scrollTop(to: g.bounds.height)
+            g.layoutSubtreeIfNeeded()
+        }
+
+        p.go(dir)
+        _ = await settle { names().count == 81 }
+        p.setStop(.iconM)
+        pin(["받는 폴더", "f70.txt"])
+        _ = await settle()
+        g.layoutSubtreeIfNeeded()
+        let pinned0 = frame(0)
+        check("아이콘 고정: 분류가 없으면 고정한 둘이 제 줄을 쓰고 나머지는 새 줄에서",
+              Array(names().prefix(2)) == ["받는 폴더", "f70.txt"] && g.sections.map(\.count) == [2, 79] && !g.heads && p.debugIconGroups.isEmpty
+                  && abs(frame(2).minX - pinned0.minX) < 0.5 && frame(2).minY > frame(1).maxY && p.debugPinMarks == ["받는 폴더", "f70.txt"])
+        check("아이콘 고정: 맨 위에서는 제자리 (바탕 없음)", g.flow.bandHeight > 0 && g.flow.shift == 0 && g.isFrozen(row: 1) && !g.isFrozen(row: 2)
+                  && !g.flow.layoutAttributesForElements(in: g.visibleRect).contains { $0.representedElementCategory == .decorationView })
+
+        toEnd()
+        let top = g.flow.visibleTop, band = g.flow.bandHeight
+        check("아이콘 고정: 끝까지 내리면 고정한 아이콘이 보이는 위 끝에 남고 그 뒤에 바탕",
+              top > 200 && abs(frame(0).minY - (pinned0.minY + top)) < 0.5 && shown(0).map { abs($0.minY - frame(0).minY) < 0.5 } == true
+                  && g.flow.layoutAttributesForElements(in: g.visibleRect).contains { $0.representedElementCategory == .decorationView && abs($0.frame.minY - top) < 0.5 })
+
+        // 띠 위: 고정한 아이콘만 누를 수 있고, 빈 곳 밑으로 지나가는 아이콘은 가려 있다 (셋째 칸은 띠에서 비어 있다)
+        let onPin = NSPoint(x: frame(0).midX, y: frame(0).midY)
+        let empty = NSPoint(x: frame(4).midX, y: top + band / 2)
+        let under = g.flow.layoutAttributesForElements(in: NSRect(x: empty.x - 1, y: empty.y - 1, width: 2, height: 2)).contains { $0.representedElementCategory == .item && $0.indexPath?.section == 1 }
+        check("아이콘 고정: 띠 위에서는 띠의 아이콘만 누를 수 있음", under && g.indexPathForItem(at: onPin) == g.indexPath(row: 0) && g.indexPathForItem(at: empty) == nil)
+        // 화면의 뷰도 띠가 위다: 누른 곳의 뷰가 고정한 아이콘이고, 빈 곳에서는 밑으로 지나가는 아이콘이 걸리지 않는다
+        func hit(_ pt: NSPoint) -> NSView? { g.superview.flatMap { g.hitTest(g.convert(pt, to: $0)) } }
+        let pinView = g.item(at: g.indexPath(row: 0))?.view
+        let underViews = g.visibleItems().filter { g.indexPath(for: $0)?.section == 1 }.map(\.view)
+        check("아이콘 고정: 화면에서도 띠가 위 (고정한 아이콘이 걸리고 빈 곳 밑의 아이콘은 걸리지 않음)",
+              pinView.map { pv in hit(onPin)?.isDescendant(of: pv) == true } == true && hit(empty).map { h in !underViews.contains { h.isDescendant(of: $0) } } == true)
+        check("아이콘 고정: 띠의 폴더 아이콘에 놓을 수 있고 띠의 빈 곳에는 놓지 않음",
+              g.flow.layoutAttributesForDropTarget(at: onPin)?.indexPath == g.indexPath(row: 0) && g.flow.layoutAttributesForDropTarget(at: empty) == nil)
+
+        // 고르기: 따라오는 아이콘으로 가라고 하면 스크롤하지 않고, 다른 아이콘은 띠 아래로 보이게
+        g.scrollToItems(at: [g.indexPath(row: 1)], scrollPosition: .nearestHorizontalEdge)
+        check("아이콘 고정: 따라오는 아이콘으로 가라고 해도 스크롤하지 않음", g.flow.visibleTop == top)
+        g.scrollToItems(at: [g.indexPath(row: 2)], scrollPosition: .nearestHorizontalEdge)
+        g.layoutSubtreeIfNeeded()
+        check("아이콘 고정: 띠에 가린 아이콘으로 가면 띠 아래로", g.flow.visibleTop < top && frame(2).minY >= g.flow.visibleTop + band - 0.5)
+
+        // 방향키: 띠 바로 아래 줄로 올라가면 그 줄이 띠에 가리지 않게
+        toEnd()
+        let cols = (2..<names().count).filter { abs(frame($0).minY - frame(2).minY) < 0.5 }.count
+        let bandBottom = g.flow.visibleTop + band
+        if let r = (2 + cols..<names().count).first(where: { frame($0).minY >= bandBottom && frame($0 - cols).minY < bandBottom }) {
+            w.window?.makeFirstResponder(g)
+            p.select(rows: [r])
+            let up = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0, windowNumber: w.window?.windowNumber ?? 0, context: nil,
+                                      characters: String(UnicodeScalar(NSUpArrowFunctionKey)!), charactersIgnoringModifiers: String(UnicodeScalar(NSUpArrowFunctionKey)!), isARepeat: false, keyCode: 126)!
+            g.keyDown(with: up)
+            g.layoutSubtreeIfNeeded()
+            check("아이콘 고정: ↑로 띠에 가린 줄에 가면 띠 아래로 보이게", p.selectedRows == [r - cols] && frame(r - cols).minY >= g.flow.visibleTop + band - 0.5)
+        } else {
+            check("아이콘 고정: ↑로 띠에 가린 줄에 가면 띠 아래로 보이게 (띠 바로 아래 줄을 찾음)", false)
+        }
+
+        // 이름 고치기: 칸은 격자 밖에 띄워 스크롤해도 아이콘과 함께 제자리
+        toEnd()
+        p.select(rows: [1])
+        p.renameSelection()
+        let field = p.renaming?.field
+        let fieldAt = field.map { $0.convert($0.bounds, to: nil) } ?? .zero
+        let iconAt = g.item(at: g.indexPath(row: 1)).map { $0.view.convert($0.view.bounds, to: nil) } ?? .zero
+        check("아이콘 고정: 따라오는 아이콘의 이름 고치기 칸은 격자 밖, 그 아이콘 아래",
+              p.renaming?.item.name == "f70.txt" && field?.superview === p.gridHost && abs(fieldAt.midX - iconAt.midX) < 1 && fieldAt.minY >= iconAt.minY - 1 && fieldAt.maxY <= iconAt.maxY + 1)
+        p.renaming?.end(nil)
+
+        // 분류를 켜면 '고정됨' 머리글까지 따라온다
+        p.setGroup(.kind)
+        _ = await settle()
+        g.layoutSubtreeIfNeeded()
+        toEnd()
+        let head = g.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: 0)) as? IconGroupHead
+        check("아이콘 고정: 분류를 켜면 '고정됨' 머리글까지 따라옴",
+              g.heads && g.pinCount == 2 && g.flow.bandHeight > band && head?.text == p.debugIconGroups.first?.label && head.map { abs($0.frame.minY - g.flow.visibleTop) < 0.5 } == true)
+        p.setGroup(.none)
+        _ = await settle()
+
+        // 목록 높이의 절반을 넘게 고정하면 따라오지 않는다 (모두 고정하면 한 구역)
+        let rest = names().filter { $0.hasPrefix("f") && $0 != "f70.txt" }
+        pin(rest)
+        _ = await settle()
+        g.layoutSubtreeIfNeeded()
+        check("아이콘 고정: 목록 높이의 절반을 넘게 고정하면 함께 스크롤", g.pinCount == 81 && g.sections.map(\.count) == [81] && g.flow.bandHeight == 0 && !g.isFrozen(row: 0))
+        pin(rest)
+        pin(["받는 폴더", "f70.txt"])
+        _ = await settle()
+        check("아이콘 고정: 다 풀면 한 구역", g.sections.isEmpty && g.pinCount == 0 && g.flow.bandHeight == 0 && p.debugPinMarks.isEmpty)
+        p.setStop(.list)
         p.go(NSHomeDirectory())
         _ = await settle()
     }

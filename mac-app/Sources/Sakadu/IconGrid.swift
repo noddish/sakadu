@@ -13,15 +13,27 @@ final class IconGrid: NSCollectionView {
     var onRename: (() -> Void)?
     var iconSize: CGFloat = 80 { didSet { relayout() } }
 
-    private let flow = NSCollectionViewFlowLayout()
+    let flow = IconFlow()
     private let source = IconGridSource()
     static let itemID = NSUserInterfaceItemIdentifier("icon")
     static let headID = NSUserInterfaceItemIdentifier("group-head")
     static let headHeight: CGFloat = 28
 
-    /// 분류 묶음 (분류를 끄면 비어 있다: 그때는 모든 항목이 한 구역). 묶음마다 구역 하나와 머리글.
-    /// 바꾼 뒤에는 reloadData를 부른다
-    var sections: [ListSection] = []
+    /// 구역들 (비어 있으면 모든 항목이 한 구역). 분류를 켜면 묶음마다 구역 하나와 머리글.
+    /// 분류를 켜지 않고 맨 위에 고정한 것이 있으면 머리글 없는 두 구역: 고정한 항목이 제 줄을 쓰고 나머지는 새 줄에서 (Windows #122와 같다).
+    /// setSections로 바꾸고 reloadData를 부른다
+    private(set) var sections: [ListSection] = []
+    /// 구역마다 머리글이 있는지 (분류 묶음)
+    private(set) var heads = true
+    /// 첫 구역의 항목 수가 맨 위에 고정한 것들이면 그 수 (스크롤해도 위에 남을 수 있다). 아니면 0
+    private(set) var pinCount = 0
+
+    func setSections(_ s: [ListSection], heads: Bool, pinCount: Int) {
+        sections = s
+        self.heads = heads
+        self.pinCount = pinCount
+        flow.pinSection = pinCount > 0
+    }
 
     /// 목록의 줄 번호(항목 번호) ↔ 이 격자의 자리. 밖에서는 줄 번호만 쓴다
     func indexPath(row: Int) -> IndexPath {
@@ -71,6 +83,43 @@ final class IconGrid: NSCollectionView {
     var onOpenTabs: (() -> Void)?
     /// 가운데 단추로 누른 항목 (그 폴더를 새 탭에서 연다)
     var onMiddle: ((Int) -> Void)?
+
+    // ── 따라오는 고정한 항목 (배치는 IconFlow가 한다) ──
+
+    /// 그 자리의 항목. 고정한 항목이 따라오는 동안 그 띠 위에서는 띠의 항목만 (밑으로 지나가는 항목은 가려 있다)
+    override func indexPathForItem(at point: NSPoint) -> IndexPath? {
+        let s = flow.shift
+        guard s > 0.5, point.y < s + flow.bandHeight else { return super.indexPathForItem(at: point) }
+        return (0..<numberOfItems(inSection: 0)).map { IndexPath(item: $0, section: 0) }.first { flow.layoutAttributesForItem(at: $0)?.frame.contains(point) == true }
+    }
+
+    /// 그 줄(항목 번호)이 따라오는 고정한 항목인지
+    func isFrozen(row: Int) -> Bool { flow.bandHeight > 0 && row < pinCount }
+
+    /// 따라오는 고정한 항목은 늘 보여서 스크롤하지 않는다. 다른 항목은 그 띠에 가려지지 않는 자리로 (목록 보기와 같다)
+    override func scrollToItems(at indexPaths: Set<IndexPath>, scrollPosition: NSCollectionView.ScrollPosition) {
+        guard pinCount > 0 else { return super.scrollToItems(at: indexPaths, scrollPosition: scrollPosition) }
+        // 따라올지는 배치를 마쳐야 안다 (방금 다시 채웠을 수 있다)
+        layoutSubtreeIfNeeded()
+        let band = flow.bandHeight
+        guard band > 0 else { return super.scrollToItems(at: indexPaths, scrollPosition: scrollPosition) }
+        let rest = indexPaths.filter { $0.section != 0 }
+        guard !rest.isEmpty else { return }
+        super.scrollToItems(at: rest, scrollPosition: scrollPosition)
+        guard let top = rest.compactMap({ flow.layoutAttributesForItem(at: $0)?.frame.minY }).min() else { return }
+        if top < flow.visibleTop + band { scrollTop(to: top - band - Tok.spS) }
+    }
+
+    /// 격자 좌표 y가 보이는 위 끝에 오게 스크롤한다 (끝을 넘지 않게)
+    func scrollTop(to y: CGFloat) {
+        guard let sv = enclosingScrollView else { return }
+        let clip = sv.contentView
+        let want = NSRect(origin: NSPoint(x: clip.bounds.minX, y: y - clip.contentInsets.top), size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(want).origin)
+        sv.reflectScrolledClipView(clip)
+    }
+
+    func scrollToTop() { scrollTop(to: 0) }
 
     override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2, let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return super.otherMouseDown(with: event) }
@@ -154,14 +203,19 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
     // 분류 머리글: 묶음마다 구역 위에 한 줄. 분류를 끄면 높이 0 (머리글 없음)
 
     func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, referenceSizeForHeaderInSection section: Int) -> NSSize {
-        grid?.sections.isEmpty == false ? NSSize(width: collectionView.bounds.width, height: IconGrid.headHeight) : .zero
+        grid?.sections.isEmpty == false && grid?.heads == true ? NSSize(width: collectionView.bounds.width, height: IconGrid.headHeight) : .zero
     }
 
-    /// 묶음 사이는 좁게: 구역마다 아래를 크게 띄우면 묶음이 흩어져 보인다. 마지막 구역만 아래를 넉넉히
+    /// 묶음 사이는 좁게: 구역마다 아래를 크게 띄우면 묶음이 흩어져 보인다. 마지막 구역만 아래를 넉넉히.
+    /// 머리글 없는 구역(고정한 항목의 줄과 나머지)은 한 구역일 때와 같은 간격으로 이어 붙인다: 줄만 새로 시작한다
     func collectionView(_ collectionView: NSCollectionView, layout collectionViewLayout: NSCollectionViewLayout, insetForSectionAt section: Int) -> NSEdgeInsets {
         let n = grid?.sections.count ?? 0
         guard n > 0 else { return NSEdgeInsets(top: Tok.spL, left: Tok.spL, bottom: Tok.spXL, right: Tok.spL) }
-        return NSEdgeInsets(top: Tok.spXS, left: Tok.spL, bottom: section == n - 1 ? Tok.spXL : Tok.spS, right: Tok.spL)
+        let last = section == n - 1
+        if grid?.heads == false {
+            return NSEdgeInsets(top: section == 0 ? Tok.spL : Tok.spS, left: Tok.spL, bottom: last ? Tok.spXL : 0, right: Tok.spL)
+        }
+        return NSEdgeInsets(top: Tok.spXS, left: Tok.spL, bottom: last ? Tok.spXL : Tok.spS, right: Tok.spL)
     }
 
     func collectionView(_ collectionView: NSCollectionView, viewForSupplementaryElementOfKind kind: NSCollectionView.SupplementaryElementKind, at indexPath: IndexPath) -> NSView {
@@ -231,6 +285,138 @@ final class IconGridSource: NSObject, NSCollectionViewDataSource, NSCollectionVi
 
     func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) {
         grid?.pane?.selectionChanged()
+    }
+}
+
+/// 아이콘 보기의 배치: 맥의 흐름 배치 그대로에, 맨 위에 고정한 항목(첫 구역. 분류를 켰으면 '고정됨' 머리글까지)이
+/// 스크롤해도 위에 남게 한다 (Windows #122와 같다: 목록 높이의 절반을 넘으면 함께 스크롤한다. 공용 규칙 sections::freezes).
+/// 따라오는 동안 첫 구역의 항목·머리글을 보이는 위 끝만큼 내려 놓고 그 뒤에 바탕을 깐다: 다른 항목이 그 밑으로 지나간다.
+/// 항목 자체가 움직이므로 고르기·끌기·이름 고치기는 맥의 것 그대로다
+final class IconFlow: NSCollectionViewFlowLayout {
+    static let bandKind = "pin-band"
+    /// 첫 구역이 맨 위에 고정한 항목들인지 (격자가 정한다)
+    var pinSection = false
+    /// 따라오는 고정 묶음의 높이 (격자 맨 위부터). 따라오지 않으면 0
+    private(set) var bandHeight: CGFloat = 0
+
+    override init() {
+        super.init()
+        register(IconBandBack.self, forDecorationViewOfKind: Self.bandKind)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 보이는 위 끝 (격자 좌표. 맨 위면 0)
+    var visibleTop: CGFloat {
+        guard let clip = collectionView?.enclosingScrollView?.contentView else { return 0 }
+        return max(0, clip.bounds.minY + clip.contentInsets.top)
+    }
+
+    /// 고정한 항목이 지금 내려와 있는 만큼 (따라오지 않거나 맨 위면 0)
+    var shift: CGFloat { bandHeight > 0 ? visibleTop : 0 }
+
+    override func prepare() {
+        super.prepare()
+        bandHeight = measureBand()
+    }
+
+    /// 칸 높이가 바뀌어 따라올지가 달라졌으면 다시 놓는다
+    func recheck() {
+        if measureBand() != bandHeight { invalidateLayout() }
+    }
+
+    /// 첫 구역이 차지하는 높이 (마지막 항목 아래까지), 따라오지 않으면 0
+    private func measureBand() -> CGFloat {
+        guard pinSection, let cv = collectionView, cv.numberOfSections > 0, cv.numberOfItems(inSection: 0) > 0,
+              let clip = cv.enclosingScrollView?.contentView,
+              let last = super.layoutAttributesForItem(at: IndexPath(item: cv.numberOfItems(inSection: 0) - 1, section: 0)) else { return 0 }
+        let h = last.frame.maxY + Tok.spXS
+        return Listing.pinBandFreezes(h, listHeight: clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom) ? h : 0
+    }
+
+    private func shifted(_ a: NSCollectionViewLayoutAttributes) -> NSCollectionViewLayoutAttributes {
+        guard let c = a.copy() as? NSCollectionViewLayoutAttributes else { return a }
+        c.frame.origin.y += shift
+        c.zIndex = 2
+        return c
+    }
+
+    private var band: NSCollectionViewLayoutAttributes? {
+        guard let cv = collectionView, bandHeight > 0 else { return nil }
+        let a = NSCollectionViewLayoutAttributes(forDecorationViewOfKind: Self.bandKind, with: IndexPath(item: 0, section: 0))
+        a.frame = NSRect(x: 0, y: shift, width: cv.bounds.width, height: bandHeight)
+        a.zIndex = 1
+        return a
+    }
+
+    override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {
+        let all = super.layoutAttributesForElements(in: rect)
+        guard bandHeight > 0, let cv = collectionView else { return all }
+        var out = all.filter { $0.indexPath?.section != 0 || $0.representedElementCategory == .decorationView }
+        // 첫 구역은 rect와 상관없이 내려 놓은 자리로 (보이는 위 끝에 붙어 늘 보인다)
+        for i in 0..<cv.numberOfItems(inSection: 0) {
+            if let a = super.layoutAttributesForItem(at: IndexPath(item: i, section: 0)) { out.append(shifted(a)) }
+        }
+        if let h = super.layoutAttributesForSupplementaryView(ofKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: 0)), h.frame.height > 0 {
+            out.append(shifted(h))
+        }
+        // 바탕은 내렸을 때만 (맨 위에서는 밑으로 지나가는 것이 없다)
+        if shift > 0.5, let b = band { out.append(b) }
+        return out
+    }
+
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        guard let a = super.layoutAttributesForItem(at: indexPath) else { return nil }
+        return bandHeight > 0 && indexPath.section == 0 ? shifted(a) : a
+    }
+
+    override func layoutAttributesForSupplementaryView(ofKind elementKind: NSCollectionView.SupplementaryElementKind, at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        guard let a = super.layoutAttributesForSupplementaryView(ofKind: elementKind, at: indexPath) else { return nil }
+        return bandHeight > 0 && indexPath.section == 0 ? shifted(a) : a
+    }
+
+    override func layoutAttributesForDecorationView(ofKind elementKind: NSCollectionView.DecorationElementKind, at indexPath: IndexPath) -> NSCollectionViewLayoutAttributes? {
+        elementKind == Self.bandKind ? band : super.layoutAttributesForDecorationView(ofKind: elementKind, at: indexPath)
+    }
+
+    /// 끌어 놓을 곳: 따라오는 띠 위에서는 띠의 항목만 (밑으로 지나가는 항목에는 놓지 않는다)
+    override func layoutAttributesForDropTarget(at point: NSPoint) -> NSCollectionViewLayoutAttributes? {
+        let s = shift
+        guard s > 0.5, point.y < s + bandHeight, let cv = collectionView else { return super.layoutAttributesForDropTarget(at: point) }
+        return (0..<cv.numberOfItems(inSection: 0)).lazy.compactMap { self.layoutAttributesForItem(at: IndexPath(item: $0, section: 0)) }.first { $0.frame.contains(point) }
+    }
+
+    // 스크롤하면 첫 구역과 바탕만 다시 놓는다 (너비가 바뀌면 맥이 모두 다시 놓는다)
+
+    override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {
+        bandHeight > 0 || super.shouldInvalidateLayout(forBoundsChange: newBounds)
+    }
+
+    override func invalidationContext(forBoundsChange newBounds: NSRect) -> NSCollectionViewLayoutInvalidationContext {
+        let ctx = super.invalidationContext(forBoundsChange: newBounds)
+        guard bandHeight > 0, !super.shouldInvalidateLayout(forBoundsChange: newBounds), let cv = collectionView,
+              let flowCtx = ctx as? NSCollectionViewFlowLayoutInvalidationContext else { return ctx }
+        flowCtx.invalidateFlowLayoutAttributes = false
+        flowCtx.invalidateFlowLayoutDelegateMetrics = false
+        flowCtx.invalidateItems(at: Set((0..<cv.numberOfItems(inSection: 0)).map { IndexPath(item: $0, section: 0) }))
+        flowCtx.invalidateSupplementaryElements(ofKind: NSCollectionView.elementKindSectionHeader, at: [IndexPath(item: 0, section: 0)])
+        flowCtx.invalidateDecorationElements(ofKind: Self.bandKind, at: [IndexPath(item: 0, section: 0)])
+        return flowCtx
+    }
+}
+
+/// 따라오는 고정한 항목 뒤의 바탕: 격자 바탕색, 아래 끝에 구분선 (목록 보기의 띠와 같다)
+final class IconBandBack: NSView, NSCollectionViewElement {
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        var v = superview
+        while v != nil, !(v is NSCollectionView) { v = v?.superview }
+        ((v as? NSCollectionView)?.backgroundColors.first ?? Pal.pane).setFill()
+        bounds.intersection(dirtyRect).fill()
+        Pal.sep.setFill()
+        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
     }
 }
 

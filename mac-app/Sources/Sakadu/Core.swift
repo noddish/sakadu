@@ -158,6 +158,14 @@ nonisolated final class Listing: @unchecked Sendable {
         return (changed, note.map { String(cString: $0) }, failed)
     }
 
+    /// 맨 앞에 모인 고정한 항목 수 (고정한 것은 늘 보이는 목록 맨 앞에 모인다: pane::order)
+    var leadingTops: Int {
+        guard let base else { return 0 }
+        var n = 0
+        while n < count, base[n].flags & SAKADU_ENTRY_TOP != 0 { n += 1 }
+        return n
+    }
+
     func name(at i: Int) -> String {
         guard let base, i >= 0, i < count else { return "" }
         return String(cString: base[i].name)

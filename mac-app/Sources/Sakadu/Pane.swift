@@ -366,8 +366,7 @@ final class PaneViewController: NSViewController {
     /// 목록 보기에서만. 분류를 켰으면 첫 묶음이 바로 고정한 항목들일 때만 (Windows와 같다). 목록 높이의 절반을 넘으면 따라오지 않는다
     private func frozenPins() -> (rows: Int, height: CGFloat) {
         guard tab.stop == .list, tab.error == nil, let l = tab.listing, table.numberOfRows == l.count else { return (0, 0) }
-        var n = 0
-        while n < l.count, l[n].isTop { n += 1 }
+        let n = l.leadingTops
         guard n > 0 else { return (0, 0) }
         if let first = l.sections.first, first.start != 0 || first.count != n { return (0, 0) }
         let h = table.rect(ofRow: n - 1).maxY - table.rect(ofRow: 0).minY
@@ -375,6 +374,28 @@ final class PaneViewController: NSViewController {
         guard Listing.pinBandFreezes(h, listHeight: clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom) else { return (0, 0) }
         return (n, h)
     }
+
+    /// 아이콘 보기의 구역: 분류를 켰으면 묶음마다 (첫 묶음이 바로 고정한 항목들이면 그것이 따라온다).
+    /// 분류를 켜지 않았으면 고정한 항목이 제 줄을 쓰고 나머지는 새 줄에서 (머리글 없는 두 구역. Windows와 같다)
+    private func setGridSections(_ l: Listing?) {
+        let secs = l?.sections ?? [], pins = l?.leadingTops ?? 0, total = l?.count ?? 0
+        if let first = secs.first {
+            grid.setSections(secs, heads: true, pinCount: pins > 0 && first.start == 0 && first.count == pins ? pins : 0)
+        } else if pins > 0 {
+            let rest = total > pins ? [ListSection(start: pins, count: total - pins, label: "")] : []
+            grid.setSections([ListSection(start: 0, count: pins, label: "")] + rest, heads: false, pinCount: pins)
+        } else {
+            grid.setSections([], heads: true, pinCount: 0)
+        }
+    }
+
+    /// 확인용: 목록·아이콘을 끝까지 내린다 (--snapshot --scroll-end)
+    func debugScrollToEnd() {
+        if tab.stop.isIcons { grid.scrollTop(to: grid.bounds.height) } else { table.scrollRowToVisible(table.numberOfRows - 1) }
+    }
+
+    /// 이름 고치기 칸을 따라오는 고정한 아이콘 위에 띄울 곳 (격자 밖: 스크롤해도 제자리)
+    var gridHost: NSView { gridScroll }
 
     /// 고정한 줄을 띠에 다시 그린다 (목록을 다시 채웠을 때, 칸 크기·열 너비·날짜 꼴이 바뀌었을 때)
     func refreshPinBand() {
@@ -449,6 +470,8 @@ final class PaneViewController: NSViewController {
         hideColumns()
         fitColumns()
         refreshPinBand()
+        // 칸 높이가 바뀌면 고정한 아이콘이 따라올지도 바뀔 수 있다
+        if tab.stop.isIcons { grid.flow.recheck() }
     }
 
     /// 간단히 보기는 이름만. 목록 보기는 칸이 좁으면 종류 → 크기 → 날짜 차례로 숨긴다 (이름이 읽히게. 시안: 기본 너비에서 560보다 좁으면 종류)
@@ -777,7 +800,7 @@ final class PaneViewController: NSViewController {
         // 분류 머리글: 목록 보기에서 묶음의 첫 줄 위에 띠로 붙는다 (간단히 보기는 묶음을 순서로만 보인다)
         bands = t.stop == .list ? Dictionary((t.listing?.sections ?? []).map { ($0.start, $0.label) }, uniquingKeysWith: { a, _ in a }) : [:]
         if icons {
-            grid.sections = t.listing?.sections ?? []
+            setGridSections(t.listing)
             grid.iconSize = t.stop.iconSize ?? 80
             grid.reloadData()
         } else {
@@ -1057,7 +1080,10 @@ final class PaneViewController: NSViewController {
         let idx = IndexSet(tab.selection.compactMap { l.index(of: $0) })
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
-            if let first = idx.first { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
+            // 맨 앞이 고정한 항목이면 맨 위로 (따라오는 항목으로 가라고 하면 스크롤하지 않는다)
+            if let first = idx.first {
+                if first < grid.pinCount { grid.scrollToTop() } else { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
+            }
         } else {
             table.selectRowIndexes(idx, byExtendingSelection: false)
             // 고른 것이 없거나 맨 앞이 따라오는 고정한 줄이면 맨 위로 (그 줄로 가라고 하면 따라오는 줄은 스크롤하지 않는다)
@@ -1235,6 +1261,7 @@ final class PaneViewController: NSViewController {
     /// 확인용: 아이콘 보기의 머리글들 (구역마다 화면의 머리글이 지닌 글)과 구역마다의 항목 수
     var debugIconGroups: [(label: String, count: Int)] {
         grid.layoutSubtreeIfNeeded()
+        guard grid.heads else { return [] }
         return grid.sections.indices.map { s in
             let head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: s)) as? IconGroupHead
             return (head?.text ?? "", grid.numberOfItems(inSection: s))
