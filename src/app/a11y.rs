@@ -200,6 +200,13 @@ fn view_index(tab: &Tab, entry: u32, hint: usize) -> Option<usize> {
     tab.view.iter().position(|&i| i == entry)
 }
 
+/// 줄이 실제로 보이는 부분: 목록 자리 안. 스크롤해 지나가는 줄은 따라오는 고정 묶음(#122) 아래만 보인다
+fn seen_part(grid: &Sectioned, list: R, vi: usize, scroll: f32) -> R {
+    let it = grid.item(vi, scroll);
+    let room = if grid.is_frozen(vi) { list } else { grid.below_band(list) };
+    R::new(it.l.max(room.l), it.t.max(room.t), it.r.min(room.r), it.b.min(room.b))
+}
+
 /// 화면 읽기 프로그램에 알려 줄 줄의 지금 모습
 struct RowInfo {
     name: String,
@@ -207,6 +214,8 @@ struct RowInfo {
     count: usize,
     rect: UiaRect,
     offscreen: bool,
+    /// 맨 위에 고정한 항목인가 (#122). 상태(ItemStatus)로 "고정됨"을 알린다
+    top: bool,
 }
 
 impl App {
@@ -240,14 +249,13 @@ impl App {
 
     fn a11y_row(&self, k: RowKey, hint: usize) -> Option<RowInfo> {
         let (tab, vi) = self.a11y_find(k, hint)?;
-        let name = tab.entry_at(vi)?.name_string();
+        let entry = tab.entry_at(vi)?;
+        let (name, top) = (entry.name_string(), entry.top);
         let count = tab.view.len();
         let (list, grid) = self.grid(k.pane)?;
-        let it = grid.item(vi, tab.scroll);
-        // 목록 자리 안에 보이는 부분만
-        let seen = R::new(it.l.max(list.l), it.t.max(list.t), it.r.min(list.r), it.b.min(list.b));
+        let seen = seen_part(&grid, list, vi, tab.scroll);
         let offscreen = seen.r <= seen.l || seen.b <= seen.t;
-        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen })
+        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, top })
     }
 
     fn a11y_list_name(&self, p: usize) -> Option<String> {
@@ -600,6 +608,8 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             // 화면 읽기 프로그램이 "3/120"처럼 읽는다
             UIA_PositionInSetPropertyId => (self.info()?.vi as i32 + 1).into(),
             UIA_SizeOfSetPropertyId => (self.info()?.count as i32).into(),
+            // 맨 위에 고정한 항목: 이름은 그대로 두고 상태로 알린다 (분류 묶음 머리글과 같은 말)
+            UIA_ItemStatusPropertyId if self.info()?.top => sakadu::group::TOP_LABEL.into(),
             _ => VARIANT::default(),
         })
     }
@@ -760,6 +770,35 @@ mod tests {
         t.filter = "c".into();
         t.rebuild_view(Sort::default(), false);
         assert_eq!(view_index(&t, entry_of_a, 0), None);
+    }
+
+    /// 고정한 줄(#122)은 스크롤해도 보이고, 그 띠 뒤로 지나간 줄은 화면 밖이다. 반쯤 가린 줄은 띠 아래 부분만
+    #[test]
+    fn rows_under_the_pinned_band_are_offscreen() {
+        let list = R::new(0.0, 0.0, 400.0, 300.0);
+        let grid = Grid::of(list, ViewMode::Details);
+        let s = Sectioned::with_pins(grid, &[], 2, 60, list);
+        let band = s.band(list).expect("two pinned rows follow").b;
+        let hidden = |r: R| r.r <= r.l || r.b <= r.t;
+        // 스크롤하지 않았을 때는 가리는 것이 없다
+        assert_eq!(seen_part(&s, list, 2, 0.0), s.item(2, 0.0));
+        let scroll = 200.0;
+        for vi in 0..2 {
+            assert_eq!(seen_part(&s, list, vi, scroll), s.item(vi, scroll), "a pinned row stays in view");
+        }
+        let mut cut = 0;
+        for vi in 2..60 {
+            let (it, seen) = (s.item(vi, scroll), seen_part(&s, list, vi, scroll));
+            if it.b <= band {
+                assert!(hidden(seen), "row {vi} passed under the band");
+            } else if it.t < band {
+                assert_eq!(seen.t, band, "row {vi} shows only below the band");
+                cut += 1;
+            } else if it.b <= list.b {
+                assert_eq!(seen, it);
+            }
+        }
+        assert!(cut <= 1);
     }
 
     /// 다시 읽기를 시작해도(generation) 예전 항목이 남아 있는 동안은 같은 줄이고, 새 목록을 끼우면 다른 줄이다
