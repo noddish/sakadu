@@ -411,6 +411,10 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         "delete" if state.shared => {
             with_app(|a| a.delete(pane, key_down(VK_SHIFT)));
         }
+        // 잘라내기도 같다: 붙여 넣으면 공유 파일이 모든 구성 폴더에서 빠지므로 Ctrl+X와 같이 먼저 묻는다
+        "cut" if state.shared => {
+            with_app(|a| a.copy(pane, true));
+        }
         "open" | "explore" if single_dir => {
             with_app(|a| a.navigate(pane, Location::Dir(util::normalize(&paths[0])), None));
         }
