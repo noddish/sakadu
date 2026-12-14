@@ -551,7 +551,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if let Some(&tr) = tab.tree_rows.get(vi) {
             let kids = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
             let mark = if e.selected && active { fg } else { t.dim };
-            paint_tree_marks(gfx, &t, cols.name, it, tr, e.kind == Kind::Dir, kids, mark);
+            paint_tree_marks(gfx, &t, cols.name, it, tr, (e.kind == Kind::Dir).then_some(kids), mark);
         }
         let ncol = tree_name_col(cols.name, tab, vi);
         art.icon(gfx, tab, e, R::new(ncol.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, ncol.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
@@ -669,9 +669,10 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 }
 
 /// 칸 테두리 (맨 마지막에 그린다)
-/// 트리 보기 한 줄의 가지 선과 ▸ (#150). name은 밀기 전의 이름 열, it는 줄의 칸.
+/// 트리 보기 한 줄의 가지 선과 ▸ (#150). name은 밀기 전의 이름 열, it는 줄의 칸. folder: 폴더 줄이면 Some(바로 아래에 하위 줄이 있는지).
 /// 위 단계 세로 선(│), 이 줄로 오는 가지(├·└), 펼친 폴더의 ▸ 아래에서 하위 줄로 이어지는 선
-fn paint_tree_marks(gfx: &impl Canvas, t: &Theme, name: (f32, f32), it: R, tr: crate::pane::TreeRow, dir: bool, kids: bool, mark: Color) {
+fn paint_tree_marks(gfx: &impl Canvas, t: &Theme, name: (f32, f32), it: R, tr: crate::pane::TreeRow, folder: Option<bool>, mark: Color) {
+    let (dir, kids) = (folder.is_some(), folder == Some(true));
     let line = alpha(t.dim, 0.45);
     let mid = (it.t + it.b) / 2.0;
     let vline = |x: f32, t0: f32, t1: f32| gfx.fill(R::new(x - 0.5, t0, x + 0.5, t1), line);
