@@ -131,6 +131,8 @@ impl App {
             Side::Fav(Row::Item { group, index }) => format!("f|{}", self.favs.item(group, index).map(|f| f.path.to_lowercase()).unwrap_or_default()),
             // 그룹은 이름이 겹칠 수 있다: 앞에 있는 같은 이름 그룹의 수를 붙인 공통 열쇠
             Side::Fav(Row::Group(g)) => group_flow_key(&self.favs, g),
+            // 폴더 트리 줄은 번호가 펼칠 때마다 밀리니 (뿌리, 경로)로 (#149). 안내 줄은 그 부모 경로에 표시를 붙인다
+            Side::Tree(i) => self.tree_rows.get(i).map(|r| format!("t|{}|{}{}", r.root, r.path.to_lowercase(), if r.note.is_some() { "|note" } else { "" })).unwrap_or_default(),
             other => format!("{other:?}"),
         }
     }

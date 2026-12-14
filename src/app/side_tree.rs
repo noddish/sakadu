@@ -418,10 +418,10 @@ impl App {
                 };
                 let rows = self.side_nav_rows();
                 let next = rows.iter().position(|r| *r == s).and_then(|p| rows.get(p + 1).copied());
-                if let Some(n @ Side::Tree(_)) = next {
-                    if depth(n) > depth(s) {
-                        self.side_nav_select(n);
-                    }
+                if let Some(n @ Side::Tree(_)) = next
+                    && depth(n) > depth(s)
+                {
+                    self.side_nav_select(n);
                 }
             }
             Twisty::None => {}
