@@ -122,6 +122,14 @@ impl App {
         self.start_keys = false;
         let t = self.panes[p].active;
         let fresh = self.panes[p].tab().generation == 0;
+        // 다른 칸에서 옮겨 온 탭은 이 칸의 보기를 따른다 (트리 보기)
+        let tree = self.panes[p].view == ViewMode::Tree;
+        if self.panes[p].tab().tree != tree && !self.panes[p].tab().in_archive {
+            let (sort, hidden) = (self.panes[p].sort, self.show_hidden);
+            let tab = self.panes[p].tab_mut();
+            tab.tree = tree;
+            tab.rebuild_view(sort, hidden);
+        }
         self.load_at(p, t, !fresh);
         if p == self.active {
             let f = self.panes[p].tab().filter.clone();
@@ -213,6 +221,8 @@ impl App {
             self.cancel_edit();
         }
         self.panes[p].view = v;
+        // 트리 보기로 오가면 펼친 하위 항목을 보이거나 숨긴다 (줄 수가 바뀌니 커서가 보이게 맞추기 전에)
+        self.sync_tree(p);
         self.ensure_visible(p);
         self.invalidate();
     }

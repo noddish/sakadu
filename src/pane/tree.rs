@@ -75,6 +75,7 @@ impl Tab {
         }
         let under = |p: &str| util::rest_under(p, path, util::sep_of(path)).is_some_and(|r| !r.is_empty());
         self.expanded.retain(|_, p| !under(p));
+        self.tree_loaded.retain(|l| l != &k && !under(l));
         let keep_cursor = self.cursor_path();
         let before = self.entries.len();
         self.entries.retain(|e| e.depth == 0 || !e.target.as_deref().is_some_and(under));
@@ -115,6 +116,7 @@ impl Tab {
             self.entries.push(e);
         }
         self.rev += 1;
+        self.tree_loaded.insert(k);
         self.prune();
         self.relayout();
         if let Some(vi) = cursor.and_then(|c| self.view_of_path(&c)) {
@@ -122,6 +124,12 @@ impl Tab {
         }
         self.anchor = anchor.and_then(|a| self.view_of_path(&a)).unwrap_or(self.cursor);
         true
+    }
+
+    /// 읽어야 할 펼친 폴더 (위 단계부터): 목록에 보이는 폴더 가운데 아직 읽지 않은 것. all이면 읽은 것도 (다시 읽기)
+    pub fn tree_to_read(&self, all: bool) -> Vec<String> {
+        let present: HashSet<String> = self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.tree_path(e)).map(|p| key(&p)).collect();
+        self.expanded_dirs().into_iter().filter(|d| present.contains(&key(d)) && (all || !self.tree_loaded.contains(&key(d)))).collect()
     }
 
     /// 보이는 줄 vi의 부모 폴더 줄 (맨 위 단계면 None). 트리 보기에서 ←로 부모에 갈 때 쓴다
@@ -146,6 +154,7 @@ impl Tab {
     /// 지금 폴더에서 기억해 둔 펼친 것을 되살린다 (다른 폴더에 온 뒤에 부른다). 하위 항목은 부른 쪽이 다시 읽는다
     pub fn recall_tree(&mut self) {
         self.expanded.clear();
+        self.tree_loaded.clear();
         let Some(dir) = self.loc.dir().map(key) else { return };
         if let Some(paths) = self.tree_memory.get(&dir) {
             self.expanded = paths.iter().map(|p| (key(p), p.clone())).collect();
@@ -172,7 +181,17 @@ impl Tab {
         loop {
             let present: HashSet<String> = self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.tree_path(e)).map(|p| key(&p)).collect();
             let before = (self.expanded.len(), self.entries.len());
-            self.expanded.retain(|k, _| present.contains(k));
+            // 부모의 하위 목록을 아직 읽지 않은 펼친 폴더는 그대로 둔다 (되살린 깊은 펼침은 위에서부터 차례로 읽는다)
+            let here = self.loc.dir().map(key);
+            let (loaded, open) = (&self.tree_loaded, self.expanded.clone());
+            let read = |k: &str| match util::parent(k) {
+                Some(p) if Some(&p) == here.as_ref() => true,
+                Some(p) => !open.contains_key(&p) || loaded.contains(&p),
+                None => true,
+            };
+            self.expanded.retain(|k, _| present.contains(k) || !read(k));
+            let expanded = &self.expanded;
+            self.tree_loaded.retain(|k| expanded.contains_key(k));
             let expanded = &self.expanded;
             self.entries.retain(|e| e.depth == 0 || e.target.as_deref().and_then(util::parent).is_some_and(|p| expanded.contains_key(&key(&p))));
             if (self.expanded.len(), self.entries.len()) == before {
@@ -415,6 +434,30 @@ mod tests {
         t.collapse("C:\\t\\a");
         assert!(!t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]));
         assert_eq!(t.entries.len(), 3);
+    }
+
+    /// 다른 폴더에 갔다 돌아오면 깊이 펼친 것도 위에서부터 차례로 다시 읽는다
+    #[test]
+    fn coming_back_reopens_nested_folders_top_down() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("s", Kind::Dir)]);
+        t.expand("C:\\t\\a\\s");
+        t.set_children("C:\\t\\a\\s", vec![kid("deep.txt", Kind::File)]);
+        t.nav_push(Location::Dir("C:\\other".into()));
+        t.set_entries(vec![kid("o.txt", Kind::File)], Sort::default(), false);
+        assert!(t.expanded.is_empty());
+        assert!(t.nav_back());
+        assert_eq!(t.loc, Location::Dir("C:\\t".into()));
+        t.set_entries(vec![kid("a", Kind::Dir), kid("b", Kind::Dir)], Sort::default(), false);
+        assert_eq!(t.tree_to_read(false), ["C:\\t\\a"], "the nested one waits for its parent");
+        assert!(t.is_expanded("C:\\t\\a\\s"), "not dropped while its parent is unread");
+        t.set_children("C:\\t\\a", vec![kid("s", Kind::Dir)]);
+        assert_eq!(t.tree_to_read(false), ["C:\\t\\a\\s"]);
+        assert_eq!(t.tree_to_read(true), ["C:\\t\\a", "C:\\t\\a\\s"]);
+        t.set_children("C:\\t\\a\\s", vec![kid("deep.txt", Kind::File)]);
+        assert_eq!(lines(&t), ["a", "  s", "    deep.txt", "b"]);
+        assert!(t.tree_to_read(false).is_empty());
     }
 
     #[test]

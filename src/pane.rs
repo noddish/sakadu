@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::sync::RwLock;
 
 mod tree;
-pub use tree::TreeRow;
+pub use tree::{TreeRow, key as tree_key};
 
 /// 운영 체제가 다른 이름으로 보여 주는 폴더: (소문자로 바꾼 경로, 보일 이름). Windows의 사용자 폴더("Downloads" → "다운로드")
 static KNOWN_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
@@ -293,6 +293,8 @@ pub struct Tab {
     pub tree_rows: Vec<TreeRow>,
     /// 폴더마다 펼쳐 둔 것 (tree::key(폴더) → 펼친 폴더의 전체 경로). 다른 폴더에 갔다가 돌아오면 다시 편다. 앱이 켜 있는 동안만
     pub tree_memory: std::collections::HashMap<String, Vec<String>>,
+    /// 하위 항목을 읽어 넣은 펼친 폴더 (tree::key). 아직 읽지 않은 펼친 폴더는 그 안에서 펼쳐 둔 것을 버리지 않는다
+    tree_loaded: std::collections::HashSet<String>,
     /// 마지막으로 view를 만들 때 숨김 항목을 보였는지 (트리를 펴고 접을 때 같은 설정으로 다시 늘어놓는다)
     shown_hidden: bool,
 }
@@ -392,6 +394,7 @@ impl Tab {
             expanded: std::collections::HashMap::new(),
             tree_rows: Vec::new(),
             tree_memory: std::collections::HashMap::new(),
+            tree_loaded: std::collections::HashSet::new(),
             shown_hidden: false,
         }
     }
@@ -659,9 +662,17 @@ impl Tab {
         }
     }
 
+    /// 다른 위치로: 떠나는 폴더에서 펼쳐 둔 것을 기억하고, 가는 폴더에서 펼쳐 두었던 것을 되살린다 (트리 보기)
+    fn go_to(&mut self, loc: Location) -> Location {
+        self.remember_tree();
+        let old = std::mem::replace(&mut self.loc, loc);
+        self.recall_tree();
+        old
+    }
+
     pub fn nav_push(&mut self, loc: Location) {
         if self.loc != loc {
-            let old = std::mem::replace(&mut self.loc, loc);
+            let old = self.go_to(loc);
             self.back.push(old);
             if self.back.len() > 100 {
                 self.back.remove(0);
@@ -673,7 +684,7 @@ impl Tab {
     pub fn nav_back(&mut self) -> bool {
         match self.back.pop() {
             Some(prev) => {
-                let cur = std::mem::replace(&mut self.loc, prev);
+                let cur = self.go_to(prev);
                 self.fwd.push(cur);
                 true
             }
@@ -684,7 +695,7 @@ impl Tab {
     pub fn nav_forward(&mut self) -> bool {
         match self.fwd.pop() {
             Some(next) => {
-                let cur = std::mem::replace(&mut self.loc, next);
+                let cur = self.go_to(next);
                 self.back.push(cur);
                 true
             }
