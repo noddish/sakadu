@@ -141,7 +141,7 @@ pub fn paint_preview_card<G: Canvas>(g: &mut G, art: &mut impl CardArt<G>, t: &T
         }
     }
     // 이름 줄: 이름, 종류·크기, 단추
-    g.fill(R::new(m.card.l, m.foot.t, m.card.r, m.foot.t + 1.0), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+    g.fill(R::new(m.card.l, m.foot.t, m.card.r, m.foot.t + 1.0), divider(&t));
     let text_r = m.expand.l - 8.0;
     g.text(s.name, R::new(m.foot.l + 16.0, m.foot.t + 9.0, text_r, m.foot.t + 29.0), Font::Strong, t.text);
     g.text(s.detail, R::new(m.foot.l + 16.0, m.foot.t + 29.0, text_r, m.foot.t + 47.0), Font::Small, t.dim);

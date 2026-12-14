@@ -552,7 +552,7 @@ impl App {
         let Some(dir) = self.pal_outside.take() else { return };
         if let Err(e) = self.folders.add(&dir) {
             let p = self.active;
-            self.flash(p, format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.flash(p, crate::folders::save_failed(&e));
         }
         self.pal_run_query();
     }
@@ -763,7 +763,7 @@ impl App {
         let p = self.active;
         match shell::set_clipboard_files(self.hwnd, &paths, false) {
             Ok(()) => self.flash(p, format!("검색 결과 {n}개를 복사했어요")),
-            Err(e) => self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::hresult(e.code().0))),
+            Err(e) => self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::win(&e))),
         }
     }
 
@@ -774,7 +774,7 @@ impl App {
         }
         let p = self.active;
         if let Err(e) = shell::set_clipboard_text(self.hwnd, &text) {
-            self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::hresult(e.code().0)));
+            self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::win(&e)));
         }
     }
 
@@ -1052,7 +1052,7 @@ impl App {
                 gfx.glyph(G_CHECK, R::new(row.r - 22.0, y, row.r - 8.0, y + PAL_ROW_H), true, t.text);
             }
             let name = util::file_name(path);
-            let ext = if *is_dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
+            let ext = if *is_dir { String::new() } else { util::ext_lower(name) };
             let key = if *is_dir { "\\dir".to_string() } else { ext.clone() };
             let icon = types.entry(key).or_insert_with(|| shell::type_info(&ext, *is_dir)).1;
             // 한 줄: 아이콘과 이름. 위치와 날짜는 지금 줄 것만 패널 아래에 보인다.
@@ -1090,7 +1090,7 @@ impl App {
         // 아래 한 줄: 지금 어떤지(고른 개수, 찾는 중, 준비 중)가 먼저, 아니면 지금 줄의 위치와 날짜.
         // 결과 수와 인덱스 크기는 범위 칸의 말풍선에, 여는 키는 도움말에 있다
         let foot = R::new(r.l + 16.0, r.b - S_FOOT_H, r.r - 12.0, r.b);
-        gfx.fill(R::new(r.l + 8.0, foot.t, r.r - 8.0, foot.t + 1.0), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+        gfx.fill(R::new(r.l + 8.0, foot.t, r.r - 8.0, foot.t + 1.0), divider(&t));
         let state = match &status {
             _ if picks > 0 => Some(format!("{picks}개 고름")),
             _ if dim => Some("찾는 중…".to_string()),
@@ -1196,9 +1196,8 @@ impl App {
         let (is_dir, path) = self.pal_results.get(self.pal_sel)?.clone();
         let (modified, size) = (*self.pal_meta.get(&path)?)?;
         let name = util::file_name(&path).to_string();
-        let ext = if is_dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
-        let key = if is_dir { "\\dir".to_string() } else { ext.clone() };
-        let (type_name, icon) = self.types.entry(key).or_insert_with(|| shell::type_info(&ext, is_dir)).clone();
+        let ext = if is_dir { String::new() } else { util::ext_lower(&name) };
+        let (type_name, icon) = self.type_of(&ext, is_dir);
         Some((path, name, is_dir, size, modified, type_name, icon))
     }
 }

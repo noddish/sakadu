@@ -542,7 +542,7 @@ impl App {
             if let Some((iw, ih)) = pv.dims {
                 sub.push(format!("{iw} × {ih}"));
             }
-            let ext = super::preview::ext_of(&target.name);
+            let ext = util::ext_lower(&target.name);
             // 엑셀의 쪽은 도우미가 시트를 나눈 것이라 적지 않는다
             if let Some(n) = pv.pdf_page_count().filter(|_| !crate::office::is_sheet_ext(&ext)) {
                 sub.push(if crate::office::is_slide_ext(&ext) { format!("{n}장") } else { format!("{n}쪽") });
@@ -563,7 +563,7 @@ impl App {
             g.text(open_label(target.kind), R::new(open.l + 14.0, open.t, open.r - 14.0, open.b), Font::Small, c(QuickHit::Open));
             g.glyph_font(G_CLOSE, close, Font::GlyphMid, c(QuickHit::Close));
         }
-        g.fill(R::new(0.0, HEAD_H - 1.0, w, HEAD_H), if t.high_contrast { t.border } else { alpha(t.text, 0.08) });
+        g.fill(R::new(0.0, HEAD_H - 1.0, w, HEAD_H), divider(&t));
         let mut missing = Vec::new();
         let media_hover = match hover {
             QuickHit::Media(h) => Some(h),

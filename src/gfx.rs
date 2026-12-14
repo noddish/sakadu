@@ -832,8 +832,13 @@ impl Gfx {
     /// 메모리에 풀어 둔 그림(미리 곱한 BGRA)을 r 안에 맞춰 그린다 (작업 공간 아이콘). 비트맵은 썸네일처럼 key로 기억해 두고,
     /// 버려졌으면(기기를 잃었거나 캐시가 찼으면) 픽셀에서 다시 올린다: 그리는 동안 파일을 읽지 않는다
     pub fn image(&mut self, key: &str, w: u32, h: u32, pixels: &[u8], r: R) {
-        if !self.thumb(key, r, 1.0) && self.add_thumb(key.to_string(), w, h, pixels) {
-            self.thumb(key, r, 1.0);
+        self.image_alpha(key, w, h, pixels, r, 1.0);
+    }
+
+    /// image와 같되 opacity(0~1)만큼 비쳐 보이게
+    pub fn image_alpha(&mut self, key: &str, w: u32, h: u32, pixels: &[u8], r: R, opacity: f32) {
+        if !self.thumb(key, r, opacity) && self.add_thumb(key.to_string(), w, h, pixels) {
+            self.thumb(key, r, opacity);
         }
     }
 

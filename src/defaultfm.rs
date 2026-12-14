@@ -81,16 +81,9 @@ pub fn install_path() -> PathBuf {
 }
 
 /// 두 경로가 같은 파일인지 (대소문자·짧은 이름 차이는 무시). 어느 쪽이든 없으면 false
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => crate::util::eq_path(&a.to_string_lossy(), &b.to_string_lossy()),
-        _ => false,
-    }
-}
-
 /// 두 실행 파일이 같은 빌드인지: 같은 파일이거나 내용이 같다. 어느 쪽이든 읽지 못하면 false
 pub fn same_build(a: &Path, b: &Path) -> bool {
-    if same_path(a, b) {
+    if sakadu::util::same_file(a, b) {
         return true;
     }
     let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
@@ -102,7 +95,7 @@ pub fn same_build(a: &Path, b: &Path) -> bool {
 
 /// 이 프로세스가 설치 위치의 사본인지 (로그인할 때·폴더를 열 때 실행된 것)
 pub fn is_install_copy(me: &Path) -> bool {
-    same_path(me, &install_path())
+    sakadu::util::same_file(me, &install_path())
 }
 
 /// 설치 위치의 사본을 쓰는 설정(트레이 대기, 기본 파일 관리자)이 하나라도 켜져 있는지

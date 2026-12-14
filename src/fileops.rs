@@ -20,7 +20,7 @@ pub fn mac_name_problem(name: &str, show_hidden: bool) -> Option<String> {
         return Some(format!("‘{name}’은 이름으로 쓸 수 없어요"));
     }
     if let Some(c) = name.chars().find(|c| matches!(c, '/' | ':') || (*c as u32) < 0x20) {
-        return Some(if (c as u32) < 0x20 { "이름에 쓸 수 없는 제어 문자가 들어 있어요".to_string() } else { format!("이름에는 {c} 문자를 쓸 수 없어요") });
+        return Some(util::bad_char_text(c));
     }
     if name.len() > NAME_MAX {
         return Some("이름이 너무 길어요".to_string());
@@ -85,18 +85,24 @@ pub fn stem_units(name: &str, is_dir: bool) -> usize {
     stem.encode_utf16().count()
 }
 
-/// 파일 작업이 실패한 까닭을 알림에 쓸 말로 (모르는 오류는 시스템이 준 글 그대로)
+/// 파일 작업이 실패한 까닭을 알림에 쓸 말로. 파일 작업만의 말(own_reason)이 아니면 앱 전체의 오류 문장 (운영 체제의 원문을 그대로 보이지 않는다)
 pub fn reason(e: &io::Error) -> String {
+    own_reason(e).unwrap_or_else(|| crate::errtext::io(e))
+}
+
+/// 파일 작업만의 말 ("항목을 찾을 수 없어요" 등). 그 밖의 오류면 None
+pub fn own_reason(e: &io::Error) -> Option<String> {
     use io::ErrorKind as K;
-    match e.kind() {
-        K::PermissionDenied => "권한이 없어요".to_string(),
-        K::NotFound => "항목을 찾을 수 없어요".to_string(),
-        K::AlreadyExists => "같은 이름이 이미 있어요".to_string(),
-        K::ReadOnlyFilesystem => "읽기 전용 디스크예요".to_string(),
-        K::StorageFull => "디스크에 남은 자리가 없어요".to_string(),
-        K::InvalidFilename => "쓸 수 없는 이름이에요".to_string(),
-        _ => e.to_string(),
-    }
+    let why = match e.kind() {
+        K::PermissionDenied => "권한이 없어요",
+        K::NotFound => "항목을 찾을 수 없어요",
+        K::AlreadyExists => "같은 이름이 이미 있어요",
+        K::ReadOnlyFilesystem => "읽기 전용 디스크예요",
+        K::StorageFull => "디스크에 남은 자리가 없어요",
+        K::InvalidFilename => "쓸 수 없는 이름이에요",
+        _ => return None,
+    };
+    Some(why.to_string())
 }
 
 /// parent 안에 base 이름의 폴더를 만든다. 같은 이름이 있으면(파일·폴더·링크 무엇이든) 번호를 올려 가며 다시 만든다.
@@ -417,6 +423,13 @@ mod tests {
         assert_eq!(reason(&io::Error::from(io::ErrorKind::PermissionDenied)), "권한이 없어요");
         assert_eq!(reason(&io::Error::from(io::ErrorKind::AlreadyExists)), "같은 이름이 이미 있어요");
         assert!(!reason(&io::Error::other("이상한 오류")).is_empty());
+    }
+
+    /// 파일 작업만의 말("항목")은 두고, 모르는 오류는 운영 체제 원문 대신 앱 전체의 말로
+    #[test]
+    fn unknown_reasons_use_common_text() {
+        assert_eq!(reason(&io::Error::from(io::ErrorKind::NotFound)), "항목을 찾을 수 없어요");
+        assert_eq!(reason(&io::Error::other("disk exploded")), "문제가 생겼어요");
     }
 
     /// 되돌리기 기록: 나중 것부터 나오고, 100개를 넘으면 가장 오래된 것을 잊는다

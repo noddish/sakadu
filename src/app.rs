@@ -835,13 +835,6 @@ fn edit_sel(edit: HWND) -> (u32, u32) {
 }
 
 /// 이름의 확장자 (소문자). 점으로 시작하는 이름이나 확장자가 없으면 빈 문자열
-fn ext_of_name(name: &str) -> String {
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => ext.to_lowercase(),
-        _ => String::new(),
-    }
-}
-
 /// 폴더 변경 알림 뒤 다시 읽기까지 기다릴 ms. 한동안 조용했으면 거의 바로(같은 순간의 알림만 묶는다),
 /// 방금 읽었으면(복사 중처럼 알림이 이어지면) 조금 모아서
 fn notify_delay(since_last_read: Option<std::time::Duration>) -> u32 {
@@ -852,10 +845,6 @@ fn notify_delay(since_last_read: Option<std::time::Duration>) -> u32 {
 }
 
 /// 이름 상자에 넣지 않는 문자
-fn blocked_name_char(c: char) -> bool {
-    matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-}
-
 /// 휠 한 칸에 움직일 줄 수 (마우스 설정의 "한 번에 스크롤할 줄 수", 한 화면씩이면 10줄)
 fn wheel_lines() -> f32 {
     let mut n = 3u32;

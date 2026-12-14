@@ -303,11 +303,6 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
 }
 
 /// 두 색을 섞는다 (k=0이면 a, 1이면 b)
-fn mix(a: Color, b: Color, k: f32) -> Color {
-    let f = |x: f32, y: f32| x + (y - x) * k;
-    Color { r: f(a.r, b.r), g: f(a.g, b.g), b: f(a.b, b.b), a: f(a.a, b.a) }
-}
-
 /// 전체 용량을 모르는 드라이브 (조회 실패, 빈 광 드라이브 등)
 pub const NO_CAPACITY: &str = "용량 정보 없음";
 /// 크기 칸의 사용률 막대: 굵기와 폭 (칸이 넓으면 GAUGE_W까지, 기본 폭에서는 남는 만큼 작게)

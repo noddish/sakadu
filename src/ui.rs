@@ -886,6 +886,11 @@ pub fn crumbs(gfx: &impl Canvas, area: R, loc: &Location, root: Option<&str>) ->
 }
 
 /// 키보드 초점 테두리: r 안쪽에 FOCUS_W 굵기로
+/// 얇은 구분선 색: 고대비면 테두리 색, 아니면 글자색을 8%만
+pub fn divider(t: &Theme) -> Color {
+    if t.high_contrast { t.border } else { alpha(t.text, 0.08) }
+}
+
 pub fn focus_ring(g: &impl Canvas, t: &Theme, r: R, radius: f32) {
     g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), radius, t.focus, FOCUS_W);
 }

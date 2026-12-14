@@ -126,15 +126,61 @@ pub fn eq_path(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
 }
 
+/// path가 dir 자신이거나 그 안이면 dir 다음 부분: 같으면 "", 안이면 구분자(sep)로 시작하는 나머지. 아니면 None.
+/// 대소문자는 eq_path처럼 가리지 않는다. dir 끝의 구분자는 없는 것으로 본다 ("C:\"도 "/"도 뿌리로 맞는다).
+/// 한글처럼 여러 바이트인 글자 가운데를 자르지 않게 글자 경계에서만 비교한다
+pub fn rest_under<'a>(path: &'a str, dir: &str, sep: char) -> Option<&'a str> {
+    let d = dir.trim_end_matches(sep);
+    let ends_there = |i: usize| path[i..].is_empty() || path[i..].starts_with(sep);
+    // 보통은 dir과 같은 바이트 길이에서 맞는다
+    if path.get(..d.len()).is_some_and(|h| eq_path(h, d)) {
+        return ends_there(d.len()).then(|| &path[d.len()..]);
+    }
+    // 대문자와 소문자의 바이트 길이가 다른 글자(Ⱥ와 ⱥ)가 있으면 길이가 달라진다: 구분자 자리와 끝에서 하나씩 맞춰 본다
+    path.match_indices(sep).map(|(i, _)| i).chain([path.len()]).find(|&i| eq_path(&path[..i], d)).map(|i| &path[i..])
+}
+
 /// 파일 이름에 쓸 수 없는 문자가 있으면 그 문자를 돌려준다
 pub fn invalid_name_char(name: &str) -> Option<char> {
-    name.chars().find(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (*c as u32) < 0x20)
+    name.chars().find(|c| bad_name_char(*c))
+}
+
+/// 파일 이름(경로여도 된다)의 확장자, 소문자로. 없으면 "".
+/// 점으로 시작하는 이름(".gitignore")은 Windows에서는 탐색기처럼 "gitignore", 맥에서는 Finder처럼 확장자 없음으로 본다
+pub fn ext_lower(name: &str) -> String {
+    match file_name(name).rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() || cfg!(windows) => ext.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// 두 경로가 같은 파일인지 (실제 경로로 풀어 대소문자 없이 비교한다). 어느 쪽이든 풀지 못하면 false
+pub fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => eq_path(&a.to_string_lossy(), &b.to_string_lossy()),
+        _ => false,
+    }
+}
+
+/// Windows 파일 이름에 쓸 수 없는 글자 (예약 글자와 제어 문자)
+pub fn bad_name_char(c: char) -> bool {
+    reserved_name_char(c) || (c as u32) < 0x20
+}
+
+/// Windows 파일 이름의 예약 글자 \ / : * ? " < > | (키 입력을 막을 때 쓴다: 제어 문자는 Backspace·Enter 같은 키라 막지 않는다)
+pub fn reserved_name_char(c: char) -> bool {
+    matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+}
+
+/// 이름에 쓸 수 없는 글자 c를 알리는 말
+pub fn bad_char_text(c: char) -> String {
+    if (c as u32) < 0x20 { "이름에 쓸 수 없는 제어 문자가 들어 있어요".to_string() } else { format!("이름에는 {c} 문자를 쓸 수 없어요") }
 }
 
 /// 파일·폴더 이름으로 쓸 수 없으면 그 까닭 (쓸 수 없는 문자, Windows 예약 이름)
 pub fn name_problem(name: &str) -> Option<String> {
     if let Some(c) = invalid_name_char(name) {
-        return Some(if (c as u32) < 0x20 { "이름에 쓸 수 없는 제어 문자가 들어 있어요".to_string() } else { format!("이름에는 {c} 문자를 쓸 수 없어요") });
+        return Some(bad_char_text(c));
     }
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let numbered = |p: &str| stem.len() == 4 && stem.starts_with(p) && matches!(stem.as_bytes()[3], b'1'..=b'9');
@@ -463,6 +509,56 @@ mod tests {
     fn invalid_chars() {
         assert_eq!(invalid_name_char("a?b"), Some('?'));
         assert_eq!(invalid_name_char("보고서 (최종).txt"), None);
+    }
+
+    /// 키 입력은 예약 글자만 막고(Backspace·Enter는 제어 문자라 통과), 붙여넣은 이름은 제어 문자까지 거른다
+    #[test]
+    fn reserved_and_control_chars() {
+        assert!(reserved_name_char('?') && bad_name_char('?'));
+        assert!(!reserved_name_char('\u{8}') && !reserved_name_char('\r'));
+        assert!(bad_name_char('\t') && bad_name_char('\u{1}'));
+        assert!(!bad_name_char('가') && !bad_name_char(' '));
+        assert_eq!(bad_char_text('*'), "이름에는 * 문자를 쓸 수 없어요");
+        assert_eq!(bad_char_text('\t'), "이름에 쓸 수 없는 제어 문자가 들어 있어요");
+    }
+
+    /// 확장자: 소문자로, 경로면 이름만 본다. 점으로 시작하는 이름은 Windows만 확장자로 친다
+    #[test]
+    fn ext_lower_rules() {
+        assert_eq!(ext_lower("photo.JPG"), "jpg");
+        assert_eq!(ext_lower(&test_path("/사진/a.tar.GZ")), "gz");
+        assert_eq!(ext_lower("Makefile"), "");
+        assert_eq!(ext_lower("이름."), "");
+        assert_eq!(ext_lower(".gitignore"), if cfg!(windows) { "gitignore" } else { "" });
+    }
+
+    /// 폴더 아래: 같은 경로는 "", 안은 구분자로 시작하는 나머지. 이름 중간("a"와 "ab")과 글자 가운데는 맞추지 않는다
+    #[test]
+    fn rest_under_rules() {
+        assert_eq!(rest_under("C:\\Tmp\\a", "c:\\tmp", '\\'), Some("\\a"));
+        assert_eq!(rest_under("C:\\tmp", "C:\\tmp\\", '\\'), Some(""));
+        assert_eq!(rest_under("C:\\tmp\\ab", "C:\\tmp\\a", '\\'), None);
+        assert_eq!(rest_under("C:\\tmp\\한글", "C:\\tmp\\a", '\\'), None);
+        assert_eq!(rest_under("C:\\사용자\\hong", "C:\\", '\\'), Some("\\사용자\\hong"));
+        assert_eq!(rest_under("/Users/hong", "/", '/'), Some("/Users/hong"));
+        assert_eq!(rest_under("C:\\tm", "C:\\tmp", '\\'), None);
+        // 대소문자의 바이트 길이가 다른 글자: Ⱥ(2바이트)와 ⱥ(3바이트)
+        assert_eq!(rest_under("C:\\ⱥ\\file.txt", "C:\\Ⱥ", '\\'), Some("\\file.txt"));
+        assert_eq!(rest_under("C:\\Ⱥ\\file.txt", "C:\\ⱥ\\", '\\'), Some("\\file.txt"));
+        assert_eq!(rest_under("C:\\ⱥ", "C:\\Ⱥ", '\\'), Some(""));
+        assert_eq!(rest_under("C:\\ⱥb\\x", "C:\\Ⱥ", '\\'), None);
+    }
+
+    /// 같은 파일: 실제 경로로 풀어 비교한다. 없는 파일은 같다고 하지 않는다
+    #[test]
+    fn same_file_resolves_paths() {
+        let dir = std::env::temp_dir().join(format!("sakadu-same-file-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("sub"));
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(same_file(&file, &dir.join("sub").join("..").join("a.txt")));
+        assert!(!same_file(&file, &dir.join("없음.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 네트워크 공유 주소: 아는 앞부분만, 서버 이름이 있을 때만. 공백과 한글은 %로 바꾸고 이미 바꾼 것은 그대로

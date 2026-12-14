@@ -795,7 +795,7 @@ impl App {
                 let Some(path) = self.settings.as_ref().and_then(|s| s.candidates.get(i).cloned()) else { return };
                 let msg = match self.folders.add(&path) {
                     Ok(()) => format!("검색에 넣었어요: {path}"),
-                    Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
+                    Err(e) => crate::folders::save_failed(&e),
                 };
                 self.refresh_settings();
                 self.settings_note(msg);
@@ -973,7 +973,7 @@ impl App {
                         g.stroke_round(r.inset(0.5, 0.5), RADIUS, t.border, 1.0);
                     }
                 }
-                Item::Divider(r) => g.fill(*r, if t.high_contrast { t.border } else { alpha(t.text, 0.07) }),
+                Item::Divider(r) => g.fill(*r, divider(&t)),
                 Item::Label { title, desc, t: tt, d, status, body, .. } => {
                     g.text(tt, *title, Font::Normal, t.text);
                     // 상태는 이름 바로 옆에 (자리가 없으면 그리지 않는다)

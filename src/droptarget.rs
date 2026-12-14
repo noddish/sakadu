@@ -52,8 +52,7 @@ fn same_volume(a: &str, b: &str) -> bool {
 }
 
 fn is_inside(folder: &str, path: &str) -> bool {
-    let prefix = format!("{}\\", folder.trim_end_matches('\\').to_lowercase());
-    path.to_lowercase().starts_with(&prefix)
+    sakadu::util::rest_under(path, folder, '\\').is_some_and(|r| !r.is_empty())
 }
 
 /// 즐겨찾기에 넣을 때의 커서: 바로 가기(링크)처럼 보이게, 안 되면 복사

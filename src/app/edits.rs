@@ -357,7 +357,7 @@ impl App {
         }
         self.close_edit();
         // 확장자를 바꾸거나 지우면 탐색기처럼 한 번 묻는다 (아니요면 친 이름 그대로 상자를 다시 연다)
-        if !ctx.dir && ext_of_name(&ctx.old) != ext_of_name(&new_name) {
+        if !ctx.dir && util::ext_lower(&ctx.old) != util::ext_lower(&new_name) {
             self.pending.push(Deferred::ConfirmRename { tab: ctx.tab, path: ctx.path, old: ctx.old, new: new_name });
             return RenameEnd::Asked;
         }

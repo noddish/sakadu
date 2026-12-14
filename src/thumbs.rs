@@ -87,7 +87,7 @@ fn worker() {
         };
         let made = match req.page {
             // 훑어보기의 Word·PowerPoint 쪽은 Office 도우미가 그린다 (office.rs)
-            Some(page) if crate::office::is_office_ext(&ext_lower(&req.path)) => crate::office::page_image(&req.path, req.px, page),
+            Some(page) if crate::office::is_office_ext(&sakadu::util::ext_lower(&req.path)) => crate::office::page_image(&req.path, req.px, page),
             Some(page) => pdf_page_image(&req.path, req.px, page),
             None => render(&req.path, req.px, req.only_thumb),
         };
@@ -99,7 +99,7 @@ fn worker() {
 /// 셸이 주는 그림: 사진·동영상·문서는 썸네일, 나머지는 큰 아이콘 (only_thumb이면 썸네일만).
 /// 한글 문서와 SVG는 직접 그린다 (못 그리면 셸에 맡겨 아이콘이라도)
 pub fn render(path: &str, px: u32, only_thumb: bool) -> Option<(u32, u32, Vec<u8>)> {
-    let own = match ext_lower(path).as_str() {
+    let own = match sakadu::util::ext_lower(path).as_str() {
         "hwp" => Some(hwp_image(path, px)),
         "svg" => Some(svg_image(path, px)),
         "psd" | "psb" => Some(psd_image(path, px)),
@@ -121,11 +121,6 @@ pub fn render(path: &str, px: u32, only_thumb: bool) -> Option<(u32, u32, Vec<u8
         let _ = DeleteObject(hbmp.into());
         r
     }
-}
-
-fn ext_lower(path: &str) -> String {
-    let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
 }
 
 /// 한글 문서(HWP 5, OLE 복합 파일)를 읽기만 하는 저장소로 연다. 한글이 열어 두고 있어도 열리게 공유 모드는 막지 않는다
@@ -643,13 +638,18 @@ fn trim_clear(w: u32, h: u32, px: Vec<u8>) -> (u32, u32, Vec<u8>) {
 }
 
 fn read_bitmap(hbmp: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    read_bitmap_within(hbmp, i32::MAX)
+}
+
+/// read_bitmap과 같되 가로·세로가 max를 넘는 그림은 읽지 않는다 (메뉴 아이콘처럼 작은 것만 받을 때)
+pub(crate) fn read_bitmap_within(hbmp: HBITMAP, max: i32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut bm = BITMAP::default();
         if GetObjectW(hbmp.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 {
             return None;
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        if w <= 0 || h <= 0 {
+        if w <= 0 || h <= 0 || w > max || h > max {
             return None;
         }
         let mut bi = BITMAPINFO {

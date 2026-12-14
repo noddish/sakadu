@@ -105,7 +105,8 @@ impl Entry {
         }
         let n = self.name();
         match n.iter().rposition(|&c| c == b'.' as u16) {
-            Some(i) if i > 0 => &n[i + 1..],
+            // 점으로 시작하는 이름: Windows는 탐색기처럼 그 뒤를 확장자로, 맥은 Finder처럼 확장자 없음으로 (util::ext_lower와 같은 규칙)
+            Some(i) if i > 0 || cfg!(windows) => &n[i + 1..],
             _ => &[],
         }
     }
@@ -231,7 +232,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
         Err(e) => {
             LAST_LIST_ERROR.set(e.code().0 as u32 & 0xFFFF);
-            return Err(crate::errtext::hresult(e.code().0));
+            return Err(crate::errtext::win(&e));
         }
     };
     let mut out = Vec::with_capacity(128);
@@ -249,7 +250,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
     // 끝까지 읽은 것과 도중에 끊긴 것(NAS 연결이 끊김 등)을 가른다: 끊긴 목록을 다 읽은 것으로 보이고 기억해 두지 않게
     if ended.code() != ERROR_NO_MORE_FILES.to_hresult() {
         LAST_LIST_ERROR.set(ended.code().0 as u32 & 0xFFFF);
-        return Err(crate::errtext::hresult(ended.code().0));
+        return Err(crate::errtext::win(&ended));
     }
     Ok(out)
 }
@@ -302,7 +303,8 @@ pub const PRIVACY_HINT: &str = "시스템 설정 › 개인정보 보호 및 보
 pub fn explain(msg: &str) -> String {
     let code = msg.strip_suffix(')').and_then(|m| m.rsplit_once("(os error ")).and_then(|(_, n)| n.parse::<i32>().ok());
     let Some(code) = code else { return msg.to_string() };
-    let why = crate::fileops::reason(&std::io::Error::from_raw_os_error(code));
+    // 파일 작업만의 말로 풀 수 있는 것만 바꾸고, 모르는 오류는 시스템이 준 글 그대로 둔다
+    let Some(why) = crate::fileops::own_reason(&std::io::Error::from_raw_os_error(code)) else { return msg.to_string() };
     if cfg!(target_os = "macos") && code == 1 {
         return format!("{why}\n{PRIVACY_HINT}");
     }
@@ -549,7 +551,7 @@ mod tests {
     #[test]
     fn extensions() {
         assert_eq!(Entry::from_str("a.TXT", Kind::File).ext_lower(), "txt");
-        assert_eq!(Entry::from_str(".gitignore", Kind::File).ext_lower(), "");
+        assert_eq!(Entry::from_str(".gitignore", Kind::File).ext_lower(), if cfg!(windows) { "gitignore" } else { "" });
         assert_eq!(Entry::from_str("noext", Kind::File).ext_lower(), "");
         assert_eq!(Entry::from_str("dir.d", Kind::Dir).ext_lower(), "");
     }

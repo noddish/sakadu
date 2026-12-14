@@ -150,7 +150,7 @@ pub(super) fn remove_search_folder(hwnd: HWND, folders: &crate::folders::Folders
     }
     let msg = match folders.remove(root) {
         Ok(()) => format!("검색에서 뺐어요: {root}"),
-        Err(e) => format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
+        Err(e) => crate::folders::save_failed(&e),
     };
     with_app(|a| a.flash(a.active, msg));
 }
@@ -555,7 +555,7 @@ pub unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             // 이름 상자에 붙여넣을 때는 첫 줄에서 쓸 수 없는 문자를 뺀다
             WM_PASTE if id as i32 == ID_RENAME && with_app(|app| matches!(app.edit_mode, EditMode::Rename(_))).unwrap_or(false) => {
                 if let Some(text) = shell::clipboard_text(hwnd) {
-                    let clean: String = text.lines().next().unwrap_or("").chars().filter(|c| !blocked_name_char(*c)).collect();
+                    let clean: String = text.lines().next().unwrap_or("").chars().filter(|c| !util::bad_name_char(*c)).collect();
                     replace_sel(hwnd, &clean);
                     return LRESULT(0);
                 }
@@ -573,7 +573,7 @@ pub unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 }
                 if msg == WM_CHAR
                     && id as i32 == ID_RENAME
-                    && char::from_u32(wp.0 as u32).is_some_and(blocked_name_char)
+                    && char::from_u32(wp.0 as u32).is_some_and(util::reserved_name_char)
                     && with_app(|app| app.rename_char_blocked()).unwrap_or(false)
                 {
                     return LRESULT(0);
