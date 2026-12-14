@@ -1025,6 +1025,25 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
     }
 
+    /// 바깥(Dock 아이콘에 놓기, Finder의 다음으로 열기, `open -a`)에서 넘어온 경로를 연다 (Windows의 open_external과 같다):
+    /// 폴더는 지금 칸의 새 탭으로, 파일은 그 폴더를 새 탭으로 열고 그 파일을 고른다 (한 폴더의 파일이 여럿이면 탭 하나에 첫 파일). 없으면 알린다.
+    /// 명령 메뉴가 덮고 있으면 닫는다: 새 탭이 그 뒤에 가려지지 않게 (Windows가 설정 화면을 닫는 것과 같다)
+    func openExternal(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        if let w = window, w.isMiniaturized { w.deminiaturize(nil) }
+        if commands.isOpen { commands.close() }
+        panes.active.endRename()
+        var parents = Set<String>()
+        for raw in paths {
+            let path = URL(fileURLWithPath: raw).standardized.path
+            var dir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: path, isDirectory: &dir), !dir.boolValue || Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) {
+                guard parents.insert((path as NSString).deletingLastPathComponent).inserted else { continue }
+            }
+            openPlace(path, .newTab)
+        }
+    }
+
     /// 공간 i로 바꾼다: 떠나는 공간에 지금 화면을 적어 두고, 고른 공간의 화면(칸 나누기·칸·탭)을 연다.
     /// 숨김 항목 보기는 작업 공간과 상관없어 그대로 둔다 (예전 시제품·Windows와 같다)
     func switchWorkspace(_ i: Int) {

@@ -29,8 +29,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 확인용 실행(자체 시험, 그림 찍기)은 앞으로 나오지 않는다: 사용자가 하던 일을 가리지 않게.
         // 실제 창을 찍는 --real은 Snapshot이 스스로 앞으로 가져온다
         if !args.contains("--selftest") && !args.contains("--snapshot") { NSApp.activate() }
+        // 켜면서 넘겨받은 경로: 지난 화면을 되살린 뒤에 새 탭으로 연다
+        if !pendingOpen.isEmpty {
+            w.openExternal(pendingOpen)
+            pendingOpen = []
+        }
         Snapshot.runIfAsked(window: w)
         SelfTest.runIfAsked(window: w)
+    }
+
+    /// 창이 생기기 전에 넘어온 경로 (꺼져 있을 때 Dock 아이콘에 놓거나 `open -a`로 켠 경우: 맥은 켜기를 마치기 전에 넘긴다)
+    private(set) var pendingOpen: [String] = []
+
+    /// 바깥에서 넘어온 경로를 연다: Dock 아이콘에 놓기, Finder의 다음으로 열기(폴더), `open -a 사카두 경로`.
+    /// 폴더를 열 수 있다는 것은 Info.plist의 CFBundleDocumentTypes(public.folder, Alternate)로 알린다: 기본 폴더 앱(Finder)은 그대로다.
+    /// 앞으로 가져오기는 맥이 한다 (Dock·Finder는 앞으로, `open -g`는 뒤에 둔다): 여기서 따로 앞으로 가져오지 않는다
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let paths = urls.filter(\.isFileURL).map(\.path)
+        guard let main else { pendingOpen += paths; return }
+        main.openExternal(paths)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -586,6 +603,7 @@ enum SelfTest {
             await fileOpsChecks(w, check: check, wait: wait)
             await dragDropChecks(w, check: check, wait: wait)
             await sidebarOpenChecks(w, check: check, wait: wait)
+            await externalOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
@@ -2259,6 +2277,66 @@ extension SelfTest {
 
         p.go(NSHomeDirectory())
         _ = await settle()
+    }
+
+    /// 바깥에서 넘어온 경로 (Dock 아이콘에 놓기, Finder의 다음으로 열기, `open -a`): 맥이 앱에 넘기는 것과 같은 길(앱 위임자)로 보낸다
+    static func externalOpenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let fm = FileManager.default
+        let demo = makeDemoFolder("external")
+        defer { try? fm.removeItem(atPath: demo) }
+        let docs = demo + "/" + "문서".decomposedStringWithCanonicalMapping
+        let work = demo + "/" + "업무".decomposedStringWithCanonicalMapping
+        try? fm.createDirectory(atPath: demo + "/도구.app", withIntermediateDirectories: true)
+        let p = w.panes.active
+        p.go(NSHomeDirectory())
+        await wait(0.3)
+        let start = p.tabs.count, home = p.tab.path
+        func selected() -> [String] { p.selectedItems.map { $0.name.precomposedStringWithCanonicalMapping } }
+        func settle(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<30 {
+                if !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        func send(_ paths: [String]) { (NSApp.delegate as? AppDelegate)?.application(NSApp, open: paths.map { URL(fileURLWithPath: $0) }) }
+
+        let types = Bundle.main.infoDictionary?["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
+        check("바깥에서 열기: 폴더를 열 수 있다고 맥에 알림 (기본 앱은 Finder 그대로)", types.contains {
+            ($0["LSItemContentTypes"] as? [String]) == ["public.folder"] && $0["LSHandlerRank"] as? String == "Alternate" && $0["CFBundleTypeRole"] as? String == "Viewer"
+        })
+
+        send([docs])
+        check("바깥에서 열기: 폴더는 지금 칸의 새 탭으로", await settle { p.tab.path == docs } && p.tabs.count == start + 1 && p.tabs[p.current - 1].path == home)
+        send([docs + "/" + "회의록.md".decomposedStringWithCanonicalMapping])
+        check("바깥에서 열기: 파일은 그 폴더를 새 탭으로 열고 고름", await settle { selected() == ["회의록.md"] } && p.tab.path == docs && p.tabs.count == start + 2)
+        send([docs + "/" + "회의록.md".decomposedStringWithCanonicalMapping, docs + "/" + "2026 주간보고.xlsx".decomposedStringWithCanonicalMapping])
+        check("바깥에서 열기: 한 폴더의 파일이 여럿이면 탭 하나에 첫 파일", await settle { p.tabs.count == start + 3 && selected() == ["회의록.md"] } && p.tab.path == docs)
+        send([demo + "/도구.app"])
+        check("바깥에서 열기: 앱 같은 패키지는 파일처럼 (그 폴더에서 고름)", await settle { p.tab.path == demo && selected() == ["도구.app"] } && p.tabs.count == start + 4)
+        send([docs, work])
+        check("바깥에서 열기: 폴더가 여럿이면 하나씩 새 탭, 마지막 것이 지금 탭", await settle { p.tab.path == work } && p.tabs.count == start + 6 && p.tabs[p.current - 1].path == docs)
+        send([demo + "/" + "없는 폴더".decomposedStringWithCanonicalMapping])
+        await wait(0.2)
+        check("바깥에서 열기: 없는 경로는 열지 않고 알림", p.tabs.count == start + 6 && p.tab.path == work && !p.toast.isHidden && p.toast.text.contains("찾을 수 없어요"))
+        send([docs + "/../" + "업무".decomposedStringWithCanonicalMapping + "/"])
+        check("바깥에서 열기: ..와 끝의 /는 정리", await settle { p.tabs.count == start + 7 } && p.tab.path == work)
+
+        w.showCommands(nil)
+        let wasOpen = w.commands.isOpen
+        send([docs])
+        let opened = await settle { p.tab.path == docs }
+        check("바깥에서 열기: 명령 메뉴가 덮고 있으면 닫고 연다", wasOpen && !w.commands.isOpen && opened)
+
+        // 창이 생기기 전(꺼진 앱을 경로로 켤 때)에 오면 모아 두었다가 창을 만든 뒤에 연다
+        let fresh = AppDelegate()
+        let before = p.tabs.count
+        fresh.application(NSApp, open: [URL(fileURLWithPath: docs), URL(string: "https://example.com")!])
+        check("바깥에서 열기: 창이 생기기 전이면 모아 둠 (파일 주소만)", fresh.pendingOpen == [docs] && p.tabs.count == before)
+
+        while p.tabs.count > start { p.closeTab() }
+        p.go(home)
+        _ = await settle { p.tab.path == home }
     }
 
     /// 사이드바 줄 누르기 (Windows와 같은 규칙, 같은 설정): 그 폴더가 이미 열려 있으면 그 탭으로 가고,
