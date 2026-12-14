@@ -323,7 +323,12 @@ fn peek_sub(dir: &str) -> Option<(bool, bool)> {
 
 impl App {
     /// 트리 줄의 보이는 차례를 다시 모은다 (펼침·읽은 것·드라이브·늘 보이는 곳·숨김 보기가 바뀐 뒤)
+    /// 키보드가 트리 줄에 있으면 번호가 밀려도 같은 폴더에 남는다 (없어졌으면 그 뿌리 줄로)
     pub(super) fn rebuild_tree(&mut self) {
+        let kept = match self.top_sel {
+            Some(fav_ui::TopSel::Tree(i)) => self.tree_rows.get(i).map(|r| (r.root.clone(), r.path.clone())),
+            _ => None,
+        };
         let drives: Vec<(String, String, i32)> = self.places.drives.iter().map(|d| (d.name.clone(), d.path.clone(), d.icon)).collect();
         let mut rows = Vec::new();
         let keep = self.panes[self.active].tab().loc.dir().map(str::to_string);
@@ -332,6 +337,13 @@ impl App {
             self.tree.grow(&d.path, &drives, self.show_hidden, keep.as_deref(), &mut rows);
         }
         self.tree_rows = rows;
+        if let Some((root, path)) = kept {
+            let at = self.tree_rows.iter().position(|r| r.note.is_none() && r.root == root && util::eq_path(&r.path, &path));
+            self.top_sel = Some(match at {
+                Some(i) => fav_ui::TopSel::Tree(i),
+                None => self.side_places().iter().position(|d| root_key_of(&d.path) == root).map_or(fav_ui::TopSel::Computer, fav_ui::TopSel::Place),
+            });
+        }
     }
 
     /// 펼치거나 접는다 (root_path: 그 줄이 매달린 뿌리의 경로, 내 PC는 COMPUTER). 펼칠 때는 하위 폴더를 뒤에서 다시 읽는다
@@ -496,24 +508,11 @@ impl App {
         self.tree_changed();
     }
 
-    /// 트리 줄이 바뀐 뒤: 줄을 다시 모으고 스크롤·이름 입력 상자·마우스 아래 줄을 맞춘다.
-    /// 키보드가 트리 줄에 있으면 번호가 밀려도 같은 폴더에 남는다 (없어졌으면 그 뿌리 줄로)
+    /// 트리 줄이 바뀐 뒤: 줄을 다시 모으고(키보드가 있던 폴더는 rebuild_tree가 지킨다) 스크롤·이름 입력 상자·마우스 아래 줄을 맞춘다
     pub(super) fn tree_changed(&mut self) {
-        let kept = match self.top_sel {
-            Some(fav_ui::TopSel::Tree(i)) => self.tree_rows.get(i).map(|r| (r.root.clone(), r.path.clone())),
-            _ => None,
-        };
         self.rebuild_tree();
         self.side_clamp_scroll();
         self.tree_try_reveal();
-        if let Some((root, path)) = kept {
-            let at = self.tree_rows.iter().position(|r| r.note.is_none() && r.root == root && util::eq_path(&r.path, &path));
-            self.top_sel = Some(match at {
-                Some(i) => fav_ui::TopSel::Tree(i),
-                None => self.side_places().iter().position(|d| root_key_of(&d.path) == root).map_or(fav_ui::TopSel::Computer, fav_ui::TopSel::Place),
-            });
-        }
-        self.side_clamp_scroll();
         if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
             self.layout_edits();
         }
