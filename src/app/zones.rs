@@ -68,10 +68,12 @@ impl App {
                 (true, Some(z)) if z.state == ZoneState::Ready => ZoneState::Ready,
                 _ => ZoneState::Loading,
             };
-            if auto && zones.len() < u8::MAX as usize - 1 {
+            // 접어 둔 구역은 다시 읽지 않는다 (큰 공유 폴더를 칸을 새로 읽을 때마다 훑지 않게). 펼칠 때 읽는다
+            let collapsed = old.is_some_and(|z| z.collapsed) && state == ZoneState::Ready;
+            if auto && !collapsed && zones.len() < u8::MAX as usize - 1 {
                 reads.push(((zones.len() + 1) as u8, s.folder.clone(), s.folder_id));
             }
-            zones.push(Zone { name: s.name.clone(), folder: s.folder.clone(), state, collapsed: old.is_some_and(|z| z.collapsed), cut: 0 });
+            zones.push(Zone { name: s.name.clone(), folder: s.folder.clone(), state, collapsed, cut: 0 });
         }
         if zones.is_empty() && tab.zones.is_empty() {
             return;
@@ -158,8 +160,17 @@ impl App {
                 spawn_zone(self.hwnd, id, generation, zone, folder, want);
             }
             ZoneState::Ready => {
+                let opening = z.collapsed;
+                let folder = z.folder.clone();
                 tab.toggle_zone(zone, sort, hidden);
+                // 접혀 있는 동안은 읽지 않았다: 펼치면 새로 읽는다
+                if opening {
+                    let want = self.spaces.of_folder(&folder).and_then(|i| self.spaces.get(i)).and_then(|s| s.folder_id);
+                    let (id, generation) = (tab.id, tab.generation);
+                    spawn_zone(self.hwnd, id, generation, zone, folder, want);
+                }
                 self.clamp_scroll(p);
+                self.sync_watches();
             }
             ZoneState::Loading | ZoneState::Replaced => {}
         }
@@ -169,7 +180,7 @@ impl App {
     /// 칸 p의 지금 탭에서 감시할 공유 폴더 (읽은 구역만)
     pub(super) fn zone_watches(&self, p: usize) -> [Option<String>; ZONE_WATCH] {
         let tab = self.panes[p].tab();
-        let mut ready = tab.zones.iter().filter(|z| z.state == ZoneState::Ready).map(|z| z.folder.clone());
+        let mut ready = tab.zones.iter().filter(|z| z.state == ZoneState::Ready && !z.collapsed).map(|z| z.folder.clone());
         std::array::from_fn(|_| ready.next())
     }
 }
@@ -253,7 +264,15 @@ impl App {
                 self.load(p, true);
             }
         }
-        self.flash(pane, format!("공유 공간을 만들었어요 · 공유 폴더 ‘{}’", util::file_name(&folder)));
+        // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
+        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 공유 파일도 볼 수 있어요" };
+        self.flash(pane, format!("공유 공간을 만들었어요 · 공유 폴더 ‘{}’{who}", util::file_name(&folder)));
+    }
+
+    /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)
+    pub(super) fn member_copy_note(&self, paths: &[String]) -> Option<String> {
+        let n = paths.iter().filter(|p| !self.spaces.of_member(p).is_empty()).count();
+        (n > 0).then(|| "공유 구역의 파일은 공유 폴더에 있어 함께 복사되지 않아요".to_string())
     }
 
     /// 고른 것으로 공유 공간을 만들 수 있는지 (메뉴 줄을 보일지): 이 칸 폴더 안의 폴더 둘 이상, 압축 파일 안이 아니고 공유 구역의 항목이 아닐 때

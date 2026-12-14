@@ -78,6 +78,11 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                     (true, "cut") => format!("항목 {}개를 잘라냈어요", paths.len()),
                     (true, _) => format!("항목 {}개를 복사했어요", paths.len()),
                 };
+                // 공유 공간(#145)에 묶인 폴더를 복사하면 공유 파일은 함께 가지 않는다 (공유 폴더에 따로 있다)
+                let text = match with_app(|a| a.member_copy_note(&paths)).flatten() {
+                    Some(note) if ok => format!("{text} · {note}"),
+                    _ => text,
+                };
                 with_app(|a| a.flash(pane.min(a.panes.len() - 1), text));
             }
         }
