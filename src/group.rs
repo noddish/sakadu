@@ -38,7 +38,7 @@ impl GroupKey {
     }
 
     /// 같은 것을 보는 정렬 기준: 그 기준으로 정렬하는 동안에는 묶음의 차례가 정렬 방향을 따른다
-    fn order_key(self) -> Option<OrderKey> {
+    pub fn order_key(self) -> Option<OrderKey> {
         Some(match self {
             GroupKey::None => return None,
             GroupKey::Name => OrderKey::Name,

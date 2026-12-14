@@ -280,6 +280,40 @@ pub fn keep_aside(path: &std::path::Path) -> bool {
     aside.exists() || std::fs::copy(path, aside).is_ok()
 }
 
+/// 설정 폴더 안의 파일 경로 ("session.txt" → %APPDATA%\Sakadu\session.txt)
+pub fn config_file(name: &str) -> Option<std::path::PathBuf> {
+    config_dir().map(|d| d.join(name))
+}
+
+/// 설정 폴더의 파일을 읽어 parse로 푼다. 없거나 읽지 못하면 None.
+/// parse가 알아보지 못하면(None) 사본을 남기고 None: 앱은 기본값으로 시작해 곧 그 파일을 새로 쓰기 때문이다
+pub fn load_config<T>(name: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    let path = config_file(name)?;
+    let text = read_config(&path)?;
+    let v = parse(&text);
+    if v.is_none() {
+        keep_aside(&path);
+    }
+    v
+}
+
+/// 설정 폴더의 파일에 쓴다 (write_config)
+pub fn save_config(name: &str, text: &str) -> std::io::Result<()> {
+    let path = config_file(name).ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
+    write_config(&path, text)
+}
+
+/// 설정 글의 머리 줄이 header면 그 뒤의 줄들. 메모장 등이 붙이는 UTF-8 BOM과 머리 줄 앞뒤 빈칸은 무시한다
+pub fn config_lines<'a>(text: &'a str, header: &str) -> Option<std::str::Lines<'a>> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    (lines.next()?.trim() == header).then_some(lines)
+}
+
+/// 빈 파일이거나 headers 가운데 하나로 시작하는 설정 글인지 (빈 파일도 아는 형식으로 친다)
+pub fn known_config(text: &str, headers: &[&str]) -> bool {
+    text.trim_start_matches('\u{feff}').trim().is_empty() || headers.iter().any(|h| config_lines(text, h).is_some())
+}
+
 /// 설정 파일을 쓴다. 쓰는 도중 종료돼도 기존 파일이 깨지지 않게 임시 파일에 쓰고 디스크에 내린 뒤 바꿔 넣는다
 /// (내리지 않고 바꾸면 전원이 나갔을 때 빈 파일만 남을 수 있다)
 pub fn write_config(path: &std::path::Path, text: &str) -> std::io::Result<()> {
@@ -530,6 +564,18 @@ mod tests {
         assert_eq!(ext_lower("Makefile"), "");
         assert_eq!(ext_lower("이름."), "");
         assert_eq!(ext_lower(".gitignore"), if cfg!(windows) { "gitignore" } else { "" });
+    }
+
+    /// 설정 글의 머리 줄: BOM과 앞뒤 빈칸은 무시하고, 빈 파일은 아는 형식으로 친다
+    #[test]
+    fn config_header_rules() {
+        let lines: Vec<&str> = config_lines("\u{feff}sakadu-x 1 \nA\nB", "sakadu-x 1").unwrap().collect();
+        assert_eq!(lines, ["A", "B"]);
+        assert!(config_lines("sakadu-x 2\nA", "sakadu-x 1").is_none());
+        assert!(config_lines("", "sakadu-x 1").is_none());
+        assert!(known_config("\u{feff} \n", &["sakadu-x 1"]));
+        assert!(known_config("sakadu-x 2\n", &["sakadu-x 1", "sakadu-x 2"]));
+        assert!(!known_config("something\n", &["sakadu-x 1"]));
     }
 
     /// 폴더 아래: 같은 경로는 "", 안은 구분자로 시작하는 나머지. 이름 중간("a"와 "ab")과 글자 가운데는 맞추지 않는다

@@ -113,13 +113,14 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
 }
 
 /// 작업 공간 목록 메뉴 (레일의 + 를 우클릭): 모든 작업 공간(지금 것에 체크, 이름 옆에 한 줄 요약), 새로 만들기, 이름 바꾸기, 지우기.
-/// 창이 낮아 레일에 다 보이지 않는 공간도 여기서 고른다
+/// 창이 낮아 레일에 다 보이지 않는 공간도 여기서 고른다. 줄의 번호와 실행은 다른 작업 공간 메뉴와 같다 (workspace_ui::space_cmd, run_space_cmd)
 pub(super) fn show_workspace_menu(hwnd: HWND, pt: POINT) {
-    let Some((items, count, current)) = with_app(|a| {
-        let list = &a.workspaces.list;
+    let Some((spaces, current)) = with_app(|a| {
         // 메뉴 글자의 &는 단축 글자 표시가 되니 &&로. 지금 작업 공간의 요약은 저장된 것이 아니라 지금 화면으로
         let menu_text = |s: &str| s.replace('&', "&&");
-        let mut items: Vec<(String, bool)> = list
+        let spaces: Vec<(String, bool)> = a
+            .workspaces
+            .list
             .iter()
             .enumerate()
             .map(|(i, w)| {
@@ -130,40 +131,64 @@ pub(super) fn show_workspace_menu(hwnd: HWND, pt: POINT) {
                 (format!("{}{key}\t{}", menu_text(&w.name), menu_text(&summary)), current)
             })
             .collect();
-        if !items.is_empty() {
-            items.push((String::new(), false));
-        }
-        // 지금 작업 공간은 화면을 따라가니 "다른 이름으로 저장"이 아니라 지금 화면에서 새로 시작하는 것
-        items.push(("새 작업 공간 만들기 (지금 화면으로)(&N)".to_string(), false));
-        items.push(("이름 바꾸기(&M)".to_string(), false));
-        // 마지막 하나는 지우지 않는다
-        if list.len() > 1 {
-            items.push(("이 작업 공간 지우기…(&D)".to_string(), false));
-        }
-        (items, list.len(), a.workspaces.current)
+        (spaces, a.workspaces.current)
     }) else {
         return;
     };
-    let cmd = settings_ui::pick_menu(hwnd, pt, &items);
-    // 메뉴 순서: 작업 공간들, (구분선), 새로 저장, 이름 바꾸기, 지우기
-    let first_action = if count > 0 { count + 2 } else { 1 };
-    match cmd {
-        0 => {}
-        n if n <= count => {
-            with_app(|a| a.switch_workspace(n - 1));
-        }
-        n if n == first_action => {
-            with_app(|a| a.new_workspace());
-        }
-        n if n == first_action + 1 => {
-            with_app(|a| a.begin_workspace_rename());
-        }
-        n if n == first_action + 2 => {
-            let Some(c) = current else { return };
-            if workspace_ui::confirm_delete_workspace(hwnd, c) {
-                with_app(|a| a.delete_workspace_at(c));
-            }
-        }
-        _ => {}
+    let cmd = crate::popup::show(hwnd, pt, &list_menu_entries(spaces), false);
+    // 이름 바꾸기·지우기는 지금 공간에. 지금 공간이 없으면 지울 것도 없다
+    match current {
+        Some(c) => workspace_ui::run_space_cmd(hwnd, c, cmd),
+        None if cmd != workspace_ui::space_cmd::DELETE => workspace_ui::run_space_cmd(hwnd, 0, cmd),
+        None => {}
+    }
+}
+
+/// 작업 공간 목록 메뉴의 줄: 공간들(그 공간으로 바꾸기), (구분선), 새로 만들기, 이름 바꾸기, (둘 이상이면) 지우기.
+/// spaces는 (줄 글, 지금 공간인지)
+fn list_menu_entries(spaces: Vec<(String, bool)>) -> Vec<crate::popup::Entry> {
+    use crate::popup::Entry;
+    use workspace_ui::space_cmd::*;
+    let count = spaces.len();
+    let mut entries: Vec<Entry> = spaces.iter().enumerate().map(|(i, (label, current))| Entry::check(PICK + i as u32, label, *current)).collect();
+    if count > 0 {
+        entries.push(Entry::Sep);
+    }
+    // 지금 작업 공간은 화면을 따라가니 "다른 이름으로 저장"이 아니라 지금 화면에서 새로 시작하는 것
+    entries.push(Entry::item(NEW, "새 작업 공간 만들기 (지금 화면으로)(&N)"));
+    entries.push(Entry::item(RENAME, "이름 바꾸기(&M)"));
+    // 마지막 하나는 지우지 않는다
+    if count > 1 {
+        entries.push(Entry::item(DELETE, "이 작업 공간 지우기…(&D)"));
+    }
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popup::Entry;
+    use workspace_ui::space_cmd::*;
+
+    fn ids(entries: &[Entry]) -> Vec<u32> {
+        entries.iter().map(|e| if let Entry::Item(id, _) = e { *id } else { 0 }).collect()
+    }
+
+    /// 목록 메뉴의 줄은 레일·드롭박스 메뉴와 같은 명령 번호를 쓴다 (실행은 함께 쓰는 run_space_cmd)
+    #[test]
+    fn list_menu_uses_the_shared_space_commands() {
+        let spaces = vec![("일".to_string(), false), ("둘".to_string(), true), ("셋".to_string(), false)];
+        assert_eq!(ids(&list_menu_entries(spaces)), [PICK, PICK + 1, PICK + 2, 0, NEW, RENAME, DELETE]);
+        // 하나뿐이면 지우기가 없다
+        assert_eq!(ids(&list_menu_entries(vec![("일".to_string(), true)])), [PICK, 0, NEW, RENAME]);
+        assert_eq!(ids(&list_menu_entries(Vec::new())), [NEW, RENAME]);
+    }
+
+    /// 지금 공간에 체크
+    #[test]
+    fn list_menu_checks_the_current_space() {
+        let entries = list_menu_entries(vec![("일".to_string(), false), ("둘".to_string(), true)]);
+        let checked: Vec<bool> = entries.iter().filter_map(|e| if let Entry::Item(id, l) = e { (*id >= PICK).then_some(l.checked) } else { None }).collect();
+        assert_eq!(checked, [false, true]);
     }
 }

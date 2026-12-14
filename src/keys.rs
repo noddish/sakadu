@@ -3,8 +3,6 @@
 //! 방향키·Enter·Esc·Tab, 복사·붙여넣기(Ctrl+C/X/V/A) 같은 기본 조작은 바꾸지 않는다.
 //! 키는 두 앱 모두 Windows 가상 키 코드로 적는다. 맥은 ⌘(cmd)를 쓰고, 기본 키가 Finder 관례를 따른다 (MAC_DEFAULTS)
 
-use std::path::PathBuf;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Combo {
     pub ctrl: bool,
@@ -330,10 +328,7 @@ impl Keymap {
 
     pub fn parse(text: &str) -> Keymap {
         let mut map = Keymap::default();
-        let mut lines = text.trim_start_matches('\u{feff}').lines();
-        if lines.next().map(str::trim) != Some(HEADER) {
-            return map;
-        }
+        let Some(lines) = crate::util::config_lines(text, HEADER) else { return map };
         let mut explicit = vec![false; ACTIONS.len()];
         for line in lines {
             let Some((key, value)) = line.split_once('=') else { continue };
@@ -358,30 +353,21 @@ impl Keymap {
         map
     }
 
+    /// 알아보지 못한 형식이면 사본을 남긴다: 기본 키로 시작해 다음 저장 때 덮어쓰기 때문이다 (빈 파일은 아는 형식)
     pub fn load() -> Keymap {
-        let Some(path) = file_path() else { return Keymap::default() };
-        let Some(text) = crate::util::read_config(&path) else { return Keymap::default() };
-        // 알아보지 못한 형식이면 사본을 남긴다: 기본 키로 시작해 다음 저장 때 덮어쓰기 때문이다
-        if !known_format(&text) {
-            crate::util::keep_aside(&path);
-        }
-        Keymap::parse(&text)
+        crate::util::load_config(FILE, |t| known_format(t).then(|| Keymap::parse(t))).unwrap_or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-        crate::util::write_config(&path, &self.serialize())
+        crate::util::save_config(FILE, &self.serialize())
     }
 }
 
-fn file_path() -> Option<PathBuf> {
-    crate::util::config_dir().map(|d| d.join("keys.txt"))
-}
+const FILE: &str = "keys.txt";
 
 /// 빈 파일이거나 아는 머리 줄로 시작하는지
 fn known_format(text: &str) -> bool {
-    let text = text.trim_start_matches('\u{feff}');
-    text.trim().is_empty() || text.lines().next().map(str::trim) == Some(HEADER)
+    crate::util::known_config(text, &[HEADER])
 }
 
 #[cfg(test)]

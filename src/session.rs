@@ -107,23 +107,18 @@ pub const NEW_TAB_START: &str = "::start";
 /// 0.4.0까지의 열 너비 기본값 (수정한 날짜, 유형, 크기)
 const OLD_DEFAULT_COLS: [f32; 3] = [140.0, 130.0, 84.0];
 
+const FILE: &str = "session.txt";
+
 pub fn file_path() -> Option<PathBuf> {
-    crate::util::config_dir().map(|d| d.join("session.txt"))
+    crate::util::config_file(FILE)
 }
 
 pub fn load() -> Option<Session> {
-    let path = file_path()?;
-    let text = crate::util::read_config(&path)?;
-    let s = parse(&text);
-    if s.is_none() {
-        crate::util::keep_aside(&path);
-    }
-    s
+    crate::util::load_config(FILE, parse)
 }
 
 pub fn save(s: &Session) -> std::io::Result<()> {
-    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    crate::util::write_config(&path, &serialize(s))
+    crate::util::save_config(FILE, &serialize(s))
 }
 
 pub fn serialize(s: &Session) -> String {
@@ -191,11 +186,7 @@ pub fn serialize(s: &Session) -> String {
 }
 
 pub fn parse(text: &str) -> Option<Session> {
-    // 메모장 등으로 저장하면 붙는 UTF-8 BOM은 무시
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next()?.trim() != HEADER {
-        return None;
-    }
+    let lines = crate::util::config_lines(text, HEADER)?;
     let mut s = Session {
         window: None,
         maximized: false,

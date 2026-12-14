@@ -358,29 +358,24 @@ fn sort_section(favs: &mut [Favorite], by: SortBy) {
     }
 }
 
+const FILE: &str = "favorites.txt";
+
 fn file_path() -> Option<PathBuf> {
-    crate::util::config_dir().map(|d| d.join("favorites.txt"))
+    crate::util::config_file(FILE)
 }
 
+/// 알아보지 못한 형식이면 사본을 남긴다: 빈 즐겨찾기로 시작해 다음 저장 때 덮어쓰기 때문이다 (빈 파일은 아는 형식)
 pub fn load() -> Favorites {
-    let Some(path) = file_path() else { return Favorites::default() };
-    let Some(text) = crate::util::read_config(&path) else { return Favorites::default() };
-    // 알아보지 못한 형식이면 사본을 남긴다: 빈 즐겨찾기로 시작해 다음 저장 때 덮어쓰기 때문이다
-    if !known_format(&text) {
-        crate::util::keep_aside(&path);
-    }
-    parse(&text)
+    crate::util::load_config(FILE, |t| known_format(t).then(|| parse(t))).unwrap_or_default()
 }
 
 /// 빈 파일이거나 아는 머리 줄로 시작하는지
 fn known_format(text: &str) -> bool {
-    let text = text.trim_start_matches('\u{feff}');
-    text.trim().is_empty() || matches!(text.lines().next().map(str::trim), Some(HEADER | HEADER_V1))
+    crate::util::known_config(text, &[HEADER, HEADER_V1])
 }
 
 pub fn save(favs: &Favorites) -> std::io::Result<()> {
-    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    crate::util::write_config(&path, &serialize(favs))
+    crate::util::save_config(FILE, &serialize(favs))
 }
 
 /// 즐겨찾기 파일이 있는지 (맥 앱은 없을 때만 맥의 기본 폴더들을 보인다)

@@ -327,23 +327,19 @@ pub fn clean_name(s: &str) -> String {
     one_line.trim().chars().take(NAME_MAX).collect::<String>().trim_end().to_string()
 }
 
+const FILE: &str = "workspaces.txt";
+
 pub fn file_path() -> Option<PathBuf> {
-    crate::util::config_dir().map(|d| d.join("workspaces.txt"))
+    crate::util::config_file(FILE)
 }
 
+/// 알아보지 못한 파일은 사본을 남긴다: 곧 기본 공간 하나로 새로 쓰기 때문이다
 pub fn load() -> Workspaces {
-    let Some(path) = file_path() else { return Workspaces::default() };
-    let Some(text) = crate::util::read_config(&path) else { return Workspaces::default() };
-    // 알아보지 못한 파일은 사본을 남긴다: 곧 기본 공간 하나로 새로 쓰기 때문이다
-    parse(&text).unwrap_or_else(|| {
-        crate::util::keep_aside(&path);
-        Workspaces::default()
-    })
+    crate::util::load_config(FILE, parse).unwrap_or_default()
 }
 
 pub fn save(w: &Workspaces) -> std::io::Result<()> {
-    let path = file_path().ok_or_else(|| std::io::Error::other("APPDATA 없음"))?;
-    crate::util::write_config(&path, &serialize(w))
+    crate::util::save_config(FILE, &serialize(w))
 }
 
 /// 맥 앱의 저장: 작업 공간 파일과, 지금 공간의 화면을 담은 세션 파일을 함께 쓴다 (예전 맥 시제품이 끝낼 때 하던 것과 같다).
@@ -388,10 +384,7 @@ pub fn serialize(w: &Workspaces) -> String {
 }
 
 pub fn parse(text: &str) -> Option<Workspaces> {
-    let mut lines = text.trim_start_matches('\u{feff}').lines();
-    if lines.next()?.trim() != HEADER {
-        return None;
-    }
+    let lines = crate::util::config_lines(text, HEADER)?;
     let mut current = None;
     // (이름·색·아이콘·고정한 것을 채워 가는 공간, 세션 줄). 화면(state)은 줄을 다 모은 뒤에 읽는다
     let mut blocks: Vec<(Workspace, Vec<&str>)> = Vec::new();
