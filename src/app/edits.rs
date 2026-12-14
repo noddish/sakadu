@@ -396,10 +396,14 @@ impl App {
         self.panes[p].tab_mut().select_only(vi);
         self.begin_rename(p);
         // 앞 항목의 이름 바꾸기가 끝나 목록을 다시 읽으면 바꾼 항목이 아니라 지금 이름을 고치는 항목을 고른다
-        // (start_rename은 바꾼 이름을 고르게 해 둔다: 그대로 두면 고른 표시가 앞 항목으로 돌아간다)
-        if end == RenameEnd::Started && self.edit_mode == EditMode::Rename(p) {
+        // (start_rename은 바꾼 이름을 고르게 해 둔다: 그대로 두면 고른 표시가 앞 항목으로 돌아간다).
+        // 이름을 그대로 두고 넘어갈 때도 앞에서 걸어 둔 고르기가 아직 기다리고 있으면 지금 항목으로 바꾼다
+        // (A를 바꾸고 B를 건너뛰어 C로 오면 B를 고르게 남아 B·C가 함께 골라졌다)
+        if self.edit_mode == EditMode::Rename(p) {
             let tab = self.panes[p].tab_mut();
-            tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: vi, ..Restore::select(&name) });
+            if end == RenameEnd::Started || tab.restore.is_some() {
+                tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: vi, ..Restore::select(&name) });
+            }
         }
     }
 
