@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Quartz
 import ScreenCaptureKit
 
@@ -25,7 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 그림 찍기는 사용자의 테마를 따르지 않는다 (찍는 쪽이 밝게·어둡게를 정한다)
         if !args.contains("--snapshot") { w.applyLook() }
         w.showWindow(nil)
-        NSApp.activate()
+        // 확인용 실행(자체 시험, 그림 찍기)은 앞으로 나오지 않는다: 사용자가 하던 일을 가리지 않게.
+        // 실제 창을 찍는 --real은 Snapshot이 스스로 앞으로 가져온다
+        if !args.contains("--selftest") && !args.contains("--snapshot") { NSApp.activate() }
         Snapshot.runIfAsked(window: w)
         SelfTest.runIfAsked(window: w)
     }
@@ -432,6 +435,7 @@ enum SelfTest {
                       && els.last?.accessibilityLabel() == "새 탭" && els[2].accessibilityValue() as? Int == 1)
             check("손쉬운 사용: 탭 요소를 누르면 그 탭으로", els[0].accessibilityPerformPress() && p.current == 0)
             check("손쉬운 사용: 요소의 자리가 화면 위에 있음", els.allSatisfy { $0.accessibilityFrame().width > 0 })
+            check("손쉬운 사용: 탭·닫기·새 탭 요소가 켜진 것으로 읽힘", els.allSatisfy { $0.isAccessibilityEnabled() })
             p.selectTab(1)
             p.closeTab()
             check("탭 닫기", p.tabs.count == 1)
@@ -1947,6 +1951,20 @@ extension SelfTest {
         p.undoFileOp()
         check("경로 막대에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: lifted) })
 
+        // 좁은 칸의 깊은 경로: 조각이 개수 글자와 보기 단추 위로 넘어가지 않는다 (앞 조각부터 뺀다)
+        let narrow = PathBar(frame: NSRect(x: 0, y: 0, width: 300, height: Tok.pathBarH))
+        narrow.crumbs = (0..<12).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
+        narrow.status = "3개 중 1개 선택 · 152 KB"
+        let shown = narrow.debugCrumbFrames.filter { $0.width > 0 }
+        check("경로 막대: 좁으면 앞 조각부터 빼고 마지막 조각은 남김",
+              shown.count < 12 && (narrow.debugCrumbFrames.last?.width ?? 0) > 0 && narrow.debugCrumbFrames.first?.width == 0)
+        check("경로 막대: 조각이 보기 단추와 개수 글자 위로 넘어가지 않음", shown.allSatisfy { $0.maxX <= narrow.debugCrumbLimit })
+        let ell = narrow.debugEllipsis, firstShown = shown.first ?? .zero
+        check("경로 막대: 앞 조각을 빼면 맨 앞에 … 을 그리고 이름표에 온전한 경로", ell.width > 0 && ell.maxX <= firstShown.minX && narrow.toolTip?.isEmpty == false)
+        let wide = PathBar(frame: NSRect(x: 0, y: 0, width: 900, height: Tok.pathBarH))
+        wide.crumbs = (0..<3).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
+        check("경로 막대: 다 들어가면 … 도 이름표도 없음", wide.debugEllipsis.width == 0 && wide.toolTip == nil)
+
         // 사이드바 줄 위에 놓기: 시험 폴더의 업무 폴더와 파일 하나를 고정한 곳에 둔다 (실제 폴더는 건드리지 않는다)
         let sheet = at("문서/2026 주간보고.xlsx")
         w.debugSetPins([SideItem(name: "업무", path: work, isDir: true), SideItem(name: "주간보고", path: sheet, isDir: false)])
@@ -2328,6 +2346,9 @@ extension SelfTest {
         app.settings.forget()
         app.settings.show { model }
         check("설정의 사이드바: 지금 값을 보임 (길이 없으면 구역도 없음)", model.sideNewTab && model.sideReuseTab && model.side != nil && none.side == nil)
+        await wait(0.3)
+        let settingsH = app.settings.debugWindow?.frame.height ?? 0
+        check("설정 창: 화면의 쓸 수 있는 높이를 넘지 않음 (넘치면 안에서 스크롤)", settingsH > 100 && settingsH <= (NSScreen.main?.visibleFrame.height ?? 0))
         func sessionText() -> String { (try? String(contentsOfFile: configFolder + "/session.txt", encoding: .utf8)) ?? "" }
         model.sideNewTab = false
         check("설정의 사이드바: 끄면 세션 파일에 적힘", !w.store.side(.newTab) && sessionText().contains("sidenewtab=0\nreusetab=1\n"))
@@ -2689,6 +2710,45 @@ extension SelfTest {
     }
 
     /// 시험에 쓸 작은 그림 (PNG)
+    /// 짧은 소리 파일 (3초의 조용한 소리. 8kHz, 16비트, 한 줄)
+    static func demoWAV() -> Data {
+        let samples = 24000
+        var d = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        func u16(_ v: UInt16) { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
+        d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + samples * 2)); d.append(contentsOf: Array("WAVEfmt ".utf8))
+        u32(16); u16(1); u16(1); u32(8000); u32(16000); u16(2); u16(16)
+        d.append(contentsOf: Array("data".utf8)); u32(UInt32(samples * 2))
+        d.append(Data(count: samples * 2))
+        return d
+    }
+
+    /// 짧은 동영상 파일 (1초, 160×120, 차츰 밝아지는 회색). 맥의 기능으로 만든다
+    static func makeDemoMOV(_ path: String) async -> Bool {
+        try? FileManager.default.removeItem(atPath: path)
+        guard let writer = try? AVAssetWriter(outputURL: URL(fileURLWithPath: path), fileType: .mov) else { return false }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 120,
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { return false }
+        writer.startSession(atSourceTime: .zero)
+        for f in 0..<15 {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 160, 120, kCVPixelFormatType_32BGRA, nil, &made)
+            guard let buffer = made else { return false }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer), Int32(40 + f * 12), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            for _ in 0..<100 where !input.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 10_000_000) }
+            if !adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: 15)) { return false }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        return writer.status == .completed
+    }
+
     static func demoPNG() -> Data {
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 48, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
         NSGraphicsContext.saveGraphicsState()
@@ -2744,9 +2804,11 @@ extension SelfTest {
             check("카드: 그림 자리를 누르면 칸을 채움 (이름 자리와 가장자리는 남김)", w.panes.cardLarge && abs(card.frame.minX - (body.minX + 224)) < 1 && abs(card.frame.minY - (body.minY + 24)) < 1
                   && abs(card.frame.maxX - (body.maxX - 24)) < 1 && abs(card.frame.maxY - (body.maxY - 24)) < 1 && card.debugMediaTip == "작게 보기")
             check("카드: 커진 크기의 그림을 다시 받음", card.debugImageFor == card.frame.size)
+            check("카드: 크게 보면 그림이 잘리지 않게 다 보임", !card.debugCovers)
             card.debugPressMedia()
             await wait(0.2)
             check("카드: 다시 누르면 작게", !w.panes.cardLarge && abs(card.frame.width - 288) < 1 && card.debugMediaTip == "크게 보기")
+            check("카드: 작게 보면 그림이 자리를 채움", card.debugCovers)
             card.debugPressMedia()
             p.select(rows: [])
             await wait(0.2)
@@ -2787,6 +2849,42 @@ extension SelfTest {
         _ = await until { pick("메모.txt", in: p) }
         await wait(0.3)
         check("카드: 글 파일은 앞부분을 보임", !card.isHidden && card.debugText == "첫 줄\n둘째 줄\n" && !card.hasImage)
+        // 동영상·소리: 맥이 재생하는 형식만 카드로 보인다 (종류 규칙은 맥 쪽에서 더한다)
+        check("카드: 동영상·소리 형식을 알아봄 (맥이 재생하지 못하는 것은 뺌)",
+              CardRule.kind(ext: "MP4") == .video && CardRule.kind(ext: "mov") == .video && CardRule.kind(ext: "mp3") == .audio && CardRule.kind(ext: "wav") == .audio
+                  && CardRule.kind(ext: "mkv") == nil && CardRule.kind(ext: "ogg") == nil)
+        fm.createFile(atPath: (p.tab.path as NSString).appendingPathComponent("소리.wav"), contents: demoWAV())
+        _ = await until { pick("소리.wav", in: p) }
+        await wait(0.3)
+        check("카드: 소리 파일을 고르면 뜸 (글이 아니라 그림 자리로)", !card.isHidden && card.debugName == "소리.wav" && card.kind == .audio && card.debugText == nil)
+        check("썸네일: 동영상·소리는 아이콘 보기에서 종류 아이콘 그대로", p.selectedItems.first.map { !Thumbs.wants($0) } == true)
+        // 재생: 단추를 눌러야 시작한다 (사용자 결정). 시험은 소리가 나지 않게 한다
+        PreviewCardView.testVolume = 0
+        check("카드: 소리 파일에는 재생 단추가 보이고 누르기 전에는 재생하지 않음", card.debugPlayShown && !card.debugHasPlayer)
+        card.debugPressPlay()
+        check("카드: 재생 단추를 누르면 그 자리에서 재생 (단추는 숨음)", card.debugHasPlayer && !card.debugPlayShown)
+        check("카드: 소리가 실제로 재생됨", await until { card.debugPlaying })
+        w.panes.updateCard()
+        check("카드: 같은 파일을 다시 맞춰도 재생이 이어짐", card.debugHasPlayer)
+        _ = await until { pick("메모.txt", in: p) }
+        await wait(0.3)
+        check("카드: 다른 파일을 고르면 재생을 멈추고, 글 파일에는 재생 단추가 없음", !card.debugHasPlayer && !card.debugPlayShown && card.debugText != nil)
+        let made = await makeDemoMOV((p.tab.path as NSString).appendingPathComponent("영상.mov"))
+        check("카드 시험 준비: 짧은 동영상 파일을 만듦", made)
+        if made {
+            _ = await until { pick("영상.mov", in: p) }
+            await wait(0.3)
+            check("카드: 동영상은 재생 단추와 첫 장면 그림", !card.isHidden && card.kind == .video && card.debugPlayShown)
+            check("카드: 동영상의 첫 장면 그림이 그려짐", await until { card.hasImage })
+            card.debugPressPlay()
+            check("카드: 동영상이 실제로 재생됨", await until { card.debugPlaying })
+            card.debugPressMedia()
+            await wait(0.2)
+            card.debugPressClose()
+            await wait(0.2)
+            check("카드: 닫으면 재생도 멈춤", card.isHidden && !card.debugHasPlayer)
+        }
+        PreviewCardView.testVolume = nil
         // UTF-8이 아닌 글: 표식이 있는 UTF-16, 옛 한글(CP949). 이진 파일은 글로 보이지 않는다 (Windows판과 같은 규칙)
         let utf16 = Data([0xFF, 0xFE]) + ("한글 메모".data(using: .utf16LittleEndian) ?? Data())
         check("카드 글: UTF-16(표식)과 옛 한글(CP949)도 읽음", CardText.decode(utf16) == "한글 메모" && CardText.decode(Data([0xC7, 0xD1, 0xB1, 0xDB, 0x0A, 0x61])) == "한글\na"
@@ -3136,7 +3234,8 @@ extension SelfTest {
         }
 
         await type("보고 2026")
-        check("찾는 곳이 머리 줄에 있음", s.panel.debugScopeInHead)
+        check("찾는 곳이 머리 줄 바로 아래에 있음", s.panel.debugScopeUnderHead)
+        check("찾는 곳 글자가 잘리지 않음", s.panel.debugScopeFits)
         check("읽지 못한 폴더는 맥이 접근을 묻는 것만 아래 줄에 알림", s.index?.denied == [locked] && s.panel.debugDenied == "‘잠김’ 폴더를 읽지 못했어요" && s.panel.debugDeniedFits)
         check("여럿이면 첫 이름과 수", SearchPanel.deniedText(["/a/문서", "/a/사진", "/b"]) == "‘문서’ 등 3곳을 읽지 못했어요" && SearchPanel.deniedText([]).isEmpty)
         s.panel.debugPressDenied()
@@ -3237,6 +3336,11 @@ extension SelfTest {
         await type("제주")
         for _ in 0..<30 where s.panel.debugMeta(0)?.last?.isEmpty != false { await wait(0.1) }
         check("결과 줄: 폴더는 날짜만 (크기는 비움)", s.panel.debugMeta(0)?.first == "" && s.panel.debugMeta(0)?.last?.isEmpty == false)
+        // 앱 같은 패키지는 색인에서 파일로 오지만 디스크에서는 폴더다: 폴더 자체의 크기를 보이지 않는다
+        let pack = SearchMeta.read(SearchHit(path: NSTemporaryDirectory(), name: "가짜.app", isDir: false))
+        check("결과 줄: 속이 폴더인 것(앱)은 크기를 비움", pack.size == nil && pack.modified != nil)
+        check("사이드바: 기본 즐겨찾기의 그림이 저장한 즐겨찾기와 같음 (하나를 넣어도 바뀌지 않게)",
+              SidebarViewController.defaultFavorites().allSatisfy { $0.symbol == SidebarViewController.symbol(for: $0.path, isDir: true) })
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
         check("결과 줄의 날짜 꼴: 오늘은 시각만, 어제는 '어제'", Fmt.shortDate(noon, now: noon) == "오후 12:00" && Fmt.shortDate(noon.addingTimeInterval(-24 * 3600), now: noon) == "어제"
               && Fmt.shortDate(nil) == "" && Fmt.shortDate(noon.addingTimeInterval(-400 * 24 * 3600), now: noon) == Fmt.date(noon.addingTimeInterval(-400 * 24 * 3600), now: noon))

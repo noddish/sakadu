@@ -187,6 +187,9 @@ nonisolated final class PressElement: NSAccessibilityElement {
         if let help { setAccessibilityHelp(help) }
     }
 
+    // 누를 수 있는 요소다: 알리지 않으면 보조 기술이 꺼진(흐린) 단추로 읽는다
+    override func isAccessibilityEnabled() -> Bool { true }
+
     // 손쉬운 사용은 늘 주 스레드에서 묻는다
     override func accessibilityFrame() -> NSRect {
         let f = screenRect

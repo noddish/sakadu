@@ -239,11 +239,33 @@ struct WorkspaceDesk {
     }
 }
 
+/// 설정 화면이 잰 내용 높이를 위로 올리는 길
+private struct SettingsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 /// 설정 화면 (SwiftUI: 단순한 화면이라 맥의 설정 꼴을 그대로 쓴다)
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
 
+    /// 창이 쓸 수 있는 가장 큰 높이: 화면의 쓸 수 있는 높이에서 제목 줄과 여백을 뺀다 (작은 화면에서 아래쪽이 화면 밖으로 나가지 않게)
+    static var heightCap: CGFloat { max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 60) }
+
+    /// 내용이 화면에 다 들어가면 내용 높이만큼, 넘치면 화면 높이까지만 쓰고 안에서 스크롤한다
     var body: some View {
+        ScrollView(.vertical) {
+            form.fixedSize(horizontal: false, vertical: true)
+                .background(GeometryReader { g in Color.clear.preference(key: SettingsHeightKey.self, value: g.size.height) })
+        }
+        .onPreferenceChange(SettingsHeightKey.self) { h in if h > 0 { contentHeight = h } }
+        .frame(width: 460, height: min(contentHeight, Self.heightCap))
+    }
+
+    /// 내용의 높이 (잰 값. 재기 전에는 넉넉히 둔다)
+    @State private var contentHeight: CGFloat = 600
+
+    private var form: some View {
         Form {
             if !model.spaces.isEmpty { spacesSection }
             if model.side != nil { lookSection }
@@ -305,8 +327,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
