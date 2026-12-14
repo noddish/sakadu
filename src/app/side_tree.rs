@@ -153,13 +153,14 @@ impl Tree {
         self.kids.get(&key(path))
     }
 
-    /// 그 폴더 줄의 접기 표시. 읽은 적이 있으면 그 결과로, 아니면 미리 본 것(sub)으로, 그것도 모르면 있다고 본다
-    fn twisty(&self, root: &str, path: &str, sub: Option<(bool, bool)>, show_hidden: bool) -> Twisty {
+    /// 그 폴더 줄의 접기 표시. 읽은 적이 있으면 그 결과로, 아니면 미리 본 것(sub)으로, 그것도 모르면 있다고 본다.
+    /// 보이는 하위 줄은 줄을 그릴 때(grow_under)와 같은 기준(v)으로 센다: 지금 보는 폴더로 가는 숨긴 폴더도 친다
+    fn twisty(&self, root: &str, path: &str, sub: Option<(bool, bool)>, v: &Visible) -> Twisty {
         let has = match self.kids(path) {
-            Some(Kids::Ready(v)) => v.iter().any(|k| show_hidden || !k.hidden),
+            Some(Kids::Ready(kids)) => kids.iter().any(|k| v.shows(k)),
             // 읽지 못한 폴더도 다시 펼쳐 볼 수 있게 표시를 둔다
             Some(Kids::Failed) => true,
-            None => sub.is_none_or(|(plain, any)| if show_hidden { any } else { plain }),
+            None => v.below(path) || sub.is_none_or(|(plain, any)| if v.show_hidden { any } else { plain }),
         };
         match (has, self.is_open(root, path)) {
             (false, _) => Twisty::None,
@@ -168,13 +169,13 @@ impl Tree {
         }
     }
 
-    /// 뿌리 줄(내 PC는 COMPUTER)의 접기 표시
-    pub(super) fn root_twisty(&self, root_path: &str, show_hidden: bool) -> Twisty {
+    /// 뿌리 줄(내 PC는 COMPUTER)의 접기 표시. keep: 지금 보는 폴더 (grow와 같다)
+    pub(super) fn root_twisty(&self, root_path: &str, show_hidden: bool, keep: Option<&str>) -> Twisty {
         let root = root_key_of(root_path);
         if root_path == COMPUTER {
             return if self.is_open(&root, COMPUTER) { Twisty::Open } else { Twisty::Closed };
         }
-        self.twisty(&root, root_path, None, show_hidden)
+        self.twisty(&root, root_path, None, &Visible { show_hidden, keep })
     }
 
     /// 뿌리 하나 아래의 보이는 줄을 out 끝에 더한다. drives: 내 PC 아래에 둘 드라이브 (이름, 경로, 아이콘).
@@ -187,7 +188,7 @@ impl Tree {
         }
         if root_path == COMPUTER {
             for (name, path, icon) in drives {
-                let twisty = self.twisty(&root, path, None, show_hidden);
+                let twisty = self.twisty(&root, path, None, &v);
                 out.push(TreeRow { root: root.clone(), path: path.clone(), name: name.clone(), depth: 1, icon: *icon, twisty, note: None });
                 self.grow_under(&root, path, 2, &v, out);
             }
@@ -198,7 +199,6 @@ impl Tree {
 
     /// 펼친 폴더 path의 하위 줄 (depth: 하위 줄의 깊이)
     fn grow_under(&self, root: &str, path: &str, depth: usize, v: &Visible, out: &mut Vec<TreeRow>) {
-        let show_hidden = v.show_hidden;
         if !self.is_open(root, path) {
             return;
         }
@@ -208,7 +208,7 @@ impl Tree {
             Some(Kids::Failed) => out.push(note("열 수 없어요")),
             Some(Kids::Ready(kids)) => {
                 for k in kids.iter().filter(|k| v.shows(k)) {
-                    let twisty = self.twisty(root, &k.path, k.sub, show_hidden);
+                    let twisty = self.twisty(root, &k.path, k.sub, v);
                     out.push(TreeRow { root: root.to_string(), path: k.path.clone(), name: k.name.clone(), depth, icon: -1, twisty, note: None });
                     self.grow_under(root, &k.path, depth + 1, v, out);
                 }
@@ -226,6 +226,11 @@ struct Visible<'a> {
 impl Visible<'_> {
     fn shows(&self, k: &Kid) -> bool {
         self.show_hidden || !k.hidden || self.keep.is_some_and(|d| util::rest_under(d, &k.path, '\\').is_some())
+    }
+
+    /// 지금 보는 폴더가 path 아래(자신 제외)에 있는가: 그러면 path에는 보이는 하위 줄이 있다
+    fn below(&self, path: &str) -> bool {
+        self.keep.is_some_and(|d| util::rest_under(d, path, '\\').is_some_and(|r| !r.trim_matches('\\').is_empty()))
     }
 }
 
@@ -423,7 +428,10 @@ impl App {
     /// 사이드바 줄의 접기 표시 (트리와 상관없는 줄은 None)
     pub(super) fn side_twisty(&self, s: Side) -> Twisty {
         match s {
-            Side::Computer | Side::Place(_) => self.tree_target(s).map_or(Twisty::None, |(root, _)| self.tree.root_twisty(&root, self.show_hidden)),
+            Side::Computer | Side::Place(_) => {
+                let keep = self.panes[self.active].tab().loc.dir();
+                self.tree_target(s).map_or(Twisty::None, |(root, _)| self.tree.root_twisty(&root, self.show_hidden, keep))
+            }
             Side::Tree(i) => self.tree_rows.get(i).map_or(Twisty::None, |r| r.twisty),
             _ => Twisty::None,
         }
@@ -540,7 +548,7 @@ mod tests {
         let mut out = Vec::new();
         t.grow(COMPUTER, &drives, false, None, &mut out);
         assert!(out.is_empty(), "접힌 내 PC는 줄이 없다");
-        assert_eq!(t.root_twisty(COMPUTER, false), Twisty::Closed);
+        assert_eq!(t.root_twisty(COMPUTER, false, None), Twisty::Closed);
 
         assert!(!t.set_open(COMPUTER, COMPUTER, true), "내 PC는 읽을 것이 없다");
         assert!(t.set_open(COMPUTER, "C:\\", true));
@@ -576,7 +584,7 @@ mod tests {
         t.set_open(COMPUTER, "C:\\", true);
         t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "Users", false, None)]));
         // 늘 보이는 곳 C:\는 내 PC 아래의 C:\와 따로 펼친다
-        assert_eq!(t.root_twisty("C:\\", false), Twisty::Closed);
+        assert_eq!(t.root_twisty("C:\\", false, None), Twisty::Closed);
         let mut out = Vec::new();
         t.grow("C:\\", &[], false, None, &mut out);
         assert!(out.is_empty());
@@ -633,6 +641,39 @@ mod tests {
         t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "a", false, Some((true, true)))]));
         assert!(t.kids("C:\\a").is_none());
         assert_eq!(rows(&t)[1].twisty, Twisty::Closed);
+    }
+
+    /// 숨긴 하위 폴더만 있어도 지금 보는 폴더로 가는 길이면 접기 표시가 있다 (펼친 줄을 접을 수 있게)
+    #[test]
+    fn path_to_the_current_folder_keeps_the_twisty() {
+        let drives = [("C:".to_string(), "C:\\".to_string(), 3)];
+        let mut t = Tree::default();
+        t.set_open(COMPUTER, COMPUTER, true);
+        t.set_open(COMPUTER, "C:\\", true);
+        t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "a", false, Some((false, true)))]));
+        let rows = |t: &Tree, keep: Option<&str>| {
+            let mut out = Vec::new();
+            t.grow(COMPUTER, &drives, false, keep, &mut out);
+            out
+        };
+        // 아직 읽지 않은 a: 미리 본 것으로는 보이는 하위 폴더가 없지만 지금 보는 폴더가 그 아래에 있다
+        assert_eq!(rows(&t, None)[1].twisty, Twisty::None);
+        assert_eq!(rows(&t, Some("c:\\a\\.h\\x"))[1].twisty, Twisty::Closed);
+        assert_eq!(rows(&t, Some("C:\\a"))[1].twisty, Twisty::None, "자신은 하위 줄이 아니다");
+
+        // 펼쳐 읽은 a: 숨긴 .h뿐이어도 지금 보는 폴더로 가는 길이라 보이고, a는 접을 수 있다
+        t.set_open(COMPUTER, "C:\\a", true);
+        t.finish_read("C:\\a", Kids::Ready(vec![kid("C:\\a", ".h", true, Some((true, true)))]));
+        assert_eq!(names(&rows(&t, None)), ["  C:", "    a"]);
+        assert_eq!(rows(&t, None)[1].twisty, Twisty::None, "숨긴 것만 있으면 표시가 없다");
+        let out = rows(&t, Some("C:\\a\\.h\\x"));
+        assert_eq!(names(&out), ["  C:", "    a", "      .h"]);
+        assert_eq!(out[1].twisty, Twisty::Open);
+
+        // 뿌리 줄도 같다: 늘 보이는 곳 D:\의 하위 폴더가 숨긴 것뿐이어도
+        t.finish_read("D:\\", Kids::Ready(vec![kid("D:\\", "$h", true, Some((false, false)))]));
+        assert_eq!(t.root_twisty("D:\\", false, None), Twisty::None);
+        assert_eq!(t.root_twisty("D:\\", false, Some("D:\\$h")), Twisty::Closed);
     }
 
     #[test]
