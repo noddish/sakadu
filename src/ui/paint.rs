@@ -392,8 +392,8 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     gfx.fill(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.t + 1.0), t.border);
 
     // 열 머리글. 좁은 자세히 보기를 옆으로 넘길 때는 넓은 자리(dl)에 놓고 목록 폭으로 자른다
-    let dl = if s.view == ViewMode::Details { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
-    let cols = if s.view == ViewMode::Details { details_cols(g.list, s.cols, s.wide, tab.hscroll) } else { columns(g.list, s.cols) };
+    let dl = if s.view.has_columns() { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
+    let cols = if s.view.has_columns() { details_cols(g.list, s.cols, s.wide, tab.hscroll) } else { columns(g.list, s.cols) };
     let header = |gfx: &G, (l, rr): (f32, f32), label: &str, key: SortKey, right: bool| {
         let sorted = s.sort.key == key;
         let color = if sorted || p_hover == PaneHover::Header(key) { t.text } else { t.dim };
@@ -408,7 +408,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     // 만든 날짜로 늘어놓은 동안에는 날짜 자리(열 머리글·정렬 칩·날짜 칸)가 만든 날짜를 보인다
     let by_created = tab.arranged.key == OrderKey::Created;
     let date_label = if by_created { OrderKey::Created.label() } else { DATE_HEADER };
-    if s.view == ViewMode::Details {
+    if s.view.has_columns() {
         gfx.clip(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.b));
         header(gfx, (cols.name.0 - SP_XS, cols.name.1), "이름", SortKey::Name, false);
         if let Some(c) = cols.modified {
@@ -635,7 +635,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.fill_round(thumb, thumb.w().min(thumb.h()) / 2.0, if hot { t.dim } else { t.thumb });
     }
     // 자세히 보기를 옆으로 넘길 수 있으면 목록 아래 여백에 가로 막대
-    if s.view == ViewMode::Details
+    if s.view.has_columns()
         && let Some((_, thumb)) = hbar(g.list, s.cols, s.wide, tab.hscroll)
     {
         let hot = p_hover == PaneHover::HScroll;

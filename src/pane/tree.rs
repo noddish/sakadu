@@ -1,0 +1,432 @@
+//! 트리 보기 (#150): 목록에서 폴더를 그 자리에서 펼쳐 하위 항목을 들여 써 보인다.
+//!
+//! 펼친 하위 항목도 Tab::entries에 함께 둔다 (보는 폴더의 항목 뒤에). 하위 항목은 depth가 1 이상이고 target에 전체 경로가 있어,
+//! 고르기·복사·이름 바꾸기·미리 보기처럼 경로를 쓰는 곳(Tab::path_of)이 그대로 하위 항목에도 된다.
+//!
+//! 규칙
+//! - 하위 항목은 늘 부모 바로 아래에, 같은 단계끼리만 정렬한다 (pane::order, 묶지 않고).
+//! - 분류·맨 위 고정은 맨 위 단계만 나눈다. 하위 항목은 부모의 묶음 안에 따라간다 (group::sections). 하위 항목은 고정하지 않는다.
+//! - 걸러 보기는 하위 항목까지 거른다. 맞는 하위 항목이 있으면 그 위의 폴더들은 맞지 않아도 남는다.
+//! - 펼친 것은 다른 보기로 바꿔도 남는다 (Tab::tree가 꺼 있으면 하위 항목을 보이지 않을 뿐).
+
+use super::{Location, Tab, filter_matches, order};
+use crate::group::Grouping;
+use crate::listing::Entry;
+use crate::util;
+use std::collections::{HashMap, HashSet};
+
+/// 트리 보기의 한 줄: 그리는 쪽이 들여쓰기와 가지 선을 그릴 때 쓴다
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeRow {
+    /// 0은 보는 폴더의 항목
+    pub depth: u8,
+    /// 같은 부모 아래 마지막 줄 (가지 선이 └로 끝난다)
+    pub last: bool,
+    /// 위 단계의 세로 선: j번째 비트가 켜 있으면 j열에 │를 그린다 (그 단계의 조상 뒤에 형제가 더 있다)
+    pub rails: u32,
+    /// 펼친 폴더
+    pub open: bool,
+}
+
+/// 경로를 견줄 꼴 (대소문자를 가리지 않는다: util::eq_path와 같은 규칙)
+pub fn key(path: &str) -> String {
+    path.to_lowercase()
+}
+
+impl Tab {
+    /// 항목의 전체 경로 (하위 항목은 target, 보는 폴더의 항목은 폴더 + 이름)
+    fn tree_path(&self, e: &Entry) -> Option<String> {
+        self.path_of(e)
+    }
+
+    /// 트리를 쓸 수 있는 곳인지: 디스크의 폴더 (내 PC·시작 화면은 아니다)
+    pub fn tree_on(&self) -> bool {
+        self.tree && matches!(self.loc, Location::Dir(_))
+    }
+
+    /// 그 폴더를 펼쳐 두었는지
+    pub fn is_expanded(&self, path: &str) -> bool {
+        self.expanded.contains_key(&key(path))
+    }
+
+    /// 펼친 폴더들의 전체 경로 (하위 목록을 다시 읽을 때 쓴다). 위 단계부터
+    pub fn expanded_dirs(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.expanded.values().cloned().collect();
+        v.sort_by_key(|p| (p.matches(['\\', '/']).count(), key(p)));
+        v
+    }
+
+    /// 폴더를 펼친다. 새로 펼쳤으면 true: 부른 쪽이 그 폴더를 읽어 set_children으로 넣는다
+    pub fn expand(&mut self, path: &str) -> bool {
+        let k = key(path);
+        if self.expanded.contains_key(&k) {
+            return false;
+        }
+        self.expanded.insert(k, path.to_string());
+        self.relayout();
+        true
+    }
+
+    /// 폴더를 접는다: 그 안에서 펼쳐 둔 것과 읽어 둔 하위 항목도 함께 버린다. 접었으면 true
+    pub fn collapse(&mut self, path: &str) -> bool {
+        let k = key(path);
+        if self.expanded.remove(&k).is_none() {
+            return false;
+        }
+        let under = |p: &str| util::rest_under(p, path, util::sep_of(path)).is_some_and(|r| !r.is_empty());
+        self.expanded.retain(|_, p| !under(p));
+        let keep_cursor = self.cursor_path();
+        let before = self.entries.len();
+        self.entries.retain(|e| e.depth == 0 || !e.target.as_deref().is_some_and(under));
+        if self.entries.len() != before {
+            self.rev += 1;
+        }
+        self.relayout();
+        // 커서가 접힌 하위 항목에 있었으면 접은 폴더로 (탐색기 트리와 같다)
+        let at = keep_cursor.and_then(|c| self.view_of_path(&c)).or_else(|| self.view_of_path(path));
+        if let Some(vi) = at {
+            self.cursor = vi;
+            self.anchor = vi;
+        }
+        true
+    }
+
+    /// 펼친 폴더 dir을 읽은 하위 항목으로 채운다 (예전 하위 항목은 바꾼다). 그사이 접었거나 폴더가 목록에 없으면 버리고 false.
+    /// 같은 이름의 하위 항목은 고른 것을 그대로 둔다 (폴더 감시로 다시 읽어도 고른 것이 풀리지 않게)
+    pub fn set_children(&mut self, dir: &str, kids: Vec<Entry>) -> bool {
+        let k = key(dir);
+        if !self.expanded.contains_key(&k) {
+            return false;
+        }
+        let Some(depth) = self.entries.iter().find(|e| e.is_dir() && self.tree_path(e).is_some_and(|p| key(&p) == k)).map(|e| e.depth.saturating_add(1)) else {
+            return false;
+        };
+        let cursor = self.cursor_path();
+        let anchor = self.view.get(self.anchor).and_then(|&i| self.tree_path(&self.entries[i as usize]));
+        let is_kid = |e: &Entry| e.depth > 0 && e.target.as_deref().and_then(util::parent).is_some_and(|p| key(&p) == k);
+        let picked: HashSet<String> = self.entries.iter().filter(|e| is_kid(e) && e.selected).filter_map(|e| e.target.as_deref().map(key)).collect();
+        self.entries.retain(|e| !is_kid(e));
+        for mut e in kids {
+            let path = util::join(dir, &e.name_string());
+            e.selected = picked.contains(&key(&path));
+            e.target = Some(path.into());
+            e.depth = depth;
+            e.top = false;
+            self.entries.push(e);
+        }
+        self.rev += 1;
+        self.prune();
+        self.relayout();
+        if let Some(vi) = cursor.and_then(|c| self.view_of_path(&c)) {
+            self.cursor = vi;
+        }
+        self.anchor = anchor.and_then(|a| self.view_of_path(&a)).unwrap_or(self.cursor);
+        true
+    }
+
+    /// 보이는 줄 vi의 부모 폴더 줄 (맨 위 단계면 None). 트리 보기에서 ←로 부모에 갈 때 쓴다
+    pub fn tree_parent(&self, vi: usize) -> Option<usize> {
+        let depth = self.entry_at(vi)?.depth;
+        if depth == 0 {
+            return None;
+        }
+        (0..vi).rev().find(|&j| self.entry_at(j).is_some_and(|e| e.depth < depth))
+    }
+
+    /// 지금 폴더에서 펼쳐 둔 것을 기억한다 (다른 폴더로 가기 전에 부른다)
+    pub fn remember_tree(&mut self) {
+        let Some(dir) = self.loc.dir().map(key) else { return };
+        if self.expanded.is_empty() {
+            self.tree_memory.remove(&dir);
+        } else {
+            self.tree_memory.insert(dir, self.expanded_dirs());
+        }
+    }
+
+    /// 지금 폴더에서 기억해 둔 펼친 것을 되살린다 (다른 폴더에 온 뒤에 부른다). 하위 항목은 부른 쪽이 다시 읽는다
+    pub fn recall_tree(&mut self) {
+        self.expanded.clear();
+        let Some(dir) = self.loc.dir().map(key) else { return };
+        if let Some(paths) = self.tree_memory.get(&dir) {
+            self.expanded = paths.iter().map(|p| (key(p), p.clone())).collect();
+        }
+    }
+
+    fn cursor_path(&self) -> Option<String> {
+        self.cursor_entry().and_then(|e| self.tree_path(e))
+    }
+
+    fn view_of_path(&self, path: &str) -> Option<usize> {
+        let k = key(path);
+        self.view.iter().position(|&i| self.tree_path(&self.entries[i as usize]).is_some_and(|p| key(&p) == k))
+    }
+
+    /// 같은 설정으로 다시 늘어놓는다
+    fn relayout(&mut self) {
+        let (arranged, hidden) = (self.arranged, self.shown_hidden);
+        self.rebuild_view(arranged, hidden);
+    }
+
+    /// 목록에 없는 폴더의 펼침과, 부모가 목록에 없거나 접힌 하위 항목을 버린다 (지워진 폴더, 다시 읽은 목록)
+    pub(super) fn prune(&mut self) {
+        loop {
+            let present: HashSet<String> = self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.tree_path(e)).map(|p| key(&p)).collect();
+            let before = (self.expanded.len(), self.entries.len());
+            self.expanded.retain(|k, _| present.contains(k));
+            let expanded = &self.expanded;
+            self.entries.retain(|e| e.depth == 0 || e.target.as_deref().and_then(util::parent).is_some_and(|p| expanded.contains_key(&key(&p))));
+            if (self.expanded.len(), self.entries.len()) == before {
+                break;
+            }
+            self.rev += 1;
+        }
+    }
+}
+
+/// 트리로 늘어놓을 재료: 펼친 폴더마다 보일 하위 항목, 걸러 보기에 맞는 것을 품은 폴더
+pub(super) struct Plan {
+    /// 부모 폴더(key) → 보일 하위 항목 (아직 정렬 전)
+    kids: HashMap<String, Vec<u32>>,
+    /// 걸러 보기에 맞는 하위 항목을 품은 펼친 폴더 (key). 이 폴더는 이름이 맞지 않아도 남는다
+    holds_match: HashSet<String>,
+}
+
+impl Plan {
+    /// shows: 숨김 설정으로 보일 수 있는 항목인지
+    pub(super) fn new(entries: &[Entry], expanded: &HashMap<String, String>, needle: &str, shows: impl Fn(&Entry) -> bool) -> Plan {
+        let parent_key = |e: &Entry| e.target.as_deref().and_then(util::parent).map(|p| key(&p));
+        let mut cands: Vec<(u32, String)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.depth > 0 && shows(e))
+            .filter_map(|(i, e)| parent_key(e).filter(|p| expanded.contains_key(p)).map(|p| (i as u32, p)))
+            .collect();
+        let mut holds_match = HashSet::new();
+        let mut kids: HashMap<String, Vec<u32>> = HashMap::new();
+        if needle.is_empty() {
+            for (i, p) in cands {
+                kids.entry(p).or_default().push(i);
+            }
+            return Plan { kids, holds_match };
+        }
+        // 깊은 것부터: 하위 항목이 맞으면 그 부모가 남고, 남은 부모가 다시 그 위를 남긴다
+        cands.sort_by_key(|(i, _)| std::cmp::Reverse(entries[*i as usize].depth));
+        for (i, p) in cands {
+            let e = &entries[i as usize];
+            let own = e.target.as_deref().map(key);
+            let kept = filter_matches(&e.name_string(), needle) || own.is_some_and(|k| holds_match.contains(&k));
+            if kept {
+                holds_match.insert(p.clone());
+                kids.entry(p).or_default().push(i);
+            }
+        }
+        Plan { kids, holds_match }
+    }
+
+    pub(super) fn holds_match(&self, path: &str) -> bool {
+        self.holds_match.contains(&key(path))
+    }
+
+    /// 맨 위 단계(top, 이미 늘어놓은 것) 사이사이에 펼친 폴더의 하위 항목을 넣는다. (보이는 줄, 줄마다 TreeRow)
+    pub(super) fn flatten(&self, tab: &Tab, top: &[u32], arrange: super::Arrange) -> (Vec<u32>, Vec<TreeRow>) {
+        let mut view = Vec::with_capacity(top.len());
+        let mut rows = Vec::with_capacity(top.len());
+        let none = Grouping::none();
+        // (항목, 단계, 마지막, 위 단계의 세로 선)
+        let mut stack: Vec<(u32, u8, bool, u32)> = top.iter().rev().map(|&i| (i, 0, false, 0)).collect();
+        while let Some((i, depth, last, rails)) = stack.pop() {
+            let e = &tab.entries[i as usize];
+            let path = if e.is_dir() { tab.path_of(e).map(|p| key(&p)) } else { None };
+            let open = path.as_ref().is_some_and(|k| tab.expanded.contains_key(k));
+            view.push(i);
+            rows.push(TreeRow { depth, last, rails, open });
+            let Some(kids) = path.filter(|_| open).and_then(|k| self.kids.get(&k)) else { continue };
+            let mut kids = kids.clone();
+            kids.sort_by(|&a, &b| order(&tab.entries[a as usize], &tab.entries[b as usize], arrange, &none));
+            // 이 줄 아래의 줄들: 이 줄 뒤에 형제가 더 있으면 이 줄의 열에 세로 선이 이어진다
+            let child_rails = if depth == 0 || last || depth > 32 { rails } else { rails | 1 << (depth - 1) };
+            let n = kids.len();
+            for (k, &c) in kids.iter().enumerate().rev() {
+                stack.push((c, depth.saturating_add(1), k + 1 == n, child_rails));
+            }
+        }
+        (view, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::listing::{ATTR_HIDDEN, Kind};
+    use crate::pane::{Arrange, OrderKey, Sort};
+
+    fn kid(name: &str, k: Kind) -> Entry {
+        Entry::from_str(name, k)
+    }
+
+    /// C:\t 에 a(폴더), b(폴더), z.txt. 트리 보기 켬
+    fn tab() -> Tab {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.tree = true;
+        t.set_entries(vec![kid("z.txt", Kind::File), kid("b", Kind::Dir), kid("a", Kind::Dir)], Sort::default(), false);
+        t
+    }
+
+    fn lines(t: &Tab) -> Vec<String> {
+        t.view
+            .iter()
+            .zip(&t.tree_rows)
+            .map(|(&i, r)| format!("{}{}", "  ".repeat(r.depth as usize), t.entries[i as usize].name_string()))
+            .collect()
+    }
+
+    #[test]
+    fn expanded_children_sit_right_under_their_parent_sorted_among_themselves() {
+        let mut t = tab();
+        assert!(t.expand("C:\\t\\a"));
+        assert!(!t.expand("C:\\T\\A"), "already open, case ignored");
+        assert_eq!(lines(&t), ["a", "b", "z.txt"], "nothing to show until the listing arrives");
+        assert!(t.set_children("C:\\t\\a", vec![kid("2.txt", Kind::File), kid("10.txt", Kind::File), kid("sub", Kind::Dir)]));
+        assert_eq!(lines(&t), ["a", "  sub", "  2.txt", "  10.txt", "b", "z.txt"]);
+        let i = t.view[1] as usize;
+        assert_eq!(t.path_of(&t.entries[i]).as_deref(), Some("C:\\t\\a\\sub"));
+        assert!(t.tree_rows[0].open && !t.tree_rows[4].open);
+        // 이름 내림차순: 같은 단계끼리만 뒤집힌다 (폴더 먼저는 그대로)
+        t.rebuild_view(Sort { key: crate::pane::SortKey::Name, desc: true }, false);
+        assert_eq!(lines(&t), ["b", "a", "  sub", "  10.txt", "  2.txt", "z.txt"]);
+    }
+
+    #[test]
+    fn branch_lines_know_last_rows_and_continuing_rails() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("s", Kind::Dir), kid("f.txt", Kind::File)]);
+        t.expand("C:\\t\\a\\s");
+        t.set_children("C:\\t\\a\\s", vec![kid("deep.txt", Kind::File)]);
+        assert_eq!(lines(&t), ["a", "  s", "    deep.txt", "  f.txt", "b", "z.txt"]);
+        let r = &t.tree_rows;
+        assert_eq!((r[1].depth, r[1].last, r[1].rails), (1, false, 0));
+        // s 뒤에 f.txt가 있으니 deep.txt 줄에는 1단계 열(0)의 세로 선이 이어진다
+        assert_eq!((r[2].depth, r[2].last, r[2].rails), (2, true, 0b1));
+        assert_eq!((r[3].depth, r[3].last), (1, true));
+        assert_eq!(t.tree_parent(2), Some(1));
+        assert_eq!(t.tree_parent(1), Some(0));
+        assert_eq!(t.tree_parent(0), None);
+    }
+
+    #[test]
+    fn other_views_hide_children_but_keep_them_open() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]);
+        t.select_all();
+        t.tree = false;
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(t.view.len(), 3);
+        assert!(t.tree_rows.is_empty());
+        assert_eq!(t.selection_stats().0, 3, "hidden children are unselected so nothing unseen gets deleted");
+        t.tree = true;
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(lines(&t), ["a", "  x.txt", "b", "z.txt"]);
+    }
+
+    #[test]
+    fn collapse_drops_nested_state_and_moves_the_cursor_to_the_folder() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("s", Kind::Dir)]);
+        t.expand("C:\\t\\a\\s");
+        t.set_children("C:\\t\\a\\s", vec![kid("deep.txt", Kind::File)]);
+        t.select_only(2);
+        assert!(t.collapse("C:\\t\\a"));
+        assert_eq!(lines(&t), ["a", "b", "z.txt"]);
+        assert_eq!(t.cursor, 0);
+        assert!(t.expanded.is_empty() && t.entries.len() == 3);
+        assert!(!t.collapse("C:\\t\\a"));
+    }
+
+    #[test]
+    fn filter_keeps_folders_on_the_way_to_a_match() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("s", Kind::Dir), kid("note.txt", Kind::File)]);
+        t.expand("C:\\t\\a\\s");
+        t.set_children("C:\\t\\a\\s", vec![kid("보고서.docx", Kind::File), kid("x.txt", Kind::File)]);
+        t.filter = "보고".into();
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(lines(&t), ["a", "  s", "    보고서.docx"]);
+        t.filter = "z".into();
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(lines(&t), ["z.txt"]);
+    }
+
+    #[test]
+    fn hidden_children_follow_the_hidden_setting() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        let mut h = kid(".secret", Kind::File);
+        h.attrs = ATTR_HIDDEN;
+        t.set_children("C:\\t\\a", vec![h, kid("open.txt", Kind::File)]);
+        assert_eq!(lines(&t), ["a", "  open.txt", "b", "z.txt"]);
+        t.rebuild_view(Sort::default(), true);
+        assert_eq!(lines(&t), ["a", "  .secret", "  open.txt", "b", "z.txt"]);
+    }
+
+    #[test]
+    fn groups_and_pins_carry_children_with_their_parent() {
+        let mut t = tab();
+        t.set_tops(["b".to_string()].into_iter().collect());
+        t.expand("C:\\t\\b");
+        t.set_children("C:\\t\\b", vec![kid("k1.txt", Kind::File), kid("k2.txt", Kind::File)]);
+        let by_type = Arrange { key: OrderKey::Name, desc: false, group: crate::group::GroupKey::Type };
+        t.rebuild_view(by_type, false);
+        assert_eq!(lines(&t), ["b", "  k1.txt", "  k2.txt", "a", "z.txt"]);
+        assert_eq!(t.pinned(), 3, "the pinned block includes the pinned folder's open children");
+        let secs: Vec<(usize, usize)> = t.sections.iter().map(|s| (s.start, s.len)).collect();
+        assert_eq!(secs, [(0, 3), (3, 1), (4, 1)], "pinned (with children), folders, files");
+        assert!(t.entries.iter().filter(|e| e.depth > 0).all(|e| !e.top), "children are never pinned");
+    }
+
+    #[test]
+    fn reloading_the_folder_keeps_open_children_and_drops_vanished_ones() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]);
+        t.expand("C:\\t\\b");
+        t.set_children("C:\\t\\b", vec![kid("y.txt", Kind::File)]);
+        let i = t.view.iter().position(|&i| t.entries[i as usize].name_string() == "x.txt").unwrap();
+        t.select_only(i);
+        t.restore = Some(t.snapshot());
+        // b가 지워진 채 다시 읽음
+        t.set_entries(vec![kid("a", Kind::Dir), kid("z.txt", Kind::File)], Sort::default(), false);
+        assert_eq!(lines(&t), ["a", "  x.txt", "z.txt"]);
+        assert!(!t.is_expanded("C:\\t\\b"));
+        assert_eq!(t.marked_paths(), ["C:\\t\\a\\x.txt"]);
+        assert_eq!(t.cursor, 1);
+        // 하위 목록을 다시 읽어도 고른 것은 그대로
+        t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File), kid("new.txt", Kind::File)]);
+        assert_eq!(t.marked_paths(), ["C:\\t\\a\\x.txt"]);
+    }
+
+    #[test]
+    fn late_listing_for_a_collapsed_folder_is_ignored() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.collapse("C:\\t\\a");
+        assert!(!t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]));
+        assert_eq!(t.entries.len(), 3);
+    }
+
+    #[test]
+    fn each_folder_remembers_what_was_open() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.remember_tree();
+        t.loc = Location::Dir("C:\\other".into());
+        t.recall_tree();
+        assert!(t.expanded.is_empty());
+        t.loc = Location::Dir("C:\\T".into());
+        t.recall_tree();
+        assert!(t.is_expanded("C:\\t\\a"));
+    }
+}

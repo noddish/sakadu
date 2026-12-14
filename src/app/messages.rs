@@ -437,7 +437,7 @@ impl App {
 
     /// 자세히 보기에서 이름 칸 밖(날짜·유형·크기)은 끌면 네모 상자로 고른다. 이름 칸은 파일 끌기
     pub(super) fn marquee_column(&self, p: usize, x: f32) -> bool {
-        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= self.dcols(p, l).name.1)
+        self.panes[p].view.has_columns() && self.list_rect(p).is_some_and(|l| x >= self.dcols(p, l).name.1)
     }
 
     pub(super) fn update_marquee(&mut self, p: usize, x0: f32, y0: f32, x: f32, y: f32) {
@@ -1185,6 +1185,7 @@ impl App {
             Action::SmallIcons => self.set_view(p, ViewMode::Small),
             Action::List => self.set_view(p, ViewMode::List),
             Action::Details => self.set_view(p, ViewMode::Details),
+            Action::Tree => self.set_view(p, ViewMode::Tree),
             Action::Address => self.begin_address(p),
             Action::Rename => self.begin_rename(p),
             Action::Refresh => self.refresh(p),
@@ -1227,7 +1228,7 @@ impl App {
             VK_RIGHT if alt => self.go_forward(p),
             VK_UP if alt => self.go_up(p),
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if !alt => self.move_cursor_key(p, vk, shift, ctrl),
-            VK_LEFT | VK_RIGHT if !alt && self.panes[p].view != ViewMode::Details => self.move_cursor_key(p, vk, shift, ctrl),
+            VK_LEFT | VK_RIGHT if !alt && !self.panes[p].view.has_columns() => self.move_cursor_key(p, vk, shift, ctrl),
             VK_RETURN if alt => self.properties(p),
             VK_RETURN => self.open_items(p, ctrl),
             VK_BACK if !ctrl && !alt => self.go_up(p),
@@ -1285,7 +1286,7 @@ impl App {
                 // 필터 글자가 있어도 목록을 다루는 키: 처음·끝, 아이콘 보기의 좌우, 글자 끝에서 누른 Delete(파일 지우기)
                 let list_key = match vk {
                     VK_HOME | VK_END => true,
-                    VK_LEFT | VK_RIGHT => self.panes[self.active].view != ViewMode::Details,
+                    VK_LEFT | VK_RIGHT => !self.panes[self.active].view.has_columns(),
                     VK_DELETE => !text_sel && sel_end as i32 >= len,
                     _ => false,
                 };

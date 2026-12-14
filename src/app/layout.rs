@@ -322,7 +322,7 @@ impl App {
                 return self.start_hit(p, x, y);
             }
             if g.header.contains(x, y) {
-                if pane.view != ViewMode::Details {
+                if !pane.view.has_columns() {
                     return match sort_chips(&self.gfx, g.header, pane.sort.key.column()).into_iter().find(|(_, _, r)| r.contains(x, y)) {
                         Some((key, _, _)) => Hit::Header(p, pane.sort.key_at(key)),
                         None => Hit::Pane(p),

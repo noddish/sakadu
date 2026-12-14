@@ -608,7 +608,7 @@ impl Grid {
         };
         match view {
             // 줄 바탕은 머리글 구분선과 같은 8px 안쪽에서 시작한다 (칸 테두리에 붙어 보이지 않게)
-            ViewMode::Details => Grid { ox: list.l + SP_S, oy: list.t, cols: 1, rows: 0, cell_w: list.w() - SP_S - LIST_R_INSET, cell_h: ROW_H, cell: CellKind::Row, horiz: false },
+            ViewMode::Details | ViewMode::Tree => Grid { ox: list.l + SP_S, oy: list.t, cols: 1, rows: 0, cell_w: list.w() - SP_S - LIST_R_INSET, cell_h: ROW_H, cell: CellKind::Row, horiz: false },
             ViewMode::Huge => tile(256.0, 280.0),
             ViewMode::Large => tile(THUMB, 124.0),
             ViewMode::Medium => tile(48.0, 88.0),

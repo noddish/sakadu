@@ -302,6 +302,16 @@ pub fn draw_view_icon(g: &impl Canvas, r: R, view: ViewMode, c: Color) {
             }
             g.fill(R::new(x + 8.5, y + 2.0, x + 9.5, y + 14.0), Color { a: c.a * 0.45, ..c });
         }
+        // 트리: 맨 위 줄 하나와, 가지 선을 따라 들여 쓴 두 줄
+        ViewMode::Tree => {
+            line(1.5, 14.5, 3.5);
+            line(7.0, 14.5, 8.0);
+            line(7.0, 14.5, 12.5);
+            let rail = Color { a: c.a * 0.55, ..c };
+            g.fill(R::new(x + 3.0, y + 5.0, x + 4.0, y + 13.0), rail);
+            g.fill(R::new(x + 4.0, y + 7.5, x + 5.5, y + 8.5), rail);
+            g.fill(R::new(x + 4.0, y + 12.0, x + 5.5, y + 13.0), rail);
+        }
     }
 }
 

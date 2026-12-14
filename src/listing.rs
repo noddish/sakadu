@@ -50,6 +50,9 @@ pub struct Entry {
     pub file_id: u64,
     /// 이 폴더에서 맨 위에 고정한 항목 (Tab이 고정한 이름과 맞춰 적는다: pane.rs의 순서 층)
     pub top: bool,
+    /// 트리 보기에서 펼친 하위 항목의 단계 (#150). 보는 폴더의 항목은 0, 그 안의 항목은 1 …
+    /// 0보다 크면 target에 전체 경로가 있다 (pane::tree)
+    pub depth: u8,
 }
 
 impl Entry {
@@ -71,6 +74,7 @@ impl Entry {
             selected: false,
             file_id: 0,
             top: false,
+            depth: 0,
         }
     }
 
