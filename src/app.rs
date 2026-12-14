@@ -470,6 +470,10 @@ pub struct App {
     tree: side_tree::Tree,
     /// 보이는 트리 줄 (rebuild_tree가 모은다. Side::Tree 번호)
     tree_rows: Vec<side_tree::TreeRow>,
+    /// 폴더 트리에서 마지막으로 따라간 지금 폴더 (같은 폴더면 다시 펼치지 않는다)
+    tree_followed: Option<String>,
+    /// 따라가서 펼친 줄이 다 읽히면 보이게 스크롤할 (뿌리, 경로)
+    tree_reveal: Option<(String, String)>,
     /// 앞 누름이 팝업을 열거나 닫았다: 이어지는 두 번 클릭 누름은 무시한다
     swallow_dbl: bool,
     /// 검색 칸·검색 패널 밖을 눌렀다: 버튼을 떼면 검색을 닫는다 (X와 같다)
@@ -1048,6 +1052,8 @@ impl App {
             places_again: false,
             tree: side_tree::Tree::default(),
             tree_rows: Vec::new(),
+            tree_followed: None,
+            tree_reveal: None,
             swallow_dbl: false,
             pal_close_on_up: false,
             filter_placed: Cell::new((0, 0, 0, 0)),

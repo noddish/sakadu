@@ -436,6 +436,7 @@ impl App {
         self.layout_edits();
         crate::stall::step("작업 공간 바꾸기: 창 제목");
         self.update_title();
+        self.tree_follow();
         self.refresh_hover();
         crate::stall::step("작업 공간 바꾸기: 키보드 자리");
         self.focus();

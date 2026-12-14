@@ -138,8 +138,10 @@ impl Tree {
         self.twisty(&root, root_path, None, show_hidden)
     }
 
-    /// 뿌리 하나 아래의 보이는 줄을 out 끝에 더한다. drives: 내 PC 아래에 둘 드라이브 (이름, 경로, 아이콘)
-    pub(super) fn grow(&self, root_path: &str, drives: &[(String, String, i32)], show_hidden: bool, out: &mut Vec<TreeRow>) {
+    /// 뿌리 하나 아래의 보이는 줄을 out 끝에 더한다. drives: 내 PC 아래에 둘 드라이브 (이름, 경로, 아이콘).
+    /// keep: 지금 보는 폴더. 숨김을 보지 않아도 거기로 가는 길의 숨긴 폴더는 보인다 (탐색기와 같다)
+    pub(super) fn grow(&self, root_path: &str, drives: &[(String, String, i32)], show_hidden: bool, keep: Option<&str>, out: &mut Vec<TreeRow>) {
+        let v = Visible { show_hidden, keep };
         let root = root_key_of(root_path);
         if !self.is_open(&root, root_path) {
             return;
@@ -148,15 +150,16 @@ impl Tree {
             for (name, path, icon) in drives {
                 let twisty = self.twisty(&root, path, None, show_hidden);
                 out.push(TreeRow { root: root.clone(), path: path.clone(), name: name.clone(), depth: 1, icon: *icon, twisty, note: None });
-                self.grow_under(&root, path, 2, show_hidden, out);
+                self.grow_under(&root, path, 2, &v, out);
             }
         } else {
-            self.grow_under(&root, root_path, 1, show_hidden, out);
+            self.grow_under(&root, root_path, 1, &v, out);
         }
     }
 
     /// 펼친 폴더 path의 하위 줄 (depth: 하위 줄의 깊이)
-    fn grow_under(&self, root: &str, path: &str, depth: usize, show_hidden: bool, out: &mut Vec<TreeRow>) {
+    fn grow_under(&self, root: &str, path: &str, depth: usize, v: &Visible, out: &mut Vec<TreeRow>) {
+        let show_hidden = v.show_hidden;
         if !self.is_open(root, path) {
             return;
         }
@@ -164,14 +167,26 @@ impl Tree {
         match self.kids(path) {
             None => out.push(note("읽는 중…")),
             Some(Kids::Failed) => out.push(note("열 수 없어요")),
-            Some(Kids::Ready(v)) => {
-                for k in v.iter().filter(|k| show_hidden || !k.hidden) {
+            Some(Kids::Ready(kids)) => {
+                for k in kids.iter().filter(|k| v.shows(k)) {
                     let twisty = self.twisty(root, &k.path, k.sub, show_hidden);
                     out.push(TreeRow { root: root.to_string(), path: k.path.clone(), name: k.name.clone(), depth, icon: -1, twisty, note: None });
-                    self.grow_under(root, &k.path, depth + 1, show_hidden, out);
+                    self.grow_under(root, &k.path, depth + 1, v, out);
                 }
             }
         }
+    }
+}
+
+/// 어떤 하위 폴더를 보일지
+struct Visible<'a> {
+    show_hidden: bool,
+    keep: Option<&'a str>,
+}
+
+impl Visible<'_> {
+    fn shows(&self, k: &Kid) -> bool {
+        self.show_hidden || !k.hidden || self.keep.is_some_and(|d| util::rest_under(d, &k.path, '\\').is_some())
     }
 }
 
@@ -272,9 +287,10 @@ impl App {
     pub(super) fn rebuild_tree(&mut self) {
         let drives: Vec<(String, String, i32)> = self.places.drives.iter().map(|d| (d.name.clone(), d.path.clone(), d.icon)).collect();
         let mut rows = Vec::new();
-        self.tree.grow(COMPUTER, &drives, self.show_hidden, &mut rows);
+        let keep = self.panes[self.active].tab().loc.dir().map(str::to_string);
+        self.tree.grow(COMPUTER, &drives, self.show_hidden, keep.as_deref(), &mut rows);
         for d in self.side_places() {
-            self.tree.grow(&d.path, &drives, self.show_hidden, &mut rows);
+            self.tree.grow(&d.path, &drives, self.show_hidden, keep.as_deref(), &mut rows);
         }
         self.tree_rows = rows;
     }
@@ -295,6 +311,52 @@ impl App {
             let kids = read_kids(&path);
             Some(TreeRead { path, kids })
         });
+    }
+
+    /// 지금 칸의 폴더가 바뀌었다: 강조는 그리기가 하고, 설정이 켜져 있으면 트리를 거기까지 펼친다.
+    /// 그 폴더를 담은 늘 보이는 곳 가운데 가장 깊은 것 아래에서, 없으면 내 PC 아래에서 펼친다. 접은 것을 따로 다시 접지는 않는다
+    pub(super) fn tree_follow(&mut self) {
+        let Some(dir) = self.panes[self.active].tab().loc.dir().map(str::to_string) else { return };
+        if self.tree_followed.as_deref().is_some_and(|d| util::eq_path(d, &dir)) {
+            return;
+        }
+        self.tree_followed = Some(dir.clone());
+        if !self.look.tree_follow {
+            // 펼치지는 않아도, 전 폴더로 가는 길이라 보이던 숨긴 폴더는 숨긴다
+            return self.tree_changed();
+        }
+        let places: Vec<String> = self.side_places().iter().map(|d| d.path.clone()).collect();
+        let inside = places.iter().filter(|p| util::eq_path(p, &dir) || chain(p, &dir).is_some()).max_by_key(|p| p.len());
+        let (root, steps) = match inside {
+            Some(p) => (p.clone(), chain(p, &dir).unwrap_or_default()),
+            None => match chain(COMPUTER, &dir) {
+                Some(c) => (COMPUTER.to_string(), c),
+                None => return,
+            },
+        };
+        let rk = root_key_of(&root);
+        for p in &steps {
+            if !self.tree.is_open(&rk, p) && self.tree.set_open(&rk, p, true) && p != COMPUTER && self.tree.kids(p).is_none() {
+                self.tree_read(p);
+            }
+        }
+        self.tree_reveal = Some((rk, dir));
+        self.tree_changed();
+    }
+
+    /// 따라간 폴더의 줄이 생겼으면 보이게 스크롤한다 (아직 읽는 중이면 다음에)
+    fn tree_try_reveal(&mut self) {
+        let Some((root, path)) = self.tree_reveal.clone() else { return };
+        let side = match self.tree_rows.iter().position(|r| r.note.is_none() && r.root == root && util::eq_path(&r.path, &path)) {
+            Some(i) => Some(Side::Tree(i)),
+            // 늘 보이는 곳 자신이나 드라이브 루트를 내 PC 아래에서 볼 때는 줄이 뿌리 줄이거나 바로 생긴다
+            None => self.side_places().iter().position(|d| root_key_of(&d.path) == root && util::eq_path(&d.path, &path)).map(Side::Place),
+        };
+        let Some(s) = side else { return };
+        if let Some(r) = self.side_item_rect(s) {
+            self.side_reveal(r);
+        }
+        self.tree_reveal = None;
     }
 
     /// 사이드바 줄을 펼치고 접을 때의 (뿌리 경로, 그 줄의 경로). 펼칠 수 없는 줄이면 None
@@ -324,7 +386,7 @@ impl App {
         let Some(r) = self.side_item_rect(s) else { return false };
         let tr = match s {
             Side::Tree(i) => {
-                let il = r.l + sidebar::tree_icon_l(self.tree_rows[i].depth);
+                let il = r.l + sidebar::tree_icon_l(self.tree_rows[i].depth, r.w());
                 R::new(il - INDENT, r.t, il, r.b)
             }
             _ => sidebar::root_twisty_rect(r),
@@ -339,6 +401,8 @@ impl App {
             tw => tw == Twisty::Closed,
         };
         if let Some((root, path)) = self.tree_target(s) {
+            // 손으로 펼치고 접으면 따라가던 스크롤은 그만둔다 (나중에 읽힌 줄로 목록이 튀지 않게)
+            self.tree_reveal = None;
             self.tree_set_open(&root, &path, open);
         }
     }
@@ -396,6 +460,8 @@ impl App {
             _ => None,
         };
         self.rebuild_tree();
+        self.side_clamp_scroll();
+        self.tree_try_reveal();
         if let Some((root, path)) = kept {
             let at = self.tree_rows.iter().position(|r| r.note.is_none() && r.root == root && util::eq_path(&r.path, &path));
             self.top_sel = Some(match at {
@@ -429,7 +495,7 @@ mod tests {
         let mut t = Tree::default();
         let drives = vec![("로컬 디스크 (C:)".to_string(), "C:\\".to_string(), 3), ("NAS (Z:)".to_string(), "Z:\\".to_string(), 9)];
         let mut out = Vec::new();
-        t.grow(COMPUTER, &drives, false, &mut out);
+        t.grow(COMPUTER, &drives, false, None, &mut out);
         assert!(out.is_empty(), "접힌 내 PC는 줄이 없다");
         assert_eq!(t.root_twisty(COMPUTER, false), Twisty::Closed);
 
@@ -438,21 +504,26 @@ mod tests {
         t.begin_read("C:\\");
         assert!(!t.set_open(COMPUTER, "C:\\", true), "읽는 중이면 다시 읽지 않는다");
         let mut out = Vec::new();
-        t.grow(COMPUTER, &drives, false, &mut out);
+        t.grow(COMPUTER, &drives, false, None, &mut out);
         assert_eq!(names(&out), ["  로컬 디스크 (C:)", "    읽는 중…", "  NAS (Z:)"]);
         assert_eq!((out[0].twisty, out[0].icon, out[2].twisty), (Twisty::Open, 3, Twisty::Closed));
 
         t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "Users", false, Some((true, true))), kid("C:\\", "$Recycle.Bin", true, Some((false, false))), kid("C:\\", "빈 폴더", false, Some((false, true)))]));
         let mut out = Vec::new();
-        t.grow(COMPUTER, &drives, false, &mut out);
+        t.grow(COMPUTER, &drives, false, None, &mut out);
         assert_eq!(names(&out), ["  로컬 디스크 (C:)", "    Users", "    빈 폴더", "  NAS (Z:)"]);
         assert_eq!((out[1].twisty, out[2].twisty), (Twisty::Closed, Twisty::None), "숨긴 하위 폴더만 있으면 표시가 없다");
         assert_eq!(out[1].path, "C:\\Users");
 
         let mut out = Vec::new();
-        t.grow(COMPUTER, &drives, true, &mut out);
+        t.grow(COMPUTER, &drives, true, None, &mut out);
         assert_eq!(names(&out), ["  로컬 디스크 (C:)", "    Users", "    $Recycle.Bin", "    빈 폴더", "  NAS (Z:)"]);
         assert_eq!(out[3].twisty, Twisty::Closed, "숨김 보기면 숨긴 하위 폴더도 친다");
+
+        // 지금 보는 폴더로 가는 길의 숨긴 폴더는 숨김을 보지 않아도 보인다
+        let mut out = Vec::new();
+        t.grow(COMPUTER, &drives, false, Some("c:\\$recycle.bin\\s-1"), &mut out);
+        assert_eq!(names(&out), ["  로컬 디스크 (C:)", "    Users", "    $Recycle.Bin", "    빈 폴더", "  NAS (Z:)"]);
     }
 
     #[test]
@@ -464,23 +535,23 @@ mod tests {
         // 늘 보이는 곳 C:\는 내 PC 아래의 C:\와 따로 펼친다
         assert_eq!(t.root_twisty("C:\\", false), Twisty::Closed);
         let mut out = Vec::new();
-        t.grow("C:\\", &[], false, &mut out);
+        t.grow("C:\\", &[], false, None, &mut out);
         assert!(out.is_empty());
         t.set_open(&root_key_of("C:\\"), "C:\\", true);
-        t.grow("C:\\", &[], false, &mut out);
+        t.grow("C:\\", &[], false, None, &mut out);
         assert_eq!(names(&out), ["  Users"]);
         assert_eq!(out[0].twisty, Twisty::Closed, "모르면 있다고 본다");
 
         t.set_open(&root_key_of("C:\\"), "c:\\users", true);
         t.finish_read("C:\\Users", Kids::Failed);
         let mut out = Vec::new();
-        t.grow("C:\\", &[], false, &mut out);
+        t.grow("C:\\", &[], false, None, &mut out);
         assert_eq!(names(&out), ["  Users", "    열 수 없어요"]);
         assert_eq!(out[0].twisty, Twisty::Open, "대소문자는 가리지 않는다");
 
         t.set_open(&root_key_of("C:\\"), "C:\\", false);
         let mut out = Vec::new();
-        t.grow("C:\\", &[], false, &mut out);
+        t.grow("C:\\", &[], false, None, &mut out);
         assert!(out.is_empty(), "뿌리를 접으면 아래가 모두 숨는다");
     }
 

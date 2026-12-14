@@ -846,6 +846,9 @@ impl App {
         // 드라이브 수가 바뀌면 아래 줄들이 밀린다: 이름 바꾸기 상자와 마우스 아래 줄을 다시 맞춘다 (시작 화면의 드라이브 카드도)
         self.rebuild_tree();
         self.side_clamp_scroll();
+        // 늘 보이는 곳·드라이브가 바뀌었으니 지금 폴더를 어느 뿌리 아래에서 펼칠지 다시 본다 (처음 읽었을 때 포함)
+        self.tree_followed = None;
+        self.tree_follow();
         self.start_changed();
         if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
             self.layout_edits();
@@ -1154,7 +1157,7 @@ impl App {
                 // 폴더 트리 줄: 깊이마다 들여 쓰고, 아이콘 왼쪽에 접기 표시 (#149)
                 Side::Tree(i) => {
                     let Some(tr) = tree_rows.get(i) else { continue };
-                    let il = r.l + tree_icon_l(tr.depth);
+                    let il = r.l + tree_icon_l(tr.depth, r.w());
                     if let Some(note) = tr.note {
                         g.text(note, R::new(il, r.t, r.r - SP_S, r.b), Font::Small, t.faint);
                         continue;
@@ -1224,10 +1227,15 @@ pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
     });
 }
 
-/// 폴더 트리 줄 안의 아이콘 왼쪽 (줄 바탕 왼쪽에서). 깊이마다 들여 쓰고, 그 앞 INDENT 자리에 접기 표시가 온다
-pub(super) fn tree_icon_l(depth: usize) -> f32 {
-    ROW_PAD + depth as f32 * INDENT
+/// 폴더 트리 줄 안의 아이콘 왼쪽 (줄 바탕 왼쪽에서, row_w: 줄 너비). 깊이마다 들여 쓰고, 그 앞 INDENT 자리에 접기 표시가 온다.
+/// 깊은 폴더도 이름이 TREE_NAME_MIN만큼은 보이게, 그보다 깊으면 더 들여 쓰지 않는다
+pub(super) fn tree_icon_l(depth: usize, row_w: f32) -> f32 {
+    let most = (row_w - ROW_PAD - ICON - SP_S - TREE_NAME_MIN).max(INDENT);
+    ROW_PAD + (depth as f32 * INDENT).min(most)
 }
+
+/// 폴더 트리 줄에서 이름에 남길 너비 (들여쓰기를 멈추는 기준)
+const TREE_NAME_MIN: f32 = 96.0;
 
 /// 뿌리 줄(내 PC·늘 보이는 곳)의 접기 표시 자리: 줄 오른쪽 끝 (아이콘 줄을 고정한 곳·즐겨찾기와 맞추려고 앞에 두지 않는다)
 pub(super) fn root_twisty_rect(r: R) -> R {
