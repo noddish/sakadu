@@ -1208,7 +1208,8 @@ impl App {
 
 /// 내 PC·늘 보이는 곳 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
-    let Some((loc, tw)) = with_app(|a| a.side_path(side).map(|l| (l, a.side_twisty(side)))).flatten() else { return };
+    // 메뉴가 떠 있는 동안 뒤에서 읽기가 끝나 줄 번호가 밀릴 수 있다: 대상은 메뉴를 열기 전에 경로로 잡아 둔다
+    let Some((loc, tw, target)) = with_app(|a| a.side_path(side).map(|l| (l, a.side_twisty(side), a.tree_target(side)))).flatten() else { return };
     let mut items = vec![(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")];
     // 폴더 트리를 펼치고 접는다 (#149)
     match tw {
@@ -1222,7 +1223,11 @@ pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
             a.open_loc(a.active, loc, cmd == 2, true);
             a.close_peek();
         }
-        3 => a.side_toggle(side),
+        3 => {
+            if let Some((root, path)) = &target {
+                a.tree_toggle_at(root, path, tw == Twisty::Closed);
+            }
+        }
         _ => {}
     });
 }

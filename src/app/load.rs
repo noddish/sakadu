@@ -88,6 +88,7 @@ impl App {
         let ok = l.result.is_ok();
         let mut went_offline = false;
         let mut unfiltered = false;
+        let mut tree_seen = false;
         // 이 폴더에서 맨 위에 고정한 이름: 목록을 적용하기 전에 넣어 두면 정렬과 같은 단계에서 맨 위로 간다 (깜빡임 없음).
         // 끊긴 폴더의 기억한 목록에도 보인다. 압축 파일 안과 내 PC에는 고정이 없다
         tab.tops = match tab.loc.dir() {
@@ -98,6 +99,8 @@ impl App {
             Ok(entries) => {
                 if let Some(dir) = tab.loc.dir().filter(|_| !l.archive) {
                     self.folders.observe(dir, &entries);
+                    // 사이드바 폴더 트리가 이 폴더의 하위 폴더를 읽어 두었으면 새 목록으로 맞춘다 (새로 만든 하위 폴더도 펼칠 수 있게)
+                    tree_seen = self.tree.observe(dir, &entries);
                     // 네트워크 폴더는 마지막으로 본 목록을 기억해 둔다 (연결이 끊기면 흐리게 보여 준다)
                     if !is_local_path(dir) && entries.len() <= 20_000 {
                         // 폴더 수(64)와 항목 수 합(NET_CACHE_ITEMS)을 함께 묶는다: 큰 NAS 폴더를 여럿 다니면 수백 MB까지 쌓였다
@@ -220,6 +223,9 @@ impl App {
                 self.flash(p, "연결이 끊겨 마지막으로 본 목록을 보여 줘요 · 다시 연결되면 저절로 새로 고쳐요");
             }
             set_timer(self.hwnd, TIMER_OFFLINE, 10_000);
+        }
+        if tree_seen {
+            self.tree_changed();
         }
         self.invalidate();
     }

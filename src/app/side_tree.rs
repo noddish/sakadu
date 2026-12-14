@@ -105,9 +105,46 @@ impl Tree {
         self.reading.insert(key(path));
     }
 
+    /// 읽기가 끝났다. 접혀 있는 하위 폴더의 예전 결과는 버린다: 새로 미리 본 것(sub)으로 표시를 다시 정하게
+    /// (예전에 비어 있던 폴더에 하위 폴더가 생겼으면 다시 펼칠 수 있어야 한다. 펼칠 때는 어차피 새로 읽는다)
     pub(super) fn finish_read(&mut self, path: &str, kids: Kids) {
         self.reading.remove(&key(path));
+        if let Kids::Ready(v) = &kids {
+            for k in v {
+                let kk = key(&k.path);
+                if !self.open_anywhere(&kk) && !self.reading.contains(&kk) {
+                    self.kids.remove(&kk);
+                }
+            }
+        }
         self.kids.insert(key(path), kids);
+    }
+
+    /// 어느 뿌리 아래에서든 펼쳐 있는가 (k: 소문자 경로)
+    fn open_anywhere(&self, k: &str) -> bool {
+        self.open.iter().any(|o| o.split_once('|').is_some_and(|(_, p)| p == k))
+    }
+
+    /// 칸이 폴더 dir을 읽었다: 트리가 dir의 하위 폴더를 읽어 두었으면 그 목록으로 바꾼다 (디스크를 다시 읽지 않는다).
+    /// 미리 본 것(sub)은 같은 이름이면 그대로 두고, 새 폴더는 모른다(펼쳐 봐야 안다). 바뀐 것이 있으면 true
+    pub(super) fn observe(&mut self, dir: &str, entries: &[crate::listing::Entry]) -> bool {
+        let Some(Kids::Ready(old)) = self.kids.get(&key(dir)) else { return false };
+        let mut dirs: Vec<(Vec<u16>, Kid)> = entries
+            .iter()
+            .filter(|e| e.is_dir())
+            .map(|e| {
+                let name = e.name_string();
+                let sub = old.iter().find(|k| k.name == name).and_then(|k| k.sub);
+                (e.name_z().to_vec(), Kid { path: util::join(dir, &name), name, hidden: e.is_hidden(), sub })
+            })
+            .collect();
+        dirs.sort_by(|a, b| sakadu::natural::cmp_z(&a.0, &b.0));
+        let same = dirs.len() == old.len() && dirs.iter().zip(old).all(|((_, a), b)| a.name == b.name && a.hidden == b.hidden);
+        if same {
+            return false;
+        }
+        self.kids.insert(key(dir), Kids::Ready(dirs.into_iter().map(|(_, k)| k).collect()));
+        true
     }
 
     pub(super) fn kids(&self, path: &str) -> Option<&Kids> {
@@ -360,7 +397,7 @@ impl App {
     }
 
     /// 사이드바 줄을 펼치고 접을 때의 (뿌리 경로, 그 줄의 경로). 펼칠 수 없는 줄이면 None
-    fn tree_target(&self, s: Side) -> Option<(String, String)> {
+    pub(super) fn tree_target(&self, s: Side) -> Option<(String, String)> {
         match s {
             Side::Computer => Some((COMPUTER.to_string(), COMPUTER.to_string())),
             Side::Place(i) => self.side_places().get(i).map(|d| (d.path.clone(), d.path.clone())),
@@ -401,10 +438,15 @@ impl App {
             tw => tw == Twisty::Closed,
         };
         if let Some((root, path)) = self.tree_target(s) {
-            // 손으로 펼치고 접으면 따라가던 스크롤은 그만둔다 (나중에 읽힌 줄로 목록이 튀지 않게)
-            self.tree_reveal = None;
-            self.tree_set_open(&root, &path, open);
+            self.tree_toggle_at(&root, &path, open);
         }
+    }
+
+    /// 손으로 펼치고 접는다 (뿌리 경로와 경로로: 메뉴가 떠 있는 사이 줄 번호가 밀려도 같은 폴더에).
+    /// 따라가던 스크롤은 그만둔다 (나중에 읽힌 줄로 목록이 튀지 않게)
+    pub(super) fn tree_toggle_at(&mut self, root: &str, path: &str, open: bool) {
+        self.tree_reveal = None;
+        self.tree_set_open(root, path, open);
     }
 
     /// 키보드 →: 접힌 줄은 펼치고, 펼친 줄은 첫 하위 줄로
@@ -553,6 +595,43 @@ mod tests {
         let mut out = Vec::new();
         t.grow("C:\\", &[], false, None, &mut out);
         assert!(out.is_empty(), "뿌리를 접으면 아래가 모두 숨는다");
+    }
+
+    /// 비어 있던 폴더에 하위 폴더가 생기면 다시 펼칠 수 있다 (칸이 읽은 목록, 부모를 다시 읽은 결과)
+    #[test]
+    fn empty_folder_can_grow_again() {
+        use crate::listing::{ATTR_DIR, Entry, Kind};
+        let dir = |n: &str| {
+            let mut e = Entry::from_str(n, Kind::Dir);
+            e.attrs = ATTR_DIR;
+            e
+        };
+        let mut t = Tree::default();
+        t.set_open(COMPUTER, COMPUTER, true);
+        t.set_open(COMPUTER, "C:\\", true);
+        t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "a", false, Some((false, false)))]));
+        t.set_open(COMPUTER, "C:\\a", true);
+        t.finish_read("C:\\a", Kids::Ready(Vec::new()));
+        t.set_open(COMPUTER, "C:\\a", false);
+        let rows = |t: &Tree| {
+            let mut out = Vec::new();
+            t.grow(COMPUTER, &[("C:".to_string(), "C:\\".to_string(), 3)], false, None, &mut out);
+            out
+        };
+        assert_eq!(rows(&t)[1].twisty, Twisty::None);
+
+        // 칸이 a를 읽어 보니 하위 폴더가 생겼다
+        assert!(t.observe("c:\\a", &[dir("new"), Entry::from_str("file.txt", Kind::File)]));
+        assert!(!t.observe("c:\\a", &[dir("new")]), "같으면 바뀐 것이 없다");
+        assert!(!t.observe("C:\\b", &[dir("x")]), "읽어 두지 않은 폴더는 그대로");
+        assert_eq!(rows(&t)[1].twisty, Twisty::Closed);
+
+        // 부모를 다시 읽으면 접힌 하위 폴더의 예전 결과는 버리고 새로 미리 본 것을 쓴다
+        t.finish_read("C:\\a", Kids::Ready(Vec::new()));
+        assert_eq!(rows(&t)[1].twisty, Twisty::None);
+        t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "a", false, Some((true, true)))]));
+        assert!(t.kids("C:\\a").is_none());
+        assert_eq!(rows(&t)[1].twisty, Twisty::Closed);
     }
 
     #[test]
