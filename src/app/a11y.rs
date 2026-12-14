@@ -16,7 +16,7 @@ use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
-use windows::core::{Error, HRESULT, IUnknown, IUnknownImpl, Interface, Result, implement};
+use windows::core::{BSTR, Error, HRESULT, IUnknown, IUnknownImpl, Interface, Result, implement};
 
 thread_local! {
     /// 화면 읽기 프로그램이 한 번이라도 물었는가. 그 전에는 알림도 보내지 않는다
@@ -27,6 +27,16 @@ thread_local! {
     static LAST: Cell<Option<Focus>> = const { Cell::new(None) };
     /// 마지막으로 본 칸마다의 고른 상태 (칸 순서). 메시지를 처리할 때마다 견준다 (sync)
     static SELS: RefCell<Vec<Sel>> = const { RefCell::new(Vec::new()) };
+    /// 다음 sync에 화면 읽기 프로그램이 읽을 말 (화면 알림과 같은 말. 맨 위에 고정했어요 …)
+    static SAY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// 화면 읽기 프로그램에 말을 남긴다. App을 처리하는 도중에는 알리지 않고(알림을 받은 쪽이 되묻는다) 메시지 처리가 끝난 뒤 sync가 알린다.
+/// 화면 읽기 프로그램이 한 번도 묻지 않았으면 버린다
+pub(super) fn say(text: &str) {
+    if ON.get() {
+        SAY.replace(Some(text.to_string()));
+    }
 }
 
 /// 한 칸의 목록 상태를 가리키는 표: 어느 목록(tab·rev)의 몇 번째 줄 세우기(view)·몇 번째 고르기(sel)인가
@@ -59,6 +69,7 @@ pub fn sync(hwnd: HWND) {
     }
     // App이 처리 중이면(재진입) 다음 메시지 때 본다
     let Some((now, sels)) = with_app(|a| (a.a11y_focus(), a.a11y_sels())) else { return };
+    let said = SAY.take();
     let before = LAST.replace(now);
     let moved = now.and_then(|f| Some((f, what_changed(before, f)?)));
     // 고른 것이 바뀐 칸. 키보드가 옮겨 간 칸은 뺀다: 옮겨 간 줄을 읽을 때 고른 상태도 같이 읽는다
@@ -68,7 +79,7 @@ pub fn sync(hwnd: HWND) {
         (0..sels.len()).filter(|&p| Some(p) != moved_pane && selection_changed(old.get(p).copied(), sels[p])).collect();
     // 줄이 바뀐 칸 (다른 탭·다른 폴더·다시 읽기·정렬·필터)
     let rebuilt: Vec<usize> = (0..sels.len()).filter(|&p| structure_changed(old.get(p).copied(), sels[p])).collect();
-    if (moved.is_none() && picked.is_empty() && rebuilt.is_empty()) || !unsafe { UiaClientsAreListening() }.as_bool() {
+    if (moved.is_none() && picked.is_empty() && rebuilt.is_empty() && said.is_none()) || !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
     // 먼저 "이 목록의 줄을 다시 물어보라"고 알린다: 쥐고 있던 줄 요소는 이제 없는 요소다. 그 뒤에 새 키보드 자리를 알린다
@@ -88,6 +99,13 @@ pub fn sync(hwnd: HWND) {
     for pane in picked {
         let el: IRawElementProviderSimple = List { hwnd, pane }.into();
         let _ = unsafe { UiaRaiseAutomationEvent(&el, UIA_Selection_InvalidatedEventId) };
+    }
+    // 남긴 말은 키보드 자리를 알린 뒤에: 줄을 읽고 나서 "맨 위에 고정했어요". 같은 일의 앞선 말은 새 말이 밀어낸다
+    if let Some(text) = said {
+        let el = root(hwnd);
+        let _ = unsafe {
+            UiaRaiseNotificationEvent(&el, NotificationKind_ActionCompleted, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("sakadu.note"))
+        };
     }
 }
 
