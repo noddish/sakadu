@@ -1335,6 +1335,11 @@ impl App {
                     self.commit_rename();
                     true
                 }
+                // 파일 이름 상자에서 ↑·↓: 저장하고 위·아래 항목의 이름 바꾸기로 (#144)
+                VK_UP | VK_DOWN if matches!(self.edit_mode, EditMode::Rename(_)) => {
+                    self.rename_step(vk == VK_DOWN);
+                    true
+                }
                 VK_ESCAPE => {
                     self.cancel_edit();
                     true
