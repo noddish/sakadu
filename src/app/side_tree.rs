@@ -297,14 +297,112 @@ impl App {
         });
     }
 
+    /// 사이드바 줄을 펼치고 접을 때의 (뿌리 경로, 그 줄의 경로). 펼칠 수 없는 줄이면 None
+    fn tree_target(&self, s: Side) -> Option<(String, String)> {
+        match s {
+            Side::Computer => Some((COMPUTER.to_string(), COMPUTER.to_string())),
+            Side::Place(i) => self.side_places().get(i).map(|d| (d.path.clone(), d.path.clone())),
+            Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none()).map(|r| (r.root.clone(), r.path.clone())),
+            _ => None,
+        }
+    }
+
+    /// 사이드바 줄의 접기 표시 (트리와 상관없는 줄은 None)
+    pub(super) fn side_twisty(&self, s: Side) -> Twisty {
+        match s {
+            Side::Computer | Side::Place(_) => self.tree_target(s).map_or(Twisty::None, |(root, _)| self.tree.root_twisty(&root, self.show_hidden)),
+            Side::Tree(i) => self.tree_rows.get(i).map_or(Twisty::None, |r| r.twisty),
+            _ => Twisty::None,
+        }
+    }
+
+    /// 화면 x, y가 그 줄의 접기 표시 위인가
+    pub(super) fn side_twisty_at(&self, s: Side, x: f32, y: f32) -> bool {
+        if self.side_twisty(s) == Twisty::None {
+            return false;
+        }
+        let Some(r) = self.side_item_rect(s) else { return false };
+        let tr = match s {
+            Side::Tree(i) => {
+                let il = r.l + sidebar::tree_icon_l(self.tree_rows[i].depth);
+                R::new(il - INDENT, r.t, il, r.b)
+            }
+            _ => sidebar::root_twisty_rect(r),
+        };
+        tr.contains(x, y)
+    }
+
+    /// 그 줄을 펼치거나 접는다
+    pub(super) fn side_toggle(&mut self, s: Side) {
+        let open = match self.side_twisty(s) {
+            Twisty::None => return,
+            tw => tw == Twisty::Closed,
+        };
+        if let Some((root, path)) = self.tree_target(s) {
+            self.tree_set_open(&root, &path, open);
+        }
+    }
+
+    /// 키보드 →: 접힌 줄은 펼치고, 펼친 줄은 첫 하위 줄로
+    pub(super) fn tree_key_right(&mut self, s: Side) {
+        match self.side_twisty(s) {
+            Twisty::Closed => self.side_toggle(s),
+            Twisty::Open => {
+                let depth = |s: Side| match s {
+                    Side::Tree(i) => self.tree_rows.get(i).map_or(0, |r| r.depth),
+                    _ => 0,
+                };
+                let rows = self.side_nav_rows();
+                let next = rows.iter().position(|r| *r == s).and_then(|p| rows.get(p + 1).copied());
+                if let Some(n @ Side::Tree(_)) = next {
+                    if depth(n) > depth(s) {
+                        self.side_nav_select(n);
+                    }
+                }
+            }
+            Twisty::None => {}
+        }
+    }
+
+    /// 키보드 ←: 펼친 줄은 접고, 아니면 부모 줄로
+    pub(super) fn tree_key_left(&mut self, s: Side) {
+        if self.side_twisty(s) == Twisty::Open {
+            return self.side_toggle(s);
+        }
+        let Side::Tree(i) = s else { return };
+        let Some(row) = self.tree_rows.get(i) else { return };
+        let parent = if row.depth > 1 {
+            (0..i).rev().find(|&j| self.tree_rows[j].root == row.root && self.tree_rows[j].depth + 1 == row.depth && self.tree_rows[j].note.is_none()).map(Side::Tree)
+        } else if row.root == COMPUTER {
+            Some(Side::Computer)
+        } else {
+            self.side_places().iter().position(|d| root_key_of(&d.path) == row.root).map(Side::Place)
+        };
+        if let Some(p) = parent {
+            self.side_nav_select(p);
+        }
+    }
+
     pub(super) fn on_tree_read(&mut self, r: TreeRead) {
         self.tree.finish_read(&r.path, r.kids);
         self.tree_changed();
     }
 
-    /// 트리 줄이 바뀐 뒤: 줄을 다시 모으고 스크롤·이름 입력 상자·마우스 아래 줄을 맞춘다
+    /// 트리 줄이 바뀐 뒤: 줄을 다시 모으고 스크롤·이름 입력 상자·마우스 아래 줄을 맞춘다.
+    /// 키보드가 트리 줄에 있으면 번호가 밀려도 같은 폴더에 남는다 (없어졌으면 그 뿌리 줄로)
     pub(super) fn tree_changed(&mut self) {
+        let kept = match self.top_sel {
+            Some(fav_ui::TopSel::Tree(i)) => self.tree_rows.get(i).map(|r| (r.root.clone(), r.path.clone())),
+            _ => None,
+        };
         self.rebuild_tree();
+        if let Some((root, path)) = kept {
+            let at = self.tree_rows.iter().position(|r| r.note.is_none() && r.root == root && util::eq_path(&r.path, &path));
+            self.top_sel = Some(match at {
+                Some(i) => fav_ui::TopSel::Tree(i),
+                None => self.side_places().iter().position(|d| root_key_of(&d.path) == root).map_or(fav_ui::TopSel::Computer, fav_ui::TopSel::Place),
+            });
+        }
         self.side_clamp_scroll();
         if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
             self.layout_edits();

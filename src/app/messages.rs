@@ -574,6 +574,12 @@ impl App {
         };
         match hit {
             Hit::LayoutPick => self.toggle_layout_menu(),
+            // 폴더 트리의 접기 표시는 펼치고 접기만 한다 (두 번째 누름은 무시: 펼쳤다 바로 접히지 않게)
+            Hit::Side(s) if self.side_twisty_at(s, x, y) => {
+                if !dbl {
+                    self.side_toggle(s);
+                }
+            }
             Hit::Side(s) => self.side_mouse_down(s, y, dbl),
             // 도구 막대의 검색 단추: 패널이 보이면 닫고, 아니면 연다
             Hit::SearchButton => {
@@ -923,7 +929,7 @@ impl App {
             return;
         }
         match self.hit(x, y) {
-            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Pin(_))) => self.side_open(s, true),
+            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Pin(_))) => self.side_open(s, true),
             Hit::Tab(p, t) | Hit::TabClose(p, t) => self.close_tab(p, t),
             Hit::Start(..) => {
                 if let Some((p, loc)) = start_target {

@@ -727,8 +727,8 @@ impl App {
                 } else {
                     self.look.places.push(key);
                 }
-                // 사이드바 줄 수가 바뀐다: 스크롤을 맞춘다
-                self.side_clamp_scroll();
+                // 사이드바 줄 수가 바뀐다: 그 아래의 폴더 트리 줄을 다시 모으고 스크롤을 맞춘다
+                self.tree_changed();
                 self.save_session();
             }
             Ctl::Theme => {

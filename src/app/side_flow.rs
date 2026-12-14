@@ -32,7 +32,7 @@ pub(super) fn flow_kind(s: Side) -> FlowKind {
         Side::Pin(i) => FlowKind::Pin(i),
         Side::PinEmpty => FlowKind::PinHint,
         Side::Fav(row) => FlowKind::Fav(row),
-        Side::Computer | Side::Place(_) => FlowKind::FavAnchor,
+        Side::Computer | Side::Place(_) | Side::Tree(_) => FlowKind::FavAnchor,
         Side::CommonHead | Side::FavEmpty => FlowKind::Other,
     }
 }
