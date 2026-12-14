@@ -149,6 +149,23 @@ pub fn too_broad(place: &str, guarded: &[String]) -> bool {
     is_root(place) || guarded.iter().any(|g| same_dir(place, g) || is_inside(g, place))
 }
 
+/// 네트워크 경로(\\서버\…)의 서버 이름 (소문자). 아니면 None
+fn server_of(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("\\\\")?;
+    Some(rest.split('\\').next().unwrap_or("").to_lowercase())
+}
+
+/// 구성 폴더 member를 열 때 공유 폴더 folder를 저절로 읽어도 되는지.
+/// 공유 폴더가 다른 서버(\\서버\…)에 있으면 저절로 읽지 않는다: 기록이 고쳐져(손으로, 동기화된 설정, 악성 프로그램)
+/// 낯선 서버를 가리키면 폴더를 열 때마다 그 서버에 접속해 Windows 로그인 정보가 넘어갈 수 있다. 그때는 사용자가 누를 때만 읽는다.
+/// 드라이브 문자 경로는 이 PC의 디스크이거나 사용자가 연결해 둔 드라이브라 읽는다
+pub fn auto_read(member: &str, folder: &str) -> bool {
+    match server_of(folder) {
+        None => true,
+        Some(server) => !server.is_empty() && server_of(member).as_deref() == Some(server.as_str()),
+    }
+}
+
 /// 새 공간을 만들 계획: 만들 공유 폴더의 경로와 다듬은 이름
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewSpace {
@@ -629,6 +646,17 @@ mod tests {
         assert!(!s.relocate(0, "D:\\업무\\a\\속"), "inside its own member");
         assert!(s.set_folder_id(0, Some((1, 2))));
         assert!(!s.set_folder_id(0, Some((1, 2))));
+    }
+
+    /// 다른 서버의 공유 폴더는 저절로 읽지 않는다 (같은 서버·이 PC의 드라이브는 읽는다)
+    #[test]
+    fn other_servers_are_not_read_by_themselves() {
+        assert!(auto_read("D:\\업무\\a", "D:\\업무\\공유 - x"));
+        assert!(auto_read("D:\\업무\\a", "Z:\\팀\\공유 - x"), "a drive the user mapped");
+        assert!(auto_read("\\\\NAS\\팀\\a", "\\\\nas\\다른 공유\\공유 - x"), "same server");
+        assert!(!auto_read("D:\\업무\\a", "\\\\nas\\팀\\공유 - x"));
+        assert!(!auto_read("\\\\nas\\팀\\a", "\\\\evil\\팀\\공유 - x"));
+        assert!(!auto_read("\\\\nas\\팀\\a", "\\\\\\x"), "no server name");
     }
 
     /// 저장하면 바로 앞의 기록이 남는다. 같은 것을 다시 저장하면 앞 기록을 덮지 않는다

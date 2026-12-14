@@ -15,6 +15,7 @@ mod popup;
 mod acl;
 mod service;
 mod shell;
+mod space_probe;
 mod stall;
 #[cfg(test)]
 mod testutil;
