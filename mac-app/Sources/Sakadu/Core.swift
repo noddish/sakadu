@@ -134,6 +134,9 @@ nonisolated final class Listing: @unchecked Sendable {
     /// 거르기 전의 항목 수
     var total: Int { sakadu_listing_total(raw) }
 
+    /// 숨김이라 목록에서 뺀 항목 수 (숨김 항목 보기를 켜고 읽었으면 0)
+    var hiddenCount: Int { sakadu_listing_hidden(raw) }
+
     /// 이 폴더의 '맨 위에 고정'을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다)
     func retop(_ sort: SortOrder) {
         sakadu_listing_retop(raw, sort.code, sort.desc)

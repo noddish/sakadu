@@ -815,8 +815,9 @@ final class PaneViewController: NSViewController {
             showMessage(e)
         } else if let l = t.listing, count == 0, !t.filter.isEmpty, l.total > 0 {
             showMessage("‘\(t.filter)’에 맞는 것이 없어요")
-        } else if t.listing != nil && count == 0 {
-            showMessage("폴더가 비어 있어요")
+        } else if let l = t.listing, count == 0 {
+            // 숨김 파일만 든 폴더는 비어 있지 않다 (Windows와 같은 말)
+            showMessage(l.total == 0 && l.hiddenCount > 0 ? "숨김 항목만 있어요" : "폴더가 비어 있어요")
         } else {
             message.isHidden = true
         }

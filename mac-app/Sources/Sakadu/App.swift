@@ -605,6 +605,7 @@ enum SelfTest {
             await sidebarOpenChecks(w, check: check, wait: wait)
             await externalOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
+            await emptyNoticeChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
             await iconPinChecks(w, check: check, wait: wait)
@@ -2221,6 +2222,41 @@ extension SelfTest {
 
         p.go(NSHomeDirectory())
         _ = await settle()
+    }
+
+    /// 목록 자리 안내: 빈 폴더와 숨김 파일만 든 폴더를 다르게 알린다 (Windows와 같은 말)
+    static func emptyNoticeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let fm = FileManager.default
+        let root = (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-empty-\(getpid())")
+        defer { try? fm.removeItem(atPath: root) }
+        let empty = root + "/빈", hiddenOnly = root + "/숨김만"
+        try? fm.createDirectory(atPath: empty, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: hiddenOnly, withIntermediateDirectories: true)
+        fm.createFile(atPath: hiddenOnly + "/.설정", contents: Data("x".utf8))
+        let p = w.panes.active
+        let hiddenBefore = w.showHidden
+        if hiddenBefore { w.toggleHidden(nil) }
+        func arrive(_ path: String) async -> Bool {
+            for _ in 0..<30 {
+                if p.tab.path == path && p.tab.listing != nil && !p.tab.loading { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        p.go(empty)
+        check("목록 안내: 빈 폴더", await arrive(empty) && p.debugMessage == "폴더가 비어 있어요")
+        p.go(hiddenOnly)
+        check("목록 안내: 숨김 파일만 든 폴더는 비어 있다고 하지 않음", await arrive(hiddenOnly) && p.debugMessage == "숨김 항목만 있어요")
+        w.toggleHidden(nil)
+        var shown = false
+        for _ in 0..<30 where !shown {
+            await wait(0.1)
+            shown = p.tab.listing?.count == 1 && p.debugMessage == nil
+        }
+        check("목록 안내: 숨김 파일을 보이면 안내가 사라짐", shown)
+        if w.showHidden != hiddenBefore { w.toggleHidden(nil) }
+        p.go(NSHomeDirectory())
+        _ = await arrive(NSHomeDirectory())
     }
 
     /// 걸러 보기 (이 폴더에서 거르기 ⇧⌘F): 경로 막대 자리의 입력 칸, 이름에 든 글자로 거르기, Esc로 풀기, 폴더를 옮기면 풀림

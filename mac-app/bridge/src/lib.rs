@@ -258,6 +258,16 @@ pub unsafe extern "C" fn sakadu_listing_total(l: *const SakaduListing) -> usize 
     unsafe { l.as_ref() }.map_or(0, |l| l.entries.len())
 }
 
+/// 숨김이라 목록에서 뺀 항목 수 (숨김 항목 보기를 켜고 읽었으면 0). 숨김 항목만 든 폴더를 알리는 데 쓴다
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_hidden(l: *const SakaduListing) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.map_or(0, |l| l.hidden.len())
+}
+
 /// 이 폴더의 고정을 다시 읽고 다시 늘어놓는다 (고정이 바뀐 뒤 같은 폴더를 보이는 목록마다 부른다).
 /// 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다
 ///
@@ -2904,6 +2914,7 @@ mod tests {
 
             assert!(items.iter().all(|e| e.created > 1_600_000_000), "the Mac gives the time of creation");
             assert_eq!(sakadu_listing_section_count(l), 0, "no grouping, no sections");
+            assert_eq!((sakadu_listing_total(l), sakadu_listing_hidden(l)), (3, 1), "the hidden file is counted apart");
 
             sakadu_listing_sort(l, 0, true);
             let items = std::slice::from_raw_parts(sakadu_listing_entries(l), n);
@@ -2924,6 +2935,7 @@ mod tests {
 
             let l = sakadu_list_dir(path.as_ptr(), true, 0, false, ptr::null_mut());
             assert_eq!(sakadu_listing_count(l), 4);
+            assert_eq!(sakadu_listing_hidden(l), 0, "nothing is set apart when hidden items are shown");
             sakadu_listing_free(l);
         }
         std::fs::remove_dir_all(&dir).unwrap();
