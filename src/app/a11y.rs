@@ -342,7 +342,7 @@ impl App {
         }
         let (dx, dy) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
         match self.hit(dx, dy) {
-            Hit::Row(p, vi) => Some((p, self.a11y_key(p, vi).map(|k| (k, vi)))),
+            Hit::Row(p, vi) | Hit::TreeToggle(p, vi) => Some((p, self.a11y_key(p, vi).map(|k| (k, vi)))),
             Hit::ListEmpty(p) => Some((p, None)),
             _ => None,
         }

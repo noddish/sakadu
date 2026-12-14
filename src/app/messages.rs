@@ -670,6 +670,13 @@ impl App {
                     self.scroll_x_by(p, if x < thumb.l { -list.w() } else { list.w() });
                 }
             }
+            // 트리 보기의 ▸: 고른 것은 그대로 두고 펴거나 접는다 (두 번 눌러도 폴더로 들어가지 않는다)
+            Hit::TreeToggle(p, vi) => {
+                self.drag = Drag::None;
+                self.activate_pane(p);
+                let open = self.panes[p].tab().tree_rows.get(vi).is_some_and(|tr| tr.open);
+                self.toggle_tree(p, vi, !open);
+            }
             Hit::Row(p, vi) if !dbl && self.marquee_column(p, x) => {
                 // 누르기만 하면 그 줄을 고르고, 끌면 네모 상자 고르기
                 let tab = self.panes[p].tab_mut();

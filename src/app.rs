@@ -152,6 +152,8 @@ enum Hit {
     Header(usize, OrderKey),
     HeaderResize(usize, usize),
     Row(usize, usize),
+    /// 트리 보기에서 폴더 줄의 ▸ (칸, 줄): 누르면 펴거나 접는다 (#150)
+    TreeToggle(usize, usize),
     ListEmpty(usize),
     Thumb(usize),
     Track(usize),

@@ -52,7 +52,7 @@ impl App {
         let (_, grid) = self.grid(p)?;
         let dl = self.dlist(p, list);
         let shown = if grid.is_frozen(tab.cursor) { dl } else { grid.below_band(dl) };
-        let r = name_edit_rect_in(shown, grid.cell, self.dcols(p, list).name, grid.item(tab.cursor, tab.scroll))?;
+        let r = name_edit_rect_in(shown, grid.cell, tree_name_col(self.dcols(p, list).name, tab, tab.cursor), grid.item(tab.cursor, tab.scroll))?;
         // 옆으로 넘겨 이름 자리가 목록 밖으로 나가면 보이는 만큼만 쓴다. 칸이 이름 열보다 좁아도 이름을 고칠 수 있게 한다.
         // 보이는 폭이 너무 좁으면(밀어서 거의 가려졌으면) 보이지 않는 것으로 친다 (세로로 가려진 줄과 같다)
         let r = R::new(r.l.max(list.l), r.t, r.r.min(list.r), r.b);
