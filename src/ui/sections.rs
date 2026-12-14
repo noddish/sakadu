@@ -72,6 +72,9 @@ impl Sectioned {
 
     /// 탭의 목록 배치: 분류 묶음과 맨 위 고정까지 넣는다. 그리기·누른 곳 찾기·스크롤이 모두 이것을 쓴다 (list: 목록 자리)
     pub fn of_tab(grid: Grid, tab: &Tab, list: R) -> Sectioned {
+        // 목록 보기(가로로 넘기는 열)에는 머리글 자리가 없다. 공유 구역(#145)이 있으면 위에서 아래로 늘어놓아
+        // 구역 머리글(펼치기·접기, 다른 서버의 '눌러서 열기')이 보이고 눌리게 한다
+        let grid = if grid.horiz && !tab.zones.is_empty() { Grid::of(list, crate::pane::ViewMode::Small) } else { grid };
         Sectioned::with_pins(grid, tab.shown_sections(), tab.pinned(), tab.view.len(), list)
     }
 
@@ -363,6 +366,21 @@ impl Sectioned {
 mod tests {
     use super::*;
     use crate::pane::ViewMode;
+
+    /// 목록 보기(가로)에서도 공유 구역(#145)이 있으면 위에서 아래로 늘어놓아 구역 머리글이 남는다
+    #[test]
+    fn list_view_keeps_shared_zone_headers() {
+        use crate::listing::{Entry, Kind};
+        use crate::pane::{Location, Sort, Zone, ZoneState};
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.zones = vec![Zone { name: "봄".into(), folder: "C:\\봄".into(), state: ZoneState::Ask, collapsed: false, cut: 0 }];
+        t.set_entries(vec![Entry::from_str("a.txt", Kind::File)], Sort::default(), false);
+        let grid = Sectioned::of_tab(Grid::of(list(), ViewMode::List), &t, list());
+        assert!(!grid.horiz && grid.grouped(), "the zone header has a place");
+        t.zones.clear();
+        t.set_entries(vec![Entry::from_str("a.txt", Kind::File)], Sort::default(), false);
+        assert!(Sectioned::of_tab(Grid::of(list(), ViewMode::List), &t, list()).horiz, "no zones: the list view stays sideways");
+    }
 
     fn list() -> R {
         R::new(10.0, 50.0, 710.0, 450.0)

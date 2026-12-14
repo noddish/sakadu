@@ -380,6 +380,7 @@ impl App {
         let text = edit_text(self.rename_edit);
         self.close_edit();
         let Some(old) = self.spaces.get(space).cloned() else { return };
+        let before = self.spaces.clone();
         match self.spaces.rename(space, &text) {
             Ok(false) => return,
             Ok(true) => {}
@@ -389,7 +390,8 @@ impl App {
             }
         }
         if let Err(e) = self.spaces.save() {
-            let _ = self.spaces.restore(space, old);
+            // 기록 전체를 바꾸기 전으로 되돌린다 (restore는 빼낸 공간을 다시 넣는 것이라 이름 바꾸기를 되돌리지 못한다)
+            self.spaces = before;
             self.flash(p, format!("이름을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }

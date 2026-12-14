@@ -258,6 +258,15 @@ impl App {
             changed |= self.spaces.moved(from, to);
         }
         if changed {
+            // 다른 드라이브로 옮기면 폴더의 파일 번호가 새로 생긴다: 옮겨진 공유 폴더의 번호를 새 자리에서 다시 읽는다
+            // (그대로 두면 다음에 읽을 때 '다른 것이 있다'로 막힌다). 위 폴더째 옮긴 것도 같다
+            for i in 0..self.spaces.list().len() {
+                let Some(folder) = self.spaces.get(i).map(|s| s.folder.clone()) else { continue };
+                let followed = moved.iter().any(|(_, to)| sakadu::spaces::same_dir(&folder, to) || sakadu::spaces::is_inside(&folder, to));
+                if followed && let Some((_, id)) = crate::undo::attrs_and_id(&folder) {
+                    self.spaces.set_folder_id(i, Some(id));
+                }
+            }
             if let Err(e) = self.spaces.save() {
                 crate::diag::log(|| format!("spaces: save failed: {e}"));
             }
