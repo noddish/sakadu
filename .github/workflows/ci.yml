@@ -9,7 +9,43 @@ permissions:
   contents: read
 
 jobs:
+  # 바뀐 파일을 보고 어느 검사를 돌릴지 정한다 (규칙: scripts/ci-changes.sh).
+  # 건너뛴 작업은 실패가 아니다. 합치기 전에 꼭 통과해야 하는 것은 맨 끝의 ci-result 하나다
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      windows: ${{ steps.pick.outputs.windows }}
+      mac: ${{ steps.pick.outputs.mac }}
+      office: ${{ steps.pick.outputs.office }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # PR: 갈라진 곳부터 PR 끝까지. main에 올린 것: 올리기 전 끝부터. 그 밖이나 범위를 알 수 없으면 모두 돌린다
+          range=""
+          if [ "$EVENT" = pull_request ]; then
+            range="$BASE...$HEAD"
+          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$GITHUB_SHA"
+          fi
+          if [ -n "$range" ] && files=$(git diff --name-only "$range"); then
+            echo "$files"
+            printf '%s\n' "$files" | bash scripts/ci-changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            printf 'windows=true\nmac=true\noffice=true\n' | tee -a "$GITHUB_OUTPUT"
+          fi
+
   test:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -18,9 +54,30 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
+  # 훑어보기의 Office 도우미 (office/, sakadu-office.exe): Craft로 Word·PowerPoint 문서의 쪽을 그린다.
+  # 본체와 따로 된 작업 공간이라 따로 시험·빌드하고, 릴리스 묶음에 넣는 라이선스 고지도 만들어 본다.
+  # 본체 코드를 쓰지 않으니 office/가 바뀔 때만 돈다 (한 번에 20분 넘게 걸린다). 릴리스 묶음은 release.yml이 늘 새로 빌드한다
+  office-helper:
+    needs: changes
+    if: needs.changes.outputs.office == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: office
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test
+        run: cargo test --locked
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Third-party notices
+        run: ./notices.ps1 -Out "$env:RUNNER_TEMP/sakadu-office-notices.txt"
+
   # macOS 버전 준비: Win32 없는 공통 코드(src/lib.rs)가 macOS에서도 빌드·테스트되는지 본다.
   # 실행 파일(main.rs)은 아직 Windows 전용이라 --lib만 돌린다
   core-macos:
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -98,6 +155,8 @@ jobs:
   # 맥 시제품 앱 묶음: Apple Silicon과 Intel을 함께 담은 Sakadu.app (애드혹 서명, 공증 없음).
   # 친구 맥 확인용으로 내려받는다 (처음 열 때 '그래도 열기'가 필요)
   mac-app:
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-latest
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -157,7 +216,11 @@ jobs:
   #   https://github.com/noddish/sakadu/releases/download/mac-preview/Sakadu-mac.zip
   # 릴리즈에 쓰는 권한은 이 작업에만 준다 (PR 빌드의 작업들은 읽기만 한다)
   mac-preview:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # 맥이 바뀌지 않아 맥 작업을 건너뛰었으면 올리지 않는다. Windows 시험은 건너뛰어도 되고, 실패하면 올리지 않는다
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.core-macos.result == 'success' && needs.mac-app.result == 'success'
+      && (needs.test.result == 'success' || needs.test.result == 'skipped')
     needs: [test, core-macos, mac-app]
     runs-on: ubuntu-latest
     permissions:
@@ -208,3 +271,18 @@ jobs:
           # 커밋 표시는 두 파일을 다 올린 뒤에만 적는다. 올리다 멈췄으면 표시가 없거나 옛것이라, 다시 돌리면 다시 올린다
           printf '\n<!-- mac-preview-commit: %s -->\n' "$GITHUB_SHA" >> notes.md
           gh release edit mac-preview --prerelease --notes-file notes.md
+
+  # 합치기 전에 꼭 통과해야 하는 검사 (저장소 규칙에 이 이름 ci-result 하나만 건다).
+  # 돌린 작업이 모두 통과했으면 성공이다. 건너뛴 작업은 괜찮고, 실패하거나 취소된 작업이 하나라도 있으면 실패다
+  ci-result:
+    if: always()
+    needs: [changes, test, office-helper, core-macos, mac-app]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: echo "$RESULTS"
+      - name: Fail if a job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
