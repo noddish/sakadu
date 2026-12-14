@@ -5365,6 +5365,8 @@ impl App {
             Action::SmallIcons => self.set_view(p, ViewMode::Small),
             Action::List => self.set_view(p, ViewMode::List),
             Action::Details => self.set_view(p, ViewMode::Details),
+            // 예전 맥 시제품에는 트리 보기가 없다 (#150은 Windows): 자세히 보기로 둔다
+            Action::Tree => self.set_view(p, ViewMode::Details),
             Action::Address => self.begin_address(p),
             Action::Rename => self.begin_item_rename(p),
             Action::Refresh => self.refresh(p),

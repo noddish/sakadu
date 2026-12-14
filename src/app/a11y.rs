@@ -234,6 +234,8 @@ struct RowInfo {
     offscreen: bool,
     /// 맨 위에 고정한 항목인가 (#122). 상태(ItemStatus)로 "고정됨"을 알린다
     top: bool,
+    /// 트리 보기의 단계 (보는 폴더의 항목이 1). 다른 보기는 None
+    level: Option<i32>,
 }
 
 impl App {
@@ -273,7 +275,8 @@ impl App {
         let (list, grid) = self.grid(k.pane)?;
         let seen = seen_part(&grid, list, vi, tab.scroll);
         let offscreen = seen.r <= seen.l || seen.b <= seen.t;
-        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, top })
+        let level = tab.tree_rows.get(vi).map(|r| r.depth as i32 + 1);
+        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, top, level })
     }
 
     fn a11y_list_name(&self, p: usize) -> Option<String> {
@@ -368,7 +371,7 @@ impl App {
         }
         let (dx, dy) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
         match self.hit(dx, dy) {
-            Hit::Row(p, vi) => Some((p, self.a11y_key(p, vi).map(|k| (k, vi)))),
+            Hit::Row(p, vi) | Hit::TreeToggle(p, vi) => Some((p, self.a11y_key(p, vi).map(|k| (k, vi)))),
             Hit::ListEmpty(p) => Some((p, None)),
             _ => None,
         }
@@ -628,6 +631,8 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             UIA_SizeOfSetPropertyId => (self.info()?.count as i32).into(),
             // 맨 위에 고정한 항목: 이름은 그대로 두고 상태로 알린다 (분류 묶음 머리글과 같은 말)
             UIA_ItemStatusPropertyId if self.info()?.top => sakadu::group::TOP_LABEL.into(),
+            // 트리 보기에서 펼친 하위 항목은 몇 단계 아래인지 (화면 읽기 프로그램이 "2단계"처럼 읽는다)
+            UIA_LevelPropertyId => self.info()?.level.map_or_else(VARIANT::default, VARIANT::from),
             _ => VARIANT::default(),
         })
     }

@@ -608,7 +608,7 @@ impl Grid {
         };
         match view {
             // 줄 바탕은 머리글 구분선과 같은 8px 안쪽에서 시작한다 (칸 테두리에 붙어 보이지 않게)
-            ViewMode::Details => Grid { ox: list.l + SP_S, oy: list.t, cols: 1, rows: 0, cell_w: list.w() - SP_S - LIST_R_INSET, cell_h: ROW_H, cell: CellKind::Row, horiz: false },
+            ViewMode::Details | ViewMode::Tree => Grid { ox: list.l + SP_S, oy: list.t, cols: 1, rows: 0, cell_w: list.w() - SP_S - LIST_R_INSET, cell_h: ROW_H, cell: CellKind::Row, horiz: false },
             ViewMode::Huge => tile(256.0, 280.0),
             ViewMode::Large => tile(THUMB, 124.0),
             ViewMode::Medium => tile(48.0, 88.0),
@@ -736,6 +736,29 @@ pub fn resolve_cols(cols: [f32; 3], date_w: f32) -> [f32; 3] {
 /// 자세히 보기 줄에서 파일 이름 글자의 자리 (이름 열, 줄 it)
 pub fn row_name_rect(name_col: (f32, f32), it: R) -> R {
     R::new(name_col.0 + ROW_LABEL_L, it.t, name_col.1 - SP_S, it.b)
+}
+
+/// 트리 보기 (#150): 폴더를 펴고 접는 ▸ 자리의 폭과 한 단계의 들여쓰기
+pub const TREE_CHEVRON: f32 = 16.0;
+pub const TREE_STEP: f32 = 20.0;
+
+/// 트리 보기의 줄 vi에서 아이콘·이름이 놓이는 이름 열: ▸ 자리와 단계만큼 오른쪽으로 민다. 다른 보기는 그대로
+pub fn tree_name_col(name: (f32, f32), tab: &crate::pane::Tab, vi: usize) -> (f32, f32) {
+    match tab.tree_rows.get(vi) {
+        Some(r) => ((name.0 + TREE_CHEVRON + r.depth as f32 * TREE_STEP).min(name.1), name.1),
+        None => name,
+    }
+}
+
+/// 트리 보기에서 depth 단계 줄의 ▸ 자리 (name은 밀기 전의 이름 열). 아이콘 바로 왼쪽이다
+pub fn tree_chevron_rect(name: (f32, f32), depth: u8, it: R) -> R {
+    let l = name.0 + ROW_ICON_L + depth as f32 * TREE_STEP;
+    R::new(l, it.t, l + TREE_CHEVRON, it.b)
+}
+
+/// 트리 보기의 j열 세로 가지 선의 가운데 x (그 단계 폴더의 ▸ 가운데 아래)
+pub fn tree_rail_x(name: (f32, f32), j: u32) -> f32 {
+    name.0 + ROW_ICON_L + j as f32 * TREE_STEP + TREE_CHEVRON / 2.0
 }
 
 /// 작은 아이콘·목록 보기 칸에서 파일 이름 글자의 자리

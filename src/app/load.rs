@@ -78,11 +78,14 @@ impl App {
         let _stage = crate::stall::stage("목록 반영");
         let Some((p, t)) = self.find_tab(l.tab) else { return };
         let (sort, hidden) = (self.panes[p].sort, self.show_hidden);
+        let tree = self.panes[p].view == ViewMode::Tree;
         let is_active = t == self.panes[p].active;
         let tab = &mut self.panes[p].tabs[t];
         if tab.generation != l.generation {
             return;
         }
+        // 트리 보기: 새 목록을 늘어놓을 때 펼친 하위 항목도 함께 (압축 파일 안과 끊긴 폴더에서는 펴지 않는다)
+        tab.tree = tree && !l.archive;
         let waited = tab.loading_since.take().is_some();
         tab.in_archive = l.archive;
         let ok = l.result.is_ok();
@@ -186,9 +189,10 @@ impl App {
             }
             // 이름을 바꾸는 중에 목록이 다시 오면(폴더 감시, 앞선 작업의 고르기) 상자를 바꾸던 항목에 그대로 둔다
             if self.edit_mode == EditMode::Rename(p) {
-                if let Some(key) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.old.to_lowercase()) {
+                if let Some(path) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.path.clone()) {
                     let tab = self.panes[p].tab_mut();
-                    match tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key) {
+                    // 경로로 찾는다: 트리 보기에서는 펼친 폴더 안에 같은 이름이 있을 수 있다
+                    match tab.row_of_path(&path) {
                         Some(vi) => {
                             tab.cursor = vi;
                             tab.anchor = vi;
@@ -214,6 +218,10 @@ impl App {
             if waited {
                 self.refresh_cursor();
             }
+        }
+        // 펼친 폴더도 다시 읽는다 (F5·폴더 감시로 다시 읽을 때 하위 항목도 따라오게)
+        if ok {
+            self.request_tree(p, t, true);
         }
         if self.panes[p].tabs.get(t).is_some_and(|tab| tab.offline) {
             if went_offline {
@@ -269,10 +277,115 @@ impl App {
         self.invalidate();
     }
 
+    // ---------- 트리 보기 (#150) ----------
+
+    /// 칸 p의 탭들을 칸의 보기에 맞춘다: 트리 보기면 펼친 하위 항목을 보이고(읽지 않은 것은 읽고), 아니면 숨긴다
+    pub(super) fn sync_tree(&mut self, p: usize) {
+        let want = self.panes[p].view == ViewMode::Tree;
+        let (sort, hidden) = (self.panes[p].sort, self.show_hidden);
+        for tab in &mut self.panes[p].tabs {
+            let want = want && !tab.in_archive;
+            if tab.tree != want {
+                tab.tree = want;
+                if matches!(tab.state, LoadState::Ready) {
+                    tab.rebuild_view(sort, hidden);
+                }
+            }
+        }
+        let t = self.panes[p].active;
+        self.request_tree(p, t, false);
+        self.sync_watches();
+    }
+
+    /// 탭의 펼친 폴더 가운데 읽을 것을 뒤에서 읽는다. all이면 이미 읽은 것도 다시 (그 탭을 다시 읽을 때)
+    pub(super) fn request_tree(&mut self, p: usize, t: usize, all: bool) {
+        let tab = &self.panes[p].tabs[t];
+        if !tab.tree_on() || tab.offline || !matches!(tab.state, LoadState::Ready) {
+            return;
+        }
+        let id = tab.id;
+        for dir in tab.tree_to_read(all) {
+            if self.tree_pending.insert((id, sakadu::pane::tree_key(&dir))) {
+                spawn_child_listing(self.hwnd, id, dir);
+            }
+        }
+    }
+
+    /// 칸 p의 줄 vi 폴더를 펴거나 접는다 (트리 보기에서 ▸를 누르거나 →·←)
+    pub(super) fn toggle_tree(&mut self, p: usize, vi: usize, open: bool) {
+        let tab = self.panes[p].tab();
+        if !tab.tree_on() {
+            return;
+        }
+        let Some(path) = tab.entry_at(vi).filter(|e| e.is_dir()).and_then(|e| tab.path_of(e)) else { return };
+        if matches!(self.edit_mode, EditMode::Rename(e) if e == p) {
+            self.commit_rename();
+        }
+        let tab = self.panes[p].tab_mut();
+        let changed = if open { tab.expand(&path) } else { tab.collapse(&path) };
+        if changed {
+            let t = self.panes[p].active;
+            self.request_tree(p, t, false);
+            self.sync_watches();
+            self.clamp_scroll(p);
+            self.layout_edits();
+            self.invalidate();
+        }
+    }
+
+    /// 트리 보기의 →·←: →는 접힌 폴더를 펴고 펼친 폴더면 첫 하위 항목으로, ←는 펼친 폴더를 접고 아니면 부모 폴더로 (탐색기 트리와 같다)
+    pub(super) fn tree_key(&mut self, p: usize, right: bool) {
+        let tab = self.panes[p].tab();
+        let vi = tab.cursor;
+        let (Some(tr), Some(e)) = (tab.tree_rows.get(vi).copied(), tab.entry_at(vi)) else { return };
+        let dir = e.kind == Kind::Dir;
+        let first_child = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
+        let parent = tab.tree_parent(vi);
+        match (right, dir, tr.open) {
+            (true, true, false) | (false, true, true) => return self.toggle_tree(p, vi, right),
+            (true, true, true) if first_child => self.panes[p].tab_mut().select_only(vi + 1),
+            (false, _, _) if parent.is_some() => self.panes[p].tab_mut().select_only(parent.unwrap_or(vi)),
+            _ => return,
+        }
+        self.ensure_visible(p);
+        self.invalidate();
+    }
+
+    pub(super) fn on_child_listed(&mut self, c: ChildListed) {
+        let key = sakadu::pane::tree_key(&c.dir);
+        self.tree_pending.remove(&(c.tab, key));
+        let Some((p, t)) = self.find_tab(c.tab) else { return };
+        match c.result {
+            Ok(kids) => {
+                let tab = &mut self.panes[p].tabs[t];
+                if !tab.set_children(&c.dir, kids) {
+                    return;
+                }
+                // 그 안에서 펼쳐 두었던 폴더가 이제 목록에 보이면 이어서 읽는다
+                self.request_tree(p, t, false);
+            }
+            Err(msg) => {
+                // 읽지 못한 폴더(권한 없음, 그사이 지워짐)는 접고 까닭을 알린다
+                if self.panes[p].tabs[t].collapse(&c.dir) && t == self.panes[p].active {
+                    self.flash(p, format!("‘{}’ 폴더를 펼치지 못했어요 · {msg}", util::file_name(&c.dir)));
+                }
+            }
+        }
+        if t == self.panes[p].active {
+            self.clamp_scroll(p);
+            if p == self.active && self.edit_mode != EditMode::Rename(p) {
+                self.layout_edits();
+            }
+            self.sync_watches();
+        }
+        self.invalidate();
+    }
+
     pub(super) fn sync_watches(&mut self) {
         // 다 읽은 폴더만 감시한다. 읽는 중이거나 열지 못한 폴더(꺼진 NAS)는 등록이 네트워크를 오래 기다릴 수 있다.
-        // 등록·해제는 따로 도는 일꾼이 하므로 창은 기다리지 않는다
-        let want: [Option<String>; 4] = std::array::from_fn(|p| {
+        // 등록·해제는 따로 도는 일꾼이 하므로 창은 기다리지 않는다.
+        // 트리 보기에서 펼친 폴더가 있으면 그 안까지 본다 (펼친 폴더가 바뀌어도 다시 읽게)
+        let want: [Option<(String, bool)>; 4] = std::array::from_fn(|p| {
             (p < self.layout.count())
                 .then(|| {
                     let tab = self.panes[p].tab();
@@ -281,7 +394,8 @@ impl App {
                         .dir()
                         .filter(|d| matches!(tab.state, LoadState::Ready) || (matches!(tab.state, LoadState::Loading) && is_local_path(d)))
                         .filter(|d| crate::archive::archive_of(d).is_none())
-                        .map(String::from)
+                        // 드라이브 맨 위(C:\)는 그 안까지 보지 않는다: 디스크 어디서든 바뀔 때마다 다시 읽게 된다 (그때는 F5)
+                        .map(|d| (d.to_string(), tab.tree_on() && !tab.expanded.is_empty() && util::parent(d).is_some()))
                 })
                 .flatten()
         });

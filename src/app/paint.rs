@@ -218,10 +218,10 @@ impl App {
         let cols = self.dcols(p, raw);
         // 그리기와 같은 배치로 (분류 방법의 묶음 머리글만큼 밀린 자리)
         let (_, grid) = self.grid(p)?;
-        let nr = name_rect_in(grid.cell, cols.name, grid.item(vi, tab.scroll))?;
+        let nr = name_rect_in(grid.cell, tree_name_col(cols.name, tab, vi), grid.item(vi, tab.scroll))?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
-        let size_cell = if pane.view == ViewMode::Details { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
+        let size_cell = if pane.view.has_columns() { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
         row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))
     }
 
@@ -458,7 +458,7 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::Crumb(q, i) if q == p => PaneHover::Crumb(i),
         Hit::CrumbEmpty(q) if q == p => PaneHover::CrumbEmpty,
         Hit::Header(q, key) if q == p => PaneHover::Header(key.column()),
-        Hit::Row(q, vi) if q == p => PaneHover::Row(vi),
+        Hit::Row(q, vi) | Hit::TreeToggle(q, vi) if q == p => PaneHover::Row(vi),
         Hit::Thumb(q) | Hit::Track(q) if q == p => PaneHover::Scroll,
         Hit::HThumb(q) | Hit::HTrack(q) if q == p => PaneHover::HScroll,
         Hit::FilterClear(q) if q == p => PaneHover::FilterClear,
