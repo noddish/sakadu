@@ -23,8 +23,7 @@ pub fn enterable(path: &str) -> bool {
 }
 
 fn message(e: windows::core::Error) -> String {
-    let m = e.message();
-    if m.trim().is_empty() { format!("오류 {:#010x}", e.code().0) } else { m.trim().to_string() }
+    sakadu::errtext::hresult(e.code().0)
 }
 
 /// 셸이 이 파일을 폴더로 열 수 있는지 (그 형식을 읽는 압축 폴더가 이 PC에 있는지). 파일 내용은 읽지 않는다

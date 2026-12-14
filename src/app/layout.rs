@@ -22,8 +22,9 @@ impl App {
     /// 도구 막대에 둘 것과 양 끝: 첫 칸의 왼쪽 가장자리부터 창 단추 앞까지 (맥과 같다).
     /// 레일과 고정한 패널 위는 비워 둔다 (앱 아이콘만 있고 나머지는 창을 끄는 자리)
     pub(super) fn toolbar_spec(&self) -> ToolbarSpec {
-        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다
-        self.toolbar_spec_at(self.panes_left().max(BAR_W + MARGIN))
+        // 레일이 왼쪽에 없어도 앱 아이콘 자리(BAR_W)는 비운다. 드롭박스형의 접힌 단추가 있으면 그 오른쪽부터
+        let left = self.panes_left().max(BAR_W + MARGIN);
+        self.toolbar_spec_at(self.drop_toolbar_left().map_or(left, |l| left.max(l)))
     }
 
     /// 왼쪽 끝을 left로 놓았을 때의 도구 막대 (패널 너비를 정할 때는 패널 자리를 모르는 채로 필요한 폭만 묻는다)
@@ -180,6 +181,10 @@ impl App {
 
     /// card가 false면 미리 보기 카드는 없는 것으로 보고 그 아래 것을 찾는다 (두 번 클릭의 둘째 누름: messages.rs press)
     pub(super) fn hit_with(&self, x: f32, y: f32, card: bool) -> Hit {
+        // 왼쪽 위 앱 아이콘 = 설정 단추. 설정 창이 열려 있어도 같은 자리에서 누른다 (닫힌다)
+        if self.on_settings_button(x, y) {
+            return Hit::SettingsButton;
+        }
         if self.settings.is_some() {
             return Hit::Set(self.settings_hit(x, y));
         }
@@ -318,12 +323,12 @@ impl App {
             }
             if g.header.contains(x, y) {
                 if pane.view != ViewMode::Details {
-                    return match sort_chips(&self.gfx, g.header, pane.sort.key).into_iter().find(|(_, _, r)| r.contains(x, y)) {
-                        Some((key, _, _)) => Hit::Header(p, key),
+                    return match sort_chips(&self.gfx, g.header, pane.sort.key.column()).into_iter().find(|(_, _, r)| r.contains(x, y)) {
+                        Some((key, _, _)) => Hit::Header(p, pane.sort.key_at(key)),
                         None => Hit::Pane(p),
                     };
                 }
-                let cols = columns(self.dlist(p, g.list), self.cols(p));
+                let cols = self.dcols(p, g.list);
                 for (ci, c) in cols.resizable().iter().enumerate() {
                     if let Some((l, _)) = c {
                         if (x - l).abs() <= 4.0 {
@@ -340,7 +345,7 @@ impl App {
                 } else {
                     SortKey::Name
                 };
-                return Hit::Header(p, key);
+                return Hit::Header(p, pane.sort.key_at(key));
             }
             // 자세히 보기의 가로 막대: 목록 아래 여백. 가늘어서 위아래로 조금 넉넉히 잡는다
             if let Some((track, thumb)) = self.hbar(p) {
@@ -350,7 +355,7 @@ impl App {
                 }
             }
             if g.list.contains(x, y) {
-                let grid = Grid::of(self.dlist(p, g.list), pane.view);
+                let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
                 if let Some((track, thumb)) = grid.bar(g.list, tab.view.len(), tab.scroll) {
                     if if grid.horiz { y >= track.t } else { x >= track.l } {
                         return if thumb.contains(x, y) { Hit::Thumb(p) } else { Hit::Track(p) };

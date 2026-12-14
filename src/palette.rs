@@ -51,7 +51,7 @@ pub struct Theme {
     pub accent: Color,
     pub accent_soft: Color,
     pub thumb: Color,
-    /// 모든 칸의 경계. 활성 여부와 상관없이 같은 색·두께라 칸을 옮겨도 화면이 흔들리지 않는다
+    /// 칸의 경계. 칸이 여럿일 때 지금 칸만 강조 색의 옅은 선으로 바뀐다 (ui::paint의 border)
     pub pane_border: Color,
     /// 옅은 강조 색(accent_soft) 바탕 위의 강조 색 글자·아이콘 (필터 칩). 어느 강조 색에서도 또렷하게 맞춘다
     pub chip_text: Color,
@@ -71,7 +71,7 @@ impl Theme {
         field: hex(0xF0F2F5),
         text: hex(0x1B1C1F),
         dim: hex(0x5F636B),
-        faint: hex(0x70757E),
+        faint: hex(0x6B7079),
         border: hex(0xDCDFE4),
         hover: hex(0xF0F1F3),
         sel: hex(0xD5E4FD),
@@ -190,6 +190,13 @@ pub fn apca(text: Color, bg: Color) -> f32 {
     let (yt, yb) = (y(text), y(bg));
     let s = if yb > yt { (yb.powf(0.56) - yt.powf(0.57)) * 1.14 } else { (yb.powf(0.65) - yt.powf(0.62)) * 1.14 };
     if s.abs() < 0.1 { 0.0 } else { (s.abs() - 0.027) * 100.0 }
+}
+
+/// 색 면 위에 올릴 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
+pub fn ink_on(bg: Color) -> Color {
+    let white = Color::WHITE;
+    let black = Color { r: 0.07, g: 0.08, b: 0.10, a: 1.0 };
+    if apca(white, bg) >= apca(black, bg) { white } else { black }
 }
 
 /// 단추판을 창 바탕에서 글자 색 쪽으로 옮기는 양: 밝은 테마(진하게), 어두운 테마(밝게)

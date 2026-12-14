@@ -80,7 +80,12 @@ pub struct Book {
 
 impl Book {
     pub fn open(bytes: &[u8]) -> Result<Book, String> {
-        let (mut wb, _) = gridcraft_xlsx::read_xlsx(bytes).map_err(|e| format!("{e:?}"))?;
+        // 큰 시트는 그릴 앞부분만 남겨 읽는다 (fit_rows가 보는 행 수만큼). 그렇게 읽지 못하면 받은 그대로 읽는다
+        let trimmed = crate::trim::trim(bytes, MAX_ROWS * 2).and_then(|b| gridcraft_xlsx::read_xlsx(&b).ok());
+        let (mut wb, _) = match trimmed {
+            Some(read) => read,
+            None => gridcraft_xlsx::read_xlsx(bytes).map_err(|e| format!("{e:?}"))?,
+        };
         let shown: Vec<usize> = (0..wb.sheets.len()).filter(|&si| wb.sheets[si].visibility == Visibility::Visible).collect();
         for &si in &shown {
             fit_rows(&mut wb, si);

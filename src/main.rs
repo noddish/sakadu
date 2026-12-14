@@ -7,6 +7,7 @@ mod defaultfm;
 mod droptarget;
 mod folders;
 mod gfx;
+mod logo;
 mod office;
 mod origin;
 mod page;
@@ -15,6 +16,8 @@ mod acl;
 mod service;
 mod shell;
 mod stall;
+#[cfg(test)]
+mod testutil;
 mod theme;
 mod thumbs;
 mod tray;
@@ -26,7 +29,7 @@ use sakadu::{diag, favorites, index, keys, listing, pane, session, util, workspa
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -51,6 +54,8 @@ pub const WM_APP_PROBED: u32 = WM_APP + 9;
 pub const WM_APP_PALMETA: u32 = WM_APP + 10;
 /// 훑어보기의 재생 스레드: 새 장면이 나왔거나 재생 상태가 바뀌었다 (wparam = 미리 보기 순번)
 pub const WM_APP_MEDIA: u32 = WM_APP + 11;
+/// 훑어보기 안의 창이 키보드를 가져갔다: 본 창이 돌려받는다
+pub const WM_APP_REFOCUS: u32 = WM_APP + 12;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 패널 번호)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 
@@ -371,7 +376,7 @@ fn forward_to_running(existing: HWND, path: &Option<String>) {
 }
 
 /// 떠 있는 다른 Sakadu 프로세스. 실행 파일 위치를 읽고 끝나기를 기다리는 데만 쓴다
-struct Process(HANDLE);
+struct Process(sakadu::win::OwnedHandle);
 
 impl Process {
     fn of_window(hwnd: HWND) -> Option<Process> {
@@ -382,14 +387,14 @@ impl Process {
             return None;
         }
         // 관리자 권한으로 떠 있어도 이 권한으로는 열린다
-        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(Process)
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(|h| Process(sakadu::win::OwnedHandle(h)))
     }
 
     fn exe(&self) -> Option<std::path::PathBuf> {
         use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
         let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
-        unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+        unsafe { QueryFullProcessImageNameW(self.0.0,PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
         Some(String::from_utf16_lossy(&buf[..len as usize]).into())
     }
 
@@ -398,7 +403,7 @@ impl Process {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
         loop {
             let mut code = 0u32;
-            if unsafe { windows::Win32::System::Threading::GetExitCodeProcess(self.0, &mut code) }.is_err() {
+            if unsafe { windows::Win32::System::Threading::GetExitCodeProcess(self.0.0, &mut code) }.is_err() {
                 return false;
             }
             if code != STILL_ACTIVE.0 as u32 {
@@ -412,11 +417,6 @@ impl Process {
     }
 }
 
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
 
 /// 관리자 권한(UAC 상승)으로 실행 중인지. 알 수 없으면 None
 fn elevated(process: HANDLE) -> Option<bool> {
@@ -547,7 +547,7 @@ fn take_over(existing: HWND, lock: &mut StartupLock) -> TakeOver {
     // 관리자 권한 창에는 경로를 넘기지 못한다(UIPI). 일반 권한인 이쪽이 관리자 권한 창을 만나면 요청이 막혀(0) 안내 창으로 간다
     match elevated(unsafe { windows::Win32::System::Threading::GetCurrentProcess() }) {
         Some(false) => {}
-        Some(true) if elevated(process.0) == Some(true) => {}
+        Some(true) if elevated(process.0.0) == Some(true) => {}
         _ => return TakeOver::Forward,
     }
     diag::log(|| format!("take over: running {} differs from {}", theirs.display(), me.display()));
@@ -586,11 +586,7 @@ fn take_over(existing: HWND, lock: &mut StartupLock) -> TakeOver {
 
 /// 모니터 작업 영역(작업 표시줄 제외, 픽셀)
 fn work_area(monitor: HMONITOR) -> RECT {
-    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        let _ = GetMonitorInfoW(monitor, &mut mi);
-    }
-    mi.rcWork
+    sakadu::win::work_area(monitor).unwrap_or_default()
 }
 
 /// 처음 열 때의 창: 마우스가 있는 모니터 작업 영역의 가운데.
@@ -639,6 +635,21 @@ pub fn resize_border(hwnd: HWND) -> i32 {
         let dpi = GetDpiForWindow(hwnd).max(96);
         GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
     }
+}
+
+/// 창 위 가장자리(테두리 두께 안)면 크기 조절 판정: 양쪽 끝(테두리 두 배)은 모서리. pt는 클라이언트 좌표, w는 클라이언트 너비(px)
+pub fn top_edge_hit(hwnd: HWND, pt: POINT, w: i32) -> Option<u32> {
+    let edge = resize_border(hwnd);
+    if pt.y >= edge {
+        return None;
+    }
+    Some(if pt.x < edge * 2 {
+        HTTOPLEFT
+    } else if pt.x >= w - edge * 2 {
+        HTTOPRIGHT
+    } else {
+        HTTOP
+    })
 }
 
 fn started_with_position() -> bool {
@@ -813,8 +824,8 @@ mod tests {
         let _ = child.wait();
         assert_eq!(theirs, mine);
         // 창으로 연 프로세스 핸들(PROCESS_QUERY_LIMITED_INFORMATION)로도 읽힌다
-        let limited = unsafe { windows::Win32::System::Threading::OpenProcess(windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }.map(Process).unwrap();
-        assert_eq!(elevated(limited.0), mine);
+        let limited = unsafe { windows::Win32::System::Threading::OpenProcess(windows::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION, false, std::process::id()) }.map(|h| Process(sakadu::win::OwnedHandle(h))).unwrap();
+        assert_eq!(elevated(limited.0.0), mine);
     }
 
     #[test]

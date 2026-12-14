@@ -20,8 +20,6 @@ pub const CMD_ROW_H: f32 = 28.0;
 pub const CMD_ROWS: usize = 12;
 /// 치기 전에 보여 줄 최근 위치 수
 pub const RECENT_SHOWN: usize = 5;
-const G_RUN: u16 = 0xE76C;
-const G_WORKSPACE: u16 = 0xE8FD;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum CmdItem {
@@ -75,7 +73,7 @@ pub fn chosung(s: &str) -> String {
     const CHO: [char; 19] = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
     s.chars()
         .map(|c| match c as u32 {
-            0xAC00..=0xD7A3 => CHO[((c as u32 - 0xAC00) / 588) as usize],
+            0xAC00..=0xD7A3 => CHO[crate::hangul::initial_index(c as u32)],
             _ => c.to_ascii_lowercase(),
         })
         .collect()
@@ -98,6 +96,28 @@ pub fn score(name: &str, q: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// 친 글자 그대로 이름을 맞춘다 (새 맥 앱: 줄은 화면 쪽이 모으고 맞추기만 여기서 한다).
+/// 검색어 손질은 cmd_items와 같다: 앞뒤 공백을 떼고, 한글은 합친 꼴로, 소문자로
+pub fn score_typed(name: &str, typed: &str) -> Option<u8> {
+    score(name, &crate::hangul::fold(typed.trim()))
+}
+
+/// 이름에서 친 글자에 맞은 곳 (글자 번호로: 시작, 개수). score_typed와 같은 차례로 본다: 앞부분·가운데는 그 글자들,
+/// 초성으로 맞았으면 초성이 맞은 글자들. 맞지 않거나 친 글자가 비면 None. 이름은 합친 꼴(NFC)로 넘긴다: 번호가 그 글자들의 것이다
+pub fn match_span(name: &str, typed: &str) -> Option<(usize, usize)> {
+    let q: Vec<char> = crate::hangul::fold(typed.trim()).chars().collect();
+    if q.is_empty() {
+        return None;
+    }
+    let find = |hay: &[char]| hay.windows(q.len()).position(|w| w == q.as_slice()).map(|at| (at, q.len()));
+    // 글자마다 소문자로 (글자 수가 달라지지 않게: 번호를 이름 그대로 쓴다)
+    let lower: Vec<char> = name.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+    find(&lower).or_else(|| {
+        let all_cho = q.iter().all(|&c| ('ㄱ'..='ㅎ').contains(&c) || c == ' ');
+        all_cho.then(|| find(&chosung(name).chars().collect::<Vec<_>>())).flatten()
+    })
 }
 
 /// 경로처럼 보이는 입력 (이 앱이 도는 OS의 규칙)
@@ -133,7 +153,7 @@ pub struct CmdSource<'a> {
 /// 친 글자가 있으면 이름(또는 초성)이 맞는 것만, 같은 묶음 안에서는 앞부분이 맞는 것부터
 pub fn cmd_items(src: &CmdSource, text: &str) -> Vec<CmdItem> {
     let raw = text.trim();
-    let q = crate::hangul::compose(raw).to_lowercase();
+    let q = crate::hangul::fold(raw);
     let mut out: Vec<(u8, u8, CmdItem)> = Vec::new();
     if looks_like_path(raw) {
         out.push((0, 0, CmdItem::GoPath(raw.to_string())));
@@ -347,9 +367,9 @@ pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme,
         let ir = R::new(row.l + 12.0, y + 6.0, row.l + 28.0, y + 22.0);
         let item = &c.items[i];
         match item {
-            CmdItem::Workspace(..) => g.glyph(G_WORKSPACE, ir, false, dim),
+            CmdItem::Workspace(..) => g.glyph(G_LIST, ir, false, dim),
             CmdItem::SearchDisk(_) => g.glyph_font(G_SEARCH, ir, Font::GlyphMid, dim),
-            CmdItem::Command(_) => g.glyph(G_RUN, ir, true, dim),
+            CmdItem::Command(_) => g.glyph(G_CHEVRON, ir, true, dim),
             _ => art.icon(g, i, item, ir),
         }
         // 이름, 그 뒤에 흐린 위치. 오른쪽의 종류는 고른 줄에만 보인다 (단축키는 보이지 않는다)
@@ -372,6 +392,20 @@ pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn match_span_points_at_the_matched_letters() {
+        use super::match_span;
+        assert_eq!(match_span("화면 나누기", "화면"), Some((0, 2)));
+        assert_eq!(match_span("화면 나누기", " 나누 "), Some((3, 2)));
+        assert_eq!(match_span("화면 나누기", "ㅎㅁ"), Some((0, 2)), "chosung marks the syllables");
+        assert_eq!(match_span("화면 나누기", "ㄴㄴㄱ"), Some((3, 3)));
+        assert_eq!(match_span("Downloads", "LOAD"), Some((4, 4)));
+        assert_eq!(match_span("Downloads", ""), None);
+        assert_eq!(match_span("Downloads", "문서"), None);
+        // 풀린 한글로 쳐도 합친 꼴로 맞춘다
+        assert_eq!(match_span("문서", "\u{1106}\u{116e}\u{11ab}"), Some((0, 1)));
+    }
+
     use super::*;
     use crate::pane::Location;
     use crate::workspaces::Workspace;
@@ -387,6 +421,16 @@ mod tests {
         assert_eq!(score("Downloads", "load"), Some(1));
         assert_eq!(score("문서", "ㄷㅇ"), None);
         assert_eq!(score("문서", ""), Some(0));
+    }
+
+    /// 친 글자 그대로 맞추기: 앞뒤 공백·대문자·나뉜 한글을 손질한 뒤 같은 규칙
+    #[test]
+    fn typed_text_is_cleaned_before_matching() {
+        assert_eq!(score_typed("화면 나누기", " ㅎㅁ "), Some(2));
+        assert_eq!(score_typed("Downloads", "DOWN"), Some(0));
+        assert_eq!(score_typed("새 폴더", "\u{1111}\u{1169}\u{11AF}\u{1103}\u{1165}"), Some(1));
+        assert_eq!(score_typed("새 폴더", ""), Some(0));
+        assert_eq!(score_typed("새 폴더", "없음"), None);
     }
 
     /// 자모로 나뉜 이름(맥이 만든 NFD)도 완성된 글자와 초성으로 찾는다
@@ -458,7 +502,7 @@ mod tests {
         let mut m = CmdMenu::new((0..30).map(|i| CmdItem::Recent(format!("/r/{i}"))).collect());
         let r = m.rect(1280.0, 800.0);
         assert_eq!(r.h(), CMD_INPUT_H + 1.0 + 8.0 + CMD_ROWS as f32 * CMD_ROW_H + 8.0);
-        assert_eq!((r.l + r.r) / 2.0, 640.0);
+        assert_eq!(r.cx(), 640.0);
         let list = cmd_list(r);
         assert_eq!(m.hit(r, list.l + 10.0, list.t + CMD_ROW_H * 2.5), CmdHit::Row(2));
         assert_eq!(m.hit(r, r.l + 4.0, r.t + 4.0), CmdHit::Panel);

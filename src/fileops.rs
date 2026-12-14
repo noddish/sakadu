@@ -161,6 +161,17 @@ pub enum Undo {
 
 impl Undo {
     /// 무엇을 되돌리는지 (알림에 쓴다)
+    /// 무엇을 한 기록인지: 되돌리기 메뉴에 붙일 짧은 이름 ("휴지통으로 이동 실행 취소")
+    pub fn action(&self) -> &'static str {
+        match self {
+            Undo::Rename { .. } => "이름 바꾸기",
+            Undo::NewFolder { .. } => "새 폴더",
+            Undo::Trash { .. } => "휴지통으로 이동",
+            Undo::Copy { .. } => "붙여넣기",
+            Undo::Move { .. } | Undo::Across { .. } | Undo::Group(_) => "옮기기",
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Undo::Rename { from, .. } => format!("이름을 ‘{from}’(으)로 되돌렸어요"),
@@ -193,6 +204,11 @@ impl UndoStack {
 
     pub fn pop(&mut self) -> Option<Undo> {
         self.list.pop_back()
+    }
+
+    /// 다음에 되돌릴 기록 (꺼내지 않고 본다)
+    pub fn last(&self) -> Option<&Undo> {
+        self.list.back()
     }
 
     pub fn len(&self) -> usize {

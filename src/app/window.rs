@@ -59,15 +59,13 @@ impl App {
     }
 
     pub(super) fn apply_window_theme(&mut self) {
-        unsafe {
-            let dark = BOOL::from(self.theme.dark);
-            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
-            // 제목 표시줄을 창 바탕색과 맞춰 한 덩어리처럼 보이게 (Windows 11)
-            let caption = colorref(self.theme.window);
-            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const c_void, 4);
-            let text = colorref(self.theme.text);
-            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_TEXT_COLOR, &text as *const _ as *const c_void, 4);
-        }
+        let dark = BOOL::from(self.theme.dark);
+        sakadu::win::dwm_set(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
+        // 제목 표시줄을 창 바탕색과 맞춰 한 덩어리처럼 보이게 (Windows 11)
+        let caption = colorref(self.theme.window);
+        sakadu::win::dwm_set(self.hwnd, DWMWA_CAPTION_COLOR, &caption);
+        let text = colorref(self.theme.text);
+        sakadu::win::dwm_set(self.hwnd, DWMWA_TEXT_COLOR, &text);
         let t = self.theme;
         let colors = unsafe {
             EditColors {
@@ -177,9 +175,7 @@ impl App {
         self.w = wpx as f32 / self.scale();
         self.h = hpx as f32 / self.scale();
         self.gfx.resize(wpx, hpx);
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.side_clamp_scroll();
         self.pal_clamp_scroll();
         self.layout_edits();

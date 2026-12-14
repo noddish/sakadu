@@ -107,7 +107,7 @@ impl App {
                         self.preview_pin_check();
                         // 비활성인 동안 남겨 둔 알림은 이제부터 잠시 뒤 지운다
                         if self.panes.iter().any(|pn| pn.tabs.iter().any(|t| t.message.is_some())) {
-                            SetTimer(Some(hwnd), TIMER_FLASH, FLASH_MS, None);
+                            set_timer(hwnd, TIMER_FLASH, FLASH_MS);
                         }
                     }
                     return None;
@@ -128,7 +128,7 @@ impl App {
                     if id == TIMER_SEARCH_READY {
                         self.pal_ready_timer();
                     } else if id == TIMER_SEARCH || id == palette::TIMER_SEARCH_AGAIN {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         // 패널을 닫은 뒤에 남은 타이머로 찾으면 결과는 버려지면서, 추가 폴더를 읽는 동안 0.3초마다 다시 찾는다
                         if self.pal_shown() {
                             self.pal_run_query();
@@ -144,42 +144,42 @@ impl App {
                     } else if id == TIMER_PROBE {
                         self.on_probe_timer();
                     } else if id == TIMER_REDRAW {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         self.invalidate();
                     } else if id == TIMER_LOADING {
                         // 읽는 중인 탭이 남아 있는 동안만 다시 그려 "불러오는 중…"을 띄운다
                         // 끊긴 네트워크 탭은 로딩 막대를 그리지 않는다: 10초마다 다시 읽는 동안 아무것도 안 바뀌는 화면을 초당 31번 그리지 않게 뺀다
                         let busy = (0..self.layout.count()).any(|p| self.panes[p].tab().loading_since.is_some() && !self.panes[p].tab().offline);
                         if !busy {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         } else if sidebar::motion_on() {
                             // 로딩 막대가 움직이도록 자주 다시 그린다
-                            SetTimer(Some(hwnd), id, 32, None);
+                            set_timer(hwnd, id, 32);
                         }
                         self.refresh_cursor();
                         self.invalidate();
                     } else if id == TIMER_FAV_FLASH {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         if self.fav_flash.take().is_some() {
                             self.invalidate();
                         }
                     } else if id == TIMER_FLASH {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         // 다른 앱을 쓰거나 트레이에 숨어 있는 동안 끝난 작업의 알림은 돌아왔을 때 보이게 남겨 둔다
                         if self.window_active && IsWindowVisible(hwnd).as_bool() {
                             self.clear_flash();
                         }
                     } else if id == TIMER_TIP {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         self.start_anim(|a| &mut a.tip_at);
                         self.tip_shown = true;
                         self.invalidate();
                     } else if id == TIMER_CLOSE_WAIT {
                         // 다시 띄웠으면 끝내지 않는다. 작업이 끝났으면 미뤄 둔 끝내기를 한다
                         if IsWindowVisible(hwnd).as_bool() {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         } else if !crate::quit_would_lose_work(hwnd) {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                             self.pending.push(Deferred::Close);
                         }
                     } else if id == TIMER_OFFLINE {
@@ -194,13 +194,13 @@ impl App {
                             }
                         }
                         if !any {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         }
                     } else if id == TIMER_WHEEL {
                         self.on_wheel_timer();
                     } else if id == TIMER_ANIM {
                         if !self.anims_running() {
-                            let _ = KillTimer(Some(hwnd), id);
+                            kill_timer(hwnd, id);
                         }
                         self.invalidate();
                     } else if id == TIMER_BAR_HOVER {
@@ -214,7 +214,7 @@ impl App {
                             self.invalidate();
                         }
                     } else if (TIMER_REFRESH..TIMER_REFRESH + 4).contains(&id) {
-                        let _ = KillTimer(Some(hwnd), id);
+                        kill_timer(hwnd, id);
                         let p = id - TIMER_REFRESH;
                         self.notify_pending[p] = false;
                         self.notify_read[p] = Some(std::time::Instant::now());
@@ -290,13 +290,14 @@ impl App {
                 // lparam 1: 훑어보기 창이 숨었다
                 crate::WM_APP_MEDIA if lp.0 == 1 => self.quick_hidden(),
                 crate::WM_APP_MEDIA => self.on_media(wp.0 as u64),
+                crate::WM_APP_REFOCUS => self.focus(),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + 4).contains(&m) => {
                     shell::ack_notify(wp, lp);
                     let p = (m - WM_APP_NOTIFY) as usize;
                     // 이미 걸어 둔 다시 읽기가 있으면 그것이 이 변경까지 읽는다 (타이머를 늦추지 않아 긴 복사 중에도 목록이 따라온다)
                     if !self.notify_pending[p] {
                         self.notify_pending[p] = true;
-                        SetTimer(Some(hwnd), TIMER_REFRESH + p, notify_delay(self.notify_read[p].map(|t| t.elapsed())), None);
+                        set_timer(hwnd, TIMER_REFRESH + p, notify_delay(self.notify_read[p].map(|t| t.elapsed())));
                     }
                 }
                 _ => return None,
@@ -394,15 +395,19 @@ impl App {
             }
             Drag::MarqueeArm { pane, x: x0, y: y0, additive } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
+                    let grid = self.grid(pane).map(|(_, g)| g);
                     let tab = self.panes[pane].tab_mut();
                     if !additive {
                         tab.clear_selection();
                     }
                     self.marquee_base = tab.selection_mask();
-                    // 시작점은 스크롤 0 기준으로 둔다 (목록 보기는 가로 스크롤)
+                    // 시작점은 스크롤 0 기준으로 둔다 (목록 보기는 가로 스크롤). 따라오는 고정 묶음 위에서 시작했으면 그 자리 그대로
                     let scroll = tab.scroll;
-                    let horiz = self.grid(pane).is_some_and(|(_, g)| g.horiz);
-                    let (x0, y0) = if horiz { (x0 + scroll, y0) } else { (x0, y0 + scroll) };
+                    let (x0, y0) = match &grid {
+                        Some(g) if g.horiz => (x0 + scroll, y0),
+                        Some(g) => (x0, g.unscrolled_y(y0, scroll)),
+                        None => (x0, y0 + scroll),
+                    };
                     self.update_marquee(pane, x0, y0, x, y);
                 }
             }
@@ -412,12 +417,8 @@ impl App {
                 if h != self.hover {
                     let on_toast = |h: Hit| matches!(h, Hit::Toast(_) | Hit::ToastUndo(_));
                     match (on_toast(self.hover), on_toast(h)) {
-                        (false, true) => unsafe {
-                            let _ = KillTimer(Some(self.hwnd), TIMER_FLASH);
-                        },
-                        (true, false) => unsafe {
-                            SetTimer(Some(self.hwnd), TIMER_FLASH, 3000, None);
-                        },
+                        (false, true) => kill_timer(self.hwnd, TIMER_FLASH),
+                        (true, false) => set_timer(self.hwnd, TIMER_FLASH, 3000),
                         _ => {}
                     }
                     self.hover = h;
@@ -428,13 +429,7 @@ impl App {
                 }
                 self.side_track(x, y);
                 if !self.tracking {
-                    let mut tme = TRACKMOUSEEVENT {
-                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: self.hwnd,
-                        dwHoverTime: 0,
-                    };
-                    self.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+                    self.tracking = sakadu::win::track_leave(self.hwnd, TME_LEAVE);
                 }
             }
         }
@@ -442,7 +437,7 @@ impl App {
 
     /// 자세히 보기에서 이름 칸 밖(날짜·유형·크기)은 끌면 네모 상자로 고른다. 이름 칸은 파일 끌기
     pub(super) fn marquee_column(&self, p: usize, x: f32) -> bool {
-        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= columns(self.dlist(p, l), self.cols(p)).name.1)
+        self.panes[p].view == ViewMode::Details && self.list_rect(p).is_some_and(|l| x >= self.dcols(p, l).name.1)
     }
 
     pub(super) fn update_marquee(&mut self, p: usize, x0: f32, y0: f32, x: f32, y: f32) {
@@ -456,9 +451,10 @@ impl App {
             self.scroll_by(p, (pos - hi).min(40.0));
         }
         let tab = self.panes[p].tab_mut();
-        let (sx, sy) = if grid.horiz { (tab.scroll, 0.0) } else { (0.0, tab.scroll) };
-        let (t, b) = (y0.min(y + sy), y0.max(y + sy));
-        let (l, r) = (x0.min(x + sx), x0.max(x + sx));
+        // 끝점도 스크롤 0 기준으로 (따라오는 고정 묶음 위면 그 자리 그대로: 묶음까지 끌면 그 사이가 모두 들어간다)
+        let (cx, cy) = if grid.horiz { (x + tab.scroll, y) } else { (x, grid.unscrolled_y(y, tab.scroll)) };
+        let (t, b) = (y0.min(cy), y0.max(cy));
+        let (l, r) = (x0.min(cx), x0.max(cx));
         tab.select_marquee(&self.marquee_base, |vi| {
             let it = grid.item(vi, 0.0);
             it.l < r && it.r > l && it.t < b && it.b > t
@@ -467,9 +463,7 @@ impl App {
     }
 
     pub(super) fn after_resize_drag(&mut self) {
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.pal_clamp_scroll();
         self.layout_edits();
         self.invalidate();
@@ -518,13 +512,18 @@ impl App {
         };
         // 누르면 말풍선을 거두고 기다리던 것도 지운다 (누른 뒤에 말풍선·정보 카드가 뒤늦게 뜨지 않게)
         self.tip_shown = false;
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
-        }
+        kill_timer(self.hwnd, TIMER_TIP);
         // 마우스를 쓰면 시작 화면의 키보드 초점 테두리는 감춘다
         self.start_keys = false;
         if let Hit::Set(h) = hit {
             self.settings_click(h, x, y);
+            return;
+        }
+        // 앱 아이콘(설정 단추): 설정을 여닫는다. 두 번 누름의 둘째는 무시한다 (연 것을 바로 닫지 않게)
+        if hit == Hit::SettingsButton {
+            if !dbl {
+                if self.settings.is_some() { self.close_settings() } else { self.open_settings(settings_ui::Page::General) }
+            }
             return;
         }
         // 사이드바 단추·드라이브·폴더 줄의 두 번째 누름(두 번 클릭)은 아무것도 하지 않는다.
@@ -536,14 +535,14 @@ impl App {
         if dbl
             && matches!(
                 hit,
-                Hit::Rail(_) | Hit::RailAdd | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
+                Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
                     | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
         }
         // 떠 있는 패널 밖을 누르면 패널은 닫고, 누른 것은 그대로 처리한다
-        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
+        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
             self.close_peek();
         }
         let ctrl = key_down(VK_CONTROL);
@@ -593,10 +592,13 @@ impl App {
             Hit::CardClose => self.close_card(),
             Hit::PreviewPin => self.toggle_preview_pin(),
             Hit::PreviewOpen => self.preview_open(),
-            Hit::SettingsButton => self.toggle_settings(settings_ui::Page::General),
+            Hit::SettingsButton => {}
             // 떼면 누른 것, 끌면 순서 바꾸기 (release_press)
             Hit::Rail(i) => capture(self, Drag::RailPress { index: i, x, y }),
             Hit::RailAdd => self.new_workspace(),
+            // 드롭박스형: 머리의 단추는 작업 공간 메뉴, 접힌 단추는 패널 여닫기 (레일의 지금 공간 아이콘과 같다)
+            Hit::WsSwitch => self.drop_switch_click(),
+            Hit::WsCompact => self.bar_click(Panel::Main),
             Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
             Hit::SideResize => capture(self, Drag::SideW { start_x: x, start_w: self.side_w }),
@@ -633,7 +635,7 @@ impl App {
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸
                 let Some(r) = self.pane_rect(p) else { return };
-                let fitted = columns(self.dlist(p, geom(r).list), self.cols(p));
+                let fitted = self.dcols(p, geom(r).list);
                 let shown = fitted.resizable();
                 let prev = (0..col).rev().find(|&i| shown[i].is_some());
                 // 끌기 시작은 보이는 폭에서 ('자동' 날짜 열은 내용 폭, 칸에 맞춰 줄어든 열은 줄어든 폭). 끌고 나면 그 폭으로 정해진다
@@ -652,7 +654,8 @@ impl App {
                 let tab = self.panes[p].tab();
                 if let Some((track, thumb)) = grid.bar(list, tab.view.len(), tab.scroll) {
                     let (start, ..) = grid.bar_span(track, thumb);
-                    let page = grid.page(list);
+                    // 따라오는 고정 묶음이 가리는 높이만큼 덜 넘긴다 (넘긴 뒤 묶음 바로 아래에 앞 화면의 끝 줄이 보이게)
+                    let page = grid.page(list) - grid.band_h(list);
                     self.scroll_by(p, if grid.along(x, y) < start { -page } else { page });
                 }
             }
@@ -750,6 +753,8 @@ impl App {
                     | Hit::Set(_)
                     | Hit::Rail(_)
                     | Hit::RailAdd
+                    | Hit::WsSwitch
+                    | Hit::WsCompact
             )
     }
 
@@ -815,8 +820,8 @@ impl App {
             _ => {}
         }
         // 셸 메뉴는 확장을 불러오느라 수십~수백 ms가 걸리므로 버튼을 누르는 순간 만들기 시작한다
-        if let Some((_, paths, dir)) = self.menu_target(x, y) {
-            self.pending.push(Deferred::PrepareMenu { paths, dir });
+        if let Some((pane, paths, dir)) = self.menu_target(x, y) {
+            self.pending.push(Deferred::PrepareMenu { pane, paths, dir });
         }
         self.invalidate();
     }
@@ -838,6 +843,11 @@ impl App {
     }
 
     pub(super) fn on_rbutton_up(&mut self, x: f32, y: f32) -> bool {
+        // 앱 아이콘을 오른쪽 단추로: 창 메뉴 (설정 창이 열려 있어도)
+        if self.hit(x, y) == Hit::SettingsButton {
+            self.open_window_menu();
+            return true;
+        }
         if self.settings.is_some() || self.cmd.is_some() {
             return true;
         }
@@ -864,6 +874,12 @@ impl App {
             Hit::RailAdd => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::WorkspaceMenu { pt });
+                return true;
+            }
+            // 드롭박스형: 머리의 단추와 접힌 단추 모두 작업 공간 메뉴
+            Hit::WsSwitch | Hit::WsCompact => {
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::WsDropMenu { pt });
                 return true;
             }
             _ => {}
@@ -925,11 +941,7 @@ impl App {
 
     pub(super) fn on_wheel(&mut self, wp: WPARAM, lp: LPARAM) {
         let delta = hiword(wp.0) as i16 as f32;
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-        }
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let (x, y) = self.screen_dip_lp(lp);
         if self.settings.is_some() {
             self.settings_wheel(-delta / 120.0 * self.wheel_lines * ROW_H);
             return;
@@ -993,18 +1005,14 @@ impl App {
         let target = self.panes[p].tab().scroll;
         self.panes[p].tab_mut().scroll = cur;
         self.wheel = Some(Wheel { pane: p, tab: id, target, last: cur });
-        unsafe { SetTimer(Some(self.hwnd), TIMER_WHEEL, 15, None) };
+        set_timer(self.hwnd, TIMER_WHEEL, 15);
         self.on_wheel_timer();
     }
 
     /// 가로 휠(터치패드 좌우, 기울이는 휠): 넘치는 자세히 보기와 목록 보기를 옆으로. 오른쪽으로 밀면 delta가 양수
     pub(super) fn on_hwheel(&mut self, wp: WPARAM, lp: LPARAM) {
         let delta = hiword(wp.0) as i16 as f32;
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut pt);
-        }
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let (x, y) = self.screen_dip_lp(lp);
         if self.settings.is_some() || self.cmd.is_some() || self.view_menu.is_some() {
             return;
         }
@@ -1025,12 +1033,7 @@ impl App {
         if !matches!(self.drag, Drag::None) || !unsafe { GetCapture() }.is_invalid() {
             return;
         }
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_err() || unsafe { WindowFromPoint(pt) } != self.hwnd {
-            return;
-        }
-        let _ = unsafe { ScreenToClient(self.hwnd, &mut pt) };
-        let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+        let Some((x, y)) = self.cursor_dip_over_me() else { return };
         if self.pane_rects().iter().any(|(_, r)| r.contains(x, y)) {
             self.on_set_cursor();
         }
@@ -1042,12 +1045,8 @@ impl App {
             Drag::SplitY => IDC_SIZENS,
             Drag::SplitXY => IDC_SIZEALL,
             _ => {
-                let mut pt = POINT::default();
-                unsafe {
-                    let _ = GetCursorPos(&mut pt);
-                    let _ = ScreenToClient(self.hwnd, &mut pt);
-                }
-                let (x, y) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+                // 커서 위치를 읽지 못하면 (0, 0) 자리로 본다
+                let (x, y) = self.cursor_dip().unwrap_or_else(|| self.screen_dip(POINT::default()));
                 let hit = self.hit(x, y);
                 let under = self.pane_rects().into_iter().find(|(_, r)| r.contains(x, y)).map(|(q, _)| q);
                 let waiting = !self.probes.is_empty()
@@ -1074,7 +1073,7 @@ impl App {
     pub(super) fn move_cursor_key(&mut self, p: usize, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
         let page = self.page_rows(p);
         let grid = self.grid(p).map(|(_, g)| g);
-        let cols = grid.map(|g| g.cols as isize).unwrap_or(1);
+        let cols = grid.as_ref().map(|g| g.cols as isize).unwrap_or(1);
         let tab = self.panes[p].tab_mut();
         let n = tab.view.len();
         if n == 0 {
@@ -1082,8 +1081,25 @@ impl App {
         }
         let cur = tab.cursor as isize;
         let last = n as isize - 1;
+        // 분류 방법: 위·아래는 같은 열을 따라 묶음을 넘는다. 나머지 키는 보이는 순서대로
+        if let Some(g) = grid.as_ref().filter(|g| g.grouped()) {
+            let to = match vk {
+                VK_UP => g.up(tab.cursor) as isize,
+                VK_DOWN => g.down(tab.cursor) as isize,
+                VK_LEFT => cur - 1,
+                VK_RIGHT => cur + 1,
+                VK_PRIOR => cur - page,
+                VK_NEXT => cur + page,
+                VK_HOME => 0,
+                _ => last,
+            };
+            tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+            Self::home_scroll(tab, vk);
+            self.ensure_visible(p);
+            return;
+        }
         // 목록 보기: 위·아래는 한 칸, 왼쪽·오른쪽은 옆 열로 (오른쪽 끝 열이 짧으면 마지막 항목으로)
-        if let Some(g) = grid.filter(|g| g.horiz) {
+        if let Some(g) = grid.as_ref().filter(|g| g.horiz) {
             let rows = g.rows as isize;
             let to = match vk {
                 VK_UP => cur - 1,
@@ -1099,6 +1115,7 @@ impl App {
                 _ => last,
             };
             tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+            Self::home_scroll(tab, vk);
             self.ensure_visible(p);
             return;
         }
@@ -1117,7 +1134,15 @@ impl App {
             _ => last,
         };
         tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
+        Self::home_scroll(tab, vk);
         self.ensure_visible(p);
+    }
+
+    /// Home은 목록의 처음으로: 첫 항목이 따라오는 고정 묶음에 있어 이미 보여도 목록을 맨 위로 올린다 (#122)
+    fn home_scroll(tab: &mut sakadu::pane::Tab, vk: VIRTUAL_KEY) {
+        if vk == VK_HOME {
+            tab.scroll = 0.0;
+        }
     }
 
     pub(super) fn escape(&mut self, p: usize) {
@@ -1138,6 +1163,7 @@ impl App {
             Action::Commands => self.toggle_commands(),
             Action::Favorites => self.toggle_fav_focus(),
             Action::AddFavorite => self.add_pin(),
+            Action::PinTop => self.toggle_pin_top(p),
             Action::NewTab => self.new_tab(p, None, true),
             Action::CloseTab => {
                 let t = self.panes[p].active;
@@ -1307,6 +1333,11 @@ impl App {
                 }
                 VK_TAB => {
                     self.commit_rename();
+                    true
+                }
+                // 파일 이름 상자에서 ↑·↓: 저장하고 위·아래 항목의 이름 바꾸기로 (#144)
+                VK_UP | VK_DOWN if matches!(self.edit_mode, EditMode::Rename(_)) => {
+                    self.rename_step(vk == VK_DOWN);
                     true
                 }
                 VK_ESCAPE => {

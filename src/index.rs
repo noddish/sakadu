@@ -4,6 +4,7 @@
 //! 볼륨을 여는 데 관리자 권한이 필요하므로 검색 서비스(service.rs) 안에서 돌린다.
 //! 맥은 같은 인덱스를 '/'로 나눈 경로로 쓴다 (`Volume::posix`, `Query::parse_posix`): 칸 번호는 nametree.rs가 매긴다.
 
+use crate::bytes::{u16_at, u32_at, u64_at, utf16le_lossy};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -212,16 +213,6 @@ pub struct UsnRecord {
     pub name: String,
 }
 
-fn u16_at(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
-}
-fn u32_at(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
-fn u64_at(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
-
 /// USN_RECORD_V2 묶음을 해석한다. 다른 버전이나 잘린 레코드는 건너뛴다
 pub fn parse_records(buf: &[u8]) -> Vec<UsnRecord> {
     let mut out = Vec::new();
@@ -236,14 +227,13 @@ pub fn parse_records(buf: &[u8]) -> Vec<UsnRecord> {
             let name_len = u16_at(rec, 56) as usize;
             let name_off = u16_at(rec, 58) as usize;
             if name_off + name_len <= len {
-                let units: Vec<u16> = rec[name_off..name_off + name_len].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 out.push(UsnRecord {
                     frn: u64_at(rec, 8),
                     parent: u64_at(rec, 16),
                     usn: u64_at(rec, 24) as i64,
                     reason: u32_at(rec, 40),
                     attrs: u32_at(rec, 52),
-                    name: String::from_utf16_lossy(&units),
+                    name: utf16le_lossy(&rec[name_off..name_off + name_len]),
                 });
             }
         }
@@ -300,35 +290,31 @@ fn has_cased_non_ascii(terms: &[Vec<u8>]) -> bool {
 
 impl Query {
     pub fn parse(q: &str) -> Query {
-        let mut terms = Vec::new();
-        let mut path_terms = Vec::new();
-        for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = w.to_lowercase().replace('/', "\\");
-            if w.contains('\\') {
-                path_terms.push(w);
-            } else {
-                terms.push(w.into_bytes());
-            }
-        }
-        let cased = has_cased_non_ascii(&terms);
-        Query { terms, path_terms, posix: false, cased }
+        Self::parse_with(q, false)
     }
 
     /// 맥의 검색어: '/'가 든 낱말이 경로 낱말이다 ('\'는 이름의 글자일 뿐이다).
     /// 한글은 합친 꼴로 바꾼다: 인덱스의 이름도 합쳐 넣는다 (nametree.rs)
     pub fn parse_posix(q: &str) -> Query {
+        Self::parse_with(q, true)
+    }
+
+    /// 낱말을 소문자로 바꿔, 구분자가 든 것은 경로 낱말로 나눈다.
+    /// Windows는 '/'도 '\'로 바꿔 받고, 맥(posix)은 한글을 합친 꼴로 바꾼다
+    fn parse_with(q: &str, posix: bool) -> Query {
+        let sep = if posix { '/' } else { '\\' };
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
         for w in q.split_whitespace().take(MAX_WORDS) {
-            let w = crate::hangul::compose(&w.to_lowercase()).into_owned();
-            if w.contains('/') {
+            let w = if posix { crate::hangul::fold(w) } else { w.to_lowercase().replace('/', "\\") };
+            if w.contains(sep) {
                 path_terms.push(w);
             } else {
                 terms.push(w.into_bytes());
             }
         }
         let cased = has_cased_non_ascii(&terms);
-        Query { terms, path_terms, posix: true, cased }
+        Query { terms, path_terms, posix, cased }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -631,9 +617,9 @@ pub fn search_visible(vols: &[&Volume], q: &Query, limit: usize, visible: &(dyn 
 #[cfg(windows)]
 pub mod volume_io {
     use super::*;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, GENERIC_READ, HANDLE};
+    use windows::Win32::Foundation::{ERROR_HANDLE_EOF, GENERIC_READ};
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives,
         OPEN_EXISTING,
     };
     use windows::Win32::System::IO::DeviceIoControl;
@@ -642,7 +628,7 @@ pub mod volume_io {
     const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00B3;
     const FSCTL_QUERY_USN_JOURNAL: u32 = 0x0009_00F4;
     const FSCTL_READ_USN_JOURNAL: u32 = 0x0009_00BB;
-    const DRIVE_FIXED: u32 = 3;
+    use crate::win::DRIVE_FIXED;
 
     #[repr(C)]
     struct MftEnumDataV0 {
@@ -673,15 +659,8 @@ pub mod volume_io {
         journal_id: u64,
     }
 
-    pub struct VolumeHandle(pub HANDLE);
-    unsafe impl Send for VolumeHandle {}
-    impl Drop for VolumeHandle {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
+    /// 볼륨 핸들. 버릴 때 닫는다
+    pub use crate::win::OwnedHandle as VolumeHandle;
 
     /// 고정 디스크 중 NTFS 볼륨의 드라이브 문자
     pub fn ntfs_drives() -> Vec<char> {
@@ -694,8 +673,7 @@ pub mod volume_io {
                 if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
                     return false;
                 }
-                let mut fs = [0u16; 32];
-                unsafe { GetVolumeInformationW(&root, None, None, None, None, Some(&mut fs)) }.is_ok() && crate::util::from_wide(&fs) == "NTFS"
+                crate::win::fs_name(&root).is_some_and(|fs| fs == "NTFS")
             })
             .collect()
     }

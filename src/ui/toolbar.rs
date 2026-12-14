@@ -222,7 +222,12 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
             return;
         }
         if on {
-            g.fill_round(r.inset(3.0, 3.0), TOOL_R - 3.0, t.accent_soft);
+            // 켠 것: 옅은 강조 색 바탕만으로는 회색 묶음 위에서 잘 드러나지 않아 강조 색을 섞은 테두리를 두른다
+            let on_r = r.inset(3.0, 3.0);
+            g.fill_round(on_r, TOOL_R - 3.0, t.accent_soft);
+            if !t.high_contrast {
+                g.stroke_round(on_r.inset(0.5, 0.5), TOOL_R - 3.5, crate::palette::mix(t.accent_soft, t.accent, 0.45), 1.0);
+            }
             g.glyph(glyph, r, false, t.chip_text);
         } else {
             let c = button(r, true, s.hover == h);
@@ -255,7 +260,7 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
 
 /// 보기 방식 그림 (16×16, r 가운데). 아이콘 글꼴에 여섯 가지가 한 벌로 없어서 직접 그린다
 pub fn draw_view_icon(g: &impl Canvas, r: R, view: ViewMode, c: Color) {
-    let (x, y) = ((r.l + r.r) / 2.0 - 8.0, (r.t + r.b) / 2.0 - 8.0);
+    let (x, y) = (r.cx() - 8.0, r.cy() - 8.0);
     let sq = |dx: f32, dy: f32, s: f32| R::new(x + dx, y + dy, x + dx + s, y + dy + s);
     // 가로 선: (dx0, dx1)을 dy 높이에, 두께 1.5
     let line = |dx0: f32, dx1: f32, dy: f32| g.fill_round(R::new(x + dx0, y + dy - 0.75, x + dx1, y + dy + 0.75), 0.75, c);

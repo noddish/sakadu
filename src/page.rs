@@ -38,7 +38,7 @@ pub fn available() -> bool {
 
 /// 사카두가 Edge에 쓰는 자리: 따로 쓰는 프로필과 찍은 그림 캐시
 fn home() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Sakadu\page-preview"))
+    Some(sakadu::util::local_dir()?.join("page-preview"))
 }
 
 /// html 파일의 화면 그림(PNG) 경로. 캐시에 있으면 그것, 없으면 Edge로 찍는다. 찍지 못하면 None
@@ -125,10 +125,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("sakadu-page-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+        crate::testutil::fresh_dir(&format!("page-{tag}"))
     }
 
     /// 인터넷에서 받은 표시가 있거나 네트워크 경로면 찍지 않는다 (Edge를 띄우기 전에 멈춘다)

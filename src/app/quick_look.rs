@@ -10,7 +10,6 @@
 use super::*;
 use super::media::{self, MediaHit};
 use super::preview::{BodyCtx, Preview, Spot, paint_body};
-use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
 pub(super) const TIMER_QUICK: usize = 33;
@@ -79,21 +78,9 @@ fn register() -> bool {
     if DONE.load(Ordering::Relaxed) {
         return true;
     }
-    unsafe {
-        let Ok(instance) = GetModuleHandleW(None) else { return false };
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            // 크기를 바꾸면 다시 그린다
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(quick_proc),
-            hInstance: instance.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: CLASS,
-            ..Default::default()
-        };
-        if RegisterClassExW(&wc) == 0 {
-            return false;
-        }
+    // 크기를 바꾸면 다시 그린다
+    if !sakadu::win::register_class(CLASS, Some(quick_proc), CS_HREDRAW | CS_VREDRAW) {
+        return false;
     }
     DONE.store(true, Ordering::Relaxed);
     true
@@ -155,6 +142,12 @@ impl App {
         }
     }
 
+    /// 키보드가 열려 있는 훑어보기 창 안(미리 보기 처리기가 만든 창)으로 옮겨 갔는지
+    pub(super) fn quick_took_focus(&self, to: HWND) -> bool {
+        let Some(q) = self.quick.as_ref().filter(|q| q.pv.is_some()) else { return false };
+        !to.is_invalid() && (to == q.hwnd || unsafe { IsChild(q.hwnd, to) }.as_bool())
+    }
+
     /// Space: 열려 있으면 닫고, 아니면 고른 것을 연다
     pub(super) fn toggle_quick(&mut self) {
         if self.quick_open() {
@@ -182,7 +175,7 @@ impl App {
         unsafe {
             // 창 테두리를 밝기에 맞춘다 (Windows 11의 1px 테두리)
             let dark = BOOL::from(dark);
-            let _ = DwmSetWindowAttribute(q.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const c_void, 4);
+            sakadu::win::dwm_set(q.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
             let _ = SetWindowPos(q.hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
         }
         // 놓인 모니터의 배율과 본 창의 글꼴·글자 방식을 따른다 (설정은 훑어보기를 닫은 채로만 바뀐다)
@@ -228,7 +221,7 @@ impl App {
             }
             let _ = ShowWindow(q.host, SW_HIDE);
             let _ = ShowWindow(q.hwnd, SW_HIDE);
-            let _ = KillTimer(Some(main), TIMER_QUICK);
+            kill_timer(main, TIMER_QUICK);
         }
         // 다음에 열 때 새로 만든다 (그림·글자 비트맵을 들고 있지 않게)
         q.gfx.discard();
@@ -243,6 +236,8 @@ impl App {
         }
         self.quick_missing.clear();
         crate::diag::log(|| "quick: close".to_string());
+        // 처리기가 키보드를 쥔 채 숨으면 키가 갈 곳이 없어진다: 목록으로 돌려 둔다
+        self.focus();
         // 처리기를 내리고, 내려 두었던 미리 보기 창의 처리기를 다시 띄운다
         self.pending.push(Deferred::PreviewSync);
         self.invalidate();
@@ -272,23 +267,8 @@ impl App {
             .ok()?;
             // 제목 줄 없는 틀로 다시 계산하게 한다 (WM_NCCALCSIZE)
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            let round = DWMWCP_ROUND;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const c_void, size_of_val(&round) as u32);
-            let host = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                0,
-                0,
-                Some(hwnd),
-                None,
-                None,
-                None,
-            )
-            .unwrap_or_default();
+            sakadu::win::round_corners(hwnd);
+            let host = sakadu::win::create_host(hwnd);
             let Ok(mut gfx) = Gfx::new(self.gfx.dpi, shell::system_imagelist(), &self.look.font) else {
                 let _ = DestroyWindow(hwnd);
                 return None;
@@ -319,11 +299,7 @@ impl App {
             let _ = GetWindowRect(self.hwnd, &mut main);
         }
         // 화면 밖에 띄운 시험 창이면 본 창 둘레를 작업 영역으로 본다 (화면 안으로 끌어오지 않는다)
-        let area = unsafe {
-            let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            if !mon.is_invalid() && GetMonitorInfoW(mon, &mut info).as_bool() { info.rcWork } else { main }
-        };
+        let area = sakadu::win::work_area(unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONULL) }).unwrap_or(main);
         if let Some(r) = self.quick.as_ref().and_then(|q| q.placed)
             && r.left < area.right
             && r.right > area.left
@@ -429,20 +405,12 @@ impl App {
     /// 비클라이언트 판정: 위 가장자리는 크기 조절, 머리의 빈 곳은 끌어 옮기는 자리. 그 밖은 None(기본대로)
     pub(super) fn quick_nc_hit(&self, lp: LPARAM) -> Option<u32> {
         let q = self.quick.as_ref()?;
-        let mut pt = POINT { x: loword(lp.0 as usize) as i16 as i32, y: hiword(lp.0 as usize) as i16 as i32 };
+        let mut pt = sakadu::win::point_of(lp);
         unsafe {
             let _ = ScreenToClient(q.hwnd, &mut pt);
         }
-        let edge = crate::resize_border(q.hwnd);
-        if pt.y < edge {
-            let w = client_px(q.hwnd).0;
-            return Some(if pt.x < edge * 2 {
-                HTTOPLEFT
-            } else if pt.x >= w - edge * 2 {
-                HTTOPRIGHT
-            } else {
-                HTTOP
-            });
+        if let Some(hit) = crate::top_edge_hit(q.hwnd, pt, client_px(q.hwnd).0) {
+            return Some(hit);
         }
         let s = self.quick_scale();
         let (x, y) = (pt.x as f32 / s, pt.y as f32 / s);
@@ -463,8 +431,7 @@ impl App {
                 let hit = self.quick_hit(x, y);
                 let Some(q) = self.quick.as_mut() else { return };
                 if !q.tracking {
-                    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                    q.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+                    q.tracking = sakadu::win::track_leave(hwnd, TME_LEAVE);
                 }
                 if hit != q.hover {
                     q.hover = hit;
@@ -659,14 +626,14 @@ unsafe extern "system" fn quick_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let painted = with_app(|a| a.paint_quick()).is_some();
                 let _ = EndPaint(h, &ps);
                 if !painted {
-                    SetTimer(Some(h), TIMER_REDRAW, 30, None);
+                    set_timer(h, TIMER_REDRAW, 30);
                 }
                 after();
                 return LRESULT(0);
             }
             // '불러오는 중…'을 늦게 띄우거나, 그리지 못했던 것을 다시 그린다
             WM_TIMER => {
-                let _ = KillTimer(Some(h), wp.0);
+                kill_timer(h, wp.0);
                 let _ = InvalidateRect(Some(h), None, false);
                 return LRESULT(0);
             }

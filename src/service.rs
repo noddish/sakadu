@@ -215,6 +215,11 @@ enum Asker {
     Everyone,
 }
 
+/// 요청의 개수 한도: 없거나 숫자가 아니면 100, 많아야 500
+fn parse_limit(s: Option<&str>) -> usize {
+    s.and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500)
+}
+
 fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
     let mut parts = req.splitn(3, '\t');
     match parts.next() {
@@ -230,7 +235,7 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
             out
         }
         Some("Q") => {
-            let limit = parts.next().and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500);
+            let limit = parse_limit(parts.next());
             let q = Query::parse(parts.next().unwrap_or(""));
             let t = std::time::Instant::now();
             let vols = shared.vols.read().unwrap();
@@ -245,7 +250,7 @@ fn handle_request(shared: &Shared, req: &str, asker: Asker) -> String {
         }
         // 여러 검색어를 한 번에 (엑셀 열을 붙여넣은 여러 줄 검색). 파이프를 한 번만 오가고 인덱스도 한 번만 잠근다
         Some("M") => {
-            let limit = parts.next().and_then(|n| n.parse().ok()).unwrap_or(100usize).min(500);
+            let limit = parse_limit(parts.next());
             let qs: Vec<&str> = parts.next().unwrap_or("").split('\u{1F}').collect();
             if qs.len() > MAX_BATCH {
                 return format!("ERR\t검색어는 한 번에 {MAX_BATCH}개까지예요\n");
@@ -354,10 +359,19 @@ fn pipe_sddl() -> String {
     format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;{IU_PIPE_ACCESS:#x};;;IU)")
 }
 
-fn pipe_security() -> Option<SECURITY_ATTRIBUTES> {
+/// 통로의 보안 속성. 보안 설명자는 시스템이 LocalAlloc으로 받아 준 메모리라 다 쓰면 LocalFree로 돌려준다
+struct PipeSecurity(SECURITY_ATTRIBUTES);
+
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.lpSecurityDescriptor))) };
+    }
+}
+
+fn pipe_security() -> Option<PipeSecurity> {
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(pipe_sddl()), 1, &mut sd, None).ok()? };
-    Some(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() })
+    Some(PipeSecurity(SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() }))
 }
 
 /// 한 앱이 통로를 붙잡아 다른 앱(다른 사용자 포함)의 검색을 막지 못하게 하는 시간 한도
@@ -458,7 +472,7 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
                         4 << 20,
                         64 * 1024,
                         0,
-                        sa.as_ref().map(|s| s as *const _),
+                        sa.as_ref().map(|s| &s.0 as *const _),
                     )
                 };
                 if h.is_invalid() {
@@ -622,12 +636,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// SYSTEM으로 실행할 파일을 두는 곳. 환경 변수(ProgramFiles)가 아니라 시스템에 등록된 Program Files 폴더를 쓴다:
 /// 관리자 권한으로 띄운 설치에 바뀐 환경 변수가 넘어오면 사용자가 쓸 수 있는 폴더에서 서비스가 돌 수 있었다
 fn install_dir() -> PathBuf {
-    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-    let known = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.ok().map(|p| {
-        let s = unsafe { p.to_string() }.unwrap_or_default();
-        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const c_void)) };
-        s
-    });
+    let known = crate::shell::known_folder(&windows::Win32::UI::Shell::FOLDERID_ProgramFiles);
     PathBuf::from(known.filter(|s| !s.is_empty()).unwrap_or_else(|| "C:\\Program Files".into())).join("Sakadu")
 }
 
@@ -650,13 +659,13 @@ fn remove_existing(scm: &Sc) {
 
 pub fn install() -> Result<(), String> {
     unsafe {
-        let scm = Sc(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS).map_err(|e| format!("서비스 관리자를 열 수 없어요: {e}"))?);
+        let scm = Sc(OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS).map_err(|e| format!("서비스 관리자를 열 수 없어요: {}", sakadu::errtext::hresult(e.code().0)))?);
         remove_existing(&scm);
         // SYSTEM으로 실행할 파일은 관리자만 쓸 수 있는 위치에 둔다
         let dir = install_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {}", dir.display(), sakadu::errtext::io(&e)))?;
         let target = dir.join("sakadu.exe");
-        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let me = std::env::current_exe().map_err(|e| sakadu::errtext::io(&e))?;
         // 대소문자·짧은 이름만 다른 같은 파일이면 자기 자신 위로 복사하려다 실패한다 (그때는 옛 서비스를 이미 지운 뒤다)
         if !same_file(&me, &target) {
             // 이전 파일이 아직 잠겨 있을 수 있어 잠시 재시도
@@ -672,7 +681,7 @@ pub fn install() -> Result<(), String> {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
             if let Some(e) = last {
-                return Err(format!("{}: {e}", target.display()));
+                return Err(format!("{}: {}", target.display(), sakadu::errtext::io(&e)));
             }
         }
         let bin = HSTRING::from(format!("\"{}\" --service", target.display()));
@@ -709,7 +718,7 @@ pub fn install() -> Result<(), String> {
             if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() {
                 "이전 서비스가 아직 지워지는 중이에요. 서비스 창을 닫고 다시 설치해 주세요".to_string()
             } else {
-                format!("서비스를 만들 수 없어요: {e}")
+                format!("서비스를 만들 수 없어요: {}", sakadu::errtext::hresult(e.code().0))
             }
         })?);
         let mut desc = wide("Sakadu 파일 관리자의 빠른 파일 이름 검색(NTFS MFT·USN 저널 인덱스)");
@@ -723,7 +732,7 @@ pub fn install() -> Result<(), String> {
         ];
         let failure = SERVICE_FAILURE_ACTIONSW { dwResetPeriod: 86_400, cActions: actions.len() as u32, lpsaActions: actions.as_mut_ptr(), ..Default::default() };
         let _ = ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&failure as *const _ as *const c_void));
-        StartServiceW(svc.0, None).map_err(|e| format!("서비스를 시작할 수 없어요: {e}"))?;
+        StartServiceW(svc.0, None).map_err(|e| format!("서비스를 시작할 수 없어요: {}", sakadu::errtext::hresult(e.code().0)))?;
     }
     Ok(())
 }
@@ -769,15 +778,8 @@ fn query_raw(req: &str) -> Result<String, SearchError> {
     transact(PIPE_NAME, req.as_bytes(), true)
 }
 
-/// 닫을 때 CloseHandle
-struct PipeHandle(HANDLE);
-impl Drop for PipeHandle {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
+/// 통로 핸들. 버릴 때 CloseHandle
+use sakadu::win::OwnedHandle as PipeHandle;
 
 /// 서비스 관리자가 아는 검색 서비스의 프로세스 번호 (돌고 있지 않으면 None)
 fn service_pid() -> Option<u32> {
@@ -808,7 +810,7 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
     let pipe = match opened {
         Ok(h) => PipeHandle(h),
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Err(SearchError::NotRunning),
-        Err(e) => return Err(SearchError::Other(e.message())),
+        Err(e) => return Err(SearchError::Other(sakadu::errtext::hresult(e.code().0))),
     };
     if check_server {
         let mut pid = 0u32;
@@ -819,7 +821,7 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
         }
     }
     let mode = PIPE_READMODE_MESSAGE;
-    unsafe { SetNamedPipeHandleState(pipe.0, Some(&mode), None, None) }.map_err(|e| SearchError::Other(e.message()))?;
+    unsafe { SetNamedPipeHandleState(pipe.0, Some(&mode), None, None) }.map_err(|e| SearchError::Other(sakadu::errtext::hresult(e.code().0)))?;
     let mut out = vec![0u8; 4 << 20];
     let mut read = 0u32;
     let sent = unsafe { TransactNamedPipe(pipe.0, Some(req.as_ptr() as *const c_void), req.len() as u32, Some(out.as_mut_ptr() as *mut c_void), out.len() as u32, &mut read, None) };
@@ -835,10 +837,10 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
             match more {
                 Ok(()) => break,
                 Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => continue,
-                Err(e) => return Err(SearchError::Other(e.message())),
+                Err(e) => return Err(SearchError::Other(sakadu::errtext::hresult(e.code().0))),
             }
         },
-        Err(e) => return Err(SearchError::Other(e.message())),
+        Err(e) => return Err(SearchError::Other(sakadu::errtext::hresult(e.code().0))),
     }
     Ok(String::from_utf8_lossy(&out[..total]).into_owned())
 }
@@ -846,11 +848,8 @@ fn transact(name: &str, req: &[u8], check_server: bool) -> Result<String, Search
 pub fn query(q: &str, limit: usize) -> Result<SearchResponse, SearchError> {
     let text = query_raw(&format!("Q\t{limit}\t{q}"))?;
     let mut lines = text.lines();
-    let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    if head.first() != Some(&"OK") {
-        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
-    }
-    let hits = lines.filter_map(|l| l.split_once('\t')).map(|(k, p)| (k == "D", p.to_string())).collect();
+    let head = ok_head(lines.next())?;
+    let hits = lines.filter_map(parse_hit).collect();
     Ok(SearchResponse {
         total: head.get(1).and_then(|n| n.parse().ok()).unwrap_or(0),
         micros: head.get(2).and_then(|n| n.parse().ok()).unwrap_or(0),
@@ -883,10 +882,7 @@ pub fn query_many(qs: &[&str], limit: usize) -> Vec<Result<SearchResponse, Searc
 
 fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
     let mut lines = text.lines();
-    let head: Vec<&str> = lines.next().unwrap_or("").split('\t').collect();
-    if head.first() != Some(&"OK") {
-        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
-    }
+    ok_head(lines.next())?;
     let mut out = Vec::new();
     while let Some(line) = lines.next() {
         let f: Vec<&str> = line.split('\t').collect();
@@ -894,7 +890,7 @@ fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
             return Err(SearchError::Other("응답 오류".to_string()));
         }
         let n: usize = f[5].parse().unwrap_or(0);
-        let hits = lines.by_ref().take(n).filter_map(|l| l.split_once('\t')).map(|(k, p)| (k == "D", p.to_string())).collect();
+        let hits = lines.by_ref().take(n).filter_map(parse_hit).collect();
         out.push(SearchResponse {
             total: f[1].parse().unwrap_or(0),
             micros: f[2].parse().unwrap_or(0),
@@ -906,6 +902,30 @@ fn parse_batch(text: &str) -> Result<Vec<SearchResponse>, SearchError> {
     Ok(out)
 }
 
+/// 답의 첫 줄을 칸으로 나눈다. OK가 아니면 그 줄의 오류 글
+fn ok_head(first: Option<&str>) -> Result<Vec<&str>, SearchError> {
+    let head: Vec<&str> = first.unwrap_or("").split('\t').collect();
+    if head.first() != Some(&"OK") {
+        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
+    }
+    Ok(head)
+}
+
+/// 결과 한 줄 "D\t경로" (폴더) 또는 "F\t경로" (파일)
+fn parse_hit(line: &str) -> Option<(bool, String)> {
+    line.split_once('\t').map(|(k, p)| (k == "D", p.to_string()))
+}
+
+/// 관리자 권한(UAC)으로 같은 실행 파일을 서비스 설치(uninstall이면 제거) 모드로 띄운다
+pub fn run_elevated(hwnd: windows::Win32::Foundation::HWND, uninstall: bool) {
+    use windows::core::{HSTRING, PCWSTR, w};
+    let Ok(me) = std::env::current_exe() else { return };
+    let arg = if uninstall { w!("--uninstall-service") } else { w!("--install-service") };
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), arg, PCWSTR::null(), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    }
+}
+
 /// (인덱스 준비 완료, 항목 수)
 pub fn status() -> Result<(bool, usize), SearchError> {
     parse_status(&query_raw("S")?)
@@ -913,10 +933,7 @@ pub fn status() -> Result<(bool, usize), SearchError> {
 
 /// 상태 답을 읽는다. 오류 답(ERR)을 "아직 준비 중"으로 읽으면 검색창이 영영 준비 중으로 남는다
 fn parse_status(text: &str) -> Result<(bool, usize), SearchError> {
-    let head: Vec<&str> = text.lines().next().unwrap_or("").split('\t').collect();
-    if head.first() != Some(&"OK") {
-        return Err(SearchError::Other(head.get(1).unwrap_or(&"응답 오류").to_string()));
-    }
+    let head = ok_head(text.lines().next())?;
     Ok((head.get(1) == Some(&"1"), head.get(2).and_then(|n| n.parse().ok()).unwrap_or(0)))
 }
 
@@ -957,10 +974,10 @@ mod tests {
         let sa = pipe_security().expect("security descriptor");
         let h = HSTRING::from(name.as_str());
         let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa)) };
+        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa.0)) };
         assert!(!server.is_invalid());
         // 남이 이미 잡은 이름에는 첫 인스턴스를 만들 수 없다 (서비스가 가짜 통로에 끼지 않음)
-        let squat = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa)) };
+        let squat = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, Some(&sa.0)) };
         assert!(squat.is_invalid());
         let server = PipeHandle(server);
         let raw = server.0.0 as usize;
@@ -988,9 +1005,9 @@ mod tests {
         let sa = pipe_security().expect("security descriptor");
         let h = HSTRING::from(name.as_str());
         let mode = PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, 1, 4096, 4096, 0, Some(&sa)) };
+        let server = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, mode, 1, 4096, 4096, 0, Some(&sa.0)) };
         assert!(!server.is_invalid());
-        let extra = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX, mode, 1, 4096, 4096, 0, Some(&sa)) };
+        let extra = unsafe { CreateNamedPipeW(&h, PIPE_ACCESS_DUPLEX, mode, 1, 4096, 4096, 0, Some(&sa.0)) };
         assert!(extra.is_invalid(), "a second instance must not be possible");
         let server = PipeHandle(server);
         let raw = server.0.0 as usize;
@@ -1135,7 +1152,7 @@ mod tests {
         assert_eq!(batch.len(), 3);
         for (q, b) in qs.iter().zip(&batch) {
             let one = handle_request(&shared, &format!("Q\t10\t{q}"), Asker::Everyone);
-            let hits: Vec<(bool, String)> = one.lines().skip(1).filter_map(|l| l.split_once('\t')).map(|(k, p)| (k == "D", p.to_string())).collect();
+            let hits: Vec<(bool, String)> = one.lines().skip(1).filter_map(parse_hit).collect();
             assert_eq!(b.hits, hits, "{q}");
             assert_eq!(b.total, one.split('\t').nth(1).unwrap().parse::<usize>().unwrap());
             assert!(b.ready && b.failed.is_empty());

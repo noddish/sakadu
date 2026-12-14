@@ -31,6 +31,10 @@ const BTN: f32 = 28.0;
 const MIN_W: f32 = 200.0;
 /// 지금 칸에 카드를 놓을 때 왼쪽에 남겨야 하는 폭 (고른 파일의 이름이 보이게)
 const NAME_ROOM: f32 = 200.0;
+/// 다른 칸에 작은 카드를 놓을 때 왼쪽에 남기려는 폭 (그 칸의 아이콘과 이름 앞부분이 보이게). 좁은 칸에서는 카드를 OTHER_MIN_W까지 줄여 남긴다
+const OTHER_ROOM: f32 = 96.0;
+/// 다른 칸의 이름 자리를 남기려고 줄일 때의 가장 좁은 카드 폭 (이름 줄의 단추 둘과 이름 몇 글자가 들어간다)
+const OTHER_MIN_W: f32 = 160.0;
 
 /// 카드의 자리
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +65,9 @@ pub fn card_geom(panes: &[(usize, R)], active: usize, large: bool) -> Option<Car
     let card = if large {
         R::new(left, r.t + CARD_MARGIN, r.r - CARD_MARGIN, r.b - CARD_MARGIN)
     } else {
-        let w = CARD_W.min(r.r - CARD_MARGIN - left);
+        let avail = r.r - CARD_MARGIN - left;
+        // 다른 칸이 좁으면 카드가 그 칸의 목록을 다 덮지 않게 줄인다
+        let w = if host == active { CARD_W.min(avail) } else { CARD_W.min((avail - OTHER_ROOM).max(OTHER_MIN_W)).min(avail) };
         R::new(r.r - CARD_MARGIN - w, r.b - CARD_MARGIN - small_h, r.r - CARD_MARGIN, r.b - CARD_MARGIN)
     };
     let foot = R::new(card.l, card.b - FOOT_H, card.r, card.b);
@@ -154,6 +160,22 @@ pub fn paint_preview_card<G: Canvas>(g: &mut G, art: &mut impl CardArt<G>, t: &T
 mod tests {
     use super::*;
 
+    /// 다른 칸이 좁으면 작은 카드를 줄여 그 칸의 이름 자리를 남긴다 (가장 좁은 폭까지만). 넓은 칸에서는 제 폭이다
+    #[test]
+    fn small_card_shrinks_in_a_narrow_other_pane() {
+        let pane = |w: f32| vec![(0, R::new(0.0, 0.0, 400.0, 600.0)), (1, R::new(408.0, 0.0, 408.0 + w, 600.0))];
+        let card = |w: f32| card_geom(&pane(w), 0, false).unwrap().card;
+        assert_eq!(card(600.0).w(), CARD_W);
+        assert_eq!(card(CARD_W + OTHER_ROOM + 2.0 * CARD_MARGIN).w(), CARD_W);
+        let narrow = card(310.0);
+        assert_eq!(narrow.w(), 310.0 - 2.0 * CARD_MARGIN - OTHER_ROOM);
+        assert_eq!(card(MIN_W + 2.0 * CARD_MARGIN).w(), OTHER_MIN_W, "the narrowest pane that takes a card");
+        assert_eq!(narrow.r, 408.0 + 310.0 - CARD_MARGIN);
+        assert_eq!(narrow.l - 408.0, CARD_MARGIN + OTHER_ROOM, "room for names: {narrow:?}");
+        // 크게 보기는 전처럼 칸을 채운다
+        assert_eq!(card_geom(&pane(310.0), 0, true).unwrap().card.w(), 310.0 - 2.0 * CARD_MARGIN);
+    }
+
     fn panes(layout: Layout) -> Vec<(usize, R)> {
         pane_rects(R::new(272.0, 52.0, 1256.0, 804.0), (0.5, 0.5), layout)
     }
@@ -223,10 +245,10 @@ mod tests {
             }
         }
         assert_eq!(card_geom(&[(0, R::new(52.0, 52.0, 1256.0, 300.0))], 0, false), None, "too short");
-        // 좁은 다른 칸에는 카드가 그 칸 폭에 맞춰 줄어든다
+        // 좁은 다른 칸에는 카드가 더 줄어든다 (그 칸의 이름 자리를 남기려고, 가장 좁은 폭 160까지)
         let narrow = [(0usize, R::new(52.0, 52.0, 700.0, 804.0)), (1usize, R::new(708.0, 52.0, 968.0, 804.0))];
         let m = card_geom(&narrow, 0, false).unwrap();
-        assert_eq!((m.host, m.card.w()), (1, 260.0 - 2.0 * CARD_MARGIN));
+        assert_eq!((m.host, m.card.w()), (1, 260.0 - 2.0 * CARD_MARGIN - 52.0));
     }
 
     /// 크게 보기: 놓인 칸을 여백만 남기고 채운다

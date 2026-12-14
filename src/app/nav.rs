@@ -5,6 +5,15 @@ use super::*;
 impl App {
     // ---------- 이동 ----------
 
+    /// new_tab이면 새 탭에서 열고(activate: 그 탭으로 옮겨 감), 아니면 이 탭에서 간다
+    pub(super) fn open_loc(&mut self, p: usize, loc: Location, new_tab: bool, activate: bool) {
+        if new_tab {
+            self.new_tab(p, Some(loc), activate);
+        } else {
+            self.navigate(p, loc, None);
+        }
+    }
+
     pub fn navigate(&mut self, p: usize, loc: Location, select: Option<String>) {
         if matches!(self.edit_mode, EditMode::Rename(e) | EditMode::Address(e) if e == p) {
             self.cancel_edit();
@@ -85,11 +94,7 @@ impl App {
         let Some(cur) = tab.cursor_entry() else { return };
         if cur.is_dir() {
             let Some(path) = tab.path_of(cur) else { return };
-            if new_tab {
-                self.new_tab(p, Some(Location::Dir(path)), false);
-            } else {
-                self.navigate(p, Location::Dir(path), None);
-            }
+            self.open_loc(p, Location::Dir(path), new_tab, false);
             return;
         }
         if tab.offline {

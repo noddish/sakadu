@@ -5,9 +5,8 @@
 use super::*;
 use crate::service::{self, SearchError, SearchResponse};
 use sakadu::query::{self, Merged, pieces as query_pieces, result_key as pal_key, unique_pieces};
-use windows::Win32::UI::Controls::EM_GETSEL;
 
-/// 범위 고르기 판 (PC 전체 · 지금 폴더): 패널 맨 위
+/// 범위 고르기 판 (PC 전체 · 지금 폴더의 이름): 패널 맨 위
 const S_SCOPE_T: f32 = 4.0;
 const S_SCOPE_H: f32 = 28.0;
 /// 결과 목록 시작
@@ -16,6 +15,11 @@ const S_LIST_T: f32 = 40.0;
 const S_FOOT_H: f32 = 28.0;
 /// 결과 한 줄: 아이콘과 이름 (파일 목록과 같은 높이)
 const PAL_ROW_H: f32 = 28.0;
+/// 이름이 겹치는 줄의 이름과 상위 폴더 이름 사이, 폴더 이름에 남겨 두는 최소 폭 (이름이 길어도 폴더 이름 몇 글자는 보이게)
+const PAL_FOLDER_GAP: f32 = 8.0;
+const PAL_FOLDER_MIN: f32 = 56.0;
+/// 범위 칸 글자의 좌우 여백
+const SCOPE_PAD: f32 = 8.0;
 const G_CHECK: u16 = 0xE73E;
 const PAL_LIMIT: usize = 200;
 pub(super) use sakadu::ui::glyph::G_SEARCH;
@@ -110,8 +114,7 @@ impl PalGate {
 /// scope가 있으면 그 폴더 아래만 남긴다. 범위는 검색어 조각마다 경로 조건으로 덧붙여(scoped_query) 서비스와
 /// 넣은 폴더가 순위를 매기고 자르기 전에 거르게 하고, 받은 뒤 정확한 범위로 한 번 더 거른다 (결과의 검색어는 입력한 그대로 돌려준다)
 fn spawn_search(hwnd: HWND, seq: u64, query: Option<String>, scope: Option<String>, folders: crate::folders::Folders) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_SEARCH, false, move || {
         let reply = match &query {
             Some(q) => {
                 let limit = if scope.is_some() { SCOPE_LIMIT } else { PAL_LIMIT };
@@ -127,7 +130,7 @@ fn spawn_search(hwnd: HWND, seq: u64, query: Option<String>, scope: Option<Strin
             }
             None => SearchReply::Status(service::status()),
         };
-        post(owner.get(), WM_APP_SEARCH, Box::new(SearchDone { seq, query, scope, reply }));
+        Some(SearchDone { seq, query, scope, reply })
     });
 }
 
@@ -217,18 +220,18 @@ pub(super) fn show_pal_menu(hwnd: HWND, pt: POINT) {
     if n == 0 {
         return;
     }
-    let open = if n > 1 { format!("{n}개 열기") } else { "열기".to_string() };
+    let open = if n > 1 { format!("{n}개 열기(&O)") } else { "열기(&O)".to_string() };
     let mut items: Vec<(u32, String)> = vec![
         (PAL_MENU_OPEN, open),
-        (PAL_MENU_LOCATE, "지금 칸에서 위치 열기".to_string()),
+        (PAL_MENU_LOCATE, "지금 칸에서 위치 열기(&L)".to_string()),
         (0, String::new()),
-        (PAL_MENU_COPY, "복사".to_string()),
-        (PAL_MENU_COPY_PATH, "경로 복사".to_string()),
+        (PAL_MENU_COPY, "복사(&C)".to_string()),
+        (PAL_MENU_COPY_PATH, "경로 복사(&A)".to_string()),
         (0, String::new()),
-        (PAL_MENU_PICK_ALL, "결과 모두 고르기".to_string()),
+        (PAL_MENU_PICK_ALL, "결과 모두 고르기(&S)".to_string()),
     ];
     if picks > 0 {
-        items.push((PAL_MENU_CLEAR, "고르기 풀기".to_string()));
+        items.push((PAL_MENU_CLEAR, "고르기 풀기(&X)".to_string()));
     }
     let entries: Vec<crate::popup::Entry> = items.iter().map(|(id, label)| if *id == 0 { crate::popup::Entry::Sep } else { crate::popup::Entry::item(*id, label) }).collect();
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
@@ -237,12 +240,9 @@ pub(super) fn show_pal_menu(hwnd: HWND, pt: POINT) {
     }
 }
 
-/// 입력 상자에 선택한 글자가 있는지
+/// 입力 상자에 선택한 글자가 있는지
 fn edit_has_selection(edit: HWND) -> bool {
-    let (mut start, mut end) = (0u32, 0u32);
-    unsafe {
-        SendMessageW(edit, EM_GETSEL, Some(WPARAM(&mut start as *mut u32 as usize)), Some(LPARAM(&mut end as *mut u32 as isize)));
-    }
+    let (start, end) = edit_sel(edit);
     start != end
 }
 
@@ -266,7 +266,7 @@ impl App {
 
     /// 검색 패널 자리 (다른 패널이 잠깐 가려도 같은 자리). 열려 있지 않으면 빈 사각형
     pub(super) fn pal_rect(&self) -> R {
-        if self.pal_shown() { self.side_panel_rect().unwrap_or(R::new(0.0, 0.0, 0.0, 0.0)) } else { R::new(0.0, 0.0, 0.0, 0.0) }
+        if self.pal_shown() { self.side_panel_rect().unwrap_or_default() } else { R::default() }
     }
 
     pub(super) fn pal_list(&self) -> R {
@@ -276,7 +276,7 @@ impl App {
 
     /// 입력 상자 자리: 도구 막대에서 늘어난 검색 입력 칸의 글자 자리
     pub(super) fn pal_input_rect(&self) -> R {
-        search_field_parts(&self.toolbar()).map_or(R::new(0.0, 0.0, 0.0, 0.0), |p| p.1)
+        search_field_parts(&self.toolbar()).map_or(R::default(), |p| p.1)
     }
 
     /// 범위 고르기 판 (패널 폭에 맞춘 두 칸)
@@ -295,7 +295,7 @@ impl App {
 
     /// 검색 닫기: 도구 막대 입력 칸의 오른쪽 끝
     pub(super) fn pal_close_rect(&self) -> R {
-        search_field_parts(&self.toolbar()).map_or(R::new(0.0, 0.0, 0.0, 0.0), |p| p.2)
+        search_field_parts(&self.toolbar()).map_or(R::default(), |p| p.2)
     }
 
     /// 범위 칸에 마우스를 올리면 보여 줄 개수 (전에는 패널 아래에 늘 적혀 있었다)
@@ -313,7 +313,7 @@ impl App {
 
     fn pal_install_button(&self) -> R {
         let list = self.pal_list();
-        let cx = (list.l + list.r) / 2.0;
+        let cx = list.cx();
         R::new(cx - 80.0, list.t + 148.0, cx + 80.0, list.t + 176.0)
     }
 
@@ -387,9 +387,7 @@ impl App {
     /// (main.rs가 다시 넣는다) 지금 찾으려면 부르는 쪽이 찾는다
     pub(super) fn set_search_text(&self, q: &str) {
         if edit_text(self.search_edit) != q {
-            unsafe {
-                let _ = SetWindowTextW(self.search_edit, &HSTRING::from(q));
-            }
+            set_edit_text(self.search_edit, q);
         }
     }
 
@@ -415,9 +413,7 @@ impl App {
         self.layout_edits();
         self.focus();
         if !edit_text(self.search_edit).trim().is_empty() {
-            unsafe {
-                SendMessageW(self.search_edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-            }
+            set_edit_sel(self.search_edit, 0, -1);
             if !self.pal_current() {
                 self.pal_run_query();
             }
@@ -451,11 +447,9 @@ impl App {
         self.side_before_search = None;
         self.pal_seq += 1;
         self.pal_gate.cancel();
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH);
+        kill_timer(self.hwnd, TIMER_SEARCH_READY);
+        kill_timer(self.hwnd, TIMER_SEARCH_AGAIN);
         self.focus();
     }
 
@@ -479,7 +473,7 @@ impl App {
     /// 폴더가 바뀌거나 파일 작업이 끝났다: 같은 검색어로 잠시 뒤 다시 찾는다 (고른 줄은 경로로 이어 간다)
     pub(super) fn pal_requery(&mut self) {
         if self.pal_shown() && !edit_text(self.search_edit).trim().is_empty() {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH_AGAIN, 700, None) };
+            set_timer(self.hwnd, TIMER_SEARCH_AGAIN, 700);
         }
     }
 
@@ -494,7 +488,7 @@ impl App {
     pub(super) fn pal_query_changed(&mut self) {
         if self.pal_shown() {
             self.pal_gate.edited();
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH, 40, None) };
+            set_timer(self.hwnd, TIMER_SEARCH, 40);
             self.invalidate();
         }
     }
@@ -525,9 +519,7 @@ impl App {
     }
 
     pub(super) fn pal_run_query(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH);
         let q = edit_text(self.search_edit);
         self.pal_seq += 1;
         // "현재 폴더" 범위: 지금 칸의 폴더 아래만 (내 PC처럼 폴더가 없으면 전체)
@@ -550,7 +542,7 @@ impl App {
         spawn_search(self.hwnd, self.pal_seq, Some(q), scope, self.folders.clone());
         // 넣은 폴더를 아직 훑는 중이면, 다 훑을 때까지 잠깐마다 다시 찾아 결과를 채운다
         if self.folders.list().iter().any(|(_, s)| *s == crate::folders::State::Scanning) {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH, 300, None) };
+            set_timer(self.hwnd, TIMER_SEARCH, 300);
         }
         self.invalidate();
     }
@@ -560,7 +552,7 @@ impl App {
         let Some(dir) = self.pal_outside.take() else { return };
         if let Err(e) = self.folders.add(&dir) {
             let p = self.active;
-            self.flash(p, format!("검색 폴더 목록을 저장하지 못했어요: {e}"));
+            self.flash(p, format!("검색 폴더 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
         self.pal_run_query();
     }
@@ -634,13 +626,11 @@ impl App {
 
     /// 서비스가 준비 중이면 잠시 뒤 준비됐는지 다시 묻는다
     fn pal_poll_ready(&mut self) {
-        unsafe { SetTimer(Some(self.hwnd), TIMER_SEARCH_READY, 1000, None) };
+        set_timer(self.hwnd, TIMER_SEARCH_READY, 1000);
     }
 
     pub(super) fn pal_ready_timer(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), TIMER_SEARCH_READY);
-        }
+        kill_timer(self.hwnd, TIMER_SEARCH_READY);
         if self.pal_shown() {
             spawn_search(self.hwnd, self.pal_seq, None, None, self.folders.clone());
         }
@@ -773,7 +763,7 @@ impl App {
         let p = self.active;
         match shell::set_clipboard_files(self.hwnd, &paths, false) {
             Ok(()) => self.flash(p, format!("검색 결과 {n}개를 복사했어요")),
-            Err(e) => self.flash(p, format!("클립보드에 복사하지 못했어요: {}", e.message())),
+            Err(e) => self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::hresult(e.code().0))),
         }
     }
 
@@ -784,7 +774,7 @@ impl App {
         }
         let p = self.active;
         if let Err(e) = shell::set_clipboard_text(self.hwnd, &text) {
-            self.flash(p, format!("클립보드에 복사하지 못했어요: {}", e.message()));
+            self.flash(p, format!("클립보드에 복사하지 못했어요: {}", sakadu::errtext::hresult(e.code().0)));
         }
     }
 
@@ -935,7 +925,8 @@ impl App {
         let track = self.pal_scope_track();
         let scopes = [(false, self.pal_scope_rect(false)), (true, self.pal_scope_rect(true))];
         let here = self.pal_here;
-        let here_ok = self.panes[self.active].tab().loc.dir().is_some();
+        let here_name = self.panes[self.active].tab().loc.dir().map(|d| util::file_name(d).to_string());
+        let here_ok = here_name.is_some();
         let (hover, sel, scroll, focus) = (self.hover, self.pal_sel, self.pal_scroll, self.pal_focus);
         let status = self.pal_status.clone();
         let query = edit_text(self.search_edit);
@@ -946,7 +937,7 @@ impl App {
         let stale = !self.pal_current() && !self.pal_results.is_empty();
         let stale_wait = self.pal_gate.typed.filter(|_| stale).map(|t| 150u128.saturating_sub(t.elapsed().as_millis())).filter(|ms| *ms > 0);
         if let Some(ms) = stale_wait {
-            unsafe { SetTimer(Some(self.hwnd), TIMER_REDRAW, ms as u32, None) };
+            set_timer(self.hwnd, TIMER_REDRAW, ms as u32);
         }
         let dim = stale && stale_wait.is_none();
         if crate::diag::enabled() && matches!(status, PalStatus::Done { .. }) {
@@ -967,9 +958,10 @@ impl App {
             }
         }
         let (short_dates, now) = (self.look.dates != "full", crate::listing::now_filetime());
+        let repeated = repeated_names(&self.pal_results);
         let App { gfx, pal_results, pal_picked, types, pal_meta, .. } = self;
 
-        // 범위 고르기: PC 전체 · 지금 폴더 (칸에 폴더가 없으면 지금 폴더는 흐리게, 전체로 찾는다)
+        // 범위 고르기: PC 전체 · 지금 폴더의 이름 (칸에 폴더가 없으면 '지금 폴더'를 흐리게, 전체로 찾는다)
         gfx.fill_round(track, R_CTRL, sidebar::seg_track(&t));
         if t.high_contrast {
             gfx.stroke_round(track.inset(0.5, 0.5), R_CTRL, t.border, 1.0);
@@ -983,7 +975,12 @@ impl App {
                 gfx.fill_round(cr, R_CTRL - 2.0, sidebar::hover_fill(&t));
             }
             let fg = if on { t.text } else if enabled { t.dim } else { t.faint };
-            gfx.text(if h { "지금 폴더" } else { "PC 전체" }, cr, Font::Hint, fg);
+            // 지금 폴더 칸에는 그 폴더의 이름: 어디를 찾는지 누르기 전에 보인다. 길면 가운데를 줄인다 (Hint는 넘치면 줄을 바꾼다)
+            let label = match &here_name {
+                Some(name) if h => sakadu::typo::middle_ellipsis(name, cr.w() - SCOPE_PAD * 2.0, |s| gfx.measure(s, Font::Hint)),
+                _ => std::borrow::Cow::Borrowed(if h { "지금 폴더" } else { "PC 전체" }),
+            };
+            gfx.text(&label, cr, Font::Hint, fg);
         }
 
         gfx.clip(list);
@@ -1058,10 +1055,25 @@ impl App {
             let ext = if *is_dir { String::new() } else { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() };
             let key = if *is_dir { "\\dir".to_string() } else { ext.clone() };
             let icon = types.entry(key).or_insert_with(|| shell::type_info(&ext, *is_dir)).1;
-            // 한 줄: 아이콘과 이름. 위치와 날짜는 지금 줄 것만 패널 아래에 보인다
+            // 한 줄: 아이콘과 이름. 위치와 날짜는 지금 줄 것만 패널 아래에 보인다.
+            // 같은 이름이 결과에 또 있으면 이름 옆에 상위 폴더 이름을 흐리게 붙인다 (줄을 하나씩 골라 보지 않아도 구분되게)
             gfx.icon(icon, R::new(row.l + 8.0, y + 6.0, row.l + 24.0, y + 22.0));
             let fg = if current && !t.high_contrast { t.sel_text } else { t.text };
-            gfx.text(name, R::new(row.l + 32.0, y, text_r, y + PAL_ROW_H), Font::Normal, fg);
+            let name_l = row.l + 32.0;
+            let folder = repeated.get(i).copied().unwrap_or(false).then(|| util::parent(path)).flatten();
+            let Some(folder) = folder else {
+                gfx.text(name, R::new(name_l, y, text_r, y + PAL_ROW_H), Font::Normal, fg);
+                continue;
+            };
+            let folder = util::file_name(&folder);
+            // 잰 폭에 꼭 맞춘 자리에서는 글자가 줄여지기도 해서(palette.rs → palette…) 1px씩 여유를 둔다
+            let fit = |w: f32| w.ceil() + 1.0;
+            let (name_w, folder_w) = name_and_folder(text_r - name_l, fit(gfx.measure(name, Font::Normal)), fit(gfx.measure(folder, Font::Small)));
+            gfx.text(name, R::new(name_l, y, name_l + name_w, y + PAL_ROW_H), Font::Normal, fg);
+            if folder_w > 0.0 {
+                let l = name_l + name_w + PAL_FOLDER_GAP;
+                gfx.text(folder, R::new(l, y, l + folder_w, y + PAL_ROW_H), Font::Small, t.dim);
+            }
         }
         if dim {
             gfx.fill(list, alpha(t.pane, 0.6));
@@ -1112,6 +1124,27 @@ impl App {
     }
 }
 
+/// 결과 줄마다, 같은 이름(대소문자 무시)이 결과에 또 있는지: 이름만으로는 어느 것인지 알 수 없는 줄
+fn repeated_names(results: &[(bool, String)]) -> Vec<bool> {
+    let names: Vec<String> = results.iter().map(|(_, p)| util::file_name(p).to_lowercase()).collect();
+    let mut count = std::collections::HashMap::new();
+    for n in &names {
+        *count.entry(n.as_str()).or_insert(0u32) += 1;
+    }
+    names.iter().map(|n| count[n.as_str()] > 1).collect()
+}
+
+/// 이름이 겹치는 줄에서 이름과 상위 폴더 이름이 차지할 폭 (avail 안에서, 사이 틈은 빼고). 이름이 먼저 자리를 갖되
+/// 폴더 이름에 최소 폭은 남긴다. 그 최소 폭도 안 나오는 좁은 줄이면 폴더 이름은 그리지 않는다 (0)
+fn name_and_folder(avail: f32, name_w: f32, folder_w: f32) -> (f32, f32) {
+    let room = avail - PAL_FOLDER_GAP;
+    if room < PAL_FOLDER_MIN * 2.0 {
+        return (avail.max(0.0), 0.0);
+    }
+    let folder = folder_w.min((room - name_w).max(PAL_FOLDER_MIN));
+    (name_w.min(room - folder), folder)
+}
+
 /// 키 모양 작은 칩. 오른쪽 끝 x를 돌려준다
 /// 검색 결과 줄의 수정한 날짜·크기 (WM_APP_PALMETA)
 pub(super) struct PalMeta {
@@ -1121,23 +1154,18 @@ pub(super) struct PalMeta {
 
 //// 관리자 권한(UAC)으로 같은 실행 파일을 설치 모드로 띄운다 (App 빌림 밖에서)
 pub(super) fn install_service(hwnd: HWND) {
-    if let Ok(me) = std::env::current_exe() {
-        unsafe {
-            windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("runas"), &HSTRING::from(me.as_os_str()), w!("--install-service"), PCWSTR::null(), SW_SHOWNORMAL);
-        }
-    }
+    crate::service::run_elevated(hwnd, false);
 }
 
 /// 보이는 결과 줄의 날짜·크기를 뒤에서 읽는다 (넣은 공유 폴더가 느려도 화면이 멈추지 않게)
 fn spawn_pal_meta(hwnd: HWND, round: u64, paths: Vec<String>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, crate::WM_APP_PALMETA, false, move || {
         use std::os::windows::fs::MetadataExt;
         let items = paths.into_iter().map(|p| {
             let m = std::fs::metadata(&p).ok().map(|m| (m.last_write_time(), if m.is_dir() { 0 } else { m.file_size() }));
             (p, m)
         });
-        shell::post_box(owner.get(), crate::WM_APP_PALMETA, Box::new(PalMeta { round, items: items.collect() }));
+        Some(PalMeta { round, items: items.collect() })
     });
 }
 
@@ -1178,6 +1206,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 같은 이름이 둘 이상인 줄만 표시된다 (대소문자 무시, 폴더와 파일도 이름이 같으면 겹친 것). 하나뿐인 이름은 그대로
+    #[test]
+    fn only_rows_with_a_repeated_name_show_their_folder() {
+        let r = |p: &str, dir: bool| (dir, p.to_string());
+        let results = [r("C:\\a\\main.rs", false), r("C:\\b\\Main.rs", false), r("C:\\a\\lib.rs", false), r("D:\\main.rs", true), r("C:\\a\\readme", false)];
+        assert_eq!(repeated_names(&results), [true, true, false, true, false]);
+        assert!(repeated_names(&[]).is_empty());
+    }
+
+    /// 이름이 먼저 자리를 갖고 폴더 이름은 남는 자리에. 이름이 길어도 폴더 이름의 최소 폭은 남고, 둘이 줄 폭을 넘지 않는다.
+    /// 아주 좁은 줄에서는 이름만 그린다
+    #[test]
+    fn name_and_folder_share_the_row() {
+        // 둘 다 들어간다
+        assert_eq!(name_and_folder(300.0, 100.0, 60.0), (100.0, 60.0));
+        // 폴더 이름이 길면 남는 자리만큼
+        assert_eq!(name_and_folder(300.0, 100.0, 400.0), (100.0, 300.0 - PAL_FOLDER_GAP - 100.0));
+        // 이름이 길면 폴더 이름의 최소 폭을 남기고 줄인다
+        assert_eq!(name_and_folder(300.0, 500.0, 400.0), (300.0 - PAL_FOLDER_GAP - PAL_FOLDER_MIN, PAL_FOLDER_MIN));
+        // 이름이 길어도 짧은 폴더 이름은 다 보인다
+        assert_eq!(name_and_folder(300.0, 500.0, 20.0), (300.0 - PAL_FOLDER_GAP - 20.0, 20.0));
+        for avail in 0..400 {
+            let (n, f) = name_and_folder(avail as f32, 180.0, 90.0);
+            assert!(n >= 0.0 && f >= 0.0 && n + f + if f > 0.0 { PAL_FOLDER_GAP } else { 0.0 } <= (avail as f32).max(0.0) + 0.01, "avail {avail}: {n} {f}");
+        }
+        assert_eq!(name_and_folder(100.0, 180.0, 90.0), (100.0, 0.0));
+    }
 
     /// 실제 검색 서비스로 "또는" 검색: 조각별 결과가 합쳐지고 겹치는 항목은 한 번만 (cargo test or_search -- --ignored --nocapture)
     #[test]

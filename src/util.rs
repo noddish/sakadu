@@ -2,6 +2,11 @@
 //! 경로 규칙은 Windows("C:\", "\\서버\공유")를 따른다. 맥·리눅스에서는 "/"로 시작하는 경로를 "/" 구분자로 다루고,
 //! 그 밖의 글자는 Windows 규칙 그대로 둔다 (Windows에서는 이 갈래가 아예 없다)
 
+/// n개를 돌아가며 한 칸 옮긴 자리 (back이면 앞으로). 끝에서 처음으로, 처음에서 끝으로 넘어간다
+pub fn wrap_step(i: usize, n: usize, back: bool) -> usize {
+    if back { (i + n - 1) % n } else { (i + 1) % n }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -9,6 +14,13 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn from_wide(w: &[u16]) -> String {
     let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
     String::from_utf16_lossy(&w[..end])
+}
+
+/// 시험용: "/a/b" 꼴로 적은 경로를 시험이 도는 OS의 꼴로 (Windows에서는 "C:\a\b").
+/// 경로에서 이름을 떼는 규칙이 OS마다 달라, 경로를 쓰는 규칙 시험은 그 OS의 경로로 본다
+#[cfg(test)]
+pub fn test_path(path: &str) -> String {
+    if cfg!(windows) { format!("C:{}", path.replace('/', "\\")) } else { path.to_string() }
 }
 
 /// 맥·리눅스 경로("/Users/…")인지. Windows에서는 늘 아니다
@@ -134,11 +146,43 @@ pub fn name_problem(name: &str) -> Option<String> {
 
 /// 설정 파일(세션·즐겨찾기·작업 공간·단축키)을 두는 폴더. Windows는 %APPDATA%\Sakadu, 맥은 ~/Library/Application Support/Sakadu
 pub fn config_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = config_dir_override().lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(dir);
+    }
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
     #[cfg(not(windows))]
     let base = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join("Library").join("Application Support"));
     base.map(|b| b.join("Sakadu"))
+}
+
+/// 사용자별 캐시·기록을 두는 폴더 %LOCALAPPDATA%\Sakadu (Windows만)
+#[cfg(windows)]
+pub fn local_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Sakadu"))
+}
+
+fn config_dir_override() -> &'static std::sync::Mutex<Option<std::path::PathBuf>> {
+    static DIR: std::sync::OnceLock<std::sync::Mutex<Option<std::path::PathBuf>>> = std::sync::OnceLock::new();
+    DIR.get_or_init(Default::default)
+}
+
+/// 확인용: 설정 폴더를 다른 곳(임시 폴더)으로 돌린다. 앱의 자체 시험과 그림 찍기가 사용자의 설정 파일을 읽거나 쓰지 않게 한다.
+/// None이면 원래 폴더로 되돌린다
+pub fn set_config_dir(dir: Option<std::path::PathBuf>) {
+    *config_dir_override().lock().unwrap_or_else(|e| e.into_inner()) = dir;
+}
+
+/// 설정 파일을 처음 고쳐 쓰기 전에 그때의 모습을 한 번만 남긴다 ("이름.tag.확장자"). 이미 남겼거나 원본이 없으면 그대로 둔다.
+/// 남아 있거나 남길 것이 없으면 true
+pub fn keep_first(path: &std::path::Path, tag: &str) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return false };
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let kept = path.with_file_name(format!("{stem}.{tag}{ext}"));
+    kept.exists() || std::fs::copy(path, kept).is_ok()
 }
 
 /// 설정 파일을 읽는다. 없으면 None. 있는데 글로 읽히지 않으면(다른 인코딩으로 저장됐거나 깨진 파일) 옆에 그대로 남겨 두고 None:
@@ -396,6 +440,23 @@ mod tests {
         assert!(d.ends_with("Sakadu"));
         #[cfg(not(windows))]
         assert!(d.ends_with("Library/Application Support/Sakadu"), "{d:?}");
+    }
+
+    /// 처음 고쳐 쓰기 전의 모습은 한 번만 남는다: 그 뒤에 원본이 바뀌어도 남긴 것은 그대로
+    #[test]
+    fn the_first_copy_is_kept_once() {
+        let dir = std::env::temp_dir().join(format!("sakadu-keep-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("workspaces.txt");
+        assert!(keep_first(&file, "before"), "없는 파일은 남길 것이 없다");
+        assert!(!dir.join("workspaces.before.txt").exists());
+        std::fs::write(&file, "처음").unwrap();
+        assert!(keep_first(&file, "before"));
+        std::fs::write(&file, "나중").unwrap();
+        assert!(keep_first(&file, "before"));
+        assert_eq!(std::fs::read_to_string(dir.join("workspaces.before.txt")).unwrap(), "처음");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

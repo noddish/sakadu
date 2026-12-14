@@ -8,11 +8,7 @@ impl App {
     /// 드롭 위치의 대상. 폴더 행 위면 그 폴더, 패널 안 다른 곳이면 패널의 현재 폴더.
     /// 사이드바는 위쪽(고정 목록)이면 이 작업 공간에 고정, '모든 공간' 구역이면 즐겨찾기에 넣기
     pub fn drop_dir_at(&mut self, pt: POINTL) -> DropAt {
-        let mut cp = POINT { x: pt.x, y: pt.y };
-        unsafe {
-            let _ = ScreenToClient(self.hwnd, &mut cp);
-        }
-        let (x, y) = (cp.x as f32 / self.scale(), cp.y as f32 / self.scale());
+        let (x, y) = self.screen_dip(POINT { x: pt.x, y: pt.y });
         // 레일 띠 안이면 그 자리의 것 (그리기·누르기와 같은 띠)
         let on_rail = self.bar_hit(x, y);
         let over_side = self.settings.is_none() && (on_rail.is_some() || self.side_panel_rect().is_some_and(|r| r.contains(x, y)));
@@ -20,9 +16,9 @@ impl App {
             self.hover = Hit::None;
             self.invalidate();
         }
-        // 레일의 지금 공간 아이콘 위에 놓으면 이 공간에 고정한다 (패널이 닫혀 있어도)
+        // 레일의 지금 공간 아이콘(드롭박스형은 접힌 단추) 위에 놓으면 이 공간에 고정한다 (패널이 닫혀 있어도)
         if let (Some(h), true) = (on_rail, self.settings.is_none()) {
-            let side = matches!(h, Hit::Rail(i) if Some(i) == self.workspaces.current).then_some(Side::PinEmpty);
+            let side = self.on_space_button(h).then_some(Side::PinEmpty);
             if self.drop_hover.take().is_some() || side != self.side_drop {
                 self.side_drop = side;
                 self.invalidate();

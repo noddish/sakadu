@@ -139,7 +139,7 @@ fn show_menu(hwnd: HWND, pt: POINT) -> Option<Command> {
         let _ = SetForegroundWindow(hwnd);
     }
     // 사카두 메뉴를 알림 영역 위로 띄운다
-    let entries = crate::popup::from_pairs(&[(MENU_OPEN as u32, "Sakadu 열기"), (0, ""), (MENU_QUIT as u32, "끝내기")]);
+    let entries = crate::popup::from_pairs(&[(MENU_OPEN as u32, "Sakadu 열기(&O)"), (0, ""), (MENU_QUIT as u32, "끝내기(&X)")]);
     match crate::popup::show(hwnd, pt, &entries, true) as usize {
         MENU_OPEN => Some(Command::Open),
         MENU_QUIT => Some(Command::Quit),

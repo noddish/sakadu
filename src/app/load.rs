@@ -65,9 +65,7 @@ impl App {
         }
         if tab.loc != Location::Start {
             tab.loading_since = Some(std::time::Instant::now());
-            unsafe {
-                SetTimer(Some(self.hwnd), TIMER_LOADING, LOADING_SHOW_MS as u32 + 20, None);
-            }
+            set_timer(self.hwnd, TIMER_LOADING, LOADING_SHOW_MS as u32 + 20);
         }
         spawn_listing(self.hwnd, tab.id, tab.generation, tab.loc.clone());
     }
@@ -90,6 +88,12 @@ impl App {
         let ok = l.result.is_ok();
         let mut went_offline = false;
         let mut unfiltered = false;
+        // 이 폴더에서 맨 위에 고정한 이름: 목록을 적용하기 전에 넣어 두면 정렬과 같은 단계에서 맨 위로 간다 (깜빡임 없음).
+        // 끊긴 폴더의 기억한 목록에도 보인다. 압축 파일 안과 내 PC에는 고정이 없다
+        tab.tops = match tab.loc.dir() {
+            Some(dir) if !l.archive => self.tops.keys(dir),
+            _ => Default::default(),
+        };
         let restore = match l.result {
             Ok(entries) => {
                 if let Some(dir) = tab.loc.dir().filter(|_| !l.archive) {
@@ -106,6 +110,10 @@ impl App {
                 }
                 tab.offline = false;
                 tab.net_fix = None;
+                // 보는 폴더에 Office 문서가 있으면 훑어보기 도우미를 미리 띄운다: 시스템 글꼴을 읽는 1–2초를 Space를 누르기 전에 끝내 둔다
+                if is_active && !l.archive && entries.iter().any(|e| e.kind == crate::listing::Kind::File && crate::office::is_office_ext(&e.ext_lower())) {
+                    crate::office::warm_up();
+                }
                 // 메뉴 줄로 새로 생긴 항목: 골라서 보이는 곳으로, 하나뿐이면 이름 상자까지 (MenuWatch)
                 if let Some(w) = self.menu_watch.take() {
                     let live = std::time::Instant::now() <= w.until;
@@ -142,8 +150,7 @@ impl App {
                     }
                     None => {
                         tab.offline = false;
-                        tab.entries.clear();
-                        tab.view.clear();
+                        tab.clear_list();
                         tab.state = LoadState::Error(msg);
                         None
                     }
@@ -212,7 +219,7 @@ impl App {
             if went_offline {
                 self.flash(p, "연결이 끊겨 마지막으로 본 목록을 보여 줘요 · 다시 연결되면 저절로 새로 고쳐요");
             }
-            unsafe { SetTimer(Some(self.hwnd), TIMER_OFFLINE, 10_000, None) };
+            set_timer(self.hwnd, TIMER_OFFLINE, 10_000);
         }
         self.invalidate();
     }
@@ -224,7 +231,7 @@ impl App {
             0 => self.load_at(p, t, true),
             1223 => {}
             e => {
-                let msg = windows::core::Error::from_hresult(windows::Win32::Foundation::WIN32_ERROR(e).to_hresult()).message();
+                let msg = sakadu::errtext::win32(e);
                 self.flash(p, format!("연결하지 못했어요 · {msg}"));
             }
         }

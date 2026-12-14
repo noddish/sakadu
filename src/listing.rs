@@ -35,6 +35,8 @@ pub struct Entry {
     pub attrs: u32,
     pub size: u64,
     pub modified: u64,
+    /// 만든 때 (FILETIME 단위). 모르면 0: 디스크의 폴더 목록만 채운다 (압축 파일 안·내 PC는 0)
+    pub created: u64,
     pub kind: Kind,
     pub free: u64,
     pub drive_type: u32,
@@ -46,6 +48,8 @@ pub struct Entry {
     /// 항목 자체의 파일 번호 (맥의 inode. 링크면 링크의 번호). 모르면 0이고 Windows에서는 늘 0이다.
     /// 목록을 읽은 뒤 그 이름의 항목이 다른 것으로 바뀌지 않았는지 볼 때 쓴다
     pub file_id: u64,
+    /// 이 폴더에서 맨 위에 고정한 항목 (Tab이 고정한 이름과 맞춰 적는다: pane.rs의 순서 층)
+    pub top: bool,
 }
 
 impl Entry {
@@ -58,6 +62,7 @@ impl Entry {
             attrs: 0,
             size: 0,
             modified: 0,
+            created: 0,
             kind,
             free: 0,
             drive_type: 0,
@@ -65,6 +70,7 @@ impl Entry {
             icon: -1,
             selected: false,
             file_id: 0,
+            top: false,
         }
     }
 
@@ -180,7 +186,7 @@ fn mapped_remote(drive: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn net_connect(owner: windows::Win32::Foundation::HWND, share: &str, ask: bool) -> u32 {
     use windows::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_PROMPT, NETRESOURCEW, RESOURCETYPE_DISK, WNetUseConnectionW};
-    let remote: Vec<u16> = share.encode_utf16().chain(Some(0)).collect();
+    let remote = crate::util::wide(share);
     let nr = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpRemoteName: windows::core::PWSTR(remote.as_ptr() as *mut u16), ..Default::default() };
     let flags = if ask { CONNECT_INTERACTIVE | CONNECT_PROMPT } else { CONNECT_INTERACTIVE };
     unsafe { WNetUseConnectionW(Some(owner), &nr, windows::core::PCWSTR::null(), windows::core::PCWSTR::null(), flags, None, None, None) }.0
@@ -225,7 +231,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
         Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
         Err(e) => {
             LAST_LIST_ERROR.set(e.code().0 as u32 & 0xFFFF);
-            return Err(e.message());
+            return Err(crate::errtext::hresult(e.code().0));
         }
     };
     let mut out = Vec::with_capacity(128);
@@ -243,7 +249,7 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
     // 끝까지 읽은 것과 도중에 끊긴 것(NAS 연결이 끊김 등)을 가른다: 끊긴 목록을 다 읽은 것으로 보이고 기억해 두지 않게
     if ended.code() != ERROR_NO_MORE_FILES.to_hresult() {
         LAST_LIST_ERROR.set(ended.code().0 as u32 & 0xFFFF);
-        return Err(ended.message());
+        return Err(crate::errtext::hresult(ended.code().0));
     }
     Ok(out)
 }
@@ -261,6 +267,7 @@ fn from_find_data(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     e.attrs = d.dwFileAttributes;
     e.size = ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64;
     e.modified = filetime_u64(&d.ftLastWriteTime);
+    e.created = filetime_u64(&d.ftCreationTime);
     Some(e)
 }
 
@@ -281,6 +288,25 @@ pub fn filetime_of(t: std::time::SystemTime) -> u64 {
         Ok(d) => UNIX_EPOCH_FT + ticks(d),
         Err(e) => UNIX_EPOCH_FT.saturating_sub(ticks(e.duration())),
     }
+}
+
+/// 맥의 개인정보 보호가 막은 폴더(데스크탑·문서·다운로드 등)를 읽을 때 덧붙이는 안내: 어디서 허락하는지
+#[cfg(not(windows))]
+pub const PRIVACY_HINT: &str = "시스템 설정 › 개인정보 보호 및 보안 › 파일 및 폴더에서 사카두를 허락해 주세요";
+
+/// 폴더 읽기 오류의 글(`list_dir`이 준 것)을 화면에 쓸 말로 푼다 (시스템이 준 영어 글 대신 파일 작업 알림과 같은 말).
+/// `list_dir`의 글은 바꾸지 않는다: 끝의 OS 오류 번호 "(os error 2)"로 없어진 폴더를 가려내는 곳이 있다 (예전 맥 시제품 `dir_gone`).
+/// 맥의 개인정보 보호가 막으면(EPERM 1) 어디서 허락하는지 덧붙인다. 파일 권한이 없는 것(EACCES 13)에는 붙이지 않는다.
+/// OS 오류 번호가 없는 글(압축 파일의 알림 등)은 그대로 돌려준다
+#[cfg(not(windows))]
+pub fn explain(msg: &str) -> String {
+    let code = msg.strip_suffix(')').and_then(|m| m.rsplit_once("(os error ")).and_then(|(_, n)| n.parse::<i32>().ok());
+    let Some(code) = code else { return msg.to_string() };
+    let why = crate::fileops::reason(&std::io::Error::from_raw_os_error(code));
+    if cfg!(target_os = "macos") && code == 1 {
+        return format!("{why}\n{PRIVACY_HINT}");
+    }
+    why
 }
 
 /// 폴더 열거 (맥·리눅스). 심볼릭 링크는 가리키는 대상의 종류·크기를 쓰고, 대상이 없으면 링크 자체를 쓴다.
@@ -304,6 +330,8 @@ pub fn list_dir(dir: &str) -> Result<Vec<Entry>, String> {
             e.size = meta.len();
         }
         e.modified = meta.modified().map(filetime_of).unwrap_or(0);
+        // 만든 때를 주지 않는 파일 시스템(리눅스의 일부)에서는 0
+        e.created = meta.created().map(filetime_of).unwrap_or(0);
         e.file_id = own_id(&item, &meta);
         out.push(e);
     }
@@ -349,25 +377,7 @@ pub fn format_size(bytes: u64) -> String {
     if v < 10.0 { format!("{:.1} {}", v, UNITS[u]) } else { format!("{:.0} {}", v, UNITS[u]) }
 }
 
-/// 현지 시간 "2026-11-02 14:03" (일광 절약 시간 반영)
-#[cfg(windows)]
-pub fn format_time(ft: u64) -> String {
-    if ft == 0 {
-        return String::new();
-    }
-    let ft = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
-    let mut utc = SYSTEMTIME::default();
-    let mut local = SYSTEMTIME::default();
-    unsafe {
-        if FileTimeToSystemTime(&ft, &mut utc).is_err() || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err() {
-            return String::new();
-        }
-    }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute)
-}
-
-/// 현지 시간 "2026-11-02 14:03" (맥·리눅스)
-#[cfg(not(windows))]
+/// 현지 시간 "2026-11-02 14:03" (일광 절약 시간 반영). 0이거나 읽지 못하면 빈 글자
 pub fn format_time(ft: u64) -> String {
     if ft == 0 {
         return String::new();
@@ -418,7 +428,7 @@ fn local_time(ft: u64) -> Option<LocalTime> {
     let unix = (ft as i64 - UNIX_EPOCH_FT as i64).div_euclid(10_000_000);
     let local = unix + utc_offset_secs(unix);
     let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = crate::group::civil_from_days(days);
     Some(LocalTime { year, month, day, hour: (secs / 3600) as u16, minute: (secs % 3600 / 60) as u16 })
 }
 
@@ -437,29 +447,13 @@ fn utc_offset_secs(_unix_secs: i64) -> i64 {
     0
 }
 
-/// day_number의 거꾸로: 1970-01-01부터 며칠째인지 → (년, 월, 일)
-#[cfg(not(windows))]
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-/// 날짜의 일련번호 (1970-01-01이 0). 두 날짜가 며칠 떨어졌는지 셀 때 쓴다
-fn day_number(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+/// 그 시각의 현지 시각 − UTC (FILETIME 단위, 분에 맞춘 값). 모르면 0. 날짜 묶음(group)이 현지 자정을 찾는 데 쓴다
+pub fn local_offset(ft: u64) -> i64 {
+    use crate::group::{DAYS_TO_1970, days_from_civil};
+    const MINUTE: i64 = 600_000_000;
+    let Some(t) = local_time(ft) else { return 0 };
+    let local = (days_from_civil(t.year, t.month, t.day) + DAYS_TO_1970) * 1440 + t.hour as i64 * 60 + t.minute as i64;
+    (local - (ft as i64).div_euclid(MINUTE)) * MINUTE
 }
 
 /// 목록의 짧은 날짜: 1분 안이면 "방금", 오늘·어제는 "오늘 10:24"·"어제 18:40", 올해는 "11월 3일", 그 전은 "2025-03-04".
@@ -469,7 +463,8 @@ pub fn relative_label(t: LocalTime, now: LocalTime, secs: i64) -> String {
     if (-300..60).contains(&secs) {
         return "방금".to_string();
     }
-    let days = day_number(now.year, now.month, now.day) - day_number(t.year, t.month, t.day);
+    use crate::group::days_from_civil;
+    let days = days_from_civil(now.year, now.month, now.day) - days_from_civil(t.year, t.month, t.day);
     match days {
         0 => format!("오늘 {:02}:{:02}", t.hour, t.minute),
         1 => format!("어제 {:02}:{:02}", t.hour, t.minute),
@@ -597,6 +592,20 @@ mod tests {
         assert!(entries.iter().any(|e| e.kind == Kind::Dir && e.name_string() == "sub" && !e.is_hidden()));
         assert!(entries.iter().any(|e| e.name_string() == ".숨김" && e.is_hidden()));
         assert!(list_dir("/__sakadu_does_not_exist__").is_err());
+        // 읽기 오류의 글은 OS 오류 번호로 끝난다 (없어진 폴더를 가려내는 곳이 이것을 본다). 화면에는 explain으로 풀어 쓴다
+        let raw = list_dir("/__sakadu_does_not_exist__").unwrap_err();
+        assert!(raw.ends_with("(os error 2)"), "{raw}");
+        assert_eq!(explain(&raw), "항목을 찾을 수 없어요");
+        assert_eq!(explain(&std::io::Error::from_raw_os_error(13).to_string()), "권한이 없어요");
+        let blocked = explain(&std::io::Error::from_raw_os_error(1).to_string());
+        if cfg!(target_os = "macos") {
+            assert_eq!(blocked, format!("권한이 없어요\n{PRIVACY_HINT}"));
+        } else {
+            assert_eq!(blocked, "권한이 없어요");
+        }
+        assert_eq!(explain("압축 파일을 읽지 못했어요"), "압축 파일을 읽지 못했어요", "번호가 없는 글은 그대로");
+        let odd = std::io::Error::from_raw_os_error(60).to_string();
+        assert_eq!(explain(&odd), odd, "모르는 오류는 시스템이 준 글 그대로");
     }
 
     /// 파일 번호: 항목마다 다르고, 그 경로를 따로 읽은 번호와 같다. 폴더를 가리키는 링크는 폴더로 보이되 번호는 링크 자체의 것이다
@@ -622,7 +631,7 @@ mod tests {
     #[test]
     fn dates_round_trip_unix() {
         for (y, m, d) in [(1970, 1, 1), (2000, 2, 29), (2026, 11, 10), (1601, 1, 1), (2100, 12, 31)] {
-            assert_eq!(civil_from_days(day_number(y, m, d)), (y, m, d));
+            assert_eq!(crate::group::civil_from_days(crate::group::days_from_civil(y, m, d)), (y, m, d));
         }
         assert_eq!(filetime_of(std::time::UNIX_EPOCH), UNIX_EPOCH_FT);
         // 2027-01-15 08:00 UTC: 어느 시간대든 현지 날짜는 그 앞뒤 하루 안

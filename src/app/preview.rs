@@ -195,6 +195,16 @@ impl Preview {
         }
     }
 
+    /// 처음부터 다시 읽는다: 늦게 온 앞선 결과를 버리고(seq) 내용·스크롤·배치를 비운다
+    fn restart(&mut self) {
+        self.seq = next_seq();
+        self.since = std::time::Instant::now();
+        self.content = Content::Waiting;
+        self.scroll = 0.0;
+        self.layout = None;
+        self.dims = None;
+    }
+
     /// 그림을 읽는 파일(바로 가기면 가리키는 파일)의 수정 시각
     fn content_modified(&self, t: &Target) -> u64 {
         if self.source.is_some() { self.source_modified } else { t.modified }
@@ -264,8 +274,7 @@ fn in_trash(path: &str) -> bool {
 /// 같은 경로에 파일이 있으면 그 경로를 지킨다: 저장할 때 원본을 백업 이름(notes.txt~ 등)으로 바꾸고 새로 쓰는 프로그램은
 /// 번호가 바뀌지만 사용자에게는 같은 파일이다. 경로가 비었을 때만 번호로 옮겨 간 곳을 찾는다
 fn spawn_pin_check(hwnd: HWND, round: u64, path: String, id: Option<(u32, u64)>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         use std::os::windows::fs::MetadataExt;
         let at = match (crate::undo::file_id(&path), id) {
             (Some(_), _) => Some(path),
@@ -276,15 +285,13 @@ fn spawn_pin_check(hwnd: HWND, round: u64, path: String, id: Option<(u32, u64)>)
             let md = std::fs::metadata(&p).ok()?;
             Some(Found { id: crate::undo::file_id(&p), size: md.file_size(), modified: md.last_write_time(), dir: md.is_dir(), path: p })
         });
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Pin { round, found }));
+        Some(PreviewMsg::Pin { round, found })
     });
 }
 
 /// 그림 파일의 가로×세로를 뒤에서 읽는다 (WIC가 머리만 읽는다). 읽지 못하면 보내지 않는다
 fn spawn_dims(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let dims = unsafe {
             CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok().and_then(|f| {
                 let frame = f.CreateDecoderFromFilename(&HSTRING::from(path.as_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?.GetFrame(0).ok()?;
@@ -293,26 +300,22 @@ fn spawn_dims(hwnd: HWND, seq: u64, path: String) {
                 (w > 0 && h > 0).then_some((w, h))
             })
         };
-        if let Some(dims) = dims {
-            post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Dims { seq, dims }));
-        }
+        dims.map(|dims| PreviewMsg::Dims { seq, dims })
     });
 }
 
 /// PDF 쪽마다의 크기를 뒤에서 읽는다 (PDF 프로세스를 한 번 띄운다)
 fn spawn_pdf_pages(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         let pages = crate::thumbs::pdf_pages(&path);
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::PdfPages { seq, pages }));
+        Some(PreviewMsg::PdfPages { seq, pages })
     });
 }
 
 /// Office 문서의 쪽마다의 크기를 도우미에게 뒤에서 받는다. 읽지 못하면 처리기가 있으면 처리기로, 없으면 셸 썸네일로.
 /// Office 문서 꼴(zip, 암호를 건 문서는 OLE 복합 파일)이 아니면 처리기에도 넘기지 않는다: 워드 처리기는 그런 파일에서 멈춘 채로 있다
 fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         // 엑셀 문서의 그림·차트·도형은 도우미가 그리지 않는다: 미리 보기 처리기가 있으면 그쪽으로
         let pages = crate::office::pages(&path).filter(|i| !(i.drawings && clsid.is_some())).map(|i| i.sizes);
         let clsid = clsid.filter(|_| pages.is_none() && crate::office::looks_like_office(&path));
@@ -321,7 +324,7 @@ fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
             (None, Some(clsid)) => PreviewMsg::Zone { seq, clsid, internet: crate::origin::from_internet(&path) },
             (None, None) => PreviewMsg::PdfPages { seq, pages: None },
         };
-        post(owner.get(), WM_APP_PREVIEW, Box::new(msg));
+        Some(msg)
     });
 }
 
@@ -421,15 +424,13 @@ const TEXT_LINE_CHARS: usize = 2000;
 
 /// 한글 문서: 미리 보기 그림이 있으면 그림으로, 없으면 미리 보기 글로
 fn spawn_hwp(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let msg = if crate::thumbs::hwp_has_image(&path) {
             PreviewMsg::HwpImage { seq }
         } else {
             PreviewMsg::Text { seq, text: crate::thumbs::hwp_text(&path).map(|s| tidy_text(&s)) }
         };
-        post(owner.get(), WM_APP_PREVIEW, Box::new(msg));
+        Some(msg)
     });
 }
 
@@ -448,31 +449,27 @@ fn ansi(b: &[u8]) -> String {
 }
 
 pub(super) fn spawn_text(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         use std::io::Read;
         let mut buf = Vec::new();
         let text = std::fs::File::open(&path).and_then(|f| f.take(TEXT_READ).read_to_end(&mut buf)).ok().and_then(|_| decode_text(&buf));
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Text { seq, text }));
+        Some(PreviewMsg::Text { seq, text })
     });
 }
 
 /// 압축 파일 안의 맨 위 항목을 글로 보인다 (폴더 먼저). 셸이 읽지 못하는 압축 파일은 정보만
 fn spawn_archive_list(hwnd: HWND, seq: u64, path: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
         let text = crate::archive::opens_as_folder(&path).then(|| crate::archive::list(&path, &path).ok()).flatten().map(|v| sakadu::archive_path::archive_text(&v));
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Text { seq, text }));
+        Some(PreviewMsg::Text { seq, text })
     });
 }
 
 /// 미리 보기 처리기로 열기 전에 인터넷 표시를 뒤에서 확인한다 (네트워크 경로라도 창이 멈추지 않게)
 fn spawn_zone(hwnd: HWND, seq: u64, path: String, clsid: GUID) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, false, move || {
         let internet = crate::origin::from_internet(&path);
-        post(owner.get(), WM_APP_PREVIEW, Box::new(PreviewMsg::Zone { seq, clsid, internet }));
+        Some(PreviewMsg::Zone { seq, clsid, internet })
     });
 }
 
@@ -593,9 +590,7 @@ impl App {
         } else {
             self.preview = Some(Preview::new());
         }
-        for p in 0..self.layout.count() {
-            self.clamp_scroll(p);
-        }
+        self.clamp_all();
         self.layout_edits();
         self.invalidate();
     }
@@ -660,19 +655,12 @@ impl App {
         if same {
             return false;
         }
-        pv.seq = next_seq();
-        pv.since = std::time::Instant::now();
         pv.target = target;
-        pv.content = Content::Waiting;
-        pv.scroll = 0.0;
-        pv.layout = None;
-        pv.dims = None;
-        unsafe {
-            if pv.target.is_some() {
-                SetTimer(Some(hwnd), timer_of(s), 120, None);
-            } else {
-                let _ = KillTimer(Some(hwnd), timer_of(s));
-            }
+        pv.restart();
+        if pv.target.is_some() {
+            set_timer(hwnd, timer_of(s), 120);
+        } else {
+            kill_timer(hwnd, timer_of(s));
         }
         true
     }
@@ -723,9 +711,7 @@ impl App {
     }
 
     pub(super) fn start_preview_at(&mut self, s: Spot) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), timer_of(s));
-        }
+        kill_timer(self.hwnd, timer_of(s));
         let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
         let page_px = self.body_at(s).map(|b| self.px_at(s, b));
@@ -934,18 +920,11 @@ impl App {
         };
         pv.target = Some(Target { path: path.to_string(), name, kind, size: 0, modified: 0, type_name, icon });
         pv.pin = Some(Pin { id, round: next_seq(), busy: false, again: false });
-        pv.seq = next_seq();
-        pv.since = std::time::Instant::now();
-        pv.content = Content::Waiting;
-        pv.scroll = 0.0;
-        pv.layout = None;
-        pv.dims = None;
-        unsafe {
-            if drive {
-                SetTimer(Some(self.hwnd), TIMER_PREVIEW, 120, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_PREVIEW);
-            }
+        pv.restart();
+        if drive {
+            set_timer(self.hwnd, TIMER_PREVIEW, 120);
+        } else {
+            kill_timer(self.hwnd, TIMER_PREVIEW);
         }
         // 이전 대상의 처리기를 내린다
         self.pending.push(Deferred::PreviewSync);
@@ -1021,15 +1000,8 @@ impl App {
     /// 같은 대상을 처음부터 다시 읽는다 (고정한 파일이 옮겨지거나 바뀌었을 때)
     fn preview_reload(&mut self) {
         let Some(pv) = self.preview.as_mut() else { return };
-        pv.seq = next_seq();
-        pv.since = std::time::Instant::now();
-        pv.content = Content::Waiting;
-        pv.scroll = 0.0;
-        pv.layout = None;
-        pv.dims = None;
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_PREVIEW, 120, None);
-        }
+        pv.restart();
+        set_timer(self.hwnd, TIMER_PREVIEW, 120);
         self.pending.push(Deferred::PreviewSync);
     }
 
@@ -1219,6 +1191,15 @@ impl App {
 }
 
 /// 미리 보기 내용을 그릴 때 필요한 것 (미리 보기 창과 훑어보기 창이 같이 쓴다)
+/// 읽기 시작한 지 0.3초가 지났으면 true ("불러오는 중…"을 띄울 때). 아직이면 그때 다시 그리게 타이머를 건다
+fn loading_due(since: std::time::Instant, hwnd: HWND) -> bool {
+    let waited = since.elapsed().as_millis();
+    if waited < 300 {
+        set_timer(hwnd, TIMER_REDRAW, (300 - waited) as u32);
+    }
+    waited >= 300
+}
+
 pub(super) struct BodyCtx<'a> {
     pub(super) t: Theme,
     /// 내용 자리 (그 창의 DIP)
@@ -1272,23 +1253,15 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
         Content::Media(p) => {
             media::paint(gfx, p, c, target.icon, &mut image);
             // 네트워크의 큰 파일처럼 여는 데 오래 걸리면 0.3초 뒤에 알린다
-            if !p.state().ready {
-                let waited = pv.since.elapsed().as_millis();
-                if waited >= 300 {
-                    gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
-                } else {
-                    unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
-                }
+            if !p.state().ready && loading_due(pv.since, hwnd) {
+                gfx.text("불러오는 중…", media::bar(body).stage, Font::Hint, t.faint);
             }
         }
         Content::Handler(_) if pv.handler_ready => {}
         Content::Handler(_) => {
             // 큰 엑셀·PDF는 처리기가 오래 읽는다: 창은 그대로 쓸 수 있고, 다 그리면 처리기 창이 덮는다
-            let waited = pv.since.elapsed().as_millis();
-            if waited >= 300 {
+            if loading_due(pv.since, hwnd) {
                 gfx.text("불러오는 중…", body, Font::Hint, t.faint);
-            } else {
-                unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
             }
         }
         Content::Image | Content::Thumb | Content::Page => {
@@ -1300,14 +1273,11 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             };
             if !image(gfx, r, px, matches!(pv.content, Content::Thumb | Content::Page)) {
                 let failed = thumb_failed.contains(&thumb_key(&source, modified, px, matches!(pv.content, Content::Thumb | Content::Page)));
-                let waited = pv.since.elapsed().as_millis();
                 if failed {
                     gfx.text("미리 볼 수 없어요", body, Font::Hint, t.faint);
-                } else if waited >= 300 {
-                    gfx.text("불러오는 중…", body, Font::Hint, t.faint);
-                } else {
+                } else if loading_due(pv.since, hwnd) {
                     // 그림이 곧 오면 글자를 보이지 않는다. 늦으면 0.3초에 다시 그려 띄운다
-                    unsafe { SetTimer(Some(hwnd), TIMER_REDRAW, (300 - waited) as u32, None) };
+                    gfx.text("불러오는 중…", body, Font::Hint, t.faint);
                 }
             }
         }
@@ -1345,8 +1315,8 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
             lines.extend(util::parent(&target.path));
             const LINE_H: f32 = 22.0;
             let total = img + 16.0 + LINE_H * lines.len() as f32;
-            let cx = (body.l + body.r) / 2.0;
-            let top = ((body.t + body.b) / 2.0 - total / 2.0).max(body.t);
+            let cx = body.cx();
+            let top = (body.cy() - total / 2.0).max(body.t);
             let ir = R::new(cx - img / 2.0, top, cx + img / 2.0, top + img);
             if !image(gfx, ir, (img * scale).round() as u32, false) {
                 gfx.icon(target.icon, R::new(cx - 16.0, top + img / 2.0 - 16.0, cx + 16.0, top + img / 2.0 + 16.0));
@@ -1358,7 +1328,7 @@ pub(super) fn paint_body(gfx: &mut Gfx, pv: &mut Preview, c: &BodyCtx, missing: 
         }
         // 폴더·드라이브·알 수 없는 파일: 큰 그림(없으면 아이콘)만 가운데에
         Content::Info => {
-            let (cx, cy) = ((body.l + body.r) / 2.0, (body.t + body.b) / 2.0);
+            let (cx, cy) = (body.cx(), body.cy());
             let ir = R::new(cx - INFO_IMG / 2.0, cy - INFO_IMG / 2.0, cx + INFO_IMG / 2.0, cy + INFO_IMG / 2.0);
             if !image(gfx, ir, (INFO_IMG * scale).round() as u32, false) {
                 gfx.icon(target.icon, R::new(cx - 16.0, cy - 16.0, cx + 16.0, cy + 16.0));
@@ -1387,7 +1357,7 @@ fn paint_pdf(gfx: &mut Gfx, v: &mut PdfView, scroll: &mut f32, c: &BodyCtx, sour
     let px_of = |i: usize| pdf_px(v.pages[i], wpx, share);
     let key_of = |i: usize| pdf_key(source, modified, px_of(i), i);
     let request = |i: usize| Request { key: key_of(i), path: source.to_string(), px: px_of(i), only_thumb: false, page: Some(i as u32) };
-    let paper = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+    let paper = Color::WHITE;
     let ink = Color { r: 0.45, g: 0.46, b: 0.5, a: 1.0 };
     let mut want = Vec::new();
     let mut seen: Option<(usize, usize)> = None;

@@ -3,12 +3,13 @@
 //! 아이콘·썸네일·유형 이름처럼 OS마다 다른 것만 `EntryArt`로 받는다
 
 use super::glyph::*;
+use super::sections::Sectioned;
 use super::start::{drive_used, paint_gauge};
 use super::toolbar::draw_view_icon;
 use super::*;
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time_short};
-use crate::palette::{FOCUS_W, R_CTRL, R_ROW, alpha};
-use crate::pane::{Sort, Tab};
+use crate::palette::{R_CTRL, R_ROW, alpha};
+use crate::pane::{OrderKey, Sort, Tab};
 
 /// 칸 안에서 마우스가 올라간 곳 (앱의 Hit을 그리기 직전에 바꿔 넘긴다)
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -118,14 +119,21 @@ pub trait EntryArt<G> {
     fn type_name(&mut self, tab: &Tab, e: &Entry) -> String;
 }
 
-/// 칸 테두리 두께와 색: 모든 칸이 같은 옅은 선. 끌어 놓을 대상일 때만 강조 색으로.
-/// 고대비에서는 모든 칸을 2px로 두고 활성 칸만 포커스 색으로 바꿔 두께는 그대로 둔다
+/// 지금 칸 테두리에 섞는 강조 색(공간 색)의 양: 카드 면에서 강조 색 쪽으로. 선택 바탕보다 진하고 강조 색보다는 옅게
+const ACTIVE_BORDER_MIX: f32 = 0.45;
+
+/// 칸 테두리 두께와 색: 칸이 여럿이면 지금 칸에만 강조 색(공간 색)의 옅은 1px 선, 나머지는 같은 옅은 선
+/// (밝은 테마는 선 없음). 끌어 놓을 대상일 때는 강조 색 2px.
+/// 고대비에서는 모든 칸을 2px로 두고 활성 칸만 포커스 색으로 바꿔 두께는 그대로 둔다.
+/// 선은 카드 위에 덧그려서 두께가 달라도 칸 안의 자리는 움직이지 않는다
 fn border(t: &Theme, s: &PaneScene) -> (f32, Color) {
     let dropping = s.drop_on_pane;
-    let border_w = if t.high_contrast || dropping { 2.0 } else if t.dark { 1.0 } else { 0.0 };
+    let current = s.active && s.multi;
+    let border_w = if t.high_contrast || dropping { 2.0 } else if t.dark || current { 1.0 } else { 0.0 };
     let border_c = match () {
         _ if dropping => t.accent,
-        _ if t.high_contrast && s.active && s.multi => t.focus,
+        _ if t.high_contrast && current => t.focus,
+        _ if current && !t.high_contrast => mix(t.pane, t.accent, ACTIVE_BORDER_MIX),
         _ => t.pane_border,
     };
     (border_w, border_c)
@@ -140,8 +148,8 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
     let g = geom(r);
     let (trs, add) = (&s.chips, s.add);
 
-    // 카드: 지금 칸은 흰 면에 진한 그림자로 떠 있고, 다른 칸은 창 바탕 쪽으로 가라앉는다 (색 선이나 테두리 없이 구분).
-    // 칸이 하나뿐이면 옅은 그림자만. 고대비는 테두리로 구분한다 (paint_pane_border)
+    // 카드: 지금 칸은 흰 면에 진한 그림자로 떠 있고, 다른 칸은 창 바탕 쪽으로 가라앉는다.
+    // 칸이 하나뿐이면 옅은 그림자만. 지금 칸의 옅은 강조 색 테두리와 고대비의 테두리는 paint_pane_border가 그린다
     let sunk = multi && !active && !t.high_contrast;
     if active && multi && !t.high_contrast {
         soft_shadow(gfx, r, RADIUS, SHADOW_M.0, SHADOW_M.1, t.dark);
@@ -339,7 +347,7 @@ pub fn drive_cell(gfx: &impl Canvas, free: u64, total: u64, cell: R) -> DriveCel
         return DriveCell { text: text.map(str::to_string), bar: None, full: text == Some(NO_CAPACITY) };
     };
     // 막대는 글자 왼쪽에, 줄 가운데 높이로
-    let cy = (cell.t + cell.b) / 2.0;
+    let cy = cell.cy();
     let bar_left_of = |text_w: f32| {
         let r = cell.r - text_w - SP_S;
         R::new((r - GAUGE_W).max(cell.l), cy - GAUGE_H / 2.0, r, cy + GAUGE_H / 2.0)
@@ -390,7 +398,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 
     // 열 머리글. 좁은 자세히 보기를 옆으로 넘길 때는 넓은 자리(dl)에 놓고 목록 폭으로 자른다
     let dl = if s.view == ViewMode::Details { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
-    let cols = columns(dl, s.cols);
+    let cols = if s.view == ViewMode::Details { details_cols(g.list, s.cols, s.wide, tab.hscroll) } else { columns(g.list, s.cols) };
     let header = |gfx: &G, (l, rr): (f32, f32), label: &str, key: SortKey, right: bool| {
         let sorted = s.sort.key == key;
         let color = if sorted || p_hover == PaneHover::Header(key) { t.text } else { t.dim };
@@ -402,11 +410,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             gfx.glyph(glyph, R::new(gx, g.header.t, gx + ICON, g.header.b), true, t.dim);
         }
     };
+    // 만든 날짜로 늘어놓은 동안에는 날짜 자리(열 머리글·정렬 칩·날짜 칸)가 만든 날짜를 보인다
+    let by_created = tab.arranged.key == OrderKey::Created;
+    let date_label = if by_created { OrderKey::Created.label() } else { DATE_HEADER };
     if s.view == ViewMode::Details {
         gfx.clip(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.b));
         header(gfx, (cols.name.0 - SP_XS, cols.name.1), "이름", SortKey::Name, false);
         if let Some(c) = cols.modified {
-            header(gfx, c, DATE_HEADER, SortKey::Modified, false);
+            header(gfx, c, date_label, SortKey::Modified, false);
         }
         if let Some(c) = cols.kind {
             header(gfx, c, "유형", SortKey::Type, false);
@@ -421,6 +432,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         for (key, label, cr) in sort_chips(gfx, g.header, s.sort.key) {
             let sorted = s.sort.key == key;
             let hot = p_hover == PaneHover::Header(key);
+            let label = if key == SortKey::Modified { date_label } else { label };
             if sorted {
                 gfx.fill_round(cr, cr.h() / 2.0, well(&t));
                 if t.high_contrast {
@@ -438,58 +450,90 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         }
     }
 
-    // 행·칸: 보이는 부분만 그린다
-    gfx.clip(g.list);
-    let grid = Grid::of(dl, s.view);
+    // 행·칸: 보이는 부분만 그린다. 맨 위에 고정한 항목이 따라오면(#122) 그 아래로 지나가는 것을 먼저 묶음 아래로 잘라 그리고,
+    // 고정한 항목을 그 위 묶음 자리에 그린다 (스크롤하지 않았으면 두 자리가 겹치지 않아 예전 그대로다)
+    let sections = tab.shown_sections();
+    let grid = Sectioned::of_tab(Grid::of(dl, s.view), tab, g.list);
+    let band = grid.band(g.list);
+    gfx.clip(grid.below_band(g.list));
+    // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선
+    let head = |gfx: &G, k: usize| {
+        let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
+        let tr = R::new(h.l + SP_S, h.t + SP_XS, h.r, h.b);
+        gfx.text(&section.label, tr, Font::Strong, t.text);
+        let lw = gfx.measure(&section.label, Font::Strong);
+        let count = section.len.to_string();
+        gfx.text(&count, R::new(tr.l + lw + SP_S, tr.t, h.r, h.b), Font::Normal, t.faint);
+        let line_l = tr.l + lw + SP_S + gfx.measure(&count, Font::Normal) + SP_M;
+        let mid = (tr.t + h.b) / 2.0;
+        if line_l < h.r {
+            gfx.fill(R::new(line_l, mid - 0.5, h.r, mid + 0.5), t.border);
+        }
+    };
+    for k in grid.visible_headers(dl, tab.scroll).filter(|&k| grid.has_header(k)) {
+        head(gfx, k);
+    }
     // 여러 개를 골랐으면 그중 포커스가 어느 것인지도 보인다
     let many_selected = tab.selection_stats().0 > 1;
-    for vi in grid.visible(dl, tab.scroll, tab.view.len()) {
+    let frozen = grid.frozen_items();
+    for vi in grid.visible(dl, tab.scroll, tab.view.len()).chain(frozen.clone()) {
+        if vi == frozen.start
+            && let Some(b) = band
+        {
+            // 따라오는 고정 묶음: 그 자리 안에만 (마지막 고정 줄 아래 선의 반 픽셀까지). '고정됨' 머리글도 여기서
+            gfx.unclip();
+            gfx.clip(R::new(b.l, b.t, b.r, b.b + 1.0));
+            if grid.has_header(0) {
+                head(gfx, 0);
+            }
+        }
         let e = &tab.entries[tab.view[vi] as usize];
         let it = grid.item(vi, tab.scroll);
         // 선택(바탕)과 키보드 포커스(테두리)는 따로 보인다. 포커스는 활성 칸에만, 선택한 하나와 겹치면 바탕만으로
         let focused = keyboard_here && vi == tab.cursor && (!e.selected || many_selected);
         let fg = if e.selected && active { t.sel_text } else { t.text };
         let renaming_here = s.rename_box.is_some() && vi == tab.cursor;
+        // 맨 위에 고정한 항목의 핀 (이름 오른쪽 끝, 타일은 오른쪽 위). 핀 자리만큼 이름이 줄어든다
+        let pin_c = if e.selected && active { fg } else { t.dim };
+        let pin_w = if e.top { ICON + SP_XS } else { 0.0 };
+        // 항목 바탕과 테두리: 고른 것·마우스가 올라간 것은 바탕, 끌어 놓을 곳이면 강조 테두리, 아니면 키보드 초점 테두리
+        let item_bg = |gfx: &G, r: R| {
+            if e.selected {
+                gfx.fill_round(r, R_ROW, if active { t.sel } else { t.sel_inactive });
+            } else if p_hover == PaneHover::Row(vi) {
+                gfx.fill_round(r, R_ROW, t.hover);
+            }
+            if s.drop_row == Some(vi) {
+                accent_ring(gfx, &t, r);
+            } else if focused {
+                focus_ring(gfx, &t, r, R_ROW);
+            }
+        };
         if grid.cell == CellKind::Icon {
             // 작은 아이콘·목록: 칸 하나에 작은 아이콘과 이름
             let cell = R::new(it.l, it.t + 1.0, it.r - SP_XS, it.b - 1.0);
-            if e.selected {
-                gfx.fill_round(cell, R_ROW, if active { t.sel } else { t.sel_inactive });
-            } else if p_hover == PaneHover::Row(vi) {
-                gfx.fill_round(cell, R_ROW, t.hover);
-            }
-            if s.drop_row == Some(vi) {
-                gfx.stroke_round(cell.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-            } else if focused {
-                gfx.stroke_round(cell.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
-            }
+            item_bg(gfx, cell);
             let iy = it.t + (ROW_H - ICON) / 2.0;
             art.icon(gfx, tab, e, R::new(it.l + ICON_ICON_L, iy, it.l + ICON_ICON_L + ICON, iy + ICON));
             if !renaming_here {
                 let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
                 let nr = icon_name_rect(it);
-                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
+                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+            }
+            if e.top {
+                draw_pin(gfx, R::new(cell.r - SP_XS - ICON, iy, cell.r - SP_XS, iy + ICON), true, pin_c);
             }
             continue;
         }
         if let CellKind::Tile(thumb) = grid.cell {
             let tile = R::new(it.l + SP_XS, it.t + SP_XS, it.r - SP_XS, it.b - SP_XS);
-            if e.selected {
-                gfx.fill_round(tile, R_ROW, if active { t.sel } else { t.sel_inactive });
-            } else if p_hover == PaneHover::Row(vi) {
-                gfx.fill_round(tile, R_ROW, t.hover);
-            }
-            if s.drop_row == Some(vi) {
-                gfx.stroke_round(tile.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-            } else if focused {
-                gfx.stroke_round(tile.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
-            }
-            let cx = (it.l + it.r) / 2.0;
+            item_bg(gfx, tile);
+            let cx = it.cx();
             let bx = R::new(cx - thumb / 2.0, it.t + SP_S, cx + thumb / 2.0, it.t + SP_S + thumb);
             let opacity = if e.is_hidden() { 0.55 } else { 1.0 };
             if !art.thumbnail(gfx, tab, e, bx, thumb, opacity) {
                 // 썸네일이 오기 전까지는 작은 아이콘
-                let my = (bx.t + bx.b) / 2.0;
+                let my = bx.cy();
                 art.icon(gfx, tab, e, R::new(cx - ICON, my - ICON, cx + ICON, my + ICON));
             }
             let cap = R::new(tile.l + SP_XS, bx.b + SP_S, tile.r - SP_XS, tile.b);
@@ -498,34 +542,38 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
                 let name = String::from_utf16_lossy(e.name());
                 gfx.text(&crate::typo::display_name(&name), cap, Font::Caption, if e.is_hidden() { t.faint } else { fg });
             }
+            if e.top {
+                draw_pin(gfx, R::new(tile.r - SP_HAIR - ICON, tile.t + SP_HAIR, tile.r - SP_HAIR, tile.t + SP_HAIR + ICON), true, pin_c);
+            }
             continue;
         }
         let y = it.t;
         let row = R::new(dl.l + SP_S, y + 1.0, dl.r - LIST_R_INSET, y + ROW_H - 1.0);
-        if e.selected {
-            gfx.fill_round(row, R_ROW, if active { t.sel } else { t.sel_inactive });
-        } else if p_hover == PaneHover::Row(vi) {
-            gfx.fill_round(row, R_ROW, t.hover);
-        }
-        if s.drop_row == Some(vi) {
-            gfx.stroke_round(row.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
-        } else if focused {
-            gfx.stroke_round(row.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), R_ROW, t.focus, FOCUS_W);
-        }
+        item_bg(gfx, row);
         // 고대비에서는 선택 바탕(Highlight) 위 글자를 모두 HighlightText로
         let dim = if e.selected && active && t.high_contrast { t.sel_text } else { t.dim };
         art.icon(gfx, tab, e, R::new(cols.name.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, cols.name.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
         let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
         let nr = row_name_rect(cols.name, it);
-        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK).0, nr, Font::Name, fg);
+        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+        if e.top {
+            draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
+            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다). 따라오는 묶음 아래로 줄이 지나가는 동안에는 pin_line이 긋는다
+            if !grid.grouped() && grid.pin_line(tab.scroll).is_none() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
+                gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
+            }
+        }
         if let Some((l, rr)) = cols.modified {
             let avail = rr - l - SP_S * 2.0;
-            let fit = |gfx: &G| crate::listing::format_time_fit(e.modified, now, avail, |s| gfx.measure(s, Font::Meta));
+            let when = tab.arranged.date_of(e);
+            let fit = |gfx: &G| crate::listing::format_time_fit(when, now, avail, |s| gfx.measure(s, Font::Meta));
             // 드라이브의 날짜 칸은 비워 둔다 (남은 용량은 크기 칸에: drive_cell)
             let s = match e.kind {
+                // 만든 때를 모르는 항목(압축 파일 안)은 비워 둔다
+                _ if by_created && when == 0 => String::new(),
                 // 짧은 꼴도 열보다 넓으면 (앞날짜는 짧은 꼴에서도 긴 꼴로 나온다, 사용자가 열을 좁혔을 때도) 열에 맞춘 짧은 꼴로
                 Kind::File | Kind::Dir if short_dates => {
-                    let s = format_time_short(e.modified, now);
+                    let s = format_time_short(when, now);
                     if gfx.measure(&s, Font::Meta) > avail { fit(gfx) } else { s }
                 }
                 // 긴 꼴은 열이 좁으면 말줄임 대신 더 짧은 꼴로
@@ -556,10 +604,16 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             }
         }
     }
+    // 고정 묶음 아래 경계선: 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때와, 타일·아이콘 보기에서 고정한 항목이 제 줄을 쓸 때.
+    // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다)
+    if let Some(y) = grid.pin_line(tab.scroll) {
+        gfx.fill(R::new(dl.l + SP_S, y, dl.r - LIST_R_INSET, y + 1.0), t.border);
+    }
+    gfx.unclip();
+    gfx.clip(g.list);
     // 이름 상자 테두리 (글자는 입력 상자가 그린다): 넓어진 상자가 이웃 칸·열을 덮도록 맨 나중에
     if let Some(er) = s.rename_box {
-        gfx.fill_round(er, R_ROW, t.pane);
-        gfx.stroke_round(er.inset(0.75, 0.75), R_ROW, t.accent, 1.5);
+        edit_frame(gfx, &t, er);
     }
     gfx.unclip();
 
@@ -571,7 +625,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let k = if p_hover == PaneHover::NetFix { 0.88 } else { 1.0 };
         gfx.fill_round(b, R_CTRL, Color { r: t.accent.r * k, g: t.accent.g * k, b: t.accent.b * k, a: 1.0 });
         let lw = gfx.measure(label, Font::Normal);
-        gfx.text(label, R::new(b.l + (b.w() - lw) / 2.0, b.t, b.r, b.b), Font::Normal, if t.dark { t.window } else { Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } });
+        gfx.text(label, R::new(b.l + (b.w() - lw) / 2.0, b.t, b.r, b.b), Font::Normal, if t.dark { t.window } else { Color::WHITE });
     }
     // 연결이 끊겨 기억한 목록을 보이는 중이면 흐리게
     if tab.offline {
@@ -625,35 +679,7 @@ mod tests {
     use super::*;
     use crate::listing::Kind;
     use crate::pane::{DEFAULT_COLS, LoadState, Sort};
-    use std::cell::RefCell;
-
-    /// 그린 글자와 둥근 사각형을 적어 두는 가짜 그림판 (글자 폭은 한 글자에 7)
-    #[derive(Default)]
-    struct Rec {
-        texts: RefCell<Vec<String>>,
-        /// 글자마다 받은 자리 (texts와 같은 순서)
-        text_rects: RefCell<Vec<R>>,
-        rounds: RefCell<Vec<(R, Color)>>,
-    }
-
-    impl Canvas for Rec {
-        fn fill(&self, _: R, _: Color) {}
-        fn fill_round(&self, r: R, _: f32, c: Color) {
-            self.rounds.borrow_mut().push((r, c));
-        }
-        fn stroke_round(&self, _: R, _: f32, _: Color, _: f32) {}
-        fn text(&self, s: &str, r: R, _: Font, _: Color) {
-            self.texts.borrow_mut().push(s.to_string());
-            self.text_rects.borrow_mut().push(r);
-        }
-        fn measure(&self, s: &str, _: Font) -> f32 {
-            s.chars().count() as f32 * 7.0
-        }
-        fn glyph(&self, _: u16, _: R, _: bool, _: Color) {}
-        fn glyph_font(&self, _: u16, _: R, _: Font, _: Color) {}
-        fn clip(&self, _: R) {}
-        fn unclip(&self) {}
-    }
+    use crate::ui::test_canvas::Rec;
 
     /// 유형 이름을 몇 번 물었는지 센다
     #[derive(Default)]
@@ -768,6 +794,32 @@ mod tests {
         assert_eq!(names.len(), visible);
         assert!(names.windows(2).all(|w| w[0] != w[1]));
         assert_eq!(art.type_names, visible);
+    }
+
+    /// 맨 위에 고정한 줄(#122)은 스크롤해도 같은 자리에 한 번만 그려지고, 다른 줄은 그 아래로 지나간다 (묶음 아래에 다 가려진 줄은 그리지 않는다)
+    #[test]
+    fn pinned_rows_are_drawn_in_place_while_scrolled() {
+        let mut p = tabs(200);
+        for e in &mut p[0].entries[..2] {
+            e.top = true;
+        }
+        let r = R::new(0.0, 0.0, 800.0, 400.0);
+        let draw = |p: &[Tab]| {
+            let mut g = Rec::default();
+            paint_pane_list(&mut g, &mut Art::default(), &Theme::LIGHT, &scene(p, r, Vec::new()));
+            g.texts.borrow().iter().cloned().zip(g.text_rects.borrow().iter().copied()).filter(|(s, _)| s.starts_with("파일")).collect::<Vec<(String, R)>>()
+        };
+        let at_rest = draw(&p);
+        let place = |rows: &[(String, R)], name: &str| rows.iter().filter(|(s, _)| s == name).map(|(_, r)| *r).collect::<Vec<R>>();
+        p[0].scroll = 300.0;
+        let scrolled = draw(&p);
+        for name in ["파일000.txt", "파일001.txt"] {
+            assert_eq!(place(&scrolled, name), place(&at_rest, name), "{name} stays where it was");
+        }
+        let band = place(&at_rest, "파일001.txt")[0].b;
+        let rest: Vec<&(String, R)> = scrolled.iter().filter(|(s, _)| s != "파일000.txt" && s != "파일001.txt").collect();
+        assert!(!rest.is_empty() && rest.iter().all(|(_, q)| q.b > band), "only rows that show below the band: {rest:?}");
+        assert!(scrolled.iter().filter(|(s, _)| s == "파일000.txt").count() == 1);
     }
 
     const GB: u64 = 1 << 30;
@@ -971,5 +1023,36 @@ mod tests {
         };
         assert_eq!(card(true), (t.pane.r, t.pane.g, t.pane.b));
         assert_ne!(card(false), card(true));
+    }
+
+    /// 칸이 여럿일 때 지금 칸에만 강조 색(공간 색)의 옅은 1px 테두리가 생긴다: 강조 색을 따르지만 강조 색보다 옅다.
+    /// 다른 칸과 하나뿐인 칸은 전과 같고, 끌어 놓을 칸은 강조 색 2px, 고대비는 2px에 포커스 색이다
+    #[test]
+    fn only_the_current_pane_gets_a_soft_accent_border() {
+        let p = tabs(0);
+        let r = R::new(0.0, 0.0, 800.0, 600.0);
+        let of = |t: &Theme, active: bool, multi: bool, dropping: bool| {
+            let mut s = scene(&p, r, Vec::new());
+            (s.active, s.multi, s.drop_on_pane) = (active, multi, dropping);
+            border(t, &s)
+        };
+        for base in [Theme::LIGHT, Theme::DARK] {
+            let plain = if base.dark { 1.0 } else { 0.0 };
+            let (w, c) = of(&base, true, true, false);
+            assert_eq!(w, 1.0);
+            assert_eq!(c, mix(base.pane, base.accent, ACTIVE_BORDER_MIX));
+            assert!(c != base.accent && c != base.pane_border && c != base.pane);
+            assert_eq!(of(&base, false, true, false), (plain, base.pane_border), "other panes");
+            assert_eq!(of(&base, true, false, false), (plain, base.pane_border), "a single pane");
+            assert_eq!(of(&base, true, true, true), (2.0, base.accent), "drop target");
+            // 공간 색을 바꾸면 테두리도 따라간다
+            let mut orange = base;
+            orange.accent = Color { r: 0.85, g: 0.45, b: 0.1, a: 1.0 };
+            assert_ne!(of(&orange, true, true, false).1, c);
+        }
+        let mut hc = Theme::DARK;
+        hc.high_contrast = true;
+        assert_eq!(of(&hc, true, true, false), (2.0, hc.focus));
+        assert_eq!(of(&hc, false, true, false), (2.0, hc.pane_border));
     }
 }

@@ -55,28 +55,39 @@ fn join(a: char, b: char) -> Option<char> {
     None
 }
 
+/// 맞춰 볼 꼴: 소문자로, 자모로 나뉜 한글은 합친 꼴로 (맥에서 온 이름과 친 글자를 같은 꼴로 맞춘다)
+pub fn fold(s: &str) -> String {
+    compose(&s.to_lowercase()).into_owned()
+}
+
+/// 완성된 한글 음절(U+AC00~U+D7A3)의 첫소리 번호 (ㄱ 0 … ㅎ 18)
+pub fn initial_index(syllable: u32) -> usize {
+    ((syllable - S_BASE) / (V_COUNT * T_COUNT)) as usize
+}
+
+/// 완성된 글자를 자모로 나눈다 (맥이 저장하는 꼴). 시험에서 나뉜 이름을 만들 때 쓴다
+#[cfg(test)]
+pub(crate) fn decompose(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        let u = c as u32;
+        if !(S_BASE..S_BASE + S_COUNT).contains(&u) {
+            out.push(c);
+            continue;
+        }
+        let i = u - S_BASE;
+        out.push(char::from_u32(L_BASE + i / (V_COUNT * T_COUNT)).unwrap());
+        out.push(char::from_u32(V_BASE + (i % (V_COUNT * T_COUNT)) / T_COUNT).unwrap());
+        if !i.is_multiple_of(T_COUNT) {
+            out.push(char::from_u32(T_BASE + i % T_COUNT).unwrap());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 완성된 글자를 자모로 나눈다 (맥이 저장하는 꼴). 시험에서 나뉜 이름을 만들 때 쓴다
-    fn split(s: &str) -> String {
-        let mut out = String::new();
-        for c in s.chars() {
-            let u = c as u32;
-            if !(S_BASE..S_BASE + S_COUNT).contains(&u) {
-                out.push(c);
-                continue;
-            }
-            let i = u - S_BASE;
-            out.push(char::from_u32(L_BASE + i / (V_COUNT * T_COUNT)).unwrap());
-            out.push(char::from_u32(V_BASE + (i % (V_COUNT * T_COUNT)) / T_COUNT).unwrap());
-            if !i.is_multiple_of(T_COUNT) {
-                out.push(char::from_u32(T_BASE + i % T_COUNT).unwrap());
-            }
-        }
-        out
-    }
 
     #[test]
     fn joins_split_syllables() {
@@ -85,7 +96,7 @@ mod tests {
         // 받침이 있는 글자: 한 = ᄒ ᅡ ᆫ, 글 = ᄀ ᅳ ᆯ
         assert_eq!(compose("\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"), "한글");
         for word in ["주간보고 2026.xlsx", "제주살이 여행 일정", "똠방각하", "ㄱ자 모양", "빈 폴더", "읽ㅎ"] {
-            assert_eq!(compose(&split(word)), word, "{word}");
+            assert_eq!(compose(&decompose(word)), word, "{word}");
         }
     }
 

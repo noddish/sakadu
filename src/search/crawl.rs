@@ -3,7 +3,7 @@
 //! (다른 디스크도 설정에서 더한 폴더면 그 폴더를 범위의 맨 위로 따로 훑는다).
 //! 폴더를 읽어도 iCloud에만 있는 파일을 내려받게 하지 않는다 (prepare_thread)
 
-use sakadu::nametree::{Item, Kind, classify};
+use crate::nametree::{Item, Kind, classify};
 use std::collections::HashSet;
 use std::ffi::c_int;
 
@@ -57,7 +57,7 @@ pub fn child_kind(rules: &Rules, dir: &str, name: &str, is_dir: bool, is_link: b
         kind = Kind::Dir;
     }
     if kind == Kind::Dir {
-        let path = sakadu::util::join(dir, name);
+        let path = crate::util::join(dir, name);
         if rules.mounts.contains(&path) && !rules.roots.contains(&path) {
             kind = Kind::Closed;
         }
@@ -71,7 +71,7 @@ fn failure(e: std::io::Error) -> Listed {
         std::io::ErrorKind::PermissionDenied => Listed::Denied,
         _ if e.raw_os_error() == Some(libc::EDEADLK) => Listed::NotLocal,
         _ => {
-            sakadu::diag::log(|| format!("search: a folder could not be read: {e}"));
+            crate::diag::log(|| format!("search: a folder could not be read: {e}"));
             Listed::Failed
         }
     }
@@ -79,7 +79,7 @@ fn failure(e: std::io::Error) -> Listed {
 
 /// 지금 붙어 있는 디스크의 자리들 ('/'는 빼고). 꺼진 네트워크 디스크를 기다리지 않는다 (MNT_NOWAIT)
 pub fn mount_points() -> HashSet<String> {
-    crate::volumes::mounts().into_iter().map(|m| m.on).filter(|p| p != "/").collect()
+    crate::disks::mounts().into_iter().map(|m| m.on).filter(|p| p != "/").collect()
 }
 
 /// 폴더를 읽는 줄의 준비: 낮은 우선순위(사용자가 하는 일을 늦추지 않게)로, iCloud에만 있는 항목을 내려받지 않게 한다

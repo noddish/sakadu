@@ -11,12 +11,9 @@ impl App {
         let _stage = crate::stall::stage("그리기");
         // 목록이 마우스 아래에서 밀리면(휠·키보드 스크롤, 새로 고침) 강조된 줄이 엉뚱한 곳에 남지 않게 지금 자리로 맞춘다
         if matches!(self.drag, Drag::None) && matches!(self.hover, Hit::Row(..)) {
-            let mut pt = POINT::default();
-            unsafe {
-                let _ = GetCursorPos(&mut pt);
-                let _ = ScreenToClient(self.hwnd, &mut pt);
-            }
-            let h = self.hit(pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
+            // 커서 위치를 읽지 못하면 (0, 0) 자리로 본다
+            let (x, y) = self.cursor_dip().unwrap_or_else(|| self.screen_dip(POINT::default()));
+            let h = self.hit(x, y);
             if h != self.hover {
                 self.hover = h;
             }
@@ -60,16 +57,16 @@ impl App {
         let hot_x = both || matches!(self.drag, Drag::SplitX) || self.hover == Hit::SplitX;
         let hot_y = both || matches!(self.drag, Drag::SplitY) || self.hover == Hit::SplitY;
         if let (Some(r), true) = (sx, hot_x) {
-            let cx = (r.l + r.r) / 2.0;
+            let cx = r.cx();
             self.gfx.fill_round(R::new(cx - 1.5, r.t + 8.0, cx + 1.5, r.b - 8.0), 1.5, t.focus);
         }
         if let (Some(r), true) = (sy, hot_y) {
-            let cy = (r.t + r.b) / 2.0;
+            let cy = r.cy();
             self.gfx.fill_round(R::new(r.l + 8.0, cy - 1.5, r.r - 8.0, cy + 1.5), 1.5, t.focus);
         }
         let hot_side = matches!(self.drag, Drag::SideW { .. }) || self.hover == Hit::SideResize;
         if let (Some(r), true) = (self.side_resize_rect(), hot_side) {
-            let cx = (r.l + r.r) / 2.0;
+            let cx = r.cx();
             self.gfx.fill_round(R::new(cx - 1.5, r.t + 8.0, cx + 1.5, r.b - 8.0), 1.5, t.focus);
         }
         // 끄는 탭 칩은 모든 칸과 패널 위에 떠서 따라온다
@@ -170,6 +167,10 @@ impl App {
         if self.cmd.is_some() {
             return None;
         }
+        // 앱 아이콘(설정 단추): 설정 창이 열려 있을 때도 같은 자리에 있다
+        if self.hover == Hit::SettingsButton {
+            return Some((self.settings_button(), (if self.settings.is_some() { "설정 닫기" } else { "설정" }).to_string()));
+        }
         // 설정 창: 줄의 설명
         if self.settings.is_some() {
             return self.settings_tip();
@@ -187,11 +188,13 @@ impl App {
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
             Hit::Side(s) => return self.side_tip(s),
             Hit::SearchButton => (self.search_button(), "검색".to_string()),
-            Hit::SettingsButton => (self.settings_button(), "설정".to_string()),
             // 레일의 공간 아이콘: 이름. 패널이 열려 있는 지금 공간에는 붙이지 않는다 (이름이 패널 머리에 보인다)
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
             Hit::Rail(i) => (self.rail().spaces.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone()),
             Hit::RailAdd => (self.rail().add, "새 작업 공간 (지금 화면으로)".to_string()),
+            // 드롭박스형의 접힌 단추: 지금 공간의 이름 (패널이 떠 있으면 머리에 보이니 붙이지 않는다)
+            Hit::WsCompact if self.side_panel() == Some(Panel::Main) => return None,
+            Hit::WsCompact => (self.drop_compact_rect()?, self.workspaces.current_name()?.to_string()),
             Hit::SidePin => (self.side_pin_rect()?, "접기".to_string()),
             Hit::PalClose => (self.pal_close_rect(), "검색 닫기".to_string()),
             // 검색 입력 칸: 찾는 방법 (전에는 빈 패널에 늘 적혀 있었다)
@@ -211,12 +214,14 @@ impl App {
         let pane = &self.panes[p];
         let tab = pane.tab();
         let e = tab.entry_at(vi)?;
-        let list = self.dlist(p, geom(self.pane_rect(p)?).list);
-        let cols = self.cols(p);
-        let nr = name_rect(list, pane.view, cols, vi, tab.scroll)?;
+        let raw = geom(self.pane_rect(p)?).list;
+        let cols = self.dcols(p, raw);
+        // 그리기와 같은 배치로 (분류 방법의 묶음 머리글만큼 밀린 자리)
+        let (_, grid) = self.grid(p)?;
+        let nr = name_rect_in(grid.cell, cols.name, grid.item(vi, tab.scroll))?;
         let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
-        let size_cell = if pane.view == ViewMode::Details { columns(list, cols).size.map(|c| size_text_rect(c, nr.t)) } else { None };
+        let size_cell = if pane.view == ViewMode::Details { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
         row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))
     }
 
@@ -224,12 +229,10 @@ impl App {
     pub(super) fn update_tip(&mut self) {
         // 말풍선이 떠 있던 채로 옆 단추로 옮기면 곧바로 보인다 (Windows 말풍선의 다시 보이기와 같다)
         let follow = std::mem::replace(&mut self.tip_shown, false);
-        unsafe {
-            if self.tip().is_some() {
-                SetTimer(Some(self.hwnd), TIMER_TIP, if follow { 100 } else { 600 }, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_TIP);
-            }
+        if self.tip().is_some() {
+            set_timer(self.hwnd, TIMER_TIP, if follow { 100 } else { 600 });
+        } else {
+            kill_timer(self.hwnd, TIMER_TIP);
         }
     }
 
@@ -246,21 +249,21 @@ impl App {
         // 세로 레일의 아이콘은 레일 안쪽 옆에(아래쪽 설정이 창 밖으로 나가지 않게), 가로 레일과 작업 줄 단추는 아래에.
         // 창 아래쪽 가까이(아래 레일, 시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
         let beside = match self.rail_side() {
-            side @ (RailSide::Left | RailSide::Right) if self.rail().rect.contains((b.l + b.r) / 2.0, (b.t + b.b) / 2.0) => Some(side),
+            side @ (RailSide::Left | RailSide::Right) if self.ws_view() == sakadu::ui::ws_switch::WsView::Rail && self.rail().rect.contains(b.cx(), b.cy()) => Some(side),
             _ => None,
         };
         let r = if let Some(side) = beside {
-            let cy = ((b.t + b.b) / 2.0).clamp(MARGIN + 14.0, (self.h - MARGIN - 14.0).max(MARGIN + 14.0));
+            let cy = (b.cy()).clamp(MARGIN + 14.0, (self.h - MARGIN - 14.0).max(MARGIN + 14.0));
             let l = if side == RailSide::Left { b.r + 8.0 } else { b.l - 8.0 - w };
             R::new(l, cy - 14.0, l + w, cy + 14.0)
         } else {
-            let l = ((b.l + b.r) / 2.0 - w / 2.0).clamp(MARGIN, (self.w - MARGIN - w).max(MARGIN));
+            let l = (b.cx() - w / 2.0).clamp(MARGIN, (self.w - MARGIN - w).max(MARGIN));
             if b.b + 36.0 > self.h - MARGIN { R::new(l, b.t - 36.0, l + w, b.t - 8.0) } else { R::new(l, b.b + 8.0, l + w, b.b + 36.0) }
         };
         let (bg, fg) = match () {
             _ if t.high_contrast => (t.pane, t.text),
             _ if t.dark => (Color { r: 0.24, g: 0.25, b: 0.27, a: 1.0 }, t.text),
-            _ => (t.text, Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }),
+            _ => (t.text, Color::WHITE),
         };
         let fade = anim_progress(self.tip_at, TIP_FADE_MS);
         let pushed = fade.is_some_and(|f| {
@@ -315,7 +318,12 @@ impl App {
         let marquee = match self.drag {
             Drag::Marquee { pane, x0, y0, x, y } if pane == p => {
                 let scroll = self.panes[p].tab().scroll;
-                let (x0, y0) = if self.grid(p).is_some_and(|(_, g)| g.horiz) { (x0 - scroll, y0) } else { (x0, y0 - scroll) };
+                // 시작점은 스크롤 0 기준이다: 지금 화면으로 (따라오는 고정 묶음 아래로 가려진 자리는 묶음의 아래 끝에)
+                let (x0, y0) = match self.grid(p) {
+                    Some((_, g)) if g.horiz => (x0 - scroll, y0),
+                    Some((_, g)) => (x0, g.scrolled_y(y0, scroll)),
+                    None => (x0, y0 - scroll),
+                };
                 Some(R::new(x0.min(x), y0.min(y), x0.max(x), y0.max(y)))
             }
             _ => None,
@@ -365,7 +373,7 @@ impl App {
             r,
             tabs: &pane.tabs,
             current: pane.active,
-            sort: pane.sort,
+            sort: pane.sort.header(),
             cols,
             view: pane.view,
             wide,
@@ -449,7 +457,7 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::View(q) if q == p => PaneHover::ViewPick,
         Hit::Crumb(q, i) if q == p => PaneHover::Crumb(i),
         Hit::CrumbEmpty(q) if q == p => PaneHover::CrumbEmpty,
-        Hit::Header(q, key) if q == p => PaneHover::Header(key),
+        Hit::Header(q, key) if q == p => PaneHover::Header(key.column()),
         Hit::Row(q, vi) if q == p => PaneHover::Row(vi),
         Hit::Thumb(q) | Hit::Track(q) if q == p => PaneHover::Scroll,
         Hit::HThumb(q) | Hit::HTrack(q) if q == p => PaneHover::HScroll,

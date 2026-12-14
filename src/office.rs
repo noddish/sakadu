@@ -3,7 +3,7 @@
 //! 엑셀 시트는 도우미가 쓰인 범위를 쪽 크기로 잘라 그린다 (그림·차트·도형은 빼고).
 //!
 //! 도우미는 한 번 띄우면 일이 없어도 IDLE 동안 살려 둔다: 처음 그릴 때 시스템 글꼴을 읽느라 1–2초가 걸리고,
-//! 그 뒤로는 쪽 하나가 수십 ms다. 도우미가 없으면(직접 빌드했거나 지웠으면) 쓰지 않고 미리 보기 처리기·셸 썸네일로 본다.
+//! 그 뒤로는 쪽 하나가 수십 ms다. 그 사이 DOC_IDLE 동안 문서 일이 없으면 읽어 둔 문서만 놓게 한다 (글꼴은 쥔 채로). 도우미가 없으면(직접 빌드했거나 지웠으면) 쓰지 않고 미리 보기 처리기·셸 썸네일로 본다.
 //! 도우미와는 표준 입출력으로 한 줄씩 주고받는다 (형식은 office/src/main.rs).
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,11 +25,14 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// 부른 쪽이 기다리는 상한 (앞 요청들 뒤에 줄 선 시간까지). 넘어도 도우미는 끝내지 않는다
 const WAIT_MAX: Duration = Duration::from_secs(60);
 /// 이만큼 일이 없으면 도우미를 끝낸다 (메모리를 돌려준다. 다시 띄우면 글꼴을 다시 읽는다)
-const IDLE: Duration = Duration::from_secs(300);
+const IDLE: Duration = Duration::from_secs(30 * 60);
+/// 이만큼 문서 일이 없으면 도우미가 읽어 둔 문서를 놓게 한다 (수백 MB일 수 있다. 글꼴은 쥐고 있어 다음 문서도 바로 그린다)
+const DOC_IDLE: Duration = Duration::from_secs(300);
 /// 이보다 큰 파일은 도우미에 맡기지 않는다 (읽는 데 오래 걸리고 메모리를 많이 쓴다)
 const SIZE_MAX: u64 = 100 << 20;
-/// 엑셀은 압축된 xlsx가 작아도 풀면 크다 (12MB를 읽는 데 6초쯤): 이보다 크면 미리 보기 처리기로
-const SHEET_SIZE_MAX: u64 = 10 << 20;
+/// 엑셀은 압축된 xlsx가 작아도 풀면 크다. 도우미가 큰 시트의 앞부분만 읽어(office/src/trim.rs) 숫자 위주 27MB는 0.3초지만,
+/// 글자 위주면 공유 문자열을 다 읽느라 29MB에 3초 남짓이다: 이보다 크면 미리 보기 처리기로
+const SHEET_SIZE_MAX: u64 = 20 << 20;
 /// 받는 그림의 긴 변 상한 (도우미와 같다)
 const MAX_PX: u32 = 8192;
 
@@ -166,20 +169,61 @@ fn kill_running() {
     }
 }
 
-/// 도우미를 띄우고 일을 차례로 넘긴다. IDLE 동안 일이 없으면 도우미를 끝낸다
+/// 쉬는 도우미에 다음으로 할 일과 그때까지 남은 시간: 문서를 아직 쥐고 있으면 마지막 문서 일에서 DOC_IDLE 뒤에 놓게 하고,
+/// 놓은 뒤에는 마지막 일(미리 띄우기 포함)에서 IDLE 뒤에 끝낸다
+fn idle_step(holds_doc: bool, since_doc: Duration, since_any: Duration) -> (Idle, Duration) {
+    if holds_doc { (Idle::DropDoc, DOC_IDLE.saturating_sub(since_doc)) } else { (Idle::End, IDLE.saturating_sub(since_any)) }
+}
+
+#[derive(Debug, PartialEq)]
+enum Idle {
+    DropDoc,
+    End,
+}
+
+/// 도우미를 띄우고 일을 차례로 넘긴다. DOC_IDLE 동안 문서 일이 없으면 읽어 둔 문서를 놓게 하고, IDLE 동안 일이 없으면 도우미를 끝낸다
 fn host_thread(rx: Receiver<Job>, watch: Sender<Option<std::time::Instant>>) {
     let mut host: Option<Host> = None;
+    // 도우미가 문서를 쥐고 있을 수 있다 (마지막 문서 일 뒤로 놓으라고 하지 않았다)
+    let mut holds_doc = false;
+    let (mut last_doc, mut last_any) = (std::time::Instant::now(), std::time::Instant::now());
     loop {
-        let job = match rx.recv_timeout(IDLE) {
+        let received = if host.is_some() {
+            let (step, wait) = idle_step(holds_doc, last_doc.elapsed(), last_any.elapsed());
+            rx.recv_timeout(wait).map_err(|e| (e, step))
+        } else {
+            // 도우미가 없으면 받기만 기다린다 (깨어나지 않는다)
+            rx.recv().map_err(|_| (RecvTimeoutError::Disconnected, Idle::End))
+        };
+        let job = match received {
             Ok(job) => job,
-            Err(RecvTimeoutError::Timeout) => {
+            Err((RecvTimeoutError::Timeout, Idle::DropDoc)) => {
+                holds_doc = false;
+                let _ = watch.send(Some(std::time::Instant::now()));
+                let ok = host.as_mut().is_some_and(|h| h.exchange("drop").is_ok());
+                let _ = watch.send(None);
+                crate::diag::log(|| format!("office: helper asked to let its document go ({})", if ok { "ok" } else { "gone" }));
+                if !ok {
+                    host = None;
+                }
+                continue;
+            }
+            Err((RecvTimeoutError::Timeout, Idle::End)) => {
+                crate::diag::log(|| "office: helper idle, ending it".to_string());
                 host = None;
                 continue;
             }
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err((RecvTimeoutError::Disconnected, _)) => return,
         };
         if host.is_none() {
             host = Host::start();
+            last_doc = std::time::Instant::now();
+        }
+        last_any = std::time::Instant::now();
+        // 미리 띄우기는 문서 일이 아니다: 문서를 놓을 때를 미루지 않는다
+        let doc_job = !matches!(job, Job::Warm);
+        if doc_job {
+            holds_doc = true;
         }
         let Some(h) = host.as_mut() else {
             // 띄우지 못했다: 기다리는 쪽에는 실패로 (보낸 쪽이 버려져 끊긴다)
@@ -206,9 +250,13 @@ fn host_thread(rx: Receiver<Job>, watch: Sender<Option<std::time::Instant>>) {
             }
         };
         let _ = watch.send(None);
+        if doc_job {
+            last_doc = std::time::Instant::now();
+        }
         // 주고받기가 끊겼으면(도우미가 죽었거나 끝냈다) 다음 일에 새로 띄운다
         if !ok {
             host = None;
+            holds_doc = false;
         }
     }
 }
@@ -329,6 +377,17 @@ mod tests {
         assert!(parse_info("ok\t800 600\tsomething-new").is_some_and(|i| !i.drawings));
         assert!(parse_info("err\tbad").is_none());
         assert!(parse_info("ok\t").is_none());
+    }
+
+    #[test]
+    fn idle_helper_lets_the_document_go_first_then_ends() {
+        let s = Duration::from_secs;
+        // 문서를 쥐고 있으면 마지막 문서 일에서 DOC_IDLE 뒤에 놓는다 (그 사이의 미리 띄우기는 미루지 않는다)
+        assert_eq!(idle_step(true, s(100), s(0)), (Idle::DropDoc, DOC_IDLE - s(100)));
+        assert_eq!(idle_step(true, DOC_IDLE + s(5), s(0)), (Idle::DropDoc, Duration::ZERO));
+        // 놓은 뒤에는 마지막 일에서 IDLE 뒤에 끝낸다
+        assert_eq!(idle_step(false, s(9999), DOC_IDLE), (Idle::End, IDLE - DOC_IDLE));
+        assert_eq!(idle_step(false, s(9999), IDLE + s(1)), (Idle::End, Duration::ZERO));
     }
 
     #[test]

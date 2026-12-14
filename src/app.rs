@@ -5,18 +5,20 @@
 
 use crate::gfx::{Font, Gfx, R};
 pub(crate) use sakadu::ui::glyph::*;
+pub(crate) use sakadu::group::GroupKey;
+pub(crate) use sakadu::ui::sections::Sectioned;
 pub(crate) use sakadu::ui::*;
 pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, ToolbarSpec, can_go_up, paint_toolbar, search_field_parts, toolbar_geom, toolbar_need};
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time, list_dir};
 use crate::pane::*;
 use crate::shell::{self, FileOp, key_down, list_computer};
-use crate::theme::{Color, FOCUS_W, R_CTRL, R_ROW, Theme, alpha, colorref};
+use crate::theme::{Color, R_CTRL, R_ROW, Theme, alpha, colorref};
 use crate::{WM_APP_ICONS, WM_APP_LISTED, WM_APP_NOTIFY, WM_APP_SEARCH, session, util, with_app};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
@@ -47,6 +49,8 @@ mod side_flow;
 mod strip_drag;
 mod start;
 mod workspace_ui;
+mod ws_rail;
+mod ws_drop;
 mod commands;
 mod layout;
 mod load;
@@ -86,6 +90,17 @@ pub const QUIT_OK: isize = 1;
 pub const QUIT_BUSY: isize = 2;
 const ID_OPEN_TAB: u32 = shell::MENU_CUSTOM;
 const ID_ADD_FAV: u32 = shell::MENU_CUSTOM + 1;
+/// 항목 메뉴의 '맨 위에 고정' / '맨 위 고정 풀기'
+const ID_TOP_ON: u32 = shell::MENU_CUSTOM + 2;
+const ID_TOP_OFF: u32 = shell::MENU_CUSTOM + 3;
+/// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
+const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
+const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
+const ID_SORT_ASC: u32 = shell::MENU_CUSTOM + 0x20;
+const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
+/// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
+const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
+const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -134,7 +149,7 @@ enum Hit {
     ViewMenuPanel,
     /// 창 조절 버튼 (최소화·최대화·닫기). 비클라이언트 메시지로만 정해진다
     Caption(caption::CaptionButton),
-    Header(usize, SortKey),
+    Header(usize, OrderKey),
     HeaderResize(usize, usize),
     Row(usize, usize),
     ListEmpty(usize),
@@ -164,6 +179,10 @@ enum Hit {
     Rail(usize),
     /// 레일의 새 공간(+)
     RailAdd,
+    /// 드롭박스형: 패널 머리의 작업 공간 단추 (누르면 작업 공간 메뉴)
+    WsSwitch,
+    /// 드롭박스형: 사이드바를 접었을 때 도구 막대 왼쪽에 남는 지금 공간 단추 (누르면 패널을 여닫는다)
+    WsCompact,
     /// 패널 머리의 핀 (고정·풀기)
     SidePin,
     /// 패널 안의 빈 곳 (떠 있는 패널 아래 칸을 누르지 않게)
@@ -312,15 +331,16 @@ pub enum Deferred {
     Close,
     Open { pane: usize, paths: Vec<String>, dir: Option<String> },
     Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT },
-    PrepareMenu { paths: Vec<String>, dir: Option<String> },
+    PrepareMenu { pane: usize, paths: Vec<String>, dir: Option<String> },
     FavMenu { row: crate::favorites::Row, pt: POINT },
-    FavSortMenu { pt: POINT },
     /// 사이드바의 내 PC 줄 메뉴
     SideMenu { side: Side, pt: POINT },
     /// 사이드바에서 이 공간에 고정한 줄의 메뉴
     PinMenu { index: usize, pt: POINT },
     /// 레일의 작업 공간 아이콘 메뉴 (바꾸기·이름·색·지우기)
     RailMenu { index: usize, pt: POINT },
+    /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
+    WsDropMenu { pt: POINT },
     DragOut(Vec<String>),
     /// pane: 복사·잘라내기 결과를 알릴 칸
     Verb { paths: Vec<String>, verb: &'static str, pane: usize },
@@ -574,14 +594,14 @@ pub struct App {
     tip_at: Option<std::time::Instant>,
     toast_at: Option<std::time::Instant>,
     view_menu_at: Option<std::time::Instant>,
-    /// 패널 머리의 작은 단추를 마지막으로 그렸는지. 그려지지 않은 단추는 누르지 않는다 (터치로 탭하면 보이기 전에 눌리므로)
-    side_minis_shown: bool,
     /// 단추 말풍선이 떠 있는지
     tip_shown: bool,
     /// 설정 창 (열려 있으면 창 전체를 덮는다)
     settings: Option<settings_ui::Settings>,
     /// Ctrl+F 검색에 넣은 폴더(공유폴더 등 디스크 인덱스 밖)
     folders: crate::folders::Folders,
+    /// 폴더별 '맨 위에 고정' (folder-tops.txt). 작업 공간과 상관없이 폴더에 붙는다
+    tops: sakadu::tops::Tops,
     /// 검색 패널을 열 때 보이는 칸에 열려 있던, 아직 검색에 넣지 않은 공유폴더·USB 폴더 (결과가 없으면 넣기 버튼)
     pal_outside: Option<String>,
 }
@@ -614,12 +634,59 @@ fn hiword(v: usize) -> u16 {
     ((v >> 16) & 0xFFFF) as u16
 }
 
+/// 창에 타이머를 건다 (같은 id가 이미 있으면 새 간격으로 다시 건다)
+fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+    unsafe { SetTimer(Some(hwnd), id, ms, None) };
+}
+
+/// 창의 타이머를 끈다 (걸려 있지 않으면 아무 일도 없다)
+fn kill_timer(hwnd: HWND, id: usize) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+}
+
+/// 예·아니요로 묻는 확인 창. 예를 누르면 true
+fn ask_yes(hwnd: HWND, text: &str) -> bool {
+    (unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Sakadu"), MB_YESNO | MB_ICONQUESTION) }) == IDYES
+}
+
 fn edit_text(h: HWND) -> String {
     unsafe {
         let len = GetWindowTextLengthW(h).max(0) as usize;
         let mut buf = vec![0u16; len + 1];
         let n = GetWindowTextW(h, &mut buf).max(0) as usize;
         String::from_utf16_lossy(&buf[..n])
+    }
+}
+
+/// 입력 상자의 글자를 바꾼다
+fn set_edit_text(h: HWND, text: &str) {
+    unsafe {
+        let _ = SetWindowTextW(h, &HSTRING::from(text));
+    }
+}
+
+/// 입력 상자에서 글자 범위를 고른다 (to가 -1이면 끝까지, from과 같으면 캐럿만 둔다)
+fn set_edit_sel(h: HWND, from: usize, to: isize) {
+    unsafe {
+        SendMessageW(h, EM_SETSEL, Some(WPARAM(from)), Some(LPARAM(to)));
+    }
+}
+
+/// 입력 상자가 비어 있을 때 흐리게 보이는 안내 글 (초점이 있어도 보인다)
+fn set_cue(h: HWND, cue: &str) {
+    let cue = HSTRING::from(cue);
+    unsafe {
+        SendMessageW(h, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
+    }
+}
+
+/// 입력 상자에서 고른 부분을 s로 바꾼다 (되돌리기로 취소할 수 있게)
+fn replace_sel(h: HWND, s: &str) {
+    let s = HSTRING::from(s);
+    unsafe {
+        SendMessageW(h, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(s.as_ptr() as isize)));
     }
 }
 
@@ -690,11 +757,9 @@ pub struct Probed {
 }
 
 fn spawn_probe(hwnd: HWND, id: u64, seq: u64, pane: usize, text: String, then: ProbeThen) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, crate::WM_APP_PROBED, true, move || {
         let result = resolve_input(&text);
-        post(owner.get(), crate::WM_APP_PROBED, Box::new(Probed { id, seq, pane, then, shown: text, result }));
+        Some(Probed { id, seq, pane, then, shown: text, result })
     });
 }
 
@@ -754,13 +819,6 @@ fn anim_progress(at: Option<std::time::Instant>, ms: f32) -> Option<f32> {
 fn default_locations() -> [Location; 4] {
     let known = |id| shell::known_folder(id).map(Location::Dir).unwrap_or(Location::Computer);
     [known(&FOLDERID_Profile), Location::Computer, known(&FOLDERID_Downloads), known(&FOLDERID_Documents)]
-}
-
-fn post<T>(hwnd: HWND, msg: u32, payload: Box<T>) {
-    let raw = Box::into_raw(payload);
-    if unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
-        drop(unsafe { Box::from_raw(raw) });
-    }
 }
 
 /// 파일마다 아이콘이 다른 형식. 나머지는 확장자별 아이콘을 쓴다
@@ -850,10 +908,10 @@ fn spawn_listing(hwnd: HWND, tab: u64, generation: u64, loc: Location) {
             _ => false,
         };
         let archive = archive.is_some();
-        post(owner.get(), WM_APP_LISTED, Box::new(Listed { tab, generation, result, gone, net, archive }));
+        shell::post_box(owner.get(), WM_APP_LISTED, Box::new(Listed { tab, generation, result, gone, net, archive }));
         if !special.is_empty() {
             let icons = special.into_iter().map(|(i, p)| (i, shell::icon_for_path(&p))).collect();
-            post(owner.get(), WM_APP_ICONS, Box::new(IconsReady { tab, generation, icons }));
+            shell::post_box(owner.get(), WM_APP_ICONS, Box::new(IconsReady { tab, generation, icons }));
         }
     });
 }
@@ -924,7 +982,7 @@ impl App {
                 next_id += 1;
             }
             let active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
-            let sort = ps.map(|p| Sort { key: SortKey::from_u8(p.sort_key), desc: p.sort_desc }).unwrap_or_default();
+            let sort = ps.map(|p| Arrange::from_code(p.sort_key, p.sort_desc)).unwrap_or_default();
             let cols = ps.map(|p| p.cols.map(|c| c.clamp(60.0, 400.0))).unwrap_or(DEFAULT_COLS);
             let view = ps.map(|p| ViewMode::from_code(p.view)).unwrap_or_default();
             panes.push(Pane { tabs, active, sort, cols, view });
@@ -942,23 +1000,7 @@ impl App {
         let (filter_edit, rename_edit, addr_edit, search_edit) =
             unsafe { (create_edit(hwnd, ID_FILTER), create_edit(hwnd, ID_RENAME), create_edit(hwnd, ID_ADDR), create_edit(hwnd, ID_SEARCH)) };
         let cmd_edit = unsafe { create_edit(hwnd, ID_CMD) };
-        let preview_host = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                0,
-                0,
-                0,
-                0,
-                Some(hwnd),
-                None,
-                None,
-                None,
-            )
-            .unwrap_or_default()
-        };
+        let preview_host = sakadu::win::create_host(hwnd);
         // 강조 색은 지금 작업 공간의 색을 따른다 (정하지 않았으면 설정의 강조 색)
         let workspaces = crate::workspaces::load();
         let accent = workspaces.current().map(|w| w.color.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| look.accent.clone());
@@ -1072,7 +1114,6 @@ impl App {
             tip_at: None,
             toast_at: None,
             view_menu_at: None,
-            side_minis_shown: false,
             ws_restore: false,
             ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),
@@ -1086,16 +1127,12 @@ impl App {
             tip_shown: false,
             settings: None,
             folders: crate::folders::Folders::start(),
+            tops: sakadu::tops::Tops::load(),
             pal_outside: None,
         };
-        unsafe {
-            let cue = HSTRING::from("이 폴더에서 찾기");
-            SendMessageW(filter_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-            let cue = HSTRING::from("파일·폴더 이름");
-            SendMessageW(search_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-            let cue = HSTRING::from("폴더·탭·명령 이름");
-            SendMessageW(cmd_edit, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue.as_ptr() as isize)));
-        }
+        set_cue(filter_edit, "이 폴더에서 찾기");
+        set_cue(search_edit, "파일·폴더 이름");
+        set_cue(cmd_edit, "폴더·탭·명령 이름");
         app.apply_edit_font();
         app.apply_window_theme();
         app.load_ws_icons();
@@ -1114,9 +1151,7 @@ impl App {
     pub fn init(&mut self) {
         self.restore_workspace_if_needed();
         self.ensure_workspace();
-        unsafe {
-            SetTimer(Some(self.hwnd), TIMER_DATES, 60_000, None);
-        }
+        set_timer(self.hwnd, TIMER_DATES, 60_000);
         unsafe {
             let _ = SHAutoComplete(self.addr_edit, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON | SHACF_AUTOAPPEND_FORCE_OFF);
             let target: IDropTarget = crate::droptarget::DropTarget::new(self.hwnd).into();
@@ -1244,6 +1279,35 @@ impl App {
         let x = loword(lp.0 as usize) as i16 as f32;
         let y = hiword(lp.0 as usize) as i16 as f32;
         (x / self.scale(), y / self.scale())
+    }
+
+    /// 화면 좌표(픽셀)를 창 안 논리 좌표(DIP)로
+    fn screen_dip(&self, mut pt: POINT) -> (f32, f32) {
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        (pt.x as f32 / self.scale(), pt.y as f32 / self.scale())
+    }
+
+    /// lParam에 담긴 화면 좌표(휠 메시지 등)를 DIP로
+    fn screen_dip_lp(&self, lp: LPARAM) -> (f32, f32) {
+        self.screen_dip(sakadu::win::point_of(lp))
+    }
+
+    /// 마우스 커서 자리의 DIP. 커서 위치를 읽지 못하면 None
+    fn cursor_dip(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok()?;
+        Some(self.screen_dip(pt))
+    }
+
+    /// 커서가 이 창 위에 있을 때만 그 자리의 DIP (겹친 다른 창 위면 None: 그 아래 좌표를 우리 것으로 착각하지 않게)
+    fn cursor_dip_over_me(&self) -> Option<(f32, f32)> {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() || unsafe { WindowFromPoint(pt) } != self.hwnd {
+            return None;
+        }
+        Some(self.screen_dip(pt))
     }
 
     fn to_screen(&self, x: f32, y: f32) -> POINT {

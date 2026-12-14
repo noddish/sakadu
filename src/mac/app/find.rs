@@ -1,19 +1,17 @@
 //! 검색 화면 (⌘F, 도구 막대의 돋보기): 도구 막대에서 입력 칸이 늘어나고, 결과는 사이드바 자리에 보인다 (Windows 검색과 같은 자리).
-//! 찾는 것은 자체 색인(search.rs)이 한다. 처음에는 꺼져 있다: 켜면 홈 폴더와 응용 프로그램 폴더의 이름을 훑어 이 맥의 메모리에만 둔다.
+//! 찾는 것은 자체 색인(공용 코드 sakadu::search)이 한다. 처음에는 꺼져 있다: 켜면 홈 폴더와 응용 프로그램 폴더의 이름을 훑어 이 맥의 메모리에만 둔다.
 //! 입력할 때마다 뒷줄에서 찾고(창 쪽이 take_find_asks로 가져가 돌린다) 결과를 on_found로 받는다. 훑는 동안과 디스크가 바뀐 뒤에는
 //! 색인이 알려 줄 때(index_changed) 같은 검색어로 다시 찾는다.
 //! 결과를 둔 채 칸에서 일할 수 있다: 칸을 누르면 키보드만 칸으로 가고 결과는 남는다. Esc나 닫기 단추로 닫는다
 
 use super::*;
-use crate::search::{self, Finder, Found, Options, Search, Setting, Status};
+use sakadu::search::{self, Finder, Found, Options, Search, Setting, Status};
 use sakadu::query;
 use sakadu::ui::toolbar::search_field_parts;
 use std::time::Duration;
 
 /// 결과 수 (Windows와 같다)
 pub const FIND_LIMIT: usize = 200;
-/// 네트워크 디스크 위의 더한 폴더를 다시 훑는 간격 (Windows의 RESCAN_UNWATCHED처럼)
-const RESCAN_EVERY: Duration = Duration::from_secs(30 * 60);
 /// 늘어난 입력 칸의 폭 (창이 좁으면 공통 도구 막대가 줄인다)
 pub(super) const FIELD_W: f32 = 240.0;
 /// 범위 고르기 판, 결과 한 줄, 아래 한 줄의 높이
@@ -454,16 +452,7 @@ impl App {
     /// 더한 폴더가 네트워크 디스크 위에 있으면 30분마다 다시 훑는다 (맥이 바뀐 것을 알려 주지 않는다)
     fn index_options(&self) -> Options {
         let home = std::env::var("HOME").map(|h| util::normalize(&h)).unwrap_or_else(|_| self.home.clone());
-        let (mut roots, protected) = match &self.find.roots {
-            Some(r) => (r.clone(), Vec::new()),
-            None => search::default_scope(&home, self.find.setting.icloud),
-        };
-        for f in &self.find.setting.folders {
-            if !roots.contains(f) {
-                roots.push(f.clone());
-            }
-        }
-        Options { roots, home, protected, threads: 3, packages_are_files: true, max_entries: usize::MAX, watch: true, rescan_every: Some(RESCAN_EVERY) }
+        search::app_options(&home, &self.find.setting, self.find.roots.clone())
     }
 
     /// 색인을 시작해 달라는 요청 (창 쪽이 가져가 시작하고 set_index로 넘긴다)
@@ -1218,7 +1207,7 @@ mod tests {
         assert!(a.find.start.is_none(), "nothing is read while search is off");
         a.set_find_on(true);
         let opts = a.find.start.as_ref().expect("an index is asked for");
-        assert_eq!((opts.roots.clone(), opts.rescan_every), (vec![home.clone(), extra_path.clone()], Some(RESCAN_EVERY)));
+        assert_eq!((opts.roots.clone(), opts.rescan_every), (vec![home.clone(), extra_path.clone()], Some(search::RESCAN_EVERY)));
         a.settle();
         a.open_find();
         a.find_typed("가족 여행");

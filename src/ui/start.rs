@@ -3,10 +3,10 @@
 //! 아이콘은 각 앱이 그린다 (StartArt). 최근 위치 목록(세션의 recent)을 고치는 규칙도 여기 있다 (명령 메뉴도 이 목록을 쓴다).
 //! 자리는 start_layout 한 곳에서 정해 그리기·누르기·키보드·스크롤이 같이 쓴다
 
-use super::{Canvas, PaneGeom, hover_fill, scroll_metrics, seg_track};
+use super::{Canvas, PaneGeom, focus_ring, hover_fill, scroll_metrics, seg_track};
 use crate::draw::{Color, Font, R};
 use crate::favorites::{Favorite, Favorites};
-use crate::palette::{FOCUS_W, R_CTRL, R_ROW, Theme, alpha};
+use crate::palette::{R_CTRL, R_ROW, Theme, alpha};
 use crate::pane::Location;
 use crate::util;
 
@@ -160,8 +160,8 @@ pub fn neighbor(rects: &[R], from: usize, nav: Nav) -> usize {
                 .map(|r| r.t)
                 .reduce(|a, b| if down { a.min(b) } else { a.max(b) });
             let Some(row_t) = row_t else { return from };
-            let cx = (cur.l + cur.r) / 2.0;
-            let off = |r: &R| ((r.l + r.r) / 2.0 - cx).abs();
+            let cx = cur.cx();
+            let off = |r: &R| (r.cx() - cx).abs();
             rects
                 .iter()
                 .enumerate()
@@ -176,8 +176,8 @@ pub fn neighbor(rects: &[R], from: usize, nav: Nav) -> usize {
 /// area는 시작 화면 자리(start_area), scroll은 탭의 스크롤
 pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartView {
     // 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있어 양쪽을 합친 꼴로 맞춘다
-    let needle = crate::hangul::compose(&filter.to_lowercase()).into_owned();
-    let fits = |label: &str| needle.is_empty() || crate::hangul::compose(&label.to_lowercase()).contains(&needle);
+    let needle = crate::hangul::fold(filter);
+    let fits = |label: &str| needle.is_empty() || crate::hangul::fold(label).contains(&needle);
     let w = (area.w() - PAD * 2.0).clamp(0.0, MAX_W);
     let x0 = area.l + PAD;
     let top = area.t - scroll;
@@ -323,7 +323,7 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
             CARD_R
         };
         if focus == Some(i) {
-            g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), radius, t.focus, FOCUS_W);
+            focus_ring(g, t, r, radius);
         }
     }
     g.unclip();

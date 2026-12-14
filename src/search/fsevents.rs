@@ -4,8 +4,7 @@
 //! 알림을 놓쳤다는 표시(MUST_SCAN_SUB_DIRS 등)가 오면 그 아래를 모두 다시 읽어야 한다
 
 use dispatch2::{DispatchQueue, DispatchRetained};
-use objc2::rc::Retained;
-use objc2_foundation::{NSArray, NSString};
+use objc2_core_foundation::{CFArray, CFRetained, CFString};
 use std::ffi::{CStr, c_char, c_void};
 
 /// 바뀐 폴더 하나
@@ -69,14 +68,14 @@ pub struct Stream {
 impl Stream {
     /// paths 아래의 변화를 받기 시작한다. latency(초)만큼 모아서 알림 줄에서 deliver(바뀐 폴더들)를 부른다. 시작하지 못하면 None
     pub fn start(paths: &[String], latency: f64, deliver: impl Fn(Vec<Change>) + Send + 'static) -> Option<Stream> {
-        let list: Vec<Retained<NSString>> = paths.iter().map(|p| NSString::from_str(p)).collect();
-        let array = NSArray::from_retained_slice(&list);
+        let list: Vec<CFRetained<CFString>> = paths.iter().map(|p| CFString::from_str(p)).collect();
+        let array = CFArray::from_retained_objects(&list);
         let sink = Box::into_raw(Box::new(Sink { deliver: Box::new(deliver) }));
         let context = Context { version: 0, info: sink.cast(), retain: None, release: None, copy_description: None };
-        // SAFETY: NSArray<NSString>은 CFArray<CFString>과 같은 것이다 (toll-free bridged). 만든 쪽이 배열을 복사해 둔다
-        let raw = unsafe { FSEventStreamCreate(std::ptr::null(), on_events, &context, Retained::as_ptr(&array).cast(), SINCE_NOW, latency, CREATE_WATCH_ROOT) };
+        // SAFETY: 경로 배열(CFArray<CFString>)은 부르는 동안 살아 있고, 만든 쪽이 복사해 둔다
+        let raw = unsafe { FSEventStreamCreate(std::ptr::null(), on_events, &context, CFRetained::as_ptr(&array).as_ptr().cast_const().cast(), SINCE_NOW, latency, CREATE_WATCH_ROOT) };
         if raw.is_null() {
-            sakadu::diag::log(|| "search: FSEventStreamCreate failed".to_string());
+            crate::diag::log(|| "search: FSEventStreamCreate failed".to_string());
             // SAFETY: 위에서 만든 상자를 아직 아무도 쓰지 않는다
             drop(unsafe { Box::from_raw(sink) });
             return None;
@@ -88,7 +87,7 @@ impl Stream {
         // SAFETY: 만들고 줄을 정한 흐름이다
         stream.started = unsafe { FSEventStreamStart(raw) } != 0;
         if !stream.started {
-            sakadu::diag::log(|| "search: FSEventStreamStart failed".to_string());
+            crate::diag::log(|| "search: FSEventStreamStart failed".to_string());
             return None;
         }
         Some(stream)

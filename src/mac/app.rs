@@ -82,12 +82,9 @@ const PICS_MAX: usize = 6;
 /// 그림이 이보다 늦게 오면 카드에 '불러오는 중…'을 보인다 (곧 오면 글자가 깜빡이지 않게)
 pub const LOADING_NOTE_MS: u64 = 300;
 
-/// 압축 파일 안에서 바꾸는 일(이름 바꾸기, 새 폴더, 휴지통, 잘라내기, 붙여넣기·놓기)을 막을 때의 알림 (Windows와 같은 글)
-pub const READ_ONLY: &str = "압축 파일 안은 읽기만 해요 · 꺼내려면 복사해서 다른 폴더에 붙여넣으세요";
-/// 압축 파일 안의 항목을 열거나 복사·끌어 내려고 임시 폴더에 꺼내는 동안
-pub const EXTRACTING: &str = "압축 파일에서 꺼내는 중…";
-/// 압축 파일 안에서 훑어보기를 누르면 (디스크에 없는 파일이라 훑어보기 창이 보일 수 없다)
-const NO_LOOK: &str = "압축 파일 안은 훑어볼 수 없어요 · ⌘↓로 열면 꺼내서 열어요";
+/// 압축 파일 안에서 막을 때·꺼내는 동안·훑어보기를 누를 때의 알림 (공용 코드의 말을 그대로 쓴다)
+pub use sakadu::archive_mac::{EXTRACTING, READ_ONLY};
+use sakadu::archive_mac::NO_LOOK;
 
 /// 아이콘 보기의 썸네일을 읽는 픽셀 수의 단계: 그림 자리(pt)에 화면 배율을 곱한 값을 이 가운데 하나로 올려 읽는다
 /// (아이콘 크기나 화면 배율이 조금 다를 때마다 다시 읽지 않게). 가장 큰 단계는 레티나 화면의 아주 큰 아이콘(256pt)
@@ -514,9 +511,9 @@ impl Key {
     }
 }
 
-/// 맥에서 도는 동작 (단축키 표와 메뉴 막대, 설정의 단축키에 보인다). 사이드바 목록으로 이동은 맥에 아직 없다
+/// 맥에서 도는 동작 (단축키 표와 메뉴 막대, 설정의 단축키에 보인다). 사이드바 목록으로 이동·맨 위에 고정은 맥에 없다
 pub fn mac_runs(a: Action) -> bool {
-    !matches!(a, Action::Favorites)
+    !matches!(a, Action::Favorites | Action::PinTop)
 }
 
 /// 바꾸지 않는 기본 조작의 키 (App::key가 단축키 표 다음에 받는 것, 편집 메뉴의 실행 복귀). 단축키로 정하지 않는다:
@@ -5373,7 +5370,7 @@ impl App {
             Action::Refresh => self.refresh(p),
             // 설정 창에 단축키와 도움말이 있다
             Action::Settings | Action::Help => self.open_settings = true,
-            Action::Favorites => return false,
+            Action::Favorites | Action::PinTop => return false,
         }
         true
     }
@@ -5535,7 +5532,7 @@ impl App {
         let current = self.workspaces.current.unwrap_or(0);
         let saved_layout = |w: &Workspace| Layout::ALL[(w.state.layout as usize).min(4)];
         let spaces: Vec<RailSpace> =
-            self.workspaces.list.iter().enumerate().map(|(i, w)| RailSpace { color: self.space_color(w), layout: if i == current { self.layout } else { saved_layout(w) }, custom: false }).collect();
+            self.workspaces.list.iter().enumerate().map(|(i, w)| RailSpace { color: self.space_color(w), layout: if i == current { self.layout } else { saved_layout(w) }, custom: false, glyph: None }).collect();
         let hover = match self.hover {
             Hit::Space(i) => RailHover::Space(i),
             Hit::SpaceAdd => RailHover::Add,
