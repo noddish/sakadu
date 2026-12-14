@@ -208,17 +208,15 @@ impl App {
         // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다)
         let present: Option<HashSet<String>> = matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect());
         match self.tops.change(&dir, &names, on, present.as_ref()) {
-            Err(sakadu::tops::Refused::Full) => self.flash(p, format!("한 폴더에는 {}개까지 고정할 수 있어요", sakadu::tops::MAX_PER_FOLDER)),
+            Err(sakadu::tops::Refused::Full) => self.pin_note(p, sakadu::tops::full_note()),
             Ok(false) => {}
             Ok(true) => {
                 let saved = self.tops.save();
                 self.refresh_tops();
                 let n = names.len();
-                match (saved, on) {
-                    (Err(e), _) => self.flash(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
-                    (Ok(()), true) if n > 1 => self.flash(p, format!("{n}개를 맨 위에 고정했어요")),
-                    (Ok(()), true) => self.flash(p, "맨 위에 고정했어요"),
-                    (Ok(()), false) => self.flash(p, "맨 위 고정을 풀었어요"),
+                match saved {
+                    Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
+                    Ok(()) => self.pin_note(p, sakadu::tops::note(on, n)),
                 }
             }
         }
@@ -233,12 +231,19 @@ impl App {
             return self.flash(p, "펼친 폴더 안의 항목은 맨 위에 고정할 수 없어요");
         }
         if paths.is_empty() {
-            return self.flash(p, "고정할 파일이나 폴더가 없어요");
+            return self.pin_note(p, "고정할 파일이나 폴더가 없어요");
         }
         match self.top_state(p, &paths) {
             Some(all) => self.pin_top(p, &paths, !all),
-            None => self.flash(p, "여기서는 맨 위에 고정할 수 없어요"),
+            None => self.pin_note(p, "여기서는 맨 위에 고정할 수 없어요"),
         }
+    }
+
+    /// 맨 위 고정의 결과를 화면 알림으로 보이고 화면 읽기 프로그램에도 읽어 준다: 커서 줄이 그대로라 화면 읽기 프로그램은 바뀐 것을 모른다
+    fn pin_note(&mut self, p: usize, msg: impl Into<String>) {
+        let msg = msg.into();
+        a11y::say(&msg);
+        self.flash(p, msg);
     }
 
     /// 사카두가 옮기거나 이름을 바꾼 항목들 (원래 경로, 새 경로): 고정이 따라간다
