@@ -250,7 +250,7 @@ impl Tops {
 /// dir이 from(견줄 때 쓰는 꼴)과 같은 폴더거나 그 아래면, from 뒤에 남는 부분 ("" 또는 "\아래\폴더").
 /// 글자 수로 자르지 않고 구분자마다 견준다: 견주는 꼴은 대소문자·한글 자모를 바꿔 길이가 원래 경로와 다를 수 있다.
 /// 이름만 같은 글자로 시작하는 형제 폴더("보고"와 "보고서")는 구분자에서 맞지 않아 걸러진다
-fn rest_under<'a>(dir: &'a str, from_key: &str) -> Option<&'a str> {
+pub(crate) fn rest_under<'a>(dir: &'a str, from_key: &str) -> Option<&'a str> {
     let sep = util::sep_of(dir);
     let cuts = dir.char_indices().filter(|(_, c)| *c == sep).map(|(i, _)| i).chain(Some(dir.len()));
     cuts.filter(|&i| i > 0).find(|&i| dir_key(&dir[..i]) == from_key).map(|i| &dir[i..])
