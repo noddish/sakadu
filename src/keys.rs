@@ -40,6 +40,8 @@ pub enum Action {
     SmallIcons,
     List,
     Details,
+    /// 트리 보기 (#150)
+    Tree,
     Address,
     Rename,
     Refresh,
@@ -48,7 +50,7 @@ pub enum Action {
 }
 
 /// (동작, 저장 이름, 화면 이름, 기본 키)
-pub const ACTIONS: [(Action, &str, &str, &str); 28] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 29] = [
     (Action::Search, "search", "검색", "Ctrl+F"),
     (Action::Commands, "commands", "명령 메뉴", "Ctrl+K"),
     (Action::Favorites, "favorites", "사이드바 목록으로 이동", "Ctrl+B"),
@@ -73,6 +75,7 @@ pub const ACTIONS: [(Action, &str, &str, &str); 28] = [
     (Action::SmallIcons, "small-icons", "작은 아이콘 보기", "Ctrl+Shift+4"),
     (Action::List, "list", "목록 보기", "Ctrl+Shift+5"),
     (Action::Details, "details", "자세히 보기", "Ctrl+Shift+6"),
+    (Action::Tree, "tree", "트리 보기", "Ctrl+Shift+7"),
     (Action::Address, "address", "경로 입력", "Ctrl+L"),
     (Action::Rename, "rename", "이름 바꾸기", "F2"),
     (Action::Refresh, "refresh", "새로 고침", "F5"),
@@ -82,7 +85,7 @@ pub const ACTIONS: [(Action, &str, &str, &str); 28] = [
 
 /// 맥의 기본 키 (ACTIONS와 같은 순서). Finder 관례를 따른다: ⌘로 부르고, 이름 바꾸기는 Return.
 /// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정)
-pub const MAC_DEFAULTS: [&str; 28] = [
+pub const MAC_DEFAULTS: [&str; 29] = [
     "Cmd+F",
     "Cmd+K",
     "",
@@ -106,6 +109,8 @@ pub const MAC_DEFAULTS: [&str; 28] = [
     "Cmd+4",
     "Cmd+5",
     "Cmd+6",
+    // 트리 보기: 맥에는 아직 없다 (#150은 Windows)
+    "",
     "Cmd+L",
     "Return",
     "Cmd+R",

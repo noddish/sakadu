@@ -322,7 +322,7 @@ impl App {
                 return self.start_hit(p, x, y);
             }
             if g.header.contains(x, y) {
-                if pane.view != ViewMode::Details {
+                if !pane.view.has_columns() {
                     return match sort_chips(&self.gfx, g.header, pane.sort.key.column()).into_iter().find(|(_, _, r)| r.contains(x, y)) {
                         Some((key, _, _)) => Hit::Header(p, pane.sort.key_at(key)),
                         None => Hit::Pane(p),
@@ -362,6 +362,15 @@ impl App {
                     }
                 }
                 return match grid.at(x, y, tab.scroll, tab.view.len()) {
+                    // 트리 보기의 ▸: 누르기 쉽게 양옆으로 조금 넉넉히
+                    Some(vi)
+                        if tab.tree_rows.get(vi).is_some_and(|tr| {
+                            let chev = tree_chevron_rect(self.dcols(p, g.list).name, tr.depth, grid.item(vi, tab.scroll));
+                            tab.entry_at(vi).is_some_and(|e| e.kind == Kind::Dir) && x >= chev.l - 2.0 && x < chev.r + 1.0
+                        }) =>
+                    {
+                        Hit::TreeToggle(p, vi)
+                    }
                     Some(vi) => Hit::Row(p, vi),
                     None => Hit::ListEmpty(p),
                 };

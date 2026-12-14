@@ -223,6 +223,13 @@ pub fn sections(entries: &[Entry], view: &[u32], g: &Grouping) -> Vec<Section> {
     let mut prev: Option<&Entry> = None;
     for (vi, &i) in view.iter().enumerate() {
         let e = &entries[i as usize];
+        // 트리 보기의 펼친 하위 항목은 부모를 따라 부모의 묶음에 든다 (#150). 다음 맨 위 항목은 하위 항목이 아니라 앞의 맨 위 항목과 견준다
+        if e.depth > 0 {
+            if let Some(s) = out.last_mut() {
+                s.len += 1;
+            }
+            continue;
+        }
         let same = prev.is_some_and(|p| p.top == e.top && (e.top || g.cmp(p, e) == Ordering::Equal));
         match out.last_mut() {
             Some(s) if same => s.len += 1,

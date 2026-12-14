@@ -58,6 +58,8 @@ pub const WM_APP_MEDIA: u32 = WM_APP + 11;
 pub const WM_APP_REFOCUS: u32 = WM_APP + 12;
 /// 사이드바 폴더 트리의 하위 폴더를 뒤에서 읽었다 (app/side_tree.rs)
 pub const WM_APP_TREE: u32 = WM_APP + 13;
+/// 트리 보기에서 펼친 폴더의 하위 목록 (app::ChildListed)
+pub const WM_APP_CHILDREN: u32 = WM_APP + 14;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 패널 번호)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 

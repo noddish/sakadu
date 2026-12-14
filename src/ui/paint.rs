@@ -392,8 +392,8 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     gfx.fill(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.t + 1.0), t.border);
 
     // 열 머리글. 좁은 자세히 보기를 옆으로 넘길 때는 넓은 자리(dl)에 놓고 목록 폭으로 자른다
-    let dl = if s.view == ViewMode::Details { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
-    let cols = if s.view == ViewMode::Details { details_cols(g.list, s.cols, s.wide, tab.hscroll) } else { columns(g.list, s.cols) };
+    let dl = if s.view.has_columns() { details_list(g.list, s.cols, s.wide, tab.hscroll) } else { g.list };
+    let cols = if s.view.has_columns() { details_cols(g.list, s.cols, s.wide, tab.hscroll) } else { columns(g.list, s.cols) };
     let header = |gfx: &G, (l, rr): (f32, f32), label: &str, key: SortKey, right: bool| {
         let sorted = s.sort.key == key;
         let color = if sorted || p_hover == PaneHover::Header(key) { t.text } else { t.dim };
@@ -408,7 +408,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     // 만든 날짜로 늘어놓은 동안에는 날짜 자리(열 머리글·정렬 칩·날짜 칸)가 만든 날짜를 보인다
     let by_created = tab.arranged.key == OrderKey::Created;
     let date_label = if by_created { OrderKey::Created.label() } else { DATE_HEADER };
-    if s.view == ViewMode::Details {
+    if s.view.has_columns() {
         gfx.clip(R::new(g.list.l + SP_S, g.header.t, g.list.r - LIST_R_INSET, g.header.b));
         header(gfx, (cols.name.0 - SP_XS, cols.name.1), "이름", SortKey::Name, false);
         if let Some(c) = cols.modified {
@@ -547,9 +547,16 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         item_bg(gfx, row);
         // 고대비에서는 선택 바탕(Highlight) 위 글자를 모두 HighlightText로
         let dim = if e.selected && active && t.high_contrast { t.sel_text } else { t.dim };
-        art.icon(gfx, tab, e, R::new(cols.name.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, cols.name.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
+        // 트리 보기: 가지 선과 ▸, 그만큼 민 아이콘·이름
+        if let Some(&tr) = tab.tree_rows.get(vi) {
+            let kids = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
+            let mark = if e.selected && active { fg } else { t.dim };
+            paint_tree_marks(gfx, &t, cols.name, it, tr, (e.kind == Kind::Dir).then_some(kids), mark);
+        }
+        let ncol = tree_name_col(cols.name, tab, vi);
+        art.icon(gfx, tab, e, R::new(ncol.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, ncol.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
         let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
-        let nr = row_name_rect(cols.name, it);
+        let nr = row_name_rect(ncol, it);
         gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
         if e.top {
             draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
@@ -635,7 +642,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.fill_round(thumb, thumb.w().min(thumb.h()) / 2.0, if hot { t.dim } else { t.thumb });
     }
     // 자세히 보기를 옆으로 넘길 수 있으면 목록 아래 여백에 가로 막대
-    if s.view == ViewMode::Details
+    if s.view.has_columns()
         && let Some((_, thumb)) = hbar(g.list, s.cols, s.wide, tab.hscroll)
     {
         let hot = p_hover == PaneHover::HScroll;
@@ -662,6 +669,36 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
 }
 
 /// 칸 테두리 (맨 마지막에 그린다)
+/// 트리 보기 한 줄의 가지 선과 ▸ (#150). name은 밀기 전의 이름 열, it는 줄의 칸. folder: 폴더 줄이면 Some(바로 아래에 하위 줄이 있는지).
+/// 위 단계 세로 선(│), 이 줄로 오는 가지(├·└), 펼친 폴더의 ▸ 아래에서 하위 줄로 이어지는 선
+fn paint_tree_marks(gfx: &impl Canvas, t: &Theme, name: (f32, f32), it: R, tr: crate::pane::TreeRow, folder: Option<bool>, mark: Color) {
+    let (dir, kids) = (folder.is_some(), folder == Some(true));
+    let line = alpha(t.dim, 0.45);
+    let mid = (it.t + it.b) / 2.0;
+    let vline = |x: f32, t0: f32, t1: f32| gfx.fill(R::new(x - 0.5, t0, x + 0.5, t1), line);
+    let d = tr.depth as u32;
+    for j in 0..d.saturating_sub(1).min(32) {
+        if tr.rails & (1 << j) != 0 {
+            vline(tree_rail_x(name, j), it.t, it.b);
+        }
+    }
+    let chev = tree_chevron_rect(name, tr.depth, it);
+    if d > 0 {
+        let x = tree_rail_x(name, d - 1);
+        vline(x, it.t, if tr.last { mid + 0.5 } else { it.b });
+        // 가지는 폴더면 ▸ 앞까지, 파일이면 아이콘 앞까지
+        let to = if dir { chev.l + 2.0 } else { chev.r - 3.0 };
+        gfx.fill(R::new(x - 0.5, mid - 0.5, to, mid + 0.5), line);
+    }
+    if tr.open && kids {
+        vline(tree_rail_x(name, d), mid + 6.0, it.b);
+    }
+    if dir {
+        let glyph = if tr.open { G_CHEVRON_DOWN } else { G_CHEVRON };
+        gfx.glyph(glyph, R::new(chev.l, mid - ICON / 2.0, chev.r, mid + ICON / 2.0), true, mark);
+    }
+}
+
 pub fn paint_pane_border(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
     let (border_w, border_c) = border(t, s);
     if border_w > 0.0 {

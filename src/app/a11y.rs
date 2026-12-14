@@ -16,7 +16,7 @@ use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::*;
-use windows::core::{Error, HRESULT, IUnknown, IUnknownImpl, Interface, Result, implement};
+use windows::core::{BSTR, Error, HRESULT, IUnknown, IUnknownImpl, Interface, Result, implement};
 
 thread_local! {
     /// 화면 읽기 프로그램이 한 번이라도 물었는가. 그 전에는 알림도 보내지 않는다
@@ -27,6 +27,16 @@ thread_local! {
     static LAST: Cell<Option<Focus>> = const { Cell::new(None) };
     /// 마지막으로 본 칸마다의 고른 상태 (칸 순서). 메시지를 처리할 때마다 견준다 (sync)
     static SELS: RefCell<Vec<Sel>> = const { RefCell::new(Vec::new()) };
+    /// 다음 sync에 화면 읽기 프로그램이 읽을 말 (화면 알림과 같은 말. 맨 위에 고정했어요 …)
+    static SAY: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// 화면 읽기 프로그램에 말을 남긴다. App을 처리하는 도중에는 알리지 않고(알림을 받은 쪽이 되묻는다) 메시지 처리가 끝난 뒤 sync가 알린다.
+/// 화면 읽기 프로그램이 한 번도 묻지 않았으면 버린다
+pub(super) fn say(text: &str) {
+    if ON.get() {
+        SAY.replace(Some(text.to_string()));
+    }
 }
 
 /// 한 칸의 목록 상태를 가리키는 표: 어느 목록(tab·rev)의 몇 번째 줄 세우기(view)·몇 번째 고르기(sel)인가
@@ -59,6 +69,7 @@ pub fn sync(hwnd: HWND) {
     }
     // App이 처리 중이면(재진입) 다음 메시지 때 본다
     let Some((now, sels)) = with_app(|a| (a.a11y_focus(), a.a11y_sels())) else { return };
+    let said = SAY.take();
     let before = LAST.replace(now);
     let moved = now.and_then(|f| Some((f, what_changed(before, f)?)));
     // 고른 것이 바뀐 칸. 키보드가 옮겨 간 칸은 뺀다: 옮겨 간 줄을 읽을 때 고른 상태도 같이 읽는다
@@ -68,7 +79,7 @@ pub fn sync(hwnd: HWND) {
         (0..sels.len()).filter(|&p| Some(p) != moved_pane && selection_changed(old.get(p).copied(), sels[p])).collect();
     // 줄이 바뀐 칸 (다른 탭·다른 폴더·다시 읽기·정렬·필터)
     let rebuilt: Vec<usize> = (0..sels.len()).filter(|&p| structure_changed(old.get(p).copied(), sels[p])).collect();
-    if (moved.is_none() && picked.is_empty() && rebuilt.is_empty()) || !unsafe { UiaClientsAreListening() }.as_bool() {
+    if (moved.is_none() && picked.is_empty() && rebuilt.is_empty() && said.is_none()) || !unsafe { UiaClientsAreListening() }.as_bool() {
         return;
     }
     // 먼저 "이 목록의 줄을 다시 물어보라"고 알린다: 쥐고 있던 줄 요소는 이제 없는 요소다. 그 뒤에 새 키보드 자리를 알린다
@@ -88,6 +99,13 @@ pub fn sync(hwnd: HWND) {
     for pane in picked {
         let el: IRawElementProviderSimple = List { hwnd, pane }.into();
         let _ = unsafe { UiaRaiseAutomationEvent(&el, UIA_Selection_InvalidatedEventId) };
+    }
+    // 남긴 말은 키보드 자리를 알린 뒤에: 줄을 읽고 나서 "맨 위에 고정했어요". 같은 일의 앞선 말은 새 말이 밀어낸다
+    if let Some(text) = said {
+        let el = root(hwnd);
+        let _ = unsafe {
+            UiaRaiseNotificationEvent(&el, NotificationKind_ActionCompleted, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("sakadu.note"))
+        };
     }
 }
 
@@ -200,6 +218,13 @@ fn view_index(tab: &Tab, entry: u32, hint: usize) -> Option<usize> {
     tab.view.iter().position(|&i| i == entry)
 }
 
+/// 줄이 실제로 보이는 부분: 목록 자리 안. 스크롤해 지나가는 줄은 따라오는 고정 묶음(#122) 아래만 보인다
+fn seen_part(grid: &Sectioned, list: R, vi: usize, scroll: f32) -> R {
+    let it = grid.item(vi, scroll);
+    let room = if grid.is_frozen(vi) { list } else { grid.below_band(list) };
+    R::new(it.l.max(room.l), it.t.max(room.t), it.r.min(room.r), it.b.min(room.b))
+}
+
 /// 화면 읽기 프로그램에 알려 줄 줄의 지금 모습
 struct RowInfo {
     name: String,
@@ -207,6 +232,10 @@ struct RowInfo {
     count: usize,
     rect: UiaRect,
     offscreen: bool,
+    /// 맨 위에 고정한 항목인가 (#122). 상태(ItemStatus)로 "고정됨"을 알린다
+    top: bool,
+    /// 트리 보기의 단계 (보는 폴더의 항목이 1). 다른 보기는 None
+    level: Option<i32>,
 }
 
 impl App {
@@ -240,14 +269,14 @@ impl App {
 
     fn a11y_row(&self, k: RowKey, hint: usize) -> Option<RowInfo> {
         let (tab, vi) = self.a11y_find(k, hint)?;
-        let name = tab.entry_at(vi)?.name_string();
+        let entry = tab.entry_at(vi)?;
+        let (name, top) = (entry.name_string(), entry.top);
         let count = tab.view.len();
         let (list, grid) = self.grid(k.pane)?;
-        let it = grid.item(vi, tab.scroll);
-        // 목록 자리 안에 보이는 부분만
-        let seen = R::new(it.l.max(list.l), it.t.max(list.t), it.r.min(list.r), it.b.min(list.b));
+        let seen = seen_part(&grid, list, vi, tab.scroll);
         let offscreen = seen.r <= seen.l || seen.b <= seen.t;
-        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen })
+        let level = tab.tree_rows.get(vi).map(|r| r.depth as i32 + 1);
+        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, top, level })
     }
 
     fn a11y_list_name(&self, p: usize) -> Option<String> {
@@ -342,7 +371,7 @@ impl App {
         }
         let (dx, dy) = (pt.x as f32 / self.scale(), pt.y as f32 / self.scale());
         match self.hit(dx, dy) {
-            Hit::Row(p, vi) => Some((p, self.a11y_key(p, vi).map(|k| (k, vi)))),
+            Hit::Row(p, vi) | Hit::TreeToggle(p, vi) => Some((p, self.a11y_key(p, vi).map(|k| (k, vi)))),
             Hit::ListEmpty(p) => Some((p, None)),
             _ => None,
         }
@@ -600,6 +629,10 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             // 화면 읽기 프로그램이 "3/120"처럼 읽는다
             UIA_PositionInSetPropertyId => (self.info()?.vi as i32 + 1).into(),
             UIA_SizeOfSetPropertyId => (self.info()?.count as i32).into(),
+            // 맨 위에 고정한 항목: 이름은 그대로 두고 상태로 알린다 (분류 묶음 머리글과 같은 말)
+            UIA_ItemStatusPropertyId if self.info()?.top => sakadu::group::TOP_LABEL.into(),
+            // 트리 보기에서 펼친 하위 항목은 몇 단계 아래인지 (화면 읽기 프로그램이 "2단계"처럼 읽는다)
+            UIA_LevelPropertyId => self.info()?.level.map_or_else(VARIANT::default, VARIANT::from),
             _ => VARIANT::default(),
         })
     }
@@ -760,6 +793,35 @@ mod tests {
         t.filter = "c".into();
         t.rebuild_view(Sort::default(), false);
         assert_eq!(view_index(&t, entry_of_a, 0), None);
+    }
+
+    /// 고정한 줄(#122)은 스크롤해도 보이고, 그 띠 뒤로 지나간 줄은 화면 밖이다. 반쯤 가린 줄은 띠 아래 부분만
+    #[test]
+    fn rows_under_the_pinned_band_are_offscreen() {
+        let list = R::new(0.0, 0.0, 400.0, 300.0);
+        let grid = Grid::of(list, ViewMode::Details);
+        let s = Sectioned::with_pins(grid, &[], 2, 60, list);
+        let band = s.band(list).expect("two pinned rows follow").b;
+        let hidden = |r: R| r.r <= r.l || r.b <= r.t;
+        // 스크롤하지 않았을 때는 가리는 것이 없다
+        assert_eq!(seen_part(&s, list, 2, 0.0), s.item(2, 0.0));
+        let scroll = 200.0;
+        for vi in 0..2 {
+            assert_eq!(seen_part(&s, list, vi, scroll), s.item(vi, scroll), "a pinned row stays in view");
+        }
+        let mut cut = 0;
+        for vi in 2..60 {
+            let (it, seen) = (s.item(vi, scroll), seen_part(&s, list, vi, scroll));
+            if it.b <= band {
+                assert!(hidden(seen), "row {vi} passed under the band");
+            } else if it.t < band {
+                assert_eq!(seen.t, band, "row {vi} shows only below the band");
+                cut += 1;
+            } else if it.b <= list.b {
+                assert_eq!(seen, it);
+            }
+        }
+        assert!(cut <= 1);
     }
 
     /// 다시 읽기를 시작해도(generation) 예전 항목이 남아 있는 동안은 같은 줄이고, 새 목록을 끼우면 다른 줄이다

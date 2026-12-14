@@ -30,8 +30,8 @@ impl App {
             return;
         }
         let tab = self.panes[p].tab();
-        // 선택을 풀어 둔 상태에서는 커서 항목으로 대신하지 않는다
-        let paths = tab.marked_paths();
+        // 선택을 풀어 둔 상태에서는 커서 항목으로 대신하지 않는다. 함께 고른 폴더 안의 것(트리 보기)은 폴더째 간다
+        let paths = sakadu::pane::outermost(tab.marked_paths());
         if paths.is_empty() {
             self.flash(p, "지울 항목을 먼저 고르세요");
             return;
@@ -70,7 +70,7 @@ impl App {
         }
         let tab = self.panes[p].tab();
         // 고른 것이 없으면(커서만 남은 상태) 아무것도 올리지 않는다 (탐색기와 같음)
-        let paths = tab.marked_paths();
+        let paths = sakadu::pane::outermost(tab.marked_paths());
         if paths.is_empty() {
             self.flash(p, if cut { "잘라낼 항목을 먼저 고르세요" } else { "복사할 항목을 먼저 고르세요" });
             return;
@@ -208,17 +208,15 @@ impl App {
         // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다)
         let present: Option<HashSet<String>> = matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect());
         match self.tops.change(&dir, &names, on, present.as_ref()) {
-            Err(sakadu::tops::Refused::Full) => self.flash(p, format!("한 폴더에는 {}개까지 고정할 수 있어요", sakadu::tops::MAX_PER_FOLDER)),
+            Err(sakadu::tops::Refused::Full) => self.pin_note(p, sakadu::tops::full_note()),
             Ok(false) => {}
             Ok(true) => {
                 let saved = self.tops.save();
                 self.refresh_tops();
                 let n = names.len();
-                match (saved, on) {
-                    (Err(e), _) => self.flash(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
-                    (Ok(()), true) if n > 1 => self.flash(p, format!("{n}개를 맨 위에 고정했어요")),
-                    (Ok(()), true) => self.flash(p, "맨 위에 고정했어요"),
-                    (Ok(()), false) => self.flash(p, "맨 위 고정을 풀었어요"),
+                match saved {
+                    Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
+                    Ok(()) => self.pin_note(p, sakadu::tops::note(on, n)),
                 }
             }
         }
@@ -228,13 +226,24 @@ impl App {
     /// 단축키(Ctrl+P): 고른 항목(없으면 커서 항목)을 맨 위에 고정한다. 모두 고정돼 있으면 푼다 (우클릭 메뉴와 같은 규칙)
     pub(super) fn toggle_pin_top(&mut self, p: usize) {
         let paths = self.panes[p].tab().selected_paths();
+        // 트리 보기에서 펼친 하위 항목은 고정하지 않는다 (고정은 보는 폴더의 항목만: #150)
+        if self.panes[p].tab().picks_children() {
+            return self.flash(p, "펼친 폴더 안의 항목은 맨 위에 고정할 수 없어요");
+        }
         if paths.is_empty() {
-            return self.flash(p, "고정할 파일이나 폴더가 없어요");
+            return self.pin_note(p, "고정할 파일이나 폴더가 없어요");
         }
         match self.top_state(p, &paths) {
             Some(all) => self.pin_top(p, &paths, !all),
-            None => self.flash(p, "여기서는 맨 위에 고정할 수 없어요"),
+            None => self.pin_note(p, "여기서는 맨 위에 고정할 수 없어요"),
         }
+    }
+
+    /// 맨 위 고정의 결과를 화면 알림으로 보이고 화면 읽기 프로그램에도 읽어 준다: 커서 줄이 그대로라 화면 읽기 프로그램은 바뀐 것을 모른다
+    fn pin_note(&mut self, p: usize, msg: impl Into<String>) {
+        let msg = msg.into();
+        a11y::say(&msg);
+        self.flash(p, msg);
     }
 
     /// 사카두가 옮기거나 이름을 바꾼 항목들 (원래 경로, 새 경로): 고정이 따라간다
@@ -380,7 +389,7 @@ impl App {
         let pt = self.to_screen(it.l + 36.0, it.b.clamp(list.t, list.b));
         // 고른 것이 없으면 빈 곳 메뉴 (커서만 남은 항목의 메뉴를 띄우지 않는다). 빈 곳 메뉴가 없는 내 PC는 커서 항목
         let dir = tab.loc.dir().map(String::from);
-        let paths = if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() };
+        let paths = sakadu::pane::outermost(if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() });
         self.pending.push(Deferred::Menu { pane: p, paths, dir, pt });
     }
 }
