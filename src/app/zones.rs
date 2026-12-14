@@ -132,10 +132,14 @@ impl App {
         if let (Probe::Moved(to), Some(z)) = (&r.probe, tab.zones.get_mut(r.zone as usize - 1)) {
             z.folder = to.clone();
         }
+        let ready = state == ZoneState::Ready;
         tab.set_zone(r.zone, state, r.result.unwrap_or_default(), sort, hidden);
         if self.panes[p].active == t {
             self.clamp_scroll(p);
             self.sync_watches();
+        }
+        if ready {
+            self.try_space_naming();
         }
         self.invalidate();
     }
@@ -167,5 +171,225 @@ impl App {
         let tab = self.panes[p].tab();
         let mut ready = tab.zones.iter().filter(|z| z.state == ZoneState::Ready).map(|z| z.folder.clone());
         std::array::from_fn(|_| ready.next())
+    }
+}
+
+/// 공유 폴더를 저절로 만들면 안 되는 자리의 기준: 사용자 폴더들의 위(C:\Users), Windows, Program Files, ProgramData
+fn guarded_places() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").map(|h| h.to_string_lossy().into_owned()) {
+        out.extend(util::parent(&home));
+    }
+    for var in ["WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
+        if let Some(v) = std::env::var_os(var) {
+            out.push(util::normalize(&v.to_string_lossy()));
+        }
+    }
+    out
+}
+
+/// 새 공간의 처음 이름 (만든 뒤 바로 이름 상자가 열린다)
+const NEW_SPACE_NAME: &str = "새 공유 공간";
+
+/// 공유 공간 만들기 (메뉴 → 모달 실행). 자리를 골라야 하면 폴더 고르기 창을 띄운다 (App 빌림 밖에서)
+pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
+    let guarded = guarded_places();
+    let plan = |place: Option<&str>| {
+        with_app(|a| {
+            // 같은 이름의 폴더가 이미 있으면 "새 공유 공간 2", "3" …
+            let mut last = None;
+            for n in 1..=20 {
+                let name = if n == 1 { NEW_SPACE_NAME.to_string() } else { format!("{NEW_SPACE_NAME} {n}") };
+                match a.spaces.plan_new(&members, &name, place, &guarded, |p| std::path::Path::new(p).exists()) {
+                    Err(spaces::Problem::Exists(f)) => last = Some(Err(spaces::Problem::Exists(f))),
+                    other => return other,
+                }
+            }
+            last.unwrap_or(Err(spaces::Problem::Full))
+        })
+    };
+    let mut result = plan(None);
+    if matches!(result, Some(Err(spaces::Problem::PickPlace))) {
+        let start = members.first().and_then(|m| util::parent(m));
+        let Some(place) = shell::pick_folder(hwnd, "공유 폴더를 만들 곳 고르기", start.as_deref()) else { return };
+        result = plan(Some(&place));
+    }
+    let plan = match result {
+        Some(Ok(plan)) => plan,
+        Some(Err(problem)) => {
+            with_app(|a| a.flash(pane, problem.text()));
+            return;
+        }
+        None => return,
+    };
+    if let Err(e) = std::fs::create_dir(&plan.folder) {
+        with_app(|a| a.flash(pane, format!("공유 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
+        return;
+    }
+    let id = crate::undo::attrs_and_id(&plan.folder).map(|(_, id)| id);
+    with_app(|a| a.space_made(pane, plan, id));
+}
+
+impl App {
+    /// 공유 폴더를 만들었다: 기록에 넣고 저장한다. 저장하지 못하면 만든 빈 폴더를 치운다.
+    /// 구성 폴더를 보고 있는 칸을 다시 읽고, 구역이 보이면 이름 상자를 연다
+    fn space_made(&mut self, pane: usize, plan: spaces::NewSpace, id: spaces::FolderId) {
+        let folder = plan.folder.clone();
+        let members = plan.members.clone();
+        let i = self.spaces.add(plan, id);
+        if let Err(e) = self.spaces.save() {
+            self.spaces.remove(i);
+            let _ = std::fs::remove_dir(&folder);
+            self.flash(pane, format!("공유 공간을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            return;
+        }
+        self.space_naming = Some(folder.clone());
+        self.space_fresh = Some(folder.clone());
+        // 구성 폴더를 보는 칸(구역이 생긴다)과 공유 폴더가 든 폴더를 보는 칸(새 폴더 줄)을 다시 읽는다. 다 읽으면 이름 상자를 연다
+        let parent = util::parent(&folder);
+        for p in 0..self.layout.count() {
+            let here = self.panes[p].tab().loc.dir().map(String::from);
+            if here.is_some_and(|d| members.iter().any(|m| spaces::same_dir(m, &d)) || parent.as_deref().is_some_and(|q| spaces::same_dir(q, &d))) {
+                self.load(p, true);
+            }
+        }
+        self.flash(pane, format!("공유 공간을 만들었어요 · 공유 폴더 ‘{}’", util::file_name(&folder)));
+    }
+
+    /// 고른 것으로 공유 공간을 만들 수 있는지 (메뉴 줄을 보일지): 이 칸 폴더 안의 폴더 둘 이상, 압축 파일 안이 아니고 공유 구역의 항목이 아닐 때
+    pub(super) fn can_make_space(&self, pane: usize, paths: &[String]) -> bool {
+        let Some(tab) = self.panes.get(pane).map(|p| p.tab()) else { return false };
+        let Some(dir) = tab.loc.dir() else { return false };
+        paths.len() >= 2
+            && !tab.in_archive
+            && paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, dir)))
+            && tab.entries.iter().filter(|e| e.selected && e.zone == 0 && e.is_dir()).count() == paths.len()
+    }
+
+    /// 칸 p에서 그 구역 머리글의 이름 자리 (이름 상자를 놓는다). 화면 밖이면 None
+    pub(super) fn zone_name_rect(&self, p: usize, zone: u8) -> Option<R> {
+        let r = self.pane_rect(p)?;
+        let g = geom(r);
+        let pane = &self.panes[p];
+        let tab = pane.tab();
+        let k = tab.shown_sections().iter().position(|s| s.zone == zone)?;
+        let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
+        let h = grid.header(k, tab.scroll);
+        (h.t >= g.list.t && h.b <= g.list.b).then(|| R::new(h.l, h.t, (h.l + 320.0).min(h.r), h.b))
+    }
+
+    /// 막 만든 공유 공간의 이름 상자를 열 수 있으면 연다: 보이는 칸 가운데 그 구역(구성 폴더를 볼 때)이나
+    /// 공유 폴더 줄(구성 폴더들의 위 폴더를 볼 때)이 있는 칸에서. 지금 칸을 먼저 본다
+    pub(super) fn try_space_naming(&mut self) {
+        let Some(folder) = self.space_naming.clone() else { return };
+        if self.edit_mode != EditMode::None {
+            return;
+        }
+        let Some(space) = self.spaces.of_folder(&folder) else {
+            self.space_naming = None;
+            return;
+        };
+        let order = std::iter::once(self.active).chain((0..self.layout.count()).filter(|&p| p != self.active));
+        for p in order.collect::<Vec<_>>() {
+            let tab = self.panes[p].tab();
+            if !matches!(tab.state, LoadState::Ready) {
+                continue;
+            }
+            let zone = tab.zones.iter().any(|z| z.state == ZoneState::Ready && spaces::same_dir(&z.folder, &folder));
+            if zone || tab.view_index_of(&folder).is_some() {
+                self.space_naming = None;
+                self.begin_space_name(p, space);
+                return;
+            }
+        }
+    }
+
+    /// 공유 공간 이름 상자를 연다: 칸 p의 그 공간 구역 머리글 위, 없으면 공유 폴더 줄 위
+    pub(super) fn begin_space_name(&mut self, p: usize, space: usize) {
+        let Some(s) = self.spaces.get(space) else { return };
+        let name = s.name.clone();
+        let folder = s.folder.clone();
+        if self.edit_mode != EditMode::None {
+            self.cancel_edit();
+        }
+        self.activate_pane(p);
+        let zone = self.panes[p].tab().zones.iter().position(|z| spaces::same_dir(&z.folder, &folder)).map(|k| (k + 1) as u8);
+        match zone {
+            Some(zone) => {
+                // 머리글이 목록 밖에 있으면 보이게 옮긴다
+                if self.zone_name_rect(p, zone).is_none()
+                    && let (Some(r), Some(k)) = (self.pane_rect(p), self.panes[p].tab().shown_sections().iter().position(|s| s.zone == zone))
+                {
+                    let g = geom(r);
+                    let pane = &self.panes[p];
+                    let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), pane.tab(), g.list);
+                    let h = grid.header(k, 0.0);
+                    self.panes[p].tab_mut().scroll = (h.t - g.list.t - 8.0).max(0.0);
+                    self.clamp_scroll(p);
+                }
+            }
+            None => {
+                // 공유 폴더 줄을 골라 그 이름 자리에 상자를 둔다
+                let Some(vi) = self.panes[p].tab().view_index_of(&folder) else { return };
+                self.panes[p].tab_mut().select_only(vi);
+                self.ensure_visible(p);
+            }
+        }
+        self.edit_mode = EditMode::SpaceName(p, space);
+        set_edit_text(self.rename_edit, &name);
+        set_edit_sel(self.rename_edit, 0, -1);
+        self.layout_edits();
+        self.focus();
+        self.invalidate();
+    }
+
+    /// 공유 공간 이름 상자 자리: 구역 머리글의 이름 자리, 구역이 없으면 공유 폴더 줄(커서 줄)의 이름 자리
+    pub(super) fn space_name_rect(&self, p: usize, space: usize) -> Option<R> {
+        let folder = &self.spaces.get(space)?.folder;
+        let tab = self.panes[p].tab();
+        match tab.zones.iter().position(|z| spaces::same_dir(&z.folder, folder)) {
+            Some(k) => self.zone_name_rect(p, (k + 1) as u8),
+            None => {
+                let on_row = tab.cursor_entry().and_then(|e| tab.path_of(e)).is_some_and(|c| util::eq_path(&c, folder));
+                if on_row { self.rename_box(p) } else { None }
+            }
+        }
+    }
+
+    /// 공유 공간 이름 확정. 막 만든 공간이면 공유 폴더 이름("공유 - 이름")도 함께 바꾼다 (비어 있고 처음 이름 그대로일 때만)
+    pub(super) fn commit_space_name(&mut self, p: usize, space: usize) {
+        let text = edit_text(self.rename_edit);
+        self.close_edit();
+        let Some(old) = self.spaces.get(space).cloned() else { return };
+        match self.spaces.rename(space, &text) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(problem) => {
+                self.flash(p, problem.text());
+                return;
+            }
+        }
+        if let Err(e) = self.spaces.save() {
+            let _ = self.spaces.restore(space, old);
+            self.flash(p, format!("이름을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            return;
+        }
+        let Some(new) = self.spaces.get(space).cloned() else { return };
+        let fresh = self.space_fresh.as_deref().is_some_and(|f| spaces::same_dir(f, &old.folder));
+        self.space_fresh = None;
+        let empty = std::fs::read_dir(&old.folder).is_ok_and(|mut d| d.next().is_none());
+        if fresh && empty && util::file_name(&old.folder) == spaces::folder_name(&old.name) {
+            // 이름을 바꾼 뒤 spaces_follow가 기록의 경로를 따라 고친다
+            shell::spawn_file_op(self.hwnd, FileOp::Rename { path: old.folder.clone(), name: spaces::folder_name(&new.name) });
+        }
+        for q in 0..self.layout.count() {
+            let tab = self.panes[q].tab_mut();
+            for z in &mut tab.zones {
+                if spaces::same_dir(&z.folder, &new.folder) {
+                    z.name = new.name.clone();
+                }
+            }
+        }
+        self.invalidate();
     }
 }

@@ -46,6 +46,20 @@ pub fn pick_png(owner: HWND) -> Option<String> {
     }
 }
 
+/// 표준 열기 창에서 폴더 하나를 고른다 (공유 공간의 공유 폴더를 둘 곳, #145). start: 처음 보일 폴더. 취소했으면 None
+pub fn pick_folder(owner: HWND, title: &str, start: Option<&str>) -> Option<String> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dlg.SetOptions(dlg.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        dlg.SetTitle(&HSTRING::from(title)).ok()?;
+        if let Some(item) = start.and_then(|s| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(s), None).ok()) {
+            let _ = dlg.SetFolder(&item);
+        }
+        dlg.Show(Some(owner)).ok()?;
+        display_name(&dlg.GetResult().ok()?, SIGDN_FILESYSPATH)
+    }
+}
+
 pub struct ComInit(bool);
 impl ComInit {
     pub fn sta() -> ComInit {

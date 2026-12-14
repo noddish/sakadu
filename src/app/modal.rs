@@ -275,10 +275,20 @@ pub(super) struct MenuState {
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
     top: Option<bool>,
+    /// 고른 폴더들로 공유 공간을 만들 수 있다 (#145)
+    space: bool,
+    /// 고른 것에 공유 파일이 있다: 메뉴의 '삭제'도 사카두가 묻고 지운다 (#145)
+    shared: bool,
 }
 
 fn menu_state(pane: usize, paths: &[String]) -> MenuState {
-    with_app(|a| MenuState { sort: a.panes.get(pane).map(|p| p.sort), top: a.top_state(pane, paths) }).unwrap_or_default()
+    with_app(|a| MenuState {
+        sort: a.panes.get(pane).map(|p| p.sort),
+        top: a.top_state(pane, paths),
+        space: a.can_make_space(pane, paths),
+        shared: paths.iter().any(|p| a.in_shared_folder(p)),
+    })
+    .unwrap_or_default()
 }
 
 pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: MenuState) -> Option<(shell::ShellMenu, bool)> {
@@ -308,6 +318,9 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
         Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
         None => {}
+    }
+    if state.space {
+        custom.push(Custom::Item(ID_NEW_SPACE, "공유 공간 만들기(&H)"));
     }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
@@ -363,6 +376,11 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         }
         return;
     }
+    if picked.id == ID_NEW_SPACE {
+        // 메뉴가 닫힌 뒤라 App 빌림 밖이다: 자리를 고르는 창도 여기서 띄운다
+        zones::make_space(hwnd, pane, paths);
+        return;
+    }
     if picked.id == ID_TOP_ON || picked.id == ID_TOP_OFF {
         with_app(|a| a.pin_top(pane, &paths, picked.id == ID_TOP_ON));
         return;
@@ -383,6 +401,10 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     match picked.verb.as_str() {
         "rename" => {
             with_app(|a| a.begin_rename(pane));
+        }
+        // 공유 파일(#145)이 섞인 삭제는 사카두가 묻고 지운다 (셸의 삭제는 묻지 않는다)
+        "delete" if state.shared => {
+            with_app(|a| a.delete(pane, key_down(VK_SHIFT)));
         }
         "open" | "explore" if single_dir => {
             with_app(|a| a.navigate(pane, Location::Dir(util::normalize(&paths[0])), None));

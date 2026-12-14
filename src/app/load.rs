@@ -166,6 +166,10 @@ impl App {
         };
         if ok {
             self.start_zones(p, t);
+            // 막 만든 공유 공간: 공유 폴더 줄이 보이면 이름 상자를 연다 (구역은 다 읽은 뒤에 on_zone이 본다)
+            if self.panes[p].active == t {
+                self.try_space_naming();
+            }
         }
         // 지워졌거나 옮겨진 폴더는 시작 화면의 최근 위치에서 뺀다 (잠깐 못 연 것은 그대로)
         if l.gone {

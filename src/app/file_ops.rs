@@ -171,6 +171,7 @@ impl App {
         let _stage = crate::stall::stage("파일 작업 뒤처리");
         // 맨 위 고정이 이름 바꾸기·폴더 옮기기(되돌리기도)를 따라간다. 다시 읽기 전에: 새 목록이 새 이름으로 고정된다
         self.tops_follow(&r.moved);
+        self.spaces_follow(&r.moved);
         // 바뀐 폴더를 보이는 칸은 셸 변경 알림을 기다리지 않고 바로 다시 읽는다 (선택·스크롤은 지킨다)
         self.reload_dirs(&r.dirs);
         if let Some(u) = r.undo {
@@ -245,6 +246,25 @@ impl App {
         match self.top_state(p, &paths) {
             Some(all) => self.pin_top(p, &paths, !all),
             None => self.flash(p, "여기서는 맨 위에 고정할 수 없어요"),
+        }
+    }
+
+    /// 사카두가 옮기거나 이름을 바꾼 폴더: 공유 공간(#145)의 공유 폴더·구성 폴더 기록이 따라간다
+    pub(super) fn spaces_follow(&mut self, moved: &[(String, String)]) {
+        let mut changed = false;
+        for (from, to) in moved {
+            changed |= self.spaces.moved(from, to);
+        }
+        if changed {
+            if let Err(e) = self.spaces.save() {
+                crate::diag::log(|| format!("spaces: save failed: {e}"));
+            }
+            // 구역의 공유 폴더 경로가 바뀌었을 수 있다: 보이는 칸을 다시 읽어 구역을 새로 맞춘다
+            for p in 0..self.layout.count() {
+                if !self.panes[p].tab().zones.is_empty() {
+                    self.load(p, true);
+                }
+            }
         }
     }
 

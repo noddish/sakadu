@@ -334,6 +334,7 @@ impl Zone {
             ZoneState::Loading => "읽는 중…".to_string(),
             ZoneState::Ready if self.collapsed => format!("{n} · 접힘"),
             ZoneState::Ready if self.cut > 0 => format!("{}개 중 {ZONE_SHOW}개만 보여요", n + self.cut),
+            ZoneState::Ready if n == 0 => "비어 있어요 · 파일을 여기에 끌어 놓으세요".to_string(),
             ZoneState::Ready => n.to_string(),
             ZoneState::Ask => "다른 서버에 있어요 · 눌러서 열기".to_string(),
             ZoneState::Missing => "공유 폴더를 찾을 수 없어요".to_string(),
@@ -1097,6 +1098,8 @@ mod tests {
         assert_eq!(names(&t), ["c.txt", "a", "b.txt", "z.txt"]);
         assert_eq!(heads(&t)[2..], [(3, 0, true, 1), (3, 1, true, 2)]);
         assert_eq!(t.zones[0].status(2), "2 · 접힘");
+        assert_eq!(t.zones[1].status(1), "1");
+        assert!(t.zones[1].status(0).starts_with("비어 있어요"));
         assert!(t.toggle_zone(1, Sort::default(), false));
         t.set_zone(2, ZoneState::Loading, Vec::new(), Sort::default(), false);
         assert!(!t.toggle_zone(2, Sort::default(), false));

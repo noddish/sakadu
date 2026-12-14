@@ -94,6 +94,8 @@ const ID_ADD_FAV: u32 = shell::MENU_CUSTOM + 1;
 /// 항목 메뉴의 '맨 위에 고정' / '맨 위 고정 풀기'
 const ID_TOP_ON: u32 = shell::MENU_CUSTOM + 2;
 const ID_TOP_OFF: u32 = shell::MENU_CUSTOM + 3;
+/// 공유 공간 만들기 (#145)
+const ID_NEW_SPACE: u32 = shell::MENU_CUSTOM + 4;
 /// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
 const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
 const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
@@ -283,6 +285,8 @@ enum EditMode {
     PinRename(usize),
     /// 사이드바 패널 머리의 작업 공간 이름
     WorkspaceRename,
+    /// 공유 공간(#145)의 이름: 칸, 공간 번호 (구역 머리글 위에 상자를 둔다)
+    SpaceName(usize, usize),
 }
 
 struct RenameCtx {
@@ -614,6 +618,10 @@ pub struct App {
     pal_outside: Option<String>,
     /// 공유 공간 (#145, spaces.txt)
     spaces: sakadu::spaces::Spaces,
+    /// 막 만든 공유 공간의 공유 폴더: 그 구역이 보이면 이름 상자를 연다
+    space_naming: Option<String>,
+    /// 막 만든 공유 공간의 공유 폴더: 처음 이름을 정할 때 폴더 이름도 함께 바꾼다
+    space_fresh: Option<String>,
 }
 
 // ---------- 기하 (공통 코드 sakadu::ui) ----------
@@ -1129,6 +1137,8 @@ impl App {
             tops: sakadu::tops::Tops::load(),
             pal_outside: None,
             spaces: sakadu::spaces::Spaces::load(),
+            space_naming: None,
+            space_fresh: None,
         };
         set_cue(filter_edit, "이 폴더에서 찾기");
         set_cue(search_edit, "파일·폴더 이름");
@@ -1252,7 +1262,7 @@ impl App {
         }
         match self.edit_mode {
             EditMode::Address(_) => self.addr_edit,
-            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::WorkspaceRename => self.rename_edit,
+            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename => self.rename_edit,
             EditMode::None if self.pal_focus && self.pal_shown() => self.search_edit,
             // 즐겨찾기에 키보드가 있으면 메인 창이 키를 받는다 (필터 상자에 커서가 깜박이지 않게)
             EditMode::None if self.fav_focus => self.hwnd,
