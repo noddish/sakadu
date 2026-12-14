@@ -12,6 +12,7 @@
 //! 즐겨찾기와 고정한 것의 동작(열기·추가·이름·그룹·키보드·끌어서 옮기기)은 fav_ui.rs, 작업 공간을 바꾸고 만드는 것은 workspace_ui.rs, 레일의 자리·그리기·누르기는 ws_rail.rs
 
 use super::side_flow::{DropPlan, DropTo};
+use super::side_tree::{self, Twisty};
 use super::*;
 use crate::favorites::Row;
 use sakadu::ui::rail::RailSide;
@@ -97,6 +98,8 @@ pub enum Side {
     Computer,
     /// 내 PC 아래에 늘 보이는 곳 (설정에서 고른 사용자 폴더·드라이브, side_places 번호) (#96)
     Place(usize),
+    /// 내 PC·늘 보이는 곳 아래에 펼친 폴더 트리의 줄 (tree_rows 번호) (#149)
+    Tree(usize),
 }
 
 /// 가운데 목록의 한 자리 (스크롤 전, 목록 맨 위·왼쪽이 0인 좌표)
@@ -300,8 +303,14 @@ impl App {
             pins.push((HINT_H, Side::PinEmpty));
         }
         // '모든 공간': 내 PC와 늘 보이는 곳, 즐겨찾기
+        // 펼친 뿌리 줄 아래에는 그 트리 줄들 (#149)
+        let tree_of = |root: &str| -> Vec<(f32, Side)> { self.tree_rows.iter().enumerate().filter(|(_, r)| r.root == root).map(|(i, _)| (SIDE_ROW_H, Side::Tree(i))).collect() };
         let mut common = vec![(SIDE_ROW_H, Side::Computer)];
-        common.extend((0..self.side_places().len()).map(|i| (SIDE_ROW_H, Side::Place(i))));
+        common.extend(tree_of(side_tree::COMPUTER));
+        for (i, d) in self.side_places().into_iter().enumerate() {
+            common.push((SIDE_ROW_H, Side::Place(i)));
+            common.extend(tree_of(&side_tree::root_key_of(&d.path)));
+        }
         common.extend(self.favs.rows().into_iter().map(|r| (SIDE_ROW_H, Side::Fav(r))));
         // 어느 묶음이 위인지는 화면 설정 (기본은 고정한 것이 위). 둘 사이에는 구분 줄.
         // 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
@@ -617,6 +626,7 @@ impl App {
         match s {
             Side::Computer => Some(Location::Computer),
             Side::Place(i) => self.side_places().get(i).map(|d| Location::Dir(util::normalize(&d.path))),
+            Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none()).map(|r| Location::Dir(util::normalize(&r.path))),
             _ => None,
         }
     }
@@ -639,7 +649,7 @@ impl App {
     /// 사이드바 줄이 여는 폴더 (파일·그룹 줄은 None: 파일은 실행하고 그룹은 접고 펼친다)
     fn side_target(&self, s: Side) -> Option<Location> {
         let f = match s {
-            Side::Computer | Side::Place(_) => return self.side_path(s),
+            Side::Computer | Side::Place(_) | Side::Tree(_) => return self.side_path(s),
             Side::Pin(i) => self.pins().get(i)?,
             Side::Fav(Row::Item { group, index }) => self.favs.item(group, index)?,
             _ => return None,
@@ -684,7 +694,7 @@ impl App {
             Side::Fav(row) => self.fav_mouse_down(row, y, dbl),
             Side::FavEmpty | Side::PinEmpty | Side::CommonHead => {}
             Side::Pin(i) => self.pin_mouse_down(i, y),
-            Side::Computer | Side::Place(_) => self.side_click_open(s, key_down(VK_CONTROL)),
+            Side::Computer | Side::Place(_) | Side::Tree(_) => self.side_click_open(s, key_down(VK_CONTROL)),
         }
     }
 
@@ -705,7 +715,7 @@ impl App {
                 self.pending.push(Deferred::FavMenu { row, pt });
             }
             Side::Pin(index) => self.pending.push(Deferred::PinMenu { index, pt }),
-            Side::Computer | Side::Place(_) => self.pending.push(Deferred::SideMenu { side: s, pt }),
+            Side::Computer | Side::Place(_) | Side::Tree(_) => self.pending.push(Deferred::SideMenu { side: s, pt }),
             _ => {}
         }
         self.invalidate();
@@ -721,6 +731,7 @@ impl App {
                 let d = self.side_places().get(i).copied()?;
                 if d.total > 0 { format!("{} · {}", d.path, sakadu::ui::paint::drive_capacity(d.free, d.total)) } else { d.path.clone() }
             }
+            Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none())?.path.clone(),
             _ => return None,
         };
         let r = self.side_item_rect(s)?;
@@ -833,7 +844,11 @@ impl App {
             self.refresh_places();
         }
         // 드라이브 수가 바뀌면 아래 줄들이 밀린다: 이름 바꾸기 상자와 마우스 아래 줄을 다시 맞춘다 (시작 화면의 드라이브 카드도)
+        self.rebuild_tree();
         self.side_clamp_scroll();
+        // 늘 보이는 곳·드라이브가 바뀌었으니 지금 폴더를 어느 뿌리 아래에서 펼칠지 다시 본다 (처음 읽었을 때 포함)
+        self.tree_followed = None;
+        self.tree_follow();
         self.start_changed();
         if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
             self.layout_edits();
@@ -961,7 +976,17 @@ impl App {
         let switch = self.drop_switch();
         let space_rename_box = self.workspace_rename_rect();
         let name = self.workspaces.current_name().unwrap_or_default().to_string();
-        let App { gfx: g, favs, places, .. } = self;
+        // 폴더 트리 (#149): 뿌리 줄의 접기 표시, 폴더 아이콘
+        let computer_tw = self.side_twisty(Side::Computer);
+        let place_tw: Vec<Twisty> = (0..side_places.len()).map(|i| self.side_twisty(Side::Place(i))).collect();
+        let folder_icon = self.type_icon("", true);
+        let App { gfx: g, favs, places, tree_rows, .. } = self;
+        // 접기 표시 (› 접힘, ⌄ 펼침)
+        let twisty = |g: &Gfx, r: R, tw: Twisty| match tw {
+            Twisty::None => {}
+            Twisty::Closed => g.glyph(G_TWIST_CLOSED, r, true, t.faint),
+            Twisty::Open => g.glyph(G_TWIST_OPEN, r, true, t.faint),
+        };
 
         // 패널 바탕: 떠 있으면 그림자 달린 카드, 고정이면 창 바탕 그대로
         if floating {
@@ -1093,13 +1118,14 @@ impl App {
                 }
                 Side::Computer => {
                     side_row_bg(g, &t, r, at_computer, hover == Hit::Side(s));
+                    twisty(g, root_twisty_rect(r), computer_tw);
                     let ir = icon_at(r, r.l + ROW_PAD);
                     if places.computer_icon >= 0 {
                         g.icon(places.computer_icon, ir);
                     } else {
                         g.glyph(0xEC4E, R::new(ir.l, r.t, ir.r, r.b), false, t.dim);
                     }
-                    g.text("내 PC", R::new(r.l + LABEL_L, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
+                    g.text("내 PC", R::new(r.l + LABEL_L, r.t, root_twisty_rect(r).l, r.b), Font::Normal, t.text);
                     if sel_top == Some(fav_ui::TopSel::Computer) {
                         focus_ring(g, &t, r, R_ROW);
                     }
@@ -1108,16 +1134,39 @@ impl App {
                     let Some(d) = side_places.get(i) else { continue };
                     side_row_bg(g, &t, r, is_current(&d.path), hover == Hit::Side(s));
                     g.icon(d.icon, icon_at(r, r.l + ROW_PAD));
-                    // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 전체 용량을 모르면 막대도 없다
+                    // 펼칠 수 있으면 오른쪽 끝에 접기 표시 (#149)
+                    let tw = place_tw.get(i).copied().unwrap_or(Twisty::None);
                     let mut name_r = r.r - SP_S;
+                    if tw != Twisty::None {
+                        let tr = root_twisty_rect(r);
+                        twisty(g, tr, tw);
+                        name_r = tr.l;
+                    }
+                    // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 전체 용량을 모르면 막대도 없다
                     if let Some(used) = drive_used(d.free, d.total) {
                         let cy = r.cy();
-                        let bar = R::new(r.r - SP_S - PLACE_GAUGE_W, cy - PLACE_GAUGE_H / 2.0, r.r - SP_S, cy + PLACE_GAUGE_H / 2.0);
+                        let bar = R::new(name_r - PLACE_GAUGE_W, cy - PLACE_GAUGE_H / 2.0, name_r, cy + PLACE_GAUGE_H / 2.0);
                         paint_gauge(g, &t, bar, used);
                         name_r = bar.l - SP_S;
                     }
                     g.text(&d.name, R::new(r.l + LABEL_L, r.t, name_r, r.b), Font::Normal, t.text);
                     if sel_top == Some(fav_ui::TopSel::Place(i)) {
+                        focus_ring(g, &t, r, R_ROW);
+                    }
+                }
+                // 폴더 트리 줄: 깊이마다 들여 쓰고, 아이콘 왼쪽에 접기 표시 (#149)
+                Side::Tree(i) => {
+                    let Some(tr) = tree_rows.get(i) else { continue };
+                    let il = r.l + tree_icon_l(tr.depth, r.w());
+                    if let Some(note) = tr.note {
+                        g.text(note, R::new(il, r.t, r.r - SP_S, r.b), Font::Small, t.faint);
+                        continue;
+                    }
+                    side_row_bg(g, &t, r, is_current(&tr.path), hover == Hit::Side(s));
+                    twisty(g, R::new(il - INDENT, r.t, il, r.b), tr.twisty);
+                    g.icon(if tr.icon >= 0 { tr.icon } else { folder_icon }, icon_at(r, il));
+                    g.text(&tr.name, R::new(il + ICON + SP_S, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
+                    if sel_top == Some(fav_ui::TopSel::Tree(i)) {
                         focus_ring(g, &t, r, R_ROW);
                     }
                 }
@@ -1132,7 +1181,7 @@ impl App {
         };
         let drop_area = match side_drop {
             Some(Side::PinEmpty) => area_of(|s| matches!(s, Side::Pin(_) | Side::PinEmpty)),
-            Some(Side::FavEmpty) => area_of(|s| matches!(s, Side::Computer | Side::Place(_) | Side::Fav(_))),
+            Some(Side::FavEmpty) => area_of(|s| matches!(s, Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Fav(_))),
             _ => None,
         };
         if let Some(area) = drop_area {
@@ -1159,14 +1208,43 @@ impl App {
 
 /// 내 PC·늘 보이는 곳 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
-    let Some(loc) = with_app(|a| a.side_path(side)).flatten() else { return };
-    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")]);
-    if cmd == 1 || cmd == 2 {
-        with_app(|a| {
+    // 메뉴가 떠 있는 동안 뒤에서 읽기가 끝나 줄 번호가 밀릴 수 있다: 대상은 메뉴를 열기 전에 경로로 잡아 둔다
+    let Some((loc, tw, target)) = with_app(|a| a.side_path(side).map(|l| (l, a.side_twisty(side), a.tree_target(side)))).flatten() else { return };
+    let mut items = vec![(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")];
+    // 폴더 트리를 펼치고 접는다 (#149)
+    match tw {
+        Twisty::Closed => items.extend([(0, ""), (3, "펼치기(&E)")]),
+        Twisty::Open => items.extend([(0, ""), (3, "접기(&E)")]),
+        Twisty::None => {}
+    }
+    let cmd = fav_ui::popup_menu(hwnd, pt, &items);
+    with_app(|a| match cmd {
+        1 | 2 => {
             a.open_loc(a.active, loc, cmd == 2, true);
             a.close_peek();
-        });
-    }
+        }
+        3 => {
+            if let Some((root, path)) = &target {
+                a.tree_toggle_at(root, path, tw == Twisty::Closed);
+            }
+        }
+        _ => {}
+    });
+}
+
+/// 폴더 트리 줄 안의 아이콘 왼쪽 (줄 바탕 왼쪽에서, row_w: 줄 너비). 깊이마다 들여 쓰고, 그 앞 INDENT 자리에 접기 표시가 온다.
+/// 깊은 폴더도 이름이 TREE_NAME_MIN만큼은 보이게, 그보다 깊으면 더 들여 쓰지 않는다
+pub(super) fn tree_icon_l(depth: usize, row_w: f32) -> f32 {
+    let most = (row_w - ROW_PAD - ICON - SP_S - TREE_NAME_MIN).max(INDENT);
+    ROW_PAD + (depth as f32 * INDENT).min(most)
+}
+
+/// 폴더 트리 줄에서 이름에 남길 너비 (들여쓰기를 멈추는 기준)
+const TREE_NAME_MIN: f32 = 96.0;
+
+/// 뿌리 줄(내 PC·늘 보이는 곳)의 접기 표시 자리: 줄 오른쪽 끝 (아이콘 줄을 고정한 곳·즐겨찾기와 맞추려고 앞에 두지 않는다)
+pub(super) fn root_twisty_rect(r: R) -> R {
+    R::new(r.r - SP_S - ICON, r.t, r.r - SP_S, r.b)
 }
 
 /// 줄 안에서 이름이 시작하는 x (아이콘·접기 표시 다음). 그룹 안 항목은 들여 쓴다

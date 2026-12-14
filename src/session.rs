@@ -78,6 +78,8 @@ pub struct Look {
     /// 사이드바에서 '모든 공간'(내 PC와 즐겨찾기)을 위에, 이 공간에 고정한 곳을 아래에 둔다 (#125). 끄면(기본) 고정한 곳이 위.
     /// 작업 공간마다가 아니라 창 하나의 설정이다
     pub side_common_first: bool,
+    /// 지금 보는 폴더를 사이드바 폴더 트리(Windows)에서 거기까지 펼쳐 보인다 (#149). 기본은 켬
+    pub tree_follow: bool,
 }
 
 impl Default for Look {
@@ -96,6 +98,7 @@ impl Default for Look {
             places: Vec::new(),
             wide_cols: true,
             side_common_first: false,
+            tree_follow: true,
         }
     }
 }
@@ -168,6 +171,7 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("places={}\n", s.look.places.join(",")));
     out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
     out.push_str(&format!("sidefirst={}\n", if s.look.side_common_first { "common" } else { "pins" }));
+    out.push_str(&format!("treefollow={}\n", s.look.tree_follow as u8));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -260,6 +264,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "sidenewtab" => s.look.side_new_tab = value != "0",
             "reusetab" => s.look.reuse_tab = value != "0",
             "widecols" => s.look.wide_cols = value != "0",
+            "treefollow" => s.look.tree_follow = value != "0",
             // 모르는 값은 고정한 곳이 위
             "sidefirst" => s.look.side_common_first = value.trim() == "common",
             "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
@@ -338,6 +343,7 @@ mod tests {
                 places: vec!["desktop".into(), "C:\\".into()],
                 wide_cols: false,
                 side_common_first: true,
+                tree_follow: false,
             },
             panes: vec![
                 PaneState {
@@ -389,6 +395,13 @@ mod tests {
         assert!(s.look.side_new_tab && s.look.reuse_tab);
         let s = parse("sakadu-session 1\nsidenewtab=0\nreusetab=0").unwrap();
         assert!(!s.look.side_new_tab && !s.look.reuse_tab);
+    }
+
+    /// 열린 폴더까지 펼치기: 이 줄이 없는 예전 파일도 켠 채로 연다 (#149)
+    #[test]
+    fn tree_follow_defaults_on_for_old_files() {
+        assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.tree_follow);
+        assert!(!parse("sakadu-session 1\ntreefollow=0").unwrap().look.tree_follow);
     }
 
     /// 늘 보일 곳: 예전 파일은 하나도 없이, 빈 줄과 빈 칸은 건너뛴다 (#96)

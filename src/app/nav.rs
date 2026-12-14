@@ -50,6 +50,7 @@ impl App {
         }
         self.sync_watches();
         self.update_title();
+        self.tree_follow();
         self.invalidate();
     }
 

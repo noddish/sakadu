@@ -61,6 +61,8 @@ pub const WM_APP_REFOCUS: u32 = WM_APP + 12;
 pub const WM_APP_ZONE: u32 = WM_APP + 13;
 /// 트리 보기에서 펼친 폴더의 하위 목록 (app::ChildListed)
 pub const WM_APP_CHILDREN: u32 = WM_APP + 14;
+/// 사이드바 폴더 트리의 하위 폴더를 뒤에서 읽었다 (app/side_tree.rs)
+pub const WM_APP_TREE: u32 = WM_APP + 15;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 감시 자리: shell::WATCH_SLOTS)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 

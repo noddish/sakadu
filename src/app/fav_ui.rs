@@ -1,7 +1,7 @@
 //! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·메뉴·키보드·끌어서 옮기기.
 //! 이 공간에 고정한 것(작업 공간마다 따로): 책갈피·Ctrl+D·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
 //! 줄 배치와 그리기는 sidebar.rs. 그룹은 그 자리에서 접고 펼치고, 표시 이름·순서·그룹은 사용자가 정한다.
-//! Ctrl+B는 키보드를 사이드바 목록으로 옮긴다(다시 누르거나 Esc면 칸으로). ↑↓는 화면 순서대로 고정한 곳 → 내 PC → 즐겨찾기를 오간다
+//! Ctrl+B는 키보드를 사이드바 목록으로 옮긴다(다시 누르거나 Esc면 칸으로). ↑↓는 화면 순서대로 고정한 곳 → 내 PC(와 폴더 트리) → 즐겨찾기를 오간다
 
 use super::sidebar::SIDE_ROW_H;
 use super::*;
@@ -14,6 +14,8 @@ pub(super) enum TopSel {
     Computer,
     /// 내 PC 아래에 늘 보이는 곳 (side_places 번호)
     Place(usize),
+    /// 폴더 트리 줄 (tree_rows 번호) (#149)
+    Tree(usize),
 }
 
 impl TopSel {
@@ -22,6 +24,7 @@ impl TopSel {
             TopSel::Pin(i) => Side::Pin(i),
             TopSel::Computer => Side::Computer,
             TopSel::Place(i) => Side::Place(i),
+            TopSel::Tree(i) => Side::Tree(i),
         }
     }
 }
@@ -181,23 +184,28 @@ impl App {
             Some(TopSel::Computer) => Some(TopSel::Computer),
             Some(TopSel::Place(_)) if self.side_places().is_empty() => Some(TopSel::Computer),
             Some(TopSel::Place(i)) => Some(TopSel::Place(i.min(self.side_places().len() - 1))),
+            Some(TopSel::Tree(_)) if self.tree_rows.is_empty() => Some(TopSel::Computer),
+            Some(TopSel::Tree(i)) => Some(TopSel::Tree(i.min(self.tree_rows.len() - 1))),
             None => self.favs.rows().is_empty().then_some(TopSel::Computer),
         }
     }
 
     /// 키보드로 다닐 수 있는 줄을 보이는 차례대로 (side_slots의 차례: 화면 설정의 사이드바 순서를 따른다)
-    fn side_nav_rows(&self) -> Vec<Side> {
+    /// 폴더 트리의 안내 줄('읽는 중')은 건너뛴다
+    pub(super) fn side_nav_rows(&self) -> Vec<Side> {
         let (slots, _) = self.side_slots();
-        slots.into_iter().map(|(_, sidebar::Slot::Item(s))| s).filter(|s| matches!(s, Side::Pin(_) | Side::Computer | Side::Place(_) | Side::Fav(_))).collect()
+        let tree_row = |i: usize| self.tree_rows.get(i).is_some_and(|r| r.note.is_none());
+        slots.into_iter().map(|(_, sidebar::Slot::Item(s))| s).filter(|s| matches!(s, Side::Pin(_) | Side::Computer | Side::Place(_) | Side::Fav(_)) || matches!(s, Side::Tree(i) if tree_row(*i))).collect()
     }
 
     /// 키보드를 그 줄로 옮긴다
-    fn side_nav_select(&mut self, s: Side) {
+    pub(super) fn side_nav_select(&mut self, s: Side) {
         match s {
             Side::Fav(row) => self.fav_select(row),
             Side::Pin(i) => self.set_top(TopSel::Pin(i)),
             Side::Computer => self.set_top(TopSel::Computer),
             Side::Place(i) => self.set_top(TopSel::Place(i)),
+            Side::Tree(i) => self.set_top(TopSel::Tree(i)),
             _ => {}
         }
     }
@@ -260,6 +268,9 @@ impl App {
             (VK_NEXT, _) => self.side_nav_step(top.side(), page),
             (VK_HOME, _) => self.side_nav_edge(false),
             (VK_END, _) => self.side_nav_edge(true),
+            // →·←: 폴더 트리를 펼치고 접는다 (탐색기와 같다: 펼친 줄의 →는 첫 하위로, 접힌 줄의 ←는 부모로)
+            (VK_RIGHT, TopSel::Computer | TopSel::Place(_) | TopSel::Tree(_)) => self.tree_key_right(top.side()),
+            (VK_LEFT, TopSel::Computer | TopSel::Place(_) | TopSel::Tree(_)) => self.tree_key_left(top.side()),
             (VK_RETURN, _) => {
                 self.side_click_open(top.side(), ctrl);
                 return true;
@@ -276,7 +287,7 @@ impl App {
                     self.pending.push(Deferred::PinMenu { index: i, pt });
                 }
             }
-            (_, TopSel::Computer | TopSel::Place(_)) if menu => {
+            (_, TopSel::Computer | TopSel::Place(_) | TopSel::Tree(_)) if menu => {
                 if let Some(r) = self.side_item_rect(top.side()) {
                     let pt = self.to_screen(r.l + 24.0, r.b);
                     self.pending.push(Deferred::SideMenu { side: top.side(), pt });

@@ -85,6 +85,7 @@ pub enum Ctl {
     NewTab,
     SideNewTab,
     ReuseTab,
+    TreeFollow,
     /// '모든 공간'에 늘 보일 곳 하나 (place_choices 번호)
     Place(u8),
     Hidden,
@@ -322,6 +323,7 @@ impl App {
                                     "보이는 칸에 이미 열린 폴더면 새로 열지 않고 그 탭으로 가요",
                                     Widget::Toggle(self.look.reuse_tab, Ctl::ReuseTab),
                                 ),
+                                row("열린 폴더까지 펼치기", "지금 보는 폴더를 내 PC 아래 폴더 트리에서 펼쳐 보여요", Widget::Toggle(self.look.tree_follow, Ctl::TreeFollow)),
                             ],
                         },
                         Card {
@@ -743,6 +745,12 @@ impl App {
                 self.look.reuse_tab = !self.look.reuse_tab;
                 self.save_session();
             }
+            Ctl::TreeFollow => {
+                self.look.tree_follow = !self.look.tree_follow;
+                self.tree_followed = None;
+                self.tree_follow();
+                self.save_session();
+            }
             Ctl::Place(n) => {
                 let Some((key, _, _)) = self.place_choices().into_iter().nth(n as usize) else { return };
                 if self.place_on(&key) {
@@ -750,8 +758,8 @@ impl App {
                 } else {
                     self.look.places.push(key);
                 }
-                // 사이드바 줄 수가 바뀐다: 스크롤을 맞춘다
-                self.side_clamp_scroll();
+                // 사이드바 줄 수가 바뀐다: 그 아래의 폴더 트리 줄을 다시 모으고 스크롤을 맞춘다
+                self.tree_changed();
                 self.save_session();
             }
             Ctl::Theme => {
