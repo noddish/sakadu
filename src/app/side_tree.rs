@@ -129,12 +129,14 @@ impl Tree {
     /// 미리 본 것(sub)은 같은 이름이면 그대로 두고, 새 폴더는 모른다(펼쳐 봐야 안다). 바뀐 것이 있으면 true
     pub(super) fn observe(&mut self, dir: &str, entries: &[crate::listing::Entry]) -> bool {
         let Some(Kids::Ready(old)) = self.kids.get(&key(dir)) else { return false };
+        // 이름 → 미리 본 것: 하위 폴더가 수만 개여도 한 번씩만 찾는다 (화면 스레드에서 돈다)
+        let subs: HashMap<&str, Option<(bool, bool)>> = old.iter().map(|k| (k.name.as_str(), k.sub)).collect();
         let mut dirs: Vec<(Vec<u16>, Kid)> = entries
             .iter()
             .filter(|e| e.is_dir())
             .map(|e| {
                 let name = e.name_string();
-                let sub = old.iter().find(|k| k.name == name).and_then(|k| k.sub);
+                let sub = subs.get(name.as_str()).copied().flatten();
                 (e.name_z().to_vec(), Kid { path: util::join(dir, &name), name, hidden: e.is_hidden(), sub })
             })
             .collect();
