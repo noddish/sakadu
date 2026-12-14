@@ -426,14 +426,25 @@ impl Spaces {
     /// 공유 폴더가 옮겨진 곳을 찾았다 (파일 번호로). 바뀌었으면 true
     pub fn relocate(&mut self, i: usize, folder: &str) -> bool {
         let folder = util::normalize(folder);
-        let clash = self.list.iter().enumerate().any(|(k, o)| k != i && (overlaps(&o.folder, &folder) || o.members.iter().any(|m| overlaps(m, &folder))));
+        let clash = self.clash_at(i, &folder);
         match self.list.get_mut(i) {
-            Some(s) if !clash && !same_dir(&s.folder, &folder) && !s.members.iter().any(|m| overlaps(m, &folder)) => {
+            Some(s) if !clash && !same_dir(&s.folder, &folder) => {
                 s.folder = folder;
                 true
             }
             _ => false,
         }
+    }
+
+    /// i번 공간의 공유 폴더를 folder에 두면 제 구성 폴더나 다른 공간(공유 폴더·구성 폴더)과 같거나 그 안·위인지
+    fn clash_at(&self, i: usize, folder: &str) -> bool {
+        self.list.iter().enumerate().any(|(k, o)| (k != i && overlaps(&o.folder, folder)) || o.members.iter().any(|m| overlaps(m, folder)))
+    }
+
+    /// i번 공간의 공유 폴더가 지금 제 구성 폴더나 다른 공간과 겹치는지 (사카두 안에서 옮긴 결과로 그렇게 됐을 수 있다).
+    /// 겹치면 그 구역은 열지 않는다: 공유 파일이 구성 폴더의 보통 항목으로도 보여 함께 지워질 수 있다
+    pub fn clashes(&self, i: usize) -> bool {
+        self.get(i).is_some_and(|s| self.clash_at(i, &s.folder))
     }
 
     /// 사카두 밖에서 옮겨진 공유 폴더를 따라간다. 기록이 to를 가리키게 되면(이미 그랬던 것도) Some(바뀌었는지),
@@ -665,6 +676,16 @@ mod tests {
         assert_eq!(s.follow_move(0, "D:\\보관\\공유 - 첫째"), Some(false));
         assert_eq!(s.follow_move(0, "D:\\다른 곳\\공유 - 첫째"), Some(true));
         assert_eq!(s.follow_move(9, "D:\\또\\공유 - 첫째"), None);
+        // 사카두 안에서 옮겨 겹치게 된 것은 기록은 따라가되 겹친다고 알린다 (구역을 열지 않게)
+        assert!(!s.clashes(0) && !s.clashes(1));
+        assert!(s.moved("D:\\다른 곳\\공유 - 첫째", "D:\\업무\\a\\공유 - 첫째"));
+        assert!(s.clashes(0), "inside its own member");
+        assert!(!s.clashes(1));
+        assert!(s.moved("D:\\업무\\a\\공유 - 첫째", "E:\\업무\\b\\공유 - 첫째"));
+        assert!(s.clashes(0), "inside another space's member");
+        assert!(s.moved("E:\\업무\\b\\공유 - 첫째", "D:\\보관\\공유 - 첫째"));
+        assert!(!s.clashes(0));
+        assert!(!s.clashes(9));
         assert!(s.set_folder_id(0, Some((1, 2))));
         assert!(!s.set_folder_id(0, Some((1, 2))));
     }

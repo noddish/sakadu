@@ -324,7 +324,10 @@ impl App {
     pub(super) fn reload_dirs(&mut self, dirs: &[String]) {
         let visible = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
         for p in 0..self.layout.count() {
-            let shows = self.panes[p].tab().loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)));
+            // 그 칸의 폴더이거나, 읽어 보이는 공유 구역의 폴더면 (구역은 칸마다 셋까지만 감시한다: 넷째부터는 이것으로만 새로 읽는다)
+            let tab = self.panes[p].tab();
+            let shows = tab.loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)))
+                || tab.zones.iter().any(|z| z.state == ZoneState::Ready && !z.collapsed && dirs.iter().any(|x| sakadu::spaces::same_dir(x, &z.folder)));
             if !shows {
                 continue;
             }

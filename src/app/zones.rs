@@ -62,8 +62,11 @@ impl App {
         for i in self.spaces.of_member(&dir) {
             let Some(s) = self.spaces.get(i) else { continue };
             let old = tab.zones.iter().find(|z| spaces::same_dir(&z.folder, &s.folder));
-            let auto = spaces::auto_read(&dir, &s.folder) || old.is_some_and(|z| z.state != ZoneState::Ask);
+            let clash = self.spaces.clashes(i);
+            let auto = !clash && (spaces::auto_read(&dir, &s.folder) || old.is_some_and(|z| z.state != ZoneState::Ask));
             let state = match (auto, old) {
+                // 사카두 안에서 옮겨 구성 폴더나 다른 공간과 겹치게 됐다: 읽지 않는다
+                _ if clash => ZoneState::Error(spaces::moved_into_text(&s.folder)),
                 (false, _) => ZoneState::Ask,
                 (true, Some(z)) if z.state == ZoneState::Ready => ZoneState::Ready,
                 _ => ZoneState::Loading,
@@ -110,6 +113,7 @@ impl App {
         let space = self.spaces.of_folder(&r.folder);
         let mut changed = false;
         let state = match (&r.probe, &r.result) {
+            (Probe::Ready(_), Ok(_)) if space.is_some_and(|i| self.spaces.clashes(i)) => ZoneState::Error(spaces::moved_into_text(&r.folder)),
             (Probe::Ready(id), Ok(_)) => {
                 if let Some(i) = space {
                     changed |= self.spaces.set_folder_id(i, *id);
