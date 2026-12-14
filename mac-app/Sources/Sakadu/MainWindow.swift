@@ -501,6 +501,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private var saveFailed = false
 
     private var away: NSObjectProtocol?
+    /// 사이드바 너비: 지금 쓰는 값 (세션에 적힌 것, 없으면 기본 너비). 사용자가 끌어 바꾸면 적는다
+    private(set) var sideWidth = Tok.sidebarWidth
+    /// 처음 너비를 놓은 뒤부터 너비가 바뀌면 사용자가 끈 것으로 읽는다 (그 전의 자리 잡기는 읽지 않는다)
+    private var sideReady = false
+    private var sideResize: NSObjectProtocol?
 
     /// 앱이 다시 앞에 왔을 때: 칸마다 연 폴더를 다시 읽는다 (압축 파일 안은 디스크에서 바뀌지 않는다)
     func refreshAfterAway() {
@@ -535,6 +540,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         split.addSplitViewItem(content)
         win.contentViewController = split
         win.setContentSize(NSSize(width: 1180, height: 740))
+        // 사이드바 너비는 세션에 하나 (작업 공간과 상관없다. Windows와 같다). 끌어 바꾸면 적는다
+        sideWidth = store.sideWidth ?? Tok.sidebarWidth
+        sideResize = NotificationCenter.default.addObserver(forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sidebarResized() }
+        }
 
         let tb = NSToolbar(identifier: "sakadu.main")
         tb.delegate = self
@@ -933,9 +943,29 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
-        split.splitView.setPosition(Tok.sidebarWidth, ofDividerAt: 0)
+        placeSidebar()
         panes.active.focus()
     }
+
+    /// 사이드바를 기억한 너비로 놓는다 (창을 띄울 때). 그 뒤의 너비 변화는 사용자가 끈 것으로 읽는다
+    func placeSidebar() {
+        split.splitView.setPosition(sideWidth, ofDividerAt: 0)
+        sideReady = true
+    }
+
+    /// 사이드바를 끌어 너비를 바꿨다: 세션에 적고 다른 화면 변화처럼 1초 모아 저장한다.
+    /// 처음 너비를 놓기 전의 자리 잡기, 접은 동안, 창 크기를 바꾸는 동안(좁아진 창에 밀려 줄어든 것)은 적지 않는다
+    private func sidebarResized() {
+        guard sideReady, window?.inLiveResize != true, let side = split.splitViewItems.first, !side.isCollapsed else { return }
+        let width = side.viewController.view.frame.width.rounded()
+        guard width >= Tok.sidebarRange.0, width <= Tok.sidebarRange.1, abs(width - sideWidth) >= 1 else { return }
+        sideWidth = width
+        store.setSideWidth(width)
+        screenChanged()
+    }
+
+    /// 확인용: 사이드바가 지금 화면에서 차지하는 너비
+    var debugSidebarWidth: CGFloat { split.splitViewItems.first?.viewController.view.frame.width ?? 0 }
 
     // ── 화면 맞추기 ──
 

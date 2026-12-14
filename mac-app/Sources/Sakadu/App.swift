@@ -624,6 +624,7 @@ enum SelfTest {
             await thumbChecks(w, check: check, wait: wait)
             await confirmChecks(w, check: check, wait: wait)
             await columnChecks(w, check: check, wait: wait)
+            await sidebarWidthChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1448,6 +1449,47 @@ extension SelfTest {
         w.saveNow()
         p.setStop(before)
         await wait(0.2)
+    }
+
+    /// 사이드바 너비: 끌어 바꾸면 세션에 적고(Windows와 같은 sidew), 다시 켜면 그 너비로. 작업 공간과는 상관없다
+    static func sidebarWidthChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let config = SelfTest.configFolder
+        func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
+        let side = w.split.splitViewItems[0]
+        check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
+        // 끈 것처럼: 나눔 줄을 옮긴다
+        w.split.splitView.setPosition(300, ofDividerAt: 0)
+        await wait(0.1)
+        check("사이드바 너비: 끌어 바꾸면 기억하고 저장을 기다림", w.sideWidth == 300 && w.store.sideWidth == 300 && w.debugSavePending)
+        w.saveNow()
+        check("사이드바 너비: 세션 파일에 Windows와 같은 자리로 적힘", sessionText().contains("\nsidew=300\n"))
+        let again = MainWindowController(persists: false)
+        again.window?.contentView?.layoutSubtreeIfNeeded()
+        again.placeSidebar()
+        check("사이드바 너비: 다시 켜도 그대로", again.sideWidth == 300 && abs(again.debugSidebarWidth - 300) < 1)
+        again.window?.close()
+
+        side.isCollapsed = true
+        await wait(0.1)
+        side.isCollapsed = false
+        await wait(0.3)
+        check("사이드바 너비: 접었다 펴도 그대로", w.sideWidth == 300 && w.store.sideWidth == 300 && abs(w.debugSidebarWidth - 300) < 1)
+        let space = w.store.current
+        w.debugAddWorkspace()
+        w.switchWorkspace(w.store.count - 1)
+        await wait(0.3)
+        check("사이드바 너비: 작업 공간을 바꿔도 그대로 (세션에 하나)", w.store.current != space && w.sideWidth == 300 && abs(w.debugSidebarWidth - 300) < 1)
+        w.switchWorkspace(space)
+        w.debugRemoveLastWorkspace()
+        await wait(0.3)
+        // 형식에서 220은 Windows의 기본 너비('고친 적 없음'): 꼭 그 값으로 끌어도 기본으로 돌아가지 않는다
+        w.split.splitView.setPosition(220, ofDividerAt: 0)
+        await wait(0.1)
+        w.saveNow()
+        check("사이드바 너비: 꼭 220으로 두어도 기본으로 돌아가지 않음", w.store.sideWidth == 221 && sessionText().contains("\nsidew=221\n"))
+        w.split.splitView.setPosition(Tok.sidebarWidth, ofDividerAt: 0)
+        await wait(0.1)
+        w.saveNow()
     }
 
     /// 묻고 하는 것: 확장자를 바꾸는 이름 바꾸기, 파일을 많이 열기 (임시 폴더에서만. 확인 창은 가짜 답으로)

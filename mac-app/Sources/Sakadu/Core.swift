@@ -472,6 +472,19 @@ final class WorkspaceStore {
     @discardableResult
     func setLook(_ which: Look, _ value: Int) -> Bool { sakadu_workspaces_set_look(raw, which.rawValue, UInt32(max(0, value))) }
 
+    /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위). 고친 적이 없으면 nil (화면의 기본 너비를 쓴다)
+    var sideWidth: CGFloat? {
+        let v = sakadu_workspaces_side_width(raw)
+        return v > 0 ? CGFloat(v) : nil
+    }
+    /// 사이드바 너비를 적는다 (저장할 때 세션 파일에). 바뀌었으면 true.
+    /// 형식에서 220은 Windows의 기본 너비라 '고친 적 없음'으로 읽힌다: 꼭 220으로 끌면 221로 적는다 (날짜 열의 140과 같다)
+    @discardableResult
+    func setSideWidth(_ width: CGFloat) -> Bool {
+        let v = width.rounded()
+        return sakadu_workspaces_set_side_width(raw, Float(v == 220 ? 221 : v))
+    }
+
     func side(_ which: Side) -> Bool { sakadu_workspaces_side(raw, which.rawValue) }
     /// 바뀌었으면 true
     @discardableResult

@@ -1379,6 +1379,43 @@ pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, wh
     changed
 }
 
+/// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위 `session::SIDE_W_RANGE`).
+/// 세션 파일이 없거나 Windows의 기본 너비(`session::SIDE_W_DEFAULT`) 그대로면 0: 고친 적이 없다 (화면이 제 기본 너비를 쓴다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_side_width(w: *const SakaduWorkspaces) -> f32 {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    match unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()) {
+        Some(b) if b.side_w != session::SIDE_W_DEFAULT => b.side_w,
+        _ => 0.0,
+    }
+}
+
+/// 사이드바 너비를 바꾼다 (`session::SIDE_W_RANGE`로 묶는다. 숫자가 아니면 그대로 두고 false).
+/// 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_side_width(w: *mut SakaduWorkspaces, width: f32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    if !width.is_finite() {
+        return false;
+    }
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (이 값은 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(b) = w.base.as_mut() else { return false };
+    let width = width.clamp(session::SIDE_W_RANGE.0, session::SIDE_W_RANGE.1);
+    let changed = b.side_w != width;
+    b.side_w = width;
+    changed
+}
+
 /// 최근 위치에서 뺀다 (없어진 폴더)
 ///
 /// # Safety
@@ -2511,6 +2548,11 @@ mod tests {
             assert!(sakadu_workspaces_set_look(w, 0, 2) && !sakadu_workspaces_set_look(w, 0, 2) && sakadu_workspaces_set_look(w, 1, 1));
             assert!(!sakadu_workspaces_set_look(w, 0, 3) && !sakadu_workspaces_set_look(w, 9, 0), "모르는 번호는 받지 않는다");
             assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
+            // 사이드바 너비: Windows의 기본 너비는 '고친 적 없음'(0), 범위 밖은 묶고, 숫자가 아니면 받지 않는다
+            assert_eq!(sakadu_workspaces_side_width(w), 0.0);
+            assert!(!sakadu_workspaces_set_side_width(w, session::SIDE_W_DEFAULT) && sakadu_workspaces_side_width(w) == 0.0);
+            assert!(sakadu_workspaces_set_side_width(w, 9999.0) && sakadu_workspaces_side_width(w) == session::SIDE_W_RANGE.1);
+            assert!(!sakadu_workspaces_set_side_width(w, f32::NAN) && sakadu_workspaces_set_side_width(w, 300.0) && !sakadu_workspaces_set_side_width(w, 300.0));
             let mut error = ptr::null_mut();
             assert!(sakadu_workspaces_save(w, &mut error), "저장");
             assert!(error.is_null());
@@ -2525,6 +2567,8 @@ mod tests {
             assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
             assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
+            assert!(text.contains("sidew=300\n"), "{text}");
+            assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
             let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);
