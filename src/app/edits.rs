@@ -52,7 +52,7 @@ impl App {
         let (_, grid) = self.grid(p)?;
         let dl = self.dlist(p, list);
         let shown = if grid.is_frozen(tab.cursor) { dl } else { grid.below_band(dl) };
-        let r = name_edit_rect_in(shown, grid.cell, self.dcols(p, list).name, grid.item(tab.cursor, tab.scroll))?;
+        let r = name_edit_rect_in(shown, grid.cell, tree_name_col(self.dcols(p, list).name, tab, tab.cursor), grid.item(tab.cursor, tab.scroll))?;
         // 옆으로 넘겨 이름 자리가 목록 밖으로 나가면 보이는 만큼만 쓴다. 칸이 이름 열보다 좁아도 이름을 고칠 수 있게 한다.
         // 보이는 폭이 너무 좁으면(밀어서 거의 가려졌으면) 보이지 않는 것으로 친다 (세로로 가려진 줄과 같다)
         let r = R::new(r.l.max(list.l), r.t, r.r.min(list.r), r.b);
@@ -412,8 +412,15 @@ impl App {
         // 확인 창을 기다리는 동안 다른 폴더로 옮긴 탭이면 고를 것도 알릴 것도 없다
         if let Some((p, t)) = self.tab_showing(tab_id, &path) {
             let tab = &mut self.panes[p].tabs[t];
-            let key = tab.restore_key(&path, &new_name);
-            tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&key) });
+            let here = tab.loc.dir().zip(util::parent(&path)).is_some_and(|(d, parent)| util::eq_path(d, &parent));
+            if here || util::parent(&path).is_some_and(|parent| tab.shows_dir(&parent)) {
+                // 이 폴더의 항목은 새 이름, 공유 구역(#145)의 항목은 전체 경로로 고른다 (restore_key)
+                let key = tab.restore_key(&path, &new_name);
+                tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&key) });
+            } else if let Some(parent) = util::parent(&path) {
+                // 트리 보기에서 펼친 폴더 안의 항목: 그 폴더를 다시 읽을 때 바뀐 이름을 고른다
+                tab.select_later = Some(util::join(&parent, &new_name));
+            }
             // 필터에 걸리지 않는 이름이면 목록에서 숨는다. 필터는 그대로 두고(클릭 도중에 목록을 바꾸지 않게) 알린다
             let filter = tab.filter.clone();
             if !filter.is_empty() && !new_name.to_lowercase().contains(&filter.to_lowercase()) {
@@ -423,10 +430,13 @@ impl App {
         shell::spawn_file_op(self.hwnd, FileOp::Rename { path, name: new_name });
     }
 
-    /// 탭 tab_id가 아직 path가 있는 폴더를 보고 있으면 (칸, 탭). 공유 구역(#145)의 공유 폴더도 보고 있는 것으로 친다
+    /// 탭 tab_id가 아직 path가 있는 폴더를 보고 있으면 (칸, 탭). 공유 구역(#145)의 공유 폴더와, 트리 보기에서 펼쳐 둔 폴더도 친다
     pub(super) fn tab_showing(&self, tab_id: u64, path: &str) -> Option<(usize, usize)> {
         let parent = util::parent(path)?;
-        self.find_tab(tab_id).filter(|&(p, t)| self.panes[p].tabs[t].shows_dir(&parent))
+        self.find_tab(tab_id).filter(|&(p, t)| {
+            let tab = &self.panes[p].tabs[t];
+            tab.shows_dir(&parent) || (tab.tree_on() && tab.is_expanded(&parent))
+        })
     }
 
     /// 확장자 경고에서 '아니요': 친 이름을 그대로 둔 채 그 항목의 이름 상자를 다시 연다
@@ -435,9 +445,9 @@ impl App {
         if self.panes[p].active != t {
             return;
         }
+        // 이름이 아니라 경로로 찾는다: 트리 보기의 펼친 폴더나 공유 구역(#145)에 같은 이름이 있을 수 있다
         let tab = self.panes[p].tab_mut();
-        // 경로로 찾는다: 공유 구역(#145)에 같은 이름이 있을 수 있다
-        let Some(vi) = tab.view_index_of(path) else { return };
+        let Some(vi) = tab.row_of_path(path) else { return };
         tab.select_only(vi);
         self.begin_rename(p);
         if self.edit_mode == EditMode::Rename(p) {

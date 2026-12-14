@@ -6,6 +6,9 @@ use crate::util;
 use std::cmp::Ordering;
 use std::sync::RwLock;
 
+mod tree;
+pub use tree::{TreeRow, key as tree_key, outermost};
+
 /// 운영 체제가 다른 이름으로 보여 주는 폴더: (소문자로 바꾼 경로, 보일 이름). Windows의 사용자 폴더("Downloads" → "다운로드")
 static KNOWN_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
 
@@ -282,6 +285,20 @@ pub struct Tab {
     pub arranged: Arrange,
     /// 분류 방법을 켰을 때의 묶음들 (view의 구간과 머리글 이름). 끄면 비어 있다. rebuild_view가 만든다
     pub sections: Vec<Section>,
+    /// 트리 보기 (#150): 켜 있으면 펼친 폴더의 하위 항목을 view에 넣는다. 앱이 칸의 보기에 맞춰 둔다
+    pub tree: bool,
+    /// 펼친 폴더 (tree::key → 전체 경로). 다른 보기로 바꿔도 남는다
+    pub expanded: std::collections::HashMap<String, String>,
+    /// tree가 켜 있을 때 view와 같은 길이: 줄마다 단계와 가지 선 (그리는 쪽이 쓴다). 꺼 있으면 비어 있다
+    pub tree_rows: Vec<TreeRow>,
+    /// 폴더마다 펼쳐 둔 것 (tree::key(폴더) → 펼친 폴더의 전체 경로). 다른 폴더에 갔다가 돌아오면 다시 편다. 앱이 켜 있는 동안만
+    pub tree_memory: std::collections::HashMap<String, Vec<String>>,
+    /// 트리 보기: 펼친 폴더를 다시 읽어 이 경로가 보이면 고른다 (하위 항목의 이름을 바꾼 뒤)
+    pub select_later: Option<String>,
+    /// 하위 항목을 읽어 넣은 펼친 폴더 (tree::key). 아직 읽지 않은 펼친 폴더는 그 안에서 펼쳐 둔 것을 버리지 않는다
+    tree_loaded: std::collections::HashSet<String>,
+    /// 마지막으로 view를 만들 때 숨김 항목을 보였는지 (트리를 펴고 접을 때 같은 설정으로 다시 늘어놓는다)
+    shown_hidden: bool,
     /// 이 폴더가 묶인 공유 공간(#145)의 구역들 (Entry.zone = 번호 + 1). 구역 항목은 entries 뒤쪽에 있다
     pub zones: Vec<Zone>,
     /// 폴더 목록을 반영할 때 찾지 못한 공유 구역 항목의 되살리기 (이름을 바꾼 공유 파일). 그 구역을 다시 읽을 때 쓴다
@@ -438,6 +455,13 @@ impl Tab {
             sections: Vec::new(),
             zones: Vec::new(),
             zone_restore: None,
+            tree: false,
+            expanded: std::collections::HashMap::new(),
+            tree_rows: Vec::new(),
+            tree_memory: std::collections::HashMap::new(),
+            tree_loaded: std::collections::HashSet::new(),
+            select_later: None,
+            shown_hidden: false,
         }
     }
 
@@ -525,25 +549,36 @@ impl Tab {
 
     /// 보이는 목록 맨 앞의 고정한 항목 수 (order가 고정한 항목을 맨 앞에 모은다). 목록 배치가 그만큼을 따라오는 묶음으로 둔다 (ui::sections)
     pub fn pinned(&self) -> usize {
-        self.view.iter().take_while(|&&i| self.entries[i as usize].top).count()
+        // 고정한 폴더를 트리에서 펼쳤으면 그 하위 항목도 고정 묶음에 든다 (하위 항목은 늘 부모 바로 아래에 있다)
+        if !self.view.first().is_some_and(|&i| self.entries[i as usize].top) {
+            return 0;
+        }
+        self.view.iter().take_while(|&&i| self.entries[i as usize].top || self.entries[i as usize].depth > 0).count()
     }
 
     /// 걸러 보기·숨김으로 거르고 순서(order)대로 늘어놓는다. 맥 앱은 Sort를, Windows는 Arrange를 넘긴다
     pub fn rebuild_view(&mut self, arrange: impl Into<Arrange>, show_hidden: bool) {
         let arrange = arrange.into();
         self.arranged = arrange;
+        self.shown_hidden = show_hidden;
         let keep = self.view.get(self.cursor).copied();
         let keep_anchor = self.view.get(self.anchor).copied();
         let needle = filter_needle(&self.filter);
         let entries = &self.entries;
+        // 트리 보기: 펼친 폴더의 하위 항목도 거른다. 맞는 하위 항목을 품은 폴더는 이름이 맞지 않아도 남는다 (tree)
+        let shows = |e: &Entry| show_hidden || !e.is_hidden();
+        let plan = self.tree_on().then(|| tree::Plan::new(entries, &self.expanded, &needle, shows));
+        // 접어 둔 공유 구역(#145)의 항목은 보이지 않는다
         let zones = &self.zones;
         let folded = |z: u8| z > 0 && zones.get(z as usize - 1).is_none_or(|z| z.collapsed);
         let mut view: Vec<u32> = (0..entries.len() as u32)
             .filter(|&i| {
                 let e = &entries[i as usize];
-                (show_hidden || !e.is_hidden())
-                    && filter_matches(&e.name_string(), &needle)
+                e.depth == 0
+                    && shows(e)
                     && !folded(e.zone)
+                    && (filter_matches(&e.name_string(), &needle)
+                        || plan.as_ref().is_some_and(|p| e.is_dir() && self.path_of(e).is_some_and(|path| p.holds_match(&path))))
             })
             .collect();
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다 (묶지도 않는다)
@@ -566,6 +601,14 @@ impl Tab {
                 z.cut = n.saturating_sub(ZONE_SHOW);
             }
         }
+        self.tree_rows = match &plan {
+            Some(plan) => {
+                let (flat, rows) = plan.flatten(self, &view, arrange);
+                view = flat;
+                rows
+            }
+            None => Vec::new(),
+        };
         let entries = &self.entries;
         self.sections = self.sections_of(&view, &grouping);
         // 화면에서 사라진 항목은 선택 해제해, 보이지 않는 파일이 지워지거나 옮겨지는 일을 막는다
@@ -690,7 +733,11 @@ impl Tab {
 
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
     pub fn set_entries(&mut self, entries: Vec<Entry>, arrange: impl Into<Arrange>, show_hidden: bool) -> Option<Restore> {
+        // 트리 보기에서 펼쳐 읽어 둔 하위 항목은 그대로 둔다: 폴더가 아직 있으면 다시 읽을 때까지 그 자리에 보인다 (tree)
+        let kids: Vec<Entry> = std::mem::take(&mut self.entries).into_iter().filter(|e| e.depth > 0).collect();
         self.entries = entries;
+        self.entries.extend(kids);
+        self.prune();
         self.rev += 1;
         self.mark_tops();
         self.state = LoadState::Ready;
@@ -833,9 +880,17 @@ impl Tab {
         }
     }
 
+    /// 다른 위치로: 떠나는 폴더에서 펼쳐 둔 것을 기억하고, 가는 폴더에서 펼쳐 두었던 것을 되살린다 (트리 보기)
+    fn go_to(&mut self, loc: Location) -> Location {
+        self.remember_tree();
+        let old = std::mem::replace(&mut self.loc, loc);
+        self.recall_tree();
+        old
+    }
+
     pub fn nav_push(&mut self, loc: Location) {
         if self.loc != loc {
-            let old = std::mem::replace(&mut self.loc, loc);
+            let old = self.go_to(loc);
             self.back.push(old);
             if self.back.len() > 100 {
                 self.back.remove(0);
@@ -847,7 +902,7 @@ impl Tab {
     pub fn nav_back(&mut self) -> bool {
         match self.back.pop() {
             Some(prev) => {
-                let cur = std::mem::replace(&mut self.loc, prev);
+                let cur = self.go_to(prev);
                 self.fwd.push(cur);
                 true
             }
@@ -858,7 +913,7 @@ impl Tab {
     pub fn nav_forward(&mut self) -> bool {
         match self.fwd.pop() {
             Some(next) => {
-                let cur = std::mem::replace(&mut self.loc, next);
+                let cur = self.go_to(next);
                 self.back.push(cur);
                 true
             }
@@ -962,10 +1017,12 @@ pub enum ViewMode {
     List,
     #[default]
     Details,
+    /// 자세히 보기와 같은 열에, 폴더를 그 자리에서 펼쳐 하위 항목을 들여 써 보인다 (#150)
+    Tree,
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 6] = [ViewMode::Huge, ViewMode::Large, ViewMode::Medium, ViewMode::Small, ViewMode::List, ViewMode::Details];
+    pub const ALL: [ViewMode; 7] = [ViewMode::Huge, ViewMode::Large, ViewMode::Medium, ViewMode::Small, ViewMode::List, ViewMode::Details, ViewMode::Tree];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -975,7 +1032,13 @@ impl ViewMode {
             ViewMode::Small => "작은 아이콘",
             ViewMode::List => "목록",
             ViewMode::Details => "자세히",
+            ViewMode::Tree => "트리",
         }
+    }
+
+    /// 이름·날짜·유형·크기 열이 있는 한 줄짜리 목록인지 (자세히, 트리)
+    pub fn has_columns(self) -> bool {
+        matches!(self, ViewMode::Details | ViewMode::Tree)
     }
 
     /// 세션 파일 값. 0(자세히)과 1(큰 아이콘, 예전 썸네일)은 예전 파일과 같다
@@ -987,6 +1050,8 @@ impl ViewMode {
             ViewMode::Medium => 3,
             ViewMode::Small => 4,
             ViewMode::List => 5,
+            // 새 번호: 이 번호를 모르는 예전 판과 맥 앱은 자세히 보기로 연다 (from_code의 기본값)
+            ViewMode::Tree => 6,
         }
     }
 
@@ -1741,6 +1806,9 @@ mod tests {
         assert_eq!(ViewMode::from_code(0), ViewMode::Details);
         assert_eq!(ViewMode::from_code(1), ViewMode::Large);
         assert_eq!(ViewMode::from_code(99), ViewMode::Details);
+        // 트리 보기는 새 번호 6 (#150): 모르는 판은 99처럼 자세히 보기로 연다
+        assert_eq!(ViewMode::Tree.code(), 6);
+        assert_eq!(ViewMode::from_code(6), ViewMode::Tree);
         for v in ViewMode::ALL {
             assert_eq!(ViewMode::from_code(v.code()), v);
         }

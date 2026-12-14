@@ -157,6 +157,8 @@ enum Hit {
     ZoneHead(usize, u8),
     HeaderResize(usize, usize),
     Row(usize, usize),
+    /// 트리 보기에서 폴더 줄의 ▸ (칸, 줄): 누르면 펴거나 접는다 (#150)
+    TreeToggle(usize, usize),
     ListEmpty(usize),
     Thumb(usize),
     Track(usize),
@@ -391,6 +393,13 @@ pub enum DropAt {
     Pins,
 }
 
+/// 트리 보기에서 펼친 폴더 하나를 읽은 결과 (#150)
+pub struct ChildListed {
+    tab: u64,
+    dir: String,
+    result: Result<Vec<Entry>, String>,
+}
+
 pub struct Listed {
     tab: u64,
     generation: u64,
@@ -438,7 +447,10 @@ pub struct App {
     rename: Option<RenameCtx>,
     edit_font: HFONT,
     pub pending: Vec<Deferred>,
-    watches: [Option<String>; shell::WATCH_SLOTS],
+    /// 감시할 폴더와 그 안까지 볼지 (트리 보기에서 펼친 폴더가 있으면). 0..4는 칸의 폴더, 그 뒤는 공유 폴더 (shell::WATCH_SLOTS)
+    watches: [Option<(String, bool)>; shell::WATCH_SLOTS],
+    /// 읽는 중인 펼친 폴더 (탭 번호, tree::key): 같은 폴더를 겹쳐 읽지 않는다
+    tree_pending: std::collections::HashSet<(u64, String)>,
     /// F5로 감시 등록을 다시 시도할 칸 (지난번에 실패했으면)
     watch_retry: [bool; 4],
     drop_hover: Option<(usize, Option<usize>)>,
@@ -923,6 +935,21 @@ fn spawn_listing(hwnd: HWND, tab: u64, generation: u64, loc: Location) {
     });
 }
 
+/// 트리 보기에서 펼친 폴더 dir을 뒤에서 읽는다 (#150). 실행 파일·바로 가기처럼 제 아이콘이 있는 항목은 여기서 아이콘까지 구한다
+fn spawn_child_listing(hwnd: HWND, tab: u64, dir: String) {
+    let owner = shell::SendHwnd(hwnd);
+    std::thread::spawn(move || {
+        let _com = shell::ComInit::sta();
+        let result = list_dir(&dir).map(|mut entries| {
+            for e in entries.iter_mut().filter(|e| needs_own_icon(e)) {
+                e.icon = shell::icon_for_path(&util::join(&dir, &e.name_string()));
+            }
+            entries
+        });
+        shell::post_box(owner.get(), crate::WM_APP_CHILDREN, Box::new(ChildListed { tab, dir, result }));
+    });
+}
+
 unsafe fn create_edit(parent: HWND, id: i32) -> HWND {
     unsafe {
         let h = CreateWindowExW(
@@ -1037,6 +1064,7 @@ impl App {
             edit_font: HFONT::default(),
             pending: Vec::new(),
             watches: Default::default(),
+            tree_pending: Default::default(),
             watch_retry: [false; 4],
             drop_hover: None,
             next_id,

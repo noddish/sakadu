@@ -59,6 +59,8 @@ pub const WM_APP_MEDIA: u32 = WM_APP + 11;
 pub const WM_APP_REFOCUS: u32 = WM_APP + 12;
 /// 공유 폴더를 읽은 결과 (app::zones::ZoneRead)
 pub const WM_APP_ZONE: u32 = WM_APP + 13;
+/// 트리 보기에서 펼친 폴더의 하위 목록 (app::ChildListed)
+pub const WM_APP_CHILDREN: u32 = WM_APP + 14;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 감시 자리: shell::WATCH_SLOTS)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 

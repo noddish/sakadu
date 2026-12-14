@@ -41,7 +41,7 @@ impl App {
             self.invalidate();
         }
         let (hover, dir) = match self.hit(x, y) {
-            Hit::Row(p, vi) => {
+            Hit::Row(p, vi) | Hit::TreeToggle(p, vi) => {
                 let tab = self.panes[p].tab();
                 match tab.entry_at(vi) {
                     Some(e) if e.is_dir() => (Some((p, Some(vi))), tab.path_of(e)),
