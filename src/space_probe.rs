@@ -81,7 +81,8 @@ mod tests {
         let renamed = d.join("봄 자료");
         std::fs::rename(&shared, &renamed).unwrap();
         match probe(&s(&shared), id) {
-            Probe::Moved(at) => assert!(spaces::same_dir(&at, &s(&renamed)), "{at}"),
+            // 시험 폴더가 짧은 이름(RUNNER~1)으로 적혀 있어도 같은 폴더인지 실제 경로로 견준다 (번호로 찾은 경로는 긴 이름이다)
+            Probe::Moved(at) => assert_eq!(std::fs::canonicalize(&at).unwrap(), std::fs::canonicalize(&renamed).unwrap(), "{at}"),
             other => panic!("{other:?}"),
         }
         // 같은 이름으로 새 폴더를 만들어 두면 그 폴더는 읽지 않고 옮겨 간 진짜 폴더를 알린다
