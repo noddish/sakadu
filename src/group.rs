@@ -83,7 +83,7 @@ pub struct Grouping {
 
 impl Grouping {
     /// 묶지 않는다
-    pub fn none() -> Grouping {
+    pub const fn none() -> Grouping {
         Grouping { key: GroupKey::None, flip: false, cuts: [0; 7] }
     }
 
@@ -208,6 +208,10 @@ pub struct Section {
     pub start: usize,
     pub len: usize,
     pub label: String,
+    /// 머리글 줄이 있는지. 공유 구역(#145)이 있을 때 분류를 켜지 않은 폴더 자신의 항목은 머리글 없는 묶음이 된다
+    pub head: bool,
+    /// 공유 구역의 묶음이면 그 번호 (Entry.zone과 같다). 0이면 폴더 자신의 항목
+    pub zone: u8,
 }
 
 /// 고정한 항목들의 묶음 이름 (분류를 켰을 때만 머리글이 보인다)
@@ -226,7 +230,7 @@ pub fn sections(entries: &[Entry], view: &[u32], g: &Grouping) -> Vec<Section> {
         let same = prev.is_some_and(|p| p.top == e.top && (e.top || g.cmp(p, e) == Ordering::Equal));
         match out.last_mut() {
             Some(s) if same => s.len += 1,
-            _ => out.push(Section { start: vi, len: 1, label: if e.top { TOP_LABEL.to_string() } else { g.label(e) } }),
+            _ => out.push(Section { start: vi, len: 1, label: if e.top { TOP_LABEL.to_string() } else { g.label(e) }, head: true, zone: 0 }),
         }
         prev = Some(e);
     }

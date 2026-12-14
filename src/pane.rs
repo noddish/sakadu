@@ -282,6 +282,58 @@ pub struct Tab {
     pub arranged: Arrange,
     /// 분류 방법을 켰을 때의 묶음들 (view의 구간과 머리글 이름). 끄면 비어 있다. rebuild_view가 만든다
     pub sections: Vec<Section>,
+    /// 이 폴더가 묶인 공유 공간(#145)의 구역들 (Entry.zone = 번호 + 1). 구역 항목은 entries 뒤쪽에 있다
+    pub zones: Vec<Zone>,
+}
+
+/// 공유 구역 하나: 공유 폴더를 목록 맨 아래 머리글 아래에 보여 준다
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zone {
+    /// 공유 공간 이름
+    pub name: String,
+    /// 공유 폴더 (읽은 경로)
+    pub folder: String,
+    pub state: ZoneState,
+    /// 접어 두면 항목을 보이지 않고 머리글만 둔다 (탭이 열려 있는 동안 기억한다)
+    pub collapsed: bool,
+}
+
+/// 공유 구역을 읽은 결과. Ready가 아니면 머리글에 그 까닭을 보이고 항목은 없다
+#[derive(Debug, Clone, PartialEq)]
+pub enum ZoneState {
+    Loading,
+    Ready,
+    /// 다른 서버에 있어 저절로 읽지 않았다: 머리글을 누르면 읽는다
+    Ask,
+    /// 공유 폴더를 찾을 수 없다 (지워졌거나 옮겨졌는데 찾지 못함)
+    Missing,
+    /// 드라이브·네트워크에 닿지 않는다
+    Unreachable,
+    /// 그 자리에 다른 것(연결·다른 폴더)이 있어 읽지 않았다
+    Replaced,
+    /// 읽지 못했다 (까닭)
+    Error(String),
+}
+
+impl Zone {
+    /// 머리글 이름
+    pub fn title(&self) -> String {
+        format!("공유 · {}", self.name)
+    }
+
+    /// 머리글의 개수 자리에 대신 보일 말 (n: 그 구역의 항목 수). Ready면 개수, 접었으면 "접힘"을 붙인다
+    pub fn status(&self, n: usize) -> String {
+        match &self.state {
+            ZoneState::Loading => "읽는 중…".to_string(),
+            ZoneState::Ready if self.collapsed => format!("{n} · 접힘"),
+            ZoneState::Ready => n.to_string(),
+            ZoneState::Ask => "다른 서버에 있어요 · 눌러서 열기".to_string(),
+            ZoneState::Missing => "공유 폴더를 찾을 수 없어요".to_string(),
+            ZoneState::Unreachable => "연결되지 않았어요".to_string(),
+            ZoneState::Replaced => "공유 폴더 자리에 다른 것이 있어 열지 않았어요".to_string(),
+            ZoneState::Error(why) => why.clone(),
+        }
+    }
 }
 
 /// 맨 위 고정에서 이름을 견주는 꼴: 대소문자와 한글 자모 나뉨을 가리지 않는다 (되살리기의 느슨한 이름과 같은 규칙)
@@ -375,6 +427,7 @@ impl Tab {
             tops: std::collections::HashSet::new(),
             arranged: Arrange::default(),
             sections: Vec::new(),
+            zones: Vec::new(),
         }
     }
 
@@ -454,11 +507,14 @@ impl Tab {
         let keep_anchor = self.view.get(self.anchor).copied();
         let needle = filter_needle(&self.filter);
         let entries = &self.entries;
+        let zones = &self.zones;
+        let folded = |z: u8| z > 0 && zones.get(z as usize - 1).is_none_or(|z| z.collapsed);
         let mut view: Vec<u32> = (0..entries.len() as u32)
             .filter(|&i| {
                 let e = &entries[i as usize];
                 (show_hidden || !e.is_hidden())
                     && filter_matches(&e.name_string(), &needle)
+                    && !folded(e.zone)
             })
             .collect();
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다 (묶지도 않는다)
@@ -466,7 +522,7 @@ impl Tab {
         if self.loc != Location::Computer {
             view.sort_by(|&a, &b| order(&entries[a as usize], &entries[b as usize], arrange, &grouping));
         }
-        self.sections = crate::group::sections(entries, &view, &grouping);
+        self.sections = self.sections_of(&view, &grouping);
         // 화면에서 사라진 항목은 선택 해제해, 보이지 않는 파일이 지워지거나 옮겨지는 일을 막는다
         let mut visible = vec![false; entries.len()];
         for &i in &view {
@@ -482,6 +538,69 @@ impl Tab {
         self.cursor = keep.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(0);
         // 범위 고르기(Shift+방향키)의 기준도 같은 항목을 따라간다: 번호만 남기면 정렬·필터 뒤에 엉뚱한 항목부터 고른다
         self.anchor = keep_anchor.and_then(|k| self.view.iter().position(|&i| i == k)).unwrap_or(self.cursor);
+    }
+
+    /// 보이는 목록의 묶음: 분류 묶음, 그리고 공유 구역(#145)이 있으면 폴더 자신의 항목(머리글 없음)과 구역마다 하나씩.
+    /// 구역은 항목이 없어도(접음, 읽는 중, 찾을 수 없음) 머리글이 남는다
+    fn sections_of(&self, view: &[u32], grouping: &Grouping) -> Vec<Section> {
+        let entries = &self.entries;
+        let own = view.partition_point(|&i| entries[i as usize].zone == 0);
+        let mut out = crate::group::sections(entries, &view[..own], grouping);
+        if self.zones.is_empty() {
+            return out;
+        }
+        if out.is_empty() {
+            // 분류를 켜지 않았으면 머리글 없는 묶음: 고정한 항목은 따로 (따라오는 고정 묶음이 그대로 되게, ui::sections)
+            let pins = view[..own].iter().take_while(|&&i| entries[i as usize].top).count();
+            for (start, len) in [(0, pins), (pins, own - pins)] {
+                if len > 0 {
+                    out.push(Section { start, len, label: String::new(), head: false, zone: 0 });
+                }
+            }
+        }
+        let mut at = own;
+        for (k, z) in self.zones.iter().enumerate() {
+            let zone = (k + 1) as u8;
+            let n = view[at..].iter().take_while(|&&i| entries[i as usize].zone == zone).count();
+            out.push(Section { start: at, len: n, label: z.title(), head: true, zone });
+            at += n;
+        }
+        out
+    }
+
+    /// 공유 구역의 항목 수 (걸러 보기·숨김과 상관없이 읽은 것 모두)
+    pub fn zone_total(&self, zone: u8) -> usize {
+        self.entries.iter().filter(|e| e.zone == zone).count()
+    }
+
+    /// 공유 구역 하나를 새로 읽은 것으로 바꾼다 (폴더 자신의 목록이 온 뒤 따로 온다). 선택·커서·스크롤은 지킨다.
+    /// items의 target은 부르는 쪽이 채운다 (공유 폴더 안의 전체 경로)
+    pub fn set_zone(&mut self, zone: u8, state: ZoneState, items: Vec<Entry>, arrange: impl Into<Arrange>, show_hidden: bool) {
+        let Some(z) = self.zones.get_mut(zone as usize - 1) else { return };
+        z.state = state;
+        let keep = self.snapshot();
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.retain(|e| e.zone != zone);
+        entries.extend(items.into_iter().map(|mut e| {
+            e.zone = zone;
+            e.top = false;
+            e
+        }));
+        let restore = self.restore.take();
+        self.restore = Some(keep);
+        self.set_entries(entries, arrange, show_hidden);
+        self.restore = restore;
+    }
+
+    /// 머리글을 눌러 구역을 접거나 편다. 바뀌었으면 true
+    pub fn toggle_zone(&mut self, zone: u8, arrange: impl Into<Arrange>, show_hidden: bool) -> bool {
+        let Some(z) = self.zones.get_mut(zone as usize - 1) else { return false };
+        if z.state != ZoneState::Ready {
+            return false;
+        }
+        z.collapsed = !z.collapsed;
+        self.rebuild_view(arrange, show_hidden);
+        true
     }
 
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
@@ -706,6 +825,13 @@ pub fn child_toward(ancestor: &Location, current: &Location) -> Option<String> {
 ///
 /// 고정 묶음 안에서도 3–5를 똑같이 쓴다. 걸러 보기·숨김 파일은 순서가 아니라 무엇을 보일지라서 rebuild_view가 먼저 거른다
 pub fn order(a: &Entry, b: &Entry, arrange: Arrange, grouping: &Grouping) -> Ordering {
+    // 0. 공유 구역(#145): 폴더 자신의 항목 다음에 구역 차례대로. 구역 안은 묶지 않는다 (고정도 없다)
+    a.zone.cmp(&b.zone).then_with(|| order_within(a, b, arrange, if a.zone == 0 { grouping } else { &NO_GROUPING }))
+}
+
+const NO_GROUPING: Grouping = Grouping::none();
+
+fn order_within(a: &Entry, b: &Entry, arrange: Arrange, grouping: &Grouping) -> Ordering {
     b.top.cmp(&a.top).then_with(|| if a.top { Ordering::Equal } else { grouping.cmp(a, b) }).then_with(|| b.is_dir().cmp(&a.is_dir())).then_with(|| {
         let ord = match arrange.key {
             OrderKey::Name => natural(a, b),
@@ -830,6 +956,86 @@ mod tests {
 
     fn names(t: &Tab) -> Vec<String> {
         t.view.iter().map(|&i| t.entries[i as usize].name_string()).collect()
+    }
+
+    fn zone(name: &str) -> Zone {
+        Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false }
+    }
+
+    fn shared(folder: &str, names: &[(&str, Kind)]) -> Vec<Entry> {
+        names
+            .iter()
+            .map(|(n, k)| {
+                let mut e = Entry::from_str(n, *k);
+                e.target = Some(format!("{folder}\\{n}").into());
+                e
+            })
+            .collect()
+    }
+
+    fn heads(t: &Tab) -> Vec<(usize, usize, bool, u8)> {
+        t.sections.iter().map(|s| (s.start, s.len, s.head, s.zone)).collect()
+    }
+
+    /// 공유 구역(#145): 폴더 자신의 항목 뒤에 구역 차례대로 오고, 구역마다 머리글이 있다 (비어도).
+    /// 분류를 켜지 않았으면 폴더 자신의 항목은 머리글 없는 묶음이다. 구역 항목은 고정되지 않는다
+    #[test]
+    fn shared_zones_follow_the_folder_items() {
+        use Kind::*;
+        let mut t = tab_with(&[("b.txt", File), ("a", Dir), ("c.txt", File)]);
+        t.tops = ["c.txt".to_string()].into_iter().collect();
+        t.zones = vec![zone("봄"), zone("가을")];
+        let entries = t.entries.clone();
+        t.set_entries(entries, Sort::default(), false);
+        assert_eq!(heads(&t), [(0, 1, false, 0), (1, 2, false, 0), (3, 0, true, 1), (3, 0, true, 2)]);
+        assert_eq!(t.shown_sections().len(), 4, "the sections cover the view");
+        t.set_zone(2, ZoneState::Ready, shared("C:\\가을", &[("z.txt", File)]), Sort::default(), false);
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("c.txt", File), ("포스터", Dir)]), Sort::default(), false);
+        assert_eq!(names(&t), ["c.txt", "a", "b.txt", "포스터", "c.txt", "z.txt"]);
+        assert_eq!(heads(&t), [(0, 1, false, 0), (1, 2, false, 0), (3, 2, true, 1), (5, 1, true, 2)]);
+        assert!(!t.entry_at(4).unwrap().top, "a shared item with a pinned name is not pinned");
+        assert_eq!(t.path_of(t.entry_at(4).unwrap()).as_deref(), Some("C:\\봄\\c.txt"));
+        assert_eq!(t.zone_total(1), 2);
+        // 접으면 머리글만 남는다. 읽는 중인 구역은 접지 않는다
+        assert!(t.toggle_zone(1, Sort::default(), false));
+        assert_eq!(names(&t), ["c.txt", "a", "b.txt", "z.txt"]);
+        assert_eq!(heads(&t)[2..], [(3, 0, true, 1), (3, 1, true, 2)]);
+        assert_eq!(t.zones[0].status(2), "2 · 접힘");
+        assert!(t.toggle_zone(1, Sort::default(), false));
+        t.set_zone(2, ZoneState::Loading, Vec::new(), Sort::default(), false);
+        assert!(!t.toggle_zone(2, Sort::default(), false));
+        // 구역이 없으면 예전처럼 묶음이 없다
+        let plain = tab_with(&[("a", File)]);
+        assert!(plain.sections.is_empty());
+    }
+
+    /// 구역을 새로 읽어도 고른 것·커서는 그대로다 (구역 항목은 전체 경로로 찾는다)
+    #[test]
+    fn rereading_a_zone_keeps_the_selection() {
+        use Kind::*;
+        let mut t = tab_with(&[("a.txt", File), ("b.txt", File)]);
+        t.zones = vec![zone("봄")];
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("a.txt", File), ("x.txt", File)]), Sort::default(), false);
+        let vi = t.view.iter().position(|&i| t.entries[i as usize].zone == 1).unwrap();
+        t.toggle(0);
+        t.toggle(vi);
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("새것.txt", File), ("x.txt", File), ("a.txt", File)]), Sort::default(), false);
+        assert_eq!(t.marked_paths(), ["C:\\t\\a.txt", "C:\\봄\\a.txt"]);
+        assert_eq!(t.cursor_entry().and_then(|e| e.target.as_deref()), Some("C:\\봄\\a.txt"), "the cursor stays on the shared a.txt, not the folder's own");
+    }
+
+    /// 분류를 켜면 분류 묶음 뒤에 구역 머리글이 온다. 구역 항목은 분류하지 않는다
+    #[test]
+    fn grouping_stays_out_of_the_zones() {
+        use Kind::*;
+        let mut t = tab_with(&[("a.txt", File), ("b.png", File)]);
+        t.zones = vec![zone("봄")];
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("c.txt", File), ("d.png", File)]), Sort::default(), false);
+        let by_type = Arrange { group: GroupKey::Type, ..Arrange::default() };
+        t.rebuild_view(by_type, false);
+        let labels: Vec<(String, usize)> = t.sections.iter().map(|s| (s.label.clone(), s.len)).collect();
+        assert_eq!(labels.len(), 3, "{labels:?}");
+        assert_eq!(labels[2], ("공유 · 봄".to_string(), 2));
     }
 
     /// Ctrl+화살표는 커서만 옮기고, Ctrl+Space가 커서 항목을 고르거나 풀어 여러 개를 모은다 (그 뒤 지우기·복사가 이 목록을 쓴다)

@@ -62,8 +62,9 @@ impl Sectioned {
         if !grid.horiz {
             let mut top = 0.0;
             for s in sections {
-                secs.push(Sec { start: s.start, len: s.len, top, head: GROUP_HEAD_H });
-                top += GROUP_HEAD_H + s.len.div_ceil(grid.cols.max(1)) as f32 * grid.cell_h;
+                let head = if s.head { GROUP_HEAD_H } else { 0.0 };
+                secs.push(Sec { start: s.start, len: s.len, top, head });
+                top += head + s.len.div_ceil(grid.cols.max(1)) as f32 * grid.cell_h;
             }
         }
         Sectioned { grid, secs, pins: 0, band: None }
@@ -335,10 +336,8 @@ impl Sectioned {
         if local >= cols {
             return vi - cols;
         }
-        if k == 0 {
-            return vi;
-        }
-        let p = &self.secs[k - 1];
+        // 빈 묶음(항목이 없는 공유 구역의 머리글)은 건너뛴다
+        let Some(p) = self.secs[..k].iter().rev().find(|p| p.len > 0) else { return vi };
         (p.start + (self.rows(p) - 1) * cols + local).min(p.start + p.len - 1)
     }
 
@@ -353,7 +352,7 @@ impl Sectioned {
         if local / cols < (s.len - 1) / cols {
             return s.start + s.len - 1;
         }
-        match self.secs.get(k + 1) {
+        match self.secs[k + 1..].iter().find(|n| n.len > 0) {
             Some(next) => next.start + (local % cols).min(next.len - 1),
             None => vi,
         }
@@ -374,7 +373,7 @@ mod tests {
         lens.iter()
             .map(|&len| {
                 start += len;
-                Section { start: start - len, len, label: String::new() }
+                Section { start: start - len, len, label: String::new(), head: true, zone: 0 }
             })
             .collect()
     }
@@ -433,6 +432,14 @@ mod tests {
         assert_eq!(s.spot(x, top - 3.0, 0.0, 5), None);
         // 위·아래 키는 묶음을 넘는다
         assert_eq!((s.up(0), s.down(0), s.down(1), s.up(2), s.down(4)), (0, 1, 2, 1, 4));
+        // 빈 묶음(항목이 없는 공유 구역의 머리글)은 건너뛴다. 머리글 없는 묶음은 높이를 차지하지 않는다
+        let mut with_empty = secs(&[2, 0, 3]);
+        with_empty[0].head = false;
+        let e = Sectioned::new(grid, &with_empty);
+        assert_eq!((e.down(1), e.up(2)), (2, 1));
+        assert_eq!(e.header(0, 0.0).h(), 0.0);
+        assert_eq!(e.item(0, 0.0).t, grid.item(0, 0.0).t, "no header above the folder's own items");
+        assert_eq!(e.spot(x, e.header(1, 0.0).t + 5.0, 0.0, 5), Some(Spot::Header(1)));
         // 이름 바꾸기 상자와 이름 글자는 밀린 줄 위에 놓인다 (회귀, PR #129 리뷰: 묶지 않은 자리에 놓여 머리글이나 다른 파일을 덮었다)
         let name = (grid.ox, grid.ox + 300.0);
         let it = s.item(2, 0.0);
