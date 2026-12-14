@@ -358,7 +358,8 @@ impl App {
                     }
                     crate::diag::log(|| format!("drag: start with {} item(s)", paths.len()));
                     if !paths.is_empty() && !self.offline_blocked(pane) {
-                        self.pending.push(Deferred::DragOut(paths));
+                        let shared = paths.iter().any(|p| self.in_shared_folder(p));
+                        self.pending.push(Deferred::DragOut(paths, shared));
                     }
                 }
             }

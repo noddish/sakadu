@@ -134,7 +134,11 @@ impl App {
                 }
                 // 공유 구역(#145)의 항목은 구역을 새로 읽을 때까지 그대로 둔다 (start_zones가 맞춘다)
                 let mut entries = entries;
-                entries.extend(tab.entries.iter().filter(|e| e.zone > 0).cloned());
+                // 고른 표시는 되살리기(restore)가 다시 정한다
+                entries.extend(tab.entries.iter().filter(|e| e.zone > 0).cloned().map(|mut e| {
+                    e.selected = false;
+                    e
+                }));
                 tab.set_entries(entries, sort, hidden)
             }
             Err(msg) => {
@@ -192,9 +196,10 @@ impl App {
             }
             // 이름을 바꾸는 중에 목록이 다시 오면(폴더 감시, 앞선 작업의 고르기) 상자를 바꾸던 항목에 그대로 둔다
             if self.edit_mode == EditMode::Rename(p) {
-                if let Some(key) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.old.to_lowercase()) {
+                if let Some(path) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.path.clone()) {
                     let tab = self.panes[p].tab_mut();
-                    match tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key) {
+                    // 경로로 찾는다: 공유 구역(#145)에 같은 이름이 있을 수 있다
+                    match tab.view_index_of(&path) {
                         Some(vi) => {
                             tab.cursor = vi;
                             tab.anchor = vi;

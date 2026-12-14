@@ -36,7 +36,10 @@ impl App {
             self.flash(p, "지울 항목을 먼저 고르세요");
             return;
         }
-        shell::spawn_file_op(self.hwnd, FileOp::Delete { paths, permanent });
+        match tab.shared_ask(false, permanent, is_local_path) {
+            Some(text) => self.pending.push(Deferred::AskThen { text, then: Box::new(Deferred::Delete { paths, permanent }) }),
+            None => shell::spawn_file_op(self.hwnd, FileOp::Delete { paths, permanent }),
+        }
     }
 
     /// Ctrl+Shift+C: 고른 항목의 경로를 글자로 복사한다 (한 줄에 하나, 따옴표 없이). 고른 게 없으면 지금 폴더
@@ -76,14 +79,22 @@ impl App {
             return;
         }
         // 알림은 클립보드에 실제로 올린 뒤에 띄운다 (modal.rs)
-        self.pending.push(Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" }, pane: p });
+        let verb = Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" }, pane: p };
+        match tab.shared_ask(cut, false, is_local_path).filter(|_| cut) {
+            Some(text) => self.pending.push(Deferred::AskThen { text, then: Box::new(verb) }),
+            None => self.pending.push(verb),
+        }
     }
 
     pub(super) fn paste(&mut self, p: usize) {
         if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
-        if let Some(dest) = self.panes[p].tab().loc.dir().map(String::from) {
+        // 커서가 공유 구역(#145)의 항목에 있으면 그 공유 폴더에 붙여 넣는다
+        let tab = self.panes[p].tab();
+        let zone = tab.cursor_entry().map_or(0, |e| e.zone);
+        let dest = if zone > 0 { tab.zone_folder(zone).map(String::from) } else { tab.loc.dir().map(String::from) };
+        if let Some(dest) = dest {
             self.pending.push(Deferred::Paste { pane: p, dest });
         }
     }

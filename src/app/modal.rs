@@ -47,8 +47,15 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::ConfirmRename { tab, path, old, new } => {
             let text = format!("확장자를 바꾸면 파일을 열지 못할 수도 있어요.\n\n‘{old}’ → ‘{new}’\n\n이대로 바꿀까요?");
             let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("이름 바꾸기"), MB_YESNO | MB_ICONWARNING) } == IDYES;
-            with_app(|a| if yes { a.start_rename(tab, path, new) } else { a.reopen_rename(tab, &path, &old, &new) });
+            with_app(|a| if yes { a.start_rename(tab, path, new) } else { a.reopen_rename(tab, &path, &new) });
         }
+        Deferred::AskThen { text, then } => {
+            let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("공유 공간"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES;
+            if yes {
+                execute(hwnd, *then);
+            }
+        }
+        Deferred::Delete { paths, permanent } => shell::spawn_file_op(hwnd, FileOp::Delete { paths, permanent }),
         Deferred::ConfirmOpen { pane, paths } => {
             let text = format!("파일 {}개를 한꺼번에 열까요?", paths.len());
             if ask_yes(hwnd, &text) {
@@ -58,8 +65,8 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                 }
             }
         }
-        Deferred::DragOut(paths) => {
-            let _ = shell::drag_out(hwnd, &paths);
+        Deferred::DragOut(paths, copy_only) => {
+            let _ = shell::drag_out(hwnd, &paths, copy_only);
         }
         Deferred::Verb { paths, verb, pane } => {
             // 복사·잘라내기는 탐색기 메뉴 없이 바로 클립보드에 (안 되면 메뉴의 동사로)
@@ -75,7 +82,11 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             }
         }
         Deferred::Paste { pane, dest } => match shell::clipboard_files() {
-            Some((paths, false)) if !paths.is_empty() => shell::spawn_file_op(hwnd, FileOp::Copy { paths, dest }),
+            Some((paths, false)) if !paths.is_empty() => {
+                // 공유 폴더(#145)에 붙여 넣으면 어디에 들어갔는지 알린다
+                with_app(|a| a.note_shared_drop(&dest));
+                shell::spawn_file_op(hwnd, FileOp::Copy { paths, dest });
+            }
             Some((clip, true)) if !clip.is_empty() => {
                 // 클립보드는 옮기기가 끝난 뒤에 정리한다 (같은 폴더·취소·실패면 다시 붙여넣을 수 있게)
                 let seq = shell::clipboard_seq();
@@ -86,6 +97,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                 } else if paths.is_empty() {
                     with_app(|a| a.flash(pane, "이미 이 폴더에 있어요 · 다른 폴더에 붙여넣으세요"));
                 } else if let Some(id) = with_app(|a| a.moving.begin(&paths)) {
+                    with_app(|a| a.note_shared_drop(&dest));
                     shell::spawn_cut_paste(hwnd, paths, dest, seq, clip, id);
                 }
             }

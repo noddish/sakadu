@@ -344,7 +344,8 @@ pub enum Deferred {
     RailMenu { index: usize, pt: POINT },
     /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
     WsDropMenu { pt: POINT },
-    DragOut(Vec<String>),
+    /// 끌어 내보내기. 둘째 값: 공유 폴더의 파일이 있어 기본을 복사로 한다 (#145)
+    DragOut(Vec<String>, bool),
     /// pane: 복사·잘라내기 결과를 알릴 칸
     Verb { paths: Vec<String>, verb: &'static str, pane: usize },
     Paste { pane: usize, dest: String },
@@ -370,6 +371,10 @@ pub enum Deferred {
     ConfirmRename { tab: u64, path: String, old: String, new: String },
     /// 파일을 많이 고르고 열 때: 묻고 나서 연다 (작업 폴더는 파일마다 그 폴더)
     ConfirmOpen { pane: usize, paths: Vec<String> },
+    /// 묻고 나서 한다 (공유 파일을 섞어 지우거나 잘라낼 때, #145). 예라고 하면 then을 실행한다
+    AskThen { text: String, then: Box<Deferred> },
+    /// 고른 것을 지운다 (AskThen 뒤에)
+    Delete { paths: Vec<String>, permanent: bool },
 }
 
 /// 끌어 놓을 곳 (drop_dir_at)

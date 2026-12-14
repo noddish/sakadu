@@ -372,17 +372,11 @@ impl App {
         let EditMode::Rename(p) = self.edit_mode else { return };
         let tab = self.panes[p].tab();
         // 바꾸는 항목의 자리: 목록이 다시 와도 상자는 그 항목을 따라가므로 이름으로 찾는다
-        let at = self
-            .rename
-            .as_ref()
-            .filter(|c| c.tab == tab.id)
-            .and_then(|c| {
-                let key = c.old.to_lowercase();
-                tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key)
-            })
-            .unwrap_or(tab.cursor);
+        // 경로로 찾는다: 공유 구역(#145)에 같은 이름이 있을 수 있다
+        let at = self.rename.as_ref().filter(|c| c.tab == tab.id).and_then(|c| tab.view_index_of(&c.path)).unwrap_or(tab.cursor);
         let next = if down { at.checked_add(1) } else { at.checked_sub(1) }.filter(|&vi| vi < tab.view.len());
-        let target = next.map(|vi| (vi, tab.entries[tab.view[vi] as usize].name_string()));
+        // 고를 이름: 공유 구역의 항목은 전체 경로 (Restore가 그렇게 찾는다)
+        let target = next.and_then(|vi| tab.entry_at(vi).and_then(|e| tab.path_of(e)).map(|path| (vi, tab.restore_key(&path, util::file_name(&path)))));
         let tab_id = tab.id;
         let end = self.commit_rename_with(true);
         if !matches!(end, RenameEnd::Closed | RenameEnd::Started) {
@@ -412,7 +406,8 @@ impl App {
         // 확인 창을 기다리는 동안 다른 폴더로 옮긴 탭이면 고를 것도 알릴 것도 없다
         if let Some((p, t)) = self.tab_showing(tab_id, &path) {
             let tab = &mut self.panes[p].tabs[t];
-            tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&new_name) });
+            let key = tab.restore_key(&path, &new_name);
+            tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&key) });
             // 필터에 걸리지 않는 이름이면 목록에서 숨는다. 필터는 그대로 두고(클릭 도중에 목록을 바꾸지 않게) 알린다
             let filter = tab.filter.clone();
             if !filter.is_empty() && !new_name.to_lowercase().contains(&filter.to_lowercase()) {
@@ -422,21 +417,21 @@ impl App {
         shell::spawn_file_op(self.hwnd, FileOp::Rename { path, name: new_name });
     }
 
-    /// 탭 tab_id가 아직 path가 있는 폴더를 보고 있으면 (칸, 탭)
+    /// 탭 tab_id가 아직 path가 있는 폴더를 보고 있으면 (칸, 탭). 공유 구역(#145)의 공유 폴더도 보고 있는 것으로 친다
     pub(super) fn tab_showing(&self, tab_id: u64, path: &str) -> Option<(usize, usize)> {
         let parent = util::parent(path)?;
-        self.find_tab(tab_id).filter(|&(p, t)| self.panes[p].tabs[t].loc.dir().is_some_and(|d| util::eq_path(d, &parent)))
+        self.find_tab(tab_id).filter(|&(p, t)| self.panes[p].tabs[t].shows_dir(&parent))
     }
 
     /// 확장자 경고에서 '아니요': 친 이름을 그대로 둔 채 그 항목의 이름 상자를 다시 연다
-    pub(super) fn reopen_rename(&mut self, tab_id: u64, path: &str, old: &str, typed: &str) {
+    pub(super) fn reopen_rename(&mut self, tab_id: u64, path: &str, typed: &str) {
         let Some((p, t)) = self.tab_showing(tab_id, path) else { return };
         if self.panes[p].active != t {
             return;
         }
-        let key = old.to_lowercase();
         let tab = self.panes[p].tab_mut();
-        let Some(vi) = tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key) else { return };
+        // 경로로 찾는다: 공유 구역(#145)에 같은 이름이 있을 수 있다
+        let Some(vi) = tab.view_index_of(path) else { return };
         tab.select_only(vi);
         self.begin_rename(p);
         if self.edit_mode == EditMode::Rename(p) {

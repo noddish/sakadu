@@ -33,6 +33,8 @@ struct State {
     pins: bool,
     /// 마지막으로 정한 처리 방식: true면 앱이 직접, false면 셸 드롭 대상
     own: bool,
+    /// 끌어온 것에 공유 폴더(#145)의 파일이 있다: 다른 곳에 놓으면 기본이 복사다 (옮기면 묶인 폴더 모두에서 사라진다)
+    from_shared: bool,
     target: Option<IDropTarget>,
     helper: Option<IDropTargetHelper>,
 }
@@ -68,7 +70,7 @@ fn fav_effect(allowed: DROPEFFECT) -> DROPEFFECT {
 
 /// 직접 처리할 때의 동작 (탐색기와 같은 규칙): 수정 키가 없으면 같은 드라이브·공유 안은 이동, 다른 곳으로는 복사.
 /// Shift는 이동, Ctrl은 복사. 자기 자신·하위 폴더에 놓기와 같은 폴더로 이동은 막는다
-fn own_effect(files: &[String], dest: &str, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT) -> DROPEFFECT {
+fn own_effect(files: &[String], dest: &str, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, from_shared: bool) -> DROPEFFECT {
     if files.iter().any(|f| util::eq_path(f, dest) || is_inside(f, dest)) {
         return DROPEFFECT_NONE;
     }
@@ -79,6 +81,7 @@ fn own_effect(files: &[String], dest: &str, keys: MODIFIERKEYS_FLAGS, allowed: D
         _ if from_archive => DROPEFFECT_COPY,
         (true, false) => DROPEFFECT_MOVE,
         (false, true) => DROPEFFECT_COPY,
+        _ if from_shared => DROPEFFECT_COPY,
         _ if files.iter().all(|f| same_volume(f, dest)) => DROPEFFECT_MOVE,
         _ => DROPEFFECT_COPY,
     };
@@ -130,7 +133,7 @@ impl DropTarget {
                 }
                 st.dir = dir;
                 *effect = match (&st.dir, &st.files) {
-                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect),
+                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect, st.from_shared),
                     (None, Some(_)) if favorites => fav_effect(*effect),
                     _ => DROPEFFECT_NONE,
                 };
@@ -190,6 +193,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         {
             let mut st = self.state.borrow_mut();
             st.data = Some(data.clone());
+            st.from_shared = files.as_ref().is_some_and(|f| with_app(|app| f.iter().any(|p| app.in_shared_folder(p))).unwrap_or(false));
             st.files = files;
             st.dir = None;
             st.target = None;
@@ -232,14 +236,14 @@ impl IDropTarget_Impl for DropTarget_Impl {
     /// 놓을 때는 버튼이 이미 떼어져 키 상태로 방식을 다시 정할 수 없으므로 마지막 DragOver의 결정을 따른다
     fn Drop(&self, pdataobj: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let data = pdataobj.ok()?.clone();
-        let (own, target, helper, dir, files, favorites, pins) = {
+        let (own, target, helper, dir, files, favorites, pins, from_shared) = {
             let mut st = self.state.borrow_mut();
-            (st.own, st.target.take(), st.helper.clone(), st.dir.clone(), st.files.take(), st.favorites, st.pins)
+            (st.own, st.target.take(), st.helper.clone(), st.dir.clone(), st.files.take(), st.favorites, st.pins, st.from_shared)
         };
         unsafe {
             if own {
                 *effect = match (&dir, &files) {
-                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect),
+                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect, from_shared),
                     (None, Some(_)) if favorites => fav_effect(*effect),
                     _ => DROPEFFECT_NONE,
                 };
@@ -252,11 +256,14 @@ impl IDropTarget_Impl for DropTarget_Impl {
                     let e = *effect;
                     crate::diag::log(|| format!("drop: own {} {} item(s) -> {dest}", if e == DROPEFFECT_MOVE { "move" } else { "copy" }, paths.len()));
                     if e == DROPEFFECT_COPY {
-                        shell::spawn_file_op(self.hwnd, FileOp::Copy { paths, dest });
+                        shell::spawn_file_op(self.hwnd, FileOp::Copy { paths, dest: dest.clone() });
                     } else if e == DROPEFFECT_MOVE {
-                        shell::spawn_file_op(self.hwnd, FileOp::Move { paths, dest });
+                        shell::spawn_file_op(self.hwnd, FileOp::Move { paths, dest: dest.clone() });
                         // 이미 옮겼으므로 끌어온 쪽이 원본을 지우지 않도록 NONE으로 알린다 (최적화된 이동)
                         *effect = DROPEFFECT_NONE;
+                    }
+                    if e == DROPEFFECT_COPY || e == DROPEFFECT_MOVE {
+                        with_app(|app| app.note_shared_drop(&dest));
                     }
                 }
                 // 즐겨찾기에 넣거나 이 작업 공간에 고정하기만 하고 파일은 건드리지 않는다
@@ -282,24 +289,35 @@ mod tests {
 
     const ALL: DROPEFFECT = DROPEFFECT(7);
 
+    /// 공유 폴더(#145)에서 끌어낸 파일은 같은 드라이브여도 기본이 복사다 (옮기면 묶인 폴더 모두에서 사라진다). Shift면 옮긴다
+    #[test]
+    fn files_from_a_shared_folder_copy_by_default() {
+        let none = MODIFIERKEYS_FLAGS(0);
+        let f = vec!["C:\\일\\공유 - 봄\\x.txt".to_string()];
+        assert_eq!(own_effect(&f, "C:\\일\\거래처", none, ALL, true), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\일\\거래처", MK_SHIFT, ALL, true), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "C:\\일\\거래처", none, ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "C:\\일\\공유 - 봄", none, ALL, true), DROPEFFECT_NONE, "back onto its own zone");
+    }
+
     /// 탐색기 규칙: 같은 드라이브·공유 안은 이동, 다른 곳은 복사. Shift는 이동, Ctrl은 복사
     #[test]
     fn moves_within_a_volume_and_copies_across() {
         let none = MODIFIERKEYS_FLAGS(0);
         let f = vec!["C:\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "C:\\b", none, ALL), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "c:\\b", none, ALL), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "D:\\b", none, ALL), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&f, "\\\\nas\\share\\b", none, ALL), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, ALL), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "C:\\b", MK_CONTROL, ALL), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\b", none, ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "c:\\b", none, ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "D:\\b", none, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "\\\\nas\\share\\b", none, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "C:\\b", MK_CONTROL, ALL, false), DROPEFFECT_COPY);
         let n = vec!["\\\\nas\\share\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&n, "\\\\NAS\\Share\\b", none, ALL), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&n, "\\\\nas\\other\\b", none, ALL), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&n, "C:\\b", none, ALL), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&n, "\\\\NAS\\Share\\b", none, ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&n, "\\\\nas\\other\\b", none, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&n, "C:\\b", none, ALL, false), DROPEFFECT_COPY);
         // 다른 드라이브에서 섞여 온 파일은 복사
         let mixed = vec!["C:\\a\\x.txt".to_string(), "D:\\y.txt".to_string()];
-        assert_eq!(own_effect(&mixed, "C:\\b", none, ALL), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&mixed, "C:\\b", none, ALL, false), DROPEFFECT_COPY);
     }
 
     /// 압축 파일 안에서 꺼내는 것은 복사, 압축 파일 자체는 다른 파일처럼 같은 드라이브면 이동
@@ -312,32 +330,32 @@ mod tests {
         let z = zip.to_string_lossy().into_owned();
         let dest = format!("{}\\다른 곳", &z[..2]);
         let none = MODIFIERKEYS_FLAGS(0);
-        assert_eq!(own_effect(std::slice::from_ref(&z), &dest, none, ALL), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, none, ALL), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, MK_SHIFT, ALL), DROPEFFECT_COPY);
+        assert_eq!(own_effect(std::slice::from_ref(&z), &dest, none, ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, none, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, MK_SHIFT, ALL, false), DROPEFFECT_COPY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refuses_into_itself_or_same_folder_move() {
         let dir = vec!["C:\\a\\폴더".to_string()];
-        assert_eq!(own_effect(&dir, "C:\\a\\폴더", MODIFIERKEYS_FLAGS(0), ALL), DROPEFFECT_NONE);
-        assert_eq!(own_effect(&dir, "C:\\a\\폴더\\하위", MODIFIERKEYS_FLAGS(0), ALL), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&dir, "C:\\a\\폴더", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&dir, "C:\\a\\폴더\\하위", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_NONE);
         // 이름이 앞부분만 같은 다른 폴더는 허용 (같은 드라이브라 이동)
-        assert_eq!(own_effect(&dir, "C:\\a\\폴더2", MODIFIERKEYS_FLAGS(0), ALL), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&dir, "C:\\a\\폴더2", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_MOVE);
         let f = vec!["C:\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "C:\\a", MK_SHIFT, ALL), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&f, "C:\\a", MK_SHIFT, ALL, false), DROPEFFECT_NONE);
         // 같은 폴더에 그냥 놓으면 아무 일도 없고, Ctrl을 누르고 놓아야 "- 복사본"을 만든다
-        assert_eq!(own_effect(&f, "C:\\a", MODIFIERKEYS_FLAGS(0), ALL), DROPEFFECT_NONE);
-        assert_eq!(own_effect(&f, "C:\\a", MK_CONTROL, ALL), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\a", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&f, "C:\\a", MK_CONTROL, ALL, false), DROPEFFECT_COPY);
     }
 
     #[test]
     fn respects_allowed_effects_and_modes() {
         let f = vec!["C:\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, DROPEFFECT_COPY, false), DROPEFFECT_COPY);
         // 원본이 이동을 허락하지 않으면(읽기 전용 원본 등) 같은 드라이브여도 복사
-        assert_eq!(own_effect(&f, "C:\\b", MODIFIERKEYS_FLAGS(0), DROPEFFECT_COPY), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\b", MODIFIERKEYS_FLAGS(0), DROPEFFECT_COPY, false), DROPEFFECT_COPY);
         // Ctrl+Shift는 바로 가기라 셸에 맡긴다
         assert!(!handle_ourselves(&Some(f.clone()), MODIFIERKEYS_FLAGS(MK_CONTROL.0 | MK_SHIFT.0)));
         assert!(!handle_ourselves(&Some(f.clone()), MODIFIERKEYS_FLAGS(MK_ALT)));

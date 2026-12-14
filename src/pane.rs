@@ -284,6 +284,8 @@ pub struct Tab {
     pub sections: Vec<Section>,
     /// 이 폴더가 묶인 공유 공간(#145)의 구역들 (Entry.zone = 번호 + 1). 구역 항목은 entries 뒤쪽에 있다
     pub zones: Vec<Zone>,
+    /// 폴더 목록을 반영할 때 찾지 못한 공유 구역 항목의 되살리기 (이름을 바꾼 공유 파일). 그 구역을 다시 읽을 때 쓴다
+    pub zone_restore: Option<Restore>,
 }
 
 /// 공유 구역 하나: 공유 폴더를 목록 맨 아래 머리글 아래에 보여 준다
@@ -434,6 +436,7 @@ impl Tab {
             arranged: Arrange::default(),
             sections: Vec::new(),
             zones: Vec::new(),
+            zone_restore: None,
         }
     }
 
@@ -450,6 +453,25 @@ impl Tab {
             return Some(t.to_string());
         }
         self.loc.dir().map(|d| util::join(d, &e.name_string()))
+    }
+
+    /// 그 경로의 항목이 보이는 목록의 몇 번째인지 (#145: 공유 구역에 같은 이름이 있을 수 있어 이름이 아니라 경로로 찾는다)
+    pub fn view_index_of(&self, path: &str) -> Option<usize> {
+        self.view.iter().position(|&i| self.path_of(&self.entries[i as usize]).is_some_and(|p| util::eq_path(&p, path)))
+    }
+
+    /// 이름을 바꾼 뒤 그 항목을 고를 때 쓸 이름 (Restore::select에 넘긴다): 이 폴더의 항목은 새 이름,
+    /// 공유 구역의 항목은 공유 폴더 안의 전체 경로 (같은 이름의 이 폴더 항목을 고르지 않게)
+    pub fn restore_key(&self, path: &str, new_name: &str) -> String {
+        match util::parent(path) {
+            Some(dir) if !self.loc.dir().is_some_and(|d| util::eq_path(d, &dir)) => util::join(&dir, new_name),
+            _ => new_name.to_string(),
+        }
+    }
+
+    /// 그 폴더가 이 탭이 보이는 곳인지: 탭의 폴더나 읽은 공유 구역의 공유 폴더
+    pub fn shows_dir(&self, dir: &str) -> bool {
+        self.loc.dir().is_some_and(|d| util::eq_path(d, dir)) || self.zones.iter().any(|z| z.state == ZoneState::Ready && util::eq_path(&z.folder, dir))
     }
 
     pub fn is_selected(&self, vi: usize) -> bool {
@@ -595,6 +617,31 @@ impl Tab {
         self.view.partition_point(|&i| self.entries[i as usize].zone == 0)
     }
 
+    /// 지우기·잘라내기 전에 물을 말 (#145): 이 폴더의 항목과 공유 구역의 항목을 함께 골랐을 때만.
+    /// 공유 파일은 묶인 다른 폴더에서도 사라진다. local: 공유 폴더가 휴지통이 있는 디스크인지 (아니면 바로 지워진다고 알린다)
+    pub fn shared_ask(&self, cut: bool, permanent: bool, local: impl Fn(&str) -> bool) -> Option<String> {
+        let shared = self.selected_shared();
+        let own = self.selection_stats().0 - shared;
+        if shared == 0 || own == 0 {
+            return None;
+        }
+        if cut {
+            return Some(format!("공유 파일 {shared}개도 함께 잘라낼까요?\n\n다른 곳에 붙여 넣으면 공유 폴더에서 빠져, 묶인 다른 폴더에서도 사라져요."));
+        }
+        let mut text = format!("공유 파일 {shared}개도 함께 지울까요?\n\n공유 폴더에 있는 파일이라 묶인 다른 폴더에서도 사라져요.");
+        let away = self.selected_iter().filter(|e| e.zone > 0).filter_map(|e| self.zones.get(e.zone as usize - 1)).any(|z| !local(&z.folder));
+        if permanent || away {
+            text.push_str("\n휴지통을 거치지 않고 바로 지워져요.");
+        }
+        Some(text)
+    }
+
+    /// 읽은 공유 구역의 공유 폴더 (놓기·붙여넣기의 목적지). 읽지 못한 구역은 None
+    pub fn zone_folder(&self, zone: u8) -> Option<&str> {
+        let z = self.zones.get((zone as usize).wrapping_sub(1))?;
+        (z.state == ZoneState::Ready).then_some(z.folder.as_str())
+    }
+
     /// 고른 것 가운데 공유 구역의 항목 수
     pub fn selected_shared(&self) -> usize {
         self.selected_iter().filter(|e| e.zone > 0).count()
@@ -610,7 +657,11 @@ impl Tab {
     pub fn set_zone(&mut self, zone: u8, state: ZoneState, items: Vec<Entry>, arrange: impl Into<Arrange>, show_hidden: bool) {
         let Some(z) = self.zones.get_mut(zone as usize - 1) else { return };
         z.state = state;
-        let keep = self.snapshot();
+        // 이름을 바꾼 공유 파일을 고르려던 것이 기다리고 있으면 (그 항목이 이번에 온 것에 있을 때) 그것으로
+        let waiting = self.zone_restore.as_ref().and_then(|r| r.cursor.as_ref()).is_some_and(|c| items.iter().any(|e| e.target.as_deref().is_some_and(|t| util::eq_path(t, c))));
+        let keep = if waiting { self.zone_restore.take().unwrap_or_default() } else { self.snapshot() };
+        // 다른 구역을 기다리는 되살리기는 그대로 둔다 (아래 set_entries가 덮지 않게)
+        let pending = self.zone_restore.take();
         let mut entries = std::mem::take(&mut self.entries);
         entries.retain(|e| e.zone != zone);
         entries.extend(items.into_iter().map(|mut e| {
@@ -622,6 +673,7 @@ impl Tab {
         self.restore = Some(keep);
         self.set_entries(entries, arrange, show_hidden);
         self.restore = restore;
+        self.zone_restore = pending;
     }
 
     /// 머리글을 눌러 구역을 접거나 편다. 바뀌었으면 true
@@ -660,6 +712,10 @@ impl Tab {
         self.rebuild_view(arrange, show_hidden);
         if let Some(r) = &restore {
             let found = cursor_entry.and_then(|i| self.view.iter().position(|&v| v as usize == i));
+            // 고르려던 것이 공유 구역의 항목(전체 경로)인데 아직 없으면, 그 구역을 다시 읽을 때 고른다
+            if found.is_none() && !self.zones.is_empty() && r.cursor.as_ref().is_some_and(|c| c.contains('\\')) {
+                self.zone_restore = Some(r.clone());
+            }
             self.cursor = found.unwrap_or(r.cursor_index.min(self.view.len().saturating_sub(1)));
             self.anchor = self.cursor;
             self.scroll = r.scroll;
@@ -729,8 +785,12 @@ impl Tab {
             self.clear_selection();
         }
         let (a, b) = if self.anchor <= to { (self.anchor, to) } else { (to, self.anchor) };
+        // 범위는 기준 항목이 있는 곳(이 폴더 자신, 또는 그 공유 구역) 안에서만 (#145): 공유 파일이 함께 골라져 지워지지 않게
+        let area = self.entry_at(self.anchor).map_or(0, |e| e.zone);
         for vi in a..=b.min(self.view.len().saturating_sub(1)) {
-            self.set_selected(vi, true);
+            if self.entry_at(vi).is_some_and(|e| e.zone == area) {
+                self.set_selected(vi, true);
+            }
         }
         self.cursor = to;
     }
@@ -743,13 +803,16 @@ impl Tab {
     /// 끌어서 고르기: 끌기 전 선택(base)에 네모 상자 안 항목(inside)을 더한다
     pub fn select_marquee(&mut self, base: &[bool], inside: impl Fn(usize) -> bool) {
         for vi in 0..self.view.len() {
-            let v = base.get(vi).copied().unwrap_or(false) || inside(vi);
+            // 네모로 고르기는 공유 구역의 항목을 새로 고르지 않는다 (#145: 하나씩 고른다)
+            let own = self.entry_at(vi).is_some_and(|e| e.zone == 0);
+            let v = base.get(vi).copied().unwrap_or(false) || (own && inside(vi));
             self.set_selected(vi, v);
         }
     }
 
+    /// 모두 고르기: 이 폴더 자신의 항목만 (공유 구역의 항목은 하나씩 고른다, #145)
     pub fn select_all(&mut self) {
-        for k in 0..self.view.len() {
+        for k in 0..self.own_len() {
             self.set_selected(k, true);
         }
     }
@@ -1047,6 +1110,70 @@ mod tests {
         // 구역이 없으면 예전처럼 묶음이 없다
         let plain = tab_with(&[("a", File)]);
         assert!(plain.sections.is_empty());
+    }
+
+    /// 공유 파일의 이름을 바꾸면: 폴더 목록이 먼저 오고 그 구역은 뒤에 온다. 그때 바꾼 공유 파일을 고른다 (같은 이름의 이 폴더 항목이 아니라)
+    #[test]
+    fn a_renamed_shared_file_is_picked_when_its_zone_arrives() {
+        use Kind::*;
+        let mut t = tab_with(&[("a.txt", File), ("새.txt", File)]);
+        t.zones = vec![zone("봄")];
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("x.txt", File)]), Sort::default(), false);
+        let x = t.view_index_of("C:\\봄\\x.txt").unwrap();
+        assert_eq!(t.view_index_of("c:\\t\\A.TXT"), Some(0));
+        assert_eq!(t.restore_key("C:\\봄\\x.txt", "새.txt"), "C:\\봄\\새.txt");
+        assert_eq!(t.restore_key("C:\\t\\a.txt", "b.txt"), "b.txt");
+        assert!(t.shows_dir("C:\\봄") && t.shows_dir("c:\\T") && !t.shows_dir("C:\\여름"));
+        t.select_only(x);
+        t.restore = Some(Restore::select(&t.restore_key("C:\\봄\\x.txt", "새.txt")));
+        // 앱(on_listed)처럼: 새로 읽은 폴더 항목 + 지금 구역 항목 (고른 표시는 되살리기가 다시 정한다)
+        let own = t.entries.iter().cloned().map(|mut e| {
+            e.selected = false;
+            e
+        }).collect();
+        t.set_entries(own, Sort::default(), false);
+        assert!(t.marked_paths().is_empty(), "the folder's own 새.txt is not picked");
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("새.txt", File)]), Sort::default(), false);
+        assert_eq!(t.marked_paths(), ["C:\\봄\\새.txt"]);
+        assert!(t.zone_restore.is_none());
+    }
+
+    /// 모두 고르기와 범위 고르기는 공유 구역을 넘지 않는다 (지울 때 공유 파일이 섞이지 않게)
+    #[test]
+    fn select_all_and_ranges_stay_out_of_zones() {
+        use Kind::*;
+        let mut t = tab_with(&[("a.txt", File), ("b.txt", File)]);
+        t.zones = vec![zone("봄")];
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("x.txt", File), ("y.txt", File)]), Sort::default(), false);
+        t.select_all();
+        assert_eq!(t.marked_paths(), ["C:\\t\\a.txt", "C:\\t\\b.txt"]);
+        t.select_only(0);
+        t.move_cursor(3, true, false);
+        assert_eq!(t.marked_paths(), ["C:\\t\\a.txt", "C:\\t\\b.txt"], "a range from the folder stops at the zone");
+        t.select_only(3);
+        t.move_cursor(0, true, false);
+        assert_eq!(t.marked_paths(), ["C:\\봄\\x.txt", "C:\\봄\\y.txt"], "a range from the zone stays in it");
+        assert_eq!(t.selected_shared(), 2);
+    }
+
+    /// 이 폴더의 항목과 공유 파일을 함께 지우거나 잘라낼 때만 묻는다
+    #[test]
+    fn mixed_deletes_ask_first() {
+        use Kind::*;
+        let mut t = tab_with(&[("a.txt", File)]);
+        t.zones = vec![zone("봄")];
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("x.txt", File)]), Sort::default(), false);
+        let local = |_: &str| true;
+        t.select_only(0);
+        assert_eq!(t.shared_ask(false, false, local), None, "only the folder's own items");
+        t.select_only(1);
+        assert_eq!(t.shared_ask(false, false, local), None, "only shared items: deleting in the zone works like anywhere");
+        t.toggle(0);
+        let ask = t.shared_ask(false, false, local).unwrap();
+        assert!(ask.starts_with("공유 파일 1개도 함께 지울까요?") && !ask.contains("바로 지워져요"), "{ask}");
+        assert!(t.shared_ask(false, false, |_| false).unwrap().contains("바로 지워져요"), "no recycle bin on the share");
+        assert!(t.shared_ask(false, true, local).unwrap().contains("바로 지워져요"), "Shift+Delete");
+        assert!(t.shared_ask(true, false, local).unwrap().contains("잘라낼까요"));
     }
 
     /// 구역을 새로 읽어도 고른 것·커서는 그대로다 (구역 항목은 전체 경로로 찾는다)
