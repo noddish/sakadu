@@ -672,6 +672,7 @@ fn release_listing(tab: &mut Tab) {
     }
     // 메모리까지 놓는다 (clear는 자리를 쥐고 있다)
     tab.entries = Vec::new();
+    tab.rev += 1;
     tab.view = Vec::new();
     tab.sections = Vec::new();
     tab.state = LoadState::Loading;
