@@ -57,7 +57,9 @@ pub const WM_APP_PALMETA: u32 = WM_APP + 10;
 pub const WM_APP_MEDIA: u32 = WM_APP + 11;
 /// 훑어보기 안의 창이 키보드를 가져갔다: 본 창이 돌려받는다
 pub const WM_APP_REFOCUS: u32 = WM_APP + 12;
-/// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 패널 번호)
+/// 공유 폴더를 읽은 결과 (app::zones::ZoneRead)
+pub const WM_APP_ZONE: u32 = WM_APP + 13;
+/// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 감시 자리: shell::WATCH_SLOTS)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 
 thread_local! {

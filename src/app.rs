@@ -64,6 +64,7 @@ mod dragdrop;
 mod messages;
 mod paint;
 mod modal;
+mod zones;
 use palette::{G_SEARCH, PalGate, PalStatus, TIMER_SEARCH, TIMER_SEARCH_READY};
 use sidebar::{BAR_W, Panel, Side, TIMER_BAR_HOVER, TIMER_SIDE_ANIM, TIMER_SIDE_CLOSE};
 use preview::{Preview, TIMER_PREVIEW, thumb_key};
@@ -150,6 +151,8 @@ enum Hit {
     /// 창 조절 버튼 (최소화·최대화·닫기). 비클라이언트 메시지로만 정해진다
     Caption(caption::CaptionButton),
     Header(usize, OrderKey),
+    /// 공유 구역(#145)의 머리글: 칸, 구역 번호 (Entry.zone)
+    ZoneHead(usize, u8),
     HeaderResize(usize, usize),
     Row(usize, usize),
     ListEmpty(usize),
@@ -426,7 +429,7 @@ pub struct App {
     rename: Option<RenameCtx>,
     edit_font: HFONT,
     pub pending: Vec<Deferred>,
-    watches: [Option<String>; 4],
+    watches: [Option<String>; shell::WATCH_SLOTS],
     /// F5로 감시 등록을 다시 시도할 칸 (지난번에 실패했으면)
     watch_retry: [bool; 4],
     drop_hover: Option<(usize, Option<usize>)>,
@@ -604,6 +607,8 @@ pub struct App {
     tops: sakadu::tops::Tops,
     /// 검색 패널을 열 때 보이는 칸에 열려 있던, 아직 검색에 넣지 않은 공유폴더·USB 폴더 (결과가 없으면 넣기 버튼)
     pal_outside: Option<String>,
+    /// 공유 공간 (#145, spaces.txt)
+    spaces: sakadu::spaces::Spaces,
 }
 
 // ---------- 기하 (공통 코드 sakadu::ui) ----------
@@ -1118,6 +1123,7 @@ impl App {
             folders: crate::folders::Folders::start(),
             tops: sakadu::tops::Tops::load(),
             pal_outside: None,
+            spaces: sakadu::spaces::Spaces::load(),
         };
         set_cue(filter_edit, "이 폴더에서 찾기");
         set_cue(search_edit, "파일·폴더 이름");

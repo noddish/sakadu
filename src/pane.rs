@@ -296,7 +296,12 @@ pub struct Zone {
     pub state: ZoneState,
     /// 접어 두면 항목을 보이지 않고 머리글만 둔다 (탭이 열려 있는 동안 기억한다)
     pub collapsed: bool,
+    /// 너무 많아 보이지 않은 항목 수 (ZONE_SHOW를 넘은 것. rebuild_view가 적는다)
+    pub cut: usize,
 }
+
+/// 공유 구역 하나에 보이는 항목 수 (그보다 많으면 공유 폴더를 열어서 본다)
+pub const ZONE_SHOW: usize = 500;
 
 /// 공유 구역을 읽은 결과. Ready가 아니면 머리글에 그 까닭을 보이고 항목은 없다
 #[derive(Debug, Clone, PartialEq)]
@@ -326,6 +331,7 @@ impl Zone {
         match &self.state {
             ZoneState::Loading => "읽는 중…".to_string(),
             ZoneState::Ready if self.collapsed => format!("{n} · 접힘"),
+            ZoneState::Ready if self.cut > 0 => format!("{}개 중 {ZONE_SHOW}개만 보여요", n + self.cut),
             ZoneState::Ready => n.to_string(),
             ZoneState::Ask => "다른 서버에 있어요 · 눌러서 열기".to_string(),
             ZoneState::Missing => "공유 폴더를 찾을 수 없어요".to_string(),
@@ -522,6 +528,22 @@ impl Tab {
         if self.loc != Location::Computer {
             view.sort_by(|&a, &b| order(&entries[a as usize], &entries[b as usize], arrange, &grouping));
         }
+        // 큰 공유 폴더는 앞의 ZONE_SHOW개만 보인다 (나머지는 공유 폴더를 열어서 본다)
+        if !self.zones.is_empty() {
+            let mut seen = vec![0usize; self.zones.len() + 1];
+            view.retain(|&i| {
+                let z = entries[i as usize].zone as usize;
+                if z == 0 || z >= seen.len() {
+                    return z == 0;
+                }
+                seen[z] += 1;
+                seen[z] <= ZONE_SHOW
+            });
+            for (z, n) in self.zones.iter_mut().zip(&seen[1..]) {
+                z.cut = n.saturating_sub(ZONE_SHOW);
+            }
+        }
+        let entries = &self.entries;
         self.sections = self.sections_of(&view, &grouping);
         // 화면에서 사라진 항목은 선택 해제해, 보이지 않는 파일이 지워지거나 옮겨지는 일을 막는다
         let mut visible = vec![false; entries.len()];
@@ -566,6 +588,16 @@ impl Tab {
             at += n;
         }
         out
+    }
+
+    /// 보이는 목록에서 이 폴더 자신의 항목 수 (공유 구역의 항목은 맨 뒤라 그 앞까지). 칸의 항목 수 글자에 쓴다
+    pub fn own_len(&self) -> usize {
+        self.view.partition_point(|&i| self.entries[i as usize].zone == 0)
+    }
+
+    /// 고른 것 가운데 공유 구역의 항목 수
+    pub fn selected_shared(&self) -> usize {
+        self.selected_iter().filter(|e| e.zone > 0).count()
     }
 
     /// 공유 구역의 항목 수 (걸러 보기·숨김과 상관없이 읽은 것 모두)
@@ -774,6 +806,7 @@ impl Tab {
     /// 목록을 비운다 (다른 곳으로 가거나 읽지 못했을 때). 묶음도 함께 비운다: 남으면 빈 목록에 앞 폴더의 머리글이 그려진다
     pub fn clear_list(&mut self) {
         self.entries.clear();
+        self.zones.clear();
         self.rev += 1;
         self.view.clear();
         self.sections.clear();
@@ -959,7 +992,7 @@ mod tests {
     }
 
     fn zone(name: &str) -> Zone {
-        Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false }
+        Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false, cut: 0 }
     }
 
     fn shared(folder: &str, names: &[(&str, Kind)]) -> Vec<Entry> {
@@ -1004,6 +1037,13 @@ mod tests {
         assert!(t.toggle_zone(1, Sort::default(), false));
         t.set_zone(2, ZoneState::Loading, Vec::new(), Sort::default(), false);
         assert!(!t.toggle_zone(2, Sort::default(), false));
+        // 큰 공유 폴더는 앞의 ZONE_SHOW개만
+        let many: Vec<String> = (0..ZONE_SHOW + 7).map(|i| format!("f{i:04}.txt")).collect();
+        let many: Vec<(&str, Kind)> = many.iter().map(|n| (n.as_str(), File)).collect();
+        t.set_zone(2, ZoneState::Ready, shared("C:\\가을", &many), Sort::default(), false);
+        assert_eq!(t.sections.last().map(|s| s.len), Some(ZONE_SHOW));
+        assert_eq!(t.zones[1].cut, 7);
+        assert_eq!(t.zones[1].status(ZONE_SHOW), format!("{}개 중 {ZONE_SHOW}개만 보여요", ZONE_SHOW + 7));
         // 구역이 없으면 예전처럼 묶음이 없다
         let plain = tab_with(&[("a", File)]);
         assert!(plain.sections.is_empty());

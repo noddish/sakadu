@@ -1448,7 +1448,7 @@ pub fn unwatch(id: u32) {
 /// 칸 감시 일꾼에게 보내는 일
 enum WatchCmd {
     /// 칸 p의 변경을 first_msg + p로 알린다. retry인 칸은 지난번 등록에 실패했으면 다시 시도한다 (F5)
-    Set { hwnd: SendHwnd, first_msg: u32, dirs: [Option<String>; 4], retry: [bool; 4] },
+    Set { hwnd: SendHwnd, first_msg: u32, dirs: Box<[Option<String>; WATCH_SLOTS]>, retry: [bool; WATCH_SLOTS] },
     /// 모두 풀고 알린 뒤 끝낸다 (창을 닫을 때)
     Stop(std::sync::mpsc::Sender<()>),
 }
@@ -1467,8 +1467,11 @@ fn watch_send(cmd: WatchCmd) {
 
 /// 칸마다 감시할 폴더(없으면 None)를 맞춘다. 등록·해제는 따로 도는 일꾼이 한다:
 /// 네트워크 폴더(꺼진 NAS, 잠든 스캐너 공유)에서는 오래 걸릴 수 있어 창이 기다리지 않게
-pub fn set_watches(hwnd: HWND, first_msg: u32, dirs: [Option<String>; 4], retry: [bool; 4]) {
-    watch_send(WatchCmd::Set { hwnd: SendHwnd(hwnd), first_msg, dirs, retry });
+/// 감시 자리 수: 칸 넷의 폴더 (0..4), 그 뒤로 칸마다 공유 공간(#145)의 공유 폴더 셋 (자리 s는 칸 s % 4)
+pub const WATCH_SLOTS: usize = 16;
+
+pub fn set_watches(hwnd: HWND, first_msg: u32, dirs: [Option<String>; WATCH_SLOTS], retry: [bool; WATCH_SLOTS]) {
+    watch_send(WatchCmd::Set { hwnd: SendHwnd(hwnd), first_msg, dirs: Box::new(dirs), retry });
 }
 
 /// 감시를 모두 푼다 (창을 닫을 때). 일꾼이 등록하느라 늦으면 1초만 기다린다
@@ -1484,10 +1487,10 @@ pub fn stop_watches() {
 /// 밀린 일은 마지막 것만 맞춘다 (칸을 빠르게 옮겨 다니면 지나간 폴더는 등록하지 않는다)
 fn watch_worker(rx: std::sync::mpsc::Receiver<WatchCmd>) {
     let _com = ComInit::sta();
-    let mut regs: [Option<(u32, String)>; 4] = Default::default();
+    let mut regs: [Option<(u32, String)>; WATCH_SLOTS] = Default::default();
     while let Ok(first) = rx.recv() {
         let mut last = None;
-        let mut retry = [false; 4];
+        let mut retry = [false; WATCH_SLOTS];
         let mut stop = None;
         for cmd in std::iter::once(first).chain(rx.try_iter()) {
             match cmd {
@@ -1508,7 +1511,7 @@ fn watch_worker(rx: std::sync::mpsc::Receiver<WatchCmd>) {
             return;
         }
         let Some((hwnd, first_msg, dirs)) = last else { continue };
-        for p in 0..4 {
+        for p in 0..WATCH_SLOTS {
             let same = dirs[p].as_deref() == regs[p].as_ref().map(|(_, d)| d.as_str());
             let failed = regs[p].as_ref().is_some_and(|(id, _)| *id == 0);
             if same && !(retry[p] && failed) {
