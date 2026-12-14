@@ -30,8 +30,8 @@ impl App {
             return;
         }
         let tab = self.panes[p].tab();
-        // 선택을 풀어 둔 상태에서는 커서 항목으로 대신하지 않는다
-        let paths = tab.marked_paths();
+        // 선택을 풀어 둔 상태에서는 커서 항목으로 대신하지 않는다. 함께 고른 폴더 안의 것(트리 보기)은 폴더째 간다
+        let paths = sakadu::pane::outermost(tab.marked_paths());
         if paths.is_empty() {
             self.flash(p, "지울 항목을 먼저 고르세요");
             return;
@@ -70,7 +70,7 @@ impl App {
         }
         let tab = self.panes[p].tab();
         // 고른 것이 없으면(커서만 남은 상태) 아무것도 올리지 않는다 (탐색기와 같음)
-        let paths = tab.marked_paths();
+        let paths = sakadu::pane::outermost(tab.marked_paths());
         if paths.is_empty() {
             self.flash(p, if cut { "잘라낼 항목을 먼저 고르세요" } else { "복사할 항목을 먼저 고르세요" });
             return;
@@ -228,6 +228,10 @@ impl App {
     /// 단축키(Ctrl+P): 고른 항목(없으면 커서 항목)을 맨 위에 고정한다. 모두 고정돼 있으면 푼다 (우클릭 메뉴와 같은 규칙)
     pub(super) fn toggle_pin_top(&mut self, p: usize) {
         let paths = self.panes[p].tab().selected_paths();
+        // 트리 보기에서 펼친 하위 항목은 고정하지 않는다 (고정은 보는 폴더의 항목만: #150)
+        if self.panes[p].tab().picks_children() {
+            return self.flash(p, "펼친 폴더 안의 항목은 맨 위에 고정할 수 없어요");
+        }
         if paths.is_empty() {
             return self.flash(p, "고정할 파일이나 폴더가 없어요");
         }
@@ -380,7 +384,7 @@ impl App {
         let pt = self.to_screen(it.l + 36.0, it.b.clamp(list.t, list.b));
         // 고른 것이 없으면 빈 곳 메뉴 (커서만 남은 항목의 메뉴를 띄우지 않는다). 빈 곳 메뉴가 없는 내 PC는 커서 항목
         let dir = tab.loc.dir().map(String::from);
-        let paths = if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() };
+        let paths = sakadu::pane::outermost(if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() });
         self.pending.push(Deferred::Menu { pane: p, paths, dir, pt });
     }
 }

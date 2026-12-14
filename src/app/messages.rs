@@ -350,7 +350,7 @@ impl App {
             }
             Drag::Press { pane, x: x0, y: y0, .. } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
-                    let paths = self.panes[pane].tab().selected_paths();
+                    let paths = sakadu::pane::outermost(self.panes[pane].tab().selected_paths());
                     self.drag = Drag::None;
                     unsafe {
                         let _ = ReleaseCapture();
@@ -1237,6 +1237,8 @@ impl App {
             VK_UP if alt => self.go_up(p),
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if !alt => self.move_cursor_key(p, vk, shift, ctrl),
             VK_LEFT | VK_RIGHT if !alt && !self.panes[p].view.has_columns() => self.move_cursor_key(p, vk, shift, ctrl),
+            // 트리 보기: →는 펼치기(펼쳐 있으면 첫 하위 항목으로), ←는 접기(접혀 있으면 부모 폴더로)
+            VK_LEFT | VK_RIGHT if !alt && !ctrl && !shift && self.panes[p].view == ViewMode::Tree && self.panes[p].tab().tree_on() => self.tree_key(p, vk == VK_RIGHT),
             VK_RETURN if alt => self.properties(p),
             VK_RETURN => self.open_items(p, ctrl),
             VK_BACK if !ctrl && !alt => self.go_up(p),

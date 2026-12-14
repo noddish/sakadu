@@ -123,13 +123,31 @@ impl Tab {
             self.cursor = vi;
         }
         self.anchor = anchor.and_then(|a| self.view_of_path(&a)).unwrap_or(self.cursor);
+        if let Some(vi) = self.select_later.as_deref().and_then(|p| self.view_of_path(p)) {
+            self.select_later = None;
+            self.select_only(vi);
+        }
         true
+    }
+
+    /// 그 경로의 줄 (보이는 순서). 트리 보기의 하위 항목도 찾는다
+    pub fn row_of_path(&self, path: &str) -> Option<usize> {
+        self.view_of_path(path)
     }
 
     /// 읽어야 할 펼친 폴더 (위 단계부터): 목록에 보이는 폴더 가운데 아직 읽지 않은 것. all이면 읽은 것도 (다시 읽기)
     pub fn tree_to_read(&self, all: bool) -> Vec<String> {
         let present: HashSet<String> = self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.tree_path(e)).map(|p| key(&p)).collect();
         self.expanded_dirs().into_iter().filter(|d| present.contains(&key(d)) && (all || !self.tree_loaded.contains(&key(d)))).collect()
+    }
+
+    /// 고른 것(없으면 커서 항목)에 펼친 하위 항목이 있는지: 하위 항목은 맨 위에 고정하지 않는다
+    pub fn picks_children(&self) -> bool {
+        let mut picked = self.view.iter().map(|&i| &self.entries[i as usize]).filter(|e| e.selected).peekable();
+        if picked.peek().is_none() {
+            return self.cursor_entry().is_some_and(|e| e.depth > 0);
+        }
+        picked.any(|e| e.depth > 0)
     }
 
     /// 보이는 줄 vi의 부모 폴더 줄 (맨 위 단계면 None). 트리 보기에서 ←로 부모에 갈 때 쓴다
@@ -200,6 +218,16 @@ impl Tab {
             self.rev += 1;
         }
     }
+}
+
+/// 고른 경로에서 함께 고른 폴더 안의 것을 뺀다: 폴더와 그 안의 항목을 함께 지우거나 옮기면 폴더가 먼저 가고 안의 것은 없다고 실패한다.
+/// 폴더째 가니 안의 것도 함께 간다 (트리 보기에서 부모와 하위 항목을 함께 골랐을 때)
+pub fn outermost(paths: Vec<String>) -> Vec<String> {
+    if paths.len() < 2 {
+        return paths;
+    }
+    let inside = |p: &str, q: &str| util::rest_under(p, q, util::sep_of(q)).is_some_and(|r| !r.is_empty());
+    paths.iter().filter(|p| !paths.iter().any(|q| inside(p, q))).cloned().collect()
 }
 
 /// 트리로 늘어놓을 재료: 펼친 폴더마다 보일 하위 항목, 걸러 보기에 맞는 것을 품은 폴더
@@ -458,6 +486,38 @@ mod tests {
         t.set_children("C:\\t\\a\\s", vec![kid("deep.txt", Kind::File)]);
         assert_eq!(lines(&t), ["a", "  s", "    deep.txt", "b"]);
         assert!(t.tree_to_read(false).is_empty());
+    }
+
+    #[test]
+    fn outermost_drops_items_inside_picked_folders() {
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(outermost(v(&["C:\\t\\a", "C:\\t\\a\\x.txt", "C:\\t\\ab.txt", "C:\\T\\A\\s\\deep"])), v(&["C:\\t\\a", "C:\\t\\ab.txt"]));
+        assert_eq!(outermost(v(&["C:\\t\\a\\x.txt"])), v(&["C:\\t\\a\\x.txt"]));
+    }
+
+    #[test]
+    fn renamed_child_is_picked_when_its_folder_is_read_again() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("old.txt", Kind::File), kid("z.txt", Kind::File)]);
+        t.select_later = Some("C:\\t\\a\\new.txt".into());
+        t.set_children("C:\\t\\a", vec![kid("new.txt", Kind::File), kid("z.txt", Kind::File)]);
+        assert_eq!(t.marked_paths(), ["C:\\t\\a\\new.txt"]);
+        assert_eq!(t.row_of_path("C:\\T\\A\\NEW.TXT"), Some(t.cursor));
+        assert!(t.select_later.is_none());
+    }
+
+    #[test]
+    fn children_cannot_be_pinned() {
+        let mut t = tab();
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]);
+        t.select_only(0);
+        assert!(!t.picks_children());
+        t.select_only(1);
+        assert!(t.picks_children());
+        t.clear_selection();
+        assert!(t.picks_children(), "the cursor stands in when nothing is picked");
     }
 
     #[test]

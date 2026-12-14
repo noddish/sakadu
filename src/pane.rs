@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 use std::sync::RwLock;
 
 mod tree;
-pub use tree::{TreeRow, key as tree_key};
+pub use tree::{TreeRow, key as tree_key, outermost};
 
 /// 운영 체제가 다른 이름으로 보여 주는 폴더: (소문자로 바꾼 경로, 보일 이름). Windows의 사용자 폴더("Downloads" → "다운로드")
 static KNOWN_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
@@ -293,6 +293,8 @@ pub struct Tab {
     pub tree_rows: Vec<TreeRow>,
     /// 폴더마다 펼쳐 둔 것 (tree::key(폴더) → 펼친 폴더의 전체 경로). 다른 폴더에 갔다가 돌아오면 다시 편다. 앱이 켜 있는 동안만
     pub tree_memory: std::collections::HashMap<String, Vec<String>>,
+    /// 트리 보기: 펼친 폴더를 다시 읽어 이 경로가 보이면 고른다 (하위 항목의 이름을 바꾼 뒤)
+    pub select_later: Option<String>,
     /// 하위 항목을 읽어 넣은 펼친 폴더 (tree::key). 아직 읽지 않은 펼친 폴더는 그 안에서 펼쳐 둔 것을 버리지 않는다
     tree_loaded: std::collections::HashSet<String>,
     /// 마지막으로 view를 만들 때 숨김 항목을 보였는지 (트리를 펴고 접을 때 같은 설정으로 다시 늘어놓는다)
@@ -395,6 +397,7 @@ impl Tab {
             tree_rows: Vec::new(),
             tree_memory: std::collections::HashMap::new(),
             tree_loaded: std::collections::HashSet::new(),
+            select_later: None,
             shown_hidden: false,
         }
     }

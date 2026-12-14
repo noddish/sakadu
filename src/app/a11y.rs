@@ -207,6 +207,8 @@ struct RowInfo {
     count: usize,
     rect: UiaRect,
     offscreen: bool,
+    /// 트리 보기의 단계 (보는 폴더의 항목이 1). 다른 보기는 None
+    level: Option<i32>,
 }
 
 impl App {
@@ -247,7 +249,8 @@ impl App {
         // 목록 자리 안에 보이는 부분만
         let seen = R::new(it.l.max(list.l), it.t.max(list.t), it.r.min(list.r), it.b.min(list.b));
         let offscreen = seen.r <= seen.l || seen.b <= seen.t;
-        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen })
+        let level = tab.tree_rows.get(vi).map(|r| r.depth as i32 + 1);
+        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, level })
     }
 
     fn a11y_list_name(&self, p: usize) -> Option<String> {
@@ -600,6 +603,8 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             // 화면 읽기 프로그램이 "3/120"처럼 읽는다
             UIA_PositionInSetPropertyId => (self.info()?.vi as i32 + 1).into(),
             UIA_SizeOfSetPropertyId => (self.info()?.count as i32).into(),
+            // 트리 보기에서 펼친 하위 항목은 몇 단계 아래인지 (화면 읽기 프로그램이 "2단계"처럼 읽는다)
+            UIA_LevelPropertyId => self.info()?.level.map_or_else(VARIANT::default, VARIANT::from),
             _ => VARIANT::default(),
         })
     }

@@ -189,9 +189,10 @@ impl App {
             }
             // 이름을 바꾸는 중에 목록이 다시 오면(폴더 감시, 앞선 작업의 고르기) 상자를 바꾸던 항목에 그대로 둔다
             if self.edit_mode == EditMode::Rename(p) {
-                if let Some(key) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.old.to_lowercase()) {
+                if let Some(path) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.path.clone()) {
                     let tab = self.panes[p].tab_mut();
-                    match tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key) {
+                    // 경로로 찾는다: 트리 보기에서는 펼친 폴더 안에 같은 이름이 있을 수 있다
+                    match tab.row_of_path(&path) {
                         Some(vi) => {
                             tab.cursor = vi;
                             tab.anchor = vi;
@@ -330,6 +331,24 @@ impl App {
             self.layout_edits();
             self.invalidate();
         }
+    }
+
+    /// 트리 보기의 →·←: →는 접힌 폴더를 펴고 펼친 폴더면 첫 하위 항목으로, ←는 펼친 폴더를 접고 아니면 부모 폴더로 (탐색기 트리와 같다)
+    pub(super) fn tree_key(&mut self, p: usize, right: bool) {
+        let tab = self.panes[p].tab();
+        let vi = tab.cursor;
+        let (Some(tr), Some(e)) = (tab.tree_rows.get(vi).copied(), tab.entry_at(vi)) else { return };
+        let dir = e.kind == Kind::Dir;
+        let first_child = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
+        let parent = tab.tree_parent(vi);
+        match (right, dir, tr.open) {
+            (true, true, false) | (false, true, true) => return self.toggle_tree(p, vi, right),
+            (true, true, true) if first_child => self.panes[p].tab_mut().select_only(vi + 1),
+            (false, _, _) if parent.is_some() => self.panes[p].tab_mut().select_only(parent.unwrap_or(vi)),
+            _ => return,
+        }
+        self.ensure_visible(p);
+        self.invalidate();
     }
 
     pub(super) fn on_child_listed(&mut self, c: ChildListed) {
