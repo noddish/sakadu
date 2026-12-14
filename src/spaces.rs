@@ -138,6 +138,11 @@ pub fn clean_name(name: &str) -> Result<String, Problem> {
     Ok(name)
 }
 
+/// 공유 폴더가 구성 폴더나 다른 공간과 겹치는 곳으로 옮겨져 그 구역을 열지 않을 때 머리글에 보일 말
+pub fn moved_into_text(to: &str) -> String {
+    format!("공유 폴더가 묶인 폴더나 다른 공유 공간 안으로 옮겨져 열지 않았어요: {to}")
+}
+
 /// 새 공유 폴더의 이름 ("공유 - 이름")
 pub fn folder_name(name: &str) -> String {
     format!("{FOLDER_PREFIX}{name}")
@@ -431,6 +436,15 @@ impl Spaces {
         }
     }
 
+    /// 사카두 밖에서 옮겨진 공유 폴더를 따라간다. 기록이 to를 가리키게 되면(이미 그랬던 것도) Some(바뀌었는지),
+    /// 구성 폴더나 다른 공간과 겹치는 곳이라 따라갈 수 없으면 None
+    pub fn follow_move(&mut self, i: usize, to: &str) -> Option<bool> {
+        if self.relocate(i, to) {
+            return Some(true);
+        }
+        self.get(i).filter(|s| same_dir(&s.folder, to)).map(|_| false)
+    }
+
     /// 공유 폴더의 파일 번호를 적는다 (처음 만들 때 몰랐거나, 다시 찾았을 때). 바뀌었으면 true
     pub fn set_folder_id(&mut self, i: usize, id: FolderId) -> bool {
         match self.list.get_mut(i) {
@@ -644,6 +658,13 @@ mod tests {
         assert!(s.relocate(0, "D:\\보관\\공유 - 첫째"));
         assert!(!s.relocate(0, "E:\\업무\\a\\속"), "inside another space's member");
         assert!(!s.relocate(0, "D:\\업무\\a\\속"), "inside its own member");
+        // 구역이 따를지: 겹치면 None (기록은 그대로), 이미 그 자리면 Some(false), 새 자리면 Some(true)
+        assert_eq!(s.follow_move(0, "E:\\업무\\a\\속"), None);
+        assert_eq!(s.follow_move(0, "D:\\업무\\b\\공유 - 첫째"), None);
+        assert_eq!(s.list()[0].folder, "D:\\보관\\공유 - 첫째");
+        assert_eq!(s.follow_move(0, "D:\\보관\\공유 - 첫째"), Some(false));
+        assert_eq!(s.follow_move(0, "D:\\다른 곳\\공유 - 첫째"), Some(true));
+        assert_eq!(s.follow_move(9, "D:\\또\\공유 - 첫째"), None);
         assert!(s.set_folder_id(0, Some((1, 2))));
         assert!(!s.set_folder_id(0, Some((1, 2))));
     }

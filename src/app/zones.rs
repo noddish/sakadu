@@ -116,12 +116,15 @@ impl App {
                 }
                 ZoneState::Ready
             }
-            (Probe::Moved(to), Ok(_)) => {
-                if let Some(i) = space {
-                    changed |= self.spaces.relocate(i, to);
+            // 옮겨 간 곳이 구성 폴더나 다른 공간과 겹치면 따라가지 않고 열지 않는다
+            (Probe::Moved(to), Ok(_)) => match space.map(|i| self.spaces.follow_move(i, to)) {
+                Some(None) => ZoneState::Error(spaces::moved_into_text(to)),
+                Some(Some(c)) => {
+                    changed |= c;
+                    ZoneState::Ready
                 }
-                ZoneState::Ready
-            }
+                None => ZoneState::Ready,
+            },
             (Probe::Ready(_) | Probe::Moved(_), Err(why)) => ZoneState::Error(why.clone()),
             (Probe::Missing, _) => ZoneState::Missing,
             (Probe::Unreachable, _) => ZoneState::Unreachable,
@@ -131,11 +134,12 @@ impl App {
             crate::diag::log(|| format!("spaces: save failed: {e}"));
         }
         let tab = &mut self.panes[p].tabs[t];
-        if let (Probe::Moved(to), Some(z)) = (&r.probe, tab.zones.get_mut(r.zone as usize - 1)) {
+        let ready = state == ZoneState::Ready;
+        if ready && let (Probe::Moved(to), Some(z)) = (&r.probe, tab.zones.get_mut(r.zone as usize - 1)) {
             z.folder = to.clone();
         }
-        let ready = state == ZoneState::Ready;
-        tab.set_zone(r.zone, state, r.result.unwrap_or_default(), sort, hidden);
+        let items = if ready { r.result.unwrap_or_default() } else { Vec::new() };
+        tab.set_zone(r.zone, state, items, sort, hidden);
         if self.panes[p].active == t {
             self.clamp_scroll(p);
             self.sync_watches();
