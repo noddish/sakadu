@@ -3,6 +3,10 @@
 ## 저장소
 
 - GitHub `noddish/sakadu`는 **공개 저장소**다. push와 PR은 올리기 전에 사용자에게 묻는다.
+- 라벨: PR과 이슈를 만들 때 `Mac`, `Win` 가운데 해당하는 것을 단다. 둘 다 해당되면 둘 다 단다. 아직 정하지 않은 기능 아이디어에는 `idea`도 단다.
+  - PR은 바뀐 파일로 정한다. `mac-app/`, `src/mac/`, 맥 전용 엔진(아래)은 `Mac`이다. `src/app/`, `src/main.rs`, Windows 실행 파일 전용 모듈, `office/`는 `Win`이다.
+  - 공용 코드만 바꾼 PR에는 둘 다 단다. 버전만 올린 릴리스 PR에는 `Win`을 단다 (번호 붙은 릴리스는 Windows 앱이다).
+  - 라벨의 색과 설명은 사용자가 정한다. 바꾸지 않는다.
 - Windows 앱은 `src/`(Rust, Win32)에 있다. 공통 코드 `src/lib.rs`는 다른 OS에서도 빌드·테스트된다.
 - Windows 디자인 값: `docs/design-rules.md`, `docs/sakadu-style-sheet.md`.
 - 새 맥 앱은 `mac-app/`(Swift 화면 + Rust 연결부)에 있다. 빌드·확인은 `mac-app/README.md`.
