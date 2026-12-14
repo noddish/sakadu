@@ -79,6 +79,11 @@ fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> (u32, u64) {
     (info.dwVolumeSerialNumber, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64)
 }
 
+/// 속성(FILE_ATTRIBUTE_*)과 (볼륨 번호, 파일 번호). 연결(정션 등)은 따라가지 않고 연결 자신의 것을 읽는다
+pub fn attrs_and_id(path: &str) -> Option<(u32, (u32, u64))> {
+    file_info(path).map(|i| (i.dwFileAttributes, id_of(&i)))
+}
+
 /// (볼륨 번호, 파일 번호). 같은 볼륨 안에서는 이름을 바꾸거나 다른 폴더로 옮겨도 그대로다
 pub fn file_id(path: &str) -> Option<(u32, u64)> {
     file_info(path).map(|i| id_of(&i))

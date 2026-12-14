@@ -128,6 +128,7 @@ impl App {
             EditMode::Rename(p) => self.rename_rect(p).is_none(),
             EditMode::FavRename(row) => self.fav_rename_rect(row).is_none(),
             EditMode::PinRename(i) => self.pin_rename_rect(i).is_none(),
+            EditMode::SpaceName(p, i) => self.space_name_rect(p, i).is_none(),
             _ => false,
         };
         if lost {
@@ -175,6 +176,7 @@ impl App {
             EditMode::Rename(p) => self.rename_box(p).map(|r| center(r, 4.0, 4.0)),
             EditMode::FavRename(row) => self.fav_rename_rect(row).map(|r| center(r, 4.0, 4.0)),
             EditMode::PinRename(i) => self.pin_rename_rect(i).map(|r| center(r, 4.0, 4.0)),
+            EditMode::SpaceName(p, i) => self.space_name_rect(p, i).map(|r| center(r, 4.0, 4.0)),
             EditMode::WorkspaceRename => Some(center(self.workspace_rename_rect(), 4.0, 4.0)),
             _ => None,
         };
@@ -335,6 +337,10 @@ impl App {
             self.commit_pin_rename(i);
             return RenameEnd::Other;
         }
+        if let EditMode::SpaceName(p, i) = self.edit_mode {
+            self.commit_space_name(p, i);
+            return RenameEnd::Other;
+        }
         if self.edit_mode == EditMode::WorkspaceRename {
             self.commit_workspace_rename();
             return RenameEnd::Other;
@@ -372,17 +378,11 @@ impl App {
         let EditMode::Rename(p) = self.edit_mode else { return };
         let tab = self.panes[p].tab();
         // 바꾸는 항목의 자리: 목록이 다시 와도 상자는 그 항목을 따라가므로 이름으로 찾는다
-        let at = self
-            .rename
-            .as_ref()
-            .filter(|c| c.tab == tab.id)
-            .and_then(|c| {
-                let key = c.old.to_lowercase();
-                tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key)
-            })
-            .unwrap_or(tab.cursor);
+        // 경로로 찾는다: 공유 구역(#145)에 같은 이름이 있을 수 있다
+        let at = self.rename.as_ref().filter(|c| c.tab == tab.id).and_then(|c| tab.view_index_of(&c.path)).unwrap_or(tab.cursor);
         let next = if down { at.checked_add(1) } else { at.checked_sub(1) }.filter(|&vi| vi < tab.view.len());
-        let target = next.map(|vi| (vi, tab.entries[tab.view[vi] as usize].name_string()));
+        // 고를 이름: 공유 구역의 항목은 전체 경로 (Restore가 그렇게 찾는다)
+        let target = next.and_then(|vi| tab.entry_at(vi).and_then(|e| tab.path_of(e)).map(|path| (vi, tab.restore_key(&path, util::file_name(&path)))));
         let tab_id = tab.id;
         let end = self.commit_rename_with(true);
         if !matches!(end, RenameEnd::Closed | RenameEnd::Started) {
@@ -413,8 +413,10 @@ impl App {
         if let Some((p, t)) = self.tab_showing(tab_id, &path) {
             let tab = &mut self.panes[p].tabs[t];
             let here = tab.loc.dir().zip(util::parent(&path)).is_some_and(|(d, parent)| util::eq_path(d, &parent));
-            if here {
-                tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&new_name) });
+            if here || util::parent(&path).is_some_and(|parent| tab.shows_dir(&parent)) {
+                // 이 폴더의 항목은 새 이름, 공유 구역(#145)의 항목은 전체 경로로 고른다 (restore_key)
+                let key = tab.restore_key(&path, &new_name);
+                tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&key) });
             } else if let Some(parent) = util::parent(&path) {
                 // 트리 보기에서 펼친 폴더 안의 항목: 그 폴더를 다시 읽을 때 바뀐 이름을 고른다
                 tab.select_later = Some(util::join(&parent, &new_name));
@@ -428,22 +430,22 @@ impl App {
         shell::spawn_file_op(self.hwnd, FileOp::Rename { path, name: new_name });
     }
 
-    /// 탭 tab_id가 아직 path가 있는 폴더를 보고 있으면 (칸, 탭). 트리 보기에서 그 폴더를 펼쳐 둔 것도 친다
+    /// 탭 tab_id가 아직 path가 있는 폴더를 보고 있으면 (칸, 탭). 공유 구역(#145)의 공유 폴더와, 트리 보기에서 펼쳐 둔 폴더도 친다
     pub(super) fn tab_showing(&self, tab_id: u64, path: &str) -> Option<(usize, usize)> {
         let parent = util::parent(path)?;
         self.find_tab(tab_id).filter(|&(p, t)| {
             let tab = &self.panes[p].tabs[t];
-            tab.loc.dir().is_some_and(|d| util::eq_path(d, &parent)) || (tab.tree_on() && tab.is_expanded(&parent))
+            tab.shows_dir(&parent) || (tab.tree_on() && tab.is_expanded(&parent))
         })
     }
 
     /// 확장자 경고에서 '아니요': 친 이름을 그대로 둔 채 그 항목의 이름 상자를 다시 연다
-    pub(super) fn reopen_rename(&mut self, tab_id: u64, path: &str, _old: &str, typed: &str) {
+    pub(super) fn reopen_rename(&mut self, tab_id: u64, path: &str, typed: &str) {
         let Some((p, t)) = self.tab_showing(tab_id, path) else { return };
         if self.panes[p].active != t {
             return;
         }
-        // 이름이 아니라 경로로 찾는다: 트리 보기에서는 다른 폴더에 같은 이름이 있을 수 있다
+        // 이름이 아니라 경로로 찾는다: 트리 보기의 펼친 폴더나 공유 구역(#145)에 같은 이름이 있을 수 있다
         let tab = self.panes[p].tab_mut();
         let Some(vi) = tab.row_of_path(path) else { return };
         tab.select_only(vi);
@@ -618,7 +620,7 @@ impl App {
     /// 목록을 클릭하면 이름 바꾸기는 확정, 주소 입력은 취소 (탐색기와 같음)
     pub(super) fn end_edits_for_click(&mut self) {
         match self.edit_mode {
-            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::WorkspaceRename => self.commit_rename(),
+            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename => self.commit_rename(),
             EditMode::Address(_) => self.cancel_edit(),
             EditMode::None => {}
         }

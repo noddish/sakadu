@@ -292,9 +292,11 @@ impl App {
                 crate::WM_APP_MEDIA if lp.0 == 1 => self.quick_hidden(),
                 crate::WM_APP_MEDIA => self.on_media(wp.0 as u64),
                 crate::WM_APP_REFOCUS => self.focus(),
-                m if (WM_APP_NOTIFY..WM_APP_NOTIFY + 4).contains(&m) => {
+                crate::WM_APP_ZONE => self.on_zone(*Box::from_raw(lp.0 as *mut zones::ZoneRead)),
+                m if (WM_APP_NOTIFY..WM_APP_NOTIFY + shell::WATCH_SLOTS as u32).contains(&m) => {
                     shell::ack_notify(wp, lp);
-                    let p = (m - WM_APP_NOTIFY) as usize;
+                    // 공유 폴더(#145)의 변경도 그 칸을 다시 읽는다: 칸의 목록을 읽으면 구역도 다시 읽는다
+                    let p = (m - WM_APP_NOTIFY) as usize % 4;
                     // 이미 걸어 둔 다시 읽기가 있으면 그것이 이 변경까지 읽는다 (타이머를 늦추지 않아 긴 복사 중에도 목록이 따라온다)
                     if !self.notify_pending[p] {
                         self.notify_pending[p] = true;
@@ -357,7 +359,8 @@ impl App {
                     }
                     crate::diag::log(|| format!("drag: start with {} item(s)", paths.len()));
                     if !paths.is_empty() && !self.offline_blocked(pane) {
-                        self.pending.push(Deferred::DragOut(paths));
+                        let shared = paths.iter().any(|p| self.in_shared_folder(p));
+                        self.pending.push(Deferred::DragOut(paths, shared));
                     }
                 }
             }
@@ -633,6 +636,10 @@ impl App {
             Hit::Star(p) => self.toggle_star(p),
             Hit::CopyPath(p) => self.copy_folder_path(p),
             Hit::Header(p, key) => self.toggle_sort(p, key),
+            Hit::ZoneHead(p, zone) => {
+                self.activate_pane(p);
+                self.zone_head_click(p, zone);
+            }
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸
                 let Some(r) = self.pane_rect(p) else { return };
@@ -1375,7 +1382,7 @@ impl App {
     /// 입력 상자가 포커스를 잃으면: 이름 바꾸기는 확정, 주소 입력은 취소
     pub fn on_edit_blur(&mut self, id: i32) {
         match (id, self.edit_mode) {
-            (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::WorkspaceRename) => self.commit_rename(),
+            (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename) => self.commit_rename(),
             (ID_ADDR, EditMode::Address(_)) => self.cancel_edit(),
             _ => {}
         }

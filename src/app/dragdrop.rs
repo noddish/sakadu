@@ -45,9 +45,12 @@ impl App {
                 let tab = self.panes[p].tab();
                 match tab.entry_at(vi) {
                     Some(e) if e.is_dir() => (Some((p, Some(vi))), tab.path_of(e)),
+                    // 공유 구역(#145)의 파일 위: 그 공유 폴더로
+                    Some(e) if e.zone > 0 => (Some((p, None)), tab.zone_folder(e.zone).map(String::from)),
                     _ => (Some((p, None)), tab.loc.dir().map(String::from)),
                 }
             }
+            Hit::ZoneHead(p, z) => (Some((p, None)), self.panes[p].tab().zone_folder(z).map(String::from)),
             Hit::Tab(p, t) => (Some((p, None)), self.panes[p].tabs[t].loc.dir().map(String::from)),
             // 경로 조각: 그 단계의 폴더로 놓는다. 칸 테두리 대신 조각을 강조한다 (아래 crumb_drop)
             Hit::Crumb(p, i) => {
@@ -84,6 +87,24 @@ impl App {
             self.invalidate();
         }
         dir.map_or(DropAt::None, DropAt::Dir)
+    }
+
+    /// 공유 공간의 공유 폴더인지 (그 공간 이름). 놓기·붙여넣기 알림과 끌어 내보낼 때의 기본 동작에 쓴다
+    pub fn shared_space_of(&self, dir: &str) -> Option<String> {
+        self.spaces.of_folder(dir).and_then(|i| self.spaces.get(i)).map(|s| s.name.clone())
+    }
+
+    /// 그 경로가 공유 폴더 안에 있는지 (공유 파일)
+    pub fn in_shared_folder(&self, path: &str) -> bool {
+        util::parent(path).is_some_and(|d| self.spaces.of_folder(&d).is_some())
+    }
+
+    /// 공유 폴더에 놓았다: 어느 폴더에 들어갔는지 알린다 (구역에서는 폴더가 보이지 않아 어디에 갔는지 모를 수 있다)
+    pub fn note_shared_drop(&mut self, dest: &str) {
+        if let Some(name) = self.shared_space_of(dest) {
+            let folder = util::file_name(dest).to_string();
+            self.flash(self.active, format!("공유 폴더 ‘{folder}’에 넣었어요 · ‘{name}’에 묶인 폴더에서 모두 보여요"));
+        }
     }
 
     pub fn clear_drop_hover(&mut self) {
