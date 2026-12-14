@@ -36,7 +36,10 @@ impl App {
             self.flash(p, "지울 항목을 먼저 고르세요");
             return;
         }
-        shell::spawn_file_op(self.hwnd, FileOp::Delete { paths, permanent });
+        match tab.shared_ask(false, permanent, is_local_path) {
+            Some(text) => self.pending.push(Deferred::AskThen { text, then: Box::new(Deferred::Delete { paths, permanent }) }),
+            None => shell::spawn_file_op(self.hwnd, FileOp::Delete { paths, permanent }),
+        }
     }
 
     /// Ctrl+Shift+C: 고른 항목의 경로를 글자로 복사한다 (한 줄에 하나, 따옴표 없이). 고른 게 없으면 지금 폴더
@@ -76,14 +79,22 @@ impl App {
             return;
         }
         // 알림은 클립보드에 실제로 올린 뒤에 띄운다 (modal.rs)
-        self.pending.push(Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" }, pane: p });
+        let verb = Deferred::Verb { paths, verb: if cut { "cut" } else { "copy" }, pane: p };
+        match tab.shared_ask(cut, false, is_local_path).filter(|_| cut) {
+            Some(text) => self.pending.push(Deferred::AskThen { text, then: Box::new(verb) }),
+            None => self.pending.push(verb),
+        }
     }
 
     pub(super) fn paste(&mut self, p: usize) {
         if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
-        if let Some(dest) = self.panes[p].tab().loc.dir().map(String::from) {
+        // 커서가 공유 구역(#145)의 항목에 있으면 그 공유 폴더에 붙여 넣는다
+        let tab = self.panes[p].tab();
+        let zone = tab.cursor_entry().map_or(0, |e| e.zone);
+        let dest = if zone > 0 { tab.zone_folder(zone).map(String::from) } else { tab.loc.dir().map(String::from) };
+        if let Some(dest) = dest {
             self.pending.push(Deferred::Paste { pane: p, dest });
         }
     }
@@ -160,6 +171,7 @@ impl App {
         let _stage = crate::stall::stage("파일 작업 뒤처리");
         // 맨 위 고정이 이름 바꾸기·폴더 옮기기(되돌리기도)를 따라간다. 다시 읽기 전에: 새 목록이 새 이름으로 고정된다
         self.tops_follow(&r.moved);
+        self.spaces_follow(&r.moved);
         // 바뀐 폴더를 보이는 칸은 셸 변경 알림을 기다리지 않고 바로 다시 읽는다 (선택·스크롤은 지킨다)
         self.reload_dirs(&r.dirs);
         if let Some(u) = r.undo {
@@ -239,6 +251,34 @@ impl App {
         }
     }
 
+    /// 사카두가 옮기거나 이름을 바꾼 폴더: 공유 공간(#145)의 공유 폴더·구성 폴더 기록이 따라간다
+    pub(super) fn spaces_follow(&mut self, moved: &[(String, String)]) {
+        let mut changed = false;
+        for (from, to) in moved {
+            changed |= self.spaces.moved(from, to);
+        }
+        if changed {
+            // 다른 드라이브로 옮기면 폴더의 파일 번호가 새로 생긴다: 옮겨진 공유 폴더의 번호를 새 자리에서 다시 읽는다
+            // (그대로 두면 다음에 읽을 때 '다른 것이 있다'로 막힌다). 위 폴더째 옮긴 것도 같다
+            for i in 0..self.spaces.list().len() {
+                let Some(folder) = self.spaces.get(i).map(|s| s.folder.clone()) else { continue };
+                let followed = moved.iter().any(|(_, to)| sakadu::spaces::same_dir(&folder, to) || sakadu::spaces::is_inside(&folder, to));
+                if followed && let Some((_, id)) = crate::undo::attrs_and_id(&folder) {
+                    self.spaces.set_folder_id(i, Some(id));
+                }
+            }
+            if let Err(e) = self.spaces.save() {
+                crate::diag::log(|| format!("spaces: save failed: {e}"));
+            }
+            // 구역의 공유 폴더 경로가 바뀌었을 수 있다: 보이는 칸을 다시 읽어 구역을 새로 맞춘다
+            for p in 0..self.layout.count() {
+                if !self.panes[p].tab().zones.is_empty() {
+                    self.load(p, true);
+                }
+            }
+        }
+    }
+
     /// 맨 위 고정의 결과를 화면 알림으로 보이고 화면 읽기 프로그램에도 읽어 준다: 커서 줄이 그대로라 화면 읽기 프로그램은 바뀐 것을 모른다
     fn pin_note(&mut self, p: usize, msg: impl Into<String>) {
         let msg = msg.into();
@@ -284,7 +324,10 @@ impl App {
     pub(super) fn reload_dirs(&mut self, dirs: &[String]) {
         let visible = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
         for p in 0..self.layout.count() {
-            let shows = self.panes[p].tab().loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)));
+            // 그 칸의 폴더이거나, 읽어 보이는 공유 구역의 폴더면 (구역은 칸마다 셋까지만 감시한다: 넷째부터는 이것으로만 새로 읽는다)
+            let tab = self.panes[p].tab();
+            let shows = tab.loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)))
+                || tab.zones.iter().any(|z| z.state == ZoneState::Ready && !z.collapsed && dirs.iter().any(|x| sakadu::spaces::same_dir(x, &z.folder)));
             if !shows {
                 continue;
             }

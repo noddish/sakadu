@@ -457,7 +457,11 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let tr = R::new(h.l + SP_S, h.t + SP_XS, h.r, h.b);
         gfx.text(&section.label, tr, Font::Strong, t.text);
         let lw = gfx.measure(&section.label, Font::Strong);
-        let count = section.len.to_string();
+        // 공유 구역(#145)은 개수 대신 그 상태를 (읽는 중, 접힘, 찾을 수 없음 …)
+        let count = match tab.zones.get((section.zone as usize).wrapping_sub(1)) {
+            Some(z) => z.status(if z.collapsed { tab.zone_total(section.zone) } else { section.len }),
+            None => section.len.to_string(),
+        };
         gfx.text(&count, R::new(tr.l + lw + SP_S, tr.t, h.r, h.b), Font::Normal, t.faint);
         let line_l = tr.l + lw + SP_S + gfx.measure(&count, Font::Normal) + SP_M;
         let mid = (tr.t + h.b) / 2.0;
@@ -551,7 +555,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if let Some(&tr) = tab.tree_rows.get(vi) {
             let kids = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
             let mark = if e.selected && active { fg } else { t.dim };
-            paint_tree_marks(gfx, &t, cols.name, it, tr, (e.kind == Kind::Dir).then_some(kids), mark);
+            paint_tree_marks(gfx, &t, cols.name, it, tr, (e.kind == Kind::Dir && e.zone == 0).then_some(kids), mark);
         }
         let ncol = tree_name_col(cols.name, tab, vi);
         art.icon(gfx, tab, e, R::new(ncol.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, ncol.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));

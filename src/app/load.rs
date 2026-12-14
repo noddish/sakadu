@@ -138,6 +138,13 @@ impl App {
                         self.menu_watch = Some(w);
                     }
                 }
+                // 공유 구역(#145)의 항목은 구역을 새로 읽을 때까지 그대로 둔다 (start_zones가 맞춘다)
+                let mut entries = entries;
+                // 고른 표시는 되살리기(restore)가 다시 정한다
+                entries.extend(tab.entries.iter().filter(|e| e.zone > 0).cloned().map(|mut e| {
+                    e.selected = false;
+                    e
+                }));
                 tab.set_entries(entries, sort, hidden)
             }
             Err(msg) => {
@@ -163,6 +170,13 @@ impl App {
                 }
             }
         };
+        if ok {
+            self.start_zones(p, t);
+            // 막 만든 공유 공간: 공유 폴더 줄이 보이면 이름 상자를 연다 (구역은 다 읽은 뒤에 on_zone이 본다)
+            if self.panes[p].active == t {
+                self.try_space_naming();
+            }
+        }
         // 지워졌거나 옮겨진 폴더는 시작 화면의 최근 위치에서 뺀다 (잠깐 못 연 것은 그대로)
         if l.gone {
             if let Some(d) = self.panes[p].tabs[t].loc.dir().map(str::to_string) {
@@ -194,7 +208,7 @@ impl App {
             if self.edit_mode == EditMode::Rename(p) {
                 if let Some(path) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.path.clone()) {
                     let tab = self.panes[p].tab_mut();
-                    // 경로로 찾는다: 트리 보기에서는 펼친 폴더 안에 같은 이름이 있을 수 있다
+                    // 경로로 찾는다: 트리 보기의 펼친 폴더나 공유 구역(#145)에 같은 이름이 있을 수 있다
                     match tab.row_of_path(&path) {
                         Some(vi) => {
                             tab.cursor = vi;
@@ -344,7 +358,8 @@ impl App {
         let tab = self.panes[p].tab();
         let vi = tab.cursor;
         let (Some(tr), Some(e)) = (tab.tree_rows.get(vi).copied(), tab.entry_at(vi)) else { return };
-        let dir = e.kind == Kind::Dir;
+        // 공유 구역(#145)의 폴더는 펼치지 않는다
+        let dir = e.kind == Kind::Dir && e.zone == 0;
         let first_child = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
         let parent = tab.tree_parent(vi);
         match (right, dir, tr.open) {
@@ -391,7 +406,7 @@ impl App {
         // 다 읽은 폴더만 감시한다. 읽는 중이거나 열지 못한 폴더(꺼진 NAS)는 등록이 네트워크를 오래 기다릴 수 있다.
         // 등록·해제는 따로 도는 일꾼이 하므로 창은 기다리지 않는다.
         // 트리 보기에서 펼친 폴더가 있으면 그 안까지 본다 (펼친 폴더가 바뀌어도 다시 읽게)
-        let want: [Option<(String, bool)>; 4] = std::array::from_fn(|p| {
+        let own: [Option<(String, bool)>; 4] = std::array::from_fn(|p| {
             (p < self.layout.count())
                 .then(|| {
                     let tab = self.panes[p].tab();
@@ -405,7 +420,11 @@ impl App {
                 })
                 .flatten()
         });
-        let retry = std::mem::take(&mut self.watch_retry);
+        // 그 뒤 자리: 칸마다 읽은 공유 폴더 (자리 s는 칸 s % 4)
+        let zones: Vec<[Option<String>; zones::ZONE_WATCH]> = (0..4).map(|p| if p < self.layout.count() { self.zone_watches(p) } else { Default::default() }).collect();
+        let want: [Option<(String, bool)>; shell::WATCH_SLOTS] = std::array::from_fn(|s| if s < 4 { own[s].clone() } else { zones[s % 4][s / 4 - 1].clone().map(|d| (d, false)) });
+        let pane_retry = std::mem::take(&mut self.watch_retry);
+        let retry: [bool; shell::WATCH_SLOTS] = std::array::from_fn(|s| pane_retry[s % 4]);
         if want == self.watches && !retry.contains(&true) {
             return;
         }

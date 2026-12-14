@@ -47,8 +47,15 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::ConfirmRename { tab, path, old, new } => {
             let text = format!("확장자를 바꾸면 파일을 열지 못할 수도 있어요.\n\n‘{old}’ → ‘{new}’\n\n이대로 바꿀까요?");
             let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("이름 바꾸기"), MB_YESNO | MB_ICONWARNING) } == IDYES;
-            with_app(|a| if yes { a.start_rename(tab, path, new) } else { a.reopen_rename(tab, &path, &old, &new) });
+            with_app(|a| if yes { a.start_rename(tab, path, new) } else { a.reopen_rename(tab, &path, &new) });
         }
+        Deferred::AskThen { text, then } => {
+            let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("공유 공간"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES;
+            if yes {
+                execute(hwnd, *then);
+            }
+        }
+        Deferred::Delete { paths, permanent } => shell::spawn_file_op(hwnd, FileOp::Delete { paths, permanent }),
         Deferred::ConfirmOpen { pane, paths } => {
             let text = format!("파일 {}개를 한꺼번에 열까요?", paths.len());
             if ask_yes(hwnd, &text) {
@@ -58,8 +65,8 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                 }
             }
         }
-        Deferred::DragOut(paths) => {
-            let _ = shell::drag_out(hwnd, &paths);
+        Deferred::DragOut(paths, copy_only) => {
+            let _ = shell::drag_out(hwnd, &paths, copy_only);
         }
         Deferred::Verb { paths, verb, pane } => {
             // 복사·잘라내기는 탐색기 메뉴 없이 바로 클립보드에 (안 되면 메뉴의 동사로)
@@ -71,11 +78,20 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                     (true, "cut") => format!("항목 {}개를 잘라냈어요", paths.len()),
                     (true, _) => format!("항목 {}개를 복사했어요", paths.len()),
                 };
+                // 공유 공간(#145)에 묶인 폴더를 복사하면 공유 파일은 함께 가지 않는다 (공유 폴더에 따로 있다)
+                let text = match with_app(|a| a.member_copy_note(&paths)).flatten() {
+                    Some(note) if ok => format!("{text} · {note}"),
+                    _ => text,
+                };
                 with_app(|a| a.flash(pane.min(a.panes.len() - 1), text));
             }
         }
         Deferred::Paste { pane, dest } => match shell::clipboard_files() {
-            Some((paths, false)) if !paths.is_empty() => shell::spawn_file_op(hwnd, FileOp::Copy { paths, dest }),
+            Some((paths, false)) if !paths.is_empty() => {
+                // 공유 폴더(#145)에 붙여 넣으면 어디에 들어갔는지 알린다
+                with_app(|a| a.note_shared_drop(&dest));
+                shell::spawn_file_op(hwnd, FileOp::Copy { paths, dest });
+            }
             Some((clip, true)) if !clip.is_empty() => {
                 // 클립보드는 옮기기가 끝난 뒤에 정리한다 (같은 폴더·취소·실패면 다시 붙여넣을 수 있게)
                 let seq = shell::clipboard_seq();
@@ -86,6 +102,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                 } else if paths.is_empty() {
                     with_app(|a| a.flash(pane, "이미 이 폴더에 있어요 · 다른 폴더에 붙여넣으세요"));
                 } else if let Some(id) = with_app(|a| a.moving.begin(&paths)) {
+                    with_app(|a| a.note_shared_drop(&dest));
                     shell::spawn_cut_paste(hwnd, paths, dest, seq, clip, id);
                 }
             }
@@ -263,10 +280,20 @@ pub(super) struct MenuState {
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
     top: Option<bool>,
+    /// 고른 폴더들로 공유 공간을 만들 수 있다 (#145)
+    space: bool,
+    /// 고른 것에 공유 파일이 있다: 메뉴의 '삭제'도 사카두가 묻고 지운다 (#145)
+    shared: bool,
 }
 
 fn menu_state(pane: usize, paths: &[String]) -> MenuState {
-    with_app(|a| MenuState { sort: a.panes.get(pane).map(|p| p.sort), top: a.top_state(pane, paths) }).unwrap_or_default()
+    with_app(|a| MenuState {
+        sort: a.panes.get(pane).map(|p| p.sort),
+        top: a.top_state(pane, paths),
+        space: a.can_make_space(pane, paths),
+        shared: paths.iter().any(|p| a.in_shared_folder(p)),
+    })
+    .unwrap_or_default()
 }
 
 pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: MenuState) -> Option<(shell::ShellMenu, bool)> {
@@ -296,6 +323,9 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
         Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
         None => {}
+    }
+    if state.space {
+        custom.push(Custom::Item(ID_NEW_SPACE, "공유 공간 만들기(&H)"));
     }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
@@ -351,6 +381,11 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         }
         return;
     }
+    if picked.id == ID_NEW_SPACE {
+        // 메뉴가 닫힌 뒤라 App 빌림 밖이다: 자리를 고르는 창도 여기서 띄운다
+        zones::make_space(hwnd, pane, paths);
+        return;
+    }
     if picked.id == ID_TOP_ON || picked.id == ID_TOP_OFF {
         with_app(|a| a.pin_top(pane, &paths, picked.id == ID_TOP_ON));
         return;
@@ -371,6 +406,14 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     match picked.verb.as_str() {
         "rename" => {
             with_app(|a| a.begin_rename(pane));
+        }
+        // 공유 파일(#145)이 섞인 삭제는 사카두가 묻고 지운다 (셸의 삭제는 묻지 않는다)
+        "delete" if state.shared => {
+            with_app(|a| a.delete(pane, key_down(VK_SHIFT)));
+        }
+        // 잘라내기도 같다: 붙여 넣으면 공유 파일이 모든 구성 폴더에서 빠지므로 Ctrl+X와 같이 먼저 묻는다
+        "cut" if state.shared => {
+            with_app(|a| a.copy(pane, true));
         }
         "open" | "explore" if single_dir => {
             with_app(|a| a.navigate(pane, Location::Dir(util::normalize(&paths[0])), None));

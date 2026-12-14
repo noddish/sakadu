@@ -62,8 +62,9 @@ impl Sectioned {
         if !grid.horiz {
             let mut top = 0.0;
             for s in sections {
-                secs.push(Sec { start: s.start, len: s.len, top, head: GROUP_HEAD_H });
-                top += GROUP_HEAD_H + s.len.div_ceil(grid.cols.max(1)) as f32 * grid.cell_h;
+                let head = if s.head { GROUP_HEAD_H } else { 0.0 };
+                secs.push(Sec { start: s.start, len: s.len, top, head });
+                top += head + s.len.div_ceil(grid.cols.max(1)) as f32 * grid.cell_h;
             }
         }
         Sectioned { grid, secs, pins: 0, band: None }
@@ -71,6 +72,9 @@ impl Sectioned {
 
     /// 탭의 목록 배치: 분류 묶음과 맨 위 고정까지 넣는다. 그리기·누른 곳 찾기·스크롤이 모두 이것을 쓴다 (list: 목록 자리)
     pub fn of_tab(grid: Grid, tab: &Tab, list: R) -> Sectioned {
+        // 목록 보기(가로로 넘기는 열)에는 머리글 자리가 없다. 공유 구역(#145)이 있으면 위에서 아래로 늘어놓아
+        // 구역 머리글(펼치기·접기, 다른 서버의 '눌러서 열기')이 보이고 눌리게 한다
+        let grid = if grid.horiz && !tab.zones.is_empty() { Grid::of(list, crate::pane::ViewMode::Small) } else { grid };
         Sectioned::with_pins(grid, tab.shown_sections(), tab.pinned(), tab.view.len(), list)
     }
 
@@ -335,10 +339,8 @@ impl Sectioned {
         if local >= cols {
             return vi - cols;
         }
-        if k == 0 {
-            return vi;
-        }
-        let p = &self.secs[k - 1];
+        // 빈 묶음(항목이 없는 공유 구역의 머리글)은 건너뛴다
+        let Some(p) = self.secs[..k].iter().rev().find(|p| p.len > 0) else { return vi };
         (p.start + (self.rows(p) - 1) * cols + local).min(p.start + p.len - 1)
     }
 
@@ -353,7 +355,7 @@ impl Sectioned {
         if local / cols < (s.len - 1) / cols {
             return s.start + s.len - 1;
         }
-        match self.secs.get(k + 1) {
+        match self.secs[k + 1..].iter().find(|n| n.len > 0) {
             Some(next) => next.start + (local % cols).min(next.len - 1),
             None => vi,
         }
@@ -365,6 +367,21 @@ mod tests {
     use super::*;
     use crate::pane::ViewMode;
 
+    /// 목록 보기(가로)에서도 공유 구역(#145)이 있으면 위에서 아래로 늘어놓아 구역 머리글이 남는다
+    #[test]
+    fn list_view_keeps_shared_zone_headers() {
+        use crate::listing::{Entry, Kind};
+        use crate::pane::{Location, Sort, Zone, ZoneState};
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        t.zones = vec![Zone { name: "봄".into(), folder: "C:\\봄".into(), state: ZoneState::Ask, collapsed: false, cut: 0 }];
+        t.set_entries(vec![Entry::from_str("a.txt", Kind::File)], Sort::default(), false);
+        let grid = Sectioned::of_tab(Grid::of(list(), ViewMode::List), &t, list());
+        assert!(!grid.horiz && grid.grouped(), "the zone header has a place");
+        t.zones.clear();
+        t.set_entries(vec![Entry::from_str("a.txt", Kind::File)], Sort::default(), false);
+        assert!(Sectioned::of_tab(Grid::of(list(), ViewMode::List), &t, list()).horiz, "no zones: the list view stays sideways");
+    }
+
     fn list() -> R {
         R::new(10.0, 50.0, 710.0, 450.0)
     }
@@ -374,7 +391,7 @@ mod tests {
         lens.iter()
             .map(|&len| {
                 start += len;
-                Section { start: start - len, len, label: String::new() }
+                Section { start: start - len, len, label: String::new(), head: true, zone: 0 }
             })
             .collect()
     }
@@ -433,6 +450,14 @@ mod tests {
         assert_eq!(s.spot(x, top - 3.0, 0.0, 5), None);
         // 위·아래 키는 묶음을 넘는다
         assert_eq!((s.up(0), s.down(0), s.down(1), s.up(2), s.down(4)), (0, 1, 2, 1, 4));
+        // 빈 묶음(항목이 없는 공유 구역의 머리글)은 건너뛴다. 머리글 없는 묶음은 높이를 차지하지 않는다
+        let mut with_empty = secs(&[2, 0, 3]);
+        with_empty[0].head = false;
+        let e = Sectioned::new(grid, &with_empty);
+        assert_eq!((e.down(1), e.up(2)), (2, 1));
+        assert_eq!(e.header(0, 0.0).h(), 0.0);
+        assert_eq!(e.item(0, 0.0).t, grid.item(0, 0.0).t, "no header above the folder's own items");
+        assert_eq!(e.spot(x, e.header(1, 0.0).t + 5.0, 0.0, 5), Some(Spot::Header(1)));
         // 이름 바꾸기 상자와 이름 글자는 밀린 줄 위에 놓인다 (회귀, PR #129 리뷰: 묶지 않은 자리에 놓여 머리글이나 다른 파일을 덮었다)
         let name = (grid.ox, grid.ox + 300.0);
         let it = s.item(2, 0.0);

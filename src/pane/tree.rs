@@ -283,7 +283,8 @@ impl Plan {
         let mut stack: Vec<(u32, u8, bool, u32)> = top.iter().rev().map(|&i| (i, 0, false, 0)).collect();
         while let Some((i, depth, last, rails)) = stack.pop() {
             let e = &tab.entries[i as usize];
-            let path = if e.is_dir() { tab.path_of(e).map(|p| key(&p)) } else { None };
+            // 공유 구역(#145)의 폴더는 펼치지 않는다 (구역은 한 단계만)
+            let path = if e.is_dir() && e.zone == 0 { tab.path_of(e).map(|p| key(&p)) } else { None };
             let open = path.as_ref().is_some_and(|k| tab.expanded.contains_key(k));
             view.push(i);
             rows.push(TreeRow { depth, last, rails, open });

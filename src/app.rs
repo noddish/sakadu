@@ -65,6 +65,7 @@ mod dragdrop;
 mod messages;
 mod paint;
 mod modal;
+mod zones;
 use palette::{G_SEARCH, PalGate, PalStatus, TIMER_SEARCH, TIMER_SEARCH_READY};
 use sidebar::{BAR_W, Panel, Side, TIMER_BAR_HOVER, TIMER_SIDE_ANIM, TIMER_SIDE_CLOSE};
 use preview::{Preview, TIMER_PREVIEW, thumb_key};
@@ -94,6 +95,8 @@ const ID_ADD_FAV: u32 = shell::MENU_CUSTOM + 1;
 /// 항목 메뉴의 '맨 위에 고정' / '맨 위 고정 풀기'
 const ID_TOP_ON: u32 = shell::MENU_CUSTOM + 2;
 const ID_TOP_OFF: u32 = shell::MENU_CUSTOM + 3;
+/// 공유 공간 만들기 (#145)
+const ID_NEW_SPACE: u32 = shell::MENU_CUSTOM + 4;
 /// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
 const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
 const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
@@ -151,6 +154,8 @@ enum Hit {
     /// 창 조절 버튼 (최소화·최대화·닫기). 비클라이언트 메시지로만 정해진다
     Caption(caption::CaptionButton),
     Header(usize, OrderKey),
+    /// 공유 구역(#145)의 머리글: 칸, 구역 번호 (Entry.zone)
+    ZoneHead(usize, u8),
     HeaderResize(usize, usize),
     Row(usize, usize),
     /// 트리 보기에서 폴더 줄의 ▸ (칸, 줄): 누르면 펴거나 접는다 (#150)
@@ -283,6 +288,8 @@ enum EditMode {
     PinRename(usize),
     /// 사이드바 패널 머리의 작업 공간 이름
     WorkspaceRename,
+    /// 공유 공간(#145)의 이름: 칸, 공간 번호 (구역 머리글 위에 상자를 둔다)
+    SpaceName(usize, usize),
 }
 
 struct RenameCtx {
@@ -344,7 +351,8 @@ pub enum Deferred {
     RailMenu { index: usize, pt: POINT },
     /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
     WsDropMenu { pt: POINT },
-    DragOut(Vec<String>),
+    /// 끌어 내보내기. 둘째 값: 공유 폴더의 파일이 있어 기본을 복사로 한다 (#145)
+    DragOut(Vec<String>, bool),
     /// pane: 복사·잘라내기 결과를 알릴 칸
     Verb { paths: Vec<String>, verb: &'static str, pane: usize },
     Paste { pane: usize, dest: String },
@@ -370,6 +378,10 @@ pub enum Deferred {
     ConfirmRename { tab: u64, path: String, old: String, new: String },
     /// 파일을 많이 고르고 열 때: 묻고 나서 연다 (작업 폴더는 파일마다 그 폴더)
     ConfirmOpen { pane: usize, paths: Vec<String> },
+    /// 묻고 나서 한다 (공유 파일을 섞어 지우거나 잘라낼 때, #145). 예라고 하면 then을 실행한다
+    AskThen { text: String, then: Box<Deferred> },
+    /// 고른 것을 지운다 (AskThen 뒤에)
+    Delete { paths: Vec<String>, permanent: bool },
 }
 
 /// 끌어 놓을 곳 (drop_dir_at)
@@ -436,8 +448,8 @@ pub struct App {
     rename: Option<RenameCtx>,
     edit_font: HFONT,
     pub pending: Vec<Deferred>,
-    /// 칸마다 감시할 폴더와, 그 안까지 볼지 (트리 보기에서 펼친 폴더가 있으면)
-    watches: [Option<(String, bool)>; 4],
+    /// 감시할 폴더와 그 안까지 볼지 (트리 보기에서 펼친 폴더가 있으면). 0..4는 칸의 폴더, 그 뒤는 공유 폴더 (shell::WATCH_SLOTS)
+    watches: [Option<(String, bool)>; shell::WATCH_SLOTS],
     /// 읽는 중인 펼친 폴더 (탭 번호, tree::key): 같은 폴더를 겹쳐 읽지 않는다
     tree_pending: std::collections::HashSet<(u64, String)>,
     /// F5로 감시 등록을 다시 시도할 칸 (지난번에 실패했으면)
@@ -625,6 +637,12 @@ pub struct App {
     tops: sakadu::tops::Tops,
     /// 검색 패널을 열 때 보이는 칸에 열려 있던, 아직 검색에 넣지 않은 공유폴더·USB 폴더 (결과가 없으면 넣기 버튼)
     pal_outside: Option<String>,
+    /// 공유 공간 (#145, spaces.txt)
+    spaces: sakadu::spaces::Spaces,
+    /// 막 만든 공유 공간의 공유 폴더: 그 구역이 보이면 이름 상자를 연다
+    space_naming: Option<String>,
+    /// 막 만든 공유 공간의 공유 폴더: 처음 이름을 정할 때 폴더 이름도 함께 바꾼다
+    space_fresh: Option<String>,
 }
 
 // ---------- 기하 (공통 코드 sakadu::ui) ----------
@@ -1159,6 +1177,9 @@ impl App {
             folders: crate::folders::Folders::start(),
             tops: sakadu::tops::Tops::load(),
             pal_outside: None,
+            spaces: sakadu::spaces::Spaces::load(),
+            space_naming: None,
+            space_fresh: None,
         };
         set_cue(filter_edit, "이 폴더에서 찾기");
         set_cue(search_edit, "파일·폴더 이름");
@@ -1282,7 +1303,7 @@ impl App {
         }
         match self.edit_mode {
             EditMode::Address(_) => self.addr_edit,
-            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::WorkspaceRename => self.rename_edit,
+            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename => self.rename_edit,
             EditMode::None if self.pal_focus && self.pal_shown() => self.search_edit,
             // 즐겨찾기에 키보드가 있으면 메인 창이 키를 받는다 (필터 상자에 커서가 깜박이지 않게)
             EditMode::None if self.fav_focus => self.hwnd,

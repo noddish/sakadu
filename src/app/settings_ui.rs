@@ -56,21 +56,24 @@ const G_COLOR: u16 = 0xE790;
 const G_KEYBOARD: u16 = 0xE765;
 const G_HELP: u16 = 0xE897;
 const G_INFO: u16 = 0xE946;
+const G_LINK: u16 = 0xE71B;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     General,
     Look,
     Search,
+    Spaces,
     Keys,
     Help,
     About,
 }
 
-const PAGES: [(Page, &str, u16); 6] = [
+const PAGES: [(Page, &str, u16); 7] = [
     (Page::General, "일반", G_GEAR),
     (Page::Look, "화면", G_COLOR),
     (Page::Search, "검색", G_SEARCH),
+    (Page::Spaces, "공유 공간", G_LINK),
     (Page::Keys, "단축키", G_KEYBOARD),
     (Page::Help, "도움말", G_HELP),
     (Page::About, "정보", G_INFO),
@@ -109,6 +112,15 @@ pub enum Ctl {
     GitHub,
     Releases,
     DataFolder,
+    /// 공유 공간(#145) 번호마다: 공유 폴더 열기, 이름 바꾸기, 구성 폴더(index: 몇 번째) 메뉴, 폴더 더하기, 공유 끝내기, 사라진 공유 폴더 다시 고르기
+    SpaceOpen(u8),
+    SpaceRename(u8),
+    SpaceMember(u8, u8),
+    SpaceAdd(u8),
+    SpaceEnd(u8),
+    SpacePick(u8),
+    /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌리기
+    SpacesUndo,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,6 +148,10 @@ pub struct Settings {
     tray: bool,
     service: bool,
     candidates: Vec<String>,
+    /// 공유 공간마다 공유 폴더가 이 PC 디스크에서 사라졌는지 (네트워크 폴더는 보지 않는다: false)
+    space_gone: Vec<bool>,
+    /// 되돌릴 앞 기록(spaces.prev.txt)이 있는지
+    space_prev: bool,
 }
 
 /// 화면에 놓인 것들. 그리기와 누른 곳 찾기가 같은 배치를 쓴다
@@ -222,6 +238,8 @@ impl App {
             tray: false,
             service: false,
             candidates: Vec::new(),
+            space_gone: Vec::new(),
+            space_prev: false,
         };
         self.settings = Some(s);
         self.refresh_settings();
@@ -249,8 +267,11 @@ impl App {
         let service = crate::service::is_installed();
         let candidates: Vec<String> =
             self.visible_dirs().into_iter().filter(|d| self.folders.covering(d).is_none() && crate::folders::outside_disk_index(d)).collect();
+        let space_gone = self.spaces.list().iter().map(|sp| is_local_path(&sp.folder) && !std::path::Path::new(&sp.folder).is_dir()).collect();
+        let space_prev = sakadu::spaces::Spaces::load_prev().is_some_and(|prev| prev != self.spaces);
         if let Some(s) = &mut self.settings {
             (s.default_fm, s.tray, s.service, s.candidates) = (default_fm, tray, service, candidates);
+            (s.space_gone, s.space_prev) = (space_gone, space_prev);
         }
         self.invalidate();
     }
@@ -400,6 +421,7 @@ impl App {
                 };
                 ("검색", vec![Card { header: "디스크 검색".into(), rows: vec![service] }, Card { header: "검색에 넣은 폴더 (공유폴더·USB)".into(), rows: folders }])
             }
+            Page::Spaces => ("공유 공간", self.space_cards(s)),
             Page::Keys => {
                 let capturing = |c: Ctl| s.capture == Some(c);
                 // 정한 키라도 Windows에 등록되지 않았으면(다른 프로그램이 먼저 씀) 동작하는 것처럼 보이지 않게 한다
@@ -455,6 +477,7 @@ impl App {
                                 tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
                                 tip("작업 공간", "왼쪽 레일의 공간 아이콘 · 공간마다 화면(칸·탭·패널·미리 보기·검색어)과 고정한 곳, 색을 따로 기억해요 · +로 새 공간, 우클릭으로 이름·색 바꾸기".into()),
+                                tip("공유 공간", "폴더 둘 이상을 고르고 우클릭 → ‘공유 공간 만들기’ · 공유 폴더 하나의 파일이 고른 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → 공유 공간에서 관리".into()),
                                 tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
                                 tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
                                 tip("미리 보기 고정", format!("{}로 연 미리 보기의 핀 · 다른 파일을 골라도 그 파일을 계속 보고, 같은 드라이브 안에서 이름이 바뀌거나 옮겨져도 따라가요", k(Action::Preview))),
@@ -819,7 +842,18 @@ impl App {
                     Err(e) => format!("단축키를 저장하지 못했어요: {}", sakadu::errtext::io(&e)),
                 });
             }
+            Ctl::SpaceOpen(k) => {
+                let Some(folder) = self.spaces.get(k as usize).map(|s| s.folder.clone()) else { return };
+                self.close_settings();
+                let p = self.active;
+                self.open_loc(p, Location::Dir(folder), true, true);
+            }
+            Ctl::SpaceRename(k) => self.rename_space_from_settings(k as usize),
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
+            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo => {
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::Settings { ctl, index: i, pt });
+            }
             Ctl::NewTab | Ctl::Font | Ctl::DefaultFm | Ctl::Service | Ctl::FolderRemove | Ctl::GitHub | Ctl::Releases | Ctl::DataFolder => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
@@ -1321,6 +1355,11 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
             let Some((folders, path)) = with_app(|a| a.folders.list().get(index).map(|(p, _)| (a.folders.clone(), p.clone()))).flatten() else { return };
             remove_search_folder(hwnd, &folders, &path);
         }
+        Ctl::SpaceMember(k, m) => space_member_menu(hwnd, pt, k as usize, m as usize),
+        Ctl::SpaceAdd(k) => add_space_member(hwnd, k as usize),
+        Ctl::SpaceEnd(k) => end_space(hwnd, k as usize),
+        Ctl::SpacePick(k) => repick_space_folder(hwnd, k as usize),
+        Ctl::SpacesUndo => undo_spaces(hwnd),
         Ctl::GitHub => open_url(hwnd, "https://github.com/noddish/sakadu"),
         Ctl::Releases => open_url(hwnd, "https://github.com/noddish/sakadu/releases/latest"),
         Ctl::DataFolder => {
@@ -1429,4 +1468,163 @@ fn toggle_default_fm(hwnd: HWND) {
         Err(e) => format!("기본 파일 관리자로 등록하지 못했어요: {e}"),
     };
     with_app(|a| a.settings_note(msg));
+}
+
+// ---------- 공유 공간 (#145) ----------
+
+impl App {
+    /// 설정의 '공유 공간' 쪽: 공간마다 카드 하나 (공유 폴더, 이름, 구성 폴더들, 더하기, 끝내기), 맨 아래 기록 되돌리기
+    fn space_cards(&self, s: &Settings) -> Vec<Card> {
+        let mut cards: Vec<Card> = Vec::new();
+        if self.spaces.is_empty() {
+            cards.push(Card {
+                header: String::new(),
+                rows: vec![row_body(
+                    "공유 공간이 없어요",
+                    "폴더 둘 이상을 고르고 우클릭 → ‘공유 공간 만들기’ · 공유 폴더 하나가 생기고, 그 안의 파일이 고른 폴더들 아래에 함께 보여요",
+                    Widget::None,
+                )],
+            });
+        }
+        for (k, sp) in self.spaces.list().iter().enumerate().take(u8::MAX as usize) {
+            let id = k as u8;
+            let gone = s.space_gone.get(k).copied().unwrap_or(false);
+            let mut rows = vec![if gone {
+                row_status(util::file_name(&sp.folder), "찾을 수 없어요", format!("{} · 옮겨졌거나 지워졌어요 · 옮긴 곳을 고르면 다시 이어져요", sp.folder), Widget::Button("다시 고르기…".into(), Ctl::SpacePick(id), 0))
+            } else {
+                row_status(util::file_name(&sp.folder), "공유 폴더", format!("{} · 파일은 모두 여기 한 곳에 있어요", sp.folder), Widget::Button("열기".into(), Ctl::SpaceOpen(id), 0))
+            }];
+            rows.push(row("이름", "구역 머리글에 보이는 이름 · 폴더 이름은 그대로예요", Widget::Button("이름 바꾸기".into(), Ctl::SpaceRename(id), 0)));
+            for (m, member) in sp.members.iter().enumerate() {
+                rows.push(row_status(util::file_name(member), "묶인 폴더", format!("{member} · 이 폴더의 목록 아래에 공유 파일이 보여요"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
+            }
+            rows.push(row("폴더 더하기", "다른 폴더도 이 공간에 묶어요", Widget::Button("더하기…".into(), Ctl::SpaceAdd(id), 0)));
+            rows.push(row("공유 끝내기", "묶음만 풀어요 · 공유 폴더와 그 안의 파일은 그대로 남아요", Widget::Button("끝내기…".into(), Ctl::SpaceEnd(id), 0)));
+            cards.push(Card { header: format!("공유 · {}", sp.name), rows });
+        }
+        if s.space_prev {
+            cards.push(Card {
+                header: "기록".into(),
+                rows: vec![row("전 기록으로 되돌리기", "마지막으로 바꾸기 바로 전의 공유 공간 묶음으로 · 파일은 건드리지 않아요", Widget::Button("되돌리기…".into(), Ctl::SpacesUndo, 0))],
+            });
+        }
+        cards
+    }
+
+    /// 공유 공간 기록이 바뀌었다: 저장한다. 저장하지 못하면 before로 되돌리고 알린다.
+    /// 공유 구역이 보이거나 생길 수 있는 칸을 다시 읽는다
+    pub(super) fn spaces_changed(&mut self, before: sakadu::spaces::Spaces, done: impl Into<String>) {
+        if let Err(e) = self.spaces.save() {
+            self.spaces = before;
+            self.settings_note(format!("공유 공간 기록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            return;
+        }
+        for p in 0..self.layout.count() {
+            let tab = self.panes[p].tab();
+            let touched = !tab.zones.is_empty() || tab.loc.dir().is_some_and(|d| !self.spaces.of_member(d).is_empty());
+            if touched && matches!(tab.state, LoadState::Ready) {
+                self.load(p, true);
+            }
+        }
+        self.refresh_settings();
+        self.settings_note(done);
+    }
+
+    /// 설정에서 이름 바꾸기: 설정을 닫고, 그 공간의 구역이 보이는 칸에서 이름 상자를 연다.
+    /// 보이는 칸이 없으면 지금 칸의 새 탭에 첫 구성 폴더를 열고, 구역이 다 읽히면 연다
+    fn rename_space_from_settings(&mut self, k: usize) {
+        let Some(sp) = self.spaces.get(k).cloned() else { return };
+        self.close_settings();
+        let shown = (0..self.layout.count()).find(|&p| self.panes[p].tab().zones.iter().any(|z| z.state == ZoneState::Ready && sakadu::spaces::same_dir(&z.folder, &sp.folder)));
+        if let Some(p) = shown {
+            return self.begin_space_name(p, k);
+        }
+        let Some(member) = sp.members.first().cloned() else { return };
+        self.space_naming = Some(sp.folder);
+        let p = self.active;
+        self.open_loc(p, Location::Dir(member), true, true);
+    }
+}
+
+/// 공간 k의 m번째 구성 폴더: 열기 / 빼기
+fn space_member_menu(hwnd: HWND, pt: POINT, k: usize, m: usize) {
+    let Some(member) = with_app(|a| a.spaces.get(k).and_then(|s| s.members.get(m).cloned())).flatten() else { return };
+    match pick_menu(hwnd, pt, &[("새 탭에서 열기".into(), false), ("이 공간에서 빼기".into(), false)]) {
+        1 => with_app(|a| {
+            a.close_settings();
+            let p = a.active;
+            a.open_loc(p, Location::Dir(member), true, true);
+        }),
+        2 => with_app(|a| {
+            if a.spaces.get(k).is_some_and(|s| s.members.len() <= 1) {
+                return a.settings_note("마지막 폴더는 뺄 수 없어요 · 묶음을 풀려면 ‘공유 끝내기’");
+            }
+            let before = a.spaces.clone();
+            if a.spaces.remove_member(k, &member) {
+                a.spaces_changed(before, format!("뺐어요: {member} · 공유 폴더의 파일은 그대로예요"));
+            }
+        }),
+        _ => None,
+    };
+}
+
+/// 공간 k에 폴더를 더한다 (폴더 고르기 창)
+fn add_space_member(hwnd: HWND, k: usize) {
+    let Some(start) = with_app(|a| a.spaces.get(k).map(|s| s.members.first().and_then(|m| util::parent(m)))).flatten() else { return };
+    let Some(dir) = crate::shell::pick_folder(hwnd, "공유 공간에 묶을 폴더 고르기", start.as_deref()) else { return };
+    with_app(|a| {
+        let before = a.spaces.clone();
+        match a.spaces.add_member(k, &dir) {
+            Ok(true) => a.spaces_changed(before, format!("묶었어요: {dir}")),
+            Ok(false) => {}
+            Err(problem) => a.settings_note(problem.text()),
+        }
+    });
+}
+
+/// 공유 끝내기: 먼저 묻는다. 기록만 지우고 공유 폴더와 파일은 그대로 둔다
+fn end_space(hwnd: HWND, k: usize) {
+    let Some(sp) = with_app(|a| a.spaces.get(k).cloned()).flatten() else { return };
+    let text = format!(
+        "‘{}’ 공유를 끝낼까요?\n\n묶인 폴더들에서 공유 구역만 없어져요.\n공유 폴더와 그 안의 파일은 그대로 남아요:\n{}",
+        sp.name, sp.folder
+    );
+    if !ask_yes(hwnd, &text) {
+        return;
+    }
+    with_app(|a| {
+        let before = a.spaces.clone();
+        if a.spaces.get(k).is_some_and(|s| s.folder == sp.folder) && a.spaces.remove(k).is_some() {
+            a.spaces_changed(before, format!("‘{}’ 공유를 끝냈어요 · 파일은 {}에 그대로 있어요", sp.name, sp.folder));
+        }
+    });
+}
+
+/// 사라진 공유 폴더를 다시 고른다 (옮긴 곳). 그 폴더의 파일 번호를 새로 적는다
+fn repick_space_folder(hwnd: HWND, k: usize) {
+    let Some(sp) = with_app(|a| a.spaces.get(k).cloned()).flatten() else { return };
+    let start = util::parent(&sp.folder);
+    let Some(dir) = crate::shell::pick_folder(hwnd, "옮긴 공유 폴더 고르기", start.as_deref()) else { return };
+    let id = crate::undo::attrs_and_id(&dir).map(|(_, id)| id);
+    with_app(|a| {
+        let before = a.spaces.clone();
+        if a.spaces.relocate(k, &dir) {
+            a.spaces.set_folder_id(k, id);
+            a.spaces_changed(before, format!("다시 이었어요: {dir}"));
+        } else {
+            a.settings_note("그 폴더는 쓸 수 없어요 · 묶인 폴더나 다른 공유 공간과 겹쳐요");
+        }
+    });
+}
+
+/// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌린다 (먼저 묻는다). 지금 기록은 다시 앞 기록이 되어, 한 번 더 누르면 돌아온다
+fn undo_spaces(hwnd: HWND) {
+    let Some(prev) = sakadu::spaces::Spaces::load_prev() else { return };
+    if !ask_yes(hwnd, "공유 공간 묶음을 바로 전 기록으로 되돌릴까요?\n\n파일과 폴더는 건드리지 않아요. 한 번 더 되돌리면 지금으로 돌아와요.") {
+        return;
+    }
+    with_app(|a| {
+        let before = std::mem::replace(&mut a.spaces, prev);
+        a.spaces_changed(before, "전 기록으로 되돌렸어요");
+    });
 }

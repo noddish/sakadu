@@ -46,6 +46,20 @@ pub fn pick_png(owner: HWND) -> Option<String> {
     }
 }
 
+/// 표준 열기 창에서 폴더 하나를 고른다 (공유 공간의 공유 폴더를 둘 곳, #145). start: 처음 보일 폴더. 취소했으면 None
+pub fn pick_folder(owner: HWND, title: &str, start: Option<&str>) -> Option<String> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dlg.SetOptions(dlg.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST).ok()?;
+        dlg.SetTitle(&HSTRING::from(title)).ok()?;
+        if let Some(item) = start.and_then(|s| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(s), None).ok()) {
+            let _ = dlg.SetFolder(&item);
+        }
+        dlg.Show(Some(owner)).ok()?;
+        display_name(&dlg.GetResult().ok()?, SIGDN_FILESYSPATH)
+    }
+}
+
 pub struct ComInit(bool);
 impl ComInit {
     pub fn sta() -> ComInit {
@@ -1361,18 +1375,9 @@ pub fn set_clipboard_files(hwnd: HWND, paths: &[String], cut: bool) -> Result<()
 /// 탐색기 메뉴를 만들지 않으므로 셸 확장을 부르지 않아 바로 끝난다. 앱을 닫아도 붙여넣을 수 있게 클립보드에 내용을 넘겨 둔다
 pub fn put_files_on_clipboard(hwnd: HWND, paths: &[String], cut: bool) -> Result<()> {
     let obj: IDataObject = ui_object(hwnd, paths)?;
-    let effect = drop_effect_format();
     // 탐색기와 같은 값: 복사는 복사·바로 가기, 잘라내기는 옮기기
-    let value = if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY | DROPEFFECT_LINK };
-    let fmt = FORMATETC { cfFormat: effect as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-    let h = global_bytes(&value.0.to_le_bytes())?;
-    let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+    set_preferred_effect(&obj, if cut { DROPEFFECT_MOVE } else { DROPEFFECT_COPY | DROPEFFECT_LINK })?;
     unsafe {
-        // fRelease: 데이터 객체가 메모리를 맡는다 (실패하면 여기서 푼다)
-        if let Err(e) = obj.SetData(&fmt, &medium, true) {
-            let _ = GlobalFree(Some(h));
-            return Err(e);
-        }
         OleSetClipboard(&obj)?;
         OleFlushClipboard()
     }
@@ -1407,11 +1412,35 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
     }
 }
 
-pub fn drag_out(hwnd: HWND, paths: &[String]) -> Result<()> {
+/// 데이터 객체에 "Preferred DropEffect"를 적는다 (붙여넣기·놓기 쪽이 기본 동작으로 읽는다)
+fn set_preferred_effect(obj: &IDataObject, value: DROPEFFECT) -> Result<()> {
+    let fmt = FORMATETC { cfFormat: drop_effect_format() as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let h = global_bytes(&value.0.to_le_bytes())?;
+    let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+    unsafe {
+        // fRelease: 데이터 객체가 메모리를 맡는다 (실패하면 여기서 푼다)
+        if let Err(e) = obj.SetData(&fmt, &medium, true) {
+            let _ = GlobalFree(Some(h));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// prefer_copy: 놓는 쪽에 기본을 복사로 알린다 (공유 폴더의 파일, #145: 옮기면 묶인 폴더 모두에서 사라진다).
+/// Shift로 옮기는 것은 그대로 된다. 사카두 안에 놓을 때는 droptarget이 같은 규칙을 따로 지킨다
+pub fn drag_out(hwnd: HWND, paths: &[String], prefer_copy: bool) -> Result<()> {
     let obj: IDataObject = ui_object(hwnd, paths).inspect_err(|e| crate::diag::log(|| format!("drag: data object failed: {e}")))?;
+    if prefer_copy && let Err(e) = set_preferred_effect(&obj, DROPEFFECT_COPY) {
+        crate::diag::log(|| format!("drag: preferred effect failed: {e}"));
+    }
     // 탐색기 등 다른 앱에 놓을 때는 그쪽 규칙대로 (같은 드라이브면 이동, 다른 곳이면 복사).
     // 압축 파일 안의 항목은 꺼내 복사만 한다 (옮기면 압축 파일에서 지워진다)
-    let allowed = if paths.iter().any(|p| crate::archive::inside(p)) { DROPEFFECT_COPY } else { DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK };
+    let allowed = if paths.iter().any(|p| crate::archive::inside(p)) {
+        DROPEFFECT_COPY
+    } else {
+        DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+    };
     crate::diag::log(|| format!("drag: SHDoDragDrop begin, lbutton down={}", key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON)));
     let r = unsafe { SHDoDragDrop(Some(hwnd), &obj, None, allowed) };
     crate::diag::log(|| format!("drag: SHDoDragDrop -> {r:?}"));
@@ -1449,7 +1478,7 @@ pub fn unwatch(id: u32) {
 /// 칸 감시 일꾼에게 보내는 일
 enum WatchCmd {
     /// 칸 p의 변경을 first_msg + p로 알린다. retry인 칸은 지난번 등록에 실패했으면 다시 시도한다 (F5)
-    Set { hwnd: SendHwnd, first_msg: u32, dirs: [Option<(String, bool)>; 4], retry: [bool; 4] },
+    Set { hwnd: SendHwnd, first_msg: u32, dirs: Box<[Option<(String, bool)>; WATCH_SLOTS]>, retry: [bool; WATCH_SLOTS] },
     /// 모두 풀고 알린 뒤 끝낸다 (창을 닫을 때)
     Stop(std::sync::mpsc::Sender<()>),
 }
@@ -1468,8 +1497,12 @@ fn watch_send(cmd: WatchCmd) {
 
 /// 칸마다 감시할 폴더(없으면 None)를 맞춘다. 등록·해제는 따로 도는 일꾼이 한다:
 /// 네트워크 폴더(꺼진 NAS, 잠든 스캐너 공유)에서는 오래 걸릴 수 있어 창이 기다리지 않게
-pub fn set_watches(hwnd: HWND, first_msg: u32, dirs: [Option<(String, bool)>; 4], retry: [bool; 4]) {
-    watch_send(WatchCmd::Set { hwnd: SendHwnd(hwnd), first_msg, dirs, retry });
+/// 감시 자리 수: 칸 넷의 폴더 (0..4), 그 뒤로 칸마다 공유 공간(#145)의 공유 폴더 셋 (자리 s는 칸 s % 4)
+pub const WATCH_SLOTS: usize = 16;
+
+/// dirs: (폴더, 그 안까지 볼지)
+pub fn set_watches(hwnd: HWND, first_msg: u32, dirs: [Option<(String, bool)>; WATCH_SLOTS], retry: [bool; WATCH_SLOTS]) {
+    watch_send(WatchCmd::Set { hwnd: SendHwnd(hwnd), first_msg, dirs: Box::new(dirs), retry });
 }
 
 /// 감시를 모두 푼다 (창을 닫을 때). 일꾼이 등록하느라 늦으면 1초만 기다린다
@@ -1485,10 +1518,10 @@ pub fn stop_watches() {
 /// 밀린 일은 마지막 것만 맞춘다 (칸을 빠르게 옮겨 다니면 지나간 폴더는 등록하지 않는다)
 fn watch_worker(rx: std::sync::mpsc::Receiver<WatchCmd>) {
     let _com = ComInit::sta();
-    let mut regs: [Option<(u32, (String, bool))>; 4] = Default::default();
+    let mut regs: [Option<(u32, (String, bool))>; WATCH_SLOTS] = Default::default();
     while let Ok(first) = rx.recv() {
         let mut last = None;
-        let mut retry = [false; 4];
+        let mut retry = [false; WATCH_SLOTS];
         let mut stop = None;
         for cmd in std::iter::once(first).chain(rx.try_iter()) {
             match cmd {
@@ -1509,7 +1542,7 @@ fn watch_worker(rx: std::sync::mpsc::Receiver<WatchCmd>) {
             return;
         }
         let Some((hwnd, first_msg, dirs)) = last else { continue };
-        for p in 0..4 {
+        for p in 0..WATCH_SLOTS {
             let same = dirs[p].as_ref() == regs[p].as_ref().map(|(_, d)| d);
             let failed = regs[p].as_ref().is_some_and(|(id, _)| *id == 0);
             if same && !(retry[p] && failed) {

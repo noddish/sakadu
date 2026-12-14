@@ -68,9 +68,15 @@ impl App {
             LoadState::Ready if tab.loading_since.is_some_and(|s| s.elapsed().as_millis() >= LOADING_SHOW_MS * 2) => "새로 고치는 중…".to_string(),
             LoadState::Ready => {
                 let (sel, bytes) = tab.selection_stats();
-                let n = tab.view.len();
+                // 공유 구역(#145)의 항목은 이 폴더의 개수에 넣지 않는다. 그 가운데서도 골랐으면 따로 적는다
+                let n = tab.own_len();
+                let shared = tab.selected_shared();
                 match (sel, bytes) {
                     (0, _) => format!("{}개", util::grouped(n as u64)),
+                    (s, b) if shared > 0 => {
+                        let size = if b > 0 { format!(" · {}", format_size(b)) } else { String::new() };
+                        format!("{}개 선택 (공유 {}개 포함){size}", util::grouped(s as u64), util::grouped(shared as u64))
+                    }
                     (s, 0) => format!("{}개 중 {}개 선택", util::grouped(n as u64), util::grouped(s as u64)),
                     (s, b) => format!("{}개 중 {}개 선택 · {}", util::grouped(n as u64), util::grouped(s as u64), format_size(b)),
                 }
@@ -159,7 +165,7 @@ impl App {
         }
         let tab = self.panes[p].tab();
         match tab.selection_stats().0 {
-            0 => format!("{}개", util::grouped(tab.view.len() as u64)),
+            0 => format!("{}개", util::grouped(tab.own_len() as u64)),
             s => format!("{}/{}개", util::grouped(s as u64), util::grouped(tab.view.len() as u64)),
         }
     }
@@ -361,17 +367,21 @@ impl App {
                         return if thumb.contains(x, y) { Hit::Thumb(p) } else { Hit::Track(p) };
                     }
                 }
-                return match grid.at(x, y, tab.scroll, tab.view.len()) {
-                    // 트리 보기의 ▸: 누르기 쉽게 양옆으로 조금 넉넉히
-                    Some(vi)
+                return match grid.spot(x, y, tab.scroll, tab.view.len()) {
+                    // 트리 보기의 ▸: 누르기 쉽게 양옆으로 조금 넉넉히. 공유 구역(#145)의 폴더는 펼치지 않는다
+                    Some(sakadu::ui::sections::Spot::Item(vi))
                         if tab.tree_rows.get(vi).is_some_and(|tr| {
                             let chev = tree_chevron_rect(self.dcols(p, g.list).name, tr.depth, grid.item(vi, tab.scroll));
-                            tab.entry_at(vi).is_some_and(|e| e.kind == Kind::Dir) && x >= chev.l - 2.0 && x < chev.r + 1.0
+                            tab.entry_at(vi).is_some_and(|e| e.kind == Kind::Dir && e.zone == 0) && x >= chev.l - 2.0 && x < chev.r + 1.0
                         }) =>
                     {
                         Hit::TreeToggle(p, vi)
                     }
-                    Some(vi) => Hit::Row(p, vi),
+                    Some(sakadu::ui::sections::Spot::Item(vi)) => Hit::Row(p, vi),
+                    Some(sakadu::ui::sections::Spot::Header(k)) => match tab.shown_sections().get(k).map(|s| s.zone) {
+                        Some(z) if z > 0 => Hit::ZoneHead(p, z),
+                        _ => Hit::ListEmpty(p),
+                    },
                     None => Hit::ListEmpty(p),
                 };
             }
