@@ -8,6 +8,21 @@ const RENAME_ROOM: f32 = 8.0 + 4.0 + 16.0;
 /// 옆으로 밀린 이름 상자가 이만큼도 안 보이면 가려진 것으로 친다
 const RENAME_MIN_VISIBLE: f32 = 48.0;
 
+/// 파일 이름 상자를 확정한 결과
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RenameEnd {
+    /// 바꿀 것이 없어 닫았다 (그대로이거나 비웠거나, Enter가 아닐 때 쓸 수 없는 이름)
+    Closed,
+    /// 이름 바꾸기 작업을 시작했다
+    Started,
+    /// 쓸 수 없는 이름이라 친 그대로 상자를 열어 두었다 (Enter)
+    Stayed,
+    /// 확장자를 바꿔 확인 창을 띄운다
+    Asked,
+    /// 파일 이름 상자가 아니었다 (즐겨찾기·고정·작업 공간 이름)
+    Other,
+}
+
 impl App {
     // ---------- 입력 상자 ----------
 
@@ -311,42 +326,81 @@ impl App {
     }
 
     /// 이름 바꾸기 확정. enter: Enter로 확정했으면 쓸 수 없는 이름일 때 상자를 친 그대로 열어 둔 채 알린다
-    pub(super) fn commit_rename_with(&mut self, enter: bool) {
+    pub(super) fn commit_rename_with(&mut self, enter: bool) -> RenameEnd {
         if let EditMode::FavRename(row) = self.edit_mode {
             self.commit_fav_rename(row);
-            return;
+            return RenameEnd::Other;
         }
         if let EditMode::PinRename(i) = self.edit_mode {
             self.commit_pin_rename(i);
-            return;
+            return RenameEnd::Other;
         }
         if self.edit_mode == EditMode::WorkspaceRename {
             self.commit_workspace_rename();
-            return;
+            return RenameEnd::Other;
         }
-        let Some(ctx) = self.rename.take() else { return };
+        let Some(ctx) = self.rename.take() else { return RenameEnd::Other };
         // 끝의 공백·점은 Windows가 떼어 내므로 미리 뗀다 (탐색기와 같음)
         let new_name = edit_text(self.rename_edit).trim().trim_end_matches(['.', ' ']).to_string();
         if new_name.is_empty() || new_name == ctx.old {
             self.close_edit();
-            return;
+            return RenameEnd::Closed;
         }
         if let Some(msg) = util::name_problem(&new_name) {
             self.flash(ctx.pane, msg);
             if enter {
                 self.rename = Some(ctx);
-                return;
+                return RenameEnd::Stayed;
             }
             self.close_edit();
-            return;
+            return RenameEnd::Closed;
         }
         self.close_edit();
         // 확장자를 바꾸거나 지우면 탐색기처럼 한 번 묻는다 (아니요면 친 이름 그대로 상자를 다시 연다)
         if !ctx.dir && ext_of_name(&ctx.old) != ext_of_name(&new_name) {
             self.pending.push(Deferred::ConfirmRename { tab: ctx.tab, path: ctx.path, old: ctx.old, new: new_name });
-            return;
+            return RenameEnd::Asked;
         }
         self.start_rename(ctx.tab, ctx.path, new_name);
+        RenameEnd::Started
+    }
+
+    /// 이름 상자에서 ↑·↓ (#144): 지금 이름을 Enter처럼 확정하고, 목록 순서에서 바로 위·아래 항목의 이름 상자를 연다.
+    /// 쓸 수 없는 이름이거나 확장자 확인을 물으면 넘어가지 않는다. 끝 항목이면 확정만 한다.
+    /// "바로 아래"는 이름을 바꾸기 전의 순서다 (이름순이면 바꾼 이름은 목록을 다시 읽을 때 자리를 옮긴다)
+    pub(super) fn rename_step(&mut self, down: bool) {
+        let EditMode::Rename(p) = self.edit_mode else { return };
+        let tab = self.panes[p].tab();
+        // 바꾸는 항목의 자리: 목록이 다시 와도 상자는 그 항목을 따라가므로 이름으로 찾는다
+        let at = self
+            .rename
+            .as_ref()
+            .filter(|c| c.tab == tab.id)
+            .and_then(|c| {
+                let key = c.old.to_lowercase();
+                tab.view.iter().position(|&i| tab.entries[i as usize].name_string().to_lowercase() == key)
+            })
+            .unwrap_or(tab.cursor);
+        let next = if down { at.checked_add(1) } else { at.checked_sub(1) }.filter(|&vi| vi < tab.view.len());
+        let target = next.map(|vi| (vi, tab.entries[tab.view[vi] as usize].name_string()));
+        let tab_id = tab.id;
+        let end = self.commit_rename_with(true);
+        if !matches!(end, RenameEnd::Closed | RenameEnd::Started) {
+            return;
+        }
+        let Some((vi, name)) = target else { return };
+        // 확정하는 동안 다른 탭으로 바뀌었으면 넘어가지 않는다
+        if self.panes[p].tab().id != tab_id || self.panes[p].tab().view.len() <= vi {
+            return;
+        }
+        self.panes[p].tab_mut().select_only(vi);
+        self.begin_rename(p);
+        // 앞 항목의 이름 바꾸기가 끝나 목록을 다시 읽으면 바꾼 항목이 아니라 지금 이름을 고치는 항목을 고른다
+        // (start_rename은 바꾼 이름을 고르게 해 둔다: 그대로 두면 고른 표시가 앞 항목으로 돌아간다)
+        if end == RenameEnd::Started && self.edit_mode == EditMode::Rename(p) {
+            let tab = self.panes[p].tab_mut();
+            tab.restore = Some(Restore { scroll: tab.scroll, cursor_index: vi, ..Restore::select(&name) });
+        }
     }
 
     /// 이름 바꾸기 작업을 시작한다. 바뀐 이름을 고르고(스크롤은 그대로), 필터에 걸려 사라질 이름이면 필터를 푼다
