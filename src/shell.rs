@@ -202,9 +202,10 @@ pub enum Custom<'a> {
     Sub(u32, &'a str, Vec<CustomLine<'a>>),
 }
 
-/// 사카두가 넣는 하위 메뉴의 줄: (번호, 이름, 체크) 또는 구분선
+/// 사카두가 넣는 하위 메뉴의 줄: (번호, 이름, 체크), 흐린 줄(번호, 이름: 고를 수 없다) 또는 구분선
 pub enum CustomLine<'a> {
     Item(u32, &'a str, bool),
+    Off(u32, &'a str),
     Sep,
 }
 
@@ -253,6 +254,7 @@ impl ShellMenu {
                         for line in lines {
                             let _ = match line {
                                 CustomLine::Item(id, label, on) => AppendMenuW(sub, MF_STRING | if *on { MF_CHECKED } else { MF_UNCHECKED }, *id as usize, &HSTRING::from(*label)),
+                                CustomLine::Off(id, label) => AppendMenuW(sub, MF_STRING | MF_GRAYED, *id as usize, &HSTRING::from(*label)),
                                 CustomLine::Sep => AppendMenuW(sub, MF_SEPARATOR, 0, PCWSTR::null()),
                             };
                         }
