@@ -254,10 +254,15 @@ impl App {
     /// 사카두가 옮기거나 이름을 바꾼 폴더: 공유 공간(#145)의 공유 폴더·구성 폴더 기록이 따라간다
     pub(super) fn spaces_follow(&mut self, moved: &[(String, String)]) {
         let mut changed = false;
+        let mut marks_changed = false;
         for (from, to) in moved {
             changed |= self.spaces.moved(from, to);
             // 묶으려고 표시해 둔 폴더도 따라간다 (저장하지 않는 목록이라 저장할 것은 없다)
-            self.space_marks.moved(from, to);
+            marks_changed |= self.space_marks.moved(from, to);
+        }
+        // 설정 창이 열려 있으면 공유 공간·'묶을 준비' 카드의 경로를 새로 (설정 창이 열린 채 칸에 끌어 놓아 옮길 수 있다)
+        if changed || marks_changed {
+            self.refresh_settings();
         }
         if changed {
             // 다른 드라이브로 옮기면 폴더의 파일 번호가 새로 생긴다: 옮겨진 공유 폴더의 번호를 새 자리에서 다시 읽는다
