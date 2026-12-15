@@ -121,6 +121,10 @@ pub enum Ctl {
     SpacePick(u8),
     /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌리기
     SpacesUndo,
+    /// 묶을 폴더로 표시해 둔 것: 몇 번째 표시 빼기, 표시한 폴더로 만들기, 모두 풀기
+    MarkRemove(u8),
+    MarksMake,
+    MarksClear,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -849,8 +853,19 @@ impl App {
                 self.open_loc(p, Location::Dir(folder), true, true);
             }
             Ctl::SpaceRename(k) => self.rename_space_from_settings(k as usize),
+            Ctl::MarkRemove(m) => {
+                let Some(dir) = self.space_marks.list().get(m as usize).cloned() else { return };
+                self.space_marks.unmark(&dir);
+                self.refresh_settings();
+                self.settings_note(format!("표시를 풀었어요: {dir}"));
+            }
+            Ctl::MarksClear => {
+                self.space_marks.clear();
+                self.refresh_settings();
+                self.settings_note("표시를 모두 풀었어요");
+            }
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
-            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo => {
+            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarksMake => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
@@ -1360,6 +1375,16 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::SpaceEnd(k) => end_space(hwnd, k as usize),
         Ctl::SpacePick(k) => repick_space_folder(hwnd, k as usize),
         Ctl::SpacesUndo => undo_spaces(hwnd),
+        Ctl::MarksMake => {
+            // 설정을 닫고 지금 칸에서 만든다: 알림과 이름 상자가 그 칸에 뜬다
+            let Some((pane, members)) = with_app(|a| {
+                a.close_settings();
+                (a.active, a.space_marks.list().to_vec())
+            }) else {
+                return;
+            };
+            zones::make_space(hwnd, pane, members);
+        }
         Ctl::GitHub => open_url(hwnd, "https://github.com/noddish/sakadu"),
         Ctl::Releases => open_url(hwnd, "https://github.com/noddish/sakadu/releases/latest"),
         Ctl::DataFolder => {
@@ -1476,6 +1501,23 @@ impl App {
     /// 설정의 '공유 공간' 쪽: 공간마다 카드 하나 (공유 폴더, 이름, 구성 폴더들, 더하기, 끝내기), 맨 아래 기록 되돌리기
     fn space_cards(&self, s: &Settings) -> Vec<Card> {
         let mut cards: Vec<Card> = Vec::new();
+        // 묶을 폴더로 표시해 둔 것 (앱이 켜 있는 동안만): 멀리 있는 폴더끼리 묶는 입구
+        if !self.space_marks.is_empty() {
+            let marks = self.space_marks.list();
+            let mut rows: Vec<Row> = marks
+                .iter()
+                .enumerate()
+                .take(u8::MAX as usize)
+                .map(|(i, m)| row_status(util::file_name(m), "표시함", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0)))
+                .collect();
+            rows.push(if marks.len() >= 2 {
+                row("공유 공간 만들기", format!("표시한 폴더 {}개를 한꺼번에 묶어요 · 멀리 있으면 공유 폴더를 둘 곳을 골라요", marks.len()), Widget::Button("만들기…".into(), Ctl::MarksMake, 0))
+            } else {
+                row_body("폴더를 하나 더 표시해 주세요", "다른 폴더에서 우클릭 → ‘공유 공간’ → ‘묶을 폴더로 표시’", Widget::None)
+            });
+            rows.push(row("표시 모두 풀기", "표시만 없어져요 · 폴더는 그대로예요 · 표시는 사카두를 끄면 사라져요", Widget::Button("모두 풀기".into(), Ctl::MarksClear, 0)));
+            cards.push(Card { header: "묶을 준비".into(), rows });
+        }
         if self.spaces.is_empty() {
             cards.push(Card {
                 header: String::new(),

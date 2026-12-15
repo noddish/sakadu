@@ -338,8 +338,8 @@ impl App {
         }
         self.space_marks = marks;
         let n = self.space_marks.len();
-        let next = if n < 2 { "다른 폴더에서도 표시하거나, 그 폴더에서 우클릭 → 공유 공간 → 묶어 만들기" } else { "우클릭 → 공유 공간 → 표시한 폴더로 만들기" };
-        self.flash(pane, format!("묶을 폴더로 표시했어요 ({n}개) · {next}"));
+        // 알림은 한 줄에 들어가게 짧게 (다음 할 일은 하위 메뉴와 설정 카드가 알려 준다)
+        self.flash(pane, if n < 2 { "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 공유 공간".to_string() } else { format!("묶을 폴더로 표시했어요 ({n}개)") });
         self.refresh_settings();
     }
 
@@ -379,7 +379,7 @@ impl App {
                 self.load(p, true);
             }
         }
-        self.flash(pane, format!("‘{name}’에 묶었어요 · 묶인 폴더 목록 아래에 공유 파일이 보여요"));
+        self.flash(pane, format!("‘{name}’에 묶었어요"));
         self.refresh_settings();
     }
 
