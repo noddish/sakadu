@@ -1,4 +1,4 @@
-//! 글자 단계와 글자 배치 규칙 (스타일 시트 2장 '글자', docs/sakadu-style-sheet.md)
+//! 글자 단계와 글자 배치 규칙 (docs/design-rules.md 3장 '글자')
 //!
 //! - 1~4장은 OS와 상관없는 공통 코드다: 글자 단계, 고정 줄 높이 계산, 파일 이름 가운데 줄임, 날짜 열.
 //! - 5장은 Windows(DirectWrite) 도우미로, `src/gfx.rs`가 쓴다. 6장은 macOS(`src/mac/gfx.rs`)를 위한 메모다.
