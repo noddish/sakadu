@@ -120,17 +120,12 @@ impl App {
         }
     }
 
-    /// 칸 영역 위 도구 막대: 뒤로·앞으로·위로, 칸 나누기, 숨김 항목(눈), 검색.
+    /// 칸 영역 위 도구 막대: 칸 나누기, 새 폴더, 숨김 항목(눈), 검색 (이동 단추는 칸마다 경로 줄에 있다).
     /// 창 단추는 paint_caption
     pub(super) fn paint_workbar(&self) {
         let m = self.toolbar();
         let p = self.active;
-        let tab = self.panes[p].tab();
         let hover = match self.hover {
-            Hit::Back(_) => ToolbarHover::Back,
-            Hit::Fwd(_) => ToolbarHover::Fwd,
-            Hit::Up(_) => ToolbarHover::Up,
-            Hit::Refresh(_) => ToolbarHover::Refresh,
             Hit::LayoutPick => ToolbarHover::Layout,
             Hit::NewFolderButton => ToolbarHover::NewFolder,
             Hit::HiddenButton => ToolbarHover::Hidden,
@@ -145,9 +140,10 @@ impl App {
             &ToolbarScene {
                 geom: &m,
                 layout: self.layout,
-                can_back: !tab.back.is_empty(),
-                can_fwd: !tab.fwd.is_empty(),
-                can_up: can_go_up(&tab.loc),
+                // 도구 막대에는 이동 단추 묶음이 없다
+                can_back: false,
+                can_fwd: false,
+                can_up: false,
                 can_new_folder: self.can_new_folder(p),
                 hidden_on: self.show_hidden,
                 preview_on: false,

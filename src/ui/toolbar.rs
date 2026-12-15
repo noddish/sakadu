@@ -1,5 +1,5 @@
-//! 도구 막대: 창 위쪽 한 줄. 뒤로·앞으로(·위로·새로 고침), 칸 나누기 단추, (새 폴더·)숨김 항목·자동 미리 보기, 검색.
-//! 보기 방식은 칸마다 경로 줄에 있다 (ui::geom의 view). 폴더 이름은 칸의 탭과 경로에 있어 여기에 두지 않는다.
+//! 도구 막대: 창 위쪽 한 줄. (뒤로·앞으로·위로·새로 고침,) 칸 나누기 단추, (새 폴더·)숨김 항목·자동 미리 보기, 검색.
+//! 보기 방식은 칸마다 있다 (ui::geom의 view). Windows는 이동 단추도 칸마다 경로 줄에 있어 여기에는 두지 않는다 (ui::Chrome). 폴더 이름은 칸의 탭과 경로에 있어 여기에 두지 않는다.
 //! 자리 계산과 그리기를 Windows와 맥이 함께 쓴다. 누르면 무엇을 할지는 각 앱이 정한다
 
 use super::glyph::*;
@@ -24,9 +24,11 @@ pub struct ToolbarSpec {
     /// 쓸 수 있는 왼쪽·오른쪽 끝. 칸 카드의 가장자리와 맞춘다 (Windows는 오른쪽에서 창 단추 자리를 뺀다)
     pub left: f32,
     pub right: f32,
-    /// 위로 단추 (Windows)
+    /// 뒤로·앞으로 묶음 (맥 시제품). Windows는 칸마다 경로 줄에 있어 없다
+    pub nav: bool,
+    /// 위로 단추 (묶음이 있을 때)
     pub up: bool,
-    /// 새로 고침 단추 (Windows). 위로 바로 뒤, 같은 판에 놓인다
+    /// 새로 고침 단추 (묶음이 있을 때). 위로 바로 뒤, 같은 판에 놓인다
     pub refresh: bool,
     /// 지금 칸에 새 폴더 만들기 (Windows). 숨김 항목 단추 앞, 같은 판에 놓인다
     pub new_folder: bool,
@@ -43,7 +45,7 @@ pub struct ToolbarSpec {
 
 /// 단추 자리. 폭이 0인 것은 없는 단추다 (그리지도 누르지도 않는다)
 pub struct ToolbarGeom {
-    /// 뒤로·앞으로(·위로·새로 고침)를 담는 판
+    /// 뒤로·앞으로(·위로·새로 고침)를 담는 판. 묶음이 없으면 폭 0
     pub nav: R,
     pub back: R,
     pub fwd: R,
@@ -60,7 +62,7 @@ pub struct ToolbarGeom {
 
 /// 단추를 모두 놓는 데 필요한 폭
 pub fn toolbar_need(s: &ToolbarSpec) -> f32 {
-    let nav = TOOL_W * (2 + s.up as u8 + s.refresh as u8) as f32;
+    let nav = if s.nav { TOOL_W * (2 + s.up as u8 + s.refresh as u8) as f32 } else { 0.0 };
     let tools = TOOL_W * (s.new_folder as u8 + s.hidden as u8 + s.preview as u8) as f32;
     let search = if !s.search {
         0.0
@@ -69,7 +71,7 @@ pub fn toolbar_need(s: &ToolbarSpec) -> f32 {
     } else {
         TOOL_W
     };
-    let gaps = TOOL_GAP * (1.0 + (tools > 0.0) as u8 as f32 + s.search as u8 as f32);
+    let gaps = TOOL_GAP * (s.nav as u8 as f32 + (tools > 0.0) as u8 as f32 + s.search as u8 as f32);
     nav + PICK_W + tools + search + gaps
 }
 
@@ -80,7 +82,7 @@ pub fn search_field_parts(m: &ToolbarGeom) -> Option<(R, R, R)> {
 }
 
 /// 좁아서 다 들어가지 않으면 미리 보기, 숨김 항목, 새 폴더, 새로 고침, 검색, 위로 순으로 덜어 낸다 (모두 단축키나 메뉴로 된다).
-/// 뒤로·앞으로와 칸 나누기는 늘 남는다. 입력 칸으로 열려 있는 검색도 덜어 내지 않는다 (치던 글자가 사라지지 않게)
+/// (있으면) 뒤로·앞으로와 칸 나누기는 늘 남는다. 입력 칸으로 열려 있는 검색도 덜어 내지 않는다 (치던 글자가 사라지지 않게)
 pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
     let mut s = *spec;
     for drop in 0..6 {
@@ -97,10 +99,11 @@ pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
         }
     }
     let (t, b) = ((WORKBAR_H - TOOL_H) / 2.0, (WORKBAR_H + TOOL_H) / 2.0);
-    let back = R::new(s.left, t, s.left + TOOL_W, b);
-    let fwd = R::new(back.r, t, back.r + TOOL_W, b);
-    let up = R::new(fwd.r, t, fwd.r + if s.up { TOOL_W } else { 0.0 }, b);
-    let refresh = R::new(up.r, t, up.r + if s.refresh { TOOL_W } else { 0.0 }, b);
+    let w = |on: bool| if s.nav && on { TOOL_W } else { 0.0 };
+    let back = R::new(s.left, t, s.left + w(true), b);
+    let fwd = R::new(back.r, t, back.r + w(true), b);
+    let up = R::new(fwd.r, t, fwd.r + w(s.up), b);
+    let refresh = R::new(up.r, t, up.r + w(s.refresh), b);
     let nav = R::new(back.l, t, refresh.r, b);
     // 오른쪽 끝부터 왼쪽으로 놓는다
     let mut x = s.right;
@@ -194,7 +197,9 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
     };
 
     // 뒤로·앞으로(·위로·새로 고침): 같은 판, 사이에 가는 선. 새로 고침은 언제나 쓸 수 있다 (읽는 중에도 돌지 않는다)
-    g.fill_round(m.nav, TOOL_R, track);
+    if m.nav.w() > 0.0 {
+        g.fill_round(m.nav, TOOL_R, track);
+    }
     let rule = if t.high_contrast { t.border } else { alpha(t.text, 0.12) };
     for (r, glyph, enabled, h) in [(m.back, G_CHEVRON_LEFT, s.can_back, ToolbarHover::Back), (m.fwd, G_CHEVRON, s.can_fwd, ToolbarHover::Fwd), (m.up, G_SORT_UP, s.can_up, ToolbarHover::Up), (m.refresh, G_REFRESH, true, ToolbarHover::Refresh)] {
         if r.w() > 0.0 {
@@ -326,7 +331,7 @@ mod tests {
     use super::*;
 
     fn spec(left: f32, right: f32) -> ToolbarSpec {
-        ToolbarSpec { left, right, up: true, refresh: false, new_folder: false, hidden: true, preview: true, search: true, search_w: 0.0 }
+        ToolbarSpec { left, right, nav: true, up: true, refresh: false, new_folder: false, hidden: true, preview: true, search: true, search_w: 0.0 }
     }
 
     /// Windows 도구 막대: 새 폴더는 숨김 항목 바로 앞, 같은 판 안에 있다. 좁아지면 숨김 항목 다음, 검색보다 먼저 빠진다
@@ -375,6 +380,24 @@ mod tests {
             assert!(kept.windows(2).all(|p| p[0].r <= p[1].l), "w={w}");
             assert!(kept.iter().all(|r| r.l >= 100.0 && r.r <= 100.0 + w), "w={w}");
         }
+    }
+
+    /// Windows(#181): 이동 단추는 칸의 경로 줄에 있어 도구 막대에는 묶음이 없다. 그만큼 필요한 폭이 줄고, 왼쪽은 비어 창을 끄는 자리가 된다
+    #[test]
+    fn toolbar_without_the_nav_group_leaves_the_left_empty() {
+        let win = |left: f32, right: f32| ToolbarSpec { nav: false, up: false, refresh: false, new_folder: true, preview: false, ..spec(left, right) };
+        let with_nav = ToolbarSpec { nav: true, up: true, refresh: true, ..win(0.0, 0.0) };
+        assert_eq!(toolbar_need(&with_nav) - toolbar_need(&win(0.0, 0.0)), 4.0 * TOOL_W + TOOL_GAP);
+        let m = toolbar_geom(&win(300.0, 1200.0));
+        assert!([m.nav, m.back, m.fwd, m.up, m.refresh].iter().all(|r| r.w() == 0.0));
+        let order = [m.layout, m.new_folder, m.hidden, m.search];
+        assert!(order.iter().all(|r| r.w() > 0.0) && order.windows(2).all(|w| w[0].r <= w[1].l));
+        assert_eq!(m.search.r, 1200.0);
+        assert!(m.layout.l - 300.0 > 600.0, "the left is left empty");
+        // 다 들어가는 가장 좁은 폭에서도 단추는 범위 안에 있다
+        let need = toolbar_need(&win(0.0, 0.0));
+        let m = toolbar_geom(&win(100.0, 100.0 + need));
+        assert!(order.len() == 4 && [m.layout, m.new_folder, m.hidden, m.search].iter().all(|r| r.w() > 0.0 && r.l >= 100.0));
     }
 
     /// 넓은 창: 모든 단추가 있고 왼쪽부터 순서대로 겹치지 않는다. 가운데는 비어 있다 (폴더 이름은 칸에 있다)

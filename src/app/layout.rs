@@ -31,8 +31,9 @@ impl App {
     pub(super) fn toolbar_spec_at(&self, left: f32) -> ToolbarSpec {
         // 검색이 열려 있으면 돋보기 자리가 입력 칸으로 늘어난다
         let search_w = if self.pal_shown() { SEARCH_FIELD_W } else { 0.0 };
-        // 자동 미리 보기 단추는 두지 않는다: 미리 보기는 Space(훑어보기), 자동 카드는 설정에서 켠다
-        ToolbarSpec { left, right: self.caption_left() - 8.0, up: true, refresh: true, new_folder: true, hidden: true, preview: false, search: true, search_w }
+        // 자동 미리 보기 단추는 두지 않는다: 미리 보기는 Space(훑어보기), 자동 카드는 설정에서 켠다.
+        // 뒤로·앞으로·위로·새로 고침은 칸마다 경로 줄에 있다 (#181)
+        ToolbarSpec { left, right: self.caption_left() - 8.0, nav: false, up: false, refresh: false, new_folder: true, hidden: true, preview: false, search: true, search_w }
     }
 
     pub(super) fn toolbar(&self) -> ToolbarGeom {
@@ -224,9 +225,8 @@ impl App {
             }
         }
         if y < WORKBAR_H {
-            // 도구 막대: 뒤로·앞으로·위로는 지금 칸에 대해 움직인다 (보기 방식은 칸마다 경로 줄에 있다)
+            // 도구 막대: 칸 나누기·새 폴더·숨김 항목·검색 (이동 단추와 보기 방식은 칸마다 있다). 빈 곳은 창을 끄는 자리
             let m = self.toolbar();
-            let p = self.active;
             // 입력 칸으로 늘어난 검색: 닫기 단추, 나머지 둘레는 입력 칸 (빈 곳으로 두면 창을 끄는 자리가 된다)
             if let Some((_, _, close)) = search_field_parts(&m) {
                 if close.contains(x, y) {
@@ -237,10 +237,6 @@ impl App {
                 }
             }
             let hits = [
-                (m.back, Hit::Back(p)),
-                (m.fwd, Hit::Fwd(p)),
-                (m.up, Hit::Up(p)),
-                (m.refresh, Hit::Refresh(p)),
                 (m.layout, Hit::LayoutPick),
                 (m.new_folder, Hit::NewFolderButton),
                 (m.hidden, Hit::HiddenButton),
