@@ -40,7 +40,7 @@ pub fn pick_png(owner: HWND) -> Option<String> {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         dlg.SetFileTypes(&[Common::COMDLG_FILTERSPEC { pszName: w!("PNG 그림"), pszSpec: w!("*.png") }]).ok()?;
         dlg.SetOptions(dlg.GetOptions().ok()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM).ok()?;
-        dlg.SetTitle(w!("작업 공간 아이콘 고르기")).ok()?;
+        dlg.SetTitle(w!("Workspace 아이콘 고르기")).ok()?;
         dlg.Show(Some(owner)).ok()?;
         display_name(&dlg.GetResult().ok()?, SIGDN_FILESYSPATH)
     }
@@ -1686,7 +1686,7 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         let path = file.to_string_lossy().into_owned();
         let cm: IContextMenu = ui_object(HWND::default(), std::slice::from_ref(&path)).unwrap();
-        let mut menu = ShellMenu::new(cm, false, &[Custom::Item(MENU_CUSTOM + 1, "모든 공간에 추가")]).unwrap();
+        let mut menu = ShellMenu::new(cm, false, &[Custom::Item(MENU_CUSTOM + 1, "Global에 추가")]).unwrap();
         assert!(menu.entries.is_empty(), "lines are read only for menus that are shown");
         menu.read_lines();
         let labels: Vec<&str> = menu
@@ -1698,7 +1698,7 @@ mod tests {
             })
             .collect();
         assert!((4..=12).contains(&labels.len()), "{labels:?}");
-        assert_eq!(labels.first(), Some(&"모든 공간에 추가"));
+        assert_eq!(labels.first(), Some(&"Global에 추가"));
         assert_eq!(labels.last(), Some(&MORE_LABEL));
         // 맨 위에 남는 줄은 동사 이름으로 본다 (줄의 글은 Windows 표시 언어에 따라 다르다)
         let verbs: Vec<String> = menu

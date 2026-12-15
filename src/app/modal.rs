@@ -50,7 +50,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             with_app(|a| if yes { a.start_rename(tab, path, new) } else { a.reopen_rename(tab, &path, &new) });
         }
         Deferred::AskThen { text, then } => {
-            let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("공유 공간"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES;
+            let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Link"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES;
             if yes {
                 execute(hwnd, *then);
             }
@@ -323,17 +323,17 @@ pub(super) fn space_lines(targets: &[String], siblings: bool, marks: &sakadu::sp
         return out;
     }
     if siblings {
-        out.push(SpaceLine::Item(ID_NEW_SPACE, "고른 폴더로 새 공유 공간 만들기(&N)".into(), false));
+        out.push(SpaceLine::Item(ID_NEW_SPACE, "고른 폴더로 새 Link 만들기(&N)".into(), false));
     }
     let all_marked = targets.iter().all(|t| marks.contains(t));
     out.push(if all_marked {
-        SpaceLine::Item(ID_SPACE_UNMARK, "묶을 표시 풀기(&U)".into(), false)
+        SpaceLine::Item(ID_SPACE_UNMARK, "연결 표시 풀기(&U)".into(), false)
     } else {
-        SpaceLine::Item(ID_SPACE_MARK, "묶을 폴더로 표시(&M)".into(), false)
+        SpaceLine::Item(ID_SPACE_MARK, "연결할 폴더로 표시(&M)".into(), false)
     });
     if !marks.is_empty() && marks.with(targets).len() >= 2 {
         let n = marks.len();
-        let label = if all_marked { format!("표시한 폴더 {n}개로 새 공유 공간 만들기(&C)") } else { format!("표시한 폴더 {n}개와 묶어 새 공유 공간 만들기(&C)") };
+        let label = if all_marked { format!("표시한 폴더 {n}개로 새 Link 만들기(&C)") } else { format!("표시한 폴더 {n}개와 이어 새 Link 만들기(&C)") };
         out.push(SpaceLine::Item(ID_SPACE_FROM_MARKS, label, false));
     }
     if !spaces.is_empty() {
@@ -366,11 +366,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     };
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
     let mut custom: Vec<Custom> = if single_dir {
-        vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)"), Custom::Item(ID_ADD_FAV, "모든 공간에 추가(&F)")]
+        vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)"), Custom::Item(ID_ADD_FAV, "Global에 추가(&F)")]
     } else if paths.len() == 1 {
-        vec![Custom::Item(ID_ADD_FAV, "모든 공간에 추가(&F)")]
+        vec![Custom::Item(ID_ADD_FAV, "Global에 추가(&F)")]
     } else if paths.is_empty() {
-        vec![Custom::Item(ID_ADD_FAV, "이 폴더를 모든 공간에 추가(&F)")]
+        vec![Custom::Item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)")]
     } else {
         Vec::new()
     };
@@ -393,7 +393,7 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
                 SpaceLine::Sep => shell::CustomLine::Sep,
             })
             .collect();
-        custom.push(Custom::Sub(ID_SPACE_MENU, "공유 공간(&H)", lines));
+        custom.push(Custom::Sub(ID_SPACE_MENU, "Link(&L)", lines));
     }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
@@ -552,21 +552,21 @@ mod space_menu_tests {
         let mut marks = Marks::default();
         assert!(space_lines(&[], true, &marks, &spaces).is_empty());
         // 처음: 표시만 (한 폴더 안의 여럿이면 바로 만들기도)
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\a"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)"]);
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더로 새 공유 공간 만들기(&N)");
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더로 새 Link 만들기(&N)");
         // 하나를 표시한 뒤: 그 폴더에서는 풀기만, 다른 폴더에서는 묶어 만들기
         marks.mark("D:\\a", &spaces).unwrap();
-        assert_eq!(labels(&space_lines(&dirs(&["d:\\A\\"]), false, &marks, &spaces)), ["묶을 표시 풀기(&U)"]);
-        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)", "표시한 폴더 1개와 묶어 새 공유 공간 만들기(&C)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["d:\\A\\"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "표시한 폴더 1개와 이어 새 Link 만들기(&C)"]);
         marks.mark("E:\\먼 곳", &spaces).unwrap();
-        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["묶을 표시 풀기(&U)", "표시한 폴더 2개로 새 공유 공간 만들기(&C)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)", "표시한 폴더 2개로 새 Link 만들기(&C)"]);
         // 있는 공간: 이미 묶였으면 체크, 공유 폴더 자체에서는 흐리게, 이름의 &는 글자 그대로
         let plan = spaces.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "봄 & 여름", None, &[], |_| false).unwrap();
         spaces.add(plan, None);
         let marks = Marks::default();
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\a"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)", "-", "[v] ‘봄 && 여름’에 더하기"]);
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\a"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "-", "[v] ‘봄 && 여름’에 더하기"]);
         assert_eq!(labels(&space_lines(&dirs(&["E:\\x"]), false, &marks, &spaces))[2], "‘봄 && 여름’에 더하기");
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\공유 - 봄 & 여름"]), false, &marks, &spaces))[2], "(off) ‘봄 && 여름’에 더하기");
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\Link - 봄 & 여름"]), false, &marks, &spaces))[2], "(off) ‘봄 && 여름’에 더하기");
         // 번호: 더하기 줄은 공간 번호를 지닌다
         assert!(matches!(space_lines(&dirs(&["E:\\x"]), false, &marks, &spaces)[2], SpaceLine::Item(id, _, false) if id == ID_SPACE_ADD));
     }

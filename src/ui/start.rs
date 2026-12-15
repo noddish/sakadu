@@ -200,7 +200,7 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
 
     let favs: Vec<StartItem> = fav_dirs().filter(|f| fits(&f.name)).map(|f| StartItem::Fav { name: f.name.clone(), path: f.path.clone() }).collect();
     if !favs.is_empty() || needle.is_empty() {
-        heads.push(("고정한 곳", R::new(x0, y, x0 + w, y + SECTION_H)));
+        heads.push(("Pinned", R::new(x0, y, x0 + w, y + SECTION_H)));
         y += SECTION_H + 4.0;
         if favs.is_empty() {
             notes.push(("경로 오른쪽 책갈피로 고정한 폴더가 여기에 카드로 보여요".to_string(), R::new(x0, y, x0 + w, y + NOTE_H)));
@@ -452,7 +452,7 @@ mod tests {
                 &StartItem::Drive(1),
             ]
         );
-        assert_eq!(v.heads.iter().map(|h| h.0).collect::<Vec<_>>(), ["고정한 곳", "최근 위치", "위치"]);
+        assert_eq!(v.heads.iter().map(|h| h.0).collect::<Vec<_>>(), ["Pinned", "최근 위치", "위치"]);
         assert!(v.title.h() > 0.0 && v.height > 0.0 && v.height < area.h());
         // 필터: 이름에 그 글자가 든 것만, 없으면 안내
         let v = start_layout(area, "디스크", 0.0, &d);

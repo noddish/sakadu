@@ -208,7 +208,7 @@ fn guarded_places() -> Vec<String> {
 }
 
 /// 새 공간의 처음 이름 (만든 뒤 바로 이름 상자가 열린다)
-const NEW_SPACE_NAME: &str = "새 공유 공간";
+const NEW_SPACE_NAME: &str = "새 Link";
 
 /// 공유 공간 만들기 (메뉴 → 모달 실행). 자리를 골라야 하면 폴더 고르기 창을 띄운다 (App 빌림 밖에서)
 pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
@@ -239,7 +239,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
     let mut result = plan(None);
     if matches!(result, Some(Err(spaces::Problem::PickPlace))) {
         let start = members.first().and_then(|m| util::parent(m));
-        let Some(place) = shell::pick_folder(hwnd, "공유 폴더를 만들 곳 고르기", start.as_deref()) else { return };
+        let Some(place) = shell::pick_folder(hwnd, "Link 폴더를 만들 곳 고르기", start.as_deref()) else { return };
         result = plan(Some(&place));
     }
     let plan = match result {
@@ -251,7 +251,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
         None => return,
     };
     if let Err(e) = std::fs::create_dir(&plan.folder) {
-        with_app(|a| a.flash(pane, format!("공유 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
+        with_app(|a| a.flash(pane, format!("Link 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
         return;
     }
     let id = crate::undo::attrs_and_id(&plan.folder).map(|(_, id)| id);
@@ -268,7 +268,7 @@ impl App {
         if let Err(e) = self.spaces.save() {
             self.spaces.remove(i);
             let _ = std::fs::remove_dir(&folder);
-            self.flash(pane, format!("공유 공간을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.flash(pane, format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
         // 묶은 폴더는 표시를 푼다 (표시한 폴더로 만든 것이든, 한 폴더 안에서 고른 것이든)
@@ -286,14 +286,14 @@ impl App {
             }
         }
         // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
-        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 공유 파일도 볼 수 있어요" };
-        self.flash(pane, format!("공유 공간을 만들었어요 · 공유 폴더 ‘{}’{who}", util::file_name(&folder)));
+        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요" };
+        self.flash(pane, format!("Link를 만들었어요 · Link 폴더 ‘{}’{who}", util::file_name(&folder)));
     }
 
     /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)
     pub(super) fn member_copy_note(&self, paths: &[String]) -> Option<String> {
         let n = paths.iter().filter(|p| !self.spaces.of_member(p).is_empty()).count();
-        (n > 0).then(|| "공유 구역의 파일은 공유 폴더에 있어 함께 복사되지 않아요".to_string())
+        (n > 0).then(|| "Link 구역의 파일은 Link 폴더에 있어 함께 복사되지 않아요".to_string())
     }
 
     /// 고른 것으로 공유 공간을 만들 수 있는지 (메뉴 줄을 보일지): 이 칸 폴더 안의 폴더 둘 이상, 압축 파일 안이 아니고 공유 구역의 항목이 아닐 때
@@ -334,7 +334,7 @@ impl App {
             }
             let n = self.space_marks.len();
             let rest = if n == 0 { String::new() } else { format!(" · 남은 표시 {n}개") };
-            self.flash(pane, format!("묶을 표시를 풀었어요{rest}"));
+            self.flash(pane, format!("연결 표시를 풀었어요{rest}"));
             self.refresh_settings();
             return;
         }
@@ -348,7 +348,7 @@ impl App {
         self.space_marks = marks;
         let n = self.space_marks.len();
         // 알림은 한 줄에 들어가게 짧게 (다음 할 일은 하위 메뉴와 설정 카드가 알려 준다)
-        self.flash(pane, if n < 2 { "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 공유 공간".to_string() } else { format!("묶을 폴더로 표시했어요 ({n}개)") });
+        self.flash(pane, if n < 2 { "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link".to_string() } else { format!("연결할 폴더로 표시했어요 ({n}개)") });
         self.refresh_settings();
     }
 
@@ -376,7 +376,7 @@ impl App {
         }
         if let Err(e) = self.spaces.save() {
             self.spaces = before;
-            return self.flash(pane, format!("공유 공간을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            return self.flash(pane, format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
         for t in &targets {
             self.space_marks.unmark(t);
@@ -502,7 +502,7 @@ impl App {
         }
     }
 
-    /// 공유 공간 이름 확정. 막 만든 공간이면 공유 폴더 이름("공유 - 이름")도 함께 바꾼다 (비어 있고 처음 이름 그대로일 때만)
+    /// 공유 공간 이름 확정. 막 만든 공간이면 공유 폴더 이름("Link - 이름")도 함께 바꾼다 (비어 있고 처음 이름 그대로일 때만)
     pub(super) fn commit_space_name(&mut self, p: usize, space: usize) {
         let text = edit_text(self.rename_edit);
         self.close_edit();
