@@ -104,6 +104,8 @@ const ID_SPACE_UNMARK: u32 = shell::MENU_CUSTOM + 7;
 const ID_SPACE_FROM_MARKS: u32 = shell::MENU_CUSTOM + 8;
 /// Link 구역 항목의 'Link 폴더에서 보기' (#168)
 const ID_SHOW_IN_LINK: u32 = shell::MENU_CUSTOM + 9;
+/// 폴더 줄·빈 곳 메뉴의 '이 공간에 고정' (#181, 책갈피 단추 대신)
+const ID_PIN_HERE: u32 = shell::MENU_CUSTOM + 10;
 const ID_SPACE_ADD: u32 = shell::MENU_CUSTOM + 0x100;
 /// '공유 공간' 하위 메뉴에 보일 있는 공간의 수 (넘으면 설정에서 더한다)
 const SPACE_MENU_MAX: usize = 30;

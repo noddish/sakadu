@@ -71,7 +71,7 @@ impl App {
     pub(super) fn paint_drop_compact(&mut self) {
         let (Some(r), Some(space)) = (self.drop_compact_rect(), self.drop_space()) else { return };
         // 파일을 끌어 이 단추 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다
-        let dropping = self.side_drop == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main);
+        let dropping = self.side_drop_shown() == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main);
         let t = self.theme;
         paint_ws_compact(&self.gfx, &t, r, &space.scene(), self.hover == Hit::WsCompact || dropping);
         if dropping {

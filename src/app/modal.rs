@@ -371,12 +371,23 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         (None, None) => false,
     };
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
+    // 이 공간에 고정: 폴더 하나, 빈 곳이면 지금 폴더 (#181, 책갈피 단추 대신). 압축 파일 안은 고정하지 않는다
     let mut custom: Vec<Custom> = if single_dir {
-        vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)"), Custom::Item(ID_ADD_FAV, "Global에 추가(&F)")]
+        let mut v = vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)")];
+        if !in_archive {
+            v.push(Custom::Item(ID_PIN_HERE, "이 공간에 고정(&P)"));
+        }
+        v.push(Custom::Item(ID_ADD_FAV, "Global에 추가(&F)"));
+        v
     } else if paths.len() == 1 {
         vec![Custom::Item(ID_ADD_FAV, "Global에 추가(&F)")]
     } else if paths.is_empty() {
-        vec![Custom::Item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)")]
+        let mut v = Vec::new();
+        if !in_archive {
+            v.push(Custom::Item(ID_PIN_HERE, "이 폴더를 이 공간에 고정(&P)"));
+        }
+        v.push(Custom::Item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)"));
+        v
     } else {
         Vec::new()
     };
@@ -456,6 +467,12 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     }
     if picked.id == ID_OPEN_TAB {
         with_app(|a| a.new_tab(pane, Some(Location::Dir(paths[0].clone())), false));
+        return;
+    }
+    if picked.id == ID_PIN_HERE {
+        if let Some(target) = paths.first().cloned().or(dir) {
+            with_app(|a| a.pin_one(pane, &target, None));
+        }
         return;
     }
     if picked.id == ID_ADD_FAV {

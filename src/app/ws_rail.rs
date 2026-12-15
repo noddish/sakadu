@@ -80,7 +80,7 @@ impl App {
             _ => RailHover::None,
         };
         // 파일을 끌어 지금 공간 아이콘 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다
-        let drop = (self.side_drop == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
+        let drop = (self.side_drop_shown() == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
         let scene = RailScene { geom: &rail, spaces: &spaces, current, hover, drop };
         paint_rail(g, &t, &scene);
         // 고른 그림은 단추판 위, 판 둘레가 남는 자리에 (미리 풀어 둔 픽셀로 그린다)

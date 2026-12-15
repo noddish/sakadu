@@ -937,7 +937,7 @@ impl App {
         // 고정한 곳이 비어 있는데 그쪽으로 끌어 오면 그 자리를 강조한다 (빈자리를 보일 줄이 없다)
         let side_drop = match &plan {
             Some(DropPlan { to: DropTo::Pin(_), .. }) if self.pins().is_empty() => Some(Side::PinEmpty),
-            _ => self.side_drop,
+            _ => self.side_drop_shown(),
         };
         // 그룹 판: 끌어 온 줄이 들어갈 그룹(진하게), 끄는 중이 아니면 마우스가 올라간 그룹 머리 줄의 그룹(옅게)
         let group_box = match &plan {
@@ -1066,7 +1066,8 @@ impl App {
                     }
                 }
                 Side::PinEmpty => {
-                    let how = "책갈피로 고정해 보세요".to_string();
+                    // 책갈피 단추는 없다 (#181): 끌어 놓기, 탭·폴더의 우클릭 메뉴, Ctrl+D
+                    let how = "끌어 놓거나 우클릭으로 고정해요".to_string();
                     let (l, w) = (r.l + ROW_PAD, r.r - SP_S);
                     g.text("이 Workspace에 고정한 폴더가 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
                     g.text(&how, R::new(l, r.t + SP_XS + 16.0, w, r.t + SP_XS + 32.0), Font::Small, t.faint);

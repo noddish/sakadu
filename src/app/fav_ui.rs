@@ -1,5 +1,5 @@
 //! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·메뉴·키보드·끌어서 옮기기.
-//! 이 공간에 고정한 것(작업 공간마다 따로): 책갈피·Ctrl+D·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
+//! 이 공간에 고정한 것(작업 공간마다 따로): Ctrl+D·우클릭 메뉴·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
 //! 줄 배치와 그리기는 sidebar.rs. 그룹은 그 자리에서 접고 펼치고, 표시 이름·순서·그룹은 사용자가 정한다.
 //! Ctrl+B는 키보드를 사이드바 목록으로 옮긴다(다시 누르거나 Esc면 칸으로). ↑↓는 화면 순서대로 고정한 곳 → 내 PC(와 폴더 트리) → 즐겨찾기를 오간다
 
@@ -453,7 +453,13 @@ impl App {
         let Some((path, name)) = self.favorite_target() else {
             return self.flash(p, "고정할 폴더나 파일이 없어요");
         };
-        let path = util::normalize(&path);
+        self.pin_one(p, &path, name);
+    }
+
+    /// 폴더·파일 하나를 지금 작업 공간에 고정하고 칸 p에 알린다 (Ctrl+D, 탭·폴더 줄의 우클릭 메뉴, 탭을 사이드바에 끌어 놓기).
+    /// name이 있으면 그 이름으로 보인다
+    pub(super) fn pin_one(&mut self, p: usize, path: &str, name: Option<String>) {
+        let path = util::normalize(path);
         let is_dir = shell::is_dir(&path);
         let Some(ws) = self.workspaces.current_mut() else { return };
         if ws.pin_index(&path).is_some() {

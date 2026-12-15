@@ -508,7 +508,7 @@ impl App {
                         Card {
                             header: format!("Pinned와 Global ({})", k(Action::Favorites)),
                             rows: vec![
-                                tip("이 Workspace에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 경로 오른쪽 책갈피 · 파일을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
+                                tip("이 Workspace에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 탭·폴더의 우클릭 메뉴 · 파일이나 탭을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
                                 tip("Global", "어느 Workspace에서나 보여요 · 고정한 줄을 우클릭해 ‘Global에 두기’ · 파일을 사이드바에서 내 PC가 있는 쪽에 끌어 놓기".into()),
                                 tip("키보드", format!("{} · ↑↓로 Pinned, 내 PC, Global의 줄을 오가고 Enter로 열어요 · Pinned는 F2로 이름을 바꾸고, Del로 풀고, Ctrl+↑↓로 순서 바꾸기", k(Action::Favorites))),
                                 tip("그룹", "그룹 줄을 누르거나 →·←로 펼치고 접어요 · 끌어서 순서를 바꾸거나 그룹에 넣기".into()),
