@@ -212,6 +212,15 @@ const NEW_SPACE_NAME: &str = "새 공유 공간";
 
 /// 공유 공간 만들기 (메뉴 → 모달 실행). 자리를 골라야 하면 폴더 고르기 창을 띄운다 (App 빌림 밖에서)
 pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
+    // 표시해 둔 뒤 밖에서 지우거나 옮긴 폴더는 묶지 않는다 (없는 폴더가 구성 폴더로 남는다): 표시에서 빼고 알린다
+    if let Some(gone) = members.iter().find(|m| !std::path::Path::new(m).is_dir()).cloned() {
+        with_app(|a| {
+            a.space_marks.unmark(&gone);
+            a.flash(pane, format!("폴더를 찾을 수 없어 표시에서 뺐어요: {}", util::file_name(&gone)));
+            a.refresh_settings();
+        });
+        return;
+    }
     let guarded = guarded_places();
     let plan = |place: Option<&str>| {
         with_app(|a| {
@@ -383,9 +392,10 @@ impl App {
         self.refresh_settings();
     }
 
-    /// 칸 p의 목록 빈 곳(높이 y)에 놓을 때: 마지막 구역이 공유 구역이고 y가 그 머리글보다 아래면 그 공유 폴더.
-    /// 구역은 목록 맨 뒤에 있어, 그 아래 빈 곳은 화면에서 그 구역으로 보인다 (비어 있는 구역은 머리글 한 줄뿐이라 맞히기 어렵다)
-    pub(super) fn zone_below(&self, p: usize, y: f32) -> Option<String> {
+    /// 칸 p의 목록 빈 곳(높이 y)에 놓을 때: 마지막 구역이 공유 구역이고 y가 그 머리글보다 아래면 Some(그 공유 폴더).
+    /// 구역은 목록 맨 뒤에 있어, 그 아래 빈 곳은 화면에서 그 구역으로 보인다 (비어 있는 구역은 머리글 한 줄뿐이라 맞히기 어렵다).
+    /// 그 구역을 읽지 못한 때(사라짐·다른 서버·읽는 중)는 Some(None): 지금 폴더로 대신 놓지 않는다. 구역 아래가 아니면 None
+    pub(super) fn zone_below(&self, p: usize, y: f32) -> Option<Option<String>> {
         let r = self.pane_rect(p)?;
         let g = geom(r);
         let pane = &self.panes[p];
@@ -397,7 +407,7 @@ impl App {
             return None;
         }
         let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
-        (y >= grid.header(k, tab.scroll).t).then(|| tab.zone_folder(zone).map(String::from)).flatten()
+        (y >= grid.header(k, tab.scroll).t).then(|| tab.zone_folder(zone).map(String::from))
     }
 
     /// 칸 p에서 그 구역 머리글의 이름 자리 (이름 상자를 놓는다). 화면 밖이면 None

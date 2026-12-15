@@ -52,7 +52,7 @@ impl App {
             }
             Hit::ZoneHead(p, z) => (Some((p, None)), self.panes[p].tab().zone_folder(z).map(String::from)),
             // 목록 아래 빈 곳: 마지막 구역이 공유 구역이면 그 아래는 그 구역으로 보인다 → 그 공유 폴더로 (#145)
-            Hit::ListEmpty(p) => (Some((p, None)), self.zone_below(p, y).or_else(|| self.panes[p].tab().loc.dir().map(String::from))),
+            Hit::ListEmpty(p) => (Some((p, None)), self.zone_below(p, y).unwrap_or_else(|| self.panes[p].tab().loc.dir().map(String::from))),
             Hit::Tab(p, t) => (Some((p, None)), self.panes[p].tabs[t].loc.dir().map(String::from)),
             // 경로 조각: 그 단계의 폴더로 놓는다. 칸 테두리 대신 조각을 강조한다 (아래 crumb_drop)
             Hit::Crumb(p, i) => {

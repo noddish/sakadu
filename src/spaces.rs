@@ -483,16 +483,11 @@ impl Spaces {
         }
         let from_key = dir_key(from);
         let to_dir = util::normalize(to);
-        let carry = |path: &mut String| -> bool {
-            let Some(rest) = rest_under(path, &from_key).map(String::from) else { return false };
-            *path = if rest.is_empty() { to_dir.clone() } else { format!("{}{rest}", to_dir.trim_end_matches(util::sep_of(&to_dir))) };
-            true
-        };
         let mut changed = false;
         for s in &mut self.list {
-            changed |= carry(&mut s.folder);
+            changed |= carry(&mut s.folder, &from_key, &to_dir);
             for m in &mut s.members {
-                changed |= carry(m);
+                changed |= carry(m, &from_key, &to_dir);
             }
             // 옮긴 결과 같은 폴더가 둘이 되면 하나만 남긴다
             let mut seen: Vec<String> = Vec::new();
@@ -565,6 +560,24 @@ impl Marks {
         self.list.clear();
     }
 
+    /// 사카두가 폴더를 옮기거나 이름을 바꿨다: 표시한 경로가 따라간다 (Spaces::moved와 같은 규칙). 바뀌었으면 true
+    pub fn moved(&mut self, from: &str, to: &str) -> bool {
+        let from_key = dir_key(from);
+        let to_dir = util::normalize(to);
+        let mut changed = false;
+        for m in &mut self.list {
+            changed |= carry(m, &from_key, &to_dir);
+        }
+        let mut seen: Vec<String> = Vec::new();
+        self.list.retain(|m| {
+            let k = dir_key(m);
+            let fresh = !seen.contains(&k);
+            seen.push(k);
+            fresh
+        });
+        changed
+    }
+
     /// 표시한 폴더들에 dirs를 더한 구성 폴더 목록 (이미 표시한 것은 한 번만). plan_new에 넘긴다
     pub fn with(&self, dirs: &[String]) -> Vec<String> {
         let mut out = self.list.clone();
@@ -576,6 +589,13 @@ impl Marks {
         }
         out
     }
+}
+
+/// path가 from(그 열쇠 from_key) 자신이거나 그 안이면 to_dir 쪽으로 옮겨 적는다. 바꿨으면 true
+fn carry(path: &mut String, from_key: &str, to_dir: &str) -> bool {
+    let Some(rest) = rest_under(path, from_key).map(String::from) else { return false };
+    *path = if rest.is_empty() { to_dir.to_string() } else { format!("{}{rest}", to_dir.trim_end_matches(util::sep_of(to_dir))) };
+    true
 }
 
 fn parse_id(value: &str) -> FolderId {
@@ -708,6 +728,17 @@ mod tests {
         assert!(!marks.unmark("E:\\캠페인\\봄"));
         marks.clear();
         assert!(marks.is_empty());
+        // 사카두가 폴더를 옮기거나 이름을 바꾸면 표시도 따라간다 (안에 든 것도). 겹치면 하나만
+        let mut m = Marks::default();
+        m.mark("D:\\업무\\거래처\\가나", &s).unwrap();
+        m.mark("D:\\업무\\캠페인", &s).unwrap();
+        assert!(m.moved("d:\\업무\\거래처\\", "D:\\업무\\협력사"));
+        assert_eq!(m.list(), dirs(&["D:\\업무\\협력사\\가나", "D:\\업무\\캠페인"]));
+        assert!(m.moved("D:\\업무\\캠페인", "E:\\캠페인 자료"));
+        assert_eq!(m.list(), dirs(&["D:\\업무\\협력사\\가나", "E:\\캠페인 자료"]));
+        assert!(!m.moved("D:\\다른 곳", "D:\\또 다른 곳"));
+        assert!(m.moved("E:\\캠페인 자료", "D:\\업무\\협력사\\가나"));
+        assert_eq!(m.list(), dirs(&["D:\\업무\\협력사\\가나"]), "two marks that become one");
         // 너무 많이는 표시하지 않는다
         for i in 0..MAX_MEMBERS {
             assert_eq!(marks.mark(&format!("D:\\많이\\{i}"), &s), Ok(true));
