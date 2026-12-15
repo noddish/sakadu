@@ -115,6 +115,8 @@ pub const SP_L: f32 = 16.0;
 pub const SP_XL: f32 = 24.0;
 /// 기본 아이콘 크기
 pub const ICON: f32 = 16.0;
+/// 창 왼쪽 위 앱 로고(설정 단추)의 크기
+pub const LOGO_SIZE: f32 = 24.0;
 /// 투명도: 마우스를 올린 겹침
 pub const A_HOVER: f32 = 0.06;
 /// 투명도: 누르는 중·끌어 놓을 자리

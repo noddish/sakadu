@@ -153,6 +153,8 @@ pub struct Gfx {
     names: RefCell<sakadu::typo::NameCache>,
     /// 사카두 아이콘(sakadu::icons)의 도형: 번호 → (칠하는 방법, 판 좌표의 도형). 팩토리 자원이라 렌더 타깃을 다시 만들어도 쓴다
     vectors: RefCell<HashMap<u16, Vec<(sakadu::icons::Paint, ID2D1PathGeometry)>>>,
+    /// 앱 로고의 도형 (판 좌표, 처음 그릴 때 만든다). 팩토리 자원
+    logo: RefCell<Option<ID2D1PathGeometry>>,
     /// 아이콘 선: 둥근 끝, 둥근 이음
     round: Option<ID2D1StrokeStyle>,
 }
@@ -288,6 +290,7 @@ impl Gfx {
                 tabular,
                 names: RefCell::new(sakadu::typo::NameCache::default()),
                 vectors: RefCell::new(HashMap::new()),
+                logo: RefCell::new(None),
                 round,
             })
         }
@@ -661,12 +664,28 @@ impl Gfx {
         }
         let mut cache = self.vectors.borrow_mut();
         let shapes: &_ = cache.entry(code).or_insert_with(|| icon.paths.iter().filter_map(|(paint, d)| Some((*paint, self.path_geometry(d)?))).collect());
+        let brush = self.brush(c);
+        self.on_board(r, size, VIEW, |rt, s| unsafe {
+            for (paint, geo) in shapes {
+                if *paint != Paint::Stroke {
+                    rt.FillGeometry(geo, brush, None);
+                }
+                if *paint != Paint::Fill {
+                    rt.DrawGeometry(geo, brush, stroke_width(size) / s, self.round.as_ref());
+                }
+            }
+        });
+        true
+    }
+
+    /// 판(view × view) 좌표로 그리게 변환을 걸고 draw(렌더 타깃, 판 1의 DIP)를 부른 뒤 되돌린다.
+    /// 판은 r 가운데에 size × size로 놓고, 왼쪽 위를 픽셀 경계에 맞춰 같은 그림이 자리마다 다르게 번지지 않게 한다
+    fn on_board(&self, r: R, size: f32, view: f32, draw: impl FnOnce(&ID2D1HwndRenderTarget, f32)) {
         let k = self.dpi / 96.0;
         let snap = |v: f32| (v * k).round() / k;
-        let s = size / VIEW;
+        let s = size / view;
         let (ox, oy) = (snap(r.cx() - size / 2.0), snap(r.cy() - size / 2.0));
         let rt = self.rt();
-        let brush = self.brush(c);
         unsafe {
             let mut old = windows_numerics::Matrix3x2::default();
             rt.GetTransform(&mut old);
@@ -680,17 +699,9 @@ impl Gfx {
                 M32: ox * old.M12 + oy * old.M22 + old.M32,
             };
             rt.SetTransform(&m);
-            for (paint, geo) in shapes {
-                if *paint != Paint::Stroke {
-                    rt.FillGeometry(geo, brush, None);
-                }
-                if *paint != Paint::Fill {
-                    rt.DrawGeometry(geo, brush, stroke_width(size) / s, self.round.as_ref());
-                }
-            }
+            draw(rt, s);
             rt.SetTransform(&old);
         }
-        true
     }
 
     /// SVG 경로 글로 판 좌표의 도형을 만든다. 읽지 못하면 None (표의 시험이 막는다)
@@ -826,31 +837,40 @@ impl Gfx {
         }
     }
 
-    /// 앱 로고(번개가 가로지르는 폴더)를 색 c로 r에 그린다 (밝은 테마에서는 어둡게, 어두운 테마에서는 밝게).
-    /// 아이콘 파일의 그림을 줄여 쓰지 않고 모양(logo.rs의 다각형)을 바로 칠한다: 어느 배율에서도 가장자리가 또렷하다.
-    /// 작게 그릴 때는 틈을 넓히고 번개 꼬리를 굵게 한 모양을 쓴다
+    /// 앱 로고(번개 틈이 가르는 폴더, sakadu::icons::LOGO_*)를 색 c로 r 가운데에 그린다 (밝은 테마에서는 어둡게, 어두운 테마에서는 밝게).
+    /// 그림 파일을 줄여 쓰지 않고 도형을 칠한다: 판의 왼쪽 위를 픽셀 경계에 맞춰 어느 배율에서도 가장자리가 또렷하다
     pub fn app_icon(&self, r: R, c: Color) {
         if self.rt.is_none() {
             return;
         }
-        let px = r.w() * self.dpi / 96.0;
-        let shape = if px <= crate::logo::SMALL_MAX { crate::logo::SMALL } else { crate::logo::FULL };
-        let (kx, ky) = (r.w() / crate::logo::UNITS, r.h() / crate::logo::UNITS);
-        let pt = |&(x, y): &(u16, u16)| windows_numerics::Vector2 { X: r.l + f32::from(x) * kx, Y: r.t + f32::from(y) * ky };
+        let mut cache = self.logo.borrow_mut();
+        if cache.is_none() {
+            *cache = self.logo_geometry();
+        }
+        let Some(geo) = cache.as_ref() else { return };
+        let brush = self.brush(c);
+        self.on_board(r, r.w().min(r.h()), sakadu::icons::LOGO_VIEW, |rt, _| unsafe { rt.FillGeometry(geo, brush, None) });
+    }
+
+    /// 로고 도형(판 좌표): 폴더에서 번개 틈 선을 틈 폭만큼 넓힌 자리를 뺀 것. 만들지 못하면 None
+    fn logo_geometry(&self) -> Option<ID2D1PathGeometry> {
+        use sakadu::icons::{LOGO_FOLDER, LOGO_GAP, LOGO_GAP_W};
+        // 곡선을 펼 때의 허용 오차 (판 단위). 판 1이 화면에서 1~3화소라 기본값(0.25)으로는 폴더 모서리가 각져 보인다
+        const TOLERANCE: f32 = 0.01;
+        let (folder, line) = (self.path_geometry(LOGO_FOLDER)?, self.path_geometry(LOGO_GAP)?);
         unsafe {
-            let Ok(geo) = self.factory.CreatePathGeometry() else { return };
-            let Ok(sink) = geo.Open() else { return };
-            for poly in shape {
-                let Some((first, rest)) = poly.split_first() else { continue };
-                sink.BeginFigure(pt(first), D2D1_FIGURE_BEGIN_FILLED);
-                let rest: Vec<_> = rest.iter().map(pt).collect();
-                sink.AddLines(&rest);
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            }
-            if sink.Close().is_err() {
-                return;
-            }
-            self.rt().FillGeometry(&geo, self.brush(c), None);
+            let gap = self.factory.CreatePathGeometry().ok()?;
+            let sink = gap.Open().ok()?;
+            // 넓힌 선은 제 자신과 겹칠 수 있어 겹친 곳도 안으로 친다
+            sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+            // 기본 선 모양: 잘린 끝, 뾰족한 이음 (번개의 꺾인 곳이 뾰족하다)
+            line.Widen(LOGO_GAP_W, None::<&ID2D1StrokeStyle>, None, TOLERANCE, &sink).ok()?;
+            sink.Close().ok()?;
+            let out = self.factory.CreatePathGeometry().ok()?;
+            let sink = out.Open().ok()?;
+            folder.CombineWithGeometry(&gap, D2D1_COMBINE_MODE_EXCLUDE, None, TOLERANCE, &sink).ok()?;
+            sink.Close().ok()?;
+            Some(out)
         }
     }
 

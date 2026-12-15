@@ -7,7 +7,6 @@ mod defaultfm;
 mod droptarget;
 mod folders;
 mod gfx;
-mod logo;
 mod office;
 mod origin;
 mod page;

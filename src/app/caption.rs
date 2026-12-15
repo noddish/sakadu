@@ -42,8 +42,8 @@ impl App {
     /// 왼쪽 위 앱 아이콘: 레일 아이콘과 같은 세로줄, 도구 막대 단추와 같은 높이.
     /// 설정 단추다 (#125): 레일을 어디에 두든, 작업 공간을 드롭박스로 보이든 늘 이 자리에 있다. 누르면 설정을 여닫고, 오른쪽 단추는 창 메뉴
     pub(super) fn app_icon_rect(&self) -> R {
-        let (cx, cy) = (BAR_W / 2.0, WORKBAR_H / 2.0);
-        R::new(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0)
+        let (cx, cy, h) = (BAR_W / 2.0, WORKBAR_H / 2.0, LOGO_SIZE / 2.0);
+        R::new(cx - h, cy - h, cx + h, cy + h)
     }
 
     /// 앱 아이콘(설정 단추)의 누르는 자리: 그림보다 사방으로 4 넓다
