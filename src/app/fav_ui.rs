@@ -655,30 +655,6 @@ impl App {
         self.invalidate();
     }
 
-    /// 경로 오른쪽 책갈피: 이 폴더를 지금 작업 공간에 고정하거나 푼다.
-    /// 고정하지는 않았지만 '모든 공간'(즐겨찾기)에 있는 폴더면 거기서 뺀다 (켜져 보이는 책갈피를 끄는 동작)
-    pub(super) fn toggle_star(&mut self, p: usize) {
-        let Some(dir) = self.panes[p].tab().loc.dir().map(util::normalize) else { return };
-        if let Some(i) = self.workspaces.current().and_then(|w| w.pin_index(&dir)) {
-            self.unpin(i);
-            return self.flash(p, "이 Workspace에서 고정을 풀었어요");
-        }
-        let Some((group, index)) = self.favs.find(&dir) else {
-            if let Some(ws) = self.workspaces.current_mut() {
-                ws.pin(&dir, true);
-            }
-            self.pins_changed();
-            return self.flash(p, "이 Workspace에 고정했어요 · 사이드바에서 우클릭하면 Global에 둘 수 있어요");
-        };
-        let before = self.favs.clone();
-        self.favs.remove_item(group, index);
-        // 저장하지 못했으면 책갈피 표시도 원래대로 두고 오류만 보인다 (성공 문구로 덮지 않게)
-        if self.save_favs_or_restore(p, before, "바꾸지 않았어요") {
-            self.fav_changed(None);
-            self.flash(p, "Global에서 뺐어요");
-        }
-    }
-
     /// 즐겨찾기를 저장한다. 저장하지 못하면 before로 되돌리고 p 칸에 "저장하지 못해 {not_done}"를 알린다. 저장했으면 true
     fn save_favs_or_restore(&mut self, p: usize, before: favorites::Favorites, not_done: &str) -> bool {
         match favorites::save(&self.favs) {

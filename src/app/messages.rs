@@ -653,7 +653,6 @@ impl App {
                 }
             }
             Hit::CrumbEmpty(p) => self.begin_address(p),
-            Hit::Star(p) => self.toggle_star(p),
             Hit::CopyPath(p) => self.copy_folder_path(p),
             Hit::Header(p, key) => self.toggle_sort(p, key),
             Hit::ZoneHead(p, zone) => {

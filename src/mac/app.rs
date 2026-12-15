@@ -5769,6 +5769,8 @@ impl App {
             starred: dir.map(|d| self.is_marked(d)),
             // 보기 메뉴는 지금 칸에 대해 열린다. 시작 화면에는 보기 방식 단추가 없다
             view_button: (!start).then(|| active && self.menu_shown().is_some_and(|(k, _)| k == MenuKind::View)),
+            // 이동 단추는 도구 막대에 있다 (ui::Chrome::LEGACY)
+            nav: None,
             root: None,
             address: editing,
             // 창에서는 입력 상자가 글자를 그린다. 그림 시험에서만 직접 그린다
