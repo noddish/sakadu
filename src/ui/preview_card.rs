@@ -194,7 +194,10 @@ mod tests {
         let host = rect_of(&p, 1);
         assert_eq!(m.host, 1);
         assert_eq!((m.card.r, m.card.b, m.card.w()), (host.r - CARD_MARGIN, geom(host).foot.t - CARD_MARGIN, CARD_W));
-        assert!(m.card.b < geom(host).view.t, "the card keeps the view button in the foot row clear");
+        // 보기 방식 단추가 아래쪽 줄에 있는 짜임(Windows)에서만: 예전 짜임에서는 단추가 경로 줄에 있어 카드가 그 아래에 놓인다
+        if crate::ui::Chrome::PLATFORM.foot {
+            assert!(m.card.b < geom(host).view.t, "the card keeps the view button in the foot row clear");
+        }
         // 그림 자리와 이름 줄이 카드를 위아래로 나누고, 단추는 이름 줄 안에서 겹치지 않는다
         assert_eq!((m.body.t, m.body.b, m.foot.b), (m.card.t, m.foot.t, m.card.b));
         assert!(m.expand.r <= m.close.l && m.close.r <= m.card.r && m.expand.t >= m.foot.t && m.expand.b <= m.foot.b);
