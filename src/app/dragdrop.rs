@@ -19,7 +19,7 @@ impl App {
         // 레일의 지금 공간 아이콘(드롭박스형은 접힌 단추) 위에 놓으면 이 공간에 고정한다 (패널이 닫혀 있어도)
         if let (Some(h), true) = (on_rail, self.settings.is_none()) {
             let side = self.on_space_button(h).then_some(Side::PinEmpty);
-            if self.drop_hover.take().is_some() || side != self.side_drop {
+            if self.drop_hover.take().is_some() | self.drop_zone.take().is_some() || side != self.side_drop {
                 self.side_drop = side;
                 self.invalidate();
             }
@@ -27,7 +27,7 @@ impl App {
         }
         if self.settings.is_none() && self.side_panel_rect().is_some_and(|r| r.contains(x, y)) {
             let side = self.side_drop_at(x, y);
-            if self.drop_hover.take().is_some() || side != self.side_drop {
+            if self.drop_hover.take().is_some() | self.drop_zone.take().is_some() || side != self.side_drop {
                 self.side_drop = side;
                 self.invalidate();
             }
@@ -40,19 +40,33 @@ impl App {
         if self.side_drop.take().is_some() {
             self.invalidate();
         }
+        // 공유 구역(#145)에 놓으면 그 구역(칸, 번호): 칸 테두리 대신 구역 머리글을 강조한다
+        let mut zone: Option<(usize, u8)> = None;
         let (hover, dir) = match self.hit(x, y) {
             Hit::Row(p, vi) | Hit::TreeToggle(p, vi) => {
                 let tab = self.panes[p].tab();
                 match tab.entry_at(vi) {
                     Some(e) if e.is_dir() => (Some((p, Some(vi))), tab.path_of(e)),
-                    // 공유 구역(#145)의 파일 위: 그 공유 폴더로
-                    Some(e) if e.zone > 0 => (Some((p, None)), tab.zone_folder(e.zone).map(String::from)),
+                    // 공유 구역의 파일 위: 그 공유 폴더로
+                    Some(e) if e.zone > 0 => {
+                        zone = Some((p, e.zone));
+                        (Some((p, None)), tab.zone_folder(e.zone).map(String::from))
+                    }
                     _ => (Some((p, None)), tab.loc.dir().map(String::from)),
                 }
             }
-            Hit::ZoneHead(p, z) => (Some((p, None)), self.panes[p].tab().zone_folder(z).map(String::from)),
-            // 목록 아래 빈 곳: 마지막 구역이 공유 구역이면 그 아래는 그 구역으로 보인다 → 그 공유 폴더로 (#145)
-            Hit::ListEmpty(p) => (Some((p, None)), self.zone_below(p, y).unwrap_or_else(|| self.panes[p].tab().loc.dir().map(String::from))),
+            Hit::ZoneHead(p, z) => {
+                zone = Some((p, z));
+                (Some((p, None)), self.panes[p].tab().zone_folder(z).map(String::from))
+            }
+            // 목록 아래 빈 곳: 마지막 구역이 공유 구역이면 그 아래는 그 구역으로 보인다 → 그 공유 폴더로
+            Hit::ListEmpty(p) => match self.zone_below(p, y) {
+                Some((z, folder)) => {
+                    zone = Some((p, z));
+                    (Some((p, None)), folder)
+                }
+                None => (Some((p, None)), self.panes[p].tab().loc.dir().map(String::from)),
+            },
             Hit::Tab(p, t) => (Some((p, None)), self.panes[p].tabs[t].loc.dir().map(String::from)),
             // 경로 조각: 그 단계의 폴더로 놓는다. 칸 테두리 대신 조각을 강조한다 (아래 crumb_drop)
             Hit::Crumb(p, i) => {
@@ -70,6 +84,13 @@ impl App {
         // 압축 파일 안에는 놓지 않는다 (읽기만 한다)
         let dir = dir.filter(|d| crate::archive::archive_of(d).is_none());
         let hover = if dir.is_some() { hover } else { None };
+        // 구역에 놓을 때는 구역 머리글만 강조한다 (칸 테두리는 그리지 않는다). 놓을 수 없으면 아무것도
+        let zone = zone.filter(|_| dir.is_some());
+        let hover = if zone.is_some() { None } else { hover };
+        if zone != self.drop_zone {
+            self.drop_zone = zone;
+            self.invalidate();
+        }
         // 놓을 경로 조각은 마우스를 올린 것처럼 강조한다 (끄는 동안에는 마우스 이동 메시지가 오지 않는다)
         let crumb = match self.hit(x, y) {
             Hit::Crumb(p, i) if dir.is_some() => Some(Hit::Crumb(p, i)),
@@ -110,7 +131,7 @@ impl App {
     }
 
     pub fn clear_drop_hover(&mut self) {
-        if self.drop_hover.take().is_some() | self.side_drop.take().is_some() {
+        if self.drop_hover.take().is_some() | self.side_drop.take().is_some() | self.drop_zone.take().is_some() {
             self.invalidate();
         }
         if matches!(self.hover, Hit::Crumb(..)) {

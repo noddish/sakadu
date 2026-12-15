@@ -463,6 +463,8 @@ pub struct App {
     /// F5로 감시 등록을 다시 시도할 칸 (지난번에 실패했으면)
     watch_retry: [bool; 4],
     drop_hover: Option<(usize, Option<usize>)>,
+    /// 끌어 온 파일을 놓을 공유 구역(#145): 칸, 구역 번호. 이때는 drop_hover 대신 그 구역 머리글을 강조한다
+    drop_zone: Option<(usize, u8)>,
     next_id: u64,
     types: HashMap<String, (String, i32)>,
     favs: crate::favorites::Favorites,
@@ -1086,6 +1088,7 @@ impl App {
             tree_pending: Default::default(),
             watch_retry: [false; 4],
             drop_hover: None,
+            drop_zone: None,
             next_id,
             types: HashMap::new(),
             favs: crate::favorites::load(),

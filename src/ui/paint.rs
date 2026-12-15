@@ -89,6 +89,8 @@ pub struct PaneScene<'a> {
     /// 끌어 온 것(파일, 다른 칸의 탭)을 이 칸에 놓는다 / 이 줄(폴더)에 놓는다
     pub drop_on_pane: bool,
     pub drop_row: Option<usize>,
+    /// 끌어 온 파일을 이 공유 구역(#145, 구역 번호)에 놓는다: 칸 테두리 대신 그 구역 머리글을 강조한다
+    pub drop_zone: Option<u8>,
     /// 네모 상자 고르기 (화면 좌표)
     pub marquee: Option<R>,
     /// 스크롤 막대를 잡고 끄는 중
@@ -468,6 +470,9 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if line_l < h.r {
             gfx.fill(R::new(line_l, mid - 0.5, h.r, mid + 0.5), t.border);
         }
+        if section.zone > 0 && s.drop_zone == Some(section.zone) {
+            accent_ring(gfx, &t, h);
+        }
     };
     for k in grid.visible_headers(dl, tab.scroll).filter(|&k| grid.has_header(k)) {
         head(gfx, k);
@@ -773,6 +778,7 @@ mod tests {
             tab_drop: None,
             drop_on_pane: false,
             drop_row: None,
+            drop_zone: None,
             marquee: None,
             scroll_drag: false,
             hint: None,
@@ -1059,6 +1065,37 @@ mod tests {
         };
         assert_eq!(card(true), (t.pane.r, t.pane.g, t.pane.b));
         assert_ne!(card(false), card(true));
+    }
+
+    /// 공유 구역(#145)에 끌어 놓을 때는 그 구역 머리글에만 강조 테두리를 그린다 (다른 구역·칸 테두리는 그대로)
+    #[test]
+    fn a_drop_on_a_shared_zone_rings_its_header() {
+        use crate::pane::{Zone, ZoneState};
+        let mut p = tabs(2);
+        for name in ["봄", "가을"] {
+            p[0].zones.push(Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false, cut: 0 });
+        }
+        let entries = p[0].entries.clone();
+        p[0].set_entries(entries, Sort::default(), false);
+        let r = R::new(0.0, 0.0, 800.0, 600.0);
+        let t = Theme::LIGHT;
+        let draw = |zone: Option<u8>| {
+            let mut g = Rec::default();
+            let mut s = scene(&p, r, Vec::new());
+            s.drop_zone = zone;
+            paint_pane_list(&mut g, &mut Art::default(), &t, &s);
+            let texts = g.texts.borrow();
+            let rects = g.text_rects.borrow();
+            let head = |label: &str| rects[texts.iter().position(|x| x == label).unwrap_or_else(|| panic!("{label} not in {texts:?}"))];
+            let ringed = |label: &str| {
+                let h = head(label);
+                g.strokes.borrow().iter().any(|q| q.t <= h.t && q.b >= h.t + 1.0 && q.h() < 40.0 && q.w() > 300.0)
+            };
+            (ringed("공유 · 봄"), ringed("공유 · 가을"))
+        };
+        assert_eq!(draw(None), (false, false));
+        assert_eq!(draw(Some(2)), (false, true));
+        assert_eq!(draw(Some(1)), (true, false));
     }
 
     /// 칸이 여럿일 때 지금 칸에만 강조 색(공간 색)의 옅은 1px 테두리가 생긴다: 강조 색을 따르지만 강조 색보다 옅다.
