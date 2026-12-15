@@ -597,6 +597,8 @@ pub struct App {
     notify_read: [Option<std::time::Instant>; 4],
     /// 네모 상자로 고르기 시작할 때의 선택 (보이는 순서)
     marquee_base: Vec<bool>,
+    /// 네모 고르기를 시작한 곳 (0 = 그 폴더 자신, n = 공유 구역 n, #145): 그 안의 항목만 고른다
+    marquee_area: u8,
     /// 새 탭을 열 위치 (세션 형식, session::NEW_TAB_SAME이면 지금 탭과 같은 폴더)
     new_tab_home: String,
     /// 시작 화면의 최근 위치 (최근 것이 앞, 세션에 저장)
@@ -1163,6 +1165,7 @@ impl App {
             notify_pending: [false; 4],
             notify_read: [None; 4],
             marquee_base: Vec::new(),
+            marquee_area: 0,
             new_tab_home: sess.as_ref().map_or_else(|| session::NEW_TAB_START.to_string(), |s| s.new_tab.clone()),
             recent: sess.as_ref().map(|s| s.recent.clone()).unwrap_or_default(),
             start_keys: false,
