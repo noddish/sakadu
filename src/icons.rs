@@ -1,14 +1,21 @@
 //! 사카두가 그린 아이콘 (docs/design-rules.md 5장).
 //! 아이콘은 16 × 16 판 위의 SVG 경로 글이다. 여기서 선·곡선 목록으로 읽고, 그리는 쪽(Windows는 gfx.rs의 Direct2D)이
-//! 그 목록으로 도형을 만들어 화면 배율에 맞춰 그린다. 선 굵기는 크기와 상관없이 `STROKE`.
+//! 그 목록으로 도형을 만들어 화면 배율에 맞춰 그린다. 선 굵기는 `stroke_width` (16에서 `STROKE`, 크기에 비례, 1 아래로는 안 내려간다).
 //!
 //! 아이콘 번호는 예전 아이콘 글꼴(Segoe Fluent Icons)의 번호(`ui::glyph::G_*`)를 그대로 이름으로 쓴다.
 //! 표에 없는 번호는 그리는 쪽이 글꼴로 그린다 (세트를 다 옮기기 전까지).
 
 /// 아이콘 판의 크기 (경로 좌표의 단위)
 pub const VIEW: f32 = 16.0;
-/// 선 굵기 (DIP). 작게 그려도 같은 굵기
+/// 크기 16에서의 선 굵기 (DIP)
 pub const STROKE: f32 = 1.5;
+/// 가장 가는 선 (DIP). 작게 그릴 때 이보다 가늘면 흐려진다
+pub const MIN_STROKE: f32 = 1.0;
+
+/// size × size로 그릴 때의 선 굵기 (DIP). 크기에 비례해 작은 아이콘이 뭉치지 않게 하고, MIN_STROKE 아래로는 내리지 않는다
+pub fn stroke_width(size: f32) -> f32 {
+    (STROKE * size / VIEW).max(MIN_STROKE)
+}
 
 /// 경로 하나를 어떻게 칠하는지
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -30,14 +37,109 @@ pub struct Icon {
 
 use crate::ui::glyph::*;
 
-/// 아이콘 표. 번호가 같으면 앞의 것을 쓴다
-pub static ICONS: &[Icon] = &[
-    Icon { code: G_BOOKMARK, name: "bookmark", paths: &[(Paint::Stroke, BOOKMARK)] },
-    Icon { code: G_BOOKMARK_FILL, name: "bookmark-fill", paths: &[(Paint::FillStroke, BOOKMARK)] },
-];
+// Windows 앱 코드가 제 파일에 두고 쓰는 번호 (예전 아이콘 글꼴의 번호 그대로)
+const G_OPEN: u16 = 0xE8A7; // app/preview.rs
+const G_COLLAPSE: u16 = 0xE8A0; // app/sidebar.rs
+const G_COLLAPSE_RIGHT: u16 = 0xE89F;
+const G_COMPUTER: u16 = 0xEC4E; // app/start.rs, app/sidebar.rs
+const G_COLOR: u16 = 0xE790; // app/settings_ui.rs
+const G_LINK: u16 = 0xE71B;
+const G_KEYBOARD: u16 = 0xE765;
+const G_HELP: u16 = 0xE897;
+const G_INFO: u16 = 0xE946;
+const G_PLAY: u16 = 0xE768; // app/media.rs
+const G_PAUSE: u16 = 0xE769;
+const G_VOLUME: u16 = 0xE767;
+const G_MUTE: u16 = 0xE74F;
 
-/// 책갈피: 세로로 긴 띠, 아래가 V로 파였다
-const BOOKMARK: &str = "M4.75 2.25h6.5a1 1 0 0 1 1 1v10.5L8 10.5l-4.25 3.25V3.25a1 1 0 0 1 1-1z";
+/// 아이콘 표 (docs/design-rules.md 5장). 번호가 같으면 앞의 것을 쓴다.
+/// 창 단추(G_WIN_*)는 판 16 안에 10 × 10으로 크게 그려 두고 16으로 그린다 (탭 닫기 ×와 따로)
+pub static ICONS: &[Icon] = &[
+    // 뒤로(도구 막대)
+    Icon { code: G_CHEVRON_LEFT, name: "chevron-left", paths: &[(Paint::Stroke, "M10.25 2.75 5 8l5.25 5.25")] },
+    // 앞으로·하위 메뉴·경로 사이
+    Icon { code: G_CHEVRON, name: "chevron-right", paths: &[(Paint::Stroke, "M5.75 2.75 11 8l-5.25 5.25")] },
+    // 펼침·내림차순·고르기 단추
+    Icon { code: G_SORT_DOWN, name: "chevron-down", paths: &[(Paint::Stroke, "M2.75 5.75 8 11l5.25-5.25")] },
+    // 위로(도구 막대)·오름차순
+    Icon { code: G_SORT_UP, name: "chevron-up", paths: &[(Paint::Stroke, "M2.75 10.25 8 5l5.25 5.25")] },
+    // 설정의 뒤로
+    Icon { code: G_BACK, name: "arrow-left", paths: &[(Paint::Stroke, "M13.5 8H2.75M7.25 3.5 2.75 8l4.5 4.5")] },
+    // 새로 고침
+    Icon { code: G_REFRESH, name: "refresh", paths: &[(Paint::Stroke, "M13.25 8A5.25 5.25 0 1 1 10.62 3.45"), (Paint::Stroke, "M10.04 0.99L10.88 3.6 8.19 4.18")] },
+    // 새 탭·새 공간
+    Icon { code: G_ADD, name: "add", paths: &[(Paint::Stroke, "M8 2.5v11M2.5 8h11")] },
+    // 닫기·지우기
+    Icon { code: G_CLOSE, name: "close", paths: &[(Paint::Stroke, "M3.25 3.25l9.5 9.5M12.75 3.25l-9.5 9.5")] },
+    // 메뉴의 고른 것
+    Icon { code: G_CHECK, name: "check", paths: &[(Paint::Stroke, "M2.5 8.5l3.75 3.75L13.5 4.5")] },
+    // 더 보기·줄인 경로
+    Icon { code: G_MORE, name: "more", paths: &[(Paint::Fill, "M1.75 8A1.25 1.25 0 1 0 4.25 8A1.25 1.25 0 1 0 1.75 8Z"), (Paint::Fill, "M6.75 8A1.25 1.25 0 1 0 9.25 8A1.25 1.25 0 1 0 6.75 8Z"), (Paint::Fill, "M11.75 8A1.25 1.25 0 1 0 14.25 8A1.25 1.25 0 1 0 11.75 8Z")] },
+    // 찾기
+    Icon { code: G_SEARCH, name: "search", paths: &[(Paint::Stroke, "M2.25 7A4.75 4.75 0 1 0 11.75 7A4.75 4.75 0 1 0 2.25 7Z"), (Paint::Stroke, "M10.5 10.5 13.75 13.75")] },
+    // 거르기
+    Icon { code: G_FILTER, name: "filter", paths: &[(Paint::Stroke, "M2.25 3.25h11.5L9.5 8.5v4l-3 1.5V8.5z")] },
+    // 경로 복사
+    Icon { code: G_COPY, name: "copy", paths: &[(Paint::Stroke, "M7.25 5.5H12A1.75 1.75 0 0 1 13.75 7.25V12A1.75 1.75 0 0 1 12 13.75H7.25A1.75 1.75 0 0 1 5.5 12V7.25A1.75 1.75 0 0 1 7.25 5.5Z"), (Paint::Stroke, "M10.5 2.25H4a1.75 1.75 0 0 0-1.75 1.75v6.5")] },
+    // 새 폴더
+    Icon { code: G_NEW_FOLDER, name: "folder-add", paths: &[(Paint::Stroke, "M2 4.75A1.5 1.5 0 0 1 3.5 3.25h2.75l1.5 1.5h4.75a1.5 1.5 0 0 1 1.5 1.5v5.5a1.5 1.5 0 0 1-1.5 1.5h-9a1.5 1.5 0 0 1-1.5-1.5z"), (Paint::Stroke, "M8 7v4M6 9h4")] },
+    // 설정(일반)
+    Icon { code: G_SETTINGS, name: "settings", paths: &[(Paint::Stroke, "M6.35 3.71L6.84 2.01 9.16 2.01 9.65 3.71 10.89 4.43 12.6 4 13.77 6.01 12.54 7.28 12.54 8.72 13.77 9.99 12.6 12 10.89 11.57 9.65 12.29 9.16 13.99 6.84 13.99 6.35 12.29 5.11 11.57 3.4 12 2.23 9.99 3.46 8.72 3.46 7.28 2.23 6.01 3.4 4 5.11 4.43Z"), (Paint::Stroke, "M6 8A2 2 0 1 0 10 8A2 2 0 1 0 6 8Z")] },
+    // 명령 메뉴의 작업 공간
+    Icon { code: G_LIST, name: "workspace-list", paths: &[(Paint::Stroke, "M6 3.75h7.75M6 8h7.75M6 12.25h7.75"), (Paint::Fill, "M1.75 3.75A1 1 0 1 0 3.75 3.75A1 1 0 1 0 1.75 3.75Z"), (Paint::Fill, "M1.75 8A1 1 0 1 0 3.75 8A1 1 0 1 0 1.75 8Z"), (Paint::Fill, "M1.75 12.25A1 1 0 1 0 3.75 12.25A1 1 0 1 0 1.75 12.25Z")] },
+    // 숨김 항목 보임
+    Icon { code: G_EYE, name: "eye", paths: &[(Paint::Stroke, "M1.75 8C3.25 5.1 5.4 3.5 8 3.5s4.75 1.6 6.25 4.5C12.75 10.9 10.6 12.5 8 12.5S3.25 10.9 1.75 8z"), (Paint::Stroke, "M6 8A2 2 0 1 0 10 8A2 2 0 1 0 6 8Z")] },
+    // 숨김 항목 숨김
+    Icon { code: G_EYE_OFF, name: "eye-off", paths: &[(Paint::Stroke, "M1.75 8C3.25 5.1 5.4 3.5 8 3.5s4.75 1.6 6.25 4.5C12.75 10.9 10.6 12.5 8 12.5S3.25 10.9 1.75 8z"), (Paint::Stroke, "M6 8A2 2 0 1 0 10 8A2 2 0 1 0 6 8Z"), (Paint::Stroke, "M2.5 2.5l11 11")] },
+    // 자동 미리 보기
+    Icon { code: G_AUTO_PREVIEW, name: "preview-card", paths: &[(Paint::Stroke, "M3.75 2.75H12.25A2 2 0 0 1 14.25 4.75V11.25A2 2 0 0 1 12.25 13.25H3.75A2 2 0 0 1 1.75 11.25V4.75A2 2 0 0 1 3.75 2.75Z"), (Paint::Stroke, "M8.75 7.25H11A0.75 0.75 0 0 1 11.75 8V10A0.75 0.75 0 0 1 11 10.75H8.75A0.75 0.75 0 0 1 8 10V8A0.75 0.75 0 0 1 8.75 7.25Z")] },
+    // 크게 보기
+    Icon { code: G_EXPAND, name: "expand", paths: &[(Paint::Stroke, "M9.5 2.25h4.25V6.5M13.75 2.25 9.25 6.75M6.5 13.75H2.25V9.5M2.25 13.75l4.5-4.5")] },
+    // 작게 보기
+    Icon { code: G_SHRINK, name: "shrink", paths: &[(Paint::Stroke, "M13.5 6.75H9.25V2.5M9.25 6.75l4.5-4.5M2.5 9.25h4.25v4.25M6.75 9.25l-4.5 4.5")] },
+    // 다른 앱으로 열기
+    Icon { code: G_OPEN, name: "open-out", paths: &[(Paint::Stroke, "M13.25 9.5v2.25a1.5 1.5 0 0 1-1.5 1.5h-7.5a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5H6.5"), (Paint::Stroke, "M9.25 2.75h4v4M13.25 2.75 7.75 8.25")] },
+    // 맨 위에 고정
+    Icon { code: G_PIN, name: "pin", paths: &[(Paint::Stroke, "M6.5 2.75h3v3.5l2.25 3H4.25l2.25-3z"), (Paint::Stroke, "M5.5 2.75h5M8 9.25v4.5")] },
+    // 고정한 것 (핀 위에 겹침)
+    Icon { code: G_PIN_FILL, name: "pin-fill", paths: &[(Paint::FillStroke, "M6.5 2.75h3v3.5l2.25 3H4.25l2.25-3z")] },
+    // 이 공간에 고정
+    Icon { code: G_BOOKMARK, name: "bookmark", paths: &[(Paint::Stroke, "M4.75 2.25h6.5a1 1 0 0 1 1 1v10.5L8 10.5l-4.25 3.25V3.25a1 1 0 0 1 1-1z")] },
+    // 고정됨
+    Icon { code: G_BOOKMARK_FILL, name: "bookmark-fill", paths: &[(Paint::FillStroke, "M4.75 2.25h6.5a1 1 0 0 1 1 1v10.5L8 10.5l-4.25 3.25V3.25a1 1 0 0 1 1-1z")] },
+    // 사이드바 접기(왼쪽)
+    Icon { code: G_COLLAPSE, name: "sidebar-left", paths: &[(Paint::Stroke, "M3.75 2.75H12.25A2 2 0 0 1 14.25 4.75V11.25A2 2 0 0 1 12.25 13.25H3.75A2 2 0 0 1 1.75 11.25V4.75A2 2 0 0 1 3.75 2.75Z"), (Paint::Stroke, "M6 2.75v10.5")] },
+    // 사이드바 접기(오른쪽)
+    Icon { code: G_COLLAPSE_RIGHT, name: "sidebar-right", paths: &[(Paint::Stroke, "M3.75 2.75H12.25A2 2 0 0 1 14.25 4.75V11.25A2 2 0 0 1 12.25 13.25H3.75A2 2 0 0 1 1.75 11.25V4.75A2 2 0 0 1 3.75 2.75Z"), (Paint::Stroke, "M10 2.75v10.5")] },
+    // 내 PC
+    Icon { code: G_COMPUTER, name: "computer", paths: &[(Paint::Stroke, "M3.25 2.5H12.75A1.5 1.5 0 0 1 14.25 4V9.25A1.5 1.5 0 0 1 12.75 10.75H3.25A1.5 1.5 0 0 1 1.75 9.25V4A1.5 1.5 0 0 1 3.25 2.5Z"), (Paint::Stroke, "M8 10.75v2.75M5.25 13.5h5.5")] },
+    // 설정: 화면
+    Icon { code: G_COLOR, name: "color", paths: &[(Paint::Stroke, "M8 2.25c2.6 2.8 4.75 5.15 4.75 7.4a4.75 4.75 0 0 1-9.5 0c0-2.25 2.15-4.6 4.75-7.4z")] },
+    // 설정: Link
+    Icon { code: G_LINK, name: "link", paths: &[(Paint::Stroke, "M7 5l1.25-1.25a3 3 0 0 1 4.25 4.25L11 9.5"), (Paint::Stroke, "M9 11l-1.25 1.25a3 3 0 0 1-4.25-4.25L5 6.5"), (Paint::Stroke, "M6.25 9.75l3.5-3.5")] },
+    // 설정: 단축키
+    Icon { code: G_KEYBOARD, name: "keyboard", paths: &[(Paint::Stroke, "M3 3.75H13A1.75 1.75 0 0 1 14.75 5.5V10.5A1.75 1.75 0 0 1 13 12.25H3A1.75 1.75 0 0 1 1.25 10.5V5.5A1.75 1.75 0 0 1 3 3.75Z"), (Paint::Stroke, "M4.25 6.75h.5M7.25 6.75h1.5M11.25 6.75h.5M5 9.5h6")] },
+    // 설정: 도움말
+    Icon { code: G_HELP, name: "help", paths: &[(Paint::Stroke, "M1.75 8A6.25 6.25 0 1 0 14.25 8A6.25 6.25 0 1 0 1.75 8Z"), (Paint::Stroke, "M6.1 6.4a1.95 1.95 0 1 1 2.75 1.8c-.5.22-.85.65-.85 1.2v.3"), (Paint::Fill, "M7.05 11.6A0.95 0.95 0 1 0 8.95 11.6A0.95 0.95 0 1 0 7.05 11.6Z")] },
+    // 설정: 정보
+    Icon { code: G_INFO, name: "info", paths: &[(Paint::Stroke, "M1.75 8A6.25 6.25 0 1 0 14.25 8A6.25 6.25 0 1 0 1.75 8Z"), (Paint::Stroke, "M8 7.5v3.75"), (Paint::Fill, "M7.05 5.1A0.95 0.95 0 1 0 8.95 5.1A0.95 0.95 0 1 0 7.05 5.1Z")] },
+    // 재생
+    Icon { code: G_PLAY, name: "play", paths: &[(Paint::FillStroke, "M5 3.25v9.5L12.75 8z")] },
+    // 멈춤
+    Icon { code: G_PAUSE, name: "pause", paths: &[(Paint::Stroke, "M5.5 3.5v9M10.5 3.5v9")] },
+    // 소리
+    Icon { code: G_VOLUME, name: "volume", paths: &[(Paint::Stroke, "M2.25 6.25h2.25L8 3.25v9.5L4.5 9.75H2.25z"), (Paint::Stroke, "M10.75 6a2.8 2.8 0 0 1 0 4M12.75 4.25a5.3 5.3 0 0 1 0 7.5")] },
+    // 소리 끔
+    Icon { code: G_MUTE, name: "mute", paths: &[(Paint::Stroke, "M2.25 6.25h2.25L8 3.25v9.5L4.5 9.75H2.25z"), (Paint::Stroke, "M10.75 6.25l3.5 3.5M14.25 6.25l-3.5 3.5")] },
+    // 최소화
+    Icon { code: G_WIN_MINIMIZE, name: "window-minimize", paths: &[(Paint::Stroke, "M3 8h10")] },
+    // 최대화
+    Icon { code: G_WIN_MAXIMIZE, name: "window-maximize", paths: &[(Paint::Stroke, "M5 3H11A2 2 0 0 1 13 5V11A2 2 0 0 1 11 13H5A2 2 0 0 1 3 11V5A2 2 0 0 1 5 3Z")] },
+    // 이전 크기
+    Icon { code: G_WIN_RESTORE, name: "window-restore", paths: &[(Paint::Stroke, "M4.75 5.25H9A1.75 1.75 0 0 1 10.75 7V11.25A1.75 1.75 0 0 1 9 13H4.75A1.75 1.75 0 0 1 3 11.25V7A1.75 1.75 0 0 1 4.75 5.25Z"), (Paint::Stroke, "M5.25 3h6a1.75 1.75 0 0 1 1.75 1.75v6")] },
+    // 닫기
+    Icon { code: G_WIN_CLOSE, name: "window-close", paths: &[(Paint::Stroke, "M3.25 3.25l9.5 9.5M12.75 3.25l-9.5 9.5")] },
+];
 
 /// 그 번호의 사카두 아이콘. 없으면 None (그리는 쪽이 글꼴로 그린다)
 pub fn icon(code: u16) -> Option<&'static Icon> {
@@ -110,7 +212,7 @@ pub fn parse(d: &str) -> Result<Vec<Seg>, String> {
                 out.push(Seg::Line(cur));
             }
             b'C' | b'S' => {
-                let a = if cmd.to_ascii_uppercase() == b'C' {
+                let a = if cmd.eq_ignore_ascii_case(&b'C') {
                     at(&mut p, cur)?
                 } else {
                     last_c.map_or(cur, |l| Pt { x: 2.0 * cur.x - l.x, y: 2.0 * cur.y - l.y })
@@ -122,7 +224,7 @@ pub fn parse(d: &str) -> Result<Vec<Seg>, String> {
                 cur = e;
             }
             b'Q' | b'T' => {
-                let q = if cmd.to_ascii_uppercase() == b'Q' {
+                let q = if cmd.eq_ignore_ascii_case(&b'Q') {
                     at(&mut p, cur)?
                 } else {
                     last_q.map_or(cur, |l| Pt { x: 2.0 * cur.x - l.x, y: 2.0 * cur.y - l.y })
@@ -448,5 +550,14 @@ mod tests {
                 assert!(a.name != b.name, "이름 겹침: {}", a.name);
             }
         }
+    }
+
+    #[test]
+    fn stroke_follows_size_but_not_below_the_floor() {
+        assert_eq!(stroke_width(16.0), STROKE);
+        assert_eq!(stroke_width(12.0), 1.125);
+        assert_eq!(stroke_width(10.0), MIN_STROKE);
+        assert_eq!(stroke_width(6.0), MIN_STROKE);
+        assert_eq!(stroke_width(32.0), 3.0);
     }
 }

@@ -8,10 +8,7 @@ use super::*;
 /// 창 조절 버튼 하나의 크기 (Windows 11과 같은 너비). 높이는 작업 줄과 같아서 글리프가 작업 줄의 다른 단추와 같은 줄에 온다
 pub(super) const CAPTION_BTN_W: f32 = 46.0;
 const CAPTION_BTN_H: f32 = WORKBAR_H;
-const G_MINIMIZE: u16 = 0xE921;
-const G_MAXIMIZE: u16 = 0xE922;
-const G_RESTORE: u16 = 0xE923;
-const G_CLOSE_WINDOW: u16 = 0xE8BB;
+use sakadu::ui::glyph::{G_WIN_CLOSE, G_WIN_MAXIMIZE, G_WIN_MINIMIZE, G_WIN_RESTORE};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptionButton {
@@ -207,12 +204,13 @@ impl App {
                 g.fill(r, Color { r: if t.dark { 1.0 } else { 0.0 }, g: if t.dark { 1.0 } else { 0.0 }, b: if t.dark { 1.0 } else { 0.0 }, a });
             }
             let glyph = match b {
-                CaptionButton::Min => G_MINIMIZE,
-                CaptionButton::Max if zoomed => G_RESTORE,
-                CaptionButton::Max => G_MAXIMIZE,
-                CaptionButton::Close => G_CLOSE_WINDOW,
+                CaptionButton::Min => G_WIN_MINIMIZE,
+                CaptionButton::Max if zoomed => G_WIN_RESTORE,
+                CaptionButton::Max => G_WIN_MAXIMIZE,
+                CaptionButton::Close => G_WIN_CLOSE,
             };
-            g.glyph(glyph, r, true, fg);
+            // 그림은 판 16 안의 10 × 10 (Windows 11 창 단추와 같은 크기)
+            g.glyph(glyph, r, false, fg);
         }
     }
 }

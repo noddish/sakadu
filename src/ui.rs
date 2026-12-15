@@ -91,6 +91,11 @@ pub mod glyph {
     pub const G_SHRINK: u16 = 0xE73F;
     /// 복사 (경로 줄의 경로 복사 단추)
     pub const G_COPY: u16 = 0xE8C8;
+    /// 창 단추: 최소화·최대화·이전 크기·닫기. 사카두 아이콘(icons.rs)으로만 그리는 번호 (아이콘 글꼴 밖)
+    pub const G_WIN_MINIMIZE: u16 = 0xFFE0;
+    pub const G_WIN_MAXIMIZE: u16 = 0xFFE1;
+    pub const G_WIN_RESTORE: u16 = 0xFFE2;
+    pub const G_WIN_CLOSE: u16 = 0xFFE3;
 }
 use glyph::*;
 

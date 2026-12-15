@@ -652,19 +652,15 @@ impl Gfx {
     }
 
     /// 사카두 아이콘을 r 가운데에 size × size로 그린다. 표에 없는 번호면 false.
-    /// 판(16 × 16)의 왼쪽 위를 픽셀 경계에 맞춰, 같은 아이콘이 자리마다 다르게 번지지 않게 한다. 선 굵기는 크기와 상관없이 STROKE
+    /// 판(16 × 16)의 왼쪽 위를 픽셀 경계에 맞춰, 같은 아이콘이 자리마다 다르게 번지지 않게 한다. 선 굵기는 icons::stroke_width
     fn vector_icon(&self, code: u16, r: R, size: f32, c: Color) -> bool {
-        use sakadu::icons::{Paint, STROKE, VIEW};
+        use sakadu::icons::{stroke_width, Paint, VIEW};
         let Some(icon) = sakadu::icons::icon(code) else { return false };
         if self.rt.is_none() {
             return true;
         }
         let mut cache = self.vectors.borrow_mut();
-        if !cache.contains_key(&code) {
-            let shapes: Vec<_> = icon.paths.iter().filter_map(|(paint, d)| Some((*paint, self.path_geometry(d)?))).collect();
-            cache.insert(code, shapes);
-        }
-        let Some(shapes) = cache.get(&code) else { return true };
+        let shapes: &_ = cache.entry(code).or_insert_with(|| icon.paths.iter().filter_map(|(paint, d)| Some((*paint, self.path_geometry(d)?))).collect());
         let k = self.dpi / 96.0;
         let snap = |v: f32| (v * k).round() / k;
         let s = size / VIEW;
@@ -689,7 +685,7 @@ impl Gfx {
                     rt.FillGeometry(geo, brush, None);
                 }
                 if *paint != Paint::Fill {
-                    rt.DrawGeometry(geo, brush, STROKE / s, self.round.as_ref());
+                    rt.DrawGeometry(geo, brush, stroke_width(size) / s, self.round.as_ref());
                 }
             }
             rt.SetTransform(&old);
