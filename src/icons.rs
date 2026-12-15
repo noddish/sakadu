@@ -146,6 +146,18 @@ pub fn icon(code: u16) -> Option<&'static Icon> {
     ICONS.iter().find(|i| i.code == code)
 }
 
+/// 앱 로고 (docs/design-rules.md 5.3): 채운 폴더를 번개 모양 틈 하나가 가른다. 판은 LOGO_VIEW × LOGO_VIEW.
+/// 그리는 쪽은 `LOGO_FOLDER`를 칠하되, `LOGO_GAP` 선을 `LOGO_GAP_W` 굵기(뾰족한 이음, 잘린 끝)로 넓힌 자리를 빼고 칠한다.
+/// 틈 선은 폴더 밖에서 시작해 폴더 밖에서 끝난다. 폴더의 가로·세로 변과 틈의 가로 마디는 정수 좌표라,
+/// 판의 왼쪽 위를 화소 경계에 맞춰 24로 그리면 그 가장자리가 번지지 않는다
+pub const LOGO_VIEW: f32 = 24.0;
+/// 로고의 폴더 (채움)
+pub const LOGO_FOLDER: &str = "M2 6.5A2.5 2.5 0 0 1 4.5 4H9l2 2h8.5A2.5 2.5 0 0 1 22 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-15A2.5 2.5 0 0 1 2 17.5z";
+/// 로고의 번개 틈 (선의 가운데 길)
+pub const LOGO_GAP: &str = "M19.5 1.5 10.5 12H13.5L4.5 22.5";
+/// 번개 틈의 폭 (판 단위)
+pub const LOGO_GAP_W: f32 = 2.0;
+
 /// 판 위의 점
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Pt {
@@ -549,6 +561,68 @@ mod tests {
                 assert!(a.code != b.code, "번호 겹침: {} {}", a.name, b.name);
                 assert!(a.name != b.name, "이름 겹침: {}", a.name);
             }
+        }
+    }
+
+    /// 조각들의 점 (곡선은 끝점만), Close는 그 경로의 시작점으로
+    fn corners(segs: &[Seg]) -> Vec<Pt> {
+        let mut out = Vec::new();
+        let mut start = pt(0.0, 0.0);
+        for s in segs {
+            match *s {
+                Seg::Move(p) => {
+                    start = p;
+                    out.push(p);
+                }
+                Seg::Line(p) | Seg::Cubic(_, _, p) => out.push(p),
+                Seg::Close => out.push(start),
+            }
+        }
+        out
+    }
+
+    /// 로고: 폴더는 판의 사방 1 안쪽에 있고, 번개 틈은 폴더 위 바깥에서 시작해 아래 바깥에서 끝난다 (틈이 폴더를 다 가른다)
+    #[test]
+    fn logo_fits_its_board_and_the_gap_crosses_the_folder() {
+        let folder = parse(LOGO_FOLDER).unwrap();
+        let mut all = Vec::new();
+        for s in &folder {
+            match *s {
+                Seg::Move(p) | Seg::Line(p) => all.push(p),
+                Seg::Cubic(a, b, p) => all.extend([a, b, p]),
+                Seg::Close => {}
+            }
+        }
+        for p in &all {
+            assert!(p.x >= 1.0 && p.x <= LOGO_VIEW - 1.0 && p.y >= 1.0 && p.y <= LOGO_VIEW - 1.0, "{p:?} 판 밖");
+        }
+        let top = all.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let bottom = all.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let gap = corners(&parse(LOGO_GAP).unwrap());
+        let (first, last) = (gap[0], gap[gap.len() - 1]);
+        assert!(first.y + LOGO_GAP_W / 2.0 < top, "틈이 폴더 위에서 시작하지 않는다: {first:?}");
+        assert!(last.y - LOGO_GAP_W / 2.0 > bottom, "틈이 폴더 아래에서 끝나지 않는다: {last:?}");
+        assert!(gap.iter().all(|p| p.x >= 0.0 && p.x <= LOGO_VIEW && p.y >= 0.0 && p.y <= LOGO_VIEW), "틈이 판 밖");
+    }
+
+    /// 로고의 가로·세로 변은 정수 좌표 위에 있다 (24로 그릴 때 화소 경계에 맞게)
+    #[test]
+    fn logo_straight_edges_sit_on_whole_numbers() {
+        let whole = |v: f32| (v - v.round()).abs() < 1e-4;
+        for d in [LOGO_FOLDER, LOGO_GAP] {
+            let c = corners(&parse(d).unwrap());
+            let mut straight = 0;
+            for w in c.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if a.y == b.y && a.x != b.x {
+                    assert!(whole(a.y), "{d}: 가로 변 y={}", a.y);
+                    straight += 1;
+                } else if a.x == b.x && a.y != b.y {
+                    assert!(whole(a.x), "{d}: 세로 변 x={}", a.x);
+                    straight += 1;
+                }
+            }
+            assert!(straight > 0, "{d}: 가로·세로 변이 없다");
         }
     }
 
