@@ -256,6 +256,8 @@ impl App {
         let mut changed = false;
         for (from, to) in moved {
             changed |= self.spaces.moved(from, to);
+            // 묶으려고 표시해 둔 폴더도 따라간다 (저장하지 않는 목록이라 저장할 것은 없다)
+            self.space_marks.moved(from, to);
         }
         if changed {
             // 다른 드라이브로 옮기면 폴더의 파일 번호가 새로 생긴다: 옮겨진 공유 폴더의 번호를 새 자리에서 다시 읽는다
