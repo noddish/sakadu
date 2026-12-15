@@ -97,6 +97,14 @@ const ID_TOP_ON: u32 = shell::MENU_CUSTOM + 2;
 const ID_TOP_OFF: u32 = shell::MENU_CUSTOM + 3;
 /// 공유 공간 만들기 (#145)
 const ID_NEW_SPACE: u32 = shell::MENU_CUSTOM + 4;
+/// '공유 공간' 하위 메뉴와 그 줄: 묶을 폴더로 표시·표시 풀기, 표시한 폴더와 묶어 만들기, 있는 공간에 더하기(ID_SPACE_ADD + 공간 번호)
+const ID_SPACE_MENU: u32 = shell::MENU_CUSTOM + 5;
+const ID_SPACE_MARK: u32 = shell::MENU_CUSTOM + 6;
+const ID_SPACE_UNMARK: u32 = shell::MENU_CUSTOM + 7;
+const ID_SPACE_FROM_MARKS: u32 = shell::MENU_CUSTOM + 8;
+const ID_SPACE_ADD: u32 = shell::MENU_CUSTOM + 0x100;
+/// '공유 공간' 하위 메뉴에 보일 있는 공간의 수 (넘으면 설정에서 더한다)
+const SPACE_MENU_MAX: usize = 30;
 /// 빈 곳 메뉴의 '정렬 기준' 하위 메뉴와 그 줄: 기준(ID_SORT_KEY + OrderKey 값), 오름차순, 내림차순
 const ID_SORT_MENU: u32 = shell::MENU_CUSTOM + 0x0F;
 const ID_SORT_KEY: u32 = shell::MENU_CUSTOM + 0x10;
@@ -643,6 +651,8 @@ pub struct App {
     space_naming: Option<String>,
     /// 막 만든 공유 공간의 공유 폴더: 처음 이름을 정할 때 폴더 이름도 함께 바꾼다
     space_fresh: Option<String>,
+    /// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만)
+    space_marks: sakadu::spaces::Marks,
 }
 
 // ---------- 기하 (공통 코드 sakadu::ui) ----------
@@ -1180,6 +1190,7 @@ impl App {
             spaces: sakadu::spaces::Spaces::load(),
             space_naming: None,
             space_fresh: None,
+            space_marks: Default::default(),
         };
         set_cue(filter_edit, "이 폴더에서 찾기");
         set_cue(search_edit, "파일·폴더 이름");

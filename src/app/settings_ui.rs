@@ -121,6 +121,10 @@ pub enum Ctl {
     SpacePick(u8),
     /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌리기
     SpacesUndo,
+    /// 묶을 폴더로 표시해 둔 것: 몇 번째 표시 빼기, 표시한 폴더로 만들기, 모두 풀기
+    MarkRemove(u8),
+    MarksMake,
+    MarksClear,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -477,7 +481,7 @@ impl App {
                                 tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
                                 tip("작업 공간", "왼쪽 레일의 공간 아이콘 · 공간마다 화면(칸·탭·패널·미리 보기·검색어)과 고정한 곳, 색을 따로 기억해요 · +로 새 공간, 우클릭으로 이름·색 바꾸기".into()),
-                                tip("공유 공간", "폴더 둘 이상을 고르고 우클릭 → ‘공유 공간 만들기’ · 공유 폴더 하나의 파일이 고른 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → 공유 공간에서 관리".into()),
+                                tip("공유 공간", "폴더를 우클릭 → ‘공유 공간’ → ‘묶을 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 묶어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · 공유 폴더 하나의 파일이 묶인 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → 공유 공간에서 관리".into()),
                                 tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
                                 tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
                                 tip("미리 보기 고정", format!("{}로 연 미리 보기의 핀 · 다른 파일을 골라도 그 파일을 계속 보고, 같은 드라이브 안에서 이름이 바뀌거나 옮겨져도 따라가요", k(Action::Preview))),
@@ -849,8 +853,19 @@ impl App {
                 self.open_loc(p, Location::Dir(folder), true, true);
             }
             Ctl::SpaceRename(k) => self.rename_space_from_settings(k as usize),
+            Ctl::MarkRemove(m) => {
+                let Some(dir) = self.space_marks.list().get(m as usize).cloned() else { return };
+                self.space_marks.unmark(&dir);
+                self.refresh_settings();
+                self.settings_note(format!("표시를 풀었어요: {dir}"));
+            }
+            Ctl::MarksClear => {
+                self.space_marks.clear();
+                self.refresh_settings();
+                self.settings_note("표시를 모두 풀었어요");
+            }
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
-            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo => {
+            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarksMake => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
@@ -1360,6 +1375,16 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::SpaceEnd(k) => end_space(hwnd, k as usize),
         Ctl::SpacePick(k) => repick_space_folder(hwnd, k as usize),
         Ctl::SpacesUndo => undo_spaces(hwnd),
+        Ctl::MarksMake => {
+            // 설정을 닫고 지금 칸에서 만든다: 알림과 이름 상자가 그 칸에 뜬다
+            let Some((pane, members)) = with_app(|a| {
+                a.close_settings();
+                (a.active, a.space_marks.list().to_vec())
+            }) else {
+                return;
+            };
+            zones::make_space(hwnd, pane, members);
+        }
         Ctl::GitHub => open_url(hwnd, "https://github.com/noddish/sakadu"),
         Ctl::Releases => open_url(hwnd, "https://github.com/noddish/sakadu/releases/latest"),
         Ctl::DataFolder => {
@@ -1476,12 +1501,29 @@ impl App {
     /// 설정의 '공유 공간' 쪽: 공간마다 카드 하나 (공유 폴더, 이름, 구성 폴더들, 더하기, 끝내기), 맨 아래 기록 되돌리기
     fn space_cards(&self, s: &Settings) -> Vec<Card> {
         let mut cards: Vec<Card> = Vec::new();
+        // 묶을 폴더로 표시해 둔 것 (앱이 켜 있는 동안만): 멀리 있는 폴더끼리 묶는 입구
+        if !self.space_marks.is_empty() {
+            let marks = self.space_marks.list();
+            let mut rows: Vec<Row> = marks
+                .iter()
+                .enumerate()
+                .take(u8::MAX as usize)
+                .map(|(i, m)| row_status(util::file_name(m), "표시함", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0)))
+                .collect();
+            rows.push(if marks.len() >= 2 {
+                row("공유 공간 만들기", format!("표시한 폴더 {}개를 한꺼번에 묶어요 · 멀리 있으면 공유 폴더를 둘 곳을 골라요", marks.len()), Widget::Button("만들기…".into(), Ctl::MarksMake, 0))
+            } else {
+                row_body("폴더를 하나 더 표시해 주세요", "다른 폴더에서 우클릭 → ‘공유 공간’ → ‘묶을 폴더로 표시’", Widget::None)
+            });
+            rows.push(row("표시 모두 풀기", "표시만 없어져요 · 폴더는 그대로예요 · 표시는 사카두를 끄면 사라져요", Widget::Button("모두 풀기".into(), Ctl::MarksClear, 0)));
+            cards.push(Card { header: "묶을 준비".into(), rows });
+        }
         if self.spaces.is_empty() {
             cards.push(Card {
                 header: String::new(),
                 rows: vec![row_body(
                     "공유 공간이 없어요",
-                    "폴더 둘 이상을 고르고 우클릭 → ‘공유 공간 만들기’ · 공유 폴더 하나가 생기고, 그 안의 파일이 고른 폴더들 아래에 함께 보여요",
+                    "폴더를 우클릭 → ‘공유 공간’에서 묶을 폴더를 표시하고, 다른 폴더에서 묶어 만들어요",
                     Widget::None,
                 )],
             });

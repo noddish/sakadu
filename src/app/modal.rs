@@ -274,29 +274,88 @@ fn picked_group(sort: Arrange, id: u32) -> Option<Arrange> {
 }
 
 /// 메뉴를 만들 때의 칸 상태: 사카두가 넣는 줄의 체크와 글이 여기서 나온다. 띄울 때와 다르면 미리 만든 메뉴를 버린다
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub(super) struct MenuState {
     /// 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬)
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
     top: Option<bool>,
-    /// 고른 폴더들로 공유 공간을 만들 수 있다 (#145)
-    space: bool,
+    /// '공유 공간' 하위 메뉴의 줄 (#145). 비었으면 하위 메뉴를 두지 않는다
+    spaces: Vec<SpaceLine>,
     /// 고른 것에 공유 파일이 있다: 메뉴의 '삭제'도 사카두가 묻고 지운다 (#145)
     shared: bool,
 }
 
 fn menu_state(pane: usize, paths: &[String]) -> MenuState {
-    with_app(|a| MenuState {
-        sort: a.panes.get(pane).map(|p| p.sort),
-        top: a.top_state(pane, paths),
-        space: a.can_make_space(pane, paths),
-        shared: paths.iter().any(|p| a.in_shared_folder(p)),
+    with_app(|a| {
+        let targets = a.space_targets(pane, paths);
+        MenuState {
+            sort: a.panes.get(pane).map(|p| p.sort),
+            top: a.top_state(pane, paths),
+            spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
+            shared: paths.iter().any(|p| a.in_shared_folder(p)),
+        }
     })
     .unwrap_or_default()
 }
 
-pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: MenuState) -> Option<(shell::ShellMenu, bool)> {
+/// '공유 공간' 하위 메뉴의 줄 (글을 지닌다: 메뉴를 만들 때 빌려 준다)
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum SpaceLine {
+    Item(u32, String, bool),
+    Off(u32, String),
+    Sep,
+}
+
+/// 메뉴 글에서 '&'가 밑줄 글자로 읽히지 않게 한다 (공간 이름은 사용자가 지은 것)
+fn menu_text(s: &str) -> String {
+    s.replace('&', "&&")
+}
+
+/// '공유 공간' 하위 메뉴의 줄 (#145). targets: 메뉴의 대상 폴더 (고른 폴더들, 고른 것이 없으면 그 칸의 폴더. 비었으면 줄이 없다),
+/// siblings: 고른 폴더들로 바로 만들 수 있다 (한 폴더 안의 폴더 둘 이상).
+/// 줄: [고른 폴더로 만들기] · 묶을 폴더로 표시(또는 표시 풀기) · [표시한 폴더와 묶어 만들기] | 있는 공간마다 '이름'에 더하기
+/// (이미 다 묶였으면 체크, 더할 수 없으면 흐리게)
+pub(super) fn space_lines(targets: &[String], siblings: bool, marks: &sakadu::spaces::Marks, spaces: &sakadu::spaces::Spaces) -> Vec<SpaceLine> {
+    use sakadu::spaces::{Problem, same_dir};
+    let mut out = Vec::new();
+    if targets.is_empty() {
+        return out;
+    }
+    if siblings {
+        out.push(SpaceLine::Item(ID_NEW_SPACE, "고른 폴더로 새 공유 공간 만들기(&N)".into(), false));
+    }
+    let all_marked = targets.iter().all(|t| marks.contains(t));
+    out.push(if all_marked {
+        SpaceLine::Item(ID_SPACE_UNMARK, "묶을 표시 풀기(&U)".into(), false)
+    } else {
+        SpaceLine::Item(ID_SPACE_MARK, "묶을 폴더로 표시(&M)".into(), false)
+    });
+    if !marks.is_empty() && marks.with(targets).len() >= 2 {
+        let n = marks.len();
+        let label = if all_marked { format!("표시한 폴더 {n}개로 새 공유 공간 만들기(&C)") } else { format!("표시한 폴더 {n}개와 묶어 새 공유 공간 만들기(&C)") };
+        out.push(SpaceLine::Item(ID_SPACE_FROM_MARKS, label, false));
+    }
+    if !spaces.is_empty() {
+        out.push(SpaceLine::Sep);
+    }
+    for (k, sp) in spaces.list().iter().enumerate().take(SPACE_MENU_MAX) {
+        let id = ID_SPACE_ADD + k as u32;
+        let label = format!("‘{}’에 더하기", menu_text(&sp.name));
+        let joined = targets.iter().all(|t| sp.members.iter().any(|m| same_dir(m, t)));
+        let can = targets.iter().all(|t| matches!(spaces.can_add(k, t), Ok(()) | Err(Problem::AlreadyMember)));
+        out.push(if joined {
+            SpaceLine::Item(id, label, true)
+        } else if can {
+            SpaceLine::Item(id, label, false)
+        } else {
+            SpaceLine::Off(id, label)
+        });
+    }
+    out
+}
+
+pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: &MenuState) -> Option<(shell::ShellMenu, bool)> {
     use shell::Custom;
     let cm = if paths.is_empty() { shell::background_menu(hwnd, dir?) } else { shell::ui_object(hwnd, paths) }.ok()?;
     // 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다
@@ -324,8 +383,17 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
         None => {}
     }
-    if state.space {
-        custom.push(Custom::Item(ID_NEW_SPACE, "공유 공간 만들기(&H)"));
+    if !state.spaces.is_empty() {
+        let lines = state
+            .spaces
+            .iter()
+            .map(|l| match l {
+                SpaceLine::Item(id, label, on) => shell::CustomLine::Item(*id, label.as_str(), *on),
+                SpaceLine::Off(id, label) => shell::CustomLine::Off(*id, label.as_str()),
+                SpaceLine::Sep => shell::CustomLine::Sep,
+            })
+            .collect();
+        custom.push(Custom::Sub(ID_SPACE_MENU, "공유 공간(&H)", lines));
     }
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
@@ -341,7 +409,7 @@ pub(super) fn prepare_menu(hwnd: HWND, pane: usize, paths: Vec<String>, dir: Opt
     let t = std::time::Instant::now();
     let state = menu_state(pane, &paths);
     PREPARING_MENU.set(true);
-    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, state);
+    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, &state);
     PREPARING_MENU.set(false);
     crate::diag::log(|| format!("menu: prepared in {:?}", t.elapsed()));
     PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir, state }));
@@ -363,7 +431,7 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     let reused = prepared.is_some();
     let (mut menu, single_dir) = match prepared {
         Some(p) => (p.menu, p.single_dir),
-        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, state) {
+        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, &state) {
             Some(b) => b,
             None => return,
         },
@@ -384,6 +452,20 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     if picked.id == ID_NEW_SPACE {
         // 메뉴가 닫힌 뒤라 App 빌림 밖이다: 자리를 고르는 창도 여기서 띄운다
         zones::make_space(hwnd, pane, paths);
+        return;
+    }
+    if picked.id == ID_SPACE_MARK || picked.id == ID_SPACE_UNMARK {
+        with_app(|a| a.mark_for_space(pane, &paths, picked.id == ID_SPACE_MARK));
+        return;
+    }
+    if picked.id == ID_SPACE_FROM_MARKS {
+        // 표시한 폴더들 + 이 메뉴의 대상: 서로 멀리 있으면 공유 폴더를 둘 곳을 고르는 창이 뜬다
+        let members = with_app(|a| a.space_marks.with(&a.space_targets(pane, &paths))).unwrap_or_default();
+        zones::make_space(hwnd, pane, members);
+        return;
+    }
+    if (ID_SPACE_ADD..ID_SPACE_ADD + SPACE_MENU_MAX as u32).contains(&picked.id) {
+        with_app(|a| a.add_to_space(pane, (picked.id - ID_SPACE_ADD) as usize, &paths));
         return;
     }
     if picked.id == ID_TOP_ON || picked.id == ID_TOP_OFF {
@@ -439,6 +521,54 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
             let r = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
             crate::diag::log(|| format!("menu: invoke id {} verb {:?} -> {r:?}", picked.id, picked.verb));
         }
+    }
+}
+
+#[cfg(test)]
+mod space_menu_tests {
+    use super::*;
+    use sakadu::spaces::{Marks, Spaces};
+
+    fn dirs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn labels(lines: &[SpaceLine]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| match l {
+                SpaceLine::Item(_, t, true) => format!("[v] {t}"),
+                SpaceLine::Item(_, t, false) => t.clone(),
+                SpaceLine::Off(_, t) => format!("(off) {t}"),
+                SpaceLine::Sep => "-".into(),
+            })
+            .collect()
+    }
+
+    /// 대상이 없으면 하위 메뉴가 없다. 표시 → 묶어 만들기 → 있는 공간에 더하기 차례이고, 이미 묶인 공간은 체크, 더할 수 없으면 흐리다
+    #[test]
+    fn space_lines_follow_marks_and_spaces() {
+        let mut spaces = Spaces::default();
+        let mut marks = Marks::default();
+        assert!(space_lines(&[], true, &marks, &spaces).is_empty());
+        // 처음: 표시만 (한 폴더 안의 여럿이면 바로 만들기도)
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더로 새 공유 공간 만들기(&N)");
+        // 하나를 표시한 뒤: 그 폴더에서는 풀기만, 다른 폴더에서는 묶어 만들기
+        marks.mark("D:\\a", &spaces).unwrap();
+        assert_eq!(labels(&space_lines(&dirs(&["d:\\A\\"]), false, &marks, &spaces)), ["묶을 표시 풀기(&U)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)", "표시한 폴더 1개와 묶어 새 공유 공간 만들기(&C)"]);
+        marks.mark("E:\\먼 곳", &spaces).unwrap();
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["묶을 표시 풀기(&U)", "표시한 폴더 2개로 새 공유 공간 만들기(&C)"]);
+        // 있는 공간: 이미 묶였으면 체크, 공유 폴더 자체에서는 흐리게, 이름의 &는 글자 그대로
+        let plan = spaces.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "봄 & 여름", None, &[], |_| false).unwrap();
+        spaces.add(plan, None);
+        let marks = Marks::default();
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\a"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)", "-", "[v] ‘봄 && 여름’에 더하기"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\x"]), false, &marks, &spaces))[2], "‘봄 && 여름’에 더하기");
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\공유 - 봄 & 여름"]), false, &marks, &spaces))[2], "(off) ‘봄 && 여름’에 더하기");
+        // 번호: 더하기 줄은 공간 번호를 지닌다
+        assert!(matches!(space_lines(&dirs(&["E:\\x"]), false, &marks, &spaces)[2], SpaceLine::Item(id, _, false) if id == ID_SPACE_ADD));
     }
 }
 

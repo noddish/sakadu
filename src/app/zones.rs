@@ -262,6 +262,10 @@ impl App {
             self.flash(pane, format!("공유 공간을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
+        // 묶은 폴더는 표시를 푼다 (표시한 폴더로 만든 것이든, 한 폴더 안에서 고른 것이든)
+        for m in &members {
+            self.space_marks.unmark(m);
+        }
         self.space_naming = Some(folder.clone());
         self.space_fresh = Some(folder.clone());
         // 구성 폴더를 보는 칸(구역이 생긴다)과 공유 폴더가 든 폴더를 보는 칸(새 폴더 줄)을 다시 읽는다. 다 읽으면 이름 상자를 연다
@@ -291,6 +295,92 @@ impl App {
             && !tab.in_archive
             && paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, dir)))
             && tab.entries.iter().filter(|e| e.selected && e.zone == 0 && e.is_dir()).count() == paths.len()
+    }
+
+    /// '공유 공간' 하위 메뉴의 대상 폴더: 고른 것이 모두 이 칸 폴더 안의 폴더면 그것들, 고른 것이 없으면 이 칸의 폴더.
+    /// 파일이 섞였거나 압축 파일 안·공유 구역의 항목이면 빈 목록 (하위 메뉴를 두지 않는다)
+    pub(super) fn space_targets(&self, pane: usize, paths: &[String]) -> Vec<String> {
+        let Some(tab) = self.panes.get(pane).map(|p| p.tab()) else { return Vec::new() };
+        let Some(dir) = tab.loc.dir() else { return Vec::new() };
+        if tab.in_archive {
+            return Vec::new();
+        }
+        if paths.is_empty() {
+            return vec![util::normalize(dir)];
+        }
+        let ok = paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, dir)))
+            && tab.entries.iter().filter(|e| e.selected && e.zone == 0 && e.is_dir()).count() == paths.len();
+        if ok { paths.iter().map(|p| util::normalize(p)).collect() } else { Vec::new() }
+    }
+
+    /// 메뉴의 대상 폴더를 공유 공간에 묶을 폴더로 표시하거나(on) 표시를 푼다
+    pub(super) fn mark_for_space(&mut self, pane: usize, paths: &[String], on: bool) {
+        let targets = self.space_targets(pane, paths);
+        if targets.is_empty() {
+            return;
+        }
+        if !on {
+            for t in &targets {
+                self.space_marks.unmark(t);
+            }
+            let n = self.space_marks.len();
+            let rest = if n == 0 { String::new() } else { format!(" · 남은 표시 {n}개") };
+            self.flash(pane, format!("묶을 표시를 풀었어요{rest}"));
+            self.refresh_settings();
+            return;
+        }
+        let mut marks = self.space_marks.clone();
+        for t in &targets {
+            if let Err(problem) = marks.mark(t, &self.spaces) {
+                self.flash(pane, problem.text());
+                return;
+            }
+        }
+        self.space_marks = marks;
+        let n = self.space_marks.len();
+        // 알림은 한 줄에 들어가게 짧게 (다음 할 일은 하위 메뉴와 설정 카드가 알려 준다)
+        self.flash(pane, if n < 2 { "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 공유 공간".to_string() } else { format!("묶을 폴더로 표시했어요 ({n}개)") });
+        self.refresh_settings();
+    }
+
+    /// 메뉴의 대상 폴더를 공간 k에 더한다 (모두 되거나 하나도 안 된다). 더한 폴더는 표시를 푼다
+    pub(super) fn add_to_space(&mut self, pane: usize, k: usize, paths: &[String]) {
+        let targets = self.space_targets(pane, paths);
+        let Some(name) = self.spaces.get(k).map(|s| s.name.clone()) else { return };
+        if targets.is_empty() {
+            return;
+        }
+        let before = self.spaces.clone();
+        let mut added = 0;
+        for t in &targets {
+            match self.spaces.add_member(k, t) {
+                Ok(true) => added += 1,
+                Ok(false) | Err(spaces::Problem::AlreadyMember) => {}
+                Err(problem) => {
+                    self.spaces = before;
+                    return self.flash(pane, problem.text());
+                }
+            }
+        }
+        if added == 0 {
+            return self.flash(pane, format!("이미 ‘{name}’에 묶여 있어요"));
+        }
+        if let Err(e) = self.spaces.save() {
+            self.spaces = before;
+            return self.flash(pane, format!("공유 공간을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+        }
+        for t in &targets {
+            self.space_marks.unmark(t);
+        }
+        // 더한 폴더를 보는 칸은 다시 읽는다 (목록 아래에 공유 구역이 생긴다)
+        for p in 0..self.layout.count() {
+            let here = self.panes[p].tab().loc.dir().map(String::from);
+            if here.is_some_and(|d| targets.iter().any(|t| spaces::same_dir(t, &d))) && matches!(self.panes[p].tab().state, LoadState::Ready) {
+                self.load(p, true);
+            }
+        }
+        self.flash(pane, format!("‘{name}’에 묶었어요"));
+        self.refresh_settings();
     }
 
     /// 칸 p에서 그 구역 머리글의 이름 자리 (이름 상자를 놓는다). 화면 밖이면 None
