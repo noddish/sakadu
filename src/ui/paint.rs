@@ -121,6 +121,10 @@ pub trait EntryArt<G> {
     fn type_name(&mut self, tab: &Tab, e: &Entry) -> String;
 }
 
+/// 탭 사이 구분선의 높이와 진하기 (dim 색에 겹치는 양. 트리 가지 선과 같다)
+const TAB_SEP_H: f32 = 14.0;
+const TAB_SEP_ALPHA: f32 = 0.45;
+
 /// 지금 칸 테두리에 섞는 강조 색(공간 색)의 양: 카드 면에서 강조 색 쪽으로. 선택 바탕보다 진하고 강조 색보다는 옅게
 const ACTIVE_BORDER_MIX: f32 = 0.45;
 
@@ -196,6 +200,18 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
             }
             gfx.glyph(G_CLOSE, cr, true, if p_hover == PaneHover::TabClose(i) { t.text } else { t.dim });
         }
+    }
+    // 탭 사이 구분선: 바탕 없는 탭끼리 붙은 곳에만 짧은 세로선 (어디서 탭이 끝나는지 보이게, #166).
+    // 바탕이 있는 탭(지금 탭, 올린 탭) 옆에는 긋지 않는다. 색은 트리 가지 선과 같다
+    let tab_line = alpha(t.dim, TAB_SEP_ALPHA);
+    for (i, pair) in trs.windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
+        let filled = |k: usize| k == s.current || hovered_tab == Some(k);
+        if a.w() <= 0.0 || b.w() <= 0.0 || filled(i) || filled(i + 1) {
+            continue;
+        }
+        let (x, mid) = (((a.r + b.l) / 2.0).round(), (a.t + a.b) / 2.0);
+        gfx.fill(R::new(x - 0.5, mid - TAB_SEP_H / 2.0, x + 0.5, mid + TAB_SEP_H / 2.0), tab_line);
     }
     // 새 탭(+): 평소엔 흐리게, 올리면 옅은 바탕
     if p_hover == PaneHover::TabAdd {
