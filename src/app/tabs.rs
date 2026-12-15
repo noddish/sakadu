@@ -35,13 +35,49 @@ impl App {
             return;
         }
         let was_active = pane.active == t;
-        let closed = pane.remove_tab(t);
-        // Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다
+        self.forget_tab(p, t);
+        if was_active {
+            self.after_tab_switch(p);
+        }
+        self.invalidate();
+    }
+
+    /// 탭 하나를 빼고, Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다 (다시 읽기는 부르는 쪽이)
+    fn forget_tab(&mut self, p: usize, t: usize) {
+        let closed = self.panes[p].remove_tab(t);
         self.closed_tabs.push((p, closed.loc, closed.back, closed.fwd));
         if self.closed_tabs.len() > CLOSED_TABS_KEEP {
             self.closed_tabs.remove(0);
         }
-        if was_active {
+    }
+
+    /// 탭 메뉴의 여러 탭 닫기 (#164): 누른 탭(t) 말고 모두, 그 오른쪽 모두, 또는 모두.
+    /// 모두 닫으면 칸을 비울 수 없으니 시작 화면 탭 하나를 남긴다. 닫은 탭은 하나씩 Ctrl+Shift+T로 다시 연다
+    pub(super) fn close_tabs(&mut self, p: usize, t: usize, set: CloseSet) {
+        let n = self.panes[p].tabs.len();
+        if t >= n {
+            return;
+        }
+        let before = self.panes[p].tab().id;
+        if set == CloseSet::All {
+            if n == 1 && self.panes[p].tabs[0].loc == Location::Start {
+                return;
+            }
+            let id = self.next_tab_id();
+            self.panes[p].tabs.push(Tab::new(id, Location::Start));
+        }
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for i in close_targets(set, t, n).into_iter().rev() {
+            self.forget_tab(p, i);
+        }
+        let pane = &mut self.panes[p];
+        pane.active = match set {
+            // 누른 탭이 남는다 (그 앞의 탭을 뺐으니 0번)
+            CloseSet::Others => 0,
+            CloseSet::Right => pane.active.min(t),
+            CloseSet::All => 0,
+        };
+        if self.panes[p].tab().id != before {
             self.after_tab_switch(p);
         }
         self.invalidate();
@@ -295,5 +331,39 @@ impl App {
             tab.rebuild_view(sort, self.show_hidden);
         }
         self.ensure_visible(p);
+    }
+}
+
+/// 탭 메뉴에서 한꺼번에 닫는 묶음 (#164)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CloseSet {
+    /// 누른 탭만 남긴다
+    Others,
+    /// 누른 탭의 오른쪽 모두
+    Right,
+    /// 모두 (시작 화면 탭 하나를 새로 남긴다)
+    All,
+}
+
+/// 탭이 n개인 칸에서 t번을 눌러 그 묶음을 닫을 때 닫는 탭 번호 (작은 것부터)
+pub(super) fn close_targets(set: CloseSet, t: usize, n: usize) -> Vec<usize> {
+    match set {
+        CloseSet::Others => (0..n).filter(|&i| i != t).collect(),
+        CloseSet::Right => (t + 1..n).collect(),
+        CloseSet::All => (0..n).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_targets_by_set() {
+        assert_eq!(close_targets(CloseSet::Others, 1, 4), vec![0, 2, 3]);
+        assert_eq!(close_targets(CloseSet::Right, 1, 4), vec![2, 3]);
+        assert_eq!(close_targets(CloseSet::Right, 3, 4), Vec::<usize>::new());
+        assert_eq!(close_targets(CloseSet::All, 0, 3), vec![0, 1, 2]);
+        assert_eq!(close_targets(CloseSet::Others, 0, 1), Vec::<usize>::new());
     }
 }
