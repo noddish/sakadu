@@ -20,6 +20,16 @@ pub(super) fn show_zone_menu(hwnd: HWND, pane: usize, folder: String, pt: POINT)
     }
 }
 
+/// 'Link 폴더에서 보기'로 열 Link 폴더 (#168): 고른 것이 모두 한 Link 폴더 바로 아래의 항목(그 Link 구역의 줄)일 때만.
+/// here: 그 칸이 보는 폴더 (이미 그 Link 폴더를 보고 있으면 None), is_link: 그 폴더가 어느 Link의 Link 폴더인지
+pub(super) fn link_folder_of(paths: &[String], here: Option<&str>, is_link: impl Fn(&str) -> bool) -> Option<String> {
+    let folder = util::parent(paths.first()?)?;
+    if !is_link(&folder) || here.is_some_and(|h| spaces::same_dir(h, &folder)) {
+        return None;
+    }
+    paths.iter().all(|p| util::parent(p).is_some_and(|d| spaces::same_dir(&d, &folder))).then_some(folder)
+}
+
 /// 공유 폴더를 읽은 결과 (뒤 스레드 → 창)
 pub struct ZoneRead {
     tab: u64,
@@ -200,6 +210,14 @@ impl App {
     pub(super) fn open_link_folder(&mut self, pane: usize, folder: String, new_tab: bool) {
         let p = if pane < self.layout.count() { pane } else { self.active };
         self.open_loc(p, Location::Dir(folder), new_tab, true);
+    }
+
+    /// Link 구역의 항목을 Link 폴더에서 보인다 (#168): 지금 탭에서 Link 폴더를 열고 그 항목들을 고른다 (검색의 '위치 열기'와 같은 길)
+    pub(super) fn show_in_link_folder(&mut self, pane: usize, folder: String, paths: &[String]) {
+        let p = if pane < self.layout.count() { pane } else { self.active };
+        let names: Vec<String> = paths.iter().map(|path| util::file_name(path).to_lowercase()).collect();
+        self.navigate(p, Location::Dir(folder), None);
+        self.panes[p].tab_mut().restore = Some(Restore { cursor: names.first().cloned(), selected: names, reveal: true, ..Default::default() });
     }
 
     /// 칸 p의 지금 탭에서 감시할 공유 폴더 (읽은 구역만)
@@ -556,5 +574,37 @@ impl App {
             }
         }
         self.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_folder_of;
+
+    fn paths(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// D:\업무\Link - 봄과 D:\업무\Link - 여름이 Link 폴더다
+    fn is_link(d: &str) -> bool {
+        matches!(d.to_lowercase().as_str(), "d:\\업무\\link - 봄" | "d:\\업무\\link - 여름")
+    }
+
+    #[test]
+    fn show_in_link_only_for_items_of_one_link() {
+        let here = Some("D:\\업무\\거래처 가나");
+        // 한 Link 구역의 줄들: 그 Link 폴더
+        let spring = paths(&["D:\\업무\\Link - 봄\\포스터.png", "D:\\업무\\Link - 봄\\기획안.docx"]);
+        assert_eq!(link_folder_of(&spring, here, is_link).as_deref(), Some("D:\\업무\\Link - 봄"));
+        // 자기 항목, 자기 항목과 구역 줄이 섞인 것, 두 Link의 줄이 섞인 것은 아니다
+        assert_eq!(link_folder_of(&paths(&["D:\\업무\\거래처 가나\\계약서.pdf"]), here, is_link), None);
+        assert_eq!(link_folder_of(&paths(&["D:\\업무\\Link - 봄\\포스터.png", "D:\\업무\\거래처 가나\\계약서.pdf"]), here, is_link), None);
+        assert_eq!(link_folder_of(&paths(&["D:\\업무\\Link - 봄\\포스터.png", "D:\\업무\\Link - 여름\\표.xlsx"]), here, is_link), None);
+        // Link 폴더 안의 하위 폴더 속 파일은 구역의 줄이 아니다
+        assert_eq!(link_folder_of(&paths(&["D:\\업무\\Link - 봄\\사진\\a.jpg"]), here, is_link), None);
+        // 이미 그 Link 폴더를 보고 있으면 (대소문자·끝의 \가 달라도) 넣지 않는다
+        assert_eq!(link_folder_of(&spring, Some("d:\\업무\\link - 봄\\"), is_link), None);
+        // 고른 것이 없으면 아니다
+        assert_eq!(link_folder_of(&[], here, is_link), None);
     }
 }

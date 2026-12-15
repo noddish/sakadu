@@ -285,16 +285,20 @@ pub(super) struct MenuState {
     spaces: Vec<SpaceLine>,
     /// 고른 것에 공유 파일이 있다: 메뉴의 '삭제'도 사카두가 묻고 지운다 (#145)
     shared: bool,
+    /// 고른 것이 모두 한 Link 구역의 항목이면 그 Link 폴더: 'Link 폴더에서 보기' 줄을 넣는다 (#168)
+    link_folder: Option<String>,
 }
 
 fn menu_state(pane: usize, paths: &[String]) -> MenuState {
     with_app(|a| {
         let targets = a.space_targets(pane, paths);
+        let here = a.panes.get(pane).and_then(|p| p.tab().loc.dir().map(String::from));
         MenuState {
             sort: a.panes.get(pane).map(|p| p.sort),
             top: a.top_state(pane, paths),
             spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
             shared: paths.iter().any(|p| a.in_shared_folder(p)),
+            link_folder: zones::link_folder_of(paths, here.as_deref(), |d| a.spaces.of_folder(d).is_some()),
         }
     })
     .unwrap_or_default()
@@ -375,6 +379,9 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     } else {
         Vec::new()
     };
+    if state.link_folder.is_some() {
+        custom.insert(0, Custom::Item(ID_SHOW_IN_LINK, "Link 폴더에서 보기(&V)"));
+    }
     if let Some(sort) = state.sort.filter(|_| paths.is_empty()) {
         custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
         custom.push(Custom::Sub(ID_GROUP_MENU, "분류 방법(&G)", group_lines(sort)));
@@ -440,6 +447,12 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     crate::diag::log(|| format!("menu: show (prepared={reused})"));
     let MenuRequest { pane, paths, dir, pt } = req;
     let Some(picked) = menu.track(hwnd, pt) else { return };
+    if picked.id == ID_SHOW_IN_LINK {
+        if let Some(folder) = state.link_folder {
+            with_app(|a| a.show_in_link_folder(pane, folder, &paths));
+        }
+        return;
+    }
     if picked.id == ID_OPEN_TAB {
         with_app(|a| a.new_tab(pane, Some(Location::Dir(paths[0].clone())), false));
         return;
