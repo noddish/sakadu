@@ -243,6 +243,7 @@ impl App {
                 (m.back, Hit::Back(p)),
                 (m.fwd, Hit::Fwd(p)),
                 (m.up, Hit::Up(p)),
+                (m.refresh, Hit::Refresh(p)),
                 (m.layout, Hit::LayoutPick),
                 (m.new_folder, Hit::NewFolderButton),
                 (m.hidden, Hit::HiddenButton),

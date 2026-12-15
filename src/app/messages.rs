@@ -638,6 +638,8 @@ impl App {
             Hit::Back(p) => self.go_back(p),
             Hit::Fwd(p) => self.go_forward(p),
             Hit::Up(p) => self.go_up(p),
+            // F5와 같은 일
+            Hit::Refresh(p) => self.refresh(p),
             Hit::Crumb(p, i) => {
                 let Some(r) = self.pane_rect(p) else { return };
                 let cur = self.panes[p].tab().loc.clone();
