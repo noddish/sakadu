@@ -68,7 +68,7 @@ impl App {
             panes: (0..self.layout.count()).map(|p| self.panes[p].tabs.as_slice()).collect(),
             pins: self.pins(),
             favs: &self.favs,
-            recent: &self.recent,
+            recent: self.shown_recent(),
             workspaces: &self.workspaces,
             runs: |_| true,
         };

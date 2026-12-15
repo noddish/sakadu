@@ -69,7 +69,12 @@ impl App {
     /// 제목 → 즐겨찾기 폴더 카드 → 최근 위치 줄 → 드라이브 카드 (공통 배치: sakadu::ui::start::start_layout)
     fn start_layout(&self, area: R, filter: &str, scroll: f32) -> StartView {
         let drives = start_drives(&self.places);
-        shared::start_layout(area, filter, scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: &self.recent, computer: true, drives: &drives, drives_label: "드라이브" })
+        shared::start_layout(area, filter, scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: self.shown_recent(), computer: true, drives: &drives, drives_label: "드라이브" })
+    }
+
+    /// 시작 화면과 명령 메뉴에 보일 최근 위치: 설정에서 껐으면 없다 (#167)
+    pub(super) fn shown_recent(&self) -> &[String] {
+        if self.look.start_recent { &self.recent } else { &[] }
     }
 
     /// 시작 화면의 스크롤 끝. 시작 화면이 아니면 None
@@ -222,7 +227,8 @@ impl App {
 
     /// 다녀간 폴더를 최근 위치 맨 앞에 둔다 (같은 폴더는 한 번만)
     pub(super) fn note_recent(&mut self, loc: &Location) {
-        if shared::note_recent(&mut self.recent, loc) {
+        // 설정에서 껐으면 기록하지 않는다 (#167)
+        if self.look.start_recent && shared::note_recent(&mut self.recent, loc) {
             self.start_changed();
         }
     }

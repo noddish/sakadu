@@ -80,6 +80,8 @@ pub struct Look {
     pub side_common_first: bool,
     /// 지금 보는 폴더를 사이드바 폴더 트리(Windows)에서 거기까지 펼쳐 보인다 (#149). 기본은 켬
     pub tree_follow: bool,
+    /// 최근 위치: 다녀간 폴더를 기록해 시작 화면과 명령 메뉴(Ctrl+K)에 보인다 (#167). 끄면 기록도 멈추고 둘 다에서 숨긴다. 기본은 켬
+    pub start_recent: bool,
 }
 
 impl Default for Look {
@@ -99,6 +101,7 @@ impl Default for Look {
             wide_cols: true,
             side_common_first: false,
             tree_follow: true,
+            start_recent: true,
         }
     }
 }
@@ -172,6 +175,7 @@ pub fn serialize(s: &Session) -> String {
     out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
     out.push_str(&format!("sidefirst={}\n", if s.look.side_common_first { "common" } else { "pins" }));
     out.push_str(&format!("treefollow={}\n", s.look.tree_follow as u8));
+    out.push_str(&format!("startrecent={}\n", s.look.start_recent as u8));
     for r in &s.recent {
         out.push_str(&format!("recent={r}\n"));
     }
@@ -265,6 +269,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "reusetab" => s.look.reuse_tab = value != "0",
             "widecols" => s.look.wide_cols = value != "0",
             "treefollow" => s.look.tree_follow = value != "0",
+            "startrecent" => s.look.start_recent = value != "0",
             // 모르는 값은 고정한 곳이 위
             "sidefirst" => s.look.side_common_first = value.trim() == "common",
             "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
@@ -344,6 +349,7 @@ mod tests {
                 wide_cols: false,
                 side_common_first: true,
                 tree_follow: false,
+                start_recent: false,
             },
             panes: vec![
                 PaneState {
@@ -402,6 +408,13 @@ mod tests {
     fn tree_follow_defaults_on_for_old_files() {
         assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.tree_follow);
         assert!(!parse("sakadu-session 1\ntreefollow=0").unwrap().look.tree_follow);
+    }
+
+    /// 최근 위치 켜고 끄기: 이 줄이 없는 예전 파일도 켠 채로 연다 (#167)
+    #[test]
+    fn start_recent_defaults_on_for_old_files() {
+        assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.start_recent);
+        assert!(!parse("sakadu-session 1\nstartrecent=0").unwrap().look.start_recent);
     }
 
     /// 늘 보일 곳: 예전 파일은 하나도 없이, 빈 줄과 빈 칸은 건너뛴다 (#96)
