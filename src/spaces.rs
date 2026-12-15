@@ -406,6 +406,14 @@ impl Spaces {
         Ok(())
     }
 
+    /// 공간 i에 dir을 구성 폴더로 더할 수 있는지 (메뉴 줄을 흐리게 할지 미리 본다). 없는 공간이면 Ok
+    pub fn can_add(&self, i: usize, dir: &str) -> Result<(), Problem> {
+        match self.list.get(i) {
+            Some(space) => self.member_ok(space, &util::normalize(dir)),
+            None => Ok(()),
+        }
+    }
+
     /// 공간 i에 구성 폴더를 더한다. 바뀌었으면 Ok(true)
     pub fn add_member(&mut self, i: usize, dir: &str) -> Result<bool, Problem> {
         let Some(space) = self.list.get(i) else { return Ok(false) };
@@ -496,6 +504,77 @@ impl Spaces {
             });
         }
         changed
+    }
+}
+
+/// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만 기억한다. 저장하지 않는다).
+/// 서로 멀리 있는 폴더는 한 목록에서 함께 고를 수 없어, 하나씩 표시해 두었다가 한꺼번에 묶는다
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Marks {
+    list: Vec<String>,
+}
+
+impl Marks {
+    pub fn list(&self) -> &[String] {
+        &self.list
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn contains(&self, dir: &str) -> bool {
+        self.list.iter().any(|m| same_dir(m, dir))
+    }
+
+    /// dir을 표시한다. 이미 표시했으면 Ok(false).
+    /// 표시한 폴더와 위아래이거나, 어느 공간의 공유 폴더(또는 그 안·위)이거나, 너무 많으면 막는다
+    pub fn mark(&mut self, dir: &str, spaces: &Spaces) -> Result<bool, Problem> {
+        let dir = util::normalize(dir);
+        if dir.is_empty() {
+            return Ok(false);
+        }
+        if self.contains(&dir) {
+            return Ok(false);
+        }
+        if self.list.len() >= MAX_MEMBERS {
+            return Err(Problem::TooMany);
+        }
+        if let Some(m) = self.list.iter().find(|m| is_inside(m, &dir) || is_inside(&dir, m)) {
+            return Err(Problem::Nested(m.clone(), dir));
+        }
+        if let Some(s) = spaces.list.iter().find(|s| overlaps(&s.folder, &dir)) {
+            return Err(Problem::OtherSpace(s.folder.clone()));
+        }
+        self.list.push(dir);
+        Ok(true)
+    }
+
+    /// 표시를 푼다. 풀었으면 true
+    pub fn unmark(&mut self, dir: &str) -> bool {
+        let before = self.list.len();
+        self.list.retain(|m| !same_dir(m, dir));
+        self.list.len() != before
+    }
+
+    pub fn clear(&mut self) {
+        self.list.clear();
+    }
+
+    /// 표시한 폴더들에 dirs를 더한 구성 폴더 목록 (이미 표시한 것은 한 번만). plan_new에 넘긴다
+    pub fn with(&self, dirs: &[String]) -> Vec<String> {
+        let mut out = self.list.clone();
+        for d in dirs {
+            let d = util::normalize(d);
+            if !d.is_empty() && !out.iter().any(|m| same_dir(m, &d)) {
+                out.push(d);
+            }
+        }
+        out
     }
 }
 
@@ -597,6 +676,43 @@ mod tests {
         assert_eq!(s.add_member(0, "D:\\업무\\c"), Ok(true));
         assert!(s.remove_member(0, "d:\\업무\\C\\"));
         assert!(!s.remove_member(0, "D:\\업무\\c"));
+        // 더하기 전에 미리 보기: add_member와 같은 판단, 기록은 그대로
+        assert_eq!(s.can_add(0, "D:\\업무\\A\\"), Err(Problem::AlreadyMember));
+        assert!(matches!(s.can_add(0, "D:\\업무\\공유 - 둘째"), Err(Problem::OtherSpace(_))));
+        assert_eq!(s.can_add(0, "E:\\먼 곳"), Ok(()));
+        assert_eq!(s.can_add(99, "E:\\먼 곳"), Ok(()), "a missing space has nothing to refuse");
+        assert_eq!(s.of_member("E:\\먼 곳"), Vec::<usize>::new());
+    }
+
+    /// 표시해 두기: 먼 폴더끼리도 모아서 묶는다. 같은 폴더는 한 번, 위아래·공유 폴더는 막는다
+    #[test]
+    fn marks_gather_far_apart_folders() {
+        let mut s = Spaces::default();
+        made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "첫째");
+        let mut marks = Marks::default();
+        assert_eq!(marks.mark("D:\\업무\\거래처\\가나", &s), Ok(true));
+        assert_eq!(marks.mark("d:\\업무\\거래처\\가나\\", &s), Ok(false), "the same folder once");
+        assert_eq!(marks.mark("E:\\캠페인\\봄", &s), Ok(true), "another drive is fine");
+        assert!(matches!(marks.mark("D:\\업무\\거래처", &s), Err(Problem::Nested(..))), "above a marked folder");
+        assert!(matches!(marks.mark("E:\\캠페인\\봄\\사진", &s), Err(Problem::Nested(..))), "inside a marked folder");
+        assert!(matches!(marks.mark("D:\\업무\\공유 - 첫째", &s), Err(Problem::OtherSpace(_))), "a shared folder");
+        assert_eq!(marks.mark("", &s), Ok(false));
+        assert_eq!(marks.len(), 2);
+        assert!(marks.contains("e:\\캠페인\\봄"));
+        // 표시한 것에 지금 폴더를 더해 묶는다: 공통 상위 폴더가 없으면 자리를 고르게 한다
+        let members = marks.with(&dirs(&["F:\\팀\\자료", "d:\\업무\\거래처\\가나"]));
+        assert_eq!(members, dirs(&["D:\\업무\\거래처\\가나", "E:\\캠페인\\봄", "F:\\팀\\자료"]));
+        assert_eq!(s.plan_new(&members, "x", None, &guarded(), none), Err(Problem::PickPlace));
+        assert_eq!(s.plan_new(&members, "x", Some("G:\\함께"), &guarded(), none).unwrap().members, members);
+        assert!(marks.unmark("E:\\캠페인\\봄\\"));
+        assert!(!marks.unmark("E:\\캠페인\\봄"));
+        marks.clear();
+        assert!(marks.is_empty());
+        // 너무 많이는 표시하지 않는다
+        for i in 0..MAX_MEMBERS {
+            assert_eq!(marks.mark(&format!("D:\\많이\\{i}"), &s), Ok(true));
+        }
+        assert_eq!(marks.mark("D:\\많이\\더", &s), Err(Problem::TooMany));
     }
 
     /// 저장하고 다시 읽으면 같다. 파일 번호·'='·빈칸이 든 경로도 그대로다
