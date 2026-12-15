@@ -1,4 +1,4 @@
-//! 도구 막대: 창 위쪽 한 줄. 뒤로·앞으로(·위로), 칸 나누기 단추, (새 폴더·)숨김 항목·자동 미리 보기, 검색.
+//! 도구 막대: 창 위쪽 한 줄. 뒤로·앞으로(·위로·새로 고침), 칸 나누기 단추, (새 폴더·)숨김 항목·자동 미리 보기, 검색.
 //! 보기 방식은 칸마다 경로 줄에 있다 (ui::geom의 view). 폴더 이름은 칸의 탭과 경로에 있어 여기에 두지 않는다.
 //! 자리 계산과 그리기를 Windows와 맥이 함께 쓴다. 누르면 무엇을 할지는 각 앱이 정한다
 
@@ -26,6 +26,8 @@ pub struct ToolbarSpec {
     pub right: f32,
     /// 위로 단추 (Windows)
     pub up: bool,
+    /// 새로 고침 단추 (Windows). 위로 바로 뒤, 같은 판에 놓인다
+    pub refresh: bool,
     /// 지금 칸에 새 폴더 만들기 (Windows). 숨김 항목 단추 앞, 같은 판에 놓인다
     pub new_folder: bool,
     /// 숨김 항목 보이기 켜고 끄기 (눈: 감으면 숨김, 뜨면 보임)
@@ -41,11 +43,12 @@ pub struct ToolbarSpec {
 
 /// 단추 자리. 폭이 0인 것은 없는 단추다 (그리지도 누르지도 않는다)
 pub struct ToolbarGeom {
-    /// 뒤로·앞으로(·위로)를 담는 판
+    /// 뒤로·앞으로(·위로·새로 고침)를 담는 판
     pub nav: R,
     pub back: R,
     pub fwd: R,
     pub up: R,
+    pub refresh: R,
     pub layout: R,
     /// 새 폴더·숨김 항목·자동 미리 보기를 담는 판
     pub tools: R,
@@ -57,7 +60,7 @@ pub struct ToolbarGeom {
 
 /// 단추를 모두 놓는 데 필요한 폭
 pub fn toolbar_need(s: &ToolbarSpec) -> f32 {
-    let nav = TOOL_W * if s.up { 3.0 } else { 2.0 };
+    let nav = TOOL_W * (2 + s.up as u8 + s.refresh as u8) as f32;
     let tools = TOOL_W * (s.new_folder as u8 + s.hidden as u8 + s.preview as u8) as f32;
     let search = if !s.search {
         0.0
@@ -76,11 +79,11 @@ pub fn search_field_parts(m: &ToolbarGeom) -> Option<(R, R, R)> {
     (r.w() > TOOL_W).then(|| (R::new(r.l + 4.0, r.t, r.l + 32.0, r.b), R::new(r.l + 32.0, r.t, r.r - 32.0, r.b), R::new(r.r - 30.0, r.t + 2.0, r.r - 2.0, r.b - 2.0)))
 }
 
-/// 좁아서 다 들어가지 않으면 미리 보기, 숨김 항목, 새 폴더, 검색, 위로 순으로 덜어 낸다 (모두 단축키나 메뉴로 된다).
+/// 좁아서 다 들어가지 않으면 미리 보기, 숨김 항목, 새 폴더, 새로 고침, 검색, 위로 순으로 덜어 낸다 (모두 단축키나 메뉴로 된다).
 /// 뒤로·앞으로와 칸 나누기는 늘 남는다. 입력 칸으로 열려 있는 검색도 덜어 내지 않는다 (치던 글자가 사라지지 않게)
 pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
     let mut s = *spec;
-    for drop in 0..5 {
+    for drop in 0..6 {
         if toolbar_need(&s) <= s.right - s.left {
             break;
         }
@@ -88,7 +91,8 @@ pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
             0 => s.preview = false,
             1 => s.hidden = false,
             2 => s.new_folder = false,
-            3 => s.search = s.search_w > 0.0,
+            3 => s.refresh = false,
+            4 => s.search = s.search_w > 0.0,
             _ => s.up = false,
         }
     }
@@ -96,7 +100,8 @@ pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
     let back = R::new(s.left, t, s.left + TOOL_W, b);
     let fwd = R::new(back.r, t, back.r + TOOL_W, b);
     let up = R::new(fwd.r, t, fwd.r + if s.up { TOOL_W } else { 0.0 }, b);
-    let nav = R::new(back.l, t, up.r, b);
+    let refresh = R::new(up.r, t, up.r + if s.refresh { TOOL_W } else { 0.0 }, b);
+    let nav = R::new(back.l, t, refresh.r, b);
     // 오른쪽 끝부터 왼쪽으로 놓는다
     let mut x = s.right;
     // 입력 칸은 다른 단추를 놓고 남는 자리만큼, 바라는 폭까지 늘어난다
@@ -119,7 +124,7 @@ pub fn toolbar_geom(spec: &ToolbarSpec) -> ToolbarGeom {
         x = tools.l - TOOL_GAP;
     }
     let layout = R::new(x - PICK_W, t, x, b);
-    ToolbarGeom { nav, back, fwd, up, layout, tools, new_folder, hidden, preview, search }
+    ToolbarGeom { nav, back, fwd, up, refresh, layout, tools, new_folder, hidden, preview, search }
 }
 
 /// 도구 막대에서 마우스가 올라간 곳 (앱의 Hit을 그리기 직전에 바꿔 넘긴다)
@@ -129,6 +134,7 @@ pub enum ToolbarHover {
     Back,
     Fwd,
     Up,
+    Refresh,
     Layout,
     NewFolder,
     Hidden,
@@ -187,10 +193,10 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
         }
     };
 
-    // 뒤로·앞으로(·위로): 같은 꺾쇠, 사이에 가는 선
+    // 뒤로·앞으로(·위로·새로 고침): 같은 판, 사이에 가는 선. 새로 고침은 언제나 쓸 수 있다 (읽는 중에도 돌지 않는다)
     g.fill_round(m.nav, TOOL_R, track);
     let rule = if t.high_contrast { t.border } else { alpha(t.text, 0.12) };
-    for (r, glyph, enabled, h) in [(m.back, G_CHEVRON_LEFT, s.can_back, ToolbarHover::Back), (m.fwd, G_CHEVRON, s.can_fwd, ToolbarHover::Fwd), (m.up, G_SORT_UP, s.can_up, ToolbarHover::Up)] {
+    for (r, glyph, enabled, h) in [(m.back, G_CHEVRON_LEFT, s.can_back, ToolbarHover::Back), (m.fwd, G_CHEVRON, s.can_fwd, ToolbarHover::Fwd), (m.up, G_SORT_UP, s.can_up, ToolbarHover::Up), (m.refresh, G_REFRESH, true, ToolbarHover::Refresh)] {
         if r.w() > 0.0 {
             let c = button(r, enabled, s.hover == h);
             g.glyph_font(glyph, r, Font::GlyphMid, c);
@@ -320,7 +326,7 @@ mod tests {
     use super::*;
 
     fn spec(left: f32, right: f32) -> ToolbarSpec {
-        ToolbarSpec { left, right, up: true, new_folder: false, hidden: true, preview: true, search: true, search_w: 0.0 }
+        ToolbarSpec { left, right, up: true, refresh: false, new_folder: false, hidden: true, preview: true, search: true, search_w: 0.0 }
     }
 
     /// Windows 도구 막대: 새 폴더는 숨김 항목 바로 앞, 같은 판 안에 있다. 좁아지면 숨김 항목 다음, 검색보다 먼저 빠진다
@@ -342,6 +348,30 @@ mod tests {
         for w in [400.0, 340.0, 300.0, 260.0, 220.0, 180.0] {
             let m = toolbar_geom(&win(100.0, 100.0 + w));
             let kept: Vec<R> = [m.back, m.fwd, m.up, m.layout, m.new_folder, m.hidden, m.search].into_iter().filter(|r| r.w() > 0.0).collect();
+            assert!(kept.windows(2).all(|p| p[0].r <= p[1].l), "w={w}");
+            assert!(kept.iter().all(|r| r.l >= 100.0 && r.r <= 100.0 + w), "w={w}");
+        }
+    }
+
+    /// Windows 도구 막대: 새로 고침은 위로 바로 뒤, 같은 판 안에 있다. 좁아지면 새 폴더 다음, 검색보다 먼저 빠진다
+    #[test]
+    fn refresh_sits_after_up_and_drops_after_new_folder() {
+        let win = |left: f32, right: f32| ToolbarSpec { refresh: true, new_folder: true, preview: false, ..spec(left, right) };
+        let m = toolbar_geom(&win(300.0, 1200.0));
+        let order = [m.back, m.fwd, m.up, m.refresh, m.layout, m.new_folder, m.hidden, m.search];
+        assert!(order.iter().all(|r| r.w() > 0.0));
+        assert!(order.windows(2).all(|w| w[0].r <= w[1].l), "buttons overlap");
+        assert_eq!((m.refresh.l, m.refresh.w(), m.nav.l, m.nav.r), (m.up.r, TOOL_W, m.back.l, m.refresh.r));
+        // 줄여 가며: 새 폴더가 빠진 다음 새로 고침이 빠지고, 검색과 위로는 남는다
+        let need = toolbar_need(&win(0.0, 0.0));
+        let m = toolbar_geom(&win(0.0, need - TOOL_W - 1.0));
+        assert!(m.new_folder.w() == 0.0 && m.refresh.w() > 0.0);
+        let m = toolbar_geom(&win(0.0, need - 2.0 * TOOL_W - TOOL_GAP - 1.0));
+        assert!(m.refresh.w() == 0.0 && m.search.w() > 0.0 && m.up.w() > 0.0);
+        assert_eq!(m.nav.r, m.up.r);
+        for w in [500.0, 400.0, 340.0, 300.0, 260.0, 220.0, 180.0] {
+            let m = toolbar_geom(&win(100.0, 100.0 + w));
+            let kept: Vec<R> = [m.back, m.fwd, m.up, m.refresh, m.layout, m.new_folder, m.hidden, m.search].into_iter().filter(|r| r.w() > 0.0).collect();
             assert!(kept.windows(2).all(|p| p[0].r <= p[1].l), "w={w}");
             assert!(kept.iter().all(|r| r.l >= 100.0 && r.r <= 100.0 + w), "w={w}");
         }

@@ -151,6 +151,8 @@ enum Hit {
     Back(usize),
     Fwd(usize),
     Up(usize),
+    /// 도구 막대의 새로 고침 (지금 칸)
+    Refresh(usize),
     Crumb(usize, usize),
     CrumbEmpty(usize),
     /// 도구 막대의 보기 방식 단추 (누르면 보기 메뉴. 지금 칸의 보기를 바꾼다)

@@ -130,6 +130,7 @@ impl App {
             Hit::Back(_) => ToolbarHover::Back,
             Hit::Fwd(_) => ToolbarHover::Fwd,
             Hit::Up(_) => ToolbarHover::Up,
+            Hit::Refresh(_) => ToolbarHover::Refresh,
             Hit::LayoutPick => ToolbarHover::Layout,
             Hit::NewFolderButton => ToolbarHover::NewFolder,
             Hit::HiddenButton => ToolbarHover::Hidden,
@@ -186,6 +187,14 @@ impl App {
             Hit::Back(_) => (self.toolbar().back, "뒤로".to_string()),
             Hit::Fwd(_) => (self.toolbar().fwd, "앞으로".to_string()),
             Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
+            // 새로 고침은 단축키도 함께 (keys.txt에서 바꾼 키를 따른다. 키를 지웠으면 이름만)
+            Hit::Refresh(_) => (
+                self.toolbar().refresh,
+                match self.keys.get(crate::keys::Action::Refresh) {
+                    Some(k) => format!("새로 고침  {}", k.label()),
+                    None => "새로 고침".to_string(),
+                },
+            ),
             Hit::Side(s) => return self.side_tip(s),
             Hit::SearchButton => (self.search_button(), "검색".to_string()),
             // 레일의 공간 아이콘: 이름. 패널이 열려 있는 지금 공간에는 붙이지 않는다 (이름이 패널 머리에 보인다)
