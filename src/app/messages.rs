@@ -928,6 +928,17 @@ impl App {
             self.start_context_menu(p, i, x, y);
             return true;
         }
+        // Link 구역 머리글: Link 폴더를 여는 메뉴 (#168). 찾지 못했거나 그 자리에 다른 것이 있는 구역은 메뉴가 없다
+        if let Hit::ZoneHead(p, zone) = self.hit(x, y) {
+            // 왼쪽 클릭과 같이 그 칸을 지금 칸으로 (연 뒤의 키가 다른 칸으로 가지 않게)
+            self.activate_pane(p);
+            let folder = self.panes[p].tab().zones.get((zone as usize).wrapping_sub(1)).filter(|z| z.openable()).map(|z| z.folder.clone());
+            if let Some(folder) = folder {
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::ZoneMenu { pane: p, folder, pt });
+            }
+            return true;
+        }
         let Some((pane, paths, dir)) = self.menu_target(x, y) else {
             // 연결이 끊긴 목록 위의 우클릭은 왜 메뉴가 없는지 알린다
             if let Hit::Row(p, _) | Hit::ListEmpty(p) | Hit::Pane(p) | Hit::Header(p, _) = self.hit(x, y)
