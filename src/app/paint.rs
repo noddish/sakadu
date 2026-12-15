@@ -309,6 +309,7 @@ impl App {
             Some((dp, Some(vi))) if dp == p => Some(vi),
             _ => None,
         };
+        let drop_zone = self.drop_zone.filter(|(dp, _)| *dp == p).map(|(_, z)| z);
         // 경로 오른쪽 책갈피: 폴더일 때만. 이 공간에 고정했거나 '모든 공간'(즐겨찾기)에 있으면 켜진다
         let starred = self.panes[p].tab().loc.dir().map(|d| {
             let d = util::normalize(d);
@@ -397,6 +398,7 @@ impl App {
             tab_drop: None,
             drop_on_pane,
             drop_row,
+            drop_zone,
             marquee,
             scroll_drag: thumb_drag,
             hint,

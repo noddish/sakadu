@@ -848,12 +848,13 @@ impl Tab {
         (0..self.view.len()).map(|vi| self.is_selected(vi)).collect()
     }
 
-    /// 끌어서 고르기: 끌기 전 선택(base)에 네모 상자 안 항목(inside)을 더한다
-    pub fn select_marquee(&mut self, base: &[bool], inside: impl Fn(usize) -> bool) {
+    /// 끌어서 고르기: 끌기 전 선택(base)에 네모 상자 안 항목(inside)을 더한다.
+    /// area: 네모를 시작한 곳 (0 = 이 폴더 자신, n = 공유 구역 n). 그 안의 항목만 새로 고른다 (#145: 범위 고르기와 같은 규칙.
+    /// 공유 파일이 이 폴더의 파일과 함께 골라져 지워지지 않게)
+    pub fn select_marquee(&mut self, base: &[bool], area: u8, inside: impl Fn(usize) -> bool) {
         for vi in 0..self.view.len() {
-            // 네모로 고르기는 공유 구역의 항목을 새로 고르지 않는다 (#145: 하나씩 고른다)
-            let own = self.entry_at(vi).is_some_and(|e| e.zone == 0);
-            let v = base.get(vi).copied().unwrap_or(false) || (own && inside(vi));
+            let here = self.entry_at(vi).is_some_and(|e| e.zone == area);
+            let v = base.get(vi).copied().unwrap_or(false) || (here && inside(vi));
             self.set_selected(vi, v);
         }
     }
@@ -1271,6 +1272,25 @@ mod tests {
         let labels: Vec<(String, usize)> = t.sections.iter().map(|s| (s.label.clone(), s.len)).collect();
         assert_eq!(labels.len(), 3, "{labels:?}");
         assert_eq!(labels[2], ("공유 · 봄".to_string(), 2));
+    }
+
+    /// 네모로 고르기(#145)는 시작한 곳의 구역 안만 고른다: 공유 구역에서 시작하면 공유 파일만, 폴더 쪽에서 시작하면 폴더의 파일만.
+    /// 끌기 전에 고른 것은 그대로 남는다
+    #[test]
+    fn marquee_selects_inside_the_area_it_started() {
+        use Kind::*;
+        let mut t = tab_with(&[("a.txt", File), ("b.txt", File)]);
+        t.zones = vec![zone("봄")];
+        t.set_zone(1, ZoneState::Ready, shared("C:\\봄", &[("c.txt", File), ("d.png", File)]), Sort::default(), false);
+        let picked = |t: &Tab| t.marked_paths().iter().map(|p| util::file_name(p).to_string()).collect::<Vec<_>>();
+        let none = vec![false; t.view.len()];
+        t.select_marquee(&none, 1, |_| true);
+        assert_eq!(picked(&t), ["c.txt", "d.png"], "a box started in the zone takes the shared files only");
+        t.select_marquee(&none, 0, |_| true);
+        assert_eq!(picked(&t), ["a.txt", "b.txt"], "a box started in the folder takes its own files only");
+        let base = t.selection_mask();
+        t.select_marquee(&base, 1, |vi| vi == 3);
+        assert_eq!(picked(&t), ["a.txt", "b.txt", "d.png"], "Ctrl keeps what was picked before");
     }
 
     /// Ctrl+화살표는 커서만 옮기고, Ctrl+Space가 커서 항목을 고르거나 풀어 여러 개를 모은다 (그 뒤 지우기·복사가 이 목록을 쓴다)

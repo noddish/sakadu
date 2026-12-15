@@ -5781,6 +5781,7 @@ impl App {
                 Some(DropAt::Row(q, vi)) if q == p => Some(vi),
                 _ => None,
             },
+            drop_zone: None,
             marquee: None,
             scroll_drag: false,
             hint: list_hint(tab),

@@ -400,6 +400,7 @@ impl App {
             }
             Drag::MarqueeArm { pane, x: x0, y: y0, additive } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
+                    self.marquee_area = self.marquee_area_at(pane, x0, y0);
                     let grid = self.grid(pane).map(|(_, g)| g);
                     let tab = self.panes[pane].tab_mut();
                     if !additive {
@@ -440,6 +441,16 @@ impl App {
         }
     }
 
+    /// 네모 고르기를 시작한 자리가 어느 구역인지 (#145): 공유 구역의 줄·머리글, 마지막 공유 구역 아래 빈 곳이면 그 구역 번호, 아니면 0
+    fn marquee_area_at(&self, p: usize, x: f32, y: f32) -> u8 {
+        match self.hit(x, y) {
+            Hit::Row(q, vi) if q == p => self.panes[p].tab().entry_at(vi).map_or(0, |e| e.zone),
+            Hit::ZoneHead(q, z) if q == p => z,
+            Hit::ListEmpty(q) if q == p => self.zone_below(p, y).map_or(0, |(z, _)| z),
+            _ => 0,
+        }
+    }
+
     /// 자세히 보기에서 이름 칸 밖(날짜·유형·크기)은 끌면 네모 상자로 고른다. 이름 칸은 파일 끌기
     pub(super) fn marquee_column(&self, p: usize, x: f32) -> bool {
         self.panes[p].view.has_columns() && self.list_rect(p).is_some_and(|l| x >= self.dcols(p, l).name.1)
@@ -460,7 +471,7 @@ impl App {
         let (cx, cy) = if grid.horiz { (x + tab.scroll, y) } else { (x, grid.unscrolled_y(y, tab.scroll)) };
         let (t, b) = (y0.min(cy), y0.max(cy));
         let (l, r) = (x0.min(cx), x0.max(cx));
-        tab.select_marquee(&self.marquee_base, |vi| {
+        tab.select_marquee(&self.marquee_base, self.marquee_area, |vi| {
             let it = grid.item(vi, 0.0);
             it.l < r && it.r > l && it.t < b && it.b > t
         });
