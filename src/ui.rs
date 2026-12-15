@@ -257,56 +257,118 @@ pub fn drag_column(start: [f32; 3], col: usize, prev: Option<usize>, d: f32) -> 
 pub struct PaneGeom {
     /// 칩 줄 (탭 칩, 새 탭, 오른쪽 항목 수·필터 칩)
     pub head: R,
+    /// 경로 줄 왼쪽의 이동 단추 (Chrome::nav). 폭 0이면 없다 (좁은 칸에서는 새로 고침, 위로 순서로 빠진다)
+    pub back: R,
+    pub fwd: R,
+    pub up: R,
+    pub refresh: R,
     /// 경로 글자 자리 (주소 입력 상자도 여기에 놓인다)
     pub crumb: R,
     /// 경로 조각을 그리는 곳 (오른쪽 끝 책갈피를 뺀 자리)
     pub crumbs: R,
-    /// 경로 오른쪽 끝: 즐겨찾기 책갈피
+    /// 경로 오른쪽 끝: 즐겨찾기 책갈피. 폭 0이면 없다 (아래쪽 줄이 있는 짜임에는 없다)
     pub star: R,
-    /// 책갈피 앞: 보기 방식 단추 (모양 그림과 작은 아래 화살표). 폭 0이면 없다
+    /// 보기 방식 단추 (모양 그림과 작은 아래 화살표): 아래쪽 줄 오른쪽, 없으면 경로 줄의 책갈피 앞. 폭 0이면 없다
     pub view: R,
-    /// 경로 바로 오른쪽: 경로 복사 단추 (Windows, PATH_COPY). 폭 0이면 없다
+    /// 경로 바로 오른쪽: 경로 복사 단추 (Chrome::copy). 폭 0이면 없다
     pub copy: R,
     pub header: R,
     pub list: R,
+    /// 칸 아래쪽 줄 (Chrome::foot): 개수·선택 크기와 보기 방식 단추. 없으면 높이 0 (칸 아래 끝)
+    pub foot: R,
+    /// 아래쪽 줄의 글자 자리 (보기 방식 단추 앞까지)
+    pub status: R,
+}
+
+/// 칸 짜임의 차이. Windows는 #181 짜임(경로 왼쪽 이동 단추, 아래쪽 줄)이고,
+/// 예전 맥 시제품(src/mac)은 그 전 짜임(경로 오른쪽 보기 단추·책갈피, 이동 단추는 도구 막대)을 그대로 쓴다
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Chrome {
+    /// 경로 바로 오른쪽 경로 복사 단추
+    pub copy: bool,
+    /// 경로 줄 왼쪽의 뒤로·앞으로·위로·새로 고침
+    pub nav: bool,
+    /// 칸 아래쪽 줄 (개수·선택 크기·보기 단추). 이때 경로 줄의 보기 단추·책갈피는 없다
+    pub foot: bool,
+}
+
+impl Chrome {
+    pub const WINDOWS: Chrome = Chrome { copy: true, nav: true, foot: true };
+    /// #181 전 짜임 (맥 시제품)
+    pub const LEGACY: Chrome = Chrome { copy: false, nav: false, foot: false };
+    /// 이 OS에서 쓰는 짜임
+    pub const PLATFORM: Chrome = if cfg!(windows) { Chrome::WINDOWS } else { Chrome::LEGACY };
 }
 
 /// 경로 줄에 경로 복사 단추를 둘지. Windows만 (맥 앱은 따로 간다)
-pub const PATH_COPY: bool = cfg!(windows);
+pub const PATH_COPY: bool = Chrome::PLATFORM.copy;
+/// 경로 줄 이동 단추 하나의 폭 (높이는 경로 줄 그대로: 누르는 자리 28 × 28)
+pub const NAV_W: f32 = 28.0;
+/// 칸 아래쪽 줄의 높이
+pub const FOOT_H: f32 = 24.0;
 
-/// 칸 안 자리. 경로 줄에는 경로 조각, (경로 복사 단추,) 보기 방식 단추, 책갈피가 있다 (뒤로·앞으로·칸 나누기는 도구 막대: ui::toolbar)
+/// 이 OS의 짜임으로 칸 안 자리 (geom_with)
 pub fn geom(r: R) -> PaneGeom {
+    geom_with(r, Chrome::PLATFORM)
+}
+
+/// 칸 안 자리. 위에서부터 칩 줄, 경로 줄, 열 머리, 목록, (아래쪽 줄).
+/// 경로 줄: (이동 단추,) 경로 조각, (경로 복사 단추,) (아래쪽 줄이 없으면 보기 방식 단추, 책갈피)
+pub fn geom_with(r: R, c: Chrome) -> PaneGeom {
     let head = R::new(r.l, r.t, r.r, r.t + HEAD_H);
     let path = R::new(r.l, head.b, r.r, head.b + PATH_H);
     let (t, b) = (path.t + SP_HAIR, path.b - SP_HAIR);
-    // 경로 글자는 목록의 아이콘과 같은 선(16)에서 시작한다: 조각 바탕은 줄 바탕과 같은 선(8), 글자는 그 안쪽 여백(CRUMB_PAD)만큼 뒤
-    let l = path.l + SP_L - CRUMB_PAD;
-    // 책갈피: 24×24 단추. 그림의 오른쪽 끝이 목록의 오른쪽 여백(16)과 맞는다
-    let mut star = R::new(path.r - SP_M - SP_XL, t, path.r - SP_M, b);
-    let mut view = R::new(star.l - SP_XS - VIEW_W, t, star.l - SP_XS, b);
+    let zero = |x: f32| R::new(x, t, x, b);
+    // 이동 단추: 줄 바탕과 같은 선(8)에서 붙여 놓는다
+    let nav = |i: f32| R::new(path.l + SP_S + i * NAV_W, path.t, path.l + SP_S + (i + 1.0) * NAV_W, path.b);
+    let none = R::new(path.l, path.t, path.l, path.b);
+    let (back, fwd) = if c.nav { (nav(0.0), nav(1.0)) } else { (none, none) };
+    let (mut up, mut refresh) = if c.nav { (nav(2.0), nav(3.0)) } else { (none, none) };
+    // 책갈피: 24×24 단추. 그림의 오른쪽 끝이 목록의 오른쪽 여백(16)과 맞는다. 아래쪽 줄이 있으면 경로 줄에는 보기 단추·책갈피가 없다
+    let end = path.r - SP_M;
+    let (mut star, mut view) = if c.foot {
+        (zero(end), zero(end))
+    } else {
+        let star = R::new(end - SP_XL, t, end, b);
+        (star, R::new(star.l - SP_XS - VIEW_W, t, star.l - SP_XS, b))
+    };
     // 경로 복사: 책갈피와 같은 24×24 단추를 경로 바로 오른쪽에
-    let mut copy = if PATH_COPY { R::new(view.l - SP_XS - SP_XL, t, view.l - SP_XS, b) } else { R::new(view.l, t, view.l, b) };
-    // 좁은 칸: 경로가 PATH_MIN_W보다 좁아지면 경로 복사, 보기 방식 단추, 그다음 책갈피를 뺀다
-    // (폭 0이면 그리지도 누르지도 않는다. 단축키로는 된다)
-    if copy.l - SP_XS - l < PATH_MIN_W {
-        copy = R::new(view.l, t, view.l, b);
+    let anchor = if c.foot { end + SP_XS } else { view.l };
+    let mut copy = if c.copy { R::new(anchor - SP_XS - SP_XL, t, anchor - SP_XS, b) } else { zero(anchor) };
+    // 경로 글자가 시작하는 곳: 이동 단추 뒤, 없으면 목록의 아이콘과 같은 선(16) (조각 바탕은 그보다 CRUMB_PAD 앞)
+    let crumb_l = |up: R, refresh: R| [refresh, up, fwd].into_iter().find(|b| b.w() > 0.0).map_or(path.l + SP_L - CRUMB_PAD, |b| b.r + SP_XS);
+    let crumb_r = |copy: R, view: R, star: R| [copy, view, star].into_iter().find(|r| r.w() > 0.0).map_or(star.l, |r| r.l) - SP_XS;
+    let narrow = |copy: R, view: R, star: R, up: R, refresh: R| crumb_r(copy, view, star) - crumb_l(up, refresh) < PATH_MIN_W;
+    // 좁은 칸: 경로가 PATH_MIN_W보다 좁아지면 경로 복사, (새로 고침, 위로,) (보기 방식 단추, 책갈피) 순서로 뺀다.
+    // 뒤로·앞으로는 늘 남는다. 폭 0이면 그리지도 누르지도 않는다 (단축키로는 된다)
+    if narrow(copy, view, star, up, refresh) {
+        copy = zero(copy.r);
     }
-    if view.l - SP_XS - l < PATH_MIN_W {
-        view = R::new(star.l, t, star.l, b);
-        copy = view;
+    if c.nav && narrow(copy, view, star, up, refresh) {
+        refresh = R::new(refresh.l, path.t, refresh.l, path.b);
     }
-    if star.l - SP_XS - l < PATH_MIN_W {
-        star = R::new(path.r - SP_M, t, path.r - SP_M, b);
-        view = R::new(star.l, t, star.l, b);
-        copy = view;
+    if c.nav && narrow(copy, view, star, up, refresh) {
+        up = R::new(up.l, path.t, up.l, path.b);
     }
-    let right = [copy, view, star].into_iter().find(|r| r.w() > 0.0).map_or(star.l, |r| r.l);
-    let crumb = R::new(l, t, (right - SP_XS).max(l), b);
+    if !c.foot && narrow(copy, view, star, up, refresh) {
+        view = zero(star.l);
+    }
+    if !c.foot && narrow(copy, view, star, up, refresh) {
+        star = zero(end);
+        view = zero(star.l);
+    }
+    let l = crumb_l(up, refresh);
+    let crumb = R::new(l, t, crumb_r(copy, view, star).max(l), b);
     let crumbs = crumb;
     let header = R::new(r.l, path.b, r.r, path.b + HEADER_H);
-    // 아래쪽은 둥근 모서리에 항목이 닿지 않게 조금 띄운다
-    let list = R::new(r.l, header.b, r.r, (r.b - SP_S).max(header.b));
-    PaneGeom { head, crumb, crumbs, star, view, copy, header, list }
+    let foot = if c.foot { R::new(r.l, (r.b - FOOT_H).max(header.b), r.r, r.b) } else { R::new(r.l, r.b, r.r, r.b) };
+    if c.foot {
+        view = R::new(foot.r - SP_M - VIEW_W, foot.t + SP_HAIR, foot.r - SP_M, foot.b - SP_HAIR);
+    }
+    let status = R::new(foot.l + SP_L, foot.t, (view.l - SP_S).max(foot.l + SP_L), foot.b);
+    // 목록 아래 8: 둥근 모서리(아래쪽 줄이 없을 때)나 아래쪽 줄에 항목이 닿지 않게 띄우고, 자세히 보기의 가로 스크롤 막대가 놓인다 (hbar)
+    let list = R::new(r.l, header.b, r.r, (foot.t - SP_S).max(header.b));
+    PaneGeom { head, back, fwd, up, refresh, crumb, crumbs, star, view, copy, header, list, foot, status }
 }
 
 /// 경로 줄의 보기 방식 단추 폭
@@ -1260,35 +1322,90 @@ mod tests {
         assert_eq!((lefts(w).1, lefts(w).2), (k0, s0));
     }
 
-    /// 모든 보기에서 칸 가운데를 누르면 그 항목이 잡히고, 보이는 범위에 들어 있다. 경로 줄은 경로와 책갈피가 겹치지 않는다
+    /// #181 전 짜임(맥 시제품, 경로 복사 단추가 있던 Windows): 경로 줄 오른쪽에 (경로 복사,) 보기 방식 단추, 책갈피.
+    /// 이동 단추와 아래쪽 줄은 없고 목록은 칸 아래 8 위까지
+    #[test]
+    fn legacy_path_row_keeps_view_and_bookmark() {
+        for c in [Chrome::LEGACY, Chrome { copy: true, ..Chrome::LEGACY }] {
+            let g = geom_with(R::new(0.0, 0.0, 700.0, 520.0), c);
+            assert!(g.star.w() > 0.0 && g.crumb.r <= g.star.l && g.star.r <= g.head.r);
+            // 보기 방식 단추는 경로와 책갈피 사이, 경로 줄 높이 안
+            assert!(g.view.w() == VIEW_W && g.crumb.r <= g.view.l && g.view.r <= g.star.l, "{:?} {:?} {:?}", g.crumb, g.view, g.star);
+            assert!(g.view.t >= g.head.b && g.view.b <= g.header.t);
+            // 경로 복사 단추: 경로 바로 오른쪽, 보기 방식 단추 앞
+            if c.copy {
+                assert!(g.copy.w() == SP_XL && g.crumb.r <= g.copy.l && g.copy.r <= g.view.l, "{:?} {:?} {:?}", g.crumb, g.copy, g.view);
+            } else {
+                assert_eq!(g.copy.w(), 0.0);
+            }
+            assert!([g.back, g.fwd, g.up, g.refresh].iter().all(|b| b.w() == 0.0));
+            assert_eq!((g.foot.h(), g.list.b), (0.0, 512.0));
+            // 경로 글자와 목록 아이콘이 같은 선에서 시작한다
+            assert_eq!(g.crumb.l + CRUMB_PAD, columns(g.list, [140.0, 130.0, 84.0]).name.0 + 4.0);
+            // 좁은 칸: (경로 복사,) 보기 방식 단추, 그다음 책갈피가 빠지고, 경로는 칸 밖으로 나가지 않는다
+            for w in [100.0, 150.0, 200.0, 240.0, 280.0, 330.0] {
+                let g = geom_with(R::new(0.0, 0.0, w, 400.0), c);
+                assert!(g.star.w() == 0.0 || g.crumb.r <= g.star.l, "w={w}");
+                assert!(g.view.w() == 0.0 || (g.crumb.r <= g.view.l && g.view.r <= g.star.l), "w={w}");
+                assert!(g.view.w() == 0.0 || g.star.w() > 0.0, "w={w}: the view button goes before the bookmark");
+                assert!(g.copy.w() == 0.0 || (g.crumb.r <= g.copy.l && g.copy.r <= g.view.l && g.view.w() > 0.0), "w={w}: path copy goes first");
+                assert!(g.crumb.l >= 0.0 && g.crumb.r <= w, "w={w}");
+                assert!(addr_rect(&g).r <= w, "w={w}");
+            }
+            assert!(geom_with(R::new(0.0, 0.0, 120.0, 400.0), c).star.w() == 0.0);
+            let g = geom_with(R::new(0.0, 0.0, 190.0, 400.0), c);
+            assert!(g.view.w() == 0.0 && g.star.w() > 0.0, "a narrow pane keeps the bookmark and drops the view button");
+        }
+    }
+
+    /// #181 짜임(Windows): 경로 줄 왼쪽에 뒤로·앞으로·위로·새로 고침, 오른쪽에 경로 복사. 보기 방식 단추는 아래쪽 줄 오른쪽,
+    /// 책갈피는 없다. 좁으면 경로 복사, 새로 고침, 위로 순서로 빠지고 뒤로·앞으로는 남는다
+    #[test]
+    fn windows_pane_has_nav_buttons_and_a_foot_row() {
+        let c = Chrome::WINDOWS;
+        let g = geom_with(R::new(0.0, 0.0, 700.0, 520.0), c);
+        let nav = [g.back, g.fwd, g.up, g.refresh];
+        // 이동 단추: 줄 바탕의 선(8)부터 붙어 있고, 경로 줄 높이 그대로(누르는 자리 28 × 28)
+        assert_eq!(g.back.l, SP_S);
+        for (i, b) in nav.iter().enumerate() {
+            assert!(b.w() == NAV_W && b.h() == PATH_H && b.t == g.head.b, "{i}: {b:?}");
+            if i > 0 {
+                assert_eq!(b.l, nav[i - 1].r);
+            }
+        }
+        assert!(g.crumb.l > g.refresh.r && g.crumb.r <= g.copy.l && g.copy.r <= g.head.r - SP_M);
+        assert_eq!(g.star.w(), 0.0);
+        // 아래쪽 줄: 칸 맨 아래 24, 보기 방식 단추는 그 오른쪽, 글자 자리는 그 앞. 목록은 아래쪽 줄 위 8까지 (가로 스크롤 막대 자리)
+        assert_eq!((g.foot.t, g.foot.b, g.foot.h()), (496.0, 520.0, FOOT_H));
+        assert!(g.view.w() == VIEW_W && g.view.t >= g.foot.t && g.view.b <= g.foot.b && g.view.r == g.foot.r - SP_M);
+        assert!(g.status.l == g.foot.l + SP_L && g.status.r <= g.view.l && g.status.t == g.foot.t);
+        assert_eq!(g.list.b, g.foot.t - SP_S);
+        if let Some((track, _)) = hbar(g.list, [140.0, 130.0, 84.0], true, 0.0).or_else(|| hbar(R::new(0.0, g.list.t, 300.0, g.list.b), [140.0, 130.0, 84.0], true, 0.0)) {
+            assert!(track.t >= g.list.b && track.b <= g.foot.t, "{track:?}");
+        }
+        // 좁은 칸: 빠지는 순서와 경로가 칸 밖으로 나가지 않는 것
+        let mut was = (true, true, true);
+        for w in (100..=700).rev().step_by(10).map(|w| w as f32) {
+            let g = geom_with(R::new(0.0, 0.0, w, 400.0), c);
+            let now = (g.copy.w() > 0.0, g.refresh.w() > 0.0, g.up.w() > 0.0);
+            assert!(g.back.w() == NAV_W && g.fwd.w() == NAV_W, "w={w}: back and forward always stay");
+            assert!(!now.0 || now.1, "w={w}: path copy goes before refresh");
+            assert!(!now.1 || now.2, "w={w}: refresh goes before up");
+            assert!((!now.0 || was.0) && (!now.1 || was.1) && (!now.2 || was.2), "w={w}: nothing comes back as the pane narrows");
+            was = now;
+            assert!(g.crumb.l >= g.fwd.r && g.crumb.r <= w && addr_rect(&g).r <= w, "w={w}");
+            assert!(g.view.w() == VIEW_W && g.view.r <= w, "w={w}: the view button stays in the foot row");
+        }
+        assert_eq!(was, (false, false, false), "a 100 wide pane keeps only back and forward");
+        // 칸이 아주 낮아도 아래쪽 줄이 머리와 겹치지 않고, 목록 높이는 0 아래로 내려가지 않는다
+        let g = geom_with(R::new(0.0, 0.0, 400.0, 110.0), c);
+        assert!(g.foot.t >= g.header.b && g.list.h() >= 0.0);
+    }
+
+    /// 모든 보기에서 칸 가운데를 누르면 그 항목이 잡히고, 보이는 범위에 들어 있다
     #[test]
     fn every_view_maps_items_and_clicks_consistently() {
-        let g = geom(R::new(0.0, 0.0, 700.0, 520.0));
-        assert!(g.star.w() > 0.0 && g.crumb.r <= g.star.l && g.star.r <= g.head.r);
-        // 보기 방식 단추는 경로와 책갈피 사이, 경로 줄 높이 안
-        assert!(g.view.w() == VIEW_W && g.crumb.r <= g.view.l && g.view.r <= g.star.l, "{:?} {:?} {:?}", g.crumb, g.view, g.star);
-        assert!(g.view.t >= g.head.b && g.view.b <= g.header.t);
-        // 경로 복사 단추(Windows): 경로 바로 오른쪽, 보기 방식 단추 앞
-        if PATH_COPY {
-            assert!(g.copy.w() == SP_XL && g.crumb.r <= g.copy.l && g.copy.r <= g.view.l, "{:?} {:?} {:?}", g.crumb, g.copy, g.view);
-        } else {
-            assert_eq!(g.copy.w(), 0.0);
-        }
-        // 경로 글자와 목록 아이콘이 같은 선에서 시작한다
-        assert_eq!(g.crumb.l + CRUMB_PAD, columns(g.list, [140.0, 130.0, 84.0]).name.0 + 4.0);
-        // 좁은 칸: 보기 방식 단추가 먼저, 그다음 책갈피가 빠지고, 경로는 칸 밖으로 나가지 않는다
-        for w in [100.0, 150.0, 200.0, 240.0, 280.0, 330.0] {
-            let g = geom(R::new(0.0, 0.0, w, 400.0));
-            assert!(g.star.w() == 0.0 || g.crumb.r <= g.star.l, "w={w}");
-            assert!(g.view.w() == 0.0 || (g.crumb.r <= g.view.l && g.view.r <= g.star.l), "w={w}");
-            assert!(g.view.w() == 0.0 || g.star.w() > 0.0, "w={w}: the view button goes before the bookmark");
-            assert!(g.copy.w() == 0.0 || (g.crumb.r <= g.copy.l && g.copy.r <= g.view.l && g.view.w() > 0.0), "w={w}: path copy goes first");
-            assert!(g.crumb.l >= 0.0 && g.crumb.r <= w, "w={w}");
-            assert!(addr_rect(&g).r <= w, "w={w}");
-        }
-        assert!(geom(R::new(0.0, 0.0, 120.0, 400.0)).star.w() == 0.0);
         let g = geom(R::new(0.0, 0.0, 190.0, 400.0));
-        assert!(g.view.w() == 0.0 && g.star.w() > 0.0, "a narrow pane keeps the bookmark and drops the view button");
         let cols = |w: f32| columns(R::new(0.0, 0.0, w, 400.0), [140.0, 130.0, 84.0]);
         assert!(cols(420.0).modified.is_some() && cols(420.0).size.is_none(), "date outlives size");
         assert!(cols(600.0).kind.is_some() && cols(600.0).size.is_some());
