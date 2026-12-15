@@ -904,6 +904,11 @@ impl App {
                 self.pending.push(Deferred::RailMenu { index, pt });
                 return true;
             }
+            Hit::Tab(pane, tab) => {
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::TabMenu { pane, tab, pt });
+                return true;
+            }
             Hit::RailAdd => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::WorkspaceMenu { pt });

@@ -35,13 +35,49 @@ impl App {
             return;
         }
         let was_active = pane.active == t;
-        let closed = pane.remove_tab(t);
-        // Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다
+        self.forget_tab(p, t);
+        if was_active {
+            self.after_tab_switch(p);
+        }
+        self.invalidate();
+    }
+
+    /// 탭 하나를 빼고, Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다 (다시 읽기는 부르는 쪽이)
+    fn forget_tab(&mut self, p: usize, t: usize) {
+        let closed = self.panes[p].remove_tab(t);
         self.closed_tabs.push((p, closed.loc, closed.back, closed.fwd));
         if self.closed_tabs.len() > CLOSED_TABS_KEEP {
             self.closed_tabs.remove(0);
         }
-        if was_active {
+    }
+
+    /// 탭 메뉴의 여러 탭 닫기 (#164): 누른 탭(t) 말고 모두, 그 오른쪽 모두, 또는 모두.
+    /// 모두 닫으면 칸을 비울 수 없으니 시작 화면 탭 하나를 남긴다. 닫은 탭은 하나씩 Ctrl+Shift+T로 다시 연다
+    pub(super) fn close_tabs(&mut self, p: usize, t: usize, set: CloseSet) {
+        let n = self.panes[p].tabs.len();
+        if t >= n {
+            return;
+        }
+        let before = self.panes[p].tab().id;
+        if set == CloseSet::All {
+            if n == 1 && self.panes[p].tabs[0].loc == Location::Start {
+                return;
+            }
+            let id = self.next_tab_id();
+            self.panes[p].tabs.push(Tab::new(id, Location::Start));
+        }
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for i in close_targets(set, t, n).into_iter().rev() {
+            self.forget_tab(p, i);
+        }
+        let pane = &mut self.panes[p];
+        pane.active = match set {
+            // 누른 탭이 남는다 (그 앞의 탭을 뺐으니 0번)
+            CloseSet::Others => 0,
+            CloseSet::Right => pane.active.min(t),
+            CloseSet::All => 0,
+        };
+        if self.panes[p].tab().id != before {
             self.after_tab_switch(p);
         }
         self.invalidate();
@@ -295,5 +331,175 @@ impl App {
             tab.rebuild_view(sort, self.show_hidden);
         }
         self.ensure_visible(p);
+    }
+}
+
+/// 탭 메뉴에서 한꺼번에 닫는 묶음 (#164)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CloseSet {
+    /// 누른 탭만 남긴다
+    Others,
+    /// 누른 탭의 오른쪽 모두
+    Right,
+    /// 모두 (시작 화면 탭 하나를 새로 남긴다)
+    All,
+}
+
+/// 탭이 n개인 칸에서 t번을 눌러 그 묶음을 닫을 때 닫는 탭 번호 (작은 것부터)
+pub(super) fn close_targets(set: CloseSet, t: usize, n: usize) -> Vec<usize> {
+    match set {
+        CloseSet::Others => (0..n).filter(|&i| i != t).collect(),
+        CloseSet::Right => (t + 1..n).collect(),
+        CloseSet::All => (0..n).collect(),
+    }
+}
+
+/// 탭 메뉴의 명령 번호 (#164)
+mod tab_cmd {
+    pub const CLOSE: u32 = 1;
+    pub const OTHERS: u32 = 2;
+    pub const RIGHT: u32 = 3;
+    pub const ALL: u32 = 4;
+    pub const REOPEN: u32 = 5;
+    pub const COPY_PATH: u32 = 6;
+}
+
+/// 탭 메뉴를 만들 때 보는 것
+pub(super) struct TabMenuState {
+    /// 칸의 탭 수
+    pub n: usize,
+    /// 누른 탭 번호
+    pub t: usize,
+    /// 칸에 시작 화면 탭 하나만 있다 (모두 닫아도 그대로)
+    pub only_start: bool,
+    /// 닫은 탭 기록이 있다
+    pub can_reopen: bool,
+    /// 누른 탭이 폴더를 보인다 (내 PC·시작 화면에는 경로가 없다)
+    pub has_dir: bool,
+    /// 바꿀 수 있는 단축키의 이름 (keys.txt에서 뺐으면 None)
+    pub close_key: Option<String>,
+    pub reopen_key: Option<String>,
+}
+
+/// 탭 메뉴의 줄 (번호, 글). 쓸 수 없는 줄은 뺀다 (메뉴에 흐린 줄이 없어서. 레일 메뉴와 같다).
+/// 고르는 글자: 닫기 C, 다른 탭 O, 오른쪽 R, 모두 L, 다시 열기 T, 경로 복사 A(탐색기의 "경로로 복사")
+pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
+    use tab_cmd::*;
+    let with_key = |label: &str, key: &Option<String>| match key {
+        Some(k) => format!("{label}\t{k}"),
+        None => label.to_string(),
+    };
+    let many = s.n > 1;
+    let close_lines = [
+        // 마지막 탭은 닫지 않는다 (Ctrl+W와 같다). 탭 여러 개 고르기(#159)가 들어오면 "고른 탭 닫기"는 이 줄 아래에 둔다
+        many.then(|| (CLOSE, with_key("닫기(&C)", &s.close_key))),
+        many.then(|| (OTHERS, "다른 탭 모두 닫기(&O)".to_string())),
+        (s.t + 1 < s.n).then(|| (RIGHT, "오른쪽 탭 닫기(&R)".to_string())),
+        (!s.only_start).then(|| (ALL, "모두 닫기(&L)".to_string())),
+    ];
+    let mut items: Vec<(u32, String)> = close_lines.into_iter().flatten().collect();
+    // 묶음 사이의 구분선 (첫 묶음이 비었으면 넣지 않는다)
+    let sep = |items: &mut Vec<(u32, String)>| {
+        if !items.is_empty() {
+            items.push((0, String::new()));
+        }
+    };
+    if s.can_reopen {
+        sep(&mut items);
+        items.push((REOPEN, with_key("닫은 탭 다시 열기(&T)", &s.reopen_key)));
+    }
+    if s.has_dir {
+        sep(&mut items);
+        items.push((COPY_PATH, "경로 복사(&A)".to_string()));
+    }
+    items
+}
+
+/// 탭의 오른쪽 버튼 메뉴 (#164). 누른 탭으로 바꾸지는 않는다 (브라우저와 같다)
+pub(super) fn show_tab_menu(hwnd: HWND, p: usize, t: usize, pt: POINT) {
+    use crate::keys::{Action, Combo};
+    let Some(state) = with_app(|a| {
+        let pane = a.panes.get(p)?;
+        let tab = pane.tabs.get(t)?;
+        Some(TabMenuState {
+            n: pane.tabs.len(),
+            t,
+            only_start: pane.tabs.len() == 1 && tab.loc == Location::Start,
+            can_reopen: !a.closed_tabs.is_empty(),
+            has_dir: tab.loc.dir().is_some(),
+            close_key: a.keys.get(Action::CloseTab).map(Combo::label),
+            reopen_key: a.keys.get(Action::ReopenTab).map(Combo::label),
+        })
+    })
+    .flatten() else {
+        return;
+    };
+    let items = tab_menu_items(&state);
+    if items.is_empty() {
+        return;
+    }
+    let pairs: Vec<(u32, &str)> = items.iter().map(|(id, l)| (*id, l.as_str())).collect();
+    let cmd = fav_ui::popup_menu(hwnd, pt, &pairs);
+    with_app(|a| {
+        // 메뉴가 떠 있는 동안 탭이 바뀌었으면(파일 작업 끝 등) 하지 않는다
+        if a.panes.get(p).is_none_or(|pane| pane.tabs.len() != state.n) {
+            return;
+        }
+        match cmd {
+            tab_cmd::CLOSE => a.close_tab(p, t),
+            tab_cmd::OTHERS => a.close_tabs(p, t, CloseSet::Others),
+            tab_cmd::RIGHT => a.close_tabs(p, t, CloseSet::Right),
+            tab_cmd::ALL => a.close_tabs(p, t, CloseSet::All),
+            tab_cmd::REOPEN => a.reopen_closed_tab(),
+            tab_cmd::COPY_PATH => a.copy_tab_path(p, t),
+            _ => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(n: usize, t: usize) -> TabMenuState {
+        TabMenuState { n, t, only_start: false, can_reopen: true, has_dir: true, close_key: Some("Ctrl+W".into()), reopen_key: Some("Ctrl+Shift+T".into()) }
+    }
+
+    fn ids(items: &[(u32, String)]) -> Vec<u32> {
+        items.iter().map(|l| l.0).collect()
+    }
+
+    #[test]
+    fn tab_menu_full() {
+        let items = tab_menu_items(&state(3, 1));
+        assert_eq!(ids(&items), vec![1, 2, 3, 4, 0, 5, 0, 6]);
+        assert_eq!(items[0].1, "닫기(&C)\tCtrl+W");
+        assert_eq!(items[5].1, "닫은 탭 다시 열기(&T)\tCtrl+Shift+T");
+    }
+
+    #[test]
+    fn tab_menu_drops_lines_it_cannot_do() {
+        // 마지막 탭: 오른쪽 탭이 없다
+        assert_eq!(ids(&tab_menu_items(&state(3, 2))), vec![1, 2, 4, 0, 5, 0, 6]);
+        // 탭 하나 (폴더): 모두 닫기만 (시작 화면으로)
+        assert_eq!(ids(&tab_menu_items(&state(1, 0))), vec![4, 0, 5, 0, 6]);
+        // 시작 화면 탭 하나, 닫은 탭 없음: 메뉴가 비어 띄우지 않는다
+        let s = TabMenuState { only_start: true, can_reopen: false, has_dir: false, ..state(1, 0) };
+        assert!(tab_menu_items(&s).is_empty());
+        // 시작 화면 탭 하나, 닫은 탭 있음: 구분선 없이 다시 열기만
+        let s = TabMenuState { only_start: true, has_dir: false, ..state(1, 0) };
+        assert_eq!(ids(&tab_menu_items(&s)), vec![5]);
+        // 단축키를 뺐으면 글자만
+        let s = TabMenuState { close_key: None, ..state(2, 0) };
+        assert_eq!(tab_menu_items(&s)[0].1, "닫기(&C)");
+    }
+
+    #[test]
+    fn close_targets_by_set() {
+        assert_eq!(close_targets(CloseSet::Others, 1, 4), vec![0, 2, 3]);
+        assert_eq!(close_targets(CloseSet::Right, 1, 4), vec![2, 3]);
+        assert_eq!(close_targets(CloseSet::Right, 3, 4), Vec::<usize>::new());
+        assert_eq!(close_targets(CloseSet::All, 0, 3), vec![0, 1, 2]);
+        assert_eq!(close_targets(CloseSet::Others, 0, 1), Vec::<usize>::new());
     }
 }

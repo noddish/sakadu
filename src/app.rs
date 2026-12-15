@@ -357,6 +357,8 @@ pub enum Deferred {
     PinMenu { index: usize, pt: POINT },
     /// 레일의 작업 공간 아이콘 메뉴 (바꾸기·이름·색·지우기)
     RailMenu { index: usize, pt: POINT },
+    /// 탭의 오른쪽 버튼 메뉴 (닫기 묶음, 닫은 탭 다시 열기, 경로 복사. #164)
+    TabMenu { pane: usize, tab: usize, pt: POINT },
     /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
     WsDropMenu { pt: POINT },
     /// 끌어 내보내기. 둘째 값: 공유 폴더의 파일이 있어 기본을 복사로 한다 (#145)
