@@ -402,6 +402,7 @@ mod tests {
                 assert!(wcag(t.faint, bg) >= 3.0, "dark={} faint on {name}: {:.2}", t.dark, wcag(t.faint, bg));
             }
             for (name, bg) in [("pane", t.pane), ("sunk", sunk)] {
+                assert!(apca(t.text, bg) >= 75.0, "dark={} text on {name}: Lc {:.0}", t.dark, apca(t.text, bg));
                 assert!(apca(t.dim, bg) >= 60.0, "dark={} dim on {name}: Lc {:.0}", t.dark, apca(t.dim, bg));
                 assert!(apca(t.faint, bg) >= 40.0, "dark={} faint on {name}: Lc {:.0}", t.dark, apca(t.faint, bg));
                 assert!(apca(t.text, bg) > apca(t.dim, bg) && apca(t.dim, bg) > apca(t.faint, bg), "dark={} order on {name}", t.dark);
