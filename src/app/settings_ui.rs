@@ -86,6 +86,9 @@ pub enum Ctl {
     SideNewTab,
     ReuseTab,
     TreeFollow,
+    /// 최근 위치 기록·보이기, 비우기 (#167)
+    StartRecent,
+    RecentClear,
     /// '모든 공간'에 늘 보일 곳 하나 (place_choices 번호)
     Place(u8),
     Hidden,
@@ -312,6 +315,21 @@ impl App {
                                 row("숨김 항목 보기", "숨김 파일과 폴더도 목록에 보여요", Widget::Toggle(self.show_hidden, Ctl::Hidden)),
                                 row("미리 보기 창", "고른 파일을 오른쪽에서 바로 봐요", Widget::Toggle(self.preview.is_some(), Ctl::Preview)),
                                 row("자동 미리 보기 카드", "그림·글 파일을 고르면 다른 칸 아래쪽에 작게 띄워요", Widget::Toggle(self.auto_card, Ctl::AutoCard)),
+                            ],
+                        },
+                        Card {
+                            header: "최근 위치".into(),
+                            rows: vec![
+                                row(
+                                    "최근 위치 보이기",
+                                    "다녀간 폴더를 시작 화면과 명령 메뉴(Ctrl+K)에 보여요 · 끄면 기록도 멈춰요",
+                                    Widget::Toggle(self.look.start_recent, Ctl::StartRecent),
+                                ),
+                                row(
+                                    "최근 위치 비우기",
+                                    if self.recent.is_empty() { "남은 최근 위치가 없어요".to_string() } else { format!("남은 최근 위치 {}곳을 지워요", self.recent.len()) },
+                                    Widget::Button("비우기".into(), Ctl::RecentClear, 0),
+                                ),
                             ],
                         },
                         Card {
@@ -753,6 +771,16 @@ impl App {
                 self.look.tree_follow = !self.look.tree_follow;
                 self.tree_followed = None;
                 self.tree_follow();
+                self.save_session();
+            }
+            Ctl::StartRecent => {
+                self.look.start_recent = !self.look.start_recent;
+                self.start_changed();
+                self.save_session();
+            }
+            Ctl::RecentClear => {
+                self.recent.clear();
+                self.start_changed();
                 self.save_session();
             }
             Ctl::Place(n) => {
