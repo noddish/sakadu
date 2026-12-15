@@ -60,7 +60,7 @@ impl App {
                 (Some((p, None)), self.panes[p].tab().zone_folder(z).map(String::from))
             }
             // 목록 아래 빈 곳: 마지막 구역이 공유 구역이면 그 아래는 그 구역으로 보인다 → 그 공유 폴더로
-            Hit::ListEmpty(p) => match self.zone_below(p, y) {
+            Hit::ListEmpty(p) => match self.zone_at(p, y) {
                 Some((z, folder)) => {
                     zone = Some((p, z));
                     (Some((p, None)), folder)

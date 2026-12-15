@@ -470,9 +470,6 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         if line_l < h.r {
             gfx.fill(R::new(line_l, mid - 0.5, h.r, mid + 0.5), t.border);
         }
-        if section.zone > 0 && s.drop_zone == Some(section.zone) {
-            accent_ring(gfx, &t, h);
-        }
     };
     for k in grid.visible_headers(dl, tab.scroll).filter(|&k| grid.has_header(k)) {
         head(gfx, k);
@@ -619,6 +616,24 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다)
     if let Some(y) = grid.pin_line(tab.scroll) {
         gfx.fill(R::new(dl.l + SP_S, y, dl.r - LIST_R_INSET, y + 1.0), t.border);
+    }
+    // 공유 구역(#145)에 끌어 놓는 중: 그 구역 머리글에 강조 테두리. 머리글이 스크롤로 가려졌으면 그 구역의 보이는 자리에
+    // (구역이 길면 머리글 없이 파일 줄만 보인다). 항목 바탕에 덮이지 않게 항목 뒤에 그린다
+    if let Some(k) = s.drop_zone.and_then(|z| sections.iter().position(|sec| sec.zone == z)) {
+        let view = grid.below_band(g.list);
+        let h = grid.header(k, tab.scroll);
+        let ring = if h.t >= view.t - 0.5 && h.b <= view.b + 0.5 {
+            h
+        } else {
+            let items = grid.items(k);
+            let bottom = if items.is_empty() { h.b } else { grid.item(items.end - 1, tab.scroll).b };
+            R::new(h.l, h.t.max(view.t), h.r, bottom.min(view.b))
+        };
+        if ring.h() > 2.0 {
+            gfx.unclip();
+            gfx.clip(view);
+            accent_ring(gfx, &t, ring);
+        }
     }
     gfx.unclip();
     gfx.clip(g.list);
@@ -1096,6 +1111,37 @@ mod tests {
         assert_eq!(draw(None), (false, false));
         assert_eq!(draw(Some(2)), (false, true));
         assert_eq!(draw(Some(1)), (true, false));
+    }
+
+    /// 구역이 길어 머리글이 스크롤로 가려졌으면, 그 구역에서 화면에 보이는 자리에 강조 테두리를 그린다 (아무것도 강조되지 않으면 어디에 놓는지 모른다)
+    #[test]
+    fn a_drop_on_a_long_zone_rings_what_is_seen_of_it() {
+        use crate::pane::{Zone, ZoneState};
+        let mut p = tabs(2);
+        p[0].zones.push(Zone { name: "봄".into(), folder: "C:\\봄".into(), state: ZoneState::Loading, collapsed: false, cut: 0 });
+        let entries = p[0].entries.clone();
+        p[0].set_entries(entries, Sort::default(), false);
+        let many: Vec<Entry> = (0..200)
+            .map(|i| {
+                let mut e = Entry::from_str(&format!("공유{i:03}.txt"), Kind::File);
+                e.target = Some(format!("C:\\봄\\공유{i:03}.txt").into());
+                e
+            })
+            .collect();
+        p[0].set_zone(1, ZoneState::Ready, many, Sort::default(), false);
+        p[0].scroll = 2000.0;
+        let r = R::new(0.0, 0.0, 800.0, 600.0);
+        let t = Theme::LIGHT;
+        let mut g = Rec::default();
+        let mut s = scene(&p, r, Vec::new());
+        s.drop_zone = Some(1);
+        paint_pane_list(&mut g, &mut Art::default(), &t, &s);
+        // 머리글은 (그려졌더라도) 목록 위로 벗어나 있다
+        let texts = g.texts.borrow();
+        if let Some(i) = texts.iter().position(|x| x == "공유 · 봄") {
+            assert!(g.text_rects.borrow()[i].b < 60.0, "the header is scrolled away");
+        }
+        assert!(g.strokes.borrow().iter().any(|q| q.h() > 300.0 && q.w() > 300.0), "the seen part of the zone is ringed: {:?}", g.strokes.borrow());
     }
 
     /// 칸이 여럿일 때 지금 칸에만 강조 색(공간 색)의 옅은 1px 테두리가 생긴다: 강조 색을 따르지만 강조 색보다 옅다.
