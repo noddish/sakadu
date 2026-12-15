@@ -1068,7 +1068,7 @@ impl App {
                 Side::PinEmpty => {
                     let how = "책갈피로 고정해 보세요".to_string();
                     let (l, w) = (r.l + ROW_PAD, r.r - SP_S);
-                    g.text("이 공간에 고정한 곳이 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
+                    g.text("이 Workspace에 고정한 폴더가 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
                     g.text(&how, R::new(l, r.t + SP_XS + 16.0, w, r.t + SP_XS + 32.0), Font::Small, t.faint);
                 }
                 // 두 묶음을 가르는 가는 선 (이름은 적지 않는다)

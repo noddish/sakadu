@@ -231,7 +231,7 @@ impl Workspaces {
     /// 이름은 title(지금 폴더 이름. 비면 "작업 공간 N", 겹치면 번호를 붙인다), 색은 아직 쓰지 않은 색
     pub fn add(&mut self, title: &str, default_color: &str) -> usize {
         let title = clean_name(title);
-        let base = if title.is_empty() { format!("작업 공간 {}", self.list.len() + 1) } else { title };
+        let base = if title.is_empty() { format!("Workspace {}", self.list.len() + 1) } else { title };
         let state = self.current().map_or_else(blank, |w| w.state.clone());
         let mut ws = Workspace::new(self.unique_name(&base, None), state);
         ws.color = self.next_color(default_color).to_string();
@@ -579,7 +579,7 @@ mod tests {
         assert_eq!((w.current, w.list[1].name.as_str(), w.list[1].color.as_str()), (Some(1), "일 2", COLORS[0]));
         assert_eq!(w.list[1].state, w.list[0].state);
         assert_eq!(w.add("  ", "system"), 2);
-        assert_eq!((w.list[2].name.as_str(), w.list[2].color.as_str()), ("작업 공간 3", COLORS[1]));
+        assert_eq!((w.list[2].name.as_str(), w.list[2].color.as_str()), ("Workspace 3", COLORS[1]));
         assert!(w.switch(0) && !w.switch(0) && !w.switch(9));
         assert_eq!(w.current, Some(0));
         let mut empty = Workspaces::default();

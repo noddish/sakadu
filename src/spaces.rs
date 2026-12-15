@@ -27,7 +27,7 @@ pub const MAX_MEMBERS: usize = 32;
 /// 공간 이름의 최대 글자 수
 pub const NAME_MAX: usize = 60;
 /// 새 공유 폴더 이름의 앞말
-pub const FOLDER_PREFIX: &str = "공유 - ";
+pub const FOLDER_PREFIX: &str = "Link - ";
 
 /// 공유 폴더의 파일 번호: (볼륨 일련번호, 파일 번호). 모르면(번호로 열 수 없는 디스크) None
 pub type FolderId = Option<(u32, u64)>;
@@ -75,15 +75,15 @@ impl Problem {
     pub fn text(&self) -> String {
         match self {
             Problem::TooFew => "폴더를 두 개 이상 골라 주세요".to_string(),
-            Problem::TooMany => format!("한 공유 공간에는 폴더를 {MAX_MEMBERS}개까지 묶을 수 있어요"),
+            Problem::TooMany => format!("한 Link에는 폴더를 {MAX_MEMBERS}개까지 연결할 수 있어요"),
             Problem::BadName(why) => why.clone(),
-            Problem::Nested(a, b) => format!("한 폴더가 다른 폴더 안에 있어서 함께 묶을 수 없어요: {} · {}", util::file_name(a), util::file_name(b)),
-            Problem::PickPlace => "공유 폴더를 만들 곳을 골라 주세요".to_string(),
-            Problem::PlaceInMember(m) => format!("묶을 폴더({}) 안이나 그 위에는 공유 폴더를 만들 수 없어요", util::file_name(m)),
+            Problem::Nested(a, b) => format!("한 폴더가 다른 폴더 안에 있어서 함께 연결할 수 없어요: {} · {}", util::file_name(a), util::file_name(b)),
+            Problem::PickPlace => "Link 폴더를 만들 곳을 골라 주세요".to_string(),
+            Problem::PlaceInMember(m) => format!("연결할 폴더({}) 안이나 그 위에는 Link 폴더를 만들 수 없어요", util::file_name(m)),
             Problem::Exists(p) => format!("같은 이름이 이미 있어요: {p}"),
-            Problem::OtherSpace(p) => format!("다른 공유 공간과 겹쳐서 쓸 수 없어요: {p}"),
-            Problem::AlreadyMember => "이미 이 공유 공간에 묶인 폴더예요".to_string(),
-            Problem::Full => format!("공유 공간은 {MAX_SPACES}개까지 만들 수 있어요"),
+            Problem::OtherSpace(p) => format!("다른 Link와 겹쳐서 쓸 수 없어요: {p}"),
+            Problem::AlreadyMember => "이미 이 Link에 연결된 폴더예요".to_string(),
+            Problem::Full => format!("Link는 {MAX_SPACES}개까지 만들 수 있어요"),
         }
     }
 }
@@ -140,10 +140,10 @@ pub fn clean_name(name: &str) -> Result<String, Problem> {
 
 /// 공유 폴더가 구성 폴더나 다른 공간과 겹치는 곳으로 옮겨져 그 구역을 열지 않을 때 머리글에 보일 말
 pub fn moved_into_text(to: &str) -> String {
-    format!("공유 폴더가 묶인 폴더나 다른 공유 공간 안으로 옮겨져 열지 않았어요: {to}")
+    format!("Link 폴더가 연결된 폴더나 다른 Link 안으로 옮겨져 열지 않았어요: {to}")
 }
 
-/// 새 공유 폴더의 이름 ("공유 - 이름")
+/// 새 공유 폴더의 이름 ("Link - 이름")
 pub fn folder_name(name: &str) -> String {
     format!("{FOLDER_PREFIX}{name}")
 }
@@ -624,13 +624,13 @@ mod tests {
         spaces.add(plan, Some((7, 42)))
     }
 
-    /// 공통 상위 폴더에 "공유 - 이름"을 만든다. 구성 폴더는 정규화되고 중복은 하나로 친다
+    /// 공통 상위 폴더에 "Link - 이름"을 만든다. 구성 폴더는 정규화되고 중복은 하나로 친다
     #[test]
     fn a_new_space_goes_in_the_common_parent() {
         let s = Spaces::default();
         let plan = s.plan_new(&dirs(&["D:\\업무\\캠페인\\봄", "d:\\업무\\거래처\\가나\\", "D:\\업무\\캠페인\\봄"]), "  봄  캠페인 ", None, &guarded(), none).unwrap();
         assert_eq!(plan.name, "봄 캠페인");
-        assert_eq!(plan.folder, "D:\\업무\\공유 - 봄 캠페인");
+        assert_eq!(plan.folder, "D:\\업무\\Link - 봄 캠페인");
         assert_eq!(plan.members, dirs(&["D:\\업무\\캠페인\\봄", "D:\\업무\\거래처\\가나"]));
         assert_eq!(common_parent(&dirs(&["\\\\nas\\팀\\a\\x", "\\\\NAS\\팀\\a\\y"])).as_deref(), Some("\\\\nas\\팀\\a"));
     }
@@ -645,10 +645,10 @@ mod tests {
         assert_eq!(ask(&["C:\\Users\\kim\\문서", "C:\\Users\\lee\\문서"]), Err(Problem::PickPlace), "above user folders");
         assert_eq!(ask(&["C:\\a\\x", "D:\\a\\y"]), Err(Problem::PickPlace), "different drives");
         // 한 사람의 사용자 폴더 안은 괜찮다
-        assert_eq!(ask(&["C:\\Users\\kim\\문서", "C:\\Users\\kim\\바탕 화면"]).unwrap().folder, "C:\\Users\\kim\\공유 - x");
+        assert_eq!(ask(&["C:\\Users\\kim\\문서", "C:\\Users\\kim\\바탕 화면"]).unwrap().folder, "C:\\Users\\kim\\Link - x");
         // 고른 자리를 넘기면 거기에 만든다
         let plan = s.plan_new(&dirs(&["C:\\a\\x", "D:\\a\\y"]), "x", Some("E:\\함께"), &guarded(), none).unwrap();
-        assert_eq!(plan.folder, "E:\\함께\\공유 - x");
+        assert_eq!(plan.folder, "E:\\함께\\Link - x");
     }
 
     /// 서로 위아래인 구성 폴더, 하나뿐인 구성 폴더, 쓸 수 없는 이름, 이미 있는 자리는 막는다
@@ -666,8 +666,8 @@ mod tests {
         assert_eq!(plan(&["D:\\업무\\a", "D:\\업무\\b"], "줄\n바꿈").unwrap().name, "줄 바꿈", "whitespace is folded into one space");
         assert!(matches!(plan(&["D:\\업무\\a", "D:\\업무\\b"], &"가".repeat(NAME_MAX + 1)), Err(Problem::BadName(_))));
         assert_eq!(plan(&["D:\\업무\\a", "D:\\업무\\b"], "끝에 점..").unwrap().name, "끝에 점");
-        let taken = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "x", None, &guarded(), |p| p == "D:\\업무\\공유 - x");
-        assert_eq!(taken, Err(Problem::Exists("D:\\업무\\공유 - x".into())));
+        let taken = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "x", None, &guarded(), |p| p == "D:\\업무\\Link - x");
+        assert_eq!(taken, Err(Problem::Exists("D:\\업무\\Link - x".into())));
         // 고른 자리가 구성 폴더 안이면 막는다
         let inside = s.plan_new(&dirs(&["D:\\업무\\a", "E:\\b"]), "x", Some("D:\\업무\\a\\속"), &guarded(), none);
         assert_eq!(inside, Err(Problem::PlaceInMember("D:\\업무\\a".into())));
@@ -678,7 +678,7 @@ mod tests {
     fn spaces_do_not_overlap() {
         let mut s = Spaces::default();
         made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "첫째");
-        let shared = "D:\\업무\\공유 - 첫째".to_string();
+        let shared = "D:\\업무\\Link - 첫째".to_string();
         let r = s.plan_new(&[shared.clone(), "D:\\업무\\c".into()], "둘째", None, &guarded(), none);
         assert!(matches!(r, Err(Problem::OtherSpace(_))), "a shared folder cannot be a member: {r:?}");
         let r = s.plan_new(&dirs(&["E:\\x", "F:\\y"]), "둘째", Some(&shared), &guarded(), none);
@@ -688,9 +688,9 @@ mod tests {
         s.add(ok, None);
         assert_eq!(s.of_member("d:\\업무\\A"), vec![0, 1]);
         assert_eq!(s.of_member("D:\\업무\\c"), vec![1]);
-        assert_eq!(s.of_folder("d:\\업무\\공유 - 첫째\\"), Some(0));
+        assert_eq!(s.of_folder("d:\\업무\\Link - 첫째\\"), Some(0));
         assert_eq!(s.add_member(0, &shared), Err(Problem::PlaceInMember(shared.clone())));
-        assert!(matches!(s.add_member(0, "D:\\업무\\공유 - 둘째"), Err(Problem::OtherSpace(_))));
+        assert!(matches!(s.add_member(0, "D:\\업무\\Link - 둘째"), Err(Problem::OtherSpace(_))));
         assert!(matches!(s.add_member(0, "D:\\업무\\a\\아래"), Err(Problem::Nested(..))));
         assert_eq!(s.add_member(0, "D:\\업무\\A"), Err(Problem::AlreadyMember));
         assert_eq!(s.add_member(0, "D:\\업무\\c"), Ok(true));
@@ -698,7 +698,7 @@ mod tests {
         assert!(!s.remove_member(0, "D:\\업무\\c"));
         // 더하기 전에 미리 보기: add_member와 같은 판단, 기록은 그대로
         assert_eq!(s.can_add(0, "D:\\업무\\A\\"), Err(Problem::AlreadyMember));
-        assert!(matches!(s.can_add(0, "D:\\업무\\공유 - 둘째"), Err(Problem::OtherSpace(_))));
+        assert!(matches!(s.can_add(0, "D:\\업무\\Link - 둘째"), Err(Problem::OtherSpace(_))));
         assert_eq!(s.can_add(0, "E:\\먼 곳"), Ok(()));
         assert_eq!(s.can_add(99, "E:\\먼 곳"), Ok(()), "a missing space has nothing to refuse");
         assert_eq!(s.of_member("E:\\먼 곳"), Vec::<usize>::new());
@@ -715,7 +715,7 @@ mod tests {
         assert_eq!(marks.mark("E:\\캠페인\\봄", &s), Ok(true), "another drive is fine");
         assert!(matches!(marks.mark("D:\\업무\\거래처", &s), Err(Problem::Nested(..))), "above a marked folder");
         assert!(matches!(marks.mark("E:\\캠페인\\봄\\사진", &s), Err(Problem::Nested(..))), "inside a marked folder");
-        assert!(matches!(marks.mark("D:\\업무\\공유 - 첫째", &s), Err(Problem::OtherSpace(_))), "a shared folder");
+        assert!(matches!(marks.mark("D:\\업무\\Link - 첫째", &s), Err(Problem::OtherSpace(_))), "a shared folder");
         assert_eq!(marks.mark("", &s), Ok(false));
         assert_eq!(marks.len(), 2);
         assert!(marks.contains("e:\\캠페인\\봄"));
@@ -764,7 +764,7 @@ mod tests {
     #[test]
     fn a_hand_edited_file_is_checked_again() {
         let text = format!(
-            "{HEADER}\nspace=폴더 없음\nmember=D:\\x\nspace=좋음\nfolder=D:\\업무\\공유 - 좋음\nid=zz:1\nmember=D:\\업무\\a\nmember=D:\\업무\\a\\아래\nmember=D:\\업무\\공유 - 좋음\\속\nmember=D:\\업무\\b\x07\nmember=D:\\업무\\b\nspace=겹침\nfolder=D:\\업무\\공유 - 좋음\\안\nmember=E:\\q\nspace=구성 폴더 자리\nfolder=D:\\업무\\a\nmember=F:\\q\n"
+            "{HEADER}\nspace=폴더 없음\nmember=D:\\x\nspace=좋음\nfolder=D:\\업무\\Link - 좋음\nid=zz:1\nmember=D:\\업무\\a\nmember=D:\\업무\\a\\아래\nmember=D:\\업무\\Link - 좋음\\속\nmember=D:\\업무\\b\x07\nmember=D:\\업무\\b\nspace=겹침\nfolder=D:\\업무\\Link - 좋음\\안\nmember=E:\\q\nspace=구성 폴더 자리\nfolder=D:\\업무\\a\nmember=F:\\q\n"
         );
         let s = Spaces::parse(&text).unwrap();
         assert_eq!(s.list().len(), 1, "{s:?}");
@@ -780,7 +780,7 @@ mod tests {
         made(&mut s, &["D:\\업무\\캠페인\\봄", "D:\\업무\\거래처\\가나"], "봄");
         assert!(s.moved("D:\\업무\\거래처", "D:\\업무\\협력사"));
         assert_eq!(s.list()[0].members, dirs(&["D:\\업무\\캠페인\\봄", "D:\\업무\\협력사\\가나"]));
-        assert!(s.moved("d:\\업무\\공유 - 봄", "D:\\업무\\봄 자료"));
+        assert!(s.moved("d:\\업무\\Link - 봄", "D:\\업무\\봄 자료"));
         assert_eq!(s.list()[0].folder, "D:\\업무\\봄 자료");
         assert!(!s.moved("D:\\업무\\캠페", "D:\\업무\\x"), "a sibling with a longer name is not the same folder");
         assert!(s.moved("D:\\업무", "E:\\옛 업무"));
@@ -813,24 +813,24 @@ mod tests {
         let mut s = Spaces::default();
         made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "첫째");
         made(&mut s, &["E:\\업무\\a", "E:\\업무\\b"], "둘째");
-        assert!(s.relocate(0, "D:\\보관\\공유 - 첫째"));
+        assert!(s.relocate(0, "D:\\보관\\Link - 첫째"));
         assert!(!s.relocate(0, "E:\\업무\\a\\속"), "inside another space's member");
         assert!(!s.relocate(0, "D:\\업무\\a\\속"), "inside its own member");
         // 구역이 따를지: 겹치면 None (기록은 그대로), 이미 그 자리면 Some(false), 새 자리면 Some(true)
         assert_eq!(s.follow_move(0, "E:\\업무\\a\\속"), None);
-        assert_eq!(s.follow_move(0, "D:\\업무\\b\\공유 - 첫째"), None);
-        assert_eq!(s.list()[0].folder, "D:\\보관\\공유 - 첫째");
-        assert_eq!(s.follow_move(0, "D:\\보관\\공유 - 첫째"), Some(false));
-        assert_eq!(s.follow_move(0, "D:\\다른 곳\\공유 - 첫째"), Some(true));
-        assert_eq!(s.follow_move(9, "D:\\또\\공유 - 첫째"), None);
+        assert_eq!(s.follow_move(0, "D:\\업무\\b\\Link - 첫째"), None);
+        assert_eq!(s.list()[0].folder, "D:\\보관\\Link - 첫째");
+        assert_eq!(s.follow_move(0, "D:\\보관\\Link - 첫째"), Some(false));
+        assert_eq!(s.follow_move(0, "D:\\다른 곳\\Link - 첫째"), Some(true));
+        assert_eq!(s.follow_move(9, "D:\\또\\Link - 첫째"), None);
         // 사카두 안에서 옮겨 겹치게 된 것은 기록은 따라가되 겹친다고 알린다 (구역을 열지 않게)
         assert!(!s.clashes(0) && !s.clashes(1));
-        assert!(s.moved("D:\\다른 곳\\공유 - 첫째", "D:\\업무\\a\\공유 - 첫째"));
+        assert!(s.moved("D:\\다른 곳\\Link - 첫째", "D:\\업무\\a\\Link - 첫째"));
         assert!(s.clashes(0), "inside its own member");
         assert!(!s.clashes(1));
-        assert!(s.moved("D:\\업무\\a\\공유 - 첫째", "E:\\업무\\b\\공유 - 첫째"));
+        assert!(s.moved("D:\\업무\\a\\Link - 첫째", "E:\\업무\\b\\Link - 첫째"));
         assert!(s.clashes(0), "inside another space's member");
-        assert!(s.moved("E:\\업무\\b\\공유 - 첫째", "D:\\보관\\공유 - 첫째"));
+        assert!(s.moved("E:\\업무\\b\\Link - 첫째", "D:\\보관\\Link - 첫째"));
         assert!(!s.clashes(0));
         assert!(!s.clashes(9));
         assert!(s.set_folder_id(0, Some((1, 2))));
@@ -840,11 +840,11 @@ mod tests {
     /// 다른 서버의 공유 폴더는 저절로 읽지 않는다 (같은 서버·이 PC의 드라이브는 읽는다)
     #[test]
     fn other_servers_are_not_read_by_themselves() {
-        assert!(auto_read("D:\\업무\\a", "D:\\업무\\공유 - x"));
-        assert!(auto_read("D:\\업무\\a", "Z:\\팀\\공유 - x"), "a drive the user mapped");
-        assert!(auto_read("\\\\NAS\\팀\\a", "\\\\nas\\다른 공유\\공유 - x"), "same server");
-        assert!(!auto_read("D:\\업무\\a", "\\\\nas\\팀\\공유 - x"));
-        assert!(!auto_read("\\\\nas\\팀\\a", "\\\\evil\\팀\\공유 - x"));
+        assert!(auto_read("D:\\업무\\a", "D:\\업무\\Link - x"));
+        assert!(auto_read("D:\\업무\\a", "Z:\\팀\\Link - x"), "a drive the user mapped");
+        assert!(auto_read("\\\\NAS\\팀\\a", "\\\\nas\\다른 공유\\Link - x"), "same server");
+        assert!(!auto_read("D:\\업무\\a", "\\\\nas\\팀\\Link - x"));
+        assert!(!auto_read("\\\\nas\\팀\\a", "\\\\evil\\팀\\Link - x"));
         assert!(!auto_read("\\\\nas\\팀\\a", "\\\\\\x"), "no server name");
     }
 

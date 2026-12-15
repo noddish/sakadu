@@ -299,13 +299,13 @@ impl CmdMenu {
 pub fn cmd_row_text(item: &CmdItem, multi: bool) -> (String, String, String) {
     match item {
         CmdItem::Tab { pane, title, path, .. } => (title.clone(), path.clone().unwrap_or_default(), if multi { format!("{}번 칸 탭", pane + 1) } else { "열린 탭".to_string() }),
-        CmdItem::Fav { name, path, .. } => (name.clone(), util::parent(path).unwrap_or_default(), "모든 공간".to_string()),
-        CmdItem::Pin { name, path, .. } => (name.clone(), util::parent(path).unwrap_or_default(), "이 공간에 고정".to_string()),
+        CmdItem::Fav { name, path, .. } => (name.clone(), util::parent(path).unwrap_or_default(), "Global".to_string()),
+        CmdItem::Pin { name, path, .. } => (name.clone(), util::parent(path).unwrap_or_default(), "이 Workspace에 고정".to_string()),
         CmdItem::Recent(path) => {
             let n = util::file_name(path);
             (if n.is_empty() { path.clone() } else { n.to_string() }, util::parent(path).unwrap_or_default(), "최근 위치".to_string())
         }
-        CmdItem::Workspace(_, name) => (name.clone(), String::new(), "작업 공간".to_string()),
+        CmdItem::Workspace(_, name) => (name.clone(), String::new(), "Workspace".to_string()),
         CmdItem::Command(a) => (crate::keys::name(*a).to_string(), String::new(), String::new()),
         CmdItem::GoPath(p) => (p.clone(), String::new(), "경로로 이동".to_string()),
         CmdItem::SearchDisk(q) => (format!("‘{q}’ 디스크에서 찾기"), String::new(), "검색".to_string()),

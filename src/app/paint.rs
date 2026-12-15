@@ -191,7 +191,7 @@ impl App {
             // 레일의 공간 아이콘: 이름. 패널이 열려 있는 지금 공간에는 붙이지 않는다 (이름이 패널 머리에 보인다)
             Hit::Rail(i) if Some(i) == self.workspaces.current && self.side_panel() == Some(Panel::Main) => return None,
             Hit::Rail(i) => (self.rail().spaces.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone()),
-            Hit::RailAdd => (self.rail().add, "새 작업 공간 (지금 화면으로)".to_string()),
+            Hit::RailAdd => (self.rail().add, "새 Workspace (지금 화면으로)".to_string()),
             // 드롭박스형의 접힌 단추: 지금 공간의 이름 (패널이 떠 있으면 머리에 보이니 붙이지 않는다)
             Hit::WsCompact if self.side_panel() == Some(Panel::Main) => return None,
             Hit::WsCompact => (self.drop_compact_rect()?, self.workspaces.current_name()?.to_string()),

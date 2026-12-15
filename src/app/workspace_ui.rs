@@ -153,7 +153,7 @@ impl App {
         let title = self.panes[self.active].tab().loc.title();
         let base = match self.panes[self.active].tab().loc {
             Location::Dir(_) => title,
-            _ => format!("작업 공간 {}", self.workspaces.list.len() + 1),
+            _ => format!("Workspace {}", self.workspaces.list.len() + 1),
         };
         let name = self.workspaces.unique_name(&workspaces::clean_name(&base), None);
         let mut ws = Workspace::new(name, self.screen_state());
@@ -456,8 +456,8 @@ pub(super) fn confirm_delete_workspace(hwnd: HWND, index: usize) -> bool {
     .flatten() else {
         return false;
     };
-    let after = next.map_or(String::new(), |n| format!("\n지우면 ‘{n}’ 작업 공간으로 바뀌어요."));
-    let text = format!("‘{name}’ 작업 공간을 지울까요?\n이 공간에 고정한 것도 함께 지워져요.{after}");
+    let after = next.map_or(String::new(), |n| format!("\n지우면 ‘{n}’ Workspace로 바뀌어요."));
+    let text = format!("‘{name}’ Workspace를 지울까요?\n이 Workspace에 고정한 것도 함께 지워져요.{after}");
     ask_yes(hwnd, &text)
 }
 

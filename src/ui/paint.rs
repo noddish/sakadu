@@ -1106,7 +1106,7 @@ mod tests {
                 let h = head(label);
                 g.strokes.borrow().iter().any(|q| q.t <= h.t && q.b >= h.t + 1.0 && q.h() < 40.0 && q.w() > 300.0)
             };
-            (ringed("공유 · 봄"), ringed("공유 · 가을"))
+            (ringed("Link · 봄"), ringed("Link · 가을"))
         };
         assert_eq!(draw(None), (false, false));
         assert_eq!(draw(Some(2)), (false, true));
@@ -1138,7 +1138,7 @@ mod tests {
         paint_pane_list(&mut g, &mut Art::default(), &t, &s);
         // 머리글은 (그려졌더라도) 목록 위로 벗어나 있다
         let texts = g.texts.borrow();
-        if let Some(i) = texts.iter().position(|x| x == "공유 · 봄") {
+        if let Some(i) = texts.iter().position(|x| x == "Link · 봄") {
             assert!(g.text_rects.borrow()[i].b < 60.0, "the header is scrolled away");
         }
         assert!(g.strokes.borrow().iter().any(|q| q.h() > 300.0 && q.w() > 300.0), "the seen part of the zone is ringed: {:?}", g.strokes.borrow());

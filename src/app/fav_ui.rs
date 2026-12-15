@@ -66,7 +66,7 @@ fn show_item_menu(hwnd: HWND, row: Row, current: Option<usize>, groups: &[(Strin
     sub.push(Entry::item(NEW_GROUP, "새 그룹을 만들어 넣기(&N)"));
     let mut entries = from_pairs(&[(1, "열기(&O)"), (2, if is_dir { "새 탭에서 열기(&B)" } else { "위치 열기 (새 탭)(&B)" }), (0, ""), (3, "이름 바꾸기(&M)"), (4, "위로 이동(&U)"), (5, "아래로 이동(&J)")]);
     entries.push(Entry::sub("그룹으로 이동(&G)", sub));
-    entries.extend(from_pairs(&[(9, "이 작업 공간에만 두기(&P)"), (0, ""), (6, "모든 공간에서 빼기(&D)")]));
+    entries.extend(from_pairs(&[(9, "이 Workspace에만 두기(&P)"), (0, ""), (6, "Global에서 빼기(&D)")]));
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
     with_app(|a| match cmd {
         1 | 2 => a.fav_open_row(row, cmd == 2),
@@ -125,7 +125,7 @@ pub(super) fn show_pin_menu(hwnd: HWND, index: usize, pt: POINT) {
     if index + 1 < count {
         items.push((4, "아래로 이동(&J)"));
     }
-    items.extend([(5, "모든 공간에 두기(&F)"), (0, ""), (6, "고정 풀기(&D)")]);
+    items.extend([(5, "Global에 두기(&F)"), (0, ""), (6, "고정 풀기(&D)")]);
     let cmd = popup_menu(hwnd, pt, &items);
     with_app(|a| match cmd {
         1 | 2 => a.pin_open(index, cmd == 2),
@@ -428,7 +428,7 @@ impl App {
             Some((path, name)) => self.add_favorite_path(&path, name),
             None => {
                 let p = self.active;
-                self.flash(p, "모든 공간에 넣을 폴더나 파일이 없어요");
+                self.flash(p, "Global에 넣을 폴더나 파일이 없어요");
             }
         }
     }
@@ -457,14 +457,14 @@ impl App {
         let is_dir = shell::is_dir(&path);
         let Some(ws) = self.workspaces.current_mut() else { return };
         if ws.pin_index(&path).is_some() {
-            return self.flash(p, "이미 이 공간에 고정돼 있어요");
+            return self.flash(p, "이미 이 Workspace에 고정돼 있어요");
         }
         let i = ws.pin(&path, is_dir);
         if let Some(name) = name {
             ws.pins[i].name = name;
         }
         self.pins_changed();
-        self.flash(p, "이 공간에 고정했어요");
+        self.flash(p, "이 Workspace에 고정했어요");
     }
 
     /// 파일 목록에서 끌어 사이드바의 고정 목록(또는 레일의 지금 공간 아이콘)에 놓은 항목들 (이미 있는 것은 건너뛴다)
@@ -480,10 +480,10 @@ impl App {
             }
         }
         if added == 0 {
-            return self.flash(p, "이미 이 공간에 고정돼 있어요");
+            return self.flash(p, "이미 이 Workspace에 고정돼 있어요");
         }
         self.pins_changed();
-        self.flash(p, format!("이 공간에 {added}개를 고정했어요"));
+        self.flash(p, format!("이 Workspace에 {added}개를 고정했어요"));
     }
 
     /// 고정한 줄의 표시 이름을 그 자리에서 고친다 (즐겨찾기 줄과 같다. 폴더·파일의 이름은 바뀌지 않는다)
@@ -584,7 +584,7 @@ impl App {
                     ws.pins.pop();
                 }
                 let p = self.active;
-                return self.flash(p, format!("작업 공간을 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
+                return self.flash(p, format!("Workspace를 저장하지 못해 옮기지 않았어요: {}", sakadu::errtext::io(&e)));
             }
         }
         self.favs.remove_item(group, index);
@@ -603,7 +603,7 @@ impl App {
             self.fav_flash = Some(row);
             set_timer(self.hwnd, super::TIMER_FAV_FLASH, 1500);
             let p = self.active;
-            self.flash(p, "이미 모든 공간에 있어요");
+            self.flash(p, "이미 Global에 있어요");
             return;
         }
         let target = if self.fav_focus {
@@ -639,7 +639,7 @@ impl App {
         }
         let p = self.active;
         let Some(row) = last else {
-            self.flash(p, "이미 모든 공간에 있어요");
+            self.flash(p, "이미 Global에 있어요");
             return;
         };
         if self.save_favs_or_restore(p, before, "넣지 않았어요") {
@@ -647,7 +647,7 @@ impl App {
             self.side_clamp_scroll();
             self.refresh_hover();
             self.layout_edits();
-            self.flash(p, format!("모든 공간에 {added}개를 넣었어요"));
+            self.flash(p, format!("Global에 {added}개를 넣었어요"));
         } else {
             self.fav_sel = self.fav_sel.min(self.favs.rows().len().saturating_sub(1));
             self.side_clamp_scroll();
@@ -661,21 +661,21 @@ impl App {
         let Some(dir) = self.panes[p].tab().loc.dir().map(util::normalize) else { return };
         if let Some(i) = self.workspaces.current().and_then(|w| w.pin_index(&dir)) {
             self.unpin(i);
-            return self.flash(p, "이 공간에서 고정을 풀었어요");
+            return self.flash(p, "이 Workspace에서 고정을 풀었어요");
         }
         let Some((group, index)) = self.favs.find(&dir) else {
             if let Some(ws) = self.workspaces.current_mut() {
                 ws.pin(&dir, true);
             }
             self.pins_changed();
-            return self.flash(p, "이 공간에 고정했어요 · 사이드바에서 우클릭하면 모든 공간에 둘 수 있어요");
+            return self.flash(p, "이 Workspace에 고정했어요 · 사이드바에서 우클릭하면 Global에 둘 수 있어요");
         };
         let before = self.favs.clone();
         self.favs.remove_item(group, index);
         // 저장하지 못했으면 책갈피 표시도 원래대로 두고 오류만 보인다 (성공 문구로 덮지 않게)
         if self.save_favs_or_restore(p, before, "바꾸지 않았어요") {
             self.fav_changed(None);
-            self.flash(p, "모든 공간에서 뺐어요");
+            self.flash(p, "Global에서 뺐어요");
         }
     }
 
@@ -685,7 +685,7 @@ impl App {
             Ok(()) => true,
             Err(e) => {
                 self.favs = before;
-                self.flash(p, format!("모든 공간 목록을 저장하지 못해 {not_done}: {}", sakadu::errtext::io(&e)));
+                self.flash(p, format!("Global 목록을 저장하지 못해 {not_done}: {}", sakadu::errtext::io(&e)));
                 false
             }
         }
@@ -694,7 +694,7 @@ impl App {
     fn save_favorites(&mut self) {
         if let Err(e) = favorites::save(&self.favs) {
             let p = self.active;
-            self.flash(p, format!("모든 공간 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.flash(p, format!("Global 목록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
     }
 

@@ -342,7 +342,7 @@ pub enum ZoneState {
 impl Zone {
     /// 머리글 이름
     pub fn title(&self) -> String {
-        format!("공유 · {}", self.name)
+        format!("Link · {}", self.name)
     }
 
     /// 머리글의 개수 자리에 대신 보일 말 (n: 그 구역의 항목 수). Ready면 개수, 접었으면 "접힘"을 붙인다
@@ -354,9 +354,9 @@ impl Zone {
             ZoneState::Ready if n == 0 => "비어 있어요 · 파일을 여기에 끌어 놓으세요".to_string(),
             ZoneState::Ready => n.to_string(),
             ZoneState::Ask => "다른 서버에 있어요 · 눌러서 열기".to_string(),
-            ZoneState::Missing => "공유 폴더를 찾을 수 없어요".to_string(),
+            ZoneState::Missing => "Link 폴더를 찾을 수 없어요".to_string(),
             ZoneState::Unreachable => "연결되지 않았어요".to_string(),
-            ZoneState::Replaced => "공유 폴더 자리에 다른 것이 있어 열지 않았어요".to_string(),
+            ZoneState::Replaced => "Link 폴더 자리에 다른 것이 있어 열지 않았어요".to_string(),
             ZoneState::Error(why) => why.clone(),
         }
     }
@@ -670,9 +670,9 @@ impl Tab {
             return None;
         }
         if cut {
-            return Some(format!("공유 파일 {shared}개도 함께 잘라낼까요?\n\n다른 곳에 붙여 넣으면 공유 폴더에서 빠져, 묶인 다른 폴더에서도 사라져요."));
+            return Some(format!("Link 파일 {shared}개도 함께 잘라낼까요?\n\n다른 곳에 붙여 넣으면 Link 폴더에서 빠져, 연결된 다른 폴더에서도 사라져요."));
         }
-        let mut text = format!("공유 파일 {shared}개도 함께 지울까요?\n\n공유 폴더에 있는 파일이라 묶인 다른 폴더에서도 사라져요.");
+        let mut text = format!("Link 파일 {shared}개도 함께 지울까요?\n\nLink 폴더에 있는 파일이라 연결된 다른 폴더에서도 사라져요.");
         let away = self.selected_iter().filter(|e| e.zone > 0).filter_map(|e| self.zones.get(e.zone as usize - 1)).any(|z| !local(&z.folder));
         if permanent || away {
             text.push_str("\n휴지통을 거치지 않고 바로 지워져요.");
@@ -1239,7 +1239,7 @@ mod tests {
         assert_eq!(t.shared_ask(false, false, local), None, "only shared items: deleting in the zone works like anywhere");
         t.toggle(0);
         let ask = t.shared_ask(false, false, local).unwrap();
-        assert!(ask.starts_with("공유 파일 1개도 함께 지울까요?") && !ask.contains("바로 지워져요"), "{ask}");
+        assert!(ask.starts_with("Link 파일 1개도 함께 지울까요?") && !ask.contains("바로 지워져요"), "{ask}");
         assert!(t.shared_ask(false, false, |_| false).unwrap().contains("바로 지워져요"), "no recycle bin on the share");
         assert!(t.shared_ask(false, true, local).unwrap().contains("바로 지워져요"), "Shift+Delete");
         assert!(t.shared_ask(true, false, local).unwrap().contains("잘라낼까요"));
@@ -1271,7 +1271,7 @@ mod tests {
         t.rebuild_view(by_type, false);
         let labels: Vec<(String, usize)> = t.sections.iter().map(|s| (s.label.clone(), s.len)).collect();
         assert_eq!(labels.len(), 3, "{labels:?}");
-        assert_eq!(labels[2], ("공유 · 봄".to_string(), 2));
+        assert_eq!(labels[2], ("Link · 봄".to_string(), 2));
     }
 
     /// 네모로 고르기(#145)는 시작한 곳의 구역 안만 고른다: 공유 구역에서 시작하면 공유 파일만, 폴더 쪽에서 시작하면 폴더의 파일만.

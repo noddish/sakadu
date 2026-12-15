@@ -35,7 +35,7 @@ const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 �
 const WS_VIEWS: [(WsView, &str); 2] = [(WsView::Rail, "아이콘 나열"), (WsView::Dropdown, "드롭박스")];
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 /// 사이드바에서 위에 둘 묶음 (session::Look::side_common_first)
-const SIDE_ORDERS: [(bool, &str); 2] = [(false, "고정한 곳 먼저"), (true, "모든 공간 먼저")];
+const SIDE_ORDERS: [(bool, &str); 2] = [(false, "Pinned 먼저"), (true, "Global 먼저")];
 
 /// 선택지 표(값, 이름)에서 값이 key인 자리. 없으면 or
 fn opt_index<K: PartialEq<Q>, Q: ?Sized>(table: &[(K, &str)], key: &Q, or: usize) -> usize {
@@ -73,7 +73,7 @@ const PAGES: [(Page, &str, u16); 7] = [
     (Page::General, "일반", G_GEAR),
     (Page::Look, "화면", G_COLOR),
     (Page::Search, "검색", G_SEARCH),
-    (Page::Spaces, "공유 공간", G_LINK),
+    (Page::Spaces, "Link", G_LINK),
     (Page::Keys, "단축키", G_KEYBOARD),
     (Page::Help, "도움말", G_HELP),
     (Page::About, "정보", G_INFO),
@@ -319,7 +319,7 @@ impl App {
                             rows: vec![
                                 row(
                                     "폴더를 새 탭에서 열기",
-                                    "고정한 곳과 모든 공간의 폴더를 새 탭으로 열어요 · Ctrl+클릭은 반대로",
+                                    "Pinned와 Global의 폴더를 새 탭으로 열어요 · Ctrl+클릭은 반대로",
                                     Widget::Toggle(self.look.side_new_tab, Ctl::SideNewTab),
                                 ),
                                 row(
@@ -331,7 +331,7 @@ impl App {
                             ],
                         },
                         Card {
-                            header: "모든 공간에 늘 보일 곳".into(),
+                            header: "Global에 늘 보일 곳".into(),
                             rows: self
                                 .place_choices()
                                 .into_iter()
@@ -378,17 +378,17 @@ impl App {
                             row("크기", "화면 전체를 크게 또는 작게", Widget::Seg(ZOOMS.iter().map(|z| format!("{z}%")).collect(), zoom, Ctl::Zoom)),
                             row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(opt_labels(&DATE_STYLES), dates, Ctl::Dates)),
                             row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(opt_labels(&WIDE_COLS), wide, Ctl::WideCols)),
-                            row("작업 공간 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위 단추를 눌러 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
+                            row("Workspace 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위 단추를 눌러 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
                             ],
                             // 레일의 자리는 아이콘 나열일 때만 고른다 (드롭박스형에는 레일이 없다)
                             if self.ws_view() == WsView::Rail {
-                                vec![row("작업 공간 아이콘", "작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(opt_labels(&RAIL_SIDES), rail, Ctl::Rail))]
+                                vec![row("Workspace 아이콘", "Workspace 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(opt_labels(&RAIL_SIDES), rail, Ctl::Rail))]
                             } else {
                                 Vec::new()
                             },
                             vec![row(
                                 "사이드바 순서",
-                                "이 공간에 고정한 곳과 모든 공간(내 PC·즐겨찾기) 가운데 어느 쪽을 위에 둘지 골라요",
+                                "Pinned(이 Workspace에만)와 Global(내 PC·즐겨찾기) 가운데 어느 쪽을 위에 둘지 골라요",
                                 Widget::Seg(opt_labels(&SIDE_ORDERS), side_order, Ctl::SideOrder),
                             )],
                         ]
@@ -425,7 +425,7 @@ impl App {
                 };
                 ("검색", vec![Card { header: "디스크 검색".into(), rows: vec![service] }, Card { header: "검색에 넣은 폴더 (공유폴더·USB)".into(), rows: folders }])
             }
-            Page::Spaces => ("공유 공간", self.space_cards(s)),
+            Page::Spaces => ("Link", self.space_cards(s)),
             Page::Keys => {
                 let capturing = |c: Ctl| s.capture == Some(c);
                 // 정한 키라도 Windows에 등록되지 않았으면(다른 프로그램이 먼저 씀) 동작하는 것처럼 보이지 않게 한다
@@ -480,19 +480,19 @@ impl App {
                                 tip("칸 이동", format!("Tab · Shift+Tab, 칸 나누기는 {}", layout_keys(&self.keys))),
                                 tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
-                                tip("작업 공간", "왼쪽 레일의 공간 아이콘 · 공간마다 화면(칸·탭·패널·미리 보기·검색어)과 고정한 곳, 색을 따로 기억해요 · +로 새 공간, 우클릭으로 이름·색 바꾸기".into()),
-                                tip("공유 공간", "폴더를 우클릭 → ‘공유 공간’ → ‘묶을 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 묶어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · 공유 폴더 하나의 파일이 묶인 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → 공유 공간에서 관리".into()),
+                                tip("Workspace", "왼쪽 아이콘 줄 · Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · +로 새 Workspace, 우클릭으로 이름·색 바꾸기".into()),
+                                tip("Link", "폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 이어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · Link 폴더 하나의 파일이 연결된 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → Link에서 관리".into()),
                                 tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
                                 tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
                                 tip("미리 보기 고정", format!("{}로 연 미리 보기의 핀 · 다른 파일을 골라도 그 파일을 계속 보고, 같은 드라이브 안에서 이름이 바뀌거나 옮겨져도 따라가요", k(Action::Preview))),
                             ],
                         },
                         Card {
-                            header: format!("고정한 곳과 모든 공간 ({})", k(Action::Favorites)),
+                            header: format!("Pinned와 Global ({})", k(Action::Favorites)),
                             rows: vec![
-                                tip("이 공간에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 경로 오른쪽 책갈피 · 파일을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
-                                tip("모든 공간", "어느 작업 공간에서나 보여요 · 고정한 줄을 우클릭해 ‘모든 공간에 두기’ · 파일을 사이드바에서 내 PC가 있는 쪽에 끌어 놓기".into()),
-                                tip("키보드", format!("{} · ↑↓로 고정한 곳, 내 PC, 모든 공간의 줄을 오가고 Enter로 열어요 · 고정한 곳은 F2로 이름을 바꾸고, Del로 풀고, Ctrl+↑↓로 순서 바꾸기", k(Action::Favorites))),
+                                tip("이 Workspace에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 경로 오른쪽 책갈피 · 파일을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
+                                tip("Global", "어느 Workspace에서나 보여요 · 고정한 줄을 우클릭해 ‘Global에 두기’ · 파일을 사이드바에서 내 PC가 있는 쪽에 끌어 놓기".into()),
+                                tip("키보드", format!("{} · ↑↓로 Pinned, 내 PC, Global의 줄을 오가고 Enter로 열어요 · Pinned는 F2로 이름을 바꾸고, Del로 풀고, Ctrl+↑↓로 순서 바꾸기", k(Action::Favorites))),
                                 tip("그룹", "그룹 줄을 누르거나 →·←로 펼치고 접어요 · 끌어서 순서를 바꾸거나 그룹에 넣기".into()),
                             ],
                         },
@@ -1511,19 +1511,19 @@ impl App {
                 .map(|(i, m)| row_status(util::file_name(m), "표시함", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0)))
                 .collect();
             rows.push(if marks.len() >= 2 {
-                row("공유 공간 만들기", format!("표시한 폴더 {}개를 한꺼번에 묶어요 · 멀리 있으면 공유 폴더를 둘 곳을 골라요", marks.len()), Widget::Button("만들기…".into(), Ctl::MarksMake, 0))
+                row("Link 만들기", format!("표시한 폴더 {}개를 한꺼번에 연결해요 · 멀리 있으면 Link 폴더를 둘 곳을 골라요", marks.len()), Widget::Button("만들기…".into(), Ctl::MarksMake, 0))
             } else {
-                row_body("폴더를 하나 더 표시해 주세요", "다른 폴더에서 우클릭 → ‘공유 공간’ → ‘묶을 폴더로 표시’", Widget::None)
+                row_body("폴더를 하나 더 표시해 주세요", "다른 폴더에서 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’", Widget::None)
             });
             rows.push(row("표시 모두 풀기", "표시만 없어져요 · 폴더는 그대로예요 · 표시는 사카두를 끄면 사라져요", Widget::Button("모두 풀기".into(), Ctl::MarksClear, 0)));
-            cards.push(Card { header: "묶을 준비".into(), rows });
+            cards.push(Card { header: "연결할 준비".into(), rows });
         }
         if self.spaces.is_empty() {
             cards.push(Card {
                 header: String::new(),
                 rows: vec![row_body(
-                    "공유 공간이 없어요",
-                    "폴더를 우클릭 → ‘공유 공간’에서 묶을 폴더를 표시하고, 다른 폴더에서 묶어 만들어요",
+                    "Link가 없어요",
+                    "폴더를 우클릭 → ‘Link’에서 연결할 폴더를 표시하고, 다른 폴더에서 이어 만들어요",
                     Widget::None,
                 )],
             });
@@ -1534,20 +1534,20 @@ impl App {
             let mut rows = vec![if gone {
                 row_status(util::file_name(&sp.folder), "찾을 수 없어요", format!("{} · 옮겨졌거나 지워졌어요 · 옮긴 곳을 고르면 다시 이어져요", sp.folder), Widget::Button("다시 고르기…".into(), Ctl::SpacePick(id), 0))
             } else {
-                row_status(util::file_name(&sp.folder), "공유 폴더", format!("{} · 파일은 모두 여기 한 곳에 있어요", sp.folder), Widget::Button("열기".into(), Ctl::SpaceOpen(id), 0))
+                row_status(util::file_name(&sp.folder), "Link 폴더", format!("{} · 파일은 모두 여기 한 곳에 있어요", sp.folder), Widget::Button("열기".into(), Ctl::SpaceOpen(id), 0))
             }];
             rows.push(row("이름", "구역 머리글에 보이는 이름 · 폴더 이름은 그대로예요", Widget::Button("이름 바꾸기".into(), Ctl::SpaceRename(id), 0)));
             for (m, member) in sp.members.iter().enumerate() {
-                rows.push(row_status(util::file_name(member), "묶인 폴더", format!("{member} · 이 폴더의 목록 아래에 공유 파일이 보여요"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
+                rows.push(row_status(util::file_name(member), "연결된 폴더", format!("{member} · 이 폴더의 목록 아래에 Link 파일이 보여요"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
             }
-            rows.push(row("폴더 더하기", "다른 폴더도 이 공간에 묶어요", Widget::Button("더하기…".into(), Ctl::SpaceAdd(id), 0)));
-            rows.push(row("공유 끝내기", "묶음만 풀어요 · 공유 폴더와 그 안의 파일은 그대로 남아요", Widget::Button("끝내기…".into(), Ctl::SpaceEnd(id), 0)));
-            cards.push(Card { header: format!("공유 · {}", sp.name), rows });
+            rows.push(row("폴더 더하기", "다른 폴더도 이 Link에 연결해요", Widget::Button("더하기…".into(), Ctl::SpaceAdd(id), 0)));
+            rows.push(row("Link 끊기", "연결만 끊어요 · Link 폴더와 그 안의 파일은 그대로 남아요", Widget::Button("끊기…".into(), Ctl::SpaceEnd(id), 0)));
+            cards.push(Card { header: format!("Link · {}", sp.name), rows });
         }
         if s.space_prev {
             cards.push(Card {
                 header: "기록".into(),
-                rows: vec![row("전 기록으로 되돌리기", "마지막으로 바꾸기 바로 전의 공유 공간 묶음으로 · 파일은 건드리지 않아요", Widget::Button("되돌리기…".into(), Ctl::SpacesUndo, 0))],
+                rows: vec![row("전 기록으로 되돌리기", "마지막으로 바꾸기 바로 전의 Link 연결로 · 파일은 건드리지 않아요", Widget::Button("되돌리기…".into(), Ctl::SpacesUndo, 0))],
             });
         }
         cards
@@ -1558,7 +1558,7 @@ impl App {
     pub(super) fn spaces_changed(&mut self, before: sakadu::spaces::Spaces, done: impl Into<String>) {
         if let Err(e) = self.spaces.save() {
             self.spaces = before;
-            self.settings_note(format!("공유 공간 기록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.settings_note(format!("Link 기록을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
         for p in 0..self.layout.count() {
@@ -1591,7 +1591,7 @@ impl App {
 /// 공간 k의 m번째 구성 폴더: 열기 / 빼기
 fn space_member_menu(hwnd: HWND, pt: POINT, k: usize, m: usize) {
     let Some(member) = with_app(|a| a.spaces.get(k).and_then(|s| s.members.get(m).cloned())).flatten() else { return };
-    match pick_menu(hwnd, pt, &[("새 탭에서 열기".into(), false), ("이 공간에서 빼기".into(), false)]) {
+    match pick_menu(hwnd, pt, &[("새 탭에서 열기".into(), false), ("이 Link에서 빼기".into(), false)]) {
         1 => with_app(|a| {
             a.close_settings();
             let p = a.active;
@@ -1599,11 +1599,11 @@ fn space_member_menu(hwnd: HWND, pt: POINT, k: usize, m: usize) {
         }),
         2 => with_app(|a| {
             if a.spaces.get(k).is_some_and(|s| s.members.len() <= 1) {
-                return a.settings_note("마지막 폴더는 뺄 수 없어요 · 묶음을 풀려면 ‘공유 끝내기’");
+                return a.settings_note("마지막 폴더는 뺄 수 없어요 · 연결을 끊으려면 ‘Link 끊기’");
             }
             let before = a.spaces.clone();
             if a.spaces.remove_member(k, &member) {
-                a.spaces_changed(before, format!("뺐어요: {member} · 공유 폴더의 파일은 그대로예요"));
+                a.spaces_changed(before, format!("뺐어요: {member} · Link 폴더의 파일은 그대로예요"));
             }
         }),
         _ => None,
@@ -1613,7 +1613,7 @@ fn space_member_menu(hwnd: HWND, pt: POINT, k: usize, m: usize) {
 /// 공간 k에 폴더를 더한다 (폴더 고르기 창)
 fn add_space_member(hwnd: HWND, k: usize) {
     let Some(start) = with_app(|a| a.spaces.get(k).map(|s| s.members.first().and_then(|m| util::parent(m)))).flatten() else { return };
-    let Some(dir) = crate::shell::pick_folder(hwnd, "공유 공간에 묶을 폴더 고르기", start.as_deref()) else { return };
+    let Some(dir) = crate::shell::pick_folder(hwnd, "Link에 연결할 폴더 고르기", start.as_deref()) else { return };
     with_app(|a| {
         let before = a.spaces.clone();
         match a.spaces.add_member(k, &dir) {
@@ -1628,7 +1628,7 @@ fn add_space_member(hwnd: HWND, k: usize) {
 fn end_space(hwnd: HWND, k: usize) {
     let Some(sp) = with_app(|a| a.spaces.get(k).cloned()).flatten() else { return };
     let text = format!(
-        "‘{}’ 공유를 끝낼까요?\n\n묶인 폴더들에서 공유 구역만 없어져요.\n공유 폴더와 그 안의 파일은 그대로 남아요:\n{}",
+        "‘{}’ Link를 끊을까요?\n\n연결된 폴더들에서 Link 구역만 없어져요.\nLink 폴더와 그 안의 파일은 그대로 남아요:\n{}",
         sp.name, sp.folder
     );
     if !ask_yes(hwnd, &text) {
@@ -1637,7 +1637,7 @@ fn end_space(hwnd: HWND, k: usize) {
     with_app(|a| {
         let before = a.spaces.clone();
         if a.spaces.get(k).is_some_and(|s| s.folder == sp.folder) && a.spaces.remove(k).is_some() {
-            a.spaces_changed(before, format!("‘{}’ 공유를 끝냈어요 · 파일은 {}에 그대로 있어요", sp.name, sp.folder));
+            a.spaces_changed(before, format!("‘{}’ Link를 끊었어요 · 파일은 {}에 그대로 있어요", sp.name, sp.folder));
         }
     });
 }
@@ -1646,7 +1646,7 @@ fn end_space(hwnd: HWND, k: usize) {
 fn repick_space_folder(hwnd: HWND, k: usize) {
     let Some(sp) = with_app(|a| a.spaces.get(k).cloned()).flatten() else { return };
     let start = util::parent(&sp.folder);
-    let Some(dir) = crate::shell::pick_folder(hwnd, "옮긴 공유 폴더 고르기", start.as_deref()) else { return };
+    let Some(dir) = crate::shell::pick_folder(hwnd, "옮긴 Link 폴더 고르기", start.as_deref()) else { return };
     let id = crate::undo::attrs_and_id(&dir).map(|(_, id)| id);
     with_app(|a| {
         let before = a.spaces.clone();
@@ -1654,7 +1654,7 @@ fn repick_space_folder(hwnd: HWND, k: usize) {
             a.spaces.set_folder_id(k, id);
             a.spaces_changed(before, format!("다시 이었어요: {dir}"));
         } else {
-            a.settings_note("그 폴더는 쓸 수 없어요 · 묶인 폴더나 다른 공유 공간과 겹쳐요");
+            a.settings_note("그 폴더는 쓸 수 없어요 · 연결된 폴더나 다른 Link와 겹쳐요");
         }
     });
 }
@@ -1662,7 +1662,7 @@ fn repick_space_folder(hwnd: HWND, k: usize) {
 /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌린다 (먼저 묻는다). 지금 기록은 다시 앞 기록이 되어, 한 번 더 누르면 돌아온다
 fn undo_spaces(hwnd: HWND) {
     let Some(prev) = sakadu::spaces::Spaces::load_prev() else { return };
-    if !ask_yes(hwnd, "공유 공간 묶음을 바로 전 기록으로 되돌릴까요?\n\n파일과 폴더는 건드리지 않아요. 한 번 더 되돌리면 지금으로 돌아와요.") {
+    if !ask_yes(hwnd, "Link 연결을 바로 전 기록으로 되돌릴까요?\n\n파일과 폴더는 건드리지 않아요. 한 번 더 되돌리면 지금으로 돌아와요.") {
         return;
     }
     with_app(|a| {
