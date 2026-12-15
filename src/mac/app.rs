@@ -4675,7 +4675,7 @@ impl App {
     fn toolbar(&self) -> ToolbarGeom {
         let a = self.content_area();
         let search_w = if self.find_shown() { find::FIELD_W } else { 0.0 };
-        toolbar_geom(&ToolbarSpec { left: a.l, right: a.r, up: false, new_folder: false, hidden: true, preview: true, search: true, search_w })
+        toolbar_geom(&ToolbarSpec { left: a.l, right: a.r, up: false, refresh: false, new_folder: false, hidden: true, preview: true, search: true, search_w })
     }
 
     /// 칸 p의 경로 줄에 있는 보기 방식 단추 (좁아서 없으면 폭 0)
