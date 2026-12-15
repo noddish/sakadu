@@ -162,7 +162,7 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
     } else if !multi && !t.high_contrast && !t.dark {
         soft_shadow(gfx, r, RADIUS, SHADOW_S.0, SHADOW_S.1, false);
     }
-    gfx.fill_round(r, RADIUS, if sunk { mix(t.pane, t.window, 0.5) } else { t.pane });
+    gfx.fill_round(r, RADIUS, if sunk { crate::palette::sunk(&t) } else { t.pane });
 
     // 칩 줄: 탭 칩. 지금 탭은 바탕이 있는 칩(지금 칸이면 옅은 강조 색 바탕에 강조 색 글자), 나머지는 글자만이고 올리면 옅은 바탕.
     // 오른쪽 자리(필터 칩·개수) 앞까지만 그린다 (좁은 칸에서 겹치면 누르기도 오른쪽 자리가 먼저)

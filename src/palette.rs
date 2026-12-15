@@ -10,6 +10,12 @@ pub const R_CTRL: f32 = 10.0;
 /// 키보드 포커스 테두리 두께
 pub const FOCUS_W: f32 = 1.25;
 
+/// 칸이 여럿일 때 지금 칸이 아닌 칸의 면: 칸 면에서 창 바탕 쪽으로 가라앉는다.
+/// 밝게는 바탕과 1.08:1 이상 떨어지게 덜 섞고(경계선이 없다), 어둡게는 반만 섞는다(1px 칸 테두리가 경계를 그린다)
+pub fn sunk(t: &Theme) -> Color {
+    mix(t.pane, t.window, if t.dark { 0.5 } else { 0.35 })
+}
+
 const fn hex(v: u32) -> Color {
     Color {
         r: ((v >> 16) & 0xFF) as f32 / 255.0,
@@ -65,13 +71,15 @@ impl Theme {
     pub const LIGHT: Theme = Theme {
         dark: false,
         high_contrast: false,
-        window: hex(0xF8F9FA),
+        // 흰 칸이 바탕 위에 떠 보이게 한 단계 진하게 (칸 대 창 1.13:1, #181. 어둡게는 1.11:1)
+        window: hex(0xEFF1F4),
         pane: hex(0xFFFFFF),
         strip: hex(0xF4F5F7),
         field: hex(0xF0F2F5),
         text: hex(0x1B1C1F),
-        dim: hex(0x5F636B),
-        faint: hex(0x6B7079),
+        // dim과 faint는 체감 대비로 10 이상 떨어뜨린다 (칸 위 Lc 86.4 / 75.8). faint는 진해진 창 바탕 위에서도 4.5:1 이상
+        dim: hex(0x50545C),
+        faint: hex(0x686D76),
         border: hex(0xDCDFE4),
         hover: hex(0xF0F1F3),
         sel: hex(0xD5E4FD),
@@ -392,15 +400,20 @@ mod tests {
     }
 
     /// 보조 글자(dim: 경로 앞부분, 열 머리글, 날짜·크기)는 칸·가라앉은 칸·고른 줄 바탕 위에서 4.5:1 이상이고 체감 대비도 60 이상이다.
-    /// 글자 세 단계(text > dim > faint)의 순서는 두 테마에서 같다 (#166)
+    /// faint(개수 등 12px 글자)도 칸·가라앉은 칸·창 바탕 위에서 4.5:1 이상이다 (#181).
+    /// 글자 세 단계(text > dim > faint)의 순서는 두 테마에서 같고, dim과 faint는 체감 대비로 10 이상 떨어진다 (#166, #181)
     #[test]
     fn secondary_text_is_readable_in_both_themes() {
         for t in [Theme::LIGHT, Theme::DARK] {
-            let sunk = mix(t.pane, t.window, 0.5);
+            let sunk = sunk(&t);
             for (name, bg) in [("pane", t.pane), ("sunk", sunk), ("sel_inactive", t.sel_inactive), ("hover", t.hover), ("window", t.window)] {
                 assert!(wcag(t.dim, bg) >= 4.5, "dark={} dim on {name}: {:.2}", t.dark, wcag(t.dim, bg));
                 assert!(wcag(t.faint, bg) >= 3.0, "dark={} faint on {name}: {:.2}", t.dark, wcag(t.faint, bg));
             }
+            for (name, bg) in [("pane", t.pane), ("sunk", sunk), ("window", t.window)] {
+                assert!(wcag(t.faint, bg) >= 4.5, "dark={} faint on {name}: {:.2}", t.dark, wcag(t.faint, bg));
+            }
+            assert!(apca(t.dim, t.pane).abs() - apca(t.faint, t.pane).abs() >= 10.0, "dark={} dim and faint are too close", t.dark);
             for (name, bg) in [("pane", t.pane), ("sunk", sunk)] {
                 assert!(apca(t.text, bg) >= 75.0, "dark={} text on {name}: Lc {:.0}", t.dark, apca(t.text, bg));
                 assert!(apca(t.dim, bg) >= 60.0, "dark={} dim on {name}: Lc {:.0}", t.dark, apca(t.dim, bg));
@@ -408,6 +421,18 @@ mod tests {
                 assert!(apca(t.text, bg) > apca(t.dim, bg) && apca(t.dim, bg) > apca(t.faint, bg), "dark={} order on {name}", t.dark);
             }
         }
+    }
+
+    /// 칸이 바탕 위에 떠 보인다: 칸 면은 창 바탕과 1.10:1 이상 (두 테마), 다른 칸의 가라앉은 면은 밝게에서 1.08:1 이상
+    /// (어둡게는 1px 칸 테두리가 경계를 그린다) (#181)
+    #[test]
+    fn panes_stand_out_from_the_window() {
+        for t in [Theme::LIGHT, Theme::DARK] {
+            assert!(wcag(t.pane, t.window) >= 1.10, "dark={} pane on window: {:.3}", t.dark, wcag(t.pane, t.window));
+        }
+        let t = Theme::LIGHT;
+        assert!(wcag(sunk(&t), t.window) >= 1.08, "sunk pane on window: {:.3}", wcag(sunk(&t), t.window));
+        assert!(wcag(t.pane, sunk(&t)) > 1.02, "the active pane still reads above the sunk ones");
     }
 
     struct Contrast;
