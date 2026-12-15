@@ -95,8 +95,9 @@ impl Theme {
         strip: hex(0x18191C),
         field: hex(0x2A2C31),
         text: hex(0xE7E8EB),
-        dim: hex(0xA0A3AB),
-        faint: hex(0x858891),
+        // 어두운 바탕의 회색 글자는 같은 WCAG 대비라도 밝은 테마보다 흐리게 읽혀서 체감 대비(APCA)로 맞췄다 (#166)
+        dim: hex(0xB8BBC2),
+        faint: hex(0x93969E),
         border: hex(0x2E3036),
         hover: hex(0x27292E),
         sel: hex(0x23406F),
@@ -378,6 +379,32 @@ mod tests {
                 let t = Theme::resolve(if dark { "dark" } else { "light" }, a.0, &Sys(dark));
                 assert!(apca(t.sel_text, t.sel) >= 75.0, "{} dark={dark}: sel Lc {}", a.0, apca(t.sel_text, t.sel));
                 assert!(apca(t.sel_text, t.sel_inactive) >= 75.0, "{} dark={dark}: sel_inactive Lc {}", a.0, apca(t.sel_text, t.sel_inactive));
+            }
+        }
+    }
+
+    /// WCAG 대비 (1~21)
+    fn wcag(a: Color, b: Color) -> f32 {
+        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let y = |c: Color| 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+        let (ya, yb) = (y(a), y(b));
+        (ya.max(yb) + 0.05) / (ya.min(yb) + 0.05)
+    }
+
+    /// 보조 글자(dim: 경로 앞부분, 열 머리글, 날짜·크기)는 칸·가라앉은 칸·고른 줄 바탕 위에서 4.5:1 이상이고 체감 대비도 60 이상이다.
+    /// 글자 세 단계(text > dim > faint)의 순서는 두 테마에서 같다 (#166)
+    #[test]
+    fn secondary_text_is_readable_in_both_themes() {
+        for t in [Theme::LIGHT, Theme::DARK] {
+            let sunk = mix(t.pane, t.window, 0.5);
+            for (name, bg) in [("pane", t.pane), ("sunk", sunk), ("sel_inactive", t.sel_inactive), ("hover", t.hover), ("window", t.window)] {
+                assert!(wcag(t.dim, bg) >= 4.5, "dark={} dim on {name}: {:.2}", t.dark, wcag(t.dim, bg));
+                assert!(wcag(t.faint, bg) >= 3.0, "dark={} faint on {name}: {:.2}", t.dark, wcag(t.faint, bg));
+            }
+            for (name, bg) in [("pane", t.pane), ("sunk", sunk)] {
+                assert!(apca(t.dim, bg) >= 60.0, "dark={} dim on {name}: Lc {:.0}", t.dark, apca(t.dim, bg));
+                assert!(apca(t.faint, bg) >= 40.0, "dark={} faint on {name}: Lc {:.0}", t.dark, apca(t.faint, bg));
+                assert!(apca(t.text, bg) > apca(t.dim, bg) && apca(t.dim, bg) > apca(t.faint, bg), "dark={} order on {name}", t.dark);
             }
         }
     }
