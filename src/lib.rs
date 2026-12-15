@@ -12,6 +12,7 @@ pub mod favorites;
 pub mod fileops;
 pub mod group;
 pub mod hangul;
+pub mod icons;
 pub mod index;
 pub mod keys;
 pub mod listing;

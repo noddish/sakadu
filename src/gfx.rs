@@ -151,6 +151,10 @@ pub struct Gfx {
     tabular: Option<IDWriteTypography>,
     /// 파일 이름 줄임 결과. 글꼴·배율·글자 그리기 방식이 바뀌면 비운다
     names: RefCell<sakadu::typo::NameCache>,
+    /// 사카두 아이콘(sakadu::icons)의 도형: 번호 → (칠하는 방법, 판 좌표의 도형). 팩토리 자원이라 렌더 타깃을 다시 만들어도 쓴다
+    vectors: RefCell<HashMap<u16, Vec<(sakadu::icons::Paint, ID2D1PathGeometry)>>>,
+    /// 아이콘 선: 둥근 끝, 둥근 이음
+    round: Option<ID2D1StrokeStyle>,
 }
 
 /// 글자 그리기 방식 (설정 → 화면 → 글자 표시)
@@ -255,6 +259,14 @@ impl Gfx {
                     .CreateCustomRenderingParams(p.GetGamma(), p.GetEnhancedContrast(), p.GetClearTypeLevel(), p.GetPixelGeometry(), DWRITE_RENDERING_MODE_GDI_CLASSIC)
                     .ok()
             });
+            let round_props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            };
+            let round = factory.CreateStrokeStyle(&round_props, None).ok();
             Ok(Gfx {
                 factory,
                 dwrite,
@@ -275,6 +287,8 @@ impl Gfx {
                 layer: RefCell::new(None),
                 tabular,
                 names: RefCell::new(sakadu::typo::NameCache::default()),
+                vectors: RefCell::new(HashMap::new()),
+                round,
             })
         }
     }
@@ -582,11 +596,10 @@ impl Gfx {
         self.glyph_font(code, r, if small { Font::GlyphSmall } else { Font::Glyph }, c);
     }
 
-    /// 크기를 직접 고른 아이콘 글리프 (Glyph·GlyphMid·GlyphSmall)
+    /// 크기를 직접 고른 아이콘 글리프 (Glyph·GlyphMid·GlyphSmall).
+    /// 사카두 아이콘 표(sakadu::icons)에 있는 번호는 도형으로 그리고, 없으면 아이콘 글꼴로 그린다
     pub fn glyph_font(&self, code: u16, r: R, f: Font, c: Color) {
-        use sakadu::ui::glyph::{G_BOOKMARK, G_BOOKMARK_FILL};
-        if code == G_BOOKMARK || code == G_BOOKMARK_FILL {
-            self.bookmark(r, f, code == G_BOOKMARK_FILL, c);
+        if self.vector_icon(code, r, glyph_size(f), c) {
             return;
         }
         // 아이콘 글꼴 밖의 번호(작업 공간 아이콘의 日·月·年)는 격자 위 획으로 직접 그린다
@@ -638,30 +651,90 @@ impl Gfx {
         true
     }
 
-    /// 책갈피: 세로로 긴 띠, 아래가 V로 파인 모양. Segoe 아이콘 글꼴에 없어서 도형으로 그린다 (r 가운데, 글리프와 같은 크기)
-    fn bookmark(&self, r: R, f: Font, filled: bool, c: Color) {
-        let size = glyph_size(f);
-        let (w, h) = (size * 0.56, size * 0.78);
-        let (cx, cy) = (r.cx(), r.cy());
-        let (l, t, rr, b) = (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0);
-        let pt = |x: f32, y: f32| windows_numerics::Vector2 { X: x, Y: y };
+    /// 사카두 아이콘을 r 가운데에 size × size로 그린다. 표에 없는 번호면 false.
+    /// 판(16 × 16)의 왼쪽 위를 픽셀 경계에 맞춰, 같은 아이콘이 자리마다 다르게 번지지 않게 한다. 선 굵기는 크기와 상관없이 STROKE
+    fn vector_icon(&self, code: u16, r: R, size: f32, c: Color) -> bool {
+        use sakadu::icons::{Paint, STROKE, VIEW};
+        let Some(icon) = sakadu::icons::icon(code) else { return false };
+        if self.rt.is_none() {
+            return true;
+        }
+        let mut cache = self.vectors.borrow_mut();
+        if !cache.contains_key(&code) {
+            let shapes: Vec<_> = icon.paths.iter().filter_map(|(paint, d)| Some((*paint, self.path_geometry(d)?))).collect();
+            cache.insert(code, shapes);
+        }
+        let Some(shapes) = cache.get(&code) else { return true };
+        let k = self.dpi / 96.0;
+        let snap = |v: f32| (v * k).round() / k;
+        let s = size / VIEW;
+        let (ox, oy) = (snap(r.cx() - size / 2.0), snap(r.cy() - size / 2.0));
+        let rt = self.rt();
+        let brush = self.brush(c);
         unsafe {
-            let Ok(geo) = self.factory.CreatePathGeometry() else { return };
-            let Ok(sink) = geo.Open() else { return };
-            sink.BeginFigure(pt(l, t), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLines(&[pt(rr, t), pt(rr, b), pt(cx, b - w * 0.42), pt(l, b)]);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            if sink.Close().is_err() {
-                return;
+            let mut old = windows_numerics::Matrix3x2::default();
+            rt.GetTransform(&mut old);
+            // 판 좌표 → 화면: s배 키우고 (ox, oy)로 옮긴 뒤 원래 변환(페이드의 이동)을 잇는다
+            let m = windows_numerics::Matrix3x2 {
+                M11: s * old.M11,
+                M12: s * old.M12,
+                M21: s * old.M21,
+                M22: s * old.M22,
+                M31: ox * old.M11 + oy * old.M21 + old.M31,
+                M32: ox * old.M12 + oy * old.M22 + old.M32,
+            };
+            rt.SetTransform(&m);
+            for (paint, geo) in shapes {
+                if *paint != Paint::Stroke {
+                    rt.FillGeometry(geo, brush, None);
+                }
+                if *paint != Paint::Fill {
+                    rt.DrawGeometry(geo, brush, STROKE / s, self.round.as_ref());
+                }
             }
-            // 모서리를 둥글게 이어 다른 아이콘의 선과 결을 맞춘다
-            let props = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
-            let style = self.factory.CreateStrokeStyle(&props, None).ok();
-            let brush = self.brush(c);
-            if filled {
-                self.rt().FillGeometry(&geo, brush, None);
+            rt.SetTransform(&old);
+        }
+        true
+    }
+
+    /// SVG 경로 글로 판 좌표의 도형을 만든다. 읽지 못하면 None (표의 시험이 막는다)
+    fn path_geometry(&self, d: &str) -> Option<ID2D1PathGeometry> {
+        use sakadu::icons::{Pt, Seg};
+        let segs = sakadu::icons::parse(d).ok()?;
+        let v = |p: Pt| windows_numerics::Vector2 { X: p.x, Y: p.y };
+        unsafe {
+            let geo = self.factory.CreatePathGeometry().ok()?;
+            let sink = geo.Open().ok()?;
+            // 열린 도형이 있는지와 그 시작점 (Z 뒤에 M 없이 이어지면 시작점에서 새로 연다: SVG 규칙)
+            let (mut open, mut start) = (false, Pt { x: 0.0, y: 0.0 });
+            for seg in segs {
+                if let Seg::Move(p) = seg {
+                    if open {
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    }
+                    sink.BeginFigure(v(p), D2D1_FIGURE_BEGIN_FILLED);
+                    (open, start) = (true, p);
+                    continue;
+                }
+                if !open && seg != Seg::Close {
+                    sink.BeginFigure(v(start), D2D1_FIGURE_BEGIN_FILLED);
+                    open = true;
+                }
+                match seg {
+                    Seg::Line(p) => sink.AddLine(v(p)),
+                    Seg::Cubic(a, b, p) => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v(a), point2: v(b), point3: v(p) }),
+                    Seg::Close if open => {
+                        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                    _ => {}
+                }
             }
-            self.rt().DrawGeometry(&geo, brush, size * 0.085, style.as_ref());
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+            sink.Close().ok()?;
+            Some(geo)
         }
     }
 
