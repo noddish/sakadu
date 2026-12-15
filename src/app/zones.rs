@@ -9,6 +9,17 @@ use sakadu::spaces;
 pub(super) const ZONE_WATCH: usize = 3;
 const _: () = assert!(shell::WATCH_SLOTS == 4 * (1 + ZONE_WATCH));
 
+/// Link 구역 머리글 메뉴의 줄 (#168): (id, 글)
+const ZONE_MENU: [(u32, &str); 2] = [(1, "Link 폴더 열기(&O)"), (2, "새 탭에서 열기(&B)")];
+
+/// Link 구역 머리글의 오른쪽 버튼 메뉴 (#168): 그 Link 폴더를 지금 탭이나 새 탭에서 연다
+pub(super) fn show_zone_menu(hwnd: HWND, pane: usize, folder: String, pt: POINT) {
+    let cmd = fav_ui::popup_menu(hwnd, pt, &ZONE_MENU);
+    if cmd == 1 || cmd == 2 {
+        with_app(|a| a.open_link_folder(pane, folder, cmd == 2));
+    }
+}
+
 /// 공유 폴더를 읽은 결과 (뒤 스레드 → 창)
 pub struct ZoneRead {
     tab: u64,
@@ -183,6 +194,12 @@ impl App {
             ZoneState::Loading | ZoneState::Replaced => {}
         }
         self.invalidate();
+    }
+
+    /// Link 폴더를 연다 (#168 구역 머리글 메뉴). 지금 탭이면 뒤로 가기로 돌아온다. 그사이 칸이 줄었으면 지금 칸에서
+    pub(super) fn open_link_folder(&mut self, pane: usize, folder: String, new_tab: bool) {
+        let p = if pane < self.layout.count() { pane } else { self.active };
+        self.open_loc(p, Location::Dir(folder), new_tab, true);
     }
 
     /// 칸 p의 지금 탭에서 감시할 공유 폴더 (읽은 구역만)

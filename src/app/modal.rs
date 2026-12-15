@@ -117,6 +117,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::PinMenu { index, pt } => with_menu(|| fav_ui::show_pin_menu(hwnd, index, pt)),
         Deferred::RailMenu { index, pt } => with_menu(|| ws_rail::show_rail_menu(hwnd, index, pt)),
         Deferred::WsDropMenu { pt } => with_menu(|| ws_drop::show_drop_menu(hwnd, pt)),
+        Deferred::ZoneMenu { pane, folder, pt } => with_menu(|| zones::show_zone_menu(hwnd, pane, folder, pt)),
         Deferred::PreviewSync => preview::sync_handler(),
         Deferred::Settings { ctl, index, pt } => settings_ui::run_deferred(hwnd, ctl, index, pt),
         Deferred::PalMenu { pt } => palette::show_pal_menu(hwnd, pt),

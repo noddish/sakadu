@@ -345,6 +345,11 @@ impl Zone {
         format!("Link · {}", self.name)
     }
 
+    /// 머리글 메뉴로 Link 폴더를 열어도 되는지 (#168). 찾지 못했거나 그 자리에 다른 것(연결·다른 폴더)이 있으면 열지 않는다
+    pub fn openable(&self) -> bool {
+        !matches!(self.state, ZoneState::Missing | ZoneState::Replaced)
+    }
+
     /// 머리글의 개수 자리에 대신 보일 말 (n: 그 구역의 항목 수). Ready면 개수, 접었으면 "접힘"을 붙인다
     pub fn status(&self, n: usize) -> String {
         match &self.state {
@@ -1123,6 +1128,20 @@ mod tests {
 
     fn zone(name: &str) -> Zone {
         Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false, cut: 0 }
+    }
+
+    #[test]
+    fn zone_head_menu_opens_only_the_real_link_folder() {
+        let mut z = zone("봄");
+        for state in [ZoneState::Loading, ZoneState::Ready, ZoneState::Ask, ZoneState::Unreachable, ZoneState::Error("거부".into())] {
+            z.state = state.clone();
+            assert!(z.openable(), "{state:?}");
+        }
+        // 찾지 못한 폴더, 그 자리에 다른 것(연결·다른 폴더)이 있는 폴더는 열지 않는다
+        for state in [ZoneState::Missing, ZoneState::Replaced] {
+            z.state = state.clone();
+            assert!(!z.openable(), "{state:?}");
+        }
     }
 
     fn shared(folder: &str, names: &[(&str, Kind)]) -> Vec<Entry> {

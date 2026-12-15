@@ -359,6 +359,8 @@ pub enum Deferred {
     RailMenu { index: usize, pt: POINT },
     /// 드롭박스형의 작업 공간 메뉴 (pt: 화면 좌표의 메뉴 왼쪽 위)
     WsDropMenu { pt: POINT },
+    /// Link 구역 머리글의 메뉴 (#168). folder: 그 구역의 Link 폴더 (메뉴가 떠 있는 사이 구역이 바뀌어도 이 폴더를 연다)
+    ZoneMenu { pane: usize, folder: String, pt: POINT },
     /// 끌어 내보내기. 둘째 값: 공유 폴더의 파일이 있어 기본을 복사로 한다 (#145)
     DragOut(Vec<String>, bool),
     /// pane: 복사·잘라내기 결과를 알릴 칸
