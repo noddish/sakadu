@@ -383,6 +383,23 @@ impl App {
         self.refresh_settings();
     }
 
+    /// 칸 p의 목록 빈 곳(높이 y)에 놓을 때: 마지막 구역이 공유 구역이고 y가 그 머리글보다 아래면 그 공유 폴더.
+    /// 구역은 목록 맨 뒤에 있어, 그 아래 빈 곳은 화면에서 그 구역으로 보인다 (비어 있는 구역은 머리글 한 줄뿐이라 맞히기 어렵다)
+    pub(super) fn zone_below(&self, p: usize, y: f32) -> Option<String> {
+        let r = self.pane_rect(p)?;
+        let g = geom(r);
+        let pane = &self.panes[p];
+        let tab = pane.tab();
+        let sections = tab.shown_sections();
+        let k = sections.len().checked_sub(1)?;
+        let zone = sections[k].zone;
+        if zone == 0 {
+            return None;
+        }
+        let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
+        (y >= grid.header(k, tab.scroll).t).then(|| tab.zone_folder(zone).map(String::from)).flatten()
+    }
+
     /// 칸 p에서 그 구역 머리글의 이름 자리 (이름 상자를 놓는다). 화면 밖이면 None
     pub(super) fn zone_name_rect(&self, p: usize, zone: u8) -> Option<R> {
         let r = self.pane_rect(p)?;
