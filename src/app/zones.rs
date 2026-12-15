@@ -392,22 +392,24 @@ impl App {
         self.refresh_settings();
     }
 
-    /// 칸 p의 목록 빈 곳(높이 y)에 놓을 때: 마지막 구역이 공유 구역이고 y가 그 머리글보다 아래면 Some((구역 번호, 그 공유 폴더)).
-    /// 구역은 목록 맨 뒤에 있어, 그 아래 빈 곳은 화면에서 그 구역으로 보인다 (비어 있는 구역은 머리글 한 줄뿐이라 맞히기 어렵다).
-    /// 그 구역을 읽지 못한 때(사라짐·다른 서버·읽는 중)는 폴더가 None: 지금 폴더로 대신 놓지 않는다. 구역 아래가 아니면 None
-    pub(super) fn zone_below(&self, p: usize, y: f32) -> Option<(u8, Option<String>)> {
+    /// 칸 p의 목록 빈 곳(높이 y)이 어느 공유 구역의 자리인지: 그 높이가 속한 묶음(머리글부터 다음 묶음 앞까지)이 공유 구역이면
+    /// Some((구역 번호, 그 공유 폴더)). 마지막 구역 아래 빈 곳도 그 구역이다 (비어 있는 구역은 머리글 한 줄뿐이라 맞히기 어렵다),
+    /// 아이콘 보기의 줄 끝 빈 칸도 그 줄의 구역이다. 그 구역을 읽지 못한 때(사라짐·다른 서버·읽는 중)는 폴더가 None:
+    /// 지금 폴더로 대신 놓지 않는다. 이 폴더 자신의 자리면 None
+    pub(super) fn zone_at(&self, p: usize, y: f32) -> Option<(u8, Option<String>)> {
         let r = self.pane_rect(p)?;
         let g = geom(r);
         let pane = &self.panes[p];
         let tab = pane.tab();
         let sections = tab.shown_sections();
-        let k = sections.len().checked_sub(1)?;
-        let zone = sections[k].zone;
-        if zone == 0 {
+        let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
+        // 따라오는 고정 묶음(맨 위 고정) 위는 이 폴더의 자리다 (그 아래로 지나가는 구역 줄은 가려져 있다)
+        if y < grid.below_band(g.list).t {
             return None;
         }
-        let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
-        (y >= grid.header(k, tab.scroll).t).then(|| (zone, tab.zone_folder(zone).map(String::from)))
+        let k = (0..sections.len()).rev().find(|&k| grid.header(k, tab.scroll).t <= y)?;
+        let zone = sections[k].zone;
+        (zone > 0).then(|| (zone, tab.zone_folder(zone).map(String::from)))
     }
 
     /// 칸 p에서 그 구역 머리글의 이름 자리 (이름 상자를 놓는다). 화면 밖이면 None

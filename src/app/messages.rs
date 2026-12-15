@@ -446,7 +446,7 @@ impl App {
         match self.hit(x, y) {
             Hit::Row(q, vi) if q == p => self.panes[p].tab().entry_at(vi).map_or(0, |e| e.zone),
             Hit::ZoneHead(q, z) if q == p => z,
-            Hit::ListEmpty(q) if q == p => self.zone_below(p, y).map_or(0, |(z, _)| z),
+            Hit::ListEmpty(q) if q == p => self.zone_at(p, y).map_or(0, |(z, _)| z),
             _ => 0,
         }
     }
