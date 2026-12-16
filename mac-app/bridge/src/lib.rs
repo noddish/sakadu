@@ -381,6 +381,18 @@ pub struct SakaduMetrics {
     pub side_divider_h: f32,
     pub side_gauge_w: f32,
     pub side_gauge_h: f32,
+    /// 작업 공간 레일 (ui::rail. 띠 두께·아이콘 한 변·사이 거리는 위의 bar_w·rail_item·rail_pitch): 모서리, 지금 공간 고리까지 거리, 고른 그림을 들이는 폭
+    pub rail_r: f32,
+    pub rail_ring_gap: f32,
+    pub rail_image_inset: f32,
+    /// 회전판 (ui::ws_carousel): 전체 높이, 타일 한 변(가운데·첫째 옆·둘째 옆)과 모서리, ‹ › 단추 한 변
+    pub carousel_h: f32,
+    pub carousel_tile: [f32; 3],
+    pub carousel_tile_r: [f32; 3],
+    pub carousel_arrow: f32,
+    /// 목록(드롭박스) 단추 안의 공간 아이콘 한 변, 사이드바를 접었을 때 남는 지금 공간 단추 한 변 (ui::ws_switch)
+    pub switch_icon: f32,
+    pub ws_compact: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -447,6 +459,15 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         side_divider_h: ui::SIDE_DIVIDER_H,
         side_gauge_w: ui::SIDE_GAUGE_W,
         side_gauge_h: ui::SIDE_GAUGE_H,
+        rail_r: ui::rail::RAIL_R,
+        rail_ring_gap: ui::rail::RING_GAP,
+        rail_image_inset: ui::rail::IMAGE_INSET,
+        carousel_h: ui::ws_carousel::CAROUSEL_H,
+        carousel_tile: ui::ws_carousel::TILE,
+        carousel_tile_r: ui::ws_carousel::TILE_R,
+        carousel_arrow: ui::ws_carousel::ARROW,
+        switch_icon: ui::ws_switch::SWITCH_ICON,
+        ws_compact: ui::ws_switch::COMPACT,
     }
 }
 
@@ -2032,17 +2053,29 @@ pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, wh
 }
 
 /// 세션의 고르는 화면 설정 (Windows와 같은 값, 같은 자리): 0 테마(theme: system·light·dark), 1 날짜 꼴(dates: relative·full)
-const LOOK_KEYS: [&[&str]; 2] = [&["system", "light", "dark"], &["relative", "full"]];
+/// 고르는 화면 설정의 값들 (차례가 번호다): 0 테마, 1 날짜 꼴, 2 작업 공간 보기(ui::ws_switch::WsView), 3 레일을 둘 변(ui::rail::RailSide)
+fn look_keys(which: u32) -> Option<Vec<&'static str>> {
+    use sakadu::ui::{rail::RailSide, ws_switch::WsView};
+    match which {
+        0 => Some(vec!["system", "light", "dark"]),
+        1 => Some(vec!["relative", "full"]),
+        2 => Some(WsView::ALL.iter().map(|v| v.key()).collect()),
+        3 => Some(RailSide::ALL.into_iter().map(|s| s.key()).collect()),
+        _ => None,
+    }
+}
 
 fn look_text(look: &mut session::Look, which: u32) -> Option<&mut String> {
     match which {
         0 => Some(&mut look.theme),
         1 => Some(&mut look.dates),
+        2 => Some(&mut look.spaces),
+        3 => Some(&mut look.rail),
         _ => None,
     }
 }
 
-/// 고르는 화면 설정 하나를 번호로 읽는다 (LOOK_KEYS의 차례). 세션 파일이 없거나 모르는 값이면 0 (기본값)
+/// 고르는 화면 설정 하나를 번호로 읽는다 (look_keys의 차례). 세션 파일이 없거나 모르는 값이면 0 (기본값)
 ///
 /// # Safety
 /// `w`는 null이거나 풀지 않은 작업 공간 목록
@@ -2050,8 +2083,8 @@ fn look_text(look: &mut session::Look, which: u32) -> Option<&mut String> {
 pub unsafe extern "C" fn sakadu_workspaces_look(w: *const SakaduWorkspaces, which: u32) -> u32 {
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let mut look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
-    let Some(text) = look_text(&mut look, which) else { return 0 };
-    LOOK_KEYS[which as usize].iter().position(|k| k == text).unwrap_or(0) as u32
+    let (Some(keys), Some(text)) = (look_keys(which), look_text(&mut look, which)) else { return 0 };
+    keys.iter().position(|k| k == text).unwrap_or(0) as u32
 }
 
 /// 고르는 화면 설정 하나를 바꾼다. 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true (모르는 번호면 그대로 두고 false)
@@ -2062,7 +2095,7 @@ pub unsafe extern "C" fn sakadu_workspaces_look(w: *const SakaduWorkspaces, whic
 pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, which: u32, value: u32) -> bool {
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let Some(w) = (unsafe { w.as_mut() }) else { return false };
-    let Some(key) = LOOK_KEYS.get(which as usize).and_then(|keys| keys.get(value as usize)) else { return false };
+    let Some(key) = look_keys(which).and_then(|keys| keys.get(value as usize).copied()) else { return false };
     if w.base.is_none() {
         w.base = w.list.session(None);
     }
@@ -2375,6 +2408,141 @@ pub unsafe extern "C" fn sakadu_card_place(rects: *const f32, n: usize, active: 
         }
         None => -1,
     }
+}
+
+/// 작업 공간 레일 띠 (ui::rail::RailSide::strip): bounds의 그 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래. 세션 rail의 차례)에 붙은 두께 BAR_W의 띠.
+/// `rest`면 띠를 뺀 나머지 (사이드바와 칸이 쓰는 자리)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_rail_strip(bounds: SakaduRect, side: u8, rest: bool) -> SakaduRect {
+    let s = rail_side(side);
+    if rest { s.rest(bounds.r()).into() } else { s.strip(bounds.r()).into() }
+}
+
+fn rail_side(side: u8) -> sakadu::ui::rail::RailSide {
+    sakadu::ui::rail::RailSide::ALL.into_iter().nth(side as usize).unwrap_or_default()
+}
+
+/// 레일의 자리 (ui::rail::rail_geom) 가운데 공간 아이콘 말고의 것
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduRail {
+    /// 새 공간(+) 단추
+    pub add: SakaduRect,
+    /// 설정 단추 (`has_settings`일 때만)
+    pub settings: SakaduRect,
+    pub has_settings: bool,
+    /// 보이는 첫 공간의 번호와 보이는 수: 띠가 짧아 다 들어가지 않으면 지금 공간이 보이는 범위만 남는다
+    pub first: usize,
+    pub shown: usize,
+}
+
+/// 레일의 자리 (Windows와 같은 계산: `ui::rail::rail_geom`). strip: 레일 띠, side: 변(sakadu_rail_strip과 같은 번호),
+/// n: 공간 수, current: 지금 공간, settings: 끝에 설정 단추를 둘지.
+/// `spaces`에 보이는 공간 아이콘의 자리를 차례로(첫 것이 `out.first`번 공간) `cap`개까지 적고, 보이는 수를 돌려준다
+///
+/// # Safety
+/// `spaces`는 값 `cap`개를 쓸 수 있는 곳이거나 null, `out`은 값 하나를 쓸 수 있는 곳이거나 null
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_rail_geom(strip: SakaduRect, side: u8, n: usize, current: usize, settings: bool, spaces: *mut SakaduRect, cap: usize, out: *mut SakaduRail) -> usize {
+    let g = sakadu::ui::rail::rail_geom(strip.r(), rail_side(side), n, current, settings);
+    if !spaces.is_null() {
+        // SAFETY: 부르는 쪽이 값 cap개를 쓸 수 있는 곳을 넘긴다
+        let slots = unsafe { std::slice::from_raw_parts_mut(spaces, cap) };
+        for (slot, (_, r)) in slots.iter_mut().zip(&g.spaces) {
+            *slot = (*r).into();
+        }
+    }
+    // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳이거나 null을 넘긴다
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = SakaduRail {
+            add: g.add.into(),
+            settings: g.settings.map(Into::into).unwrap_or_default(),
+            has_settings: g.settings.is_some(),
+            first: g.spaces.first().map_or(0, |(i, _)| *i),
+            shown: g.spaces.len(),
+        };
+    }
+    g.spaces.len()
+}
+
+/// 회전판의 자리 (ui::ws_carousel::carousel_geom) 가운데 타일과 점 말고의 것
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduCarousel {
+    /// 타일이 놓이는 띠: 이 밖으로 나간 타일은 잘라 그린다 (미끄러지는 동안)
+    pub band: SakaduRect,
+    /// ‹ › 단추 (`has_arrows`일 때만: 공간이 하나면 없다)
+    pub prev: SakaduRect,
+    pub next: SakaduRect,
+    pub has_arrows: bool,
+    /// 누를 수 있는 이름 단추 전체, 이름 글자 자리, 꺾쇠 자리
+    pub name_button: SakaduRect,
+    pub name: SakaduRect,
+    pub chevron: SakaduRect,
+    /// 타일 수와 점 수 (적은 수가 아니라 모두의 수. 넘긴 자리보다 많으면 앞의 것만 적혔다)
+    pub tiles: usize,
+    pub dots: usize,
+}
+
+/// 회전판의 자리 (Windows와 같은 계산: `ui::ws_carousel::carousel_geom`). area: 사이드바 머리 자리(높이 CAROUSEL_H), n: 공간 수,
+/// current: 지금 공간, shift: 미끄러지는 중이면 남은 거리(오른쪽 공간으로 바꿨으면 1에서 0으로), name_w: 이름 글자 폭,
+/// reserve: 이름 줄 오른쪽 끝에 앱이 두는 단추의 폭.
+/// 타일은 바깥 것부터 가운데 것 차례로 `tiles`(자리)와 `ids`(공간 번호)에, 점은 공간 번호 차례로 `dots`에 적는다
+///
+/// # Safety
+/// `tiles`·`ids`는 값 `tiles_cap`개, `dots`는 값 `dots_cap`개를 쓸 수 있는 곳이거나 null. `out`은 값 하나를 쓸 수 있는 곳이거나 null
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sakadu_carousel_geom(
+    area: SakaduRect,
+    n: usize,
+    current: usize,
+    shift: f32,
+    name_w: f32,
+    reserve: f32,
+    tiles: *mut SakaduRect,
+    ids: *mut usize,
+    tiles_cap: usize,
+    dots: *mut SakaduRect,
+    dots_cap: usize,
+    out: *mut SakaduCarousel,
+) {
+    let g = sakadu::ui::ws_carousel::carousel_geom(area.r(), n, current, shift, name_w, reserve);
+    if !tiles.is_null() && !ids.is_null() {
+        // SAFETY: 부르는 쪽이 값 tiles_cap개씩을 쓸 수 있는 곳을 넘긴다
+        let (slots, nums) = unsafe { (std::slice::from_raw_parts_mut(tiles, tiles_cap), std::slice::from_raw_parts_mut(ids, tiles_cap)) };
+        for ((slot, num), (i, r)) in slots.iter_mut().zip(nums.iter_mut()).zip(&g.tiles) {
+            *slot = (*r).into();
+            *num = *i;
+        }
+    }
+    if !dots.is_null() {
+        // SAFETY: 부르는 쪽이 값 dots_cap개를 쓸 수 있는 곳을 넘긴다
+        let slots = unsafe { std::slice::from_raw_parts_mut(dots, dots_cap) };
+        for (slot, r) in slots.iter_mut().zip(&g.dots) {
+            *slot = (*r).into();
+        }
+    }
+    // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳이거나 null을 넘긴다
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = SakaduCarousel {
+            band: g.band.into(),
+            prev: g.prev.map(Into::into).unwrap_or_default(),
+            next: g.next.map(Into::into).unwrap_or_default(),
+            has_arrows: g.prev.is_some() && g.next.is_some(),
+            name_button: g.name_button.into(),
+            name: g.name.into(),
+            chevron: g.chevron.into(),
+            tiles: g.tiles.len(),
+            dots: g.dots.len(),
+        };
+    }
+}
+
+/// 회전판에서 i번 공간이 지금 공간에서 몇 칸인가 (ui::ws_carousel::ring_offset: 오른쪽이 +, 둘이면 다른 하나는 오른쪽)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_carousel_offset(i: usize, current: usize, n: usize) -> i64 {
+    sakadu::ui::ws_carousel::ring_offset(i, current, n)
 }
 
 /// 한 줄로 늘어선 탭을 끌 때 보일 자리 (Windows와 같은 계산: `ui::side_flow::strip_plan`).
@@ -3240,6 +3408,55 @@ mod tests {
     }
 
     /// 디자인 값은 공용 코드 그대로 나온다: 테마 색(기본 파랑·이름 있는 강조 색·맥 강조 색), 크기, 글자 단계, 아이콘
+    #[test]
+    fn workspace_rail_and_carousel_come_from_the_shared_code() {
+        use sakadu::ui::{rail, ws_carousel};
+        let bounds = SakaduRect { l: 0.0, t: 0.0, r: 1000.0, b: 700.0 };
+        // 띠와 나머지: 네 변 모두 공용 계산 그대로 (번호는 세션 rail의 차례)
+        for (i, side) in rail::RailSide::ALL.into_iter().enumerate() {
+            let (strip, rest) = (sakadu_rail_strip(bounds, i as u8, false), sakadu_rail_strip(bounds, i as u8, true));
+            let side2 = rail::RailSide::ALL.into_iter().nth(i).unwrap();
+            assert_eq!((strip, rest), (side.strip(bounds.r()).into(), side2.rest(bounds.r()).into()), "변 {i}");
+        }
+        assert_eq!(sakadu_rail_strip(bounds, 9, false), sakadu_rail_strip(bounds, 0, false), "모르는 번호는 왼쪽");
+        // 레일: 공간 셋이면 셋 다, 띠가 짧으면 지금 공간이 보이는 범위만
+        let strip = sakadu_rail_strip(bounds, 0, false);
+        for (n, current, h) in [(3, 1, 700.0), (12, 10, 300.0), (1, 0, 80.0)] {
+            let strip = SakaduRect { b: h, ..strip };
+            let want = rail::rail_geom(strip.r(), rail::RailSide::Left, n, current, false);
+            let mut spaces = [SakaduRect::default(); 16];
+            let mut out = SakaduRail::default();
+            // SAFETY: 값 16개와 하나를 쓸 수 있는 곳
+            let shown = unsafe { sakadu_rail_geom(strip, 0, n, current, false, spaces.as_mut_ptr(), 16, &mut out) };
+            assert_eq!((shown, out.shown, out.first, out.add, out.has_settings), (want.spaces.len(), want.spaces.len(), want.spaces[0].0, want.add.into(), false));
+            for (k, (i, r)) in want.spaces.iter().enumerate() {
+                assert_eq!((spaces[k], out.first + k), ((*r).into(), *i));
+            }
+            assert!(want.spaces.iter().any(|(i, _)| *i == current), "지금 공간은 늘 보인다");
+        }
+        // SAFETY: null을 받는다
+        assert_eq!(unsafe { sakadu_rail_geom(strip, 0, 3, 0, false, ptr::null_mut(), 0, ptr::null_mut()) }, 3);
+        // 회전판: 멈춘 것과 미끄러지는 것 모두 공용 계산 그대로
+        let area = SakaduRect { l: 0.0, t: 52.0, r: 252.0, b: 52.0 + ws_carousel::CAROUSEL_H };
+        for (n, current, shift) in [(1, 0, 0.0), (5, 2, 0.0), (5, 3, 0.6), (2, 1, -0.3)] {
+            let want = ws_carousel::carousel_geom(area.r(), n, current, shift, 60.0, 24.0);
+            let (mut tiles, mut ids, mut dots) = ([SakaduRect::default(); 16], [0usize; 16], [SakaduRect::default(); 16]);
+            let mut out = SakaduCarousel::default();
+            // SAFETY: 값 16개씩과 하나를 쓸 수 있는 곳
+            unsafe { sakadu_carousel_geom(area, n, current, shift, 60.0, 24.0, tiles.as_mut_ptr(), ids.as_mut_ptr(), 16, dots.as_mut_ptr(), 16, &mut out) };
+            assert_eq!((out.tiles, out.dots, out.band, out.name_button, out.has_arrows), (want.tiles.len(), want.dots.len(), want.band.into(), want.name_button.into(), n > 1));
+            for (k, (i, r)) in want.tiles.iter().enumerate() {
+                assert_eq!((tiles[k], ids[k]), ((*r).into(), *i));
+            }
+            if shift == 0.0 {
+                assert_eq!(want.tiles.last().map(|t| t.0), Some(current), "멈춰 있으면 지금 공간이 맨 끝(가운데, 맨 위에 그린다)");
+            }
+        }
+        assert_eq!((sakadu_carousel_offset(4, 0, 5), sakadu_carousel_offset(1, 0, 2)), (-1, 1));
+        let m = sakadu_metrics();
+        assert_eq!((m.carousel_h, m.carousel_tile, m.rail_r, m.switch_icon), (ws_carousel::CAROUSEL_H, [40.0, 30.0, 24.0], 10.0, 20.0));
+    }
+
     #[test]
     fn design_values_come_from_the_shared_code() {
         let none = SakaduRgba::default();

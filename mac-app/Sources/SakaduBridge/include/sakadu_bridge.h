@@ -47,6 +47,10 @@ typedef struct SakaduMetrics {
     float side_label_l, side_row_pad;  // 사이드바 줄: 이름이 시작하는 x, 아이콘 앞 여백
     float side_hint_h, side_divider_h;  // 고정한 것이 없을 때의 안내 자리, 두 묶음 사이 구분 줄
     float side_gauge_w, side_gauge_h;  // 드라이브 줄의 용량 막대
+    float rail_r, rail_ring_gap, rail_image_inset;  // 작업 공간 레일: 모서리, 지금 공간 고리까지 거리, 고른 그림을 들이는 폭
+    // 회전판: 전체 높이, 타일 한 변(가운데·첫째 옆·둘째 옆)과 모서리, ‹ › 단추 한 변
+    float carousel_h, carousel_tile[3], carousel_tile_r[3], carousel_arrow;
+    float switch_icon, ws_compact;  // 목록 단추 안의 공간 아이콘, 사이드바를 접었을 때 남는 지금 공간 단추
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
 float sakadu_side_common_top(float upper_h, float lower_h, float list_h, float gap);  // 아래 묶음이 시작하는 y (짧으면 바닥에 붙는다)
@@ -249,7 +253,8 @@ bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                   
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
-/* 세션의 고르는 화면 설정 (Windows와 같은 값): which 0 테마(0 시스템, 1 밝게, 2 어둡게), 1 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴).
+/* 세션의 고르는 화면 설정 (Windows와 같은 값): which 0 테마(0 시스템, 1 밝게, 2 어둡게), 1 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴),
+   2 작업 공간 보기(0 레일, 1 목록, 2 회전판), 3 레일을 둘 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래).
    세션 파일이 없거나 모르는 값이면 0. set은 바뀌었으면 true */
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
@@ -334,6 +339,30 @@ int32_t sakadu_card_kind(const char *ext);  // 점 없는 확장자: 1 그림, 2
 // rects: 보이는 칸의 본문 자리 n개 (칸마다 왼쪽·위·오른쪽·아래, 위가 0). 놓인 칸의 번호를 돌려주고 out에 카드 자리 4개 값. 놓을 곳이 없으면 -1
 // large면 크게 보기 (놓인 칸을 채운다)
 intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool large, float *out);
+
+// ── 작업 공간 레일·회전판 (Windows와 같은 계산: ui::rail, ui::ws_carousel) ──
+// 레일 띠: bounds의 그 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래)에 붙은 두께 BAR_W의 띠. rest면 띠를 뺀 나머지
+SakaduRect sakadu_rail_strip(SakaduRect bounds, uint8_t side, bool rest);
+typedef struct {
+    SakaduRect add;       // 새 공간(+)
+    SakaduRect settings;  // 설정 단추 (has_settings일 때만)
+    bool has_settings;
+    size_t first, shown;  // 보이는 첫 공간의 번호와 보이는 수
+} SakaduRail;
+// spaces에 보이는 공간 아이콘의 자리를 차례로 cap개까지 적고, 보이는 수를 돌려준다
+size_t sakadu_rail_geom(SakaduRect strip, uint8_t side, size_t n, size_t current, bool settings, SakaduRect *spaces, size_t cap, SakaduRail *out);
+typedef struct {
+    SakaduRect band;                       // 타일이 놓이는 띠 (밖은 잘라 그린다)
+    SakaduRect prev, next;                 // ‹ › (has_arrows일 때만)
+    bool has_arrows;
+    SakaduRect name_button, name, chevron;
+    size_t tiles, dots;                    // 모두의 수
+} SakaduCarousel;
+// 타일은 바깥 것부터 가운데 것 차례로 tiles(자리)·ids(공간 번호)에, 점은 공간 번호 차례로 dots에.
+// shift: 미끄러지는 중이면 남은 거리 (오른쪽 공간으로 바꿨으면 1에서 0으로), reserve: 이름 줄 오른쪽 끝에 두는 단추의 폭
+void sakadu_carousel_geom(SakaduRect area, size_t n, size_t current, float shift, float name_w, float reserve, SakaduRect *tiles, size_t *ids,
+                          size_t tiles_cap, SakaduRect *dots, size_t dots_cap, SakaduCarousel *out);
+int64_t sakadu_carousel_offset(size_t i, size_t current, size_t n);  // i번 공간이 지금 공간에서 몇 칸 (오른쪽이 +)
 
 // ── 탭 끌기 ──
 // 한 줄로 늘어선 탭을 끌 때 보일 자리. sizes: 각 너비 n개, origin: 첫 것의 자리, gap: 사이 간격.

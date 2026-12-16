@@ -8,11 +8,11 @@ use crate::palette::{ink_on, mix};
 /// 공간 아이콘 한 변과 아이콘 사이 간격을 더한 거리
 pub const RAIL_ITEM: f32 = 32.0;
 pub const RAIL_PITCH: f32 = 40.0;
-const RAIL_R: f32 = 10.0;
+pub const RAIL_R: f32 = 10.0;
 /// 지금 공간의 테두리 고리: 아이콘에서 떨어진 거리
-const RING_GAP: f32 = 3.0;
+pub const RING_GAP: f32 = 3.0;
 /// 사용자가 고른 그림은 단추판 안쪽에 이만큼 들여 그린다: 둘레에 남는 판 색과 그 밖의 고리로 지금 공간·놓을 공간을 알아본다
-const IMAGE_INSET: f32 = 4.0;
+pub const IMAGE_INSET: f32 = 4.0;
 
 /// 공간 아이콘 자리 안에서 사용자가 고른 그림이 놓이는 곳 (그림은 앱이 그린다)
 pub fn rail_image_rect(item: R) -> R {
