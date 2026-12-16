@@ -19,11 +19,13 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::Pipes::*;
+use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Services::*;
+use windows::Win32::System::Threading::CreateEventW;
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 pub const SERVICE_NAME: &str = "SakaduIndex";
@@ -388,28 +390,21 @@ const LIMITS: Limits = Limits { read: std::time::Duration::from_secs(2), write: 
 /// 한 번에 묻는 검색어 수의 상한 ("M"). 앱은 16개씩 묻는다
 const MAX_BATCH: usize = 64;
 
-/// 통로 일꾼이 한 단계에서 너무 오래 기다리면 그 기다림을 끊는 감시꾼. 동기 I/O(연결 기다리기·읽기·답 내보내기)는
-/// 다른 스레드가 CancelSynchronousIo로 끊을 수 있다. 멈추라고 하면(stop) 연결 기다리기도 끊는다
+/// 통로 일꾼이 한 단계에서 너무 오래 기다리면 그 기다림을 끊는 감시꾼. 일꾼이 기다리는 I/O(연결 기다리기·읽기·답 내보내기)를
+/// 통로 핸들의 CancelIoEx로 끊는다. 멈추라고 하면(stop) 연결 기다리기도 끊는다.
+/// 통로가 겹친(overlapped) 핸들이라 끊기는 기다리지 않고 돌아온다. 예전의 동기 핸들에서는 끊긴 일꾼이 곧바로 다음 기다림
+/// (연결 기다리기)에 들어가면 그 기다림이 끝날 때까지 감시꾼이 끊기 호출에서 돌아오지 못해, 그 뒤로는 한도도 멈춤도 걸리지 않았다
 struct Watch {
-    thread: HANDLE,
+    /// 끊을 통로 (일꾼의 핸들을 복제해 쥔다: 일꾼이 닫은 핸들 번호가 다른 파일에 다시 쓰여도 엉뚱한 것을 끊지 않게)
+    pipe: std::sync::Mutex<Option<PipeHandle>>,
     /// 지금 단계를 끊을 때 (Instant 기준 ms). 0이면 한도 없음
     deadline: AtomicU64,
     born: std::time::Instant,
 }
 
-// 스레드 핸들은 어느 스레드에서 써도 된다
-unsafe impl Send for Watch {}
-unsafe impl Sync for Watch {}
-
 impl Watch {
-    /// 지금 스레드를 지켜본다
     fn start(stop: &'static AtomicBool) -> Arc<Watch> {
-        use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
-        let mut thread = HANDLE::default();
-        unsafe {
-            let _ = DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mut thread, 0, false, DUPLICATE_SAME_ACCESS);
-        }
-        let w = Arc::new(Watch { thread, deadline: AtomicU64::new(0), born: std::time::Instant::now() });
+        let w = Arc::new(Watch { pipe: std::sync::Mutex::new(None), deadline: AtomicU64::new(0), born: std::time::Instant::now() });
         let me = w.clone();
         std::thread::spawn(move || {
             loop {
@@ -417,8 +412,11 @@ impl Watch {
                 let due = me.deadline.load(Ordering::SeqCst);
                 let late = due != 0 && me.born.elapsed().as_millis() as u64 >= due;
                 if late || stop.load(Ordering::SeqCst) {
-                    unsafe {
-                        let _ = windows::Win32::System::IO::CancelSynchronousIo(me.thread);
+                    // 기다리지 않고 돌아온다. 그때 걸린 I/O가 없으면 아무 일도 없고, 다음 틱에 다시 끊는다
+                    if let Some(p) = me.pipe.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        unsafe {
+                            let _ = windows::Win32::System::IO::CancelIoEx(p.0, None);
+                        }
                     }
                 }
                 if stop.load(Ordering::SeqCst) && Arc::strong_count(&me) == 1 {
@@ -429,6 +427,16 @@ impl Watch {
         w
     }
 
+    /// 지켜볼 통로 (None이면 놓는다: 통로를 닫고 다시 만들기 전에. 복제가 남아 있으면 첫 인스턴스를 다시 만들지 못한다)
+    fn watch_pipe(&self, pipe: Option<HANDLE>) {
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let dup = pipe.and_then(|h| {
+            let mut out = HANDLE::default();
+            unsafe { DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &mut out, 0, false, DUPLICATE_SAME_ACCESS) }.ok().map(|_| PipeHandle(out))
+        });
+        *self.pipe.lock().unwrap_or_else(|e| e.into_inner()) = dup;
+    }
+
     /// 다음 기다림의 한도 (None이면 한도 없이: 다음 앱이 붙기를 기다릴 때)
     fn limit(&self, d: Option<std::time::Duration>) {
         let due = d.map_or(0, |d| (self.born.elapsed() + d).as_millis().max(1) as u64);
@@ -436,16 +444,20 @@ impl Watch {
     }
 }
 
-impl Drop for Watch {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.thread);
-        }
-    }
-}
-
 fn serve(shared: Arc<Shared>) {
     serve_on(PIPE_NAME, shared, &STOP, LIMITS);
+}
+
+/// 겹친(overlapped) I/O 하나를 걸고 끝날 때까지 기다린다. 옮긴 바이트 수를 돌려준다.
+/// 감시꾼이 CancelIoEx로 끊으면 ERROR_OPERATION_ABORTED로 끝난다. 끝날 때까지 기다리므로 ov는 이 안에서만 쓰인다
+fn finish_io(pipe: HANDLE, event: HANDLE, issue: impl FnOnce(&mut OVERLAPPED) -> windows::core::Result<()>) -> windows::core::Result<u32> {
+    let mut ov = OVERLAPPED { hEvent: event, ..Default::default() };
+    match issue(&mut ov) {
+        Err(e) if e.code() != ERROR_IO_PENDING.to_hresult() => return Err(e),
+        _ => {}
+    }
+    let mut n = 0u32;
+    unsafe { GetOverlappedResult(pipe, &ov, &mut n, true) }.map(|_| n)
 }
 
 /// 통로 name으로 요청을 받는다. stop이 켜지면 끝난다
@@ -453,11 +465,18 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
     let sa = pipe_security();
     let name = HSTRING::from(name);
     let mut req = vec![0u8; 64 * 1024];
+    let Ok(event) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+        diag::log(|| "pipe: CreateEvent failed".to_string());
+        return;
+    };
+    let event = PipeHandle(event);
     let watch = Watch::start(stop);
     // 통로는 처음 한 번만 첫 인스턴스(최대 1개)로 만들고, 요청마다 끊고 다시 받으며 계속 쓴다.
     // 다른 프로세스가 이 이름을 먼저 잡고 있으면 만들기가 실패해 남이 만든 통로에 끼지 않고(앱도 서버를 확인한다),
     // 최대 1개라 누구도 두 번째 인스턴스를 만들지 못한다. 요청마다 닫고 다시 만들면 앱이 아직 핸들을 쥐고 있는 동안
-    // 첫 인스턴스를 만들지 못해 검색이 멈췄다
+    // 첫 인스턴스를 만들지 못해 검색이 멈췄다.
+    // 통로는 겹친(overlapped) I/O로 연다: 동기 핸들은 그 핸들의 I/O를 한 줄로 세워, 감시꾼의 끊기가 일꾼의 다음 기다림
+    // (다음 앱을 기다리는 연결)이 끝날 때까지 돌아오지 못했다. 그러면 그 뒤로는 한도도 멈춤도 걸리지 않았다
     let mut owned: Option<PipeHandle> = None;
     while !stop.load(Ordering::SeqCst) {
         let pipe = match &owned {
@@ -466,7 +485,7 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
                 let h = unsafe {
                     CreateNamedPipeW(
                         &name,
-                        PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                        PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                         1,
                         4 << 20,
@@ -481,11 +500,12 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
                     continue;
                 }
                 owned = Some(PipeHandle(h));
+                watch.watch_pipe(Some(h));
                 h
             }
         };
         watch.limit(None);
-        let connected = unsafe { ConnectNamedPipe(pipe, None) };
+        let connected = finish_io(pipe, event.0, |ov| unsafe { ConnectNamedPipe(pipe, Some(ov)) });
         if stop.load(Ordering::SeqCst) {
             break;
         }
@@ -498,16 +518,16 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
         if !gone && connected.as_ref().err().is_some_and(|e| e.code() != ERROR_PIPE_CONNECTED.to_hresult()) {
             // 통로가 망가졌다: 닫고 다시 만든다
             diag::log(|| format!("pipe: ConnectNamedPipe failed ({:?}), recreating", connected.as_ref().err()));
+            watch.watch_pipe(None);
             owned = None;
             continue;
         }
         if !gone {
-            let mut got = 0u32;
             // 붙고서 요청을 보내지 않는 앱은 한도가 지나면 끊는다
             watch.limit(Some(limits.read));
-            let read = unsafe { ReadFile(pipe, Some(&mut req), Some(&mut got), None) };
+            let read = finish_io(pipe, event.0, |ov| unsafe { ReadFile(pipe, Some(&mut req), None, Some(ov)) });
             watch.limit(None);
-            if read.is_ok() && !stop.load(Ordering::SeqCst) {
+            if let Some(got) = read.ok().filter(|_| !stop.load(Ordering::SeqCst)) {
                 let text = String::from_utf8_lossy(&req[..got as usize]).into_owned();
                 // 요청한 계정이 볼 수 있는 것만 답한다. 계정을 알 수 없으면 답하지 않는다
                 let session = acl::Client::of_pipe(pipe).map(|c| shared.sessions.session(c));
@@ -517,9 +537,11 @@ fn serve_on(name: &str, shared: Arc<Shared>, stop: &'static AtomicBool, limits: 
                 };
                 // 답을 읽어 가지 않는 앱도 한도가 지나면 끊는다
                 watch.limit(Some(limits.write));
-                unsafe {
-                    let _ = WriteFile(pipe, Some(resp.as_bytes()), None, None);
-                    let _ = FlushFileBuffers(pipe);
+                if finish_io(pipe, event.0, |ov| unsafe { WriteFile(pipe, Some(resp.as_bytes()), None, Some(ov)) }).is_ok() {
+                    // 앱이 답을 다 읽을 때까지 (끊으면 읽지 않은 답이 버려진다)
+                    unsafe {
+                        let _ = FlushFileBuffers(pipe);
+                    }
                 }
                 watch.limit(None);
                 // 검색 창을 열면 먼저 상태를 묻는다: 그때 이 계정의 폴더 판정을 미리 채워, 첫 검색이 느리지 않게 한다.
@@ -1037,6 +1059,25 @@ mod tests {
     /// 멈추라고 하면 연결을 기다리던 일꾼도 곧 끝난다
     #[test]
     fn a_silent_client_cannot_hold_the_pipe() {
+        // 통로가 걸려 멈춰도 CI가 몇 시간씩 돌지 않게, 본문을 따로 돌리고 한도를 넘으면 어느 단계였는지 알리며 실패한다
+        let step = Arc::new(std::sync::Mutex::new("start"));
+        let (done, finished) = std::sync::mpsc::channel();
+        let body = {
+            let step = step.clone();
+            std::thread::spawn(move || {
+                silent_client_body(&|s| *step.lock().unwrap() = s);
+                let _ = done.send(());
+            })
+        };
+        match finished.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(()) => body.join().unwrap(),
+            // 본문이 실패했다: 그 실패를 그대로 보인다
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::panic::resume_unwind(body.join().unwrap_err()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("hung for 30 s at step: {}", step.lock().unwrap()),
+        }
+    }
+
+    fn silent_client_body(step: &dyn Fn(&'static str)) {
         static STOP_T: AtomicBool = AtomicBool::new(false);
         let name = format!("\\\\.\\pipe\\SakaduTest2-{}", std::process::id());
         let mut v = Volume::new('C');
@@ -1058,25 +1099,30 @@ mod tests {
             panic!("no pipe");
         };
         // 1. 붙고서 아무것도 보내지 않는 앱
+        step("1. open the silent client");
         let silent = open();
         let t = std::time::Instant::now();
+        step("1. ask while the silent client holds the pipe");
         let resp = transact(&name, b"S", false).expect("served after the silent one");
         assert!(resp.starts_with("OK\t"), "{resp}");
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "waited {:?}", t.elapsed());
         drop(silent);
         // 2. 요청은 보내고 답을 읽어 가지 않는 앱
+        step("2. open the deaf client");
         let deaf = open();
         let mode = PIPE_READMODE_MESSAGE;
         unsafe { SetNamedPipeHandleState(deaf.0, Some(&mode), None, None) }.unwrap();
         unsafe { WriteFile(deaf.0, Some(b"S"), None, None) }.unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         let t = std::time::Instant::now();
+        step("2. ask while the deaf client holds the pipe");
         let resp = transact(&name, b"S", false).expect("served after the deaf one");
         assert!(resp.starts_with("OK\t"), "{resp}");
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "waited {:?}", t.elapsed());
         drop(deaf);
         // 3. 멈춤: 연결을 기다리던 일꾼이 곧 끝난다
         let t = std::time::Instant::now();
+        step("3. wait for the stopped server to end");
         STOP_T.store(true, Ordering::SeqCst);
         server.join().unwrap();
         assert!(t.elapsed() < std::time::Duration::from_secs(1), "stopped after {:?}", t.elapsed());
