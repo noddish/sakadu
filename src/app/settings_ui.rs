@@ -32,7 +32,7 @@ const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full",
 const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 숨기기")];
 /// 작업 공간 아이콘 모음(레일)을 두는 변
 /// 작업 공간 표시 방식 (화면 설정의 '작업 공간 표시')
-const WS_VIEWS: [(WsView, &str); 2] = [(WsView::Rail, "아이콘 나열"), (WsView::Dropdown, "드롭박스")];
+const WS_VIEWS: [(WsView, &str); 3] = [(WsView::Rail, "아이콘 나열"), (WsView::Carousel, "회전판"), (WsView::Dropdown, "목록")];
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 /// 사이드바에서 위에 둘 묶음 (session::Look::side_common_first)
 const SIDE_ORDERS: [(bool, &str); 2] = [(false, "Pinned 먼저"), (true, "Global 먼저")];
@@ -396,9 +396,9 @@ impl App {
                             row("크기", "화면 전체를 크게 또는 작게", Widget::Seg(ZOOMS.iter().map(|z| format!("{z}%")).collect(), zoom, Ctl::Zoom)),
                             row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(opt_labels(&DATE_STYLES), dates, Ctl::Dates)),
                             row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(opt_labels(&WIDE_COLS), wide, Ctl::WideCols)),
-                            row("Workspace 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위 단추를 눌러 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
+                            row("Workspace 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위에서 돌려 보거나 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
                             ],
-                            // 레일의 자리는 아이콘 나열일 때만 고른다 (드롭박스형에는 레일이 없다)
+                            // 레일의 자리는 아이콘 나열일 때만 고른다 (회전판형·드롭박스형에는 레일이 없다)
                             if self.ws_view() == WsView::Rail {
                                 vec![row("Workspace 아이콘", "Workspace 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(opt_labels(&RAIL_SIDES), rail, Ctl::Rail))]
                             } else {
@@ -508,7 +508,7 @@ impl App {
                         Card {
                             header: format!("Pinned와 Global ({})", k(Action::Favorites)),
                             rows: vec![
-                                tip("이 Workspace에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 경로 오른쪽 책갈피 · 파일을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
+                                tip("이 Workspace에 고정", format!("{} · 고른 폴더·파일, 없으면 지금 폴더 · 탭·폴더의 우클릭 메뉴 · 파일이나 탭을 사이드바 위쪽에 끌어 놓기", k(Action::AddFavorite))),
                                 tip("Global", "어느 Workspace에서나 보여요 · 고정한 줄을 우클릭해 ‘Global에 두기’ · 파일을 사이드바에서 내 PC가 있는 쪽에 끌어 놓기".into()),
                                 tip("키보드", format!("{} · ↑↓로 Pinned, 내 PC, Global의 줄을 오가고 Enter로 열어요 · Pinned는 F2로 이름을 바꾸고, Del로 풀고, Ctrl+↑↓로 순서 바꾸기", k(Action::Favorites))),
                                 tip("그룹", "그룹 줄을 누르거나 →·←로 펼치고 접어요 · 끌어서 순서를 바꾸거나 그룹에 넣기".into()),

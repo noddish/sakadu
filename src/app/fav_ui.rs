@@ -1,5 +1,5 @@
 //! 사이드바 목록의 동작. 즐겨찾기('모든 공간'): 열기·추가·이름 바꾸기·그룹·메뉴·키보드·끌어서 옮기기.
-//! 이 공간에 고정한 것(작업 공간마다 따로): 책갈피·Ctrl+D·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
+//! 이 공간에 고정한 것(작업 공간마다 따로): Ctrl+D·우클릭 메뉴·끌어 놓기로 고정, 열기, 순서, '모든 공간'으로 옮기기.
 //! 줄 배치와 그리기는 sidebar.rs. 그룹은 그 자리에서 접고 펼치고, 표시 이름·순서·그룹은 사용자가 정한다.
 //! Ctrl+B는 키보드를 사이드바 목록으로 옮긴다(다시 누르거나 Esc면 칸으로). ↑↓는 화면 순서대로 고정한 곳 → 내 PC(와 폴더 트리) → 즐겨찾기를 오간다
 
@@ -453,7 +453,13 @@ impl App {
         let Some((path, name)) = self.favorite_target() else {
             return self.flash(p, "고정할 폴더나 파일이 없어요");
         };
-        let path = util::normalize(&path);
+        self.pin_one(p, &path, name);
+    }
+
+    /// 폴더·파일 하나를 지금 작업 공간에 고정하고 칸 p에 알린다 (Ctrl+D, 탭·폴더 줄의 우클릭 메뉴, 탭을 사이드바에 끌어 놓기).
+    /// name이 있으면 그 이름으로 보인다
+    pub(super) fn pin_one(&mut self, p: usize, path: &str, name: Option<String>) {
+        let path = util::normalize(path);
         let is_dir = shell::is_dir(&path);
         let Some(ws) = self.workspaces.current_mut() else { return };
         if ws.pin_index(&path).is_some() {
@@ -653,30 +659,6 @@ impl App {
             self.side_clamp_scroll();
         }
         self.invalidate();
-    }
-
-    /// 경로 오른쪽 책갈피: 이 폴더를 지금 작업 공간에 고정하거나 푼다.
-    /// 고정하지는 않았지만 '모든 공간'(즐겨찾기)에 있는 폴더면 거기서 뺀다 (켜져 보이는 책갈피를 끄는 동작)
-    pub(super) fn toggle_star(&mut self, p: usize) {
-        let Some(dir) = self.panes[p].tab().loc.dir().map(util::normalize) else { return };
-        if let Some(i) = self.workspaces.current().and_then(|w| w.pin_index(&dir)) {
-            self.unpin(i);
-            return self.flash(p, "이 Workspace에서 고정을 풀었어요");
-        }
-        let Some((group, index)) = self.favs.find(&dir) else {
-            if let Some(ws) = self.workspaces.current_mut() {
-                ws.pin(&dir, true);
-            }
-            self.pins_changed();
-            return self.flash(p, "이 Workspace에 고정했어요 · 사이드바에서 우클릭하면 Global에 둘 수 있어요");
-        };
-        let before = self.favs.clone();
-        self.favs.remove_item(group, index);
-        // 저장하지 못했으면 책갈피 표시도 원래대로 두고 오류만 보인다 (성공 문구로 덮지 않게)
-        if self.save_favs_or_restore(p, before, "바꾸지 않았어요") {
-            self.fav_changed(None);
-            self.flash(p, "Global에서 뺐어요");
-        }
     }
 
     /// 즐겨찾기를 저장한다. 저장하지 못하면 before로 되돌리고 p 칸에 "저장하지 못해 {not_done}"를 알린다. 저장했으면 true

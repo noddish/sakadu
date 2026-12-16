@@ -8,10 +8,7 @@ use super::*;
 /// 창 조절 버튼 하나의 크기 (Windows 11과 같은 너비). 높이는 작업 줄과 같아서 글리프가 작업 줄의 다른 단추와 같은 줄에 온다
 pub(super) const CAPTION_BTN_W: f32 = 46.0;
 const CAPTION_BTN_H: f32 = WORKBAR_H;
-const G_MINIMIZE: u16 = 0xE921;
-const G_MAXIMIZE: u16 = 0xE922;
-const G_RESTORE: u16 = 0xE923;
-const G_CLOSE_WINDOW: u16 = 0xE8BB;
+use sakadu::ui::glyph::{G_WIN_CLOSE, G_WIN_MAXIMIZE, G_WIN_MINIMIZE, G_WIN_RESTORE};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CaptionButton {
@@ -45,8 +42,8 @@ impl App {
     /// 왼쪽 위 앱 아이콘: 레일 아이콘과 같은 세로줄, 도구 막대 단추와 같은 높이.
     /// 설정 단추다 (#125): 레일을 어디에 두든, 작업 공간을 드롭박스로 보이든 늘 이 자리에 있다. 누르면 설정을 여닫고, 오른쪽 단추는 창 메뉴
     pub(super) fn app_icon_rect(&self) -> R {
-        let (cx, cy) = (BAR_W / 2.0, WORKBAR_H / 2.0);
-        R::new(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0)
+        let (cx, cy, h) = (BAR_W / 2.0, WORKBAR_H / 2.0, LOGO_SIZE / 2.0);
+        R::new(cx - h, cy - h, cx + h, cy + h)
     }
 
     /// 앱 아이콘(설정 단추)의 누르는 자리: 그림보다 사방으로 4 넓다
@@ -207,12 +204,13 @@ impl App {
                 g.fill(r, Color { r: if t.dark { 1.0 } else { 0.0 }, g: if t.dark { 1.0 } else { 0.0 }, b: if t.dark { 1.0 } else { 0.0 }, a });
             }
             let glyph = match b {
-                CaptionButton::Min => G_MINIMIZE,
-                CaptionButton::Max if zoomed => G_RESTORE,
-                CaptionButton::Max => G_MAXIMIZE,
-                CaptionButton::Close => G_CLOSE_WINDOW,
+                CaptionButton::Min => G_WIN_MINIMIZE,
+                CaptionButton::Max if zoomed => G_WIN_RESTORE,
+                CaptionButton::Max => G_WIN_MAXIMIZE,
+                CaptionButton::Close => G_WIN_CLOSE,
             };
-            g.glyph(glyph, r, true, fg);
+            // 그림은 판 16 안의 10 × 10 (Windows 11 창 단추와 같은 크기)
+            g.glyph(glyph, r, false, fg);
         }
     }
 }

@@ -1,4 +1,4 @@
-"""로고 그림 한 장에서 앱 안 로고(src/logo.rs)와 아이콘 파일(assets/*.ico)을 만든다.
+"""로고 그림 한 장에서 아이콘 파일(assets/*.ico: 앱 아이콘, 알림 영역 아이콘)을 만든다.
 
     py scripts/make-icons.py            (저장소 맨 위에서. Pillow·numpy·scipy가 있어야 한다)
 
@@ -6,10 +6,9 @@
 검은 덩어리의 윤곽을 따서 다각형으로 만들고, 두 벌을 낸다:
   - FULL: 원본 그대로 (큰 크기)
   - SMALL: 작은 크기(32px 이하)에서 뭉개지지 않게 흰 틈은 넓히고 가는 번개 꼬리는 굵게 한 것
-앱 안의 왼쪽 위 아이콘은 이 다각형을 Direct2D로 바로 그린다 (어느 배율에서도 또렷하다).
-.ico는 같은 다각형을 크기마다 따로 그려서 담는다 (큰 그림을 줄이면 흐려진다).
+.ico는 이 다각형을 크기마다 따로 그려서 담는다 (큰 그림을 줄이면 흐려진다).
+앱 안의 왼쪽 위 로고는 이 다각형을 쓰지 않는다: 단순하게 다시 그린 도형(src/icons.rs의 LOGO_*)이다.
 """
-import io
 import os
 import sys
 
@@ -23,10 +22,8 @@ SOURCE = os.path.join(ROOT, "assets", "logo-source.webp")
 TEXT_TOP = 880
 # 다각형을 줄이는 오차 (원본 픽셀)
 EPS = 1.0
-# 이 크기(px)까지는 SMALL을 쓴다 (src/gfx.rs의 LOGO_SMALL_MAX와 같다)
+# 이 크기(px)까지는 SMALL을 쓴다
 SMALL_MAX = 32
-# src/logo.rs의 좌표 눈금: 정사각형 한 변을 이만큼으로 나눈 정수 (원본 그림보다 촘촘하다)
-UNITS = 2000
 ICON_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
 TRAY_SIZES = [16, 20, 24, 32, 40, 48]
 
@@ -175,15 +172,6 @@ def save_ico(path, images):
     images[0].save(path, format="ICO", sizes=[im.size for im in images], append_images=images[1:])
 
 
-def rust(name, polys, doc):
-    lines = [f"/// {doc}", f"pub const {name}: &[&[(u16, u16)]] = &["]
-    for p in polys:
-        pts = ", ".join(f"({round(x * UNITS)}, {round(y * UNITS)})" for x, y in p)
-        lines.append(f"    &[{pts}],")
-    lines.append("];")
-    return "\n".join(lines)
-
-
 def main():
     m = icon_mask()
     ys, xs = np.nonzero(m)
@@ -191,17 +179,6 @@ def main():
     size = max(w, h) * 1.03
     box = ((xs.min() + xs.max() + 1) / 2 - size / 2, (ys.min() + ys.max() + 1) / 2 - size / 2, size)
     full, small = trace(m, box), trace(small_mask(m), box)
-
-    head = (
-        f"//! 앱 로고(번개가 가로지르는 폴더)의 모양: 한 변이 {UNITS}인 정사각형 안의 다각형들. 틈(번개, 앞뒤 폴더 사이)은 비어 있다.\n"
-        "//! scripts/make-icons.py가 assets/logo-source.webp에서 만든 파일이다. 손으로 고치지 말고 스크립트를 다시 돌린다.\n"
-        "//! 왼쪽 위 앱 아이콘(설정 단추)을 이 모양으로 바로 그린다 (gfx.rs app_icon): 그림을 줄여 쓰지 않아 어느 배율에서도 또렷하다\n\n"
-        f"/// 좌표의 눈금: 정사각형의 한 변\npub const UNITS: f32 = {UNITS}.0;\n\n"
-        f"/// 이 크기(px)까지는 SMALL을 그린다\npub const SMALL_MAX: f32 = {SMALL_MAX}.0;\n\n"
-    )
-    body = rust("FULL", full, "원본 그대로 (큰 크기)") + "\n\n" + rust("SMALL", small, "작은 크기용: 흰 틈을 넓히고 가는 번개 꼬리를 굵게 했다") + "\n"
-    with io.open(os.path.join(ROOT, "src", "logo.rs"), "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(head + body)
 
     assets = os.path.join(ROOT, "assets")
     save_ico(os.path.join(assets, "sakadu.ico"), [app_image(pick(full, small, px), px) for px in ICON_SIZES])

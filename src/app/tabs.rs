@@ -362,6 +362,7 @@ mod tab_cmd {
     pub const ALL: u32 = 4;
     pub const REOPEN: u32 = 5;
     pub const COPY_PATH: u32 = 6;
+    pub const PIN: u32 = 7;
 }
 
 /// 탭 메뉴를 만들 때 보는 것
@@ -376,13 +377,15 @@ pub(super) struct TabMenuState {
     pub can_reopen: bool,
     /// 누른 탭이 폴더를 보인다 (내 PC·시작 화면에는 경로가 없다)
     pub has_dir: bool,
+    /// 누른 탭의 폴더를 이 공간에 고정할 수 있다 (폴더이고 압축 파일 안이 아니다, #181)
+    pub can_pin: bool,
     /// 바꿀 수 있는 단축키의 이름 (keys.txt에서 뺐으면 None)
     pub close_key: Option<String>,
     pub reopen_key: Option<String>,
 }
 
 /// 탭 메뉴의 줄 (번호, 글). 쓸 수 없는 줄은 뺀다 (메뉴에 흐린 줄이 없어서. 레일 메뉴와 같다).
-/// 고르는 글자: 닫기 C, 다른 탭 O, 오른쪽 R, 모두 L, 다시 열기 T, 경로 복사 A(탐색기의 "경로로 복사")
+/// 고르는 글자: 닫기 C, 다른 탭 O, 오른쪽 R, 모두 L, 다시 열기 T, 경로 복사 A(탐색기의 "경로로 복사"), 이 공간에 고정 P
 pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
     use tab_cmd::*;
     let with_key = |label: &str, key: &Option<String>| match key {
@@ -412,6 +415,10 @@ pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
         sep(&mut items);
         items.push((COPY_PATH, "경로 복사(&A)".to_string()));
     }
+    // 책갈피 단추 대신 (#181). 이미 고정돼 있으면 고를 때 알린다
+    if s.can_pin {
+        items.push((PIN, "이 공간에 고정(&P)".to_string()));
+    }
     items
 }
 
@@ -427,6 +434,7 @@ pub(super) fn show_tab_menu(hwnd: HWND, p: usize, t: usize, pt: POINT) {
             only_start: pane.tabs.len() == 1 && tab.loc == Location::Start,
             can_reopen: !a.closed_tabs.is_empty(),
             has_dir: tab.loc.dir().is_some(),
+            can_pin: tab.loc.dir().is_some_and(|d| crate::archive::archive_of(d).is_none()),
             close_key: a.keys.get(Action::CloseTab).map(Combo::label),
             reopen_key: a.keys.get(Action::ReopenTab).map(Combo::label),
         })
@@ -452,6 +460,11 @@ pub(super) fn show_tab_menu(hwnd: HWND, p: usize, t: usize, pt: POINT) {
             tab_cmd::ALL => a.close_tabs(p, t, CloseSet::All),
             tab_cmd::REOPEN => a.reopen_closed_tab(),
             tab_cmd::COPY_PATH => a.copy_tab_path(p, t),
+            tab_cmd::PIN => {
+                if let Some(d) = a.panes[p].tabs.get(t).and_then(|tab| tab.loc.dir().map(String::from)) {
+                    a.pin_one(p, &d, None);
+                }
+            }
             _ => {}
         }
     });
@@ -462,7 +475,7 @@ mod tests {
     use super::*;
 
     fn state(n: usize, t: usize) -> TabMenuState {
-        TabMenuState { n, t, only_start: false, can_reopen: true, has_dir: true, close_key: Some("Ctrl+W".into()), reopen_key: Some("Ctrl+Shift+T".into()) }
+        TabMenuState { n, t, only_start: false, can_reopen: true, has_dir: true, can_pin: true, close_key: Some("Ctrl+W".into()), reopen_key: Some("Ctrl+Shift+T".into()) }
     }
 
     fn ids(items: &[(u32, String)]) -> Vec<u32> {
@@ -472,7 +485,8 @@ mod tests {
     #[test]
     fn tab_menu_full() {
         let items = tab_menu_items(&state(3, 1));
-        assert_eq!(ids(&items), vec![1, 2, 3, 4, 0, 5, 0, 6]);
+        assert_eq!(ids(&items), vec![1, 2, 3, 4, 0, 5, 0, 6, 7]);
+        assert_eq!(items[8].1, "이 공간에 고정(&P)");
         assert_eq!(items[0].1, "닫기(&C)\tCtrl+W");
         assert_eq!(items[5].1, "닫은 탭 다시 열기(&T)\tCtrl+Shift+T");
     }
@@ -480,14 +494,16 @@ mod tests {
     #[test]
     fn tab_menu_drops_lines_it_cannot_do() {
         // 마지막 탭: 오른쪽 탭이 없다
-        assert_eq!(ids(&tab_menu_items(&state(3, 2))), vec![1, 2, 4, 0, 5, 0, 6]);
+        assert_eq!(ids(&tab_menu_items(&state(3, 2))), vec![1, 2, 4, 0, 5, 0, 6, 7]);
         // 탭 하나 (폴더): 모두 닫기만 (시작 화면으로)
-        assert_eq!(ids(&tab_menu_items(&state(1, 0))), vec![4, 0, 5, 0, 6]);
+        assert_eq!(ids(&tab_menu_items(&state(1, 0))), vec![4, 0, 5, 0, 6, 7]);
+        // 압축 파일 안의 폴더: 경로 복사는 되고 고정은 없다
+        assert_eq!(ids(&tab_menu_items(&TabMenuState { can_pin: false, ..state(1, 0) })), vec![4, 0, 5, 0, 6]);
         // 시작 화면 탭 하나, 닫은 탭 없음: 메뉴가 비어 띄우지 않는다
-        let s = TabMenuState { only_start: true, can_reopen: false, has_dir: false, ..state(1, 0) };
+        let s = TabMenuState { only_start: true, can_reopen: false, has_dir: false, can_pin: false, ..state(1, 0) };
         assert!(tab_menu_items(&s).is_empty());
         // 시작 화면 탭 하나, 닫은 탭 있음: 구분선 없이 다시 열기만
-        let s = TabMenuState { only_start: true, has_dir: false, ..state(1, 0) };
+        let s = TabMenuState { only_start: true, has_dir: false, can_pin: false, ..state(1, 0) };
         assert_eq!(ids(&tab_menu_items(&s)), vec![5]);
         // 단축키를 뺐으면 글자만
         let s = TabMenuState { close_key: None, ..state(2, 0) };

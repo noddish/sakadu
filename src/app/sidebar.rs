@@ -35,7 +35,7 @@ const LABEL_L: f32 = SIDE_LABEL_L;
 /// 이름 바꾸기 상자: 줄(28)보다 위아래로 3씩 작다. 4면 13px 글자가 입력 상자 안에서 위아래가 빠듯하다 (단계 밖 값)
 const EDIT_INSET_Y: f32 = 3.0;
 /// 작은 단추 (머리 줄의 접기)
-const MINI: f32 = 24.0;
+pub(super) const MINI: f32 = 24.0;
 /// 패널 머리에서 작업 공간 이름이 놓이는 줄의 높이
 const TITLE_H: f32 = 28.0;
 /// 고정한 것이 없을 때의 안내 자리
@@ -163,7 +163,7 @@ impl App {
         self.side_peek.is_some_and(|p| Some(p) != self.side_pinned)
     }
 
-    /// 작업 공간을 보이는 방식 (화면 설정): 아이콘 나열(레일, ws_rail.rs) 또는 드롭박스(ws_drop.rs).
+    /// 작업 공간을 보이는 방식 (화면 설정): 아이콘 나열(레일, ws_rail.rs), 드롭박스(ws_drop.rs), 회전판(ws_carousel.rs).
     /// 방식에 따라 갈리는 곳은 이 파일의 body·side_on_right·bar_hit·paint_bar·ws_strip_contains·on_space_button과
     /// 패널 머리(paint_side_panel, sidebar_hit), 이름 입력 상자 자리(workspace_rename_rect), 도구 막대의 왼쪽 끝(toolbar_spec)뿐이다
     pub(super) fn ws_view(&self) -> WsView {
@@ -179,8 +179,8 @@ impl App {
     pub(super) fn body(&self) -> R {
         match self.ws_view() {
             WsView::Rail => self.rail_side().rest(self.below_toolbar()),
-            // 드롭박스형에는 레일 띠가 없다
-            WsView::Dropdown => self.below_toolbar(),
+            // 드롭박스형·회전판형에는 레일 띠가 없다
+            WsView::Dropdown | WsView::Carousel => self.below_toolbar(),
         }
     }
 
@@ -227,7 +227,7 @@ impl App {
     fn ws_strip_contains(&self, x: f32, y: f32) -> bool {
         match self.ws_view() {
             WsView::Rail => self.rail().rect.contains(x, y),
-            WsView::Dropdown => self.drop_compact_rect().is_some_and(|r| r.contains(x, y)),
+            WsView::Dropdown | WsView::Carousel => self.drop_compact_rect().is_some_and(|r| r.contains(x, y)),
         }
     }
 
@@ -263,12 +263,21 @@ impl App {
         Some(if self.side_on_right() { R::new(r.l - GAP + 2.0, r.t, r.l + 2.0, r.b) } else { R::new(r.r - 2.0, r.t, r.r + GAP - 2.0, r.b) })
     }
 
-    fn side_header(&self) -> Option<R> {
-        let r = self.side_panel_rect()?;
-        Some(R::new(r.l, r.t, r.r, r.t + SIDE_HEADER_H))
+    /// 패널 머리의 높이: 회전판형의 작업 공간 패널은 회전판만큼 (ws_carousel.rs)
+    fn side_header_h(&self) -> f32 {
+        if self.carousel_area().is_some() { sakadu::ui::ws_carousel::CAROUSEL_H } else { SIDE_HEADER_H }
     }
 
+    fn side_header(&self) -> Option<R> {
+        let r = self.side_panel_rect()?;
+        Some(R::new(r.l, r.t, r.r, r.t + self.side_header_h()))
+    }
+
+    /// 패널 머리의 접기 단추 (회전판형은 이름 줄 오른쪽 끝)
     pub(super) fn side_pin_rect(&self) -> Option<R> {
+        if let Some(r) = self.carousel_pin_rect() {
+            return Some(r);
+        }
         let h = self.side_header()?;
         let t = h.t + (TITLE_H - MINI) / 2.0;
         Some(R::new(h.r - SP_S - MINI, t, h.r - SP_S, t + MINI))
@@ -283,7 +292,10 @@ impl App {
     /// 가운데 목록이 보이는 곳 (머리 줄 아래부터 패널 아래쪽까지). 패널이 없으면 빈 사각형
     pub(super) fn side_list(&self) -> R {
         match self.side_panel_rect() {
-            Some(r) => R::new(r.l, r.t + SIDE_HEADER_H, r.r, (r.b - SP_S).max(r.t + SIDE_HEADER_H)),
+            Some(r) => {
+                let head = self.side_header_h();
+                R::new(r.l, r.t + head, r.r, (r.b - SP_S).max(r.t + head))
+            }
             None => R::default(),
         }
     }
@@ -579,7 +591,7 @@ impl App {
     pub(super) fn bar_hit(&self, x: f32, y: f32) -> Option<Hit> {
         match self.ws_view() {
             WsView::Rail => self.rail_hit(x, y),
-            WsView::Dropdown => self.drop_hit(x, y),
+            WsView::Dropdown | WsView::Carousel => self.drop_hit(x, y),
         }
     }
 
@@ -594,6 +606,10 @@ impl App {
         // 드롭박스형: 머리의 작업 공간 단추
         if self.drop_switch().is_some_and(|m| m.button.contains(x, y)) {
             return Hit::WsSwitch;
+        }
+        // 회전판형: 머리의 공간 타일·‹ ›·이름
+        if let Some(h) = self.carousel_hit(x, y) {
+            return h;
         }
         if self.side_list().contains(x, y) {
             let (slots, _) = self.side_slots();
@@ -873,7 +889,7 @@ impl App {
     pub(super) fn paint_bar(&mut self) {
         match self.ws_view() {
             WsView::Rail => self.paint_rail_strip(),
-            WsView::Dropdown => self.paint_drop_compact(),
+            WsView::Dropdown | WsView::Carousel => self.paint_drop_compact(),
         }
     }
 
@@ -937,7 +953,7 @@ impl App {
         // 고정한 곳이 비어 있는데 그쪽으로 끌어 오면 그 자리를 강조한다 (빈자리를 보일 줄이 없다)
         let side_drop = match &plan {
             Some(DropPlan { to: DropTo::Pin(_), .. }) if self.pins().is_empty() => Some(Side::PinEmpty),
-            _ => self.side_drop,
+            _ => self.side_drop_shown(),
         };
         // 그룹 판: 끌어 온 줄이 들어갈 그룹(진하게), 끄는 중이 아니면 마우스가 올라간 그룹 머리 줄의 그룹(옅게)
         let group_box = match &plan {
@@ -972,8 +988,9 @@ impl App {
         };
         let pin = self.side_pin_rect();
         let title = self.side_title_rect();
-        // 드롭박스형이면 이름 자리에 작업 공간 단추가 온다 (목록을 그린 뒤 맨 끝에 그린다: ws_drop.rs)
+        // 드롭박스형이면 이름 자리에 작업 공간 단추가, 회전판형이면 머리 전체에 회전판이 온다 (목록을 그린 뒤 맨 끝에 그린다: ws_drop.rs, ws_carousel.rs)
         let switch = self.drop_switch();
+        let carousel = self.carousel_area().is_some();
         let space_rename_box = self.workspace_rename_rect();
         let name = self.workspaces.current_name().unwrap_or_default().to_string();
         // 폴더 트리 (#149): 뿌리 줄의 접기 표시, 폴더 아이콘
@@ -1006,7 +1023,7 @@ impl App {
             if renaming_space {
                 let er = space_rename_box;
                 edit_frame(g, &t, er);
-            } else if switch.is_none() {
+            } else if switch.is_none() && !carousel {
                 g.text(&name, tr, Font::Title, t.text);
             }
         }
@@ -1066,7 +1083,8 @@ impl App {
                     }
                 }
                 Side::PinEmpty => {
-                    let how = "책갈피로 고정해 보세요".to_string();
+                    // 책갈피 단추는 없다 (#181): 끌어 놓기, 탭·폴더의 우클릭 메뉴, Ctrl+D
+                    let how = "끌어 놓거나 우클릭으로 고정해요".to_string();
                     let (l, w) = (r.l + ROW_PAD, r.r - SP_S);
                     g.text("이 Workspace에 고정한 폴더가 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
                     g.text(&how, R::new(l, r.t + SP_XS + 16.0, w, r.t + SP_XS + 32.0), Font::Small, t.faint);
@@ -1202,6 +1220,9 @@ impl App {
         g.unclip();
         if let Some(m) = switch {
             self.paint_drop_switch(&m);
+        }
+        if carousel {
+            self.paint_ws_carousel();
         }
     }
 }

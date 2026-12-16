@@ -12,7 +12,7 @@
   - 공용 코드만 바꾼 PR에는 둘 다 단다. 버전만 올린 릴리스 PR에는 `Win`을 단다 (번호 붙은 릴리스는 Windows 앱이다).
   - 라벨의 색과 설명은 사용자가 정한다. 바꾸지 않는다.
 - Windows 앱은 `src/`(Rust, Win32)에 있다. 공통 코드 `src/lib.rs`는 다른 OS에서도 빌드·테스트된다.
-- Windows 디자인 값: `docs/design-rules.md`, `docs/sakadu-style-sheet.md`.
+- Windows 디자인 규칙과 값: `docs/design-rules.md` (한 파일).
 - 새 맥 앱은 `mac-app/`(Swift 화면 + Rust 연결부)에 있다. 빌드·확인은 `mac-app/README.md`.
 - `src/mac/`은 예전 Rust 맥 시제품이다. 새 맥 앱에 화면 코드는 쓰지 않는다 (아래 Decisions).
 - 맥 전용 공용 엔진: 검색 색인 `src/search.rs`(+ `src/search/`), 디스크 목록 `src/disks.rs`, 폴더 감시 `src/watch.rs`, 파일 작업 `src/jobs.rs`(+ 창구 `src/jobs/desk.rs`), 압축 파일 읽기 `src/archive_mac.rs`. 새 맥 앱과 예전 시제품이 함께 쓴다.

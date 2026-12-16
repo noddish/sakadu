@@ -52,6 +52,7 @@ mod start;
 mod workspace_ui;
 mod ws_rail;
 mod ws_drop;
+mod ws_carousel;
 mod commands;
 mod layout;
 mod load;
@@ -104,6 +105,8 @@ const ID_SPACE_UNMARK: u32 = shell::MENU_CUSTOM + 7;
 const ID_SPACE_FROM_MARKS: u32 = shell::MENU_CUSTOM + 8;
 /// Link 구역 항목의 'Link 폴더에서 보기' (#168)
 const ID_SHOW_IN_LINK: u32 = shell::MENU_CUSTOM + 9;
+/// 폴더 줄·빈 곳 메뉴의 '이 공간에 고정' (#181, 책갈피 단추 대신)
+const ID_PIN_HERE: u32 = shell::MENU_CUSTOM + 10;
 const ID_SPACE_ADD: u32 = shell::MENU_CUSTOM + 0x100;
 /// '공유 공간' 하위 메뉴에 보일 있는 공간의 수 (넘으면 설정에서 더한다)
 const SPACE_MENU_MAX: usize = 30;
@@ -203,6 +206,8 @@ enum Hit {
     WsSwitch,
     /// 드롭박스형: 사이드바를 접었을 때 도구 막대 왼쪽에 남는 지금 공간 단추 (누르면 패널을 여닫는다)
     WsCompact,
+    /// 회전판형: 패널 머리의 공간 타일·‹ ›·이름 (ws_carousel.rs)
+    WsCarousel(sakadu::ui::ws_carousel::CarouselHit),
     /// 패널 머리의 핀 (고정·풀기)
     SidePin,
     /// 패널 안의 빈 곳 (떠 있는 패널 아래 칸을 누르지 않게)
@@ -224,8 +229,6 @@ enum Hit {
     SettingsButton,
     /// 설정 창 안
     Set(settings_ui::SetHit),
-    /// 경로 오른쪽 끝의 책갈피 (이 공간에 고정)
-    Star(usize),
     /// 경로 바로 오른쪽의 경로 복사 단추
     CopyPath(usize),
     /// 새 탭 시작 화면의 카드·줄 (칸, 항목)
@@ -246,7 +249,7 @@ impl Hit {
     fn pane(self) -> Option<usize> {
         use Hit::*;
         match self {
-            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Crumb(p, _) | CrumbEmpty(p) | Star(p) | CopyPath(p) | View(p)
+            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Refresh(p) | Crumb(p, _) | CrumbEmpty(p) | CopyPath(p) | View(p)
             | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | HThumb(p) | HTrack(p) | FilterClear(p) | FindButton(p) | Pane(p)
             | Start(p, _) => Some(p),
             _ => Option::None,
@@ -647,6 +650,9 @@ pub struct App {
     tip_at: Option<std::time::Instant>,
     toast_at: Option<std::time::Instant>,
     view_menu_at: Option<std::time::Instant>,
+    /// 회전판이 미끄러지기 시작한 때와 그때 남은 거리 (ws_carousel.rs). 움직이는 중일 때만
+    carousel_at: Option<std::time::Instant>,
+    carousel_from: f32,
     /// 단추 말풍선이 떠 있는지
     tip_shown: bool,
     /// 설정 창 (열려 있으면 창 전체를 덮는다)
@@ -1186,6 +1192,8 @@ impl App {
             tip_at: None,
             toast_at: None,
             view_menu_at: None,
+            carousel_at: None,
+            carousel_from: 0.0,
             ws_restore: false,
             ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),

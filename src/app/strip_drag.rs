@@ -130,8 +130,38 @@ impl App {
         self.pane_rects().into_iter().find(|(q, _)| *q == p).is_some_and(|(_, r)| geom(r).head.contains(x, y))
     }
 
-    /// 탭을 놓았다: 보이던 빈자리 그대로 옮기고, 옮긴 칩은 카드 자리에서 새 자리로 미끄러져 들어가게 한다
+    /// 끄는 탭을 놓으면 그 탭의 폴더를 넣을 사이드바 자리 (#181, 책갈피 단추 대신): 레일의 지금 공간 아이콘(드롭박스형은 접힌 단추)이나
+    /// 고정 구역이면 이 공간에 고정(PinEmpty), '모든 공간' 구역이면 즐겨찾기(FavEmpty). 폴더 파일을 끌어 놓을 때(drop_dir_at)와 같은 자리다.
+    /// 폴더 탭이 아니면(내 PC·시작 화면·압축 파일 안) None
+    pub(super) fn tab_pin_target(&self) -> Option<Side> {
+        let Drag::TabMove { pane, tab, x, y, .. } = self.drag else { return None };
+        let dir = self.panes.get(pane)?.tabs.get(tab)?.loc.dir()?;
+        if self.settings.is_some() || crate::archive::archive_of(dir).is_some() {
+            return None;
+        }
+        if let Some(h) = self.bar_hit(x, y) {
+            return self.on_space_button(h).then_some(Side::PinEmpty);
+        }
+        self.side_drop_at(x, y)
+    }
+
+    /// 사이드바에 놓을 자리로 강조할 곳: 끌어 오는 파일(드롭 대상)이나 끄는 탭
+    pub(super) fn side_drop_shown(&self) -> Option<Side> {
+        self.side_drop.or_else(|| self.tab_pin_target())
+    }
+
+    /// 탭을 놓았다: 사이드바 위면 그 폴더를 고정하거나 즐겨찾기에 넣고(탭은 그대로), 아니면 보이던 빈자리 그대로 옮기고
+    /// 옮긴 칩은 카드 자리에서 새 자리로 미끄러져 들어가게 한다
     pub(super) fn drop_tab(&mut self) {
+        if let (Some(side), &Drag::TabMove { pane, tab, .. }) = (self.tab_pin_target(), &self.drag) {
+            let Some(dir) = self.panes[pane].tabs.get(tab).and_then(|t| t.loc.dir().map(String::from)) else { return };
+            if side == Side::FavEmpty {
+                self.add_favorite_paths(&[dir]);
+            } else {
+                self.pin_one(pane, &dir, None);
+            }
+            return;
+        }
         let Some(d) = self.tab_drag() else { return };
         let Some((q, at)) = d.to else { return };
         if q == d.from && (at == d.tab || at == d.tab + 1) {
