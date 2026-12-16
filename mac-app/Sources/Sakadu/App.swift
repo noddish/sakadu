@@ -608,6 +608,15 @@ enum SelfTest {
                       && near(sel, dark ? 0x23406F : 0xD5E4FD) && near(selText, dark ? 0xF2F4F7 : 0x1B1C1F) && near(selOff, dark ? 0x30333A : 0xE6E8EC))
                 print("건너뜀  대비 높이기를 켜면 흐린 글자가 더 진해짐 (맥 설정에서 대비 높이기가 꺼져 있음)")
             }
+            // 자리 계산은 Windows와 같은 공용 계산이다 (Geom): 세 칸은 왼쪽 하나와 오른쪽 위아래, 칸 안은 탭 줄·경로 줄·열 머리·목록·아래쪽 줄
+            let area = CGRect(x: 8, y: 52, width: 1000, height: 700)
+            let three = Geom.paneRects(area: area, split: CGPoint(x: 0.5, y: 0.5), layout: 3)
+            check("자리 계산: 세 칸은 Windows 꼴 (왼쪽 하나, 오른쪽 위아래)", three.count == 3 && three[0].height == area.height
+                  && three[1].minX == three[2].minX && three[1].maxY < three[2].minY && three[1].minX - three[0].maxX == Tok.gap)
+            let g = Geom.pane(CGRect(x: 0, y: 0, width: 800, height: 600))
+            check("자리 계산: 칸 안은 탭 줄 44, 경로 줄 28(이동 단추 넷), 열 머리 28, 아래쪽 줄 24", g.head.height == 44 && g.back.minY == g.head.maxY
+                  && g.back.height == 28 && [g.back, g.fwd, g.up, g.refresh].allSatisfy { $0.width == 28 } && g.header.minY == g.back.maxY
+                  && g.header.height == 28 && g.foot.height == 24 && g.foot.maxY == 600 && g.copy.width > 0)
 
             p.selectFirstRows(1)
             p.toggleQuickLook()

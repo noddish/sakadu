@@ -554,6 +554,252 @@ pub extern "C" fn sakadu_icon_stroke(size: f32) -> f32 {
     sakadu::icons::stroke_width(size)
 }
 
+// ── 자리 계산 (칸 배치, 칸 안 짜임, 탭 칩, 작업 막대) ──
+// 모두 Windows와 같은 공용 계산(sakadu::ui)이다. 좌표는 위가 0이고 아래로 커진다
+
+/// 네모 자리 (왼쪽·위·오른쪽·아래)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduRect {
+    pub l: f32,
+    pub t: f32,
+    pub r: f32,
+    pub b: f32,
+}
+
+impl From<sakadu::draw::R> for SakaduRect {
+    fn from(r: sakadu::draw::R) -> Self {
+        SakaduRect { l: r.l, t: r.t, r: r.r, b: r.b }
+    }
+}
+
+impl SakaduRect {
+    fn r(self) -> sakadu::draw::R {
+        sakadu::draw::R::new(self.l, self.t, self.r, self.b)
+    }
+}
+
+fn layout_of(saved: u8) -> sakadu::ui::Layout {
+    sakadu::ui::Layout::ALL.get(saved as usize).copied().unwrap_or(sakadu::ui::Layout::One)
+}
+
+/// 칸 배치 (ui::pane_rects): `area` 안에 화면 나누기 `layout`(저장 번호, ui::Layout::ALL)의 칸 자리를 칸 번호 차례로 `out`에 적는다.
+/// 나눔 비율은 세로 줄 `split_x`, 가로 줄 `split_y` (세 칸은 오른쪽 위아래를 나누는 줄). 칸 수를 돌려준다
+///
+/// # Safety
+/// `out`은 값 `cap`개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_pane_rects(area: SakaduRect, split_x: f32, split_y: f32, layout: u8, out: *mut SakaduRect, cap: usize) -> usize {
+    let rects = sakadu::ui::pane_rects(area.r(), (split_x, split_y), layout_of(layout));
+    if out.is_null() {
+        return rects.len();
+    }
+    // SAFETY: 부르는 쪽이 값 cap개를 쓸 수 있는 곳을 넘긴다
+    let out = unsafe { std::slice::from_raw_parts_mut(out, cap) };
+    for (i, r) in rects.iter() {
+        if let Some(slot) = out.get_mut(*i) {
+            *slot = (*r).into();
+        }
+    }
+    rects.len()
+}
+
+/// 칸 사이 틈 (ui::splitters): 세로 틈을 `vertical`에, 가로 틈을 `horizontal`에 적는다.
+/// 있는 것을 비트로 돌려준다 (1 세로, 2 가로). 두 줄이 만나는 곳(ui::split_cross)은 `cross`에 (있으면 4)
+///
+/// # Safety
+/// 셋 모두 값 하나를 쓸 수 있는 곳이거나 null
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_splitters(
+    area: SakaduRect,
+    split_x: f32,
+    split_y: f32,
+    layout: u8,
+    vertical: *mut SakaduRect,
+    horizontal: *mut SakaduRect,
+    cross: *mut SakaduRect,
+) -> u8 {
+    let layout = layout_of(layout);
+    let (v, h) = sakadu::ui::splitters(area.r(), (split_x, split_y), layout);
+    let c = sakadu::ui::split_cross(area.r(), (split_x, split_y), layout);
+    let mut bits = 0;
+    for (bit, found, out) in [(1, v, vertical), (2, h, horizontal), (4, c, cross)] {
+        if let Some(r) = found {
+            bits |= bit;
+            if !out.is_null() {
+                // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳을 넘긴다
+                unsafe { *out = r.into() };
+            }
+        }
+    }
+    bits
+}
+
+/// 나눔 비율이 놓일 수 있는 범위 (workspaces::SPLIT_RANGE: 끌 때도, 저장할 때도)
+///
+/// # Safety
+/// `min`·`max`는 값 하나씩을 쓸 수 있는 곳이거나 null
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_split_range(min: *mut f32, max: *mut f32) {
+    let (lo, hi) = workspaces::SPLIT_RANGE;
+    if !min.is_null() && !max.is_null() {
+        // SAFETY: 부르는 쪽이 값 하나씩을 쓸 수 있는 곳을 넘긴다
+        unsafe {
+            *min = lo;
+            *max = hi;
+        }
+    }
+}
+
+/// 칸 안 자리 (ui::geom_with, Windows 짜임 Chrome::WINDOWS): 위에서부터 탭 줄, 경로 줄(이동 단추 넷·경로·경로 복사), 열 머리, 목록, 아래쪽 줄.
+/// 폭이 0인 것은 없는 것이다 (좁은 칸에서 경로 복사 → 새로 고침 → 위로 차례로 빠진다)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduPaneGeom {
+    pub head: SakaduRect,
+    pub back: SakaduRect,
+    pub fwd: SakaduRect,
+    pub up: SakaduRect,
+    pub refresh: SakaduRect,
+    pub crumb: SakaduRect,
+    pub copy: SakaduRect,
+    pub view: SakaduRect,
+    pub header: SakaduRect,
+    pub list: SakaduRect,
+    pub foot: SakaduRect,
+    pub status: SakaduRect,
+    /// 경로 입력 상자 자리 (ui::addr_rect)
+    pub address: SakaduRect,
+    /// 걸러 보는 중의 필터 칩 자리 (ui::filter_chip)
+    pub filter: SakaduRect,
+}
+
+/// 칸 `pane` 안의 자리
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_pane_geom(pane: SakaduRect) -> SakaduPaneGeom {
+    let g = sakadu::ui::geom_with(pane.r(), sakadu::ui::Chrome::WINDOWS);
+    SakaduPaneGeom {
+        head: g.head.into(),
+        back: g.back.into(),
+        fwd: g.fwd.into(),
+        up: g.up.into(),
+        refresh: g.refresh.into(),
+        crumb: g.crumb.into(),
+        copy: g.copy.into(),
+        view: g.view.into(),
+        header: g.header.into(),
+        list: g.list.into(),
+        foot: g.foot.into(),
+        status: g.status.into(),
+        address: sakadu::ui::addr_rect(&g).into(),
+        filter: sakadu::ui::filter_chip(&g).into(),
+    }
+}
+
+/// 탭 줄에서 탭 칩과 새 탭(+)이 놓일 곳 (ui::chip_strip): 칸 `pane`의 탭 줄에서 오른쪽 `right` 폭(필터 칩·돋보기 자리)을 뺀 곳
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_chip_strip(pane: SakaduRect, right: f32) -> SakaduRect {
+    sakadu::ui::chip_strip(&sakadu::ui::geom_with(pane.r(), sakadu::ui::Chrome::WINDOWS), right).into()
+}
+
+/// 탭 칩의 이름에 맞춘 폭 (ui::tab_natural_w): 이름 글자 폭 `text_w`, 칸의 탭 수 `tabs`
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_tab_natural_w(text_w: f32, tabs: usize) -> f32 {
+    sakadu::ui::tab_natural_w(text_w, tabs)
+}
+
+/// 탭 칩 자리 (ui::tab_rects): 이름에 맞춘 폭 `natural` `n`개를 `strip`에 놓아 `out`에 적는다 (가려진 칩은 폭 0).
+/// 새 탭(+) 자리(ui::add_rect)를 돌려준다
+///
+/// # Safety
+/// `natural`은 값 `n`개, `out`은 값 `n`개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_rects(strip: SakaduRect, natural: *const f32, n: usize, active: usize, out: *mut SakaduRect) -> SakaduRect {
+    if natural.is_null() || out.is_null() || n == 0 {
+        return sakadu::ui::add_rect(strip.r(), &[]).into();
+    }
+    // SAFETY: 부르는 쪽이 값 n개를 넘긴다
+    let natural = unsafe { std::slice::from_raw_parts(natural, n) };
+    let rects = sakadu::ui::tab_rects(strip.r(), natural, active);
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다
+    let out = unsafe { std::slice::from_raw_parts_mut(out, n) };
+    for (slot, r) in out.iter_mut().zip(&rects) {
+        *slot = (*r).into();
+    }
+    sakadu::ui::add_rect(strip.r(), &rects).into()
+}
+
+/// 탭 칩 안 오른쪽 끝의 닫기 단추 (ui::close_rect)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_tab_close_rect(chip: SakaduRect) -> SakaduRect {
+    sakadu::ui::close_rect(chip.r()).into()
+}
+
+/// 작업 막대에 둘 것 (ui::toolbar::ToolbarSpec). `left`·`right`는 쓸 수 있는 양 끝
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SakaduToolbarSpec {
+    pub left: f32,
+    pub right: f32,
+    pub nav: bool,
+    pub up: bool,
+    pub refresh: bool,
+    pub new_folder: bool,
+    pub hidden: bool,
+    pub preview: bool,
+    pub search: bool,
+    pub search_w: f32,
+}
+
+/// 작업 막대 단추 자리 (ui::toolbar::ToolbarGeom). 위가 0인 막대 안의 좌표 (높이 WORKBAR_H). 폭 0은 없는 단추
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduToolbarGeom {
+    pub nav: SakaduRect,
+    pub back: SakaduRect,
+    pub fwd: SakaduRect,
+    pub up: SakaduRect,
+    pub refresh: SakaduRect,
+    pub layout: SakaduRect,
+    pub tools: SakaduRect,
+    pub new_folder: SakaduRect,
+    pub hidden: SakaduRect,
+    pub preview: SakaduRect,
+    pub search: SakaduRect,
+}
+
+/// 작업 막대 단추 자리 (ui::toolbar::toolbar_geom): 자리가 모자라면 Windows와 같은 차례로 단추를 덜어 낸다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_toolbar_geom(spec: SakaduToolbarSpec) -> SakaduToolbarGeom {
+    use sakadu::ui::toolbar::{ToolbarSpec, toolbar_geom};
+    let s = ToolbarSpec {
+        left: spec.left,
+        right: spec.right,
+        nav: spec.nav,
+        up: spec.up,
+        refresh: spec.refresh,
+        new_folder: spec.new_folder,
+        hidden: spec.hidden,
+        preview: spec.preview,
+        search: spec.search,
+        search_w: spec.search_w,
+    };
+    let g = toolbar_geom(&s);
+    SakaduToolbarGeom {
+        nav: g.nav.into(),
+        back: g.back.into(),
+        fwd: g.fwd.into(),
+        up: g.up.into(),
+        refresh: g.refresh.into(),
+        layout: g.layout.into(),
+        tools: g.tools.into(),
+        new_folder: g.new_folder.into(),
+        hidden: g.hidden.into(),
+        preview: g.preview.into(),
+        search: g.search.into(),
+    }
+}
+
 // ── 폴더 읽기 ──────────────────────────────────────────
 
 /// 폴더를 읽어 정렬한 묶음. 경로가 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다 (sakadu::archive_mac::list_dir).
@@ -2803,6 +3049,89 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 자리 계산은 공용 코드(Windows) 그대로 나온다: 칸 배치·틈, 칸 안 짜임, 탭 칩, 작업 막대
+    #[test]
+    fn layout_values_come_from_the_shared_code() {
+        use sakadu::ui;
+        let area = SakaduRect { l: 8.0, t: 52.0, r: 1208.0, b: 792.0 };
+        // 칸 배치: 다섯 나누기 모두 공용 계산과 같다. 세 칸은 왼쪽 하나와 오른쪽 위아래 (Windows 꼴)
+        for (saved, layout) in ui::Layout::ALL.iter().enumerate() {
+            let mut out = [SakaduRect::default(); 4];
+            // SAFETY: 값 4개를 쓸 수 있는 곳
+            let n = unsafe { sakadu_pane_rects(area, 0.4, 0.6, saved as u8, out.as_mut_ptr(), 4) };
+            let want = ui::pane_rects(area.r(), (0.4, 0.6), *layout);
+            assert_eq!(n, want.len());
+            for (i, r) in want {
+                assert_eq!(out[i], r.into(), "나누기 {saved} 칸 {i}");
+            }
+        }
+        let mut three = [SakaduRect::default(); 4];
+        // SAFETY: 값 4개를 쓸 수 있는 곳
+        unsafe { sakadu_pane_rects(area, 0.5, 0.5, 3, three.as_mut_ptr(), 4) };
+        assert!(three[0].b == area.b && three[1].l == three[2].l && three[1].b < three[2].t, "세 칸: 왼쪽 하나, 오른쪽 위아래");
+        // SAFETY: 모르는 번호는 한 칸, null이면 칸 수만
+        assert_eq!(unsafe { sakadu_pane_rects(area, 0.5, 0.5, 99, ptr::null_mut(), 0) }, 1);
+        // 칸 사이 틈
+        let (mut v, mut h, mut c) = (SakaduRect::default(), SakaduRect::default(), SakaduRect::default());
+        // SAFETY: 값 하나씩을 쓸 수 있는 곳
+        let bits = unsafe { sakadu_splitters(area, 0.4, 0.6, 3, &mut v, &mut h, &mut c) };
+        let (wv, wh) = ui::splitters(area.r(), (0.4, 0.6), ui::Layout::Three);
+        assert_eq!((bits, v, h, c), (7, wv.unwrap().into(), wh.unwrap().into(), ui::split_cross(area.r(), (0.4, 0.6), ui::Layout::Three).unwrap().into()));
+        // SAFETY: null을 받는다
+        assert_eq!(unsafe { sakadu_splitters(area, 0.4, 0.6, 0, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) }, 0);
+        let (mut lo, mut hi) = (0.0, 0.0);
+        // SAFETY: 값 하나씩을 쓸 수 있는 곳
+        unsafe { sakadu_split_range(&mut lo, &mut hi) };
+        assert_eq!((lo, hi), workspaces::SPLIT_RANGE);
+        // 칸 안 자리: Windows 짜임
+        for w in [900.0, 300.0, 180.0] {
+            let pane = SakaduRect { l: 10.0, t: 60.0, r: 10.0 + w, b: 700.0 };
+            let g = sakadu_pane_geom(pane);
+            let want = ui::geom_with(pane.r(), ui::Chrome::WINDOWS);
+            assert_eq!((g.head, g.back, g.fwd, g.up, g.refresh), (want.head.into(), want.back.into(), want.fwd.into(), want.up.into(), want.refresh.into()));
+            assert_eq!((g.crumb, g.copy, g.view, g.header, g.list, g.foot, g.status), (want.crumb.into(), want.copy.into(), want.view.into(), want.header.into(), want.list.into(), want.foot.into(), want.status.into()));
+            assert_eq!((g.address, g.filter), (ui::addr_rect(&want).into(), ui::filter_chip(&want).into()));
+            assert_eq!(sakadu_chip_strip(pane, 28.0), ui::chip_strip(&want, 28.0).into());
+        }
+        let wide = sakadu_pane_geom(SakaduRect { l: 0.0, t: 0.0, r: 900.0, b: 700.0 });
+        assert!(wide.head.b - wide.head.t == ui::HEAD_H && wide.foot.b - wide.foot.t == ui::FOOT_H && wide.back.r - wide.back.l == ui::NAV_W);
+        assert!(wide.copy.r > wide.copy.l && wide.refresh.r > wide.refresh.l, "넓은 칸: 경로 복사·새로 고침이 있다");
+        let narrow = sakadu_pane_geom(SakaduRect { l: 0.0, t: 0.0, r: 180.0, b: 700.0 });
+        assert!(narrow.copy.r == narrow.copy.l && narrow.back.r > narrow.back.l, "좁은 칸: 경로 복사가 먼저 빠지고 뒤로는 남는다");
+        // 탭 칩
+        let strip = SakaduRect { l: 8.0, t: 8.0, r: 408.0, b: 36.0 };
+        let natural = [sakadu_tab_natural_w(40.0, 3), sakadu_tab_natural_w(200.0, 3), sakadu_tab_natural_w(30.0, 3)];
+        assert_eq!(natural[0], ui::tab_natural_w(40.0, 3));
+        let mut chips = [SakaduRect::default(); 3];
+        // SAFETY: 값 3개씩
+        let add = unsafe { sakadu_tab_rects(strip, natural.as_ptr(), 3, 1, chips.as_mut_ptr()) };
+        let want = ui::tab_rects(strip.r(), &natural, 1);
+        assert_eq!(chips.to_vec(), want.iter().map(|r| SakaduRect::from(*r)).collect::<Vec<_>>());
+        assert_eq!(add, ui::add_rect(strip.r(), &want).into());
+        assert_eq!(sakadu_tab_close_rect(chips[1]), ui::close_rect(want[1]).into());
+        // SAFETY: null이면 탭 없이 새 탭 자리만
+        assert_eq!(unsafe { sakadu_tab_rects(strip, ptr::null(), 0, 0, ptr::null_mut()) }, ui::add_rect(strip.r(), &[]).into());
+        // 작업 막대: 넓으면 모두, 좁으면 Windows와 같은 차례로 덜어 낸다
+        for right in [1200.0, 400.0, 200.0] {
+            let spec = SakaduToolbarSpec { left: 260.0, right, new_folder: true, hidden: true, search: true, ..Default::default() };
+            let g = sakadu_toolbar_geom(spec);
+            let want = ui::toolbar::toolbar_geom(&ui::toolbar::ToolbarSpec {
+                left: 260.0,
+                right,
+                nav: false,
+                up: false,
+                refresh: false,
+                new_folder: true,
+                hidden: true,
+                preview: false,
+                search: true,
+                search_w: 0.0,
+            });
+            assert_eq!((g.layout, g.tools, g.new_folder, g.hidden, g.search), (want.layout.into(), want.tools.into(), want.new_folder.into(), want.hidden.into(), want.search.into()));
+            assert_eq!(g.back.r - g.back.l, 0.0, "뒤로·앞으로는 칸의 경로 줄에 있다");
+        }
+    }
 
     /// 디자인 값은 공용 코드 그대로 나온다: 테마 색(기본 파랑·이름 있는 강조 색·맥 강조 색), 크기, 글자 단계, 아이콘
     #[test]

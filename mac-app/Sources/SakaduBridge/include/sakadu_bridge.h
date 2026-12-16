@@ -57,6 +57,44 @@ size_t sakadu_icon_count(void);
 const char *sakadu_icon_name(size_t i);  // 넘으면 NULL
 float sakadu_icon_stroke(float size);  // size로 그릴 때의 선 굵기
 
+// ── 자리 계산 (Windows와 같은 공용 계산 sakadu::ui. 좌표는 위가 0) ──
+typedef struct {
+    float l, t, r, b;
+} SakaduRect;
+
+// 칸 배치: area 안에 화면 나누기 layout(저장 번호)의 칸 자리를 칸 번호 차례로 out에. 칸 수를 돌려준다
+size_t sakadu_pane_rects(SakaduRect area, float split_x, float split_y, uint8_t layout, SakaduRect *out, size_t cap);
+// 칸 사이 틈: 있는 것을 비트로 (1 세로, 2 가로, 4 두 줄이 만나는 곳). 받을 곳은 null이어도 된다
+uint8_t sakadu_splitters(SakaduRect area, float split_x, float split_y, uint8_t layout, SakaduRect *vertical, SakaduRect *horizontal, SakaduRect *cross);
+void sakadu_split_range(float *min, float *max);  // 나눔 비율의 범위 (workspaces::SPLIT_RANGE)
+
+// 칸 안 자리 (Windows 짜임): 폭 0은 없는 것
+typedef struct {
+    SakaduRect head, back, fwd, up, refresh, crumb, copy, view, header, list, foot, status;
+    SakaduRect address;  // 경로 입력 상자
+    SakaduRect filter;   // 걸러 보는 중의 필터 칩
+} SakaduPaneGeom;
+
+SakaduPaneGeom sakadu_pane_geom(SakaduRect pane);
+SakaduRect sakadu_chip_strip(SakaduRect pane, float right);  // 탭 칩과 새 탭이 놓일 곳 (오른쪽 right 폭은 뺀다)
+float sakadu_tab_natural_w(float text_w, size_t tabs);       // 이름에 맞춘 탭 칩 폭
+// 탭 칩 자리를 out(n개)에 (가려진 칩은 폭 0). 새 탭(+) 자리를 돌려준다
+SakaduRect sakadu_tab_rects(SakaduRect strip, const float *natural, size_t n, size_t active, SakaduRect *out);
+SakaduRect sakadu_tab_close_rect(SakaduRect chip);           // 탭 칩 안의 닫기 단추
+
+// 작업 막대 (높이 workbar_h, 막대 안의 좌표)
+typedef struct {
+    float left, right;
+    bool nav, up, refresh, new_folder, hidden, preview, search;
+    float search_w;
+} SakaduToolbarSpec;
+
+typedef struct {
+    SakaduRect nav, back, fwd, up, refresh, layout, tools, new_folder, hidden, preview, search;
+} SakaduToolbarGeom;
+
+SakaduToolbarGeom sakadu_toolbar_geom(SakaduToolbarSpec spec);  // 자리가 모자라면 Windows와 같은 차례로 단추를 뺀다
+
 // ── 폴더 읽기 ──
 #define SAKADU_ENTRY_DIR 1u
 #define SAKADU_ENTRY_HIDDEN 2u
