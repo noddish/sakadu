@@ -655,6 +655,7 @@ enum SelfTest {
             await sidebarOpenChecks(w, check: check, wait: wait)
             await externalOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
+            await tabMenuChecks(w, check: check, wait: wait)
             await emptyNoticeChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
@@ -2341,6 +2342,71 @@ extension SelfTest {
         if w.showHidden != hiddenBefore { w.toggleHidden(nil) }
         p.go(NSHomeDirectory())
         _ = await arrive(NSHomeDirectory())
+    }
+
+    /// 탭의 우클릭 메뉴 (Windows #164와 같은 줄): 누른 탭으로 바꾸지 않고, 쓸 수 없는 줄은 뺀다
+    static func tabMenuChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let p = w.panes.active
+        let start = p.tab.path
+        let places = ["/Applications", "/Library", "/System", "/usr"]
+        // 탭 넷: 앞의 탭 (지금 폴더) + /Applications, /Library, /System. 지금 탭은 /Library(2)
+        for path in places.prefix(3) { p.newTab(path: path) }
+        p.selectTab(2)
+        await wait(0.3)
+        func titles(_ m: NSMenu?) -> [String] { m?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? [] }
+        func run(_ m: NSMenu?, _ title: String) {
+            guard let m, let i = m.items.firstIndex(where: { $0.title == title }) else { return }
+            m.performActionForItem(at: i)
+        }
+        let n = p.tabs.count
+        check("탭 메뉴: 준비 (탭 넷, 지금 탭은 셋째)", n == 4 && p.current == 2 && p.tab.path == "/Library")
+        let mid = p.tabMenu(1)
+        let reopenLine = p.canReopenTab ? ["-", "닫은 탭 다시 열기"] : []
+        check("탭 메뉴: 닫기·다른 탭 모두 닫기·오른쪽 탭 닫기 | 경로 복사·이 공간에 고정",
+              titles(mid) == ["닫기", "다른 탭 모두 닫기", "오른쪽 탭 닫기"] + reopenLine + ["-", "경로 복사", "이 공간에 고정"])
+        check("탭 메뉴: 닫기에 ⌘W", mid?.items.first?.keyEquivalent == "w" && mid?.items.first?.keyEquivalentModifierMask == .command)
+        check("탭 메뉴: 마지막 탭에는 오른쪽 탭 닫기가 없음", !titles(p.tabMenu(3)).contains("오른쪽 탭 닫기"))
+        check("탭 메뉴: 메뉴를 열어도 지금 탭은 그대로", p.current == 2)
+        let clicked = p.debugRightClickTab(1)
+        check("탭 메뉴: 탭 줄에서 오른쪽 단추를 누르면 그 탭의 메뉴", titles(clicked) == titles(mid)
+              && (clicked?.items.last?.representedObject as? PaneTab) === p.tabs[1] && p.current == 2)
+
+        // 경로 복사: 누른 탭의 폴더 (지금 탭이 아니어도)
+        run(p.tabMenu(1), "경로 복사")
+        check("탭 메뉴: 경로 복사는 누른 탭의 폴더", FileClipboard.board.string(forType: .string) == "/Applications"
+              && p.toast.text == "경로를 복사했어요: /Applications" && p.current == 2)
+
+        // 오른쪽 탭 닫기: 누른 탭(1) 오른쪽의 둘이 닫히고, 지금 탭(2)이 닫혔으니 누른 탭이 지금 탭
+        run(p.tabMenu(1), "오른쪽 탭 닫기")
+        await wait(0.2)
+        check("탭 메뉴: 오른쪽 탭 닫기 (지금 탭이 닫히면 누른 탭으로)", p.tabs.map(\.path) == [start, "/Applications"] && p.current == 1)
+        check("탭 메뉴: 닫은 뒤 다시 열기 줄이 생김", titles(p.tabMenu(0)).contains("닫은 탭 다시 열기"))
+        run(p.tabMenu(0), "닫은 탭 다시 열기")
+        run(p.tabMenu(0), "닫은 탭 다시 열기")
+        await wait(0.2)
+        check("탭 메뉴: 닫은 탭을 하나씩 있던 자리에 다시 엶", p.tabs.map(\.path) == [start, "/Applications", "/Library", "/System"])
+
+        // 다른 탭 모두 닫기: 누른 탭만 남고 그 탭이 지금 탭
+        p.selectTab(0)
+        run(p.tabMenu(2), "다른 탭 모두 닫기")
+        await wait(0.2)
+        check("탭 메뉴: 다른 탭 모두 닫기 (누른 탭만 남아 지금 탭)", p.tabs.map(\.path) == ["/Library"] && p.current == 0)
+        let one = titles(p.tabMenu(0))
+        check("탭 메뉴: 탭이 하나면 닫는 줄이 없음", !one.contains("닫기") && !one.contains("다른 탭 모두 닫기") && one.first == "닫은 탭 다시 열기")
+
+        // 이 공간에 고정: 고정만 하고, 이미 있으면 알린다 (임시 설정 폴더에만 쓴다)
+        let pinnedBefore = w.store.isPinned("/Library")
+        if pinnedBefore { w.togglePins([("/Library", true)]) }
+        run(p.tabMenu(0), "이 공간에 고정")
+        check("탭 메뉴: 이 공간에 고정", w.store.isPinned("/Library") && p.toast.text == "‘\(Fmt.displayName("/Library"))’ 고정했어요")
+        run(p.tabMenu(0), "이 공간에 고정")
+        check("탭 메뉴: 이미 고정돼 있으면 알리고 풀지 않음", w.store.isPinned("/Library") && p.toast.text == "이미 이 작업 공간에 고정돼 있어요")
+        if !pinnedBefore { w.togglePins([("/Library", true)]) }
+
+        // 처음처럼: 시작 폴더 탭 하나
+        p.go(start)
+        await wait(0.3)
+        p.toast.hide()
     }
 
     /// 작업 막대 (Windows와 같다): 오른쪽 끝부터 찾기, 새 폴더·숨김 항목, 칸 나누기. 신호등은 막대 높이의 가운데, 누르면 막대가 받는다

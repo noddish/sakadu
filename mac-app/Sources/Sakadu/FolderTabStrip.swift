@@ -525,6 +525,14 @@ final class FolderTabStrip: NSView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    /// 탭의 우클릭 메뉴 (칸이 만든다). 누른 탭으로 바꾸지는 않는다 (Windows·브라우저와 같다)
+    var menuFor: ((Int) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let t = tabAt(convert(event.locationInWindow, from: nil)) else { return nil }
+        return menuFor?(t)
+    }
+
     /// 확인용: 그 탭에 ×가 보이는지
     func debugShowsClose(_ i: Int) -> Bool { canClose && (i == current || hoverTab == i) }
 }

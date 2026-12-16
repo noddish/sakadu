@@ -223,6 +223,7 @@ final class PaneViewController: NSViewController {
         strip.onClose = { [weak self] in self?.closeTab($0) }
         strip.onAdd = { [weak self] in self?.newTab() }
         strip.onWheel = { [weak self] in self?.cycleTab($0) }
+        strip.menuFor = { [weak self] in self?.tabMenu($0) }
         strip.onDrag = { [weak self] phase, at in self.map { $0.delegate?.paneTabDrag($0, phase, at: at) } }
         wireDrops(strip.drops)
         wireDrops(pathBar.drops)
@@ -644,6 +645,88 @@ final class PaneViewController: NSViewController {
         showBody()
         if tab.listing == nil && !tab.loading { loadCurrent() }
         delegate?.paneDidNavigate(self)
+    }
+
+    /// 다른 탭 모두 닫기·오른쪽 탭 닫기 (Windows close_tabs): 누른 탭은 남는다. 지금 탭이 닫히면 누른 탭이 지금 탭이 된다.
+    /// 닫은 탭은 하나씩 다시 열 수 있다 (⇧⌘T: 앞의 것부터 있던 자리에)
+    func closeTabs(keeping keep: Int, rightOnly: Bool) {
+        guard tabs.indices.contains(keep) else { return }
+        let targets = rightOnly ? Array(keep + 1 ..< tabs.count) : tabs.indices.filter { $0 != keep }
+        guard !targets.isEmpty else { return }
+        let kept = tabs[keep], was = tab
+        if targets.contains(current) { rememberSelection() }
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for i in targets.reversed() {
+            let gone = tabs.remove(at: i)
+            gone.listing = nil
+            gone.loading = false
+            gone.gen += 1
+            closed.append((gone, i))
+        }
+        if closed.count > Self.closedKeep { closed.removeFirst(closed.count - Self.closedKeep) }
+        current = tabs.firstIndex { $0 === was } ?? tabs.firstIndex { $0 === kept } ?? 0
+        refreshChrome()
+        showBody()
+        if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+    }
+
+    /// 탭의 우클릭 메뉴 (Windows #164와 같은 줄). 누른 탭으로 바꾸지는 않는다 (브라우저와 같다). 쓸 수 없는 줄은 뺀다.
+    /// "모두 닫기"는 두지 않았다: 맥 앱에는 빈 칸에 둘 시작 화면이 없다
+    func tabMenu(_ t: Int) -> NSMenu? {
+        guard tabs.indices.contains(t) else { return nil }
+        let n = tabs.count, target = tabs[t]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector, key: String = "", mods: NSEvent.ModifierFlags = []) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.target = self
+            // 번호가 아니라 탭 자체를 들고 간다: 메뉴가 떠 있는 동안 탭이 바뀌어도 누른 탭에 한다
+            item.representedObject = target
+            menu.addItem(item)
+        }
+        // 마지막 탭은 닫지 않는다 (⌘W도 칸의 마지막 탭은 칸·창을 닫는다)
+        if n > 1 {
+            add("닫기", #selector(tabMenuClose(_:)), key: "w", mods: .command)
+            add("다른 탭 모두 닫기", #selector(tabMenuCloseOthers(_:)))
+        }
+        if t + 1 < n { add("오른쪽 탭 닫기", #selector(tabMenuCloseRight(_:))) }
+        if canReopenTab {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            add("닫은 탭 다시 열기", #selector(tabMenuReopen(_:)), key: "t", mods: [.command, .shift])
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        add("경로 복사", #selector(tabMenuCopyPath(_:)))
+        // 책갈피 단추 대신 (Windows #181). 압축 파일 안은 고정하지 않는다
+        if Archive.of(target.path) == nil { add("이 공간에 고정", #selector(tabMenuPin(_:))) }
+        return menu
+    }
+
+    /// 확인용: 탭 줄의 그 탭 위에서 오른쪽 단추를 누른 것처럼 (맥이 탭 줄에 묻는 메뉴)
+    func debugRightClickTab(_ t: Int) -> NSMenu? {
+        guard let win = view.window else { return nil }
+        strip.layoutSubtreeIfNeeded()
+        let r = strip.slotRect(t)
+        let at = strip.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+        guard let e = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+        return strip.menu(for: e)
+    }
+
+    private func menuTab(_ sender: NSMenuItem) -> Int? {
+        guard let t = sender.representedObject as? PaneTab else { return nil }
+        return tabs.firstIndex { $0 === t }
+    }
+
+    @objc private func tabMenuClose(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTab(t) } }
+    @objc private func tabMenuCloseOthers(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: false) } }
+    @objc private func tabMenuCloseRight(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: true) } }
+    @objc private func tabMenuReopen(_ sender: NSMenuItem) { reopenClosedTab() }
+    @objc private func tabMenuCopyPath(_ sender: NSMenuItem) { if let t = menuTab(sender) { copyFolderPath(of: tabs[t]) } }
+    @objc private func tabMenuPin(_ sender: NSMenuItem) {
+        guard let t = menuTab(sender) else { return }
+        (view.window?.windowController as? MainWindowController)?.pinFolder(tabs[t].path, note: self)
     }
 
     /// 닫은 탭들 (앱이 켜 있는 동안, 이 칸에서. 최근 것이 뒤)과 그 탭이 있던 자리

@@ -717,17 +717,28 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// ⌃⌘T: 고른 것(없으면 지금 폴더)을 지금 작업 공간에 고정하거나 푼다
     @objc func togglePin(_ sender: Any?) { togglePins(pinTargets) }
 
-    func togglePins(_ items: [(path: String, isDir: Bool)]) {
+    /// note: 알림을 띄울 칸 (없으면 지금 칸)
+    func togglePins(_ items: [(path: String, isDir: Bool)], note: PaneViewController? = nil) {
+        let pane = note ?? panes.active
         // 압축 파일 안은 디스크의 자리가 아니라 고정하지 않는다
         guard !items.contains(where: { Archive.of($0.path) != nil }) else {
-            panes.active.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
+            pane.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
             return
         }
         guard let pinned = store.togglePins(items) else { return }
         syncWorkspaces()
         saveNow()
         let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(items.count)개"
-        panes.active.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
+        pane.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
+    }
+
+    /// 탭 메뉴의 '이 공간에 고정': 고정만 한다. 이미 있으면 알린다 (Windows pin_one과 같다)
+    func pinFolder(_ path: String, note: PaneViewController) {
+        if store.isPinned(path) {
+            note.toast.show("이미 이 작업 공간에 고정돼 있어요")
+            return
+        }
+        togglePins([(path, true)], note: note)
     }
 
     /// 고정한 줄을 고친다: 이름, 순서, 즐겨찾기로 옮기기. 바뀌면 바로 저장하고 사이드바를 다시 채운다
