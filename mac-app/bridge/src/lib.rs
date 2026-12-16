@@ -375,6 +375,12 @@ pub struct SakaduMetrics {
     pub view_w: f32,
     pub find_w: f32,
     pub tool_r: f32,
+    pub side_label_l: f32,
+    pub side_row_pad: f32,
+    pub side_hint_h: f32,
+    pub side_divider_h: f32,
+    pub side_gauge_w: f32,
+    pub side_gauge_h: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -435,7 +441,20 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         view_w: ui::VIEW_W,
         find_w: ui::FIND_W,
         tool_r: toolbar::TOOL_R,
+        side_label_l: ui::SIDE_LABEL_L,
+        side_row_pad: ui::SIDE_ROW_PAD,
+        side_hint_h: ui::SIDE_HINT_H,
+        side_divider_h: ui::SIDE_DIVIDER_H,
+        side_gauge_w: ui::SIDE_GAUGE_W,
+        side_gauge_h: ui::SIDE_GAUGE_H,
     }
+}
+
+/// 사이드바에서 아래 묶음(구분선부터)이 시작하는 y (`ui::side_common_top`): 위 묶음이 짧으면 목록 아래 끝에 붙고,
+/// 길면 위 묶음 바로 아래(사이 gap)에 이어진다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_side_common_top(upper_h: f32, lower_h: f32, list_h: f32, gap: f32) -> f32 {
+    sakadu::ui::side_common_top(upper_h, lower_h, list_h, gap)
 }
 
 /// 글자 단계 하나 (typo::TypeStyle). weight는 400·600, tnum은 고정폭 숫자, align은 0 왼쪽·1 오른쪽·2 가운데
@@ -2066,6 +2085,18 @@ pub unsafe extern "C" fn sakadu_workspaces_accent(w: *const SakaduWorkspaces) ->
     give_string(&look.accent)
 }
 
+/// 사이드바의 늘 보일 곳 (세션의 places: Windows와 같은 값. 이름 desktop·downloads·documents·pictures·music·videos와 디스크 경로).
+/// 한 줄에 하나. 세션 파일이 없으면 빈 글자. 돌려준 글자는 sakadu_string_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_places(w: *const SakaduWorkspaces) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let places = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.places.join("\n")).unwrap_or_default();
+    give_string(&places)
+}
+
 /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위 `session::SIDE_W_RANGE`).
 /// 세션 파일이 없거나 Windows의 기본 너비(`session::SIDE_W_DEFAULT`) 그대로면 0: 고친 적이 없다 (화면이 제 기본 너비를 쓴다)
 ///
@@ -3247,6 +3278,13 @@ mod tests {
         let m = sakadu_metrics();
         assert_eq!((m.row_h, m.head_h, m.path_h, m.foot_h, m.nav_w), (sakadu::ui::ROW_H, sakadu::ui::HEAD_H, sakadu::ui::PATH_H, 24.0, 28.0));
         assert_eq!((m.radius, m.r_ctrl, m.r_row, m.workbar_h), (sakadu::ui::RADIUS, palette::R_CTRL, palette::R_ROW, sakadu::ui::WORKBAR_H));
+        // 사이드바 짜임 (Windows side_slots와 같은 값): 줄 여백 8, 안내 줄 40, 구분선 줄 8+1+8, 디스크 막대 40×4
+        assert_eq!((m.side_row_pad, m.side_hint_h, m.side_divider_h), (8.0, 40.0, 17.0));
+        assert_eq!((m.side_gauge_w, m.side_gauge_h, m.side_label_l), (40.0, 4.0, sakadu::ui::SIDE_LABEL_L));
+        // 아래 묶음 바닥 붙이기: 짧으면 목록 아래 끝에, 길면 위 묶음 바로 아래(틈만큼)
+        assert_eq!(sakadu_side_common_top(100.0, 200.0, 700.0, 8.0), 500.0);
+        assert_eq!(sakadu_side_common_top(600.0, 200.0, 700.0, 8.0), 608.0);
+        assert_eq!(sakadu_side_common_top(100.0, 200.0, 700.0, 8.0), sakadu::ui::side_common_top(100.0, 200.0, 700.0, 8.0));
 
         let style = |i: u32| {
             let mut s = SakaduTypeStyle::default();
@@ -3413,6 +3451,10 @@ mod tests {
             let accent = sakadu_workspaces_accent(w);
             assert_eq!(CStr::from_ptr(accent).to_str(), Ok("blue"));
             sakadu_string_free(accent);
+            // 늘 보일 곳: 세션 파일이 없으면 비어 있다
+            let places = sakadu_workspaces_places(w);
+            assert_eq!(CStr::from_ptr(places).to_str(), Ok(""));
+            sakadu_string_free(places);
             assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
             // 사이드바 너비: Windows의 기본 너비는 '고친 적 없음'(0), 범위 밖은 묶고, 숫자가 아니면 받지 않는다
             assert_eq!(sakadu_workspaces_side_width(w), 0.0);
@@ -3433,8 +3475,15 @@ mod tests {
             assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
             assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
-            assert!(text.contains("sidew=300\n"), "{text}");
+            assert!(text.contains("sidew=300\n") && text.contains("places=\n"), "{text}");
             assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
+            sakadu_workspaces_free(w);
+            // 늘 보일 곳 (Windows가 적은 세션의 places=): 적힌 차례 그대로 줄마다 하나
+            std::fs::write(dir.join("session.txt"), text.replace("places=\n", "places=downloads,documents,/Volumes/백업\n")).unwrap();
+            let w = sakadu_workspaces_load();
+            let places = sakadu_workspaces_places(w);
+            assert_eq!(CStr::from_ptr(places).to_str(), Ok("downloads\ndocuments\n/Volumes/백업"));
+            sakadu_string_free(places);
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
             let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);

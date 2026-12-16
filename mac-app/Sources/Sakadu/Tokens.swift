@@ -46,6 +46,14 @@ enum Tok {
     static let findW = CGFloat(m.find_w)  // FIND_W: 칩 줄 돋보기 폭
     static let toolW = CGFloat(m.tool_w)  // TOOL_W: 작업 막대 단추 폭
     static let toolR = CGFloat(m.tool_r)  // TOOL_R: 작업 막대 단추 묶음의 모서리
+    // 사이드바 (ui의 SIDE_…)
+    static let sideRow = CGFloat(m.side_row_h)  // SIDE_ROW_H: 사이드바 줄
+    static let sideLabelL = CGFloat(m.side_label_l)  // SIDE_LABEL_L: 줄 왼쪽에서 이름까지 (8 + 16 + 8)
+    static let sideRowPad = CGFloat(m.side_row_pad)  // SIDE_ROW_PAD: 줄 왼쪽에서 아이콘까지
+    static let sideHintH = CGFloat(m.side_hint_h)  // SIDE_HINT_H: 고정한 것이 없을 때의 안내 자리
+    static let sideDividerH = CGFloat(m.side_divider_h)  // SIDE_DIVIDER_H: 두 묶음 사이 구분 줄
+    static let sideGauge = NSSize(width: CGFloat(m.side_gauge_w), height: CGFloat(m.side_gauge_h))  // 드라이브 줄의 용량 막대
+    static let indent = CGFloat(m.indent)  // INDENT: 그룹 안 항목·트리 한 단의 들여쓰기
 
     // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다
     static let sidebarWidth: CGFloat = 252  // .a-side

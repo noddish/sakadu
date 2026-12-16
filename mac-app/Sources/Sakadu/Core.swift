@@ -481,6 +481,13 @@ final class WorkspaceStore {
         return String(cString: s)
     }
 
+    /// 사이드바의 늘 보일 곳 (세션의 places, Windows와 같은 값): 이름(desktop·downloads·documents·pictures·music·videos)이나 디스크 경로
+    var places: [String] {
+        guard let s = sakadu_workspaces_places(raw) else { return [] }
+        defer { sakadu_string_free(s) }
+        return String(cString: s).split(separator: "\n").map(String.init)
+    }
+
     /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위). 고친 적이 없으면 nil (화면의 기본 너비를 쓴다)
     var sideWidth: CGFloat? {
         let v = sakadu_workspaces_side_width(raw)

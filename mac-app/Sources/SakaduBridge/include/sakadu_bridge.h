@@ -44,8 +44,12 @@ typedef struct SakaduMetrics {
     float tab_sep_h, chev_w, crumb_pad, view_w;  // 탭 사이 구분선 높이, 경로 조각 사이 꺾쇠 폭, 조각 안 여백, 보기 단추 폭
     float find_w;  // 칩 줄 돋보기 폭
     float tool_r;  // 작업 막대 단추 묶음의 모서리 (폭·높이는 위의 tool_w·tool_h)
+    float side_label_l, side_row_pad;  // 사이드바 줄: 이름이 시작하는 x, 아이콘 앞 여백
+    float side_hint_h, side_divider_h;  // 고정한 것이 없을 때의 안내 자리, 두 묶음 사이 구분 줄
+    float side_gauge_w, side_gauge_h;  // 드라이브 줄의 용량 막대
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
+float sakadu_side_common_top(float upper_h, float lower_h, float list_h, float gap);  // 아래 묶음이 시작하는 y (짧으면 바닥에 붙는다)
 
 // 글자 단계 (typo): which 0 제목, 1 본문, 2 굵은 본문, 3 날짜·크기 열, 4 작은 글, 5 썸네일 이름, 6 구역 이름.
 // weight 400·600, tnum 고정폭 숫자, align 0 왼쪽·1 오른쪽·2 가운데
@@ -250,6 +254,7 @@ bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
 char *sakadu_workspaces_accent(const SakaduWorkspaces *w);  // 설정의 강조 색 키 (세션의 accent, 없으면 "blue"). sakadu_string_free로 푼다
+char *sakadu_workspaces_places(const SakaduWorkspaces *w);  // 세션의 늘 보일 곳 (places), 한 줄에 하나. sakadu_string_free로 푼다
 // 사이드바 너비 (세션의 sidew, Windows와 같은 범위 210~420). 고친 적이 없으면(세션이 없거나 Windows의 기본 220 그대로면) 0.
 // set은 범위로 묶어 넣고(숫자가 아니면 그대로) 바뀌었으면 true. 저장할 때 세션 파일에 적힌다
 float sakadu_workspaces_side_width(const SakaduWorkspaces *w);

@@ -394,11 +394,10 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 아래로 부드럽게 번지는 그림자: 조금씩 내려가며 커지는 옅은 둥근 사각형 8겹 (ui::soft_shadow와 같은 계산. 위가 0인 좌표)
-    static func softShadow(_ r: CGRect, depth: CGFloat, strength: CGFloat, dark: Bool) {
+    static func softShadow(_ r: CGRect, depth: CGFloat, strength: CGFloat, dark: Bool, radius: CGFloat = Tok.rCard) {
         let layers = 8
         let (base, k): ((CGFloat, CGFloat, CGFloat), CGFloat) = dark ? ((0, 0, 0), 2.5) : ((0.06, 0.09, 0.16), 1)
         let ink = NSColor(srgbRed: base.0, green: base.1, blue: base.2, alpha: min(strength * k, 0.7) / CGFloat(layers))
-        let radius = Tok.rCard
         ink.setFill()
         for i in 1...layers {
             let f = CGFloat(i) / CGFloat(layers)
@@ -664,6 +663,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.onFavoriteEdit = { [weak self] edit in self?.editFavorites(edit) }
         sidebar.canAddFavorites = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
         sidebar.addFavorites = { [weak self] paths in self?.addFavorites(paths.map { ($0, Self.isFolder($0)) }) ?? false }
+        sidebar.canPin = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
+        sidebar.addPins = { [weak self] paths in self?.pinPaths(paths) ?? false }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
@@ -694,6 +695,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
         sidebar.commonFirst = store.side(.commonFirst)
+        sidebar.placeKeys = store.places
         // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸 테두리도 그 색
         let space = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : ""
         if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }
@@ -739,6 +741,26 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             return
         }
         togglePins([(path, true)], note: note)
+    }
+
+    /// 사이드바의 Pinned 묶음에 끌어 놓은 것을 이 공간에 고정한다 (이미 고정한 것은 건너뛴다. Windows pin_many와 같은 알림). 고정했으면 true
+    @discardableResult
+    func pinPaths(_ paths: [String]) -> Bool {
+        let pane = panes.active
+        guard !paths.isEmpty, !paths.contains(where: { Archive.of($0) != nil }) else {
+            pane.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
+            return false
+        }
+        let fresh = paths.filter { !store.isPinned($0) }
+        guard !fresh.isEmpty else {
+            pane.toast.show("이미 이 작업 공간에 고정돼 있어요")
+            return false
+        }
+        guard store.togglePins(fresh.map { ($0, Self.isFolder($0)) }) == true else { return false }
+        syncWorkspaces()
+        saveNow()
+        pane.toast.show(fresh.count == 1 ? "‘\(Fmt.displayName(fresh[0]))’ 고정했어요" : "\(fresh.count)개를 고정했어요")
+        return true
     }
 
     /// 고정한 줄을 고친다: 이름, 순서, 즐겨찾기로 옮기기. 바뀌면 바로 저장하고 사이드바를 다시 채운다

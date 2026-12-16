@@ -546,9 +546,17 @@ enum SelfTest {
             let blank = p.contextMenu(row: nil)?.items.map(\.title) ?? []
             check("우클릭: 빈 곳은 선택을 풀고 폴더 메뉴", p.selectedRows.isEmpty && blank.first == "새 폴더" && blank.contains("붙여넣기"))
             let sideMenu = w.sidebar.debugMenuTitles(path: home)
+            let computer = SidebarViewController.computerPath
+            check("사이드바: 이 Mac은 처음에 접혀 있고 디스크 줄이 없음", !w.sidebar.computerOpen && w.sidebar.debugRow(path: "/") == nil
+                      && w.sidebar.debugMenuTitles(path: computer) == ["열기", "새 탭에서 열기", "펼치기"])
+            w.sidebar.debugClickTwist(path: computer)
+            check("사이드바: 이 Mac의 접기 표시를 누르면 펼쳐져 디스크가 한 단 들여 보임", w.sidebar.computerOpen && w.sidebar.debugRow(path: "/") != nil
+                      && w.sidebar.debugMenuTitles(path: computer) == ["열기", "새 탭에서 열기", "접기"])
             check("우클릭: 사이드바 줄은 열기·새 탭에서 열기 (즐겨찾기 줄은 빼기도), 시동 디스크에 꺼내기 없음",
                   sideMenu == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "즐겨찾기에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
             check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
+            w.sidebar.setComputerOpen(false)
+            check("사이드바: 이 Mac을 다시 접으면 디스크 줄이 빠짐", w.sidebar.debugRow(path: "/") == nil)
             check("제목 막대에 지금 폴더 경로", w.window?.representedURL?.path == home)
 
             p.setStop(.iconL)
@@ -629,8 +637,10 @@ enum SelfTest {
             await wait()
             let today = Fmt.date(Date()), yesterday = Fmt.date(Date().addingTimeInterval(-86400))
             check("오늘·어제에 시각을 붙임", (today.hasPrefix("오늘 오전 ") || today.hasPrefix("오늘 오후 ")) && yesterday.hasPrefix("어제 오") && today.contains(":"))
-            check("사이드바: 없는 단축키(⌃⌘T) 안내가 없고 구역 이름은 '즐겨찾기'",
-                  !w.sidebar.debugTitles.contains { $0.contains("⌃⌘T") } && w.sidebar.debugTitles.contains("즐겨찾기"))
+            check("사이드바: 구역 이름이 없고, 고정한 것이 없으면 안내 두 줄 (단축키는 약속하지 않음)",
+                  !w.sidebar.debugTitles.contains { $0.contains("⌃⌘T") || ["즐겨찾기", "위치", "고정한 곳"].contains($0) }
+                      && w.sidebar.debugTitles.contains(SidebarViewController.pinHint.title))
+            await sidebarLayoutChecks(w, check: check)
 
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.four.rawValue; return i }())
             await wait()
@@ -1335,9 +1345,9 @@ extension SelfTest {
         pane.select(rows: [])
         let pin = NSApp.mainMenu?.items.first { $0.title == "작업 공간" }?.submenu?.items.first { $0.action == #selector(MainWindowController.togglePin(_:)) }
         check("고정하기: 메뉴 막대에 ⌃⌘T", pin?.keyEquivalent == "t" && pin?.keyEquivalentModifierMask == [.control, .command])
-        check("고정하기: 고정한 것이 없으면 구역이 없음", !w.sidebar.debugTitles.contains("고정한 곳"))
+        check("고정하기: 고정한 것이 없으면 안내 줄", Array(w.sidebar.debugTitles.prefix(2)) == ["#pinned", SidebarViewController.pinHint.title])
         w.togglePin(nil)
-        check("고정하기: 고른 것이 없으면 지금 폴더를 고정 (사이드바에 구역이 생김)", Array(w.sidebar.debugTitles.prefix(2)) == ["고정한 곳", Fmt.displayName("/Library")] && fileText().contains("wspin=dir\t"))
+        check("고정하기: 고른 것이 없으면 지금 폴더를 고정 (안내 줄 대신 그 줄)", Array(w.sidebar.debugTitles.prefix(3)) == ["#pinned", Fmt.displayName("/Library"), "#places"] && fileText().contains("wspin=dir\t"))
         check("고정하기: 알림", pane.toast.text == "‘\(Fmt.displayName("/Library"))’ 고정했어요")
         if let pin { check("고정하기: 고정돼 있으면 메뉴가 '고정 풀기'", w.validateMenuItem(pin) && pin.title == "고정 풀기") }
         pane.selectFirstRows(2)
@@ -1395,9 +1405,9 @@ extension SelfTest {
         check("사이드바 키: 되돌림 (준비)", pinTitles() == start)
         check("사이드바 키: 글자를 치면 그 이름의 줄로 (줄의 보이는 이름을 알려 줌)", w.sidebar.debugTypeName(path: "/Library", section: "pinned") == start.first && start.first?.isEmpty == false)
         w.togglePin(nil)
-        check("고정 풀기: 고른 것이 모두 고정돼 있으면 푼다", Array(w.sidebar.debugTitles.prefix(3)) == ["고정한 곳", Fmt.displayName("/Library"), "즐겨찾기"])
+        check("고정 풀기: 고른 것이 모두 고정돼 있으면 푼다", Array(w.sidebar.debugTitles.prefix(3)) == ["#pinned", Fmt.displayName("/Library"), "#places"])
         w.sidebar.onUnpin?("/Library")
-        check("고정 풀기: 다 풀면 구역이 사라지고 파일에서도 빠짐", !w.sidebar.debugTitles.contains("고정한 곳") && !fileText().contains("wspin="))
+        check("고정 풀기: 다 풀면 안내 줄이 돌아오고 파일에서도 빠짐", Array(w.sidebar.debugTitles.prefix(2)) == ["#pinned", SidebarViewController.pinHint.title] && !fileText().contains("wspin="))
         pane.select(rows: [])
         pane.go(home)
         await wait(0.4)
@@ -1434,8 +1444,8 @@ extension SelfTest {
         func favText() -> String { (try? String(contentsOfFile: config + "/favorites.txt", encoding: .utf8)) ?? "" }
         func favTitles() -> [String] {
             let t = w.sidebar.debugTitles
-            guard let a = t.firstIndex(of: "즐겨찾기"), let b = t.firstIndex(of: "위치") else { return [] }
-            return Array(t[(a + 1)..<b])
+            guard let a = t.firstIndex(of: "#favs") else { return [] }
+            return Array(t[(a + 1)...].prefix { !$0.hasPrefix("#") })
         }
         let defaults = favTitles()
         check("즐겨찾기: 파일이 없으면 맥의 기본 폴더들", defaults.first == "홈" && defaults.count >= 5 && favText().isEmpty)
@@ -1463,7 +1473,7 @@ extension SelfTest {
         check("즐겨찾기에서 빼기: 사이드바와 파일에서 빠짐 (기본 폴더도 뺄 수 있음)", favTitles().count == defaults.count + 1 && !favTitles().contains(Fmt.displayName(home + "/Desktop"))
                   && !favText().contains("\t/System\tdir") && !favText().contains("/Desktop\t"))
         for path in w.sidebar.favoritePaths { w.sidebar.onRemoveFavorite?(path) }
-        check("즐겨찾기: 다 빼도 기본 폴더들이 되살아나지 않음", favTitles().isEmpty && w.sidebar.debugTitles.contains("즐겨찾기"))
+        check("즐겨찾기: 다 빼도 기본 폴더들이 되살아나지 않음", favTitles().isEmpty && w.sidebar.debugTitles.contains("#favs"))
         // 다음 시험을 위해 처음 모습으로 (파일이 없는 상태)
         try? FileManager.default.removeItem(atPath: config + "/favorites.txt")
         w.debugReloadSidebar()
@@ -2622,6 +2632,42 @@ extension SelfTest {
         _ = await settle { p.tab.path == home }
     }
 
+    /// 사이드바 짜임 (Windows side_slots와 같다): 두 묶음 사이 구분선, 짧으면 아래 묶음을 바닥에 붙이기, 줄 자리, 지금 위치 카드와 올림 바탕,
+    /// 늘 보일 곳, Pinned 묶음에 끌어 놓아 고정하기
+    static func sidebarLayoutChecks(_ w: MainWindowController, check: (String, Bool) -> Void) async {
+        let side = w.sidebar, home = NSHomeDirectory()
+        check("사이드바 짜임: 구분선 줄은 SIDE_DIVIDER_H(17)에 바닥 붙이기만큼 더함", Tok.sideDividerH == 17 && abs(side.debugDividerHeight - (Tok.sideDividerH + side.debugLowerExtra)) < 0.5)
+        check("사이드바 짜임: 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙음 (마지막 줄 아래 4)", side.debugLowerExtra > 0 && abs(side.debugBottomGap - 4) <= 1)
+        // 줄 자리: 줄은 양옆 8 안, 아이콘 8, 이름 32. 그룹 안은 이름을 20 더, 트리 한 단은 아이콘을 20 더
+        typealias Row = SidebarViewController.Row
+        let plain = Row(title: "a", path: "/a", art: .folder)
+        var grouped = plain
+        grouped.inGroup = 0
+        var tree = plain
+        tree.depth = 1
+        check("사이드바 짜임: 이름은 줄 왼쪽에서 32 (뷰에서 40), 아이콘은 8 (뷰에서 16)", SidebarRowView.labelX(plain) == 40 && SidebarRowView.iconX(plain, width: 252) == 16)
+        check("사이드바 짜임: 그룹 안 줄은 이름을 20 들여 씀, 트리 한 단은 아이콘을 20 들여 씀",
+              SidebarRowView.labelX(grouped) == 60 && SidebarRowView.iconX(grouped, width: 252) == 36 && SidebarRowView.iconX(tree, width: 252) == 36 && SidebarRowView.labelX(tree, width: 252) == 60)
+        check("사이드바 짜임: 좁으면 트리 들여쓰기를 멈춰 이름 96을 남김", SidebarRowView.iconX({ var t = tree; t.depth = 9; return t }(), width: 200) == 8 + 8 + (200 - 16 - 8 - 16 - 8 - 96))
+        check("사이드바: 지금 칸의 폴더 줄은 떠 있는 카드", side.debugIsCurrent(path: home) && !side.debugIsCurrent(path: "/Applications"))
+        check("사이드바: 마우스를 올린 줄에 옅은 면", side.debugHover(path: "/Applications") && !side.debugHover(path: nil))
+        // 늘 보일 곳 (세션의 places, Windows와 같은 이름): 이 Mac 다음 줄들
+        side.placeKeys = ["downloads", "nothing", "/"]
+        side.debugRefill()
+        let t = side.debugTitles
+        let disk = SidebarViewController.disks().first { $0.path == "/" }?.title ?? "?"
+        check("사이드바: 늘 보일 곳은 이 Mac 다음 (이름은 맥의 같은 폴더, 디스크 경로는 그 디스크. 모르는 이름은 뺌)",
+              t.firstIndex(of: "이 Mac").map { Array(t[($0 + 1)...].prefix(2)) } == [Fmt.displayName(home + "/Downloads"), disk])
+        side.placeKeys = w.store.places
+        side.debugRefill()
+        // Pinned 묶음에 끌어 놓으면 이 공간에 고정
+        check("사이드바: Pinned 묶음에 끌어 오면 고정할 수 있음 (빈 것은 아님)", side.debugDragOverPinned(["/Library"]) && !side.debugDragOverPinned([]))
+        check("사이드바: Pinned 묶음에 놓으면 고정됨", side.debugDropOnPinned(["/Library"]) && w.store.isPinned("/Library") && side.debugTitles.contains(Fmt.displayName("/Library")))
+        check("사이드바: 이미 고정한 것을 다시 놓으면 그대로 두고 알림", !side.debugDropOnPinned(["/Library"]) && w.panes.active.toast.text == "이미 이 작업 공간에 고정돼 있어요")
+        side.onUnpin?("/Library")
+        check("사이드바: 고정 시험 뒤 처음대로 (안내 줄)", !w.store.isPinned("/Library") && side.debugTitles.contains(SidebarViewController.pinHint.title))
+    }
+
     /// 사이드바 줄 누르기 (Windows와 같은 규칙, 같은 설정): 그 폴더가 이미 열려 있으면 그 탭으로 가고,
     /// 아니면 새 탭에서 연다. ⌘를 누른 채면 반대로(지금 탭에서). 설정을 끄면 지금 탭에서 열고, 열린 탭으로 가지 않는다
     static func sidebarOpenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
@@ -2643,9 +2689,10 @@ extension SelfTest {
         side.debugClick(path: apps, command: true)
         await wait(0.2)
         check("사이드바: 열린 탭으로 가기는 ⌘를 눌러도 먼저", paths(p) == start + [apps] && p.tab.path == apps)
-        side.debugClick(path: "/", command: true)
+        let computer = SidebarViewController.computerPath
+        side.debugClick(path: computer, command: true)
         await wait(0.3)
-        check("사이드바: ⌘를 누른 채면 반대로 (지금 탭에서)", paths(p) == start + ["/"] && p.tab.path == "/")
+        check("사이드바: ⌘를 누른 채면 반대로 (지금 탭에서)", paths(p) == start + [computer] && p.tab.path == computer)
 
         // 다른 칸에 열려 있으면 그 칸의 그 탭으로 간다
         let two = NSMenuItem()
@@ -2658,7 +2705,7 @@ extension SelfTest {
         let otherTabs = paths(w.panes.panes[other])
         side.debugClick(path: apps)
         await wait(0.2)
-        check("사이드바: 다른 칸에 열린 폴더면 그 칸으로", w.panes.activeIndex == other && paths(w.panes.panes[other]) == otherTabs && paths(w.panes.panes[first]) == start + ["/"])
+        check("사이드바: 다른 칸에 열린 폴더면 그 칸으로", w.panes.activeIndex == other && paths(w.panes.panes[other]) == otherTabs && paths(w.panes.panes[first]) == start + [computer])
 
         // 칸을 하나로 줄이면 접힌 칸의 탭으로는 가지 않는다 (화면에 없는 칸이 지금 칸이 되면 안 된다)
         w.panes.panes[1].go(NSTemporaryDirectory())
@@ -2747,20 +2794,20 @@ extension SelfTest {
 
         // 구역 순서: 고정한 곳(이 공간의 것)과 즐겨찾기·위치 가운데 어느 쪽을 위에 둘지
         w.togglePin(nil)
-        func heads() -> [String] { side.debugTitles.filter { ["고정한 곳", "즐겨찾기", "위치"].contains($0) } }
-        check("사이드바 구역 순서: 처음에는 고정한 곳이 위", heads() == ["고정한 곳", "즐겨찾기", "위치"] && !model.sideCommonFirst)
+        func heads(_ s: SidebarViewController = side) -> [String] { s.debugTitles.filter { $0.hasPrefix("#") } }
+        check("사이드바 구역 순서: 처음에는 Pinned가 위", heads() == ["#pinned", "#places", "#favs"] && !model.sideCommonFirst)
         model.sideCommonFirst = true
-        check("사이드바 구역 순서: 바꾸면 즐겨찾기·위치가 위, 세션 파일에 적힘", heads() == ["즐겨찾기", "위치", "고정한 곳"] && sessionText().contains("sidefirst=common"))
+        check("사이드바 구역 순서: 바꾸면 Global(이 Mac·즐겨찾기)이 위, 세션 파일에 적힘", heads() == ["#places", "#favs", "#pinned"] && sessionText().contains("sidefirst=common"))
         let again = MainWindowController(persists: false)
-        check("사이드바 구역 순서: 다시 켜도 그대로", again.sidebar.debugTitles.filter { ["고정한 곳", "즐겨찾기", "위치"].contains($0) } == ["즐겨찾기", "위치", "고정한 곳"])
+        check("사이드바 구역 순서: 다시 켜도 그대로", heads(again.sidebar) == ["#places", "#favs", "#pinned"])
         again.window?.close()
         side.debugClick(path: apps)
         await wait(0.3)
         check("사이드바 구역 순서: 바꾼 뒤에도 줄을 누르면 열림", r.tab.path == apps)
         model.sideCommonFirst = false
-        check("사이드바 구역 순서: 되돌리면 고정한 곳이 위", heads() == ["고정한 곳", "즐겨찾기", "위치"] && sessionText().contains("sidefirst=pins"))
+        check("사이드바 구역 순서: 되돌리면 Pinned가 위", heads() == ["#pinned", "#places", "#favs"] && sessionText().contains("sidefirst=pins"))
         w.togglePin(nil)
-        check("사이드바 구역 순서 시험 뒤: 고정한 것 없음", heads() == ["즐겨찾기", "위치"])
+        check("사이드바 구역 순서 시험 뒤: 고정한 것 없음 (안내 줄)", side.debugTitles.contains(SidebarViewController.pinHint.title))
         app.settings.close()
         app.settings.forget()
         while r.tabs.count > 1 { r.closeTab() }
