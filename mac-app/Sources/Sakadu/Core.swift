@@ -474,6 +474,12 @@ final class WorkspaceStore {
     /// 바뀌었으면 true
     @discardableResult
     func setLook(_ which: Look, _ value: Int) -> Bool { sakadu_workspaces_set_look(raw, which.rawValue, UInt32(max(0, value))) }
+    /// 설정의 강조 색 키 (세션의 accent, Windows와 같은 값. 없으면 "blue"): 색을 고르지 않은 작업 공간의 강조 색
+    var accent: String {
+        guard let s = sakadu_workspaces_accent(raw) else { return "blue" }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
+    }
 
     /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위). 고친 적이 없으면 nil (화면의 기본 너비를 쓴다)
     var sideWidth: CGFloat? {
@@ -523,6 +529,32 @@ final class WorkspaceStore {
         if sakadu_workspaces_save(raw, &err) { return nil }
         defer { sakadu_string_free(err) }
         return err.map { String(cString: $0) } ?? "저장하지 못했어요"
+    }
+}
+
+/// 디자인 값 (공용 코드 palette·ui·typo·icons, docs/design-rules.md). Windows와 같은 값이다
+nonisolated enum Design {
+    /// 밝게·어둡게 테마의 색. accent는 강조 색 키("blue" …, "system"), system은 맥의 강조 색 ("system"일 때)
+    static func theme(dark: Bool, accent: String, system: SakaduRgba) -> SakaduTheme {
+        var t = SakaduTheme()
+        sakadu_theme(dark, accent, system, &t)
+        return t
+    }
+
+    /// 이름 있는 강조 색 (작업 공간 색). "system"과 모르는 키는 nil
+    static func accentColor(_ key: String, dark: Bool) -> SakaduRgba? {
+        var c = SakaduRgba()
+        return sakadu_accent_color(key, dark, &c) ? c : nil
+    }
+
+    static let metrics = sakadu_metrics()
+
+    /// 글자 단계 (sakadu_type_style의 번호)
+    enum Step: UInt32 { case title = 0, normal, strong, meta, small, caption, label }
+    static func type(_ t: Step) -> SakaduTypeStyle {
+        var s = SakaduTypeStyle()
+        _ = sakadu_type_style(t.rawValue, &s)
+        return s
     }
 }
 

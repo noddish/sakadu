@@ -423,7 +423,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
     }
 
     /// 지금 칸의 강조 선 색 (지금 작업 공간의 색). 새로 생기는 칸에도 준다
-    var markColor: NSColor = .controlAccentColor {
+    var markColor: NSColor = Pal.accent {
         didSet { panes.forEach { $0.markColor = markColor } }
     }
 
@@ -641,8 +641,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
         sidebar.commonFirst = store.side(.commonFirst)
-        // 지금 칸의 강조 선은 지금 작업 공간의 색으로 (색을 고르지 않은 공간은 맥의 강조 색)
-        panes.markColor = Pal.workspace(workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : "")
+        // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸의 강조 선도 그 색
+        let space = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : ""
+        if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }
+        panes.markColor = Pal.workspace(space)
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
         onWorkspacesChange?()
     }
@@ -1016,6 +1018,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard full != Fmt.fullDates else { return }
         Fmt.fullDates = full
         // 보이는 날짜를 새 꼴로 다시 그린다
+        panes.panes.forEach { $0.redrawRows() }
+        search.redraw()
+    }
+
+    /// 강조 색이 바뀌었다: 창 안을 모두 다시 그린다 (색은 그릴 때 읽는다)
+    func redrawAll() {
+        func walk(_ v: NSView) {
+            v.needsDisplay = true
+            v.subviews.forEach(walk)
+        }
+        if let v = window?.contentView { walk(v) }
         panes.panes.forEach { $0.redrawRows() }
         search.redraw()
     }

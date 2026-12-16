@@ -589,9 +589,9 @@ final class IconItem: NSCollectionViewItem {
         let on = drop || (grid?.emphasized ?? false)
         let appearance = view.effectiveAppearance
         iconBack.layer?.backgroundColor = lit ? Pal.press.resolved(in: appearance).cgColor : nil
-        let fill: NSColor? = lit ? (on ? Pal.selFill : .unemphasizedSelectedContentBackgroundColor) : nil
+        let fill: NSColor? = lit ? (on ? Pal.selFill : Pal.selInactive) : nil
         nameBack.layer?.backgroundColor = fill?.resolved(in: appearance).cgColor
-        let color: NSColor = lit && on ? .alternateSelectedControlTextColor : Pal.text
+        let color: NSColor = lit && on ? Pal.selText : Pal.text
         name.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.small.attrs(color, align: .center, truncate: .byTruncatingMiddle))
         view.needsLayout = true
     }

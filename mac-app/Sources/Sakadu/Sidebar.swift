@@ -1125,12 +1125,12 @@ final class SidebarRowView: NSView {
         } else if row.groupHead != nil {
             // 그룹 머리 줄: 꺾쇠와 이름을 한 단 흐리게 (줄보다 조용하게)
             icon.image = .symbol(row.symbol, nil, size: 10, weight: .semibold)
-            icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : Pal.dim
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? .alternateSelectedControlTextColor : Pal.dim))
+            icon.contentTintColor = dropLit ? Pal.selText : Pal.dim
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? Pal.selText : Pal.dim))
         } else {
             icon.image = .symbol(row.symbol, row.title, size: 14)
-            icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : .controlAccentColor
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? .alternateSelectedControlTextColor : Pal.text))
+            icon.contentTintColor = dropLit ? Pal.selText : Pal.accent
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? Pal.selText : Pal.text))
         }
         usage = row.usage
         needsDisplay = true
@@ -1170,11 +1170,12 @@ final class SidebarRowBackground: NSTableRowView {
             Pal.press.setFill()
             NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
         }
-        // 키보드로 고른 줄: 사이드바에 키보드가 있을 때만 강조 색 테두리
+        // 키보드로 고른 줄: 사이드바에 키보드가 있을 때만 포커스 테두리 (design-rules 7장: focus 색 1.25)
         if isSelected, let table = superview as? NSTableView, table.window?.firstResponder === table {
-            NSColor.controlAccentColor.setStroke()
-            let ring = NSBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), xRadius: Tok.rRow - 1, yRadius: Tok.rRow - 1)
-            ring.lineWidth = 2
+            Pal.focus.setStroke()
+            let inset = Tok.focusW / 2
+            let ring = NSBezierPath(roundedRect: r.insetBy(dx: inset, dy: inset), xRadius: Tok.rRow - inset, yRadius: Tok.rRow - inset)
+            ring.lineWidth = Tok.focusW
             ring.stroke()
         }
     }
@@ -1183,7 +1184,7 @@ final class SidebarRowBackground: NSTableRowView {
 /// 작업 공간 메뉴 단추 (시안 .ws-switch): 색 타일 20 + 이름(15pt 굵게) + 아래 꺾쇠. 높이 32, 둥글기 10
 final class WorkspaceSwitch: NSControl {
     var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
-    var color: NSColor = .controlAccentColor { didSet { needsDisplay = true } }
+    var color: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 고른 아이콘의 경로 (없으면 기본 그림)
     var icon: String? { didSet { needsDisplay = true } }
     /// 고른 기본 아이콘의 이름

@@ -1746,6 +1746,19 @@ pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, wh
     changed
 }
 
+/// 설정의 강조 색 키 (세션의 accent: Windows와 같은 값 "blue"·"green" …·"system". palette::ACCENTS).
+/// 세션 파일이 없으면 기본값 "blue". 돌려준 글자는 sakadu_string_free로 푼다.
+/// 화면의 강조 색은 Windows와 같게 지금 작업 공간의 색이고, 색을 고르지 않은 공간이면 이 값이다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_accent(w: *const SakaduWorkspaces) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    give_string(&look.accent)
+}
+
 /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위 `session::SIDE_W_RANGE`).
 /// 세션 파일이 없거나 Windows의 기본 너비(`session::SIDE_W_DEFAULT`) 그대로면 0: 고친 적이 없다 (화면이 제 기본 너비를 쓴다)
 ///
@@ -2983,6 +2996,10 @@ mod tests {
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1), sakadu_workspaces_look(w, 9)), (0, 0, 0));
             assert!(sakadu_workspaces_set_look(w, 0, 2) && !sakadu_workspaces_set_look(w, 0, 2) && sakadu_workspaces_set_look(w, 1, 1));
             assert!(!sakadu_workspaces_set_look(w, 0, 3) && !sakadu_workspaces_set_look(w, 9, 0), "모르는 번호는 받지 않는다");
+            // 설정의 강조 색: 세션 파일이 없으면 기본 파랑
+            let accent = sakadu_workspaces_accent(w);
+            assert_eq!(CStr::from_ptr(accent).to_str(), Ok("blue"));
+            sakadu_string_free(accent);
             assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
             // 사이드바 너비: Windows의 기본 너비는 '고친 적 없음'(0), 범위 밖은 묶고, 숫자가 아니면 받지 않는다
             assert_eq!(sakadu_workspaces_side_width(w), 0.0);

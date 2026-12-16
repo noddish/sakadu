@@ -914,7 +914,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         offerButton.isHidden = offering == nil
         if let offering {
             let title = "‘\(Fmt.displayName(offering))’ 폴더도 찾기"
-            offerButton.attributedTitle = NSAttributedString(string: title, attributes: TypeStyle.small.attrs(.controlAccentColor, truncate: .byTruncatingMiddle))
+            offerButton.attributedTitle = NSAttributedString(string: title, attributes: TypeStyle.small.attrs(Pal.accent, truncate: .byTruncatingMiddle))
             offerButton.toolTip = Fmt.displayPath(offering) + "\n찾을 곳에 더해요 (설정에서 뺄 수 있어요)"
             offerButton.setAccessibilityLabel(title)
             offerButton.setAccessibilityHelp("이 폴더를 찾을 곳에 더하고 다시 찾아요")
@@ -1115,7 +1115,7 @@ final class SearchRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: Tok.spS, dy: 0)
-        let color: NSColor? = isHot ? (keyFocus ? Pal.selFill : .unemphasizedSelectedContentBackgroundColor) : (hover ? Pal.hover : nil)
+        let color: NSColor? = isHot ? (keyFocus ? Pal.selFill : Pal.selInactive) : (hover ? Pal.hover : nil)
         guard let color else { return }
         color.setFill()
         NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
@@ -1236,8 +1236,8 @@ final class SearchCell: NSTableCellView {
         self.emphasized = emphasized
         guard let h = hit else { return }
         let onFill = hot && emphasized
-        let text: NSColor = onFill ? .alternateSelectedControlTextColor : Pal.text
-        let dim: NSColor = onFill ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.82) : Pal.dim
+        let text: NSColor = onFill ? Pal.selText : Pal.text
+        let dim: NSColor = Pal.dim
         let s = NSMutableAttributedString(string: h.name, attributes: TypeStyle.body.attrs(text, truncate: .byTruncatingMiddle))
         let len = (h.name as NSString).length
         for r in marks where r.location + r.length <= len { s.addAttribute(.font, value: TypeStyle.strong.font, range: r) }

@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.model?.refreshSpaces()
         }
         w.onSideChange = { [weak self] in self?.settings.model?.refreshSide() }
+        // 맥의 강조 색이 바뀌면: 설정의 강조 색이 "system"(맥 강조 색)일 때 다시 칠한다
+        NotificationCenter.default.addObserver(forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) { [weak w] _ in
+            MainActor.assumeIsolated { if Pal.systemAccentChanged() { w?.redrawAll() } }
+        }
         // 그림 찍기는 사용자의 테마를 따르지 않는다 (찍는 쪽이 밝게·어둡게를 정한다)
         if !args.contains("--snapshot") { w.applyLook() }
         w.showWindow(nil)
@@ -559,10 +563,23 @@ enum SelfTest {
             var dimNow: NSColor?
             (w.window?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance { dimNow = Pal.dim.usingColorSpace(.sRGB) }
             let dark = w.window?.effectiveAppearance.isDark == true
+            // 공용 코드의 색은 f32라 1/255 안에서 같으면 같은 색으로 본다
+            func near(_ a: NSColor?, _ hex: UInt32) -> Bool {
+                guard let a, let b = Pal.hex(hex).usingColorSpace(.sRGB) else { return false }
+                return abs(a.redComponent - b.redComponent) < 0.004 && abs(a.greenComponent - b.greenComponent) < 0.004 && abs(a.blueComponent - b.blueComponent) < 0.004
+            }
             if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-                check("대비 높이기를 켜면 흐린 글자가 더 진해짐", dimNow == Pal.hex(dark ? 0xD2D4D9 : 0x3A3D43).usingColorSpace(.sRGB))
+                check("대비 높이기를 켜면 흐린 글자가 더 진해짐", near(dimNow, dark ? 0xD2D4D9 : 0x3A3D43))
             } else {
-                check("흐린 글자 색 (평소)", dimNow == Pal.hex(dark ? 0xA3A6AD : 0x5F636B).usingColorSpace(.sRGB))
+                // Windows와 같은 값 (docs/design-rules.md 2.1의 dim)
+                check("흐린 글자 색 (평소): Windows와 같은 dim", near(dimNow, dark ? 0xB8BBC2 : 0x50545C))
+                // 선택은 맥의 시스템 색 대신 Windows의 sel 바탕에 sel_text 글자 (기본 파랑)
+                var sel: NSColor?, selText: NSColor?, selOff: NSColor?
+                (w.window?.effectiveAppearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+                    (sel, selText, selOff) = (Pal.selFill.usingColorSpace(.sRGB), Pal.selText.usingColorSpace(.sRGB), Pal.selInactive.usingColorSpace(.sRGB))
+                }
+                check("선택 색: Windows와 같은 sel·sel_text·sel_inactive (기본 파랑)", Pal.accentKey == "blue"
+                      && near(sel, dark ? 0x23406F : 0xD5E4FD) && near(selText, dark ? 0xF2F4F7 : 0x1B1C1F) && near(selOff, dark ? 0x30333A : 0xE6E8EC))
                 print("건너뜀  대비 높이기를 켜면 흐린 글자가 더 진해짐 (맥 설정에서 대비 높이기가 꺼져 있음)")
             }
 
@@ -966,7 +983,7 @@ extension SelfTest {
         check("색 고르기: 설정·사이드바·파일에 남음", model.spaces[1].color == color && w.workspaceNames[1].1 == color && fileText().contains("wscolor=\(color)"))
         model.setColor(1, "red")
         check("색 고르기: 없는 색은 받지 않음", model.spaces[1].color == color)
-        // 지금 칸의 강조 선: 지금 작업 공간의 색을 따른다 (모든 칸에. 색을 비우면 맥의 강조 색)
+        // 지금 칸의 강조 선: 지금 작업 공간의 색을 따른다 (모든 칸에. 색을 비우면 설정의 강조 색: Windows와 같다)
         func sameColor(_ a: NSColor, _ b: NSColor) -> Bool {
             var same = false
             w.window?.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -974,10 +991,12 @@ extension SelfTest {
             }
             return same
         }
-        check("지금 칸의 강조 선: 지금 작업 공간의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), .controlAccentColor))
+        check("지금 칸의 강조 선: 지금 작업 공간의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), Pal.workspace("")))
+        check("강조 색: 지금 작업 공간의 색 (선택·지금 탭이 이 색을 쓴다)", sameColor(Pal.accent, Pal.workspace(color)) && Pal.accentKey == color)
         model.setColor(1, "")
         check("색 고르기: '강조 색'은 색을 비움", w.workspaceNames[1].1.isEmpty)
-        check("지금 칸의 강조 선: 색을 비운 공간은 맥의 강조 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, .controlAccentColor) })
+        check("지금 칸의 강조 선: 색을 비운 공간은 설정의 강조 색 (기본 파랑)",
+              w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace("")) } && Pal.accentKey == w.store.accent && sameColor(Pal.accent, Pal.workspace("")))
         model.setColor(1, color)
         model.setColor(0, color == "green" ? "pink" : "green")
         w.switchWorkspace(0)

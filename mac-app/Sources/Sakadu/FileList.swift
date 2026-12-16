@@ -185,7 +185,7 @@ final class FileRowView: NSTableRowView {
         // 머리글 띠는 고른 줄에 들지 않는다
         r.size.height -= band
         if isFlipped { r.origin.y += band }
-        (isEmphasized ? Pal.selFill : NSColor.unemphasizedSelectedContentBackgroundColor).setFill()
+        (isEmphasized ? Pal.selFill : Pal.selInactive).setFill()
         let ends = roundedEnds
         // 줄 보기는 뒤집힌 좌표다: minY가 위
         let top = isFlipped ? ends.top : ends.bottom, bottom = isFlipped ? ends.bottom : ends.top
@@ -299,12 +299,11 @@ final class FileCell: NSTableCellView {
     private func restyle() {
         let selected = backgroundStyle == .emphasized
         let style: TypeStyle = role == .name ? .body : .small
-        let onFill = NSColor.alternateSelectedControlTextColor
-        let color: NSColor = role == .name ? (selected ? onFill : Pal.text) : (selected ? onFill.withAlphaComponent(0.82) : Pal.dim)
+        let color: NSColor = role == .name ? (selected ? Pal.selText : Pal.text) : Pal.dim
         var a = style.attrs(color, align: role == .size ? .right : .natural, truncate: role == .name ? .byTruncatingMiddle : .byTruncatingTail)
         if role != .name { a[.font] = NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: style.weight) }
         label.attributedStringValue = NSAttributedString(string: text, attributes: a)
-        if pinned { pin.image = PinMark.image(selected ? onFill.withAlphaComponent(0.82) : Pal.dim, size: Self.pinSize) }
+        if pinned { pin.image = PinMark.image(Pal.dim, size: Self.pinSize) }
     }
 }
 

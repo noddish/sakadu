@@ -701,8 +701,8 @@ final class CommandCell: NSTableCellView {
 
     func restyle(hot: Bool) {
         guard let i = item else { return }
-        let text: NSColor = hot ? .alternateSelectedControlTextColor : Pal.text
-        let dim: NSColor = hot ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.82) : Pal.dim
+        let text: NSColor = hot ? Pal.selText : Pal.text
+        let dim: NSColor = Pal.dim
         icon.contentTintColor = dim
         let removable = hot && i.remove != nil
         close.isHidden = !removable

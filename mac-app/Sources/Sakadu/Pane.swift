@@ -124,7 +124,7 @@ final class PaneViewController: NSViewController {
     }
 
     /// 지금 칸의 강조 선 색: 지금 작업 공간의 색 (메인 창이 맞춘다)
-    var markColor: NSColor = .controlAccentColor {
+    var markColor: NSColor = Pal.accent {
         didSet { strip.markColor = markColor }
     }
 

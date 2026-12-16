@@ -247,7 +247,7 @@ final class PathBar: NSView {
             let tr = NSRect(x: tx, y: r.midY - TypeStyle.small.line / 2, width: max(0, r.maxX - Tok.spXS - tx), height: TypeStyle.small.line)
             if tr.width > 8 {
                 (c.title as NSString).draw(with: tr, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                           attributes: TypeStyle.small.attrs(drop ? .alternateSelectedControlTextColor : (last && paneActive) || hover == k ? Pal.text : Pal.dim))
+                                           attributes: TypeStyle.small.attrs(drop ? Pal.selText : (last && paneActive) || hover == k ? Pal.text : Pal.dim))
             }
             if !last {
                 let sx = r.maxX + gap

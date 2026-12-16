@@ -30,7 +30,7 @@ final class FolderTabStrip: NSView {
     /// 칸이 여럿일 때 지금 칸 표시 (지금 탭 위 끝 안쪽의 강조 색 선)
     var marksActive = false { didSet { needsDisplay = true } }
     /// 그 선의 색: 지금 작업 공간의 색 (색을 고르지 않은 공간은 맥의 강조 색)
-    var markColor: NSColor = .controlAccentColor { didSet { needsDisplay = true } }
+    var markColor: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 지금 탭 바탕 (아래 내용과 이어지므로 칸 바탕과 같은 색)
     var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
 
@@ -297,7 +297,7 @@ final class FolderTabStrip: NSView {
             }
             let showClose = canClose && (cur || hoverTab == i) && !drop
             let style: TypeStyle = cur && paneActive ? .strong : .body
-            let color: NSColor = drop ? .alternateSelectedControlTextColor : cur && paneActive ? Pal.text : Pal.dim
+            let color: NSColor = drop ? Pal.selText : cur && paneActive ? Pal.text : Pal.dim
             let textRight = showClose ? closeRect(i).minX - Tok.spXS : r.maxX - Tok.spXS
             let textRect = NSRect(x: r.minX + Tok.spM, y: r.midY - style.line / 2, width: max(0, textRight - r.minX - Tok.spM), height: style.line)
             (items[i].title as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(color))
