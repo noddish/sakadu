@@ -247,15 +247,41 @@ enum Snapshot {
             if icon.groupStart || rows.isEmpty || rows[rows.count - 1].count == 10 { rows.append([]) }
             rows[rows.count - 1].append(icon)
         }
+        // 위쪽: 앱 아이콘 세트 전체(공용 표의 ws- 아닌 것)와 화면 나누기·보기 그림을 16과 32로 (이웃과 굵기·크기를 견준다)
+        let appIcons = Icons.names.filter { !$0.hasPrefix("ws-") }
+        let drawn: [NSImage] = (0..<5).map { Icons.layout(UInt8($0)) } + ([.huge, .large, .medium, .small, .list, .details] as [Icons.View]).map { Icons.view($0) }
+        let perRow = 10, setCell = NSSize(width: 84, height: 72)
+        let setRows = (appIcons.count + drawn.count + perRow - 1) / perRow
         let cell = NSSize(width: 84, height: 80), pad: CGFloat = 16
-        let size = NSSize(width: cell.width * 10 + pad * 2, height: cell.height * CGFloat(rows.count) + pad * 2)
+        let top = setCell.height * CGFloat(setRows) + pad
+        let size = NSSize(width: cell.width * 10 + pad * 2, height: top + cell.height * CGFloat(rows.count) + pad * 2)
         let image = NSImage(size: size, flipped: true) { _ in
             (dark ? NSColor(white: 0.12, alpha: 1) : NSColor.white).setFill()
             NSRect(origin: .zero, size: size).fill()
+            let ink = dark ? NSColor(white: 0.9, alpha: 1) : NSColor(white: 0.1, alpha: 1)
+            let names = appIcons + Array(repeating: "", count: drawn.count)
+            for (i, name) in names.enumerated() {
+                let o = NSPoint(x: pad + CGFloat(i % perRow) * setCell.width, y: pad + CGFloat(i / perRow) * setCell.height)
+                let small = name.isEmpty ? drawn[i - appIcons.count] : Icons.image(name, color: ink)
+                let big = name.isEmpty ? nil : Icons.image(name, size: 32, color: ink)
+                let tinted = small.map { img -> NSImage in
+                    guard img.isTemplate else { return img }
+                    return NSImage(size: img.size, flipped: false) { r in
+                        img.draw(in: r)
+                        ink.set()
+                        r.fill(using: .sourceAtop)
+                        return true
+                    }
+                }
+                tinted?.draw(in: NSRect(x: o.x + 8, y: o.y + 8, width: tinted?.size.width ?? 16, height: 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                big?.draw(in: NSRect(x: o.x + 36, y: o.y, width: 32, height: 32), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                let label = NSAttributedString(string: name.isEmpty ? "(그림)" : name, attributes: [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: ink])
+                label.draw(at: NSPoint(x: o.x + (setCell.width - min(setCell.width, label.size().width)) / 2, y: o.y + 40))
+            }
             let colors = ["blue", "purple", "orange", "green", "pink", "teal"]
             for (y, row) in rows.enumerated() {
                 for (x, icon) in row.enumerated() {
-                    let o = NSPoint(x: pad + CGFloat(x) * cell.width, y: pad + CGFloat(y) * cell.height)
+                    let o = NSPoint(x: pad + CGFloat(x) * cell.width, y: top + pad + CGFloat(y) * cell.height)
                     let tile = WorkspaceSwitch.tile(color: Pal.workspace(colors[y % colors.count]), side: 40, builtin: icon.id)
                     tile.draw(in: NSRect(x: o.x + (cell.width - 40) / 2, y: o.y, width: 40, height: 40), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                     let text = NSAttributedString(string: icon.name, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: dark ? NSColor.white : NSColor.black])
@@ -272,7 +298,7 @@ enum Snapshot {
         let args = CommandLine.arguments
         func value(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
         guard let out = value("--snapshot") else { return }
-        // --icon-sheet: 창 대신 고를 수 있는 기본 아이콘을 모두 늘어놓은 그림 (묶음마다 줄을 바꾼다)
+        // --icon-sheet: 창 대신 아이콘 판 (위: 앱 아이콘 세트, 아래: 고를 수 있는 작업 공간 기본 아이콘을 묶음마다 줄을 바꿔)
         if args.contains("--icon-sheet") {
             try? iconSheet(dark: args.contains("--dark")).write(to: URL(fileURLWithPath: out))
             exit(0)
@@ -956,13 +982,9 @@ extension SelfTest {
         let builtins = WorkspaceStore.builtinIcons
         check("기본 아이콘: 공용 코드의 마흔 개, 세 묶음 (기간·업무·일상)", builtins.count == 40 && builtins.first == BuiltinIcon(id: "day", name: "일간", groupStart: false)
                   && builtins.filter(\.groupStart).map(\.id) == ["project", "home"])
-        let noArt = builtins.filter { b in
-            if BuiltinArt.letter(for: b.id) != nil { return false }
-            guard let s = BuiltinArt.symbol(for: b.id) else { return true }
-            return NSImage(systemSymbolName: s, accessibilityDescription: nil) == nil
-        }
-        check("기본 아이콘: 모두 맥 그림이 있음 (없는 것: \(noArt.map(\.id)))", noArt.isEmpty)
-        let arts = builtins.map { BuiltinArt.letter(for: $0.id) ?? BuiltinArt.symbol(for: $0.id) ?? "" }
+        let noArt = builtins.filter { BuiltinArt.icon(for: $0.id) == nil }
+        check("기본 아이콘: 모두 사카두 그림이 있음 (공용 아이콘 표의 ws-. 없는 것: \(noArt.map(\.id)))", noArt.isEmpty)
+        let arts = builtins.map { BuiltinArt.icon(for: $0.id) ?? "" }
         check("기본 아이콘: 그림이 서로 다르고 고르지 않았을 때의 그림과도 다름", Set(arts).count == arts.count && !arts.contains(BuiltinArt.plain))
         func tilePNG(_ builtin: String?) -> Data { WorkspaceSwitch.tile(color: .systemBlue, side: 20, builtin: builtin).tiffRepresentation ?? Data() }
         check("기본 아이콘: 고르면 판의 그림이 바뀜 (모르는 이름은 고르지 않은 그림)", tilePNG("team") != tilePNG(nil) && tilePNG("day") != tilePNG(nil) && tilePNG("team") != tilePNG("day") && tilePNG("nope") == tilePNG(nil))
@@ -3808,7 +3830,7 @@ extension SelfTest {
         let pack = SearchMeta.read(SearchHit(path: NSTemporaryDirectory(), name: "가짜.app", isDir: false))
         check("결과 줄: 속이 폴더인 것(앱)은 크기를 비움", pack.size == nil && pack.modified != nil)
         check("사이드바: 기본 즐겨찾기의 그림이 저장한 즐겨찾기와 같음 (하나를 넣어도 바뀌지 않게)",
-              SidebarViewController.defaultFavorites().allSatisfy { $0.symbol == SidebarViewController.symbol(for: $0.path, isDir: true) })
+              SidebarViewController.defaultFavorites().allSatisfy { $0.art == SidebarViewController.art(for: $0.path, isDir: true) })
         let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()) ?? Date()
         check("결과 줄의 날짜 꼴: 오늘은 시각만, 어제는 '어제'", Fmt.shortDate(noon, now: noon) == "오후 12:00" && Fmt.shortDate(noon.addingTimeInterval(-24 * 3600), now: noon) == "어제"
               && Fmt.shortDate(nil) == "" && Fmt.shortDate(noon.addingTimeInterval(-400 * 24 * 3600), now: noon) == Fmt.date(noon.addingTimeInterval(-400 * 24 * 3600), now: noon))

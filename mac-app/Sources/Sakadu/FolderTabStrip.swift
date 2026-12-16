@@ -307,7 +307,7 @@ final class FolderTabStrip: NSView {
                     Pal.press.setFill()
                     NSBezierPath(ovalIn: c).fill()
                 }
-                drawSymbol("xmark", in: c, size: 8, weight: .bold, color: hoverClose && hoverTab == i ? Pal.text : Pal.dim)
+                drawIcon("close", in: c, size: 12, color: hoverClose && hoverTab == i ? Pal.text : Pal.dim)
             }
         }
         // 새 탭 단추
@@ -315,7 +315,7 @@ final class FolderTabStrip: NSView {
             Pal.hover.setFill()
             NSBezierPath(ovalIn: addRect).fill()
         }
-        drawSymbol("plus", in: addRect, size: 12, weight: .regular, color: hoverAdd ? Pal.text : Pal.dim)
+        drawIcon("add", in: addRect, size: 16, color: hoverAdd ? Pal.text : Pal.dim)
     }
 
     private func topRounded(_ r: NSRect, extendBottom: CGFloat) -> NSBezierPath {
@@ -352,11 +352,10 @@ final class FolderTabStrip: NSView {
         return p
     }
 
-    private func drawSymbol(_ name: String, in r: NSRect, size: CGFloat, weight: NSFont.Weight, color: NSColor) {
-        let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(.init(paletteColors: [color]))
-        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
-        let s = img.size
-        img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height),
+    /// 사카두 아이콘을 r 가운데에 (판의 왼쪽 위를 점 경계에 맞춘다)
+    private func drawIcon(_ name: String, in r: NSRect, size: CGFloat, color: NSColor) {
+        guard let img = Icons.image(name, size: size, color: color) else { return }
+        img.draw(in: NSRect(x: (r.midX - size / 2).rounded(), y: (r.midY - size / 2).rounded(), width: size, height: size),
                  from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 

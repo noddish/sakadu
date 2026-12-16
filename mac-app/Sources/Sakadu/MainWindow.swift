@@ -30,15 +30,8 @@ enum PaneLayout: Int, CaseIterable {
         self = PaneLayout(rawValue: Int(saved) + 1) ?? .one
     }
 
-    var symbol: String {
-        switch self {
-        case .one: "rectangle"
-        case .twoH: "rectangle.split.2x1"
-        case .twoV: "rectangle.split.1x2"
-        case .three: "rectangle.split.3x1"
-        case .four: "rectangle.split.2x2"
-        }
-    }
+    /// 화면 나누기 그림 (Windows와 같은 모양. Icons.layout)
+    var art: NSImage { Icons.layout(saved, label: name) }
 }
 
 /// 칸 나눔: 가는 선 (시안 '칸 나눔: 가는 선')
@@ -978,7 +971,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
         backItem?.isEnabled = p.canGoBack
         forwardItem?.isEnabled = p.canGoForward
-        layoutItem?.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
+        layoutItem?.image = panes.layout.art
         sidebar.currentPath = p.tab.path
         search.folderChanged()
     }
@@ -1122,43 +1115,43 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let text = typed.trimmingCharacters(in: .whitespaces)
         var all: [CommandItem] = []
         if CommandMatch.looksLikePath(text) {
-            all.append(CommandItem(group: .path, symbol: "arrow.right", label: text, kind: .goPath(text)))
+            all.append(CommandItem(group: .path, icon: "", label: text, kind: .goPath(text)))
         }
         // 보이는 칸의 탭만: 접힌 칸의 탭으로 가면 화면에 없는 칸이 지금 칸이 된다
         let split = panes.shown.count > 1
         for (pi, p) in panes.shown.enumerated() {
             for (ti, t) in p.tabs.enumerated() {
                 // 칸의 마지막 탭은 닫지 못한다
-                all.append(CommandItem(group: .tab, symbol: "square.on.square", label: t.title, sub: Fmt.displayPath(t.path),
+                all.append(CommandItem(group: .tab, icon: "", label: t.title, sub: Fmt.displayPath(t.path),
                                        keys: split ? "\(pi + 1)번 칸" : "", kind: .tab(pane: pi, tab: ti), remove: p.tabs.count > 1 ? "탭 닫기" : nil))
             }
         }
-        func place(_ group: CommandItem.Group, _ symbol: String, _ s: SideItem) -> CommandItem {
+        func place(_ group: CommandItem.Group, _ s: SideItem) -> CommandItem {
             let leaf = (s.path as NSString).lastPathComponent
             // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
             let label = s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name
-            return CommandItem(group: group, symbol: symbol, label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
+            return CommandItem(group: group, icon: "", label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
                                kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "즐겨찾기에서 빼기")
         }
         if workspaces.indices.contains(currentWorkspace) {
-            all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, "pin", $0) }
+            all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, $0) }
         }
         let favs = Core.favorites()?.filter { !$0.isGroup }
             ?? SidebarViewController.defaultFavorites().map { SideItem(name: $0.title, path: $0.path, isDir: true, isGroup: false, collapsed: false) }
-        all += favs.map { place(.favorite, "star", $0) }
+        all += favs.map { place(.favorite, $0) }
         let recent = store.recent
         for path in text.isEmpty ? Array(recent.prefix(CommandList.recentShown)) : recent {
-            all.append(CommandItem(group: .recent, symbol: "clock", label: Fmt.displayName(path),
+            all.append(CommandItem(group: .recent, icon: "", label: Fmt.displayName(path),
                                    sub: Fmt.displayPath((path as NSString).deletingLastPathComponent), kind: .recent(path), alias: (path as NSString).lastPathComponent,
                                    remove: "최근 위치에서 빼기"))
         }
         for (i, w) in workspaces.enumerated() where i != currentWorkspace {
-            all.append(CommandItem(group: .workspace, symbol: "square.stack", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
+            all.append(CommandItem(group: .workspace, icon: "workspace-list", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
         }
         all += menuCommands
         // 마지막 줄: 찾기(⌘F)에서 디스크 전체로 (경로를 친 것이 아닐 때)
         if !text.isEmpty, !CommandMatch.looksLikePath(text) {
-            all.append(CommandItem(group: .search, symbol: "magnifyingglass", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
+            all.append(CommandItem(group: .search, icon: "search", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
         }
         return CommandList.pick(all, typed: text, used: usedCommands)
     }
@@ -1300,9 +1293,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     /// 시스템 단추 하나: 아이콘만, 이름과 단축키는 이름표로 (`뒤로  ⌘[`)
-    private func toolbarButton(_ id: String, symbol: String, name: String, key: String, action: Selector) -> NSToolbarItem {
+    private func toolbarButton(_ id: String, icon: String, name: String, key: String, action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: .init(id))
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+        item.image = Icons.image(icon, label: name)
         item.label = name
         item.paletteLabel = name
         item.toolTip = "\(name)  \(key)"
@@ -1321,7 +1314,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.keyEquivalentModifierMask = [.option, .command]
             item.tag = l.rawValue
             item.target = self
-            item.image = .symbol(l.symbol, l.name, size: 14)
+            item.image = l.art
             menu.addItem(item)
         }
         return menu
@@ -1332,8 +1325,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         switch id {
         case Self.navID:
             let group = NSToolbarItemGroup(itemIdentifier: id)
-            let b = toolbarButton("back", symbol: "chevron.left", name: "뒤로", key: "⌘[", action: #selector(goBack(_:)))
-            let f = toolbarButton("forward", symbol: "chevron.right", name: "앞으로", key: "⌘]", action: #selector(goForward(_:)))
+            let b = toolbarButton("back", icon: "chevron-left", name: "뒤로", key: "⌘[", action: #selector(goBack(_:)))
+            let f = toolbarButton("forward", icon: "chevron-right", name: "앞으로", key: "⌘]", action: #selector(goForward(_:)))
             group.subitems = [b, f]
             group.label = "뒤로/앞으로"
             group.paletteLabel = "뒤로/앞으로"
@@ -1347,7 +1340,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             return group
         case Self.layoutID:
             let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
+            item.image = panes.layout.art
             item.label = "화면 나누기"
             item.paletteLabel = "화면 나누기"
             item.toolTip = "화면 나누기  ⌥⌘1~5"
@@ -1357,7 +1350,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             if flag { layoutItem = item }
             return item
         case Self.newFolderID:
-            let item = toolbarButton(id.rawValue, symbol: "folder.badge.plus", name: "새 폴더", key: "⇧⌘N", action: #selector(newFolder(_:)))
+            let item = toolbarButton(id.rawValue, icon: "folder-add", name: "새 폴더", key: "⇧⌘N", action: #selector(newFolder(_:)))
             // 지금 칸에 따라 켜고 끈다 (메뉴의 새 폴더와 같은 규칙: validateToolbarItem)
             item.autovalidates = true
             return item
@@ -1372,7 +1365,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                 menu.target = self
                 item.menuFormRepresentation = menu
             } else {
-                item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "찾기")
+                item.image = Icons.image("search", label: "찾기")
             }
             return item
         default:

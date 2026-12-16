@@ -27,8 +27,8 @@ final class PreviewCardView: NSView {
     private let text = NSTextField(wrappingLabelWithString: "")
     private let name = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
-    private let expandButton = IconButton(symbol: "arrow.up.left.and.arrow.down.right", tip: "훑어보기", key: "Space", size: CGSize(width: Tok.row, height: Tok.row), pointSize: 12, radius: Tok.row / 2)
-    private let closeButton = IconButton(symbol: "xmark", tip: "닫기", key: nil, size: CGSize(width: Tok.row, height: Tok.row), pointSize: 12, radius: Tok.row / 2)
+    private let expandButton = IconButton(icon: "expand", tip: "훑어보기", key: "Space", size: CGSize(width: Tok.row, height: Tok.row), radius: Tok.row / 2)
+    private let closeButton = IconButton(icon: "close", tip: "닫기", key: nil, size: CGSize(width: Tok.row, height: Tok.row), radius: Tok.row / 2)
     private let line = HairlineView()
     /// 동영상·소리의 재생 단추 (그림 자리 가운데). 누르기 전에는 재생하지 않는다 (사용자 결정: 파일을 훑을 때 갑자기 소리가 나지 않게)
     private let playButton = NSButton(title: "", target: nil, action: nil)
@@ -77,7 +77,7 @@ final class PreviewCardView: NSView {
         closeButton.action = #selector(closeClicked)
         playButton.isBordered = false
         playButton.imagePosition = .imageOnly
-        playButton.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "재생")?.withSymbolConfiguration(.init(pointSize: 18, weight: .regular))
+        playButton.image = Icons.image("play", size: 20, label: "재생")
         playButton.contentTintColor = .white
         playButton.wantsLayer = true
         playButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor

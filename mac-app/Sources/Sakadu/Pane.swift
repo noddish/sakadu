@@ -44,11 +44,15 @@ enum ViewStop: Int, CaseIterable {
         self = ViewStop.allCases.first { $0.saved == saved } ?? .list
     }
 
-    var symbol: String {
+    /// 보기 단추 그림 (Windows의 보기 그림: 간단히 = 목록, 목록 = 자세히, 아이콘은 크기마다)
+    var art: Icons.View {
         switch self {
-        case .compact: "text.justify.leading"
-        case .list: "list.bullet"
-        default: "square.grid.2x2"
+        case .compact: .list
+        case .list: .details
+        case .iconS: .small
+        case .iconM: .medium
+        case .iconL: .large
+        case .iconXL: .huge
         }
     }
 }
@@ -834,7 +838,7 @@ final class PaneViewController: NSViewController {
         strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
         strip.current = current
         pathBar.crumbs = Self.crumbs(for: tab.path)
-        pathBar.viewButton.setSymbol(tab.stop.symbol, pointSize: 12)
+        pathBar.viewButton.setArt(Icons.view(tab.stop.art))
         pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
         pathBar.viewButton.setAccessibilityValue(tab.stop.name)
         syncAddressField()
@@ -1557,8 +1561,8 @@ final class ViewStopController: NSViewController {
 
     override func loadView() {
         let v = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        let left = NSImageView(image: .symbol("text.justify.leading", "간단히", size: 11) ?? NSImage())
-        let right = NSImageView(image: .symbol("square.grid.2x2", "아이콘", size: 14) ?? NSImage())
+        let left = NSImageView(image: Icons.view(.list, label: "간단히"))
+        let right = NSImageView(image: Icons.view(.large, label: "아이콘"))
         for i in [left, right] { i.contentTintColor = Pal.dim }
         slider.minValue = 0
         slider.maxValue = Double(ViewStop.allCases.count - 1)

@@ -312,6 +312,12 @@ pub unsafe extern "C" fn sakadu_accent_color(key: *const c_char, dark: bool, out
     true
 }
 
+/// 색 면(작업 공간 타일) 위에 올릴 그림 색: 흰색과 검정 가운데 더 또렷한 쪽 (palette::ink_on)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_ink_on(bg: SakaduRgba) -> SakaduRgba {
+    palette::ink_on(palette::Color { r: bg.r, g: bg.g, b: bg.b, a: 1.0 }).into()
+}
+
 /// 칸·막대·줄의 크기와 간격, 둥글기, 투명도 (DIP = 맥의 point). 이름은 공용 코드의 상수 그대로
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -2830,6 +2836,9 @@ mod tests {
         }
         // SAFETY: 시험에서 만든 유효한 문자열
         assert!(!unsafe { sakadu_accent_color(c_string("system").as_ptr(), false, ptr::null_mut()) });
+        // 타일 위 그림 색: 진한 파랑 위는 흰색, 아주 밝은 면 위는 검정 쪽
+        assert_eq!(sakadu_ink_on(SakaduRgba { r: 0.18, g: 0.44, b: 0.92, a: 1.0 }), SakaduRgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 });
+        assert!(sakadu_ink_on(SakaduRgba { r: 0.95, g: 0.95, b: 0.9, a: 1.0 }).r < 0.5);
 
         let m = sakadu_metrics();
         assert_eq!((m.row_h, m.head_h, m.path_h, m.foot_h, m.nav_w), (sakadu::ui::ROW_H, sakadu::ui::HEAD_H, sakadu::ui::PATH_H, 24.0, 28.0));

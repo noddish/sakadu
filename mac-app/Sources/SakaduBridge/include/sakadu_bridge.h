@@ -29,6 +29,7 @@ typedef struct SakaduTheme {
 // accent: 강조 색 키("blue", "green" …, "system". NULL·모르는 키는 파랑). system_accent: 맥의 강조 색 ("system"일 때. a가 0이면 없음)
 void sakadu_theme(bool dark, const char *accent, SakaduRgba system_accent, SakaduTheme *out);
 bool sakadu_accent_color(const char *key, bool dark, SakaduRgba *out);  // 이름 있는 강조 색(작업 공간 색). "system"·모르는 키는 false
+SakaduRgba sakadu_ink_on(SakaduRgba bg);  // 색 면(작업 공간 타일) 위의 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
 
 typedef struct SakaduMetrics {
     float sp_hair, sp_xs, sp_s, sp_m, sp_l, sp_xl;

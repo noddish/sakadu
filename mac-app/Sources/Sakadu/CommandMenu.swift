@@ -35,7 +35,14 @@ struct CommandItem {
     }
 
     let group: Group
-    let symbol: String
+    /// 사카두 아이콘 이름 (Icons). 비면 파일 아이콘: 폴더, 파일이면 그 종류 (Windows와 같다)
+    let icon: String
+    /// 줄의 그림
+    var art: NSImage? {
+        if !icon.isEmpty { return Icons.image(icon) }
+        if case .place(let path, false) = kind { return Icons.file(path) }
+        return Icons.folder
+    }
     var label: String
     var sub = ""
     var keys = ""
@@ -123,7 +130,7 @@ enum CommandList {
                 guard let target = receiver(of: item, in: window) else { continue }
                 if let v = target as? NSMenuItemValidation, !v.validateMenuItem(item) { continue }
                 guard !item.title.isEmpty else { continue }
-                out.append(CommandItem(group: .command, symbol: "command", label: prefix + item.title, keys: keys(item), kind: .command(item)))
+                out.append(CommandItem(group: .command, icon: "chevron-right", label: prefix + item.title, keys: keys(item), kind: .command(item)))
             }
         }
         if let menu { walk(menu, "") }
@@ -274,7 +281,7 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         addSubview(lift)
         lift.addSubview(card)
 
-        glass.image = .symbol("magnifyingglass", nil, size: 15)
+        glass.image = Icons.image("search")
         glass.contentTintColor = Pal.dim
         field.isBordered = false
         field.drawsBackground = false
@@ -650,7 +657,7 @@ final class CommandCell: NSTableCellView {
     init(id: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         identifier = id
-        close.image = .symbol("xmark", nil, size: 10, weight: .semibold)
+        close.image = Icons.image("close", size: 12)
         close.isHidden = true
         keysToEdge = keys.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL)
         keysToClose = keys.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -Tok.spS)
@@ -686,7 +693,7 @@ final class CommandCell: NSTableCellView {
 
     func set(_ i: CommandItem) {
         item = i
-        icon.image = .symbol(i.symbol, nil, size: 13)
+        icon.image = i.art
         setAccessibilityLabel([i.label, i.sub, i.keys].filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityCustomActions(i.remove.map { [NSAccessibilityCustomAction(name: $0) { [weak self] in self?.onRemove?(); return true }] })
     }

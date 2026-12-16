@@ -547,6 +547,9 @@ nonisolated enum Design {
         return sakadu_accent_color(key, dark, &c) ? c : nil
     }
 
+    /// 색 면(작업 공간 타일) 위의 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
+    static func inkOn(_ bg: SakaduRgba) -> SakaduRgba { sakadu_ink_on(bg) }
+
     static let metrics = sakadu_metrics()
 
     /// 글자 단계 (sakadu_type_style의 번호)

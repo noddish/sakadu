@@ -173,6 +173,12 @@ enum Pal {
         NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: a)
     }
 
+    /// 색 면(작업 공간 타일) 위의 그림 색: 흰색과 검정 가운데 더 또렷한 쪽 (지금 그리는 모습의 색으로 본다)
+    static func inkOn(_ bg: NSColor) -> NSColor {
+        guard let c = bg.usingColorSpace(.sRGB) else { return .white }
+        return color(Design.inkOn(SakaduRgba(r: Float(c.redComponent), g: Float(c.greenComponent), b: Float(c.blueComponent), a: 1)))
+    }
+
     nonisolated static func color(_ c: SakaduRgba) -> NSColor {
         NSColor(srgbRed: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: CGFloat(c.a))
     }
@@ -257,13 +263,5 @@ extension NSAppearance {
     var isHighContrast: Bool {
         let m = bestMatch(from: Self.four)
         return m == .accessibilityHighContrastAqua || m == .accessibilityHighContrastDarkAqua
-    }
-}
-
-extension NSImage {
-    /// SF Symbol (이름표는 접근성용 설명)
-    static func symbol(_ name: String, _ label: String? = nil, size: CGFloat = 13, weight: NSFont.Weight = .regular) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: label)?
-            .withSymbolConfiguration(.init(pointSize: size, weight: weight))
     }
 }

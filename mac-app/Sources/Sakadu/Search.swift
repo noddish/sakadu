@@ -465,7 +465,7 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
     var onEndEmpty: (() -> Void)?
     var onEditing: ((Bool) -> Void)?
 
-    private let button = IconButton(symbol: "magnifyingglass", tip: "찾기", key: "⌘F")
+    private let button = IconButton(icon: "search", tip: "찾기", key: "⌘F")
     let field = SearchField()
     /// 지금 너비 (접힘 32, 펼침 240). 도구 막대는 이 크기(intrinsicContentSize)를 따라 자리를 다시 잡는다
     private var span: CGFloat = Tok.ctrl
@@ -647,8 +647,8 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private var query = ""
     private var micros: UInt64 = 0
     private let head = NSTextField(labelWithString: "")
-    private let closeButton = IconButton(symbol: "xmark", tip: "닫기", key: "Esc", size: CGSize(width: 24, height: 24), pointSize: 12, radius: Tok.rRow)
-    private let filterButton = IconButton(symbol: "line.3.horizontal.decrease", tip: "거르기", size: CGSize(width: 24, height: 24), pointSize: 12, radius: Tok.rRow)
+    private let closeButton = IconButton(icon: "close", tip: "닫기", key: "Esc", size: CGSize(width: 24, height: 24), radius: Tok.rRow)
+    private let filterButton = IconButton(icon: "filter", tip: "거르기", size: CGSize(width: 24, height: 24), radius: Tok.rRow)
     private let table = SearchTable()
     private let scroll = NSScrollView()
     private let help = NSTextField(wrappingLabelWithString: "")

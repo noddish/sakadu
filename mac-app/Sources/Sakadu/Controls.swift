@@ -11,8 +11,9 @@ final class IconButton: NSButton {
     private var hovering = false { didSet { needsDisplay = true; updateTint() } }
     private let side: CGSize
 
-    init(symbol: String, tip: String, key: String? = nil, size: CGSize = CGSize(width: Tok.ctrl, height: Tok.ctrl),
-         pointSize: CGFloat = 15, radius: CGFloat = Tok.rCtrl, weight: NSFont.Weight = .regular) {
+    /// icon: 사카두 아이콘 이름 (Icons), iconSize: 그림 판 (16, 작은 단추는 12)
+    init(icon: String, tip: String, key: String? = nil, size: CGSize = CGSize(width: Tok.ctrl, height: Tok.ctrl),
+         iconSize: CGFloat = 16, radius: CGFloat = Tok.rCtrl) {
         tipName = tip
         tipKey = key
         side = size
@@ -21,7 +22,7 @@ final class IconButton: NSButton {
         isBordered = false
         bezelStyle = .regularSquare
         imagePosition = .imageOnly
-        image = .symbol(symbol, tip, size: pointSize, weight: weight)
+        image = Icons.image(icon, size: iconSize, label: tip)
         setAccessibilityLabel(tip)
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: size.width).isActive = true
@@ -34,8 +35,10 @@ final class IconButton: NSButton {
 
     override var intrinsicContentSize: NSSize { side }
 
-    func setSymbol(_ name: String, pointSize: CGFloat = 15) {
-        image = .symbol(name, tipName, size: pointSize)
+    /// 그림을 바꾼다 (보기 단추: 보기 단계마다 다른 그림)
+    func setArt(_ art: NSImage) {
+        art.accessibilityDescription = tipName
+        image = art
     }
 
     override var isEnabled: Bool { didSet { updateTint(); needsDisplay = true } }

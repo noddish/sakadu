@@ -199,7 +199,7 @@ final class ToastView: NSView {
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(label)
         closeMark.translatesAutoresizingMaskIntoConstraints = false
-        closeMark.image = NSImage.symbol("xmark", "알림 닫기", size: 9, weight: .bold)
+        closeMark.image = Icons.image("close", size: 12, label: "알림 닫기")
         closeMark.contentTintColor = NSColor.white.withAlphaComponent(0.7)
         closeMark.isHidden = true
         addSubview(closeMark)
@@ -240,7 +240,7 @@ final class ToastView: NSView {
         if first {
             show(note, sticky: true)
             isProgress = true
-            closeMark.image = NSImage.symbol("xmark", "그만두기", size: 9, weight: .bold)
+            closeMark.image = Icons.image("close", size: 12, label: "그만두기")
             setAccessibilityHelp("누르면 그만둬요")
         } else if note != text {
             text = note
@@ -266,7 +266,7 @@ final class ToastView: NSView {
         if isProgress {
             isProgress = false
             onStop = nil
-            closeMark.image = NSImage.symbol("xmark", "알림 닫기", size: 9, weight: .bold)
+            closeMark.image = Icons.image("close", size: 12, label: "알림 닫기")
             setAccessibilityHelp(nil)
         }
         text = note

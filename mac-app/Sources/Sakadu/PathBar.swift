@@ -60,10 +60,10 @@ final class PathBar: NSView {
     }
 
     let filterField = FilterField()
-    let clearButton = IconButton(symbol: "xmark.circle.fill", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), pointSize: 11, radius: Tok.rRow)
+    let clearButton = IconButton(icon: "close", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), iconSize: 12, radius: Tok.rRow)
     private let filterMark = NSImageView()
 
-    let viewButton = IconButton(symbol: "list.bullet", tip: "보기", key: "⌘− ⌘+", size: NSSize(width: 24, height: 20), pointSize: 12, radius: Tok.rRow)
+    let viewButton = IconButton(icon: "more", tip: "보기", key: "⌘− ⌘+", size: NSSize(width: 24, height: 20), radius: Tok.rRow)
     private let statusLabel = NSTextField(labelWithString: "")
     private var frames: [NSRect] = []
     /// 좁아서 앞 조각을 뺐을 때 맨 앞에 그리는 … 의 자리 (뺀 것이 없으면 빈 네모)
@@ -80,11 +80,11 @@ final class PathBar: NSView {
         statusLabel.lineBreakMode = .byClipping
         addSubview(viewButton)
         addSubview(statusLabel)
-        filterMark.image = .symbol("line.3.horizontal.decrease", "이 폴더에서 거르기", size: 11, weight: .medium)
+        filterMark.image = Icons.image("filter", size: 12, label: "이 폴더에서 거르기")
         filterMark.contentTintColor = Pal.dim
         filterMark.toolTip = "이 폴더에서 거르기  ⇧⌘F"
         clearButton.translatesAutoresizingMaskIntoConstraints = true
-        addressMark.image = .symbol("folder", "경로 입력", size: 11, weight: .medium)
+        addressMark.image = Icons.folder
         addressMark.contentTintColor = Pal.dim
         addressMark.toolTip = "경로 입력  ⌘L"
         addressField.setAccessibilityLabel("경로 입력")
@@ -257,8 +257,7 @@ final class PathBar: NSView {
     }
 
     private func drawChevron(in r: NSRect) {
-        let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .semibold).applying(.init(paletteColors: [Pal.faint]))
-        guard let img = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        guard let img = Icons.image("chevron-right", size: 12, color: Pal.faint) else { return }
         let s = img.size
         img.draw(in: NSRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height),
                  from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)

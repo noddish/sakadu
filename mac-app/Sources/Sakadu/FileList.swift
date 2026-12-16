@@ -502,8 +502,7 @@ final class PinBandView: NSView, NSDraggingSource {
 /// 맨 위에 고정한 항목의 작은 핀 그림 (목록의 이름 뒤, 아이콘의 귀퉁이)
 enum PinMark {
     static func image(_ color: NSColor, size: CGFloat) -> NSImage? {
-        let conf = NSImage.SymbolConfiguration(pointSize: size - 2, weight: .medium).applying(.init(paletteColors: [color]))
-        return NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "맨 위에 고정됨")?.withSymbolConfiguration(conf)
+        Icons.image("pin-fill", "pin", size: size, label: "맨 위에 고정됨", color: color)
     }
 }
 
@@ -525,10 +524,7 @@ final class FileHeaderCell: NSTableHeaderCell {
         let color = sortedAscending != nil ? Pal.text : Pal.dim
         let attrs = TypeStyle.small.attrs(color)
         let s = stringValue as NSString
-        let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold).applying(.init(paletteColors: [Pal.text]))
-        let img = sortedAscending.flatMap {
-            NSImage(systemSymbolName: $0 ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(config)
-        }
+        let img = sortedAscending.flatMap { Icons.image($0 ? "chevron-up" : "chevron-down", size: 12, color: Pal.text) }
         let iw = img.map { $0.size.width + Tok.spXS } ?? 0
         let w = min(max(0, cellFrame.width - leadingPad - trailingPad - iw), ceil(s.size(withAttributes: attrs).width))
         let x = alignment == .right ? cellFrame.maxX - trailingPad - iw - w : cellFrame.minX + leadingPad
