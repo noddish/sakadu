@@ -32,7 +32,7 @@ const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full",
 const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 숨기기")];
 /// 작업 공간 아이콘 모음(레일)을 두는 변
 /// 작업 공간 표시 방식 (화면 설정의 '작업 공간 표시')
-const WS_VIEWS: [(WsView, &str); 3] = [(WsView::Rail, "아이콘 나열"), (WsView::Carousel, "회전판"), (WsView::Dropdown, "드롭박스")];
+const WS_VIEWS: [(WsView, &str); 3] = [(WsView::Rail, "아이콘 나열"), (WsView::Carousel, "회전판"), (WsView::Dropdown, "목록")];
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 /// 사이드바에서 위에 둘 묶음 (session::Look::side_common_first)
 const SIDE_ORDERS: [(bool, &str); 2] = [(false, "Pinned 먼저"), (true, "Global 먼저")];

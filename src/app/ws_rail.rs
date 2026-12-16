@@ -89,6 +89,15 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기(&M)") } else { Entry::item(SWITCH, "이 Workspace로 바꾸기(&O)") }];
     entries.extend(look);
     if count > 1 {
+        // 차례 옮기기: 레일은 끌어서 옮기고, 레일이 없는 방식(회전판·목록)은 여기서 한 칸씩
+        if with_app(|a| !a.ws_view().has_rail()).unwrap_or(false) {
+            use sakadu::ui::menu::MenuLine;
+            let mut up = MenuLine::new("위로 옮기기").key(Some('U'));
+            up.disabled = index == 0;
+            let mut down = MenuLine::new("아래로 옮기기").key(Some('J'));
+            down.disabled = index + 1 >= count;
+            entries.extend([Entry::Sep, Entry::Item(MOVE_UP, up), Entry::Item(MOVE_DOWN, down)]);
+        }
         entries.push(Entry::Sep);
         entries.push(Entry::item(DELETE, "이 Workspace 지우기…(&D)"));
     }

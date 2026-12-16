@@ -6,7 +6,7 @@
 use super::glyph::*;
 use super::{Canvas, Layout, divider, draw_layout_icon, soft_shadow, toolbar::draw_view_icon, well};
 use crate::draw::{Color, Font, R};
-use crate::palette::{R_PANE, R_ROW, Theme, alpha};
+use crate::palette::{R_PANE, R_ROW, Theme, alpha, ink_on};
 use crate::pane::ViewMode;
 
 /// 줄 높이, 카드 안쪽 여백, 구분선이 차지하는 높이, 가장 좁은 폭
@@ -38,7 +38,13 @@ pub enum MenuIcon {
     Swatch(Color),
     /// 부르는 쪽이 그리는 그림 (그 번호). 자리만 비워 둔다 (Windows 탐색기 메뉴의 아이콘)
     Image(u32),
+    /// 작업 공간 타일: 공간 색으로 채운 둥근 판 위에 공간 그림 (바꾸기 판). 사용자가 고른 그림이 있으면
+    /// glyph는 None이고 image에 그 그림 번호 (판 안쪽에 부르는 쪽이 그린다. Image와 같은 번호 목록)
+    Space { color: Color, glyph: Option<u16>, image: Option<u32> },
 }
+
+/// 작업 공간 타일의 한 변 (줄 28 안에 위아래 4씩)
+pub const MENU_TILE: f32 = 20.0;
 
 /// 메뉴 줄 하나
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -59,6 +65,10 @@ pub struct MenuLine {
     pub cols: u8,
     /// 메뉴가 열린 동안 이 글자를 누르면 이 줄을 고른다 (영문 대문자나 숫자). 이름 뒤에 "(C)"로 보인다
     pub key: Option<char>,
+    /// 고르는 글자를 이름 뒤 괄호 대신 오른쪽 끝(단축키 자리)에 보인다 (바꾸기 판의 1~9)
+    pub key_right: bool,
+    /// 지금 것: 체크 대신 줄 전체에 선택 바탕을 깐다 (바꾸기 판의 지금 공간). 이런 줄이 있는 메뉴는 체크 자리를 두지 않는다
+    pub current: bool,
 }
 
 impl MenuLine {
@@ -96,11 +106,24 @@ impl MenuLine {
         self
     }
 
+    /// 고르는 글자를 오른쪽 끝에 보인다 (key_right)
+    pub fn key_right(mut self, key: Option<char>) -> MenuLine {
+        self.key = key;
+        self.key_right = key.is_some();
+        self.hint = key.map(String::from).unwrap_or_default();
+        self
+    }
+
+    pub fn current(mut self, on: bool) -> MenuLine {
+        self.current = on;
+        self
+    }
+
     /// 화면에 보이는 이름: 고르는 글자가 있으면 뒤에 괄호로 붙인다 ("복사(C)". 탐색기의 한글 메뉴와 같은 꼴)
     pub fn shown(&self) -> std::borrow::Cow<'_, str> {
         match self.key {
-            Some(k) => format!("{}({k})", self.label).into(),
-            None => self.label.as_str().into(),
+            Some(k) if !self.key_right => format!("{}({k})", self.label).into(),
+            _ => self.label.as_str().into(),
         }
     }
 }
@@ -132,15 +155,25 @@ pub fn menu_height(lines: &[MenuLine]) -> f32 {
     MENU_PAD * 2.0 + slots(lines).1
 }
 
-/// 줄 앞 그림의 자리 (16×16, 체크 자리 다음)
-pub fn menu_icon_rect(row: R) -> R {
-    let (cx, cy) = (row.l + CHECK_W + (ICON_W - 4.0) / 2.0, row.cy());
+/// 체크 자리의 폭: 지금 것을 바탕으로 보이는 메뉴(바꾸기 판)는 체크가 없으니 여백만
+fn check_w(lines: &[MenuLine]) -> f32 {
+    if lines.iter().any(|l| l.current) { 6.0 } else { CHECK_W }
+}
+
+/// 줄 앞 그림 자리의 가운데 (체크 자리 다음)
+fn icon_center(row: R, lines: &[MenuLine]) -> (f32, f32) {
+    (row.l + check_w(lines) + (ICON_W - 4.0) / 2.0, row.cy())
+}
+
+/// 부르는 쪽이 그리는 줄 앞 그림의 자리 (16×16). 작업 공간 타일 안의 고른 그림도 이 자리다 (타일 둘레 2가 공간 색으로 남는다)
+pub fn menu_icon_rect(row: R, lines: &[MenuLine]) -> R {
+    let (cx, cy) = icon_center(row, lines);
     R::new(cx - 8.0, cy - 8.0, cx + 8.0, cy + 8.0)
 }
 
 /// 이름이 시작하는 자리 (줄 왼쪽에서): 체크 자리, 그림이 있는 메뉴면 그림 자리까지
 fn label_x(lines: &[MenuLine]) -> f32 {
-    CHECK_W + if lines.iter().any(|l| l.icon != MenuIcon::None) { ICON_W } else { 0.0 } + 4.0
+    check_w(lines) + if lines.iter().any(|l| l.icon != MenuIcon::None) { ICON_W } else { 0.0 } + 4.0
 }
 
 /// 가장 긴 줄이 들어가는 폭 (MENU_MIN_W보다 좁지 않게, max_w보다 넓지 않게)
@@ -285,23 +318,29 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
             g.fill(R::new(r.l + MENU_PAD + 8.0, y - 0.5, r.r - MENU_PAD - 8.0, y + 0.5), divider(t));
         }
         let picked = s.sel == Some(i) && !line.disabled;
-        // 가리킨 줄: 창 바탕과 같은 빛의 회색 (고대비는 선택 색)
-        if picked {
-            g.fill_round(ir, R_ROW, if t.high_contrast { t.sel } else { well(t) });
+        // 지금 것(바꾸기 판의 지금 공간): 선택 바탕. 가리킨 줄: 창 바탕과 같은 빛의 회색 (고대비는 둘 다 선택 색)
+        let on_sel = line.current || (picked && t.high_contrast);
+        if on_sel {
+            g.fill_round(ir, R_ROW, t.sel);
+            if picked && !t.high_contrast {
+                g.fill_round(ir, R_ROW, alpha(t.text, 0.05));
+            }
+        } else if picked {
+            g.fill_round(ir, R_ROW, well(t));
         }
         let ink = if line.disabled {
             t.faint
-        } else if picked && t.high_contrast {
+        } else if on_sel {
             t.sel_text
         } else {
             t.text
         };
-        let dim = if picked && t.high_contrast { t.sel_text } else { t.dim };
+        let dim = if on_sel && t.high_contrast { t.sel_text } else { t.dim };
         if line.checked {
             let c = if t.high_contrast { ink } else { t.accent };
             g.glyph(G_CHECK, R::new(ir.l + 2.0, ir.t, ir.l + CHECK_W, ir.b), true, c);
         }
-        let icon = R::new(ir.l + CHECK_W, ir.t, ir.l + CHECK_W + ICON_W - 4.0, ir.b);
+        let icon = R::new(ir.l + check_w(s.lines), ir.t, ir.l + check_w(s.lines) + ICON_W - 4.0, ir.b);
         match line.icon {
             MenuIcon::None | MenuIcon::Image(_) => {}
             MenuIcon::Glyph(code) => g.glyph(code, icon, false, dim),
@@ -310,6 +349,19 @@ pub fn paint_menu(g: &impl Canvas, t: &Theme, s: &MenuScene) {
             MenuIcon::Swatch(c) => {
                 let (cx, cy) = (icon.cx(), icon.cy());
                 g.fill_round(R::new(cx - 6.0, cy - 6.0, cx + 6.0, cy + 6.0), 6.0, c);
+            }
+            MenuIcon::Space { color, glyph, .. } => {
+                let (cx, cy) = icon_center(ir, s.lines);
+                let h = MENU_TILE / 2.0;
+                let tile = R::new(cx - h, cy - h, cx + h, cy + h);
+                if t.high_contrast {
+                    g.stroke_round(tile.inset(0.5, 0.5), 6.0, ink, 1.0);
+                } else {
+                    g.fill_round(tile, 6.0, color);
+                }
+                if let Some(code) = glyph {
+                    g.glyph_sized(code, tile, 12.0, if t.high_contrast { ink } else { ink_on(color) });
+                }
             }
         }
         let mut right = ir.r - RIGHT_PAD + 4.0;
@@ -441,5 +493,40 @@ mod tests {
         assert!(rows[39].b <= menu.b - MENU_PAD + 0.01);
         assert_eq!(menu_reveal(menu, &l, s, 0), 0.0);
         assert_eq!(menu_hit(menu, &l, s, 50.0, rows[39].t + 4.0), Some(39));
+    }
+
+    /// 바꾸기 판: 줄마다 공간 색 타일과 그림, 고르는 숫자는 이름 뒤가 아니라 오른쪽 끝, 지금 공간은 체크 대신 선택 바탕.
+    /// 고른 그림이 있는 공간은 그림 글자를 그리지 않고 그 그림 자리(menu_icon_rect)가 타일 안에 든다
+    #[test]
+    fn switch_list_draws_space_tiles_numbers_on_the_right_and_a_current_background() {
+        use crate::ui::test_canvas::Rec;
+        let red = Color { r: 0.8, g: 0.2, b: 0.2, a: 1.0 };
+        let l = vec![
+            MenuLine::new("업무").icon(MenuIcon::Space { color: red, glyph: Some(G_ADD), image: None }).current(true).key_right(Some('1')),
+            MenuLine::new("사진").icon(MenuIcon::Space { color: red, glyph: None, image: Some(0) }).key_right(Some('2')),
+            MenuLine::new("새 Workspace").key(Some('N')).sep(true),
+        ];
+        assert_eq!(l[0].shown(), "업무");
+        assert_eq!(l[2].shown(), "새 Workspace(N)");
+        assert_eq!(menu_key(&l, None, '2'), Some((1, true)), "the number still picks the row");
+        let t = Theme::LIGHT;
+        let menu = R::new(0.0, 0.0, 220.0, menu_height(&l));
+        let rows = menu_rows(menu, &l, 0.0);
+        let g = Rec::default();
+        paint_menu(&g, &t, &MenuScene { rect: menu, lines: &l, sel: None, scroll: 0.0, card: false });
+        assert_eq!(g.texts.borrow().as_slice(), ["1", "업무", "2", "사진", "새 Workspace(N)"]);
+        // 숫자는 줄 오른쪽 끝, 이름은 타일 오른쪽
+        let rects = g.text_rects.borrow();
+        assert!(rects[0].r > rows[0].r - RIGHT_PAD && rects[1].l > rects[0].l - 200.0 && rects[1].l < 60.0, "{rects:?}");
+        // 지금 공간 줄에만 선택 바탕, 체크는 없다
+        assert!(g.rounds.borrow().iter().any(|(r, c)| *r == rows[0] && *c == t.sel));
+        assert!(!g.rounds.borrow().iter().any(|(r, _)| *r == rows[1]));
+        assert!(!g.glyphs.borrow().iter().any(|(code, _, _)| *code == G_CHECK));
+        // 타일: 두 줄 모두 공간 색, 그림 글자는 첫 줄만. 고른 그림의 자리는 둘째 줄 타일 안
+        let tiles: Vec<R> = g.rounds.borrow().iter().filter(|(r, c)| *c == red && r.w() == MENU_TILE).map(|(r, _)| *r).collect();
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(g.glyphs.borrow().iter().filter(|(code, _, _)| *code == G_ADD).count(), 1);
+        let img = menu_icon_rect(rows[1], &l);
+        assert!(img.l >= tiles[1].l && img.r <= tiles[1].r && img.t >= tiles[1].t && img.b <= tiles[1].b, "{img:?} {:?}", tiles[1]);
     }
 }

@@ -65,7 +65,7 @@ pub struct Look {
     pub dates: String,
     /// 작업 공간 레일을 두는 변: "left"·"right"·"top"·"bottom" (ui::rail::RailSide). 작업 공간마다가 아니라 창 하나의 설정이다
     pub rail: String,
-    /// 작업 공간을 보이는 방식: "rail"(아이콘 나열)·"dropdown"(드롭박스)·"carousel"(회전판) (ui::ws_switch::WsView)
+    /// 작업 공간을 보이는 방식: "rail"(아이콘 나열)·"dropdown"(목록, 예전 이름 드롭박스)·"carousel"(회전판) (ui::ws_switch::WsView)
     pub spaces: String,
     /// 사이드바(고정한 곳·모든 공간)에서 누른 폴더를 새 탭에서 연다 (Ctrl+클릭은 반대로). 끄면 지금 탭에서
     pub side_new_tab: bool,
