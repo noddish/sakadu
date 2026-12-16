@@ -168,6 +168,10 @@ final class PaneViewController: NSViewController {
     var progressWatch: ProgressWatch?
     let table = FileTableView()
     private let tableScroll = NSScrollView()
+    /// 스크롤해도 목록 위에 남는 고정한 줄 (목록 보기. 목록을 내렸을 때만 보인다)
+    let pinBand = PinBandView()
+    /// 맥이 정한 Page Up·Down의 남겨 두는 높이 (고정한 줄이 따라오면 그 높이만큼 더 남긴다)
+    private var basePageScroll: CGFloat = 0
     let grid = IconGrid()
     private let gridScroll = NSScrollView()
     private let message = NSTextField(labelWithString: "")
@@ -323,6 +327,123 @@ final class PaneViewController: NSViewController {
         tableScroll.drawsBackground = true
         tableScroll.backgroundColor = Pal.pane
         tableScroll.borderType = .noBorder
+        setUpPinBand()
+    }
+
+    /// 고정한 줄의 따라오는 띠: 목록 위(열 머리 아래)에 겹쳐 두고, 누르기·끌기·놓기·우클릭은 목록의 그 줄과 같은 길로 보낸다
+    private func setUpPinBand() {
+        pinBand.table = table
+        pinBand.isHidden = true
+        pinBand.onOpen = { [weak self] in self?.openSelection() }
+        pinBand.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        pinBand.onMiddle = { [weak self] in self?.openInTab(row: $0) }
+        pinBand.dragItem = { [weak self] in self?.dragItem(row: $0) }
+        pinBand.dragChip = { [weak self] row in
+            guard let self, let l = self.tab.listing, row < l.count else { return nil }
+            return DragChip.image(l[row], appearance: self.table.effectiveAppearance)
+        }
+        // 폴더 줄 위면 그 폴더(강조한다), 아니면 지금 폴더 (목록과 같다)
+        pinBand.dropAt = { [weak self] row in
+            guard let self, let l = self.tab.listing else { return (nil, nil) }
+            let folder = row.map { $0 < l.count && l[$0].isFolder } ?? false
+            return (folder ? row : nil, self.dropFolder(onRow: folder ? row : nil))
+        }
+        wireDrops(pinBand.drops)
+        table.onFocusChange = { [weak self] in self?.pinBand.refreshSelection() }
+        // 맥이 그리는 스크롤 막대보다는 아래, 목록보다는 위
+        tableScroll.addSubview(pinBand, positioned: .above, relativeTo: tableScroll.contentView)
+        tableScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.boundsDidChangeNotification, object: tableScroll.contentView)
+        basePageScroll = tableScroll.verticalPageScroll
+    }
+
+    @objc private func listScrolled() {
+        // 가로로 밀렸으면 띠의 줄도 다시 놓는다
+        if table.frozenRows > 0, abs(table.visibleRect.minX - pinBand.shiftX) > 0.5 { refreshPinBand() } else { placePinBand() }
+    }
+
+    /// 맨 앞에 모인 고정한 항목들이 스크롤해도 목록 위에 남을지: 몇 줄인지와 그 높이 (분류를 켰으면 '고정됨' 머리글까지).
+    /// 목록 보기에서만. 분류를 켰으면 첫 묶음이 바로 고정한 항목들일 때만 (Windows와 같다). 목록 높이의 절반을 넘으면 따라오지 않는다
+    private func frozenPins() -> (rows: Int, height: CGFloat) {
+        guard tab.stop == .list, tab.error == nil, let l = tab.listing, table.numberOfRows == l.count else { return (0, 0) }
+        let n = l.leadingTops
+        guard n > 0 else { return (0, 0) }
+        if let first = l.sections.first, first.start != 0 || first.count != n { return (0, 0) }
+        let h = table.rect(ofRow: n - 1).maxY - table.rect(ofRow: 0).minY
+        let clip = tableScroll.contentView
+        guard Listing.pinBandFreezes(h, listHeight: clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom) else { return (0, 0) }
+        return (n, h)
+    }
+
+    /// 아이콘 보기의 구역: 분류를 켰으면 묶음마다 (첫 묶음이 바로 고정한 항목들이면 그것이 따라온다).
+    /// 분류를 켜지 않았으면 고정한 항목이 제 줄을 쓰고 나머지는 새 줄에서 (머리글 없는 두 구역. Windows와 같다)
+    private func setGridSections(_ l: Listing?) {
+        let secs = l?.sections ?? [], pins = l?.leadingTops ?? 0, total = l?.count ?? 0
+        if let first = secs.first {
+            grid.setSections(secs, heads: true, pinCount: pins > 0 && first.start == 0 && first.count == pins ? pins : 0)
+        } else if pins > 0 {
+            let rest = total > pins ? [ListSection(start: pins, count: total - pins, label: "")] : []
+            grid.setSections([ListSection(start: 0, count: pins, label: "")] + rest, heads: false, pinCount: pins)
+        } else {
+            grid.setSections([], heads: true, pinCount: 0)
+        }
+    }
+
+    /// 확인용: 목록·아이콘을 끝까지 내린다 (--snapshot --scroll-end)
+    func debugScrollToEnd() {
+        if tab.stop.isIcons { grid.scrollTop(to: grid.bounds.height) } else { table.scrollRowToVisible(table.numberOfRows - 1) }
+    }
+
+    /// 이름 고치기 칸을 따라오는 고정한 아이콘 위에 띄울 곳 (격자 밖: 스크롤해도 제자리)
+    var gridHost: NSView { gridScroll }
+
+    /// 고정한 줄을 띠에 다시 그린다 (목록을 다시 채웠을 때, 칸 크기·열 너비·날짜 꼴이 바뀌었을 때)
+    func refreshPinBand() {
+        let (n, h) = frozenPins()
+        table.frozenRows = n
+        table.frozenHeight = h
+        // Page Up·Down은 띠에 가린 만큼 덜 넘긴다
+        tableScroll.verticalPageScroll = basePageScroll + h
+        var built: [(row: FileRowView, cells: [FileCell])] = []
+        let shift = table.visibleRect.minX
+        let top = n > 0 ? table.rect(ofRow: 0).minY : 0
+        for r in 0..<n {
+            let rr = table.rect(ofRow: r)
+            let rv = FileRowView(frame: NSRect(x: rr.minX - shift, y: rr.minY - top, width: rr.width, height: rr.height))
+            rv.setBand(bands[r], nextHasBand: bands[r + 1] != nil)
+            var cells: [FileCell] = []
+            for (c, col) in table.tableColumns.enumerated() where !col.isHidden {
+                guard let cell = makeCell(col.identifier, row: r) else { continue }
+                let f = table.frameOfCell(atColumn: c, row: r)
+                cell.frame = NSRect(x: f.minX - rr.minX, y: rv.isFlipped ? f.minY - rr.minY : rr.maxY - f.maxY, width: f.width, height: f.height)
+                rv.addSubview(cell)
+                cells.append(cell)
+            }
+            built.append((rv, cells))
+        }
+        pinBand.setRows(built, shiftX: shift)
+        placePinBand()
+    }
+
+    /// 확인용: 띠의 위 끝과 열 머리의 아래 끝 사이 (창 좌표. 붙어 있으면 0)
+    var debugPinBandGap: CGFloat? {
+        guard let header = table.headerView else { return nil }
+        return header.convert(header.bounds, to: nil).minY - pinBand.convert(pinBand.bounds, to: nil).maxY
+    }
+    /// 확인용: Page Up·Down이 남겨 두는 높이 (맥이 정한 것, 지금 것)
+    var debugPageKeep: (base: CGFloat, now: CGFloat) { (basePageScroll, tableScroll.verticalPageScroll) }
+
+    /// 띠를 목록의 위 끝(열 머리 아래)에 맞추고, 목록을 내렸을 때만 보인다 (고정한 줄의 이름을 고치는 동안은 늘)
+    func placePinBand() {
+        let clip = tableScroll.contentView
+        let h = table.frozenHeight
+        var f = clip.frame
+        f.size.height = h + 1
+        f.origin.y = tableScroll.isFlipped ? clip.frame.minY + clip.contentInsets.top : clip.frame.maxY - clip.contentInsets.top - f.height
+        if pinBand.frame != f { pinBand.frame = f }
+        let editing = renaming.map { $0.field.superview === pinBand } ?? false
+        let show = h > 0 && !tableScroll.isHidden && (table.visibleTop > 0.5 || editing)
+        if pinBand.isHidden == show { pinBand.isHidden = !show }
     }
 
     private func setUpGrid() {
@@ -348,6 +469,9 @@ final class PaneViewController: NSViewController {
         super.viewDidLayout()
         hideColumns()
         fitColumns()
+        refreshPinBand()
+        // 칸 높이가 바뀌면 고정한 아이콘이 따라올지도 바뀔 수 있다
+        if tab.stop.isIcons { grid.flow.recheck() }
     }
 
     /// 간단히 보기는 이름만. 목록 보기는 칸이 좁으면 종류 → 크기 → 날짜 차례로 숨긴다 (이름이 읽히게. 시안: 기본 너비에서 560보다 좁으면 종류)
@@ -362,6 +486,8 @@ final class PaneViewController: NSViewController {
 
     /// 열 머리의 경계를 끌어 너비를 바꿨다: 기억하고 저장하게 알린다 (이름 열은 남는 자리를 쓰니 적지 않는다)
     func tableViewColumnDidResize(_ notification: Notification) {
+        // 따라오는 고정한 줄의 칸도 새 너비로
+        if table.frozenRows > 0 { refreshPinBand() }
         guard let c = notification.userInfo?["NSTableColumn"] as? NSTableColumn, !c.isHidden else { return }
         var w = colWidths ?? ColWidths()
         switch c.identifier.rawValue {
@@ -674,12 +800,14 @@ final class PaneViewController: NSViewController {
         // 분류 머리글: 목록 보기에서 묶음의 첫 줄 위에 띠로 붙는다 (간단히 보기는 묶음을 순서로만 보인다)
         bands = t.stop == .list ? Dictionary((t.listing?.sections ?? []).map { ($0.start, $0.label) }, uniquingKeysWith: { a, _ in a }) : [:]
         if icons {
-            grid.sections = t.listing?.sections ?? []
+            setGridSections(t.listing)
             grid.iconSize = t.stop.iconSize ?? 80
             grid.reloadData()
         } else {
             table.reloadData()
         }
+        // 고르기 전에: 고른 줄로 스크롤할 때 따라오는 고정한 줄을 셈한다
+        refreshPinBand()
         restoreSelection()
         restoring = false
         let count = t.listing?.count ?? 0
@@ -830,6 +958,7 @@ final class PaneViewController: NSViewController {
     func redrawRows() {
         guard !tab.stop.isIcons, table.numberOfRows > 0 else { return }
         table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<table.numberOfRows), columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+        refreshPinBand()
     }
 
     /// 지금 탭에 맞춘다: 경로 입력을 연 뒤에 탭이나 폴더가 바뀌었으면 닫는다
@@ -951,10 +1080,14 @@ final class PaneViewController: NSViewController {
         let idx = IndexSet(tab.selection.compactMap { l.index(of: $0) })
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
-            if let first = idx.first { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
+            // 맨 앞이 고정한 항목이면 맨 위로 (따라오는 항목으로 가라고 하면 스크롤하지 않는다)
+            if let first = idx.first {
+                if first < grid.pinCount { grid.scrollToTop() } else { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
+            }
         } else {
             table.selectRowIndexes(idx, byExtendingSelection: false)
-            if let first = idx.first { table.scrollRowToVisible(first) } else { table.scrollRowToVisible(0) }
+            // 고른 것이 없거나 맨 앞이 따라오는 고정한 줄이면 맨 위로 (그 줄로 가라고 하면 따라오는 줄은 스크롤하지 않는다)
+            if let first = idx.first, first >= table.frozenRows { table.scrollRowToVisible(first) } else { table.scrollToTop() }
         }
     }
 
@@ -1128,6 +1261,7 @@ final class PaneViewController: NSViewController {
     /// 확인용: 아이콘 보기의 머리글들 (구역마다 화면의 머리글이 지닌 글)과 구역마다의 항목 수
     var debugIconGroups: [(label: String, count: Int)] {
         grid.layoutSubtreeIfNeeded()
+        guard grid.heads else { return [] }
         return grid.sections.indices.map { s in
             let head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: s)) as? IconGroupHead
             return (head?.text ?? "", grid.numberOfItems(inSection: s))
@@ -1266,14 +1400,20 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let l = tab.listing, let id = tableColumn?.identifier, row < l.count else { return nil }
+        guard let id = tableColumn?.identifier else { return nil }
+        return makeCell(id, row: row, reuse: tableView)
+    }
+
+    /// 그 줄의 그 열 칸. reuse를 주면 목록이 쓰고 난 칸을 다시 쓴다 (따라오는 고정한 줄은 제 칸을 새로 만든다)
+    func makeCell(_ id: NSUserInterfaceItemIdentifier, row: Int, reuse tableView: NSTableView? = nil) -> FileCell? {
+        guard let l = tab.listing, row < l.count else { return nil }
         let role: FileCell.Role = switch id.rawValue {
         case "name": .name
         case "date": .date
         case "size": .size
         default: .kind
         }
-        let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? FileCell) ?? {
+        let cell = (tableView?.makeView(withIdentifier: id, owner: nil) as? FileCell) ?? {
             let c = FileCell(role: role)
             c.identifier = id
             return c
@@ -1334,6 +1474,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        pinBand.refreshSelection()
         selectionChanged()
     }
 
@@ -1384,6 +1525,8 @@ extension PaneViewController: @preconcurrency QLPreviewPanelDataSource, @preconc
               let row = l.index(of: url.lastPathComponent), !tab.stop.isIcons else { return .zero }
         let r = table.frameOfCell(atColumn: 0, row: row)
         let icon = NSRect(x: r.minX + Tok.spL, y: r.midY - Tok.icon / 2, width: Tok.icon, height: Tok.icon)
+        // 따라오는 고정한 줄이면 띠에 보이는 자리에서
+        if row < table.frozenRows, !pinBand.isHidden { return win.convertToScreen(pinBand.convert(pinBand.fromTable(icon), to: nil)) }
         return win.convertToScreen(table.convert(icon, to: nil))
     }
 
