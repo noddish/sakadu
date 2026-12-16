@@ -52,6 +52,7 @@ mod start;
 mod workspace_ui;
 mod ws_rail;
 mod ws_drop;
+mod ws_carousel;
 mod commands;
 mod layout;
 mod load;
@@ -205,6 +206,8 @@ enum Hit {
     WsSwitch,
     /// 드롭박스형: 사이드바를 접었을 때 도구 막대 왼쪽에 남는 지금 공간 단추 (누르면 패널을 여닫는다)
     WsCompact,
+    /// 회전판형: 패널 머리의 공간 타일·‹ ›·이름 (ws_carousel.rs)
+    WsCarousel(sakadu::ui::ws_carousel::CarouselHit),
     /// 패널 머리의 핀 (고정·풀기)
     SidePin,
     /// 패널 안의 빈 곳 (떠 있는 패널 아래 칸을 누르지 않게)
@@ -647,6 +650,9 @@ pub struct App {
     tip_at: Option<std::time::Instant>,
     toast_at: Option<std::time::Instant>,
     view_menu_at: Option<std::time::Instant>,
+    /// 회전판이 미끄러지기 시작한 때와 그때 남은 거리 (ws_carousel.rs). 움직이는 중일 때만
+    carousel_at: Option<std::time::Instant>,
+    carousel_from: f32,
     /// 단추 말풍선이 떠 있는지
     tip_shown: bool,
     /// 설정 창 (열려 있으면 창 전체를 덮는다)
@@ -1186,6 +1192,8 @@ impl App {
             tip_at: None,
             toast_at: None,
             view_menu_at: None,
+            carousel_at: None,
+            carousel_from: 0.0,
             ws_restore: false,
             ws_icons: HashMap::new(),
             closed_tabs: Vec::new(),

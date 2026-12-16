@@ -1,5 +1,6 @@
 //! 작업 공간 표시 방식과 드롭박스형의 단추.
-//! 표시 방식은 둘이다: 아이콘 나열(레일, ui::rail)과 드롭박스(사이드바 머리의 `[아이콘] 이름 ⌄` 단추를 눌러 메뉴에서 고른다).
+//! 표시 방식은 셋이다: 아이콘 나열(레일, ui::rail), 드롭박스(사이드바 머리의 `[아이콘] 이름 ⌄` 단추를 눌러 메뉴에서 고른다),
+//! 회전판(사이드바 머리의 공간 타일, ui::ws_carousel).
 //! 여기에는 방식 이름(WsView)과 드롭박스형만의 자리 계산·그리기가 있다. 나열형의 것은 ui::rail에 있고 서로 부르지 않는다.
 //! 작업 공간을 바꾸고 만들고 지우는 일은 방식과 상관없이 각 앱의 한곳에 있다 (Windows: app/workspace_ui.rs)
 
@@ -15,17 +16,26 @@ pub enum WsView {
     Rail,
     /// 드롭박스: 사이드바 머리의 단추와 메뉴
     Dropdown,
+    /// 회전판: 사이드바 머리에 지금 공간 타일을 가운데, 양옆에 다른 공간 타일 (ui::ws_carousel)
+    Carousel,
 }
 
 impl WsView {
-    pub const ALL: [WsView; 2] = [WsView::Rail, WsView::Dropdown];
+    pub const ALL: [WsView; 3] = [WsView::Rail, WsView::Dropdown, WsView::Carousel];
 
     /// 세션에 저장하는 이름 (session::Look::spaces)
     pub fn key(self) -> &'static str {
         match self {
             WsView::Rail => "rail",
             WsView::Dropdown => "dropdown",
+            WsView::Carousel => "carousel",
         }
+    }
+
+    /// 창의 한 변에 레일 띠가 있는가. 없는 방식(드롭박스·회전판)은 사이드바 머리에서 공간을 고르고,
+    /// 사이드바를 접으면 도구 막대 왼쪽에 지금 공간 단추가 남는다
+    pub fn has_rail(self) -> bool {
+        self == WsView::Rail
     }
 
     /// 모르는 이름과 이 줄이 없는 예전 설정은 아이콘 나열
@@ -132,6 +142,7 @@ mod tests {
             assert_eq!(WsView::from_key(v.key()), v);
         }
         assert_eq!((WsView::from_key(""), WsView::from_key("DROPDOWN"), WsView::from_key("tabs")), (WsView::Rail, WsView::Rail, WsView::Rail));
+        assert_eq!(WsView::ALL.map(WsView::has_rail), [true, false, false]);
     }
 
     /// 단추는 이름만큼만 차지하고 머리 줄을 넘지 않는다. 좁으면 이름이 줄고 아이콘과 꺾쇠는 남는다
