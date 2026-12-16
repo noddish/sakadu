@@ -10,6 +10,7 @@
 
 use sakadu::favorites::{self, Favorite, Row};
 use sakadu::listing::Entry;
+use sakadu::palette;
 use sakadu::pane::{self, Arrange};
 use sakadu::search;
 use sakadu::session::{self, Session};
@@ -189,6 +190,362 @@ pub unsafe extern "C" fn sakadu_string_free(s: *mut c_char) {
         // SAFETY: give_string이 into_raw로 넘긴 것을 그대로 돌려받는다
         drop(unsafe { CString::from_raw(s) });
     }
+}
+
+// ── 디자인 (색·크기·글자·아이콘) ─────────────────────────
+// 값의 단일 출처는 공용 코드다 (docs/design-rules.md): 색 palette, 크기 ui, 글자 단계 typo, 아이콘 icons.
+// Windows와 같은 값을 맥 화면이 쓰게 꺼내 주기만 한다.
+
+/// 색 하나 (sRGB, 0~1)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduRgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl From<palette::Color> for SakaduRgba {
+    fn from(c: palette::Color) -> Self {
+        SakaduRgba { r: c.r, g: c.g, b: c.b, a: c.a }
+    }
+}
+
+/// 테마의 색 역할 (palette::Theme과 같은 이름. sunk는 palette::sunk: 칸이 여럿일 때 지금 칸이 아닌 칸의 면)
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SakaduTheme {
+    pub window: SakaduRgba,
+    pub pane: SakaduRgba,
+    pub sunk: SakaduRgba,
+    pub strip: SakaduRgba,
+    pub field: SakaduRgba,
+    pub text: SakaduRgba,
+    pub dim: SakaduRgba,
+    pub faint: SakaduRgba,
+    pub border: SakaduRgba,
+    pub hover: SakaduRgba,
+    pub sel: SakaduRgba,
+    pub sel_text: SakaduRgba,
+    pub sel_inactive: SakaduRgba,
+    pub accent: SakaduRgba,
+    pub accent_soft: SakaduRgba,
+    pub thumb: SakaduRgba,
+    pub pane_border: SakaduRgba,
+    pub chip_text: SakaduRgba,
+    pub focus: SakaduRgba,
+    pub control: SakaduRgba,
+}
+
+fn theme_of(t: &palette::Theme) -> SakaduTheme {
+    SakaduTheme {
+        window: t.window.into(),
+        pane: t.pane.into(),
+        sunk: palette::sunk(t).into(),
+        strip: t.strip.into(),
+        field: t.field.into(),
+        text: t.text.into(),
+        dim: t.dim.into(),
+        faint: t.faint.into(),
+        border: t.border.into(),
+        hover: t.hover.into(),
+        sel: t.sel.into(),
+        sel_text: t.sel_text.into(),
+        sel_inactive: t.sel_inactive.into(),
+        accent: t.accent.into(),
+        accent_soft: t.accent_soft.into(),
+        thumb: t.thumb.into(),
+        pane_border: t.pane_border.into(),
+        chip_text: t.chip_text.into(),
+        focus: t.focus.into(),
+        control: t.control.into(),
+    }
+}
+
+/// 맥이 테마에 알려 주는 것. 고대비 색은 넘기지 않는다: Windows 고대비 모드는 시스템 색으로 테마 전체를 바꾸지만,
+/// 맥의 '대비 높이기'에는 그런 색 묶음이 없어 화면(Swift)이 글자·선만 더 진하게 한다
+struct MacSystem {
+    dark: bool,
+    accent: Option<palette::Color>,
+}
+
+impl palette::System for MacSystem {
+    fn prefers_dark(&self) -> bool {
+        self.dark
+    }
+    fn high_contrast(&self) -> Option<[palette::Color; 7]> {
+        None
+    }
+    fn accent(&self, _dark: bool) -> Option<palette::Color> {
+        self.accent
+    }
+}
+
+/// 밝게(dark false)·어둡게 테마의 색을 out에 적는다 (palette::Theme::resolve, Windows와 같은 규칙).
+/// accent: 강조 색 키 (palette::ACCENTS: "blue", "green" …, "system"). null이면 기본 파랑, 모르는 키도 파랑.
+/// system_accent: 맥의 강조 색. accent가 "system"일 때 쓴다 (a가 0이면 없는 것으로 본다)
+///
+/// # Safety
+/// `accent`는 null이거나 NUL로 끝나는 문자열, `out`은 null이거나 쓸 수 있는 SakaduTheme 하나
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_theme(dark: bool, accent: *const c_char, system_accent: SakaduRgba, out: *mut SakaduTheme) {
+    // SAFETY: 부르는 쪽이 null이거나 쓸 수 있는 자리를 넘긴다
+    let Some(out) = (unsafe { out.as_mut() }) else { return };
+    let key = unsafe { str_of(accent) }.unwrap_or("blue");
+    let s = system_accent;
+    let sys = MacSystem { dark, accent: (s.a > 0.0).then_some(palette::Color { r: s.r, g: s.g, b: s.b, a: 1.0 }) };
+    *out = theme_of(&palette::Theme::resolve(if dark { "dark" } else { "light" }, key, &sys));
+}
+
+/// 강조 색 키(작업 공간 색)의 색 (palette::ACCENTS). "system"과 모르는 키는 false
+///
+/// # Safety
+/// `key`는 null이거나 NUL로 끝나는 문자열, `out`은 null이거나 쓸 수 있는 SakaduRgba 하나
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_accent_color(key: *const c_char, dark: bool, out: *mut SakaduRgba) -> bool {
+    let Some(key) = (unsafe { str_of(key) }) else { return false };
+    let Some(c) = palette::accent_color(key, dark, &MacSystem { dark, accent: None }) else { return false };
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = c.into();
+    }
+    true
+}
+
+/// 칸·막대·줄의 크기와 간격, 둥글기, 투명도 (DIP = 맥의 point). 이름은 공용 코드의 상수 그대로
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SakaduMetrics {
+    pub sp_hair: f32,
+    pub sp_xs: f32,
+    pub sp_s: f32,
+    pub sp_m: f32,
+    pub sp_l: f32,
+    pub sp_xl: f32,
+    pub icon: f32,
+    pub logo_size: f32,
+    pub workbar_h: f32,
+    pub margin: f32,
+    pub gap: f32,
+    pub head_h: f32,
+    pub path_h: f32,
+    pub header_h: f32,
+    pub row_h: f32,
+    pub foot_h: f32,
+    pub nav_w: f32,
+    pub scroll_w: f32,
+    pub list_r_inset: f32,
+    pub radius: f32,
+    pub r_pane: f32,
+    pub r_ctrl: f32,
+    pub r_row: f32,
+    pub focus_w: f32,
+    pub a_hover: f32,
+    pub a_press: f32,
+    pub a_disabled: f32,
+    pub bar_w: f32,
+    pub side_row_h: f32,
+    pub side_header_h: f32,
+    pub side_label_h: f32,
+    pub indent: f32,
+    pub tool_h: f32,
+    pub tool_w: f32,
+    pub rail_item: f32,
+    pub rail_pitch: f32,
+    pub card_w: f32,
+    pub menu_row_h: f32,
+    pub menu_pad: f32,
+    pub menu_sep_h: f32,
+    pub menu_min_w: f32,
+}
+
+/// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
+    use sakadu::ui::{self, menu, preview_card, rail, toolbar};
+    SakaduMetrics {
+        sp_hair: ui::SP_HAIR,
+        sp_xs: ui::SP_XS,
+        sp_s: ui::SP_S,
+        sp_m: ui::SP_M,
+        sp_l: ui::SP_L,
+        sp_xl: ui::SP_XL,
+        icon: ui::ICON,
+        logo_size: ui::LOGO_SIZE,
+        workbar_h: ui::WORKBAR_H,
+        margin: ui::MARGIN,
+        gap: ui::GAP,
+        head_h: ui::HEAD_H,
+        path_h: ui::PATH_H,
+        header_h: ui::HEADER_H,
+        row_h: ui::ROW_H,
+        foot_h: ui::FOOT_H,
+        nav_w: ui::NAV_W,
+        scroll_w: ui::SCROLL_W,
+        list_r_inset: ui::LIST_R_INSET,
+        radius: ui::RADIUS,
+        r_pane: palette::R_PANE,
+        r_ctrl: palette::R_CTRL,
+        r_row: palette::R_ROW,
+        focus_w: palette::FOCUS_W,
+        a_hover: ui::A_HOVER,
+        a_press: ui::A_PRESS,
+        a_disabled: ui::A_DISABLED,
+        bar_w: ui::BAR_W,
+        side_row_h: ui::SIDE_ROW_H,
+        side_header_h: ui::SIDE_HEADER_H,
+        side_label_h: ui::SIDE_LABEL_H,
+        indent: ui::INDENT,
+        tool_h: toolbar::TOOL_H,
+        tool_w: toolbar::TOOL_W,
+        rail_item: rail::RAIL_ITEM,
+        rail_pitch: rail::RAIL_PITCH,
+        card_w: preview_card::CARD_W,
+        menu_row_h: menu::MENU_ROW_H,
+        menu_pad: menu::MENU_PAD,
+        menu_sep_h: menu::MENU_SEP_H,
+        menu_min_w: menu::MENU_MIN_W,
+    }
+}
+
+/// 글자 단계 하나 (typo::TypeStyle). weight는 400·600, tnum은 고정폭 숫자, align은 0 왼쪽·1 오른쪽·2 가운데
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduTypeStyle {
+    pub size: f32,
+    pub weight: u32,
+    pub tnum: bool,
+    pub align: u32,
+}
+
+/// 글자 단계의 번호 차례 (sakadu_type_style의 which)
+const TYPE_STYLES: [sakadu::typo::TypeStyle; 7] = {
+    use sakadu::typo::style as T;
+    [T::TITLE, T::NORMAL, T::STRONG, T::META, T::SMALL, T::CAPTION, T::LABEL]
+};
+
+/// 글자 단계: which 0 제목, 1 본문, 2 굵은 본문, 3 날짜·크기 열, 4 작은 글, 5 썸네일 이름, 6 구역 이름. 모르는 번호는 false
+///
+/// # Safety
+/// `out`은 null이거나 쓸 수 있는 SakaduTypeStyle 하나
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_type_style(which: u32, out: *mut SakaduTypeStyle) -> bool {
+    use sakadu::typo::Align;
+    let Some(t) = TYPE_STYLES.get(which as usize) else { return false };
+    if let Some(out) = unsafe { out.as_mut() } {
+        let align = match t.align {
+            Align::Left => 0,
+            Align::Right => 1,
+            Align::Center => 2,
+        };
+        *out = SakaduTypeStyle { size: t.size, weight: t.weight as u32, tnum: t.tnum, align };
+    }
+    true
+}
+
+/// 아이콘 경로 조각: kind 0 옮기기(점 하나), 1 선(점 하나), 2 3차 곡선(조절점 둘과 끝점), 3 닫기. 좌표는 판(16 × 16) 위
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduSeg {
+    pub kind: u32,
+    pub pts: [f32; 6],
+}
+
+/// 아이콘 경로 하나: paint 0 선만(둥근 끝·이음), 1 칠하고 같은 선도 긋기, 2 칠하기만 (icons::Paint)
+#[repr(C)]
+pub struct SakaduIconPath {
+    pub paint: u32,
+    pub segs: *const SakaduSeg,
+    pub count: usize,
+}
+
+/// 사카두 아이콘 하나 (icons::Icon). 판의 크기는 view
+#[repr(C)]
+pub struct SakaduIcon {
+    pub paths: *const SakaduIconPath,
+    pub count: usize,
+    pub view: f32,
+}
+
+/// 읽어 둔 아이콘 하나. 포인터는 제 Vec들의 힙을 가리키고, 만든 뒤에는 고치지 않는다
+struct BuiltIcon {
+    name: &'static str,
+    _segs: Vec<Vec<SakaduSeg>>,
+    _paths: Vec<SakaduIconPath>,
+    head: SakaduIcon,
+}
+
+// SAFETY: 만든 뒤 고치지 않는 읽기 전용 자료다 (포인터는 같은 값 안의 힙을 가리킨다)
+unsafe impl Send for BuiltIcon {}
+unsafe impl Sync for BuiltIcon {}
+
+fn seg_of(s: &sakadu::icons::Seg) -> SakaduSeg {
+    use sakadu::icons::Seg;
+    match *s {
+        Seg::Move(p) => SakaduSeg { kind: 0, pts: [p.x, p.y, 0.0, 0.0, 0.0, 0.0] },
+        Seg::Line(p) => SakaduSeg { kind: 1, pts: [p.x, p.y, 0.0, 0.0, 0.0, 0.0] },
+        Seg::Cubic(a, b, e) => SakaduSeg { kind: 2, pts: [a.x, a.y, b.x, b.y, e.x, e.y] },
+        Seg::Close => SakaduSeg { kind: 3, pts: [0.0; 6] },
+    }
+}
+
+/// 아이콘 표를 모두 읽어 둔 것 (처음 부를 때 한 번). 읽지 못하는 경로는 빼고 둔다 (공용 시험이 막는다)
+fn built_icons() -> &'static [BuiltIcon] {
+    use sakadu::icons::{self, Paint};
+    static ICONS: std::sync::OnceLock<Vec<BuiltIcon>> = std::sync::OnceLock::new();
+    ICONS.get_or_init(|| {
+        icons::ICONS
+            .iter()
+            .map(|i| {
+                let (paints, segs): (Vec<u32>, Vec<Vec<SakaduSeg>>) = i
+                    .paths
+                    .iter()
+                    .filter_map(|(paint, d)| {
+                        let p = match paint {
+                            Paint::Stroke => 0,
+                            Paint::FillStroke => 1,
+                            Paint::Fill => 2,
+                        };
+                        icons::parse(d).ok().map(|s| (p, s.iter().map(seg_of).collect()))
+                    })
+                    .unzip();
+                let paths: Vec<SakaduIconPath> =
+                    paints.iter().zip(&segs).map(|(&paint, s)| SakaduIconPath { paint, segs: s.as_ptr(), count: s.len() }).collect();
+                let head = SakaduIcon { paths: paths.as_ptr(), count: paths.len(), view: icons::VIEW };
+                BuiltIcon { name: i.name, _segs: segs, _paths: paths, head }
+            })
+            .collect()
+    })
+}
+
+/// 그 이름의 사카두 아이콘 ("chevron-left", "ws-day" …. docs/design-rules.md 5장). 없으면 null.
+/// 돌려준 것은 앱이 끝날 때까지 유효하다 (풀지 않는다)
+///
+/// # Safety
+/// `name`은 null이거나 NUL로 끝나는 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_icon(name: *const c_char) -> *const SakaduIcon {
+    let Some(name) = (unsafe { str_of(name) }) else { return ptr::null() };
+    built_icons().iter().find(|b| b.name == name).map_or(ptr::null(), |b| &b.head as *const SakaduIcon)
+}
+
+/// 아이콘 표의 개수와 i번째 이름 (아이콘 판 그림과 시험용). 넘는 번호는 null. 이름은 앱이 끝날 때까지 유효하다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_icon_count() -> usize {
+    built_icons().len()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_icon_name(i: usize) -> *const c_char {
+    static NAMES: std::sync::OnceLock<Vec<CString>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| built_icons().iter().map(|b| c_string(b.name)).collect());
+    names.get(i).map_or(ptr::null(), |n| n.as_ptr())
+}
+
+/// size × size로 그릴 때의 선 굵기 (icons::stroke_width: 16에서 1.5, 크기에 비례, 1 아래로는 안 내려간다)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_icon_stroke(size: f32) -> f32 {
+    sakadu::icons::stroke_width(size)
 }
 
 // ── 폴더 읽기 ──────────────────────────────────────────
@@ -2427,6 +2784,75 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 디자인 값은 공용 코드 그대로 나온다: 테마 색(기본 파랑·이름 있는 강조 색·맥 강조 색), 크기, 글자 단계, 아이콘
+    #[test]
+    fn design_values_come_from_the_shared_code() {
+        let none = SakaduRgba::default();
+        let theme = |dark: bool, key: Option<&str>, sys: SakaduRgba| {
+            let k = key.map(c_string);
+            let mut t = SakaduTheme::default();
+            // SAFETY: 시험에서 만든 유효한 문자열과 자리
+            unsafe { sakadu_theme(dark, k.as_ref().map_or(ptr::null(), |k| k.as_ptr()), sys, &mut t) };
+            t
+        };
+        for dark in [false, true] {
+            let base = if dark { palette::Theme::DARK } else { palette::Theme::LIGHT };
+            let t = theme(dark, None, none);
+            assert_eq!((t.window, t.pane, t.text, t.dim, t.faint), (base.window.into(), base.pane.into(), base.text.into(), base.dim.into(), base.faint.into()));
+            assert_eq!((t.accent, t.sel, t.sunk), (base.accent.into(), base.sel.into(), palette::sunk(&base).into()), "기본은 파랑");
+            // 이름 있는 강조 색: 공용 규칙(resolve)이 강조 색과 선택·옅은 강조를 그 색으로 만든다
+            let g = theme(dark, Some("green"), none);
+            let mut green = SakaduRgba::default();
+            // SAFETY: 시험에서 만든 유효한 문자열과 자리
+            assert!(unsafe { sakadu_accent_color(c_string("green").as_ptr(), dark, &mut green) });
+            assert_eq!(g.accent, green);
+            assert_ne!(g.sel, t.sel);
+            assert_eq!((g.window, g.border, g.hover), (t.window, t.border, t.hover), "회색은 강조 색을 품지 않는다");
+            // 맥 강조 색: "system"이면 넘긴 색, 없으면 파랑
+            let sys = SakaduRgba { r: 0.5, g: 0.2, b: 0.9, a: 1.0 };
+            assert_eq!(theme(dark, Some("system"), sys).accent, sys);
+            assert_eq!(theme(dark, Some("system"), none).accent, t.accent);
+            assert_eq!(theme(dark, Some("없는 색"), sys).accent, t.accent, "모르는 키는 파랑");
+        }
+        // SAFETY: 시험에서 만든 유효한 문자열
+        assert!(!unsafe { sakadu_accent_color(c_string("system").as_ptr(), false, ptr::null_mut()) });
+
+        let m = sakadu_metrics();
+        assert_eq!((m.row_h, m.head_h, m.path_h, m.foot_h, m.nav_w), (sakadu::ui::ROW_H, sakadu::ui::HEAD_H, sakadu::ui::PATH_H, 24.0, 28.0));
+        assert_eq!((m.radius, m.r_ctrl, m.r_row, m.workbar_h), (sakadu::ui::RADIUS, palette::R_CTRL, palette::R_ROW, sakadu::ui::WORKBAR_H));
+
+        let style = |i: u32| {
+            let mut s = SakaduTypeStyle::default();
+            // SAFETY: 시험에서 만든 자리
+            unsafe { sakadu_type_style(i, &mut s) }.then_some(s)
+        };
+        assert_eq!(style(0), Some(SakaduTypeStyle { size: 15.0, weight: 600, tnum: false, align: 0 }), "제목");
+        assert_eq!(style(6).map(|s| (s.size, s.weight)), Some((12.0, 600)), "구역 이름");
+        assert_eq!(style(3).map(|s| s.tnum), Some(true), "날짜 열은 고정폭 숫자");
+        assert_eq!(style(7), None);
+
+        // 아이콘: 표의 모든 아이콘이 이름으로 나오고, 경로마다 옮기기로 시작한다. 판 밖으로 나가지 않는다
+        assert_eq!(sakadu_icon_count(), sakadu::icons::ICONS.len());
+        for i in 0..sakadu_icon_count() {
+            let name = sakadu_icon_name(i);
+            // SAFETY: 연결부가 돌려준 이름과 아이콘 (앱이 끝날 때까지 유효)
+            let icon = unsafe { sakadu_icon(name).as_ref() }.expect("이름으로 찾는다");
+            assert!(icon.count > 0 && icon.view == 16.0);
+            // SAFETY: 위와 같다
+            let paths = unsafe { std::slice::from_raw_parts(icon.paths, icon.count) };
+            for p in paths {
+                let segs = unsafe { std::slice::from_raw_parts(p.segs, p.count) };
+                assert_eq!(segs.first().map(|s| s.kind), Some(0), "{}", unsafe { CStr::from_ptr(name) }.to_string_lossy());
+                assert!(p.paint <= 2 && segs.iter().all(|s| s.pts.iter().all(|v| (-0.01..=16.01).contains(v))));
+            }
+        }
+        // SAFETY: 시험에서 만든 유효한 문자열
+        assert!(!unsafe { sakadu_icon(c_string("ws-day").as_ptr()) }.is_null());
+        assert!(unsafe { sakadu_icon(c_string("없는 그림").as_ptr()) }.is_null() && unsafe { sakadu_icon(ptr::null()) }.is_null());
+        assert!(sakadu_icon_name(sakadu_icon_count()).is_null());
+        assert_eq!((sakadu_icon_stroke(16.0), sakadu_icon_stroke(8.0)), (1.5, 1.0));
+    }
 
     #[test]
     fn command_menu_matching() {
