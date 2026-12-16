@@ -537,6 +537,9 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
+    func paneDidRead(_ pane: PaneViewController, listing: Listing) { onListingRead?(listing) }
+    /// 칸이 폴더를 읽었다 (사이드바 폴더 트리가 고친다)
+    var onListingRead: ((Listing) -> Void)?
 
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
 
@@ -734,6 +737,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         store.follow(panes.screen)
         syncWorkspaces()
         panes.onScreenChange = { [weak self] in self?.screenChanged() }
+        panes.onListingRead = { [weak self] l in self?.sidebar.observeTree(l) }
         win.setFrameAutosaveName("sakadu.main")
         if !win.setFrameUsingName("sakadu.main") { win.center() }
         syncChrome()
@@ -1400,6 +1404,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 화면이 바뀌었다: 지금 공간에 적고, 잇따른 변화를 잠깐 모아 한 번에 저장한다
     private func screenChanged() {
+        sidebar.showHidden = panes.showHidden
         store.follow(panes.screen)
         guard persists else { return }
         saveTimer?.invalidate()
@@ -1465,6 +1470,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         // 제목을 ⌘-누르면 위 폴더들이 메뉴로 뜬다 (맥의 관례). 압축 파일 안은 디스크의 경로가 아니라 뺀다
         window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
         panes.syncWorkbar()
+        // 트리가 숨긴 폴더를 보일지를 먼저 맞춘다 (지금 폴더를 따라 펼칠 때 쓴다)
+        sidebar.showHidden = panes.showHidden
         sidebar.currentPath = p.tab.path
         search.folderChanged()
     }

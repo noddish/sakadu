@@ -327,20 +327,41 @@ pub fn follow_plan(places: &[String], disks: Option<&[String]>, dir: &str) -> Op
     }
 }
 
-/// 폴더 path의 하위 폴더를 읽는다 (맥·리눅스. 뒷줄에서 부른다). 네트워크 디스크는 손자를 미리 보지 않는다
+/// 폴더 path의 하위 폴더를 읽는다 (맥·리눅스. 뒷줄에서 부른다). 네트워크 디스크는 손자를 미리 보지 않는다.
+/// 맥에서는 미리 보지 않는 것이 더 있다 (no_peek): 펼치지도 않았는데 권한 창이 뜨거나 느린 디스크를 기다리지 않게 (펼치면 그때 읽는다)
 #[cfg(not(windows))]
 pub fn read_kids(path: &str) -> Kids {
+    read_kids_skipping(path, &no_peek())
+}
+
+/// read_kids와 같고, skip에 든 폴더는 손자를 미리 보지 않는다 (모른다: 있다고 본다)
+#[cfg(not(windows))]
+fn read_kids_skipping(path: &str, skip: &[String]) -> Kids {
     let Ok(entries) = crate::listing::list_dir(path) else { return Kids::Failed };
     let mut kids = sorted(entries.iter().filter(|e| e.is_dir() && !is_package_dir(&e.name_string())).map(|e| {
         let name = e.name_string();
         (e.name_z().to_vec(), Kid { path: util::join(path, &name), name, hidden: e.is_hidden(), sub: None })
     }));
     if !is_remote(path) {
-        for k in kids.iter_mut().take(PEEK_MAX) {
+        for k in kids.iter_mut().take(PEEK_MAX).filter(|k| !skip.iter().any(|s| util::eq_path(s, &k.path))) {
             k.sub = peek_sub(&k.path);
         }
     }
     Kids::Ready(kids)
+}
+
+/// 손자를 미리 보지 않을 폴더들 (맥): 읽기 전에 맥이 접근을 묻는 폴더(데스크탑·문서·다운로드, iCloud Drive. 찾기 색인과 같은 목록)와
+/// 다른 디스크가 붙은 자리(/Volumes/USB, 네트워크 디스크: 바깥 디스크도 접근을 묻고, 네트워크는 느릴 수 있다. 이 Mac 아래에 제 줄이 있다)
+#[cfg(target_os = "macos")]
+fn no_peek() -> Vec<String> {
+    let mut out = std::env::var("HOME").map(|home| crate::search::default_scope(&home, true).1).unwrap_or_default();
+    out.extend(crate::disks::mounts().into_iter().map(|m| m.on).filter(|on| on != "/"));
+    out
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn no_peek() -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(target_os = "macos")]
@@ -354,16 +375,18 @@ fn is_remote(_path: &str) -> bool {
 }
 
 /// 폴더 안에 하위 폴더가 있는지: (숨기지 않은 것이 있는가, 숨긴 것까지 치면 있는가). 읽지 못하면 None (펼쳐 봐야 안다)
+/// 링크는 미리 보지 않고 따라가지도 않는다: 가리키는 곳이 자동 마운트(맥의 /home)나 네트워크면 열 때 한참 멈춘다
 #[cfg(not(windows))]
 fn peek_sub(dir: &str) -> Option<(bool, bool)> {
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return None;
+    }
     let items = std::fs::read_dir(dir).ok()?;
     let (mut plain, mut any) = (false, false);
     for item in items.flatten() {
         let Ok(ft) = item.file_type() else { continue };
         let name = item.file_name().to_string_lossy().into_owned();
-        // 목록(list_dir)처럼 폴더를 가리키는 링크도 폴더로 친다
-        let is_dir = ft.is_dir() || (ft.is_symlink() && item.path().is_dir());
-        if !is_dir || is_package_dir(&name) {
+        if !ft.is_dir() || is_package_dir(&name) {
             continue;
         }
         any = true;
@@ -580,15 +603,21 @@ mod tests {
         }
         std::fs::write(root.join("file.txt"), "x").unwrap();
         std::fs::write(root.join("빈/file.txt"), "x").unwrap();
+        // 폴더를 가리키는 링크: 목록처럼 폴더로 보이지만 미리 보지 않는다 (모른다), 링크만 든 폴더는 하위 폴더가 없는 것으로 본다
+        std::os::unix::fs::symlink(root.join("b2"), root.join("링크")).unwrap();
+        std::os::unix::fs::symlink(root.join("b2"), root.join("b10/링크")).unwrap();
         let path = root.to_string_lossy().into_owned();
         let Kids::Ready(kids) = read_kids(&path) else { panic!("읽지 못함") };
         let got: Vec<(String, bool, Option<(bool, bool)>)> = kids.iter().map(|k| (k.name.clone(), k.hidden, k.sub)).collect();
-        let mut want = vec![(".h".to_string(), true, Some((true, true))), ("b2".to_string(), false, Some((true, true))), ("b10".to_string(), false, Some((false, false))), ("빈".to_string(), false, Some((false, false)))];
+        let mut want = vec![(".h".to_string(), true, Some((true, true))), ("b2".to_string(), false, Some((true, true))), ("b10".to_string(), false, Some((false, false))), ("링크".to_string(), false, None), ("빈".to_string(), false, Some((false, false)))];
         if !cfg!(target_os = "macos") {
             want.push(("앱.app".to_string(), false, Some((true, true))));
         }
         assert_eq!(got, want);
         assert_eq!(kids[1].path, format!("{path}/b2"));
+        // 미리 보지 않을 폴더(접근을 묻는 폴더, 다른 디스크)는 모른다로 둔다
+        let Kids::Ready(kids) = read_kids_skipping(&path, &[format!("{path}/B2")]) else { panic!("읽지 못함") };
+        assert_eq!(kids.iter().map(|k| k.sub).collect::<Vec<_>>()[..3], [Some((true, true)), None, Some((false, false))]);
         assert!(matches!(read_kids(&format!("{path}/없음")), Kids::Failed));
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -554,15 +554,22 @@ enum SelfTest {
                   p.selectedRows == [0, 1, 2] && many?.items.first { $0.title == "이름 바꾸기" }?.isEnabled == false)
             let blank = p.contextMenu(row: nil)?.items.map(\.title) ?? []
             check("우클릭: 빈 곳은 선택을 풀고 폴더 메뉴", p.selectedRows.isEmpty && blank.first == "새 폴더" && blank.contains("붙여넣기"))
-            let sideMenu = w.sidebar.debugMenuTitles(path: home)
             let computer = SidebarViewController.computerPath
-            check("사이드바: 이 Mac은 처음에 접혀 있고 디스크 줄이 없음", !w.sidebar.computerOpen && w.sidebar.debugRow(path: "/") == nil
+            // 폴더 트리는 지금 폴더를 따라 펼친다 (Windows와 같다): 늘 보일 곳이 없으면 홈은 이 Mac › 디스크 › 사용자 아래
+            for _ in 0..<30 where !(w.sidebar.computerOpen && w.sidebar.treeReads == 0) { await wait(0.1) }
+            let followedHome = w.sidebar.computerOpen && w.sidebar.treeReads == 0
+            check("사이드바: 이 Mac은 지금 폴더(홈)를 따라 펼쳐져 있음", followedHome && w.sidebar.debugTree.contains { $0.path == home && $0.depth > 0 })
+            w.sidebar.debugClickTwist(path: computer)
+            // 접으면 홈은 Global(즐겨찾기) 줄에만 남는다: 그 줄의 메뉴를 본다
+            let sideMenu = w.sidebar.debugMenuTitles(path: home)
+            check("사이드바: 이 Mac의 접기 표시를 누르면 접혀 디스크 줄이 없음", !w.sidebar.computerOpen && w.sidebar.debugRow(path: "/") == nil
                       && w.sidebar.debugMenuTitles(path: computer) == ["열기", "새 탭에서 열기", "펼치기"])
             w.sidebar.debugClickTwist(path: computer)
             check("사이드바: 이 Mac의 접기 표시를 누르면 펼쳐져 디스크가 한 단 들여 보임", w.sidebar.computerOpen && w.sidebar.debugRow(path: "/") != nil
                       && w.sidebar.debugMenuTitles(path: computer) == ["열기", "새 탭에서 열기", "접기"])
+            // 시동 디스크 줄은 트리 줄이라 펼친 채면 접기가 붙는다 (홈을 따라 펼쳐 있다)
             check("우클릭: 사이드바 줄은 열기·새 탭에서 열기 (즐겨찾기 줄은 빼기도), 시동 디스크에 꺼내기 없음",
-                  sideMenu == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "Global에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
+                  sideMenu == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "Global에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기", "접기"])
             check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
             w.sidebar.setComputerOpen(false)
             check("사이드바: 이 Mac을 다시 접으면 디스크 줄이 빠짐", w.sidebar.debugRow(path: "/") == nil)
@@ -650,6 +657,7 @@ enum SelfTest {
                   !w.sidebar.debugTitles.contains { $0.contains("⌃⌘T") || ["즐겨찾기", "위치", "고정한 곳", "Pinned", "Global"].contains($0) }
                       && w.sidebar.debugTitles.contains(SidebarViewController.pinHint.title))
             await sidebarLayoutChecks(w, check: check)
+            await sidebarTreeChecks(w, check: check, wait: wait)
 
             w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.four.rawValue; return i }())
             await wait()
@@ -707,6 +715,78 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    /// 사이드바 폴더 트리 (공용 규칙 sakadu::side_tree. Windows와 같다): 지금 폴더 따라 펼치기, 접기 표시, 키보드 → ←,
+    /// 숨김 폴더, 패키지 빼기, 읽는 중·열 수 없음 안내 줄, 칸이 읽은 목록으로 고치기
+    static func sidebarTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let fm = FileManager.default, side = w.sidebar, p = w.panes.active
+        let demo = makeDemoFolder("tree")
+        let locked = demo + "/잠금"
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
+            try? fm.removeItem(atPath: demo)
+        }
+        for d in [".숨김/안", "앱.app/Contents", "잠금/안"] { try? fm.createDirectory(atPath: demo + "/" + d, withIntermediateDirectories: true) }
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<30 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        func row(_ path: String) -> (path: String, title: String, depth: Int, twist: Int, note: Bool)? { side.debugTree.first { $0.path == path } }
+        func next(_ path: String) -> (path: String, title: String, depth: Int, twist: Int, note: Bool)? {
+            let t = side.debugTree
+            return t.firstIndex { $0.path == path }.flatMap { $0 + 1 < t.count ? t[$0 + 1] : nil }
+        }
+        let jeju = demo + "/사진/제주".decomposedStringWithCanonicalMapping, photos = demo + "/사진".decomposedStringWithCanonicalMapping
+        // 늘 보일 곳이 없으면 이 Mac › 디스크 아래에서 지금 폴더의 조상들을 펼친다 (지금 폴더 자신은 펼치지 않는다)
+        side.placeKeys = []
+        side.debugRefill()
+        p.go(jeju)
+        let followed = await until { side.treeReads == 0 && row(jeju) != nil }
+        check("트리: 지금 폴더를 따라 이 Mac › 디스크 › … 까지 펼침", followed && side.computerOpen && row("/")?.twist == 2 && row(demo)?.twist == 2 && row(photos)?.twist == 2
+                  && row(jeju).map { $0.depth == row(photos)!.depth + 1 && $0.twist == 0 } == true)
+        check("트리: 하위 폴더가 없는 폴더는 접기 표시가 없고, 있는 폴더는 접힘", row(demo + "/문서".decomposedStringWithCanonicalMapping)?.twist == 0 && row(locked)?.twist == 1)
+        check("트리: 숨김 폴더(지금 폴더로 가는 길이 아닌 것)와 앱 같은 패키지는 뺌", row(demo + "/.숨김") == nil && row(demo + "/앱.app") == nil && row(demo)?.title == (demo as NSString).lastPathComponent)
+        check("트리: 지금 폴더 줄은 떠 있는 카드", side.debugIsCurrent(path: jeju))
+        // 누르기: 접고 펼친다 (읽어 둔 것은 다시 읽지 않는다)
+        side.debugClickTwist(path: photos)
+        check("트리: 펼친 줄의 접기 표시를 누르면 접혀 하위 줄이 빠짐", row(photos)?.twist == 1 && row(jeju) == nil)
+        side.debugClickTwist(path: photos)
+        // 다시 펼치면 읽어 둔 하위 줄을 바로 보이고 뒤에서 새로 읽는다 (Windows와 같다: 그사이 바뀐 것을 잡는다)
+        check("트리: 다시 누르면 읽어 둔 것으로 바로 펼치고 새로 읽음", row(photos)?.twist == 2 && row(jeju) != nil && side.treeReads > 0)
+        check("트리: 새로 읽은 뒤에도 그대로", await until { side.treeReads == 0 } && row(jeju) != nil)
+        // 키보드 → ← (Windows tree_key_right·left)
+        side.debugSelect(path: photos)
+        check("트리: 펼친 줄에서 →는 첫 하위 줄로", side.treeKey(right: true) && side.debugSelectedPath == jeju)
+        check("트리: 하위가 없는 줄에서 ←는 부모 줄로", side.treeKey(right: false) && side.debugSelectedPath == photos)
+        check("트리: 펼친 줄에서 ←는 접음 (고른 줄은 그대로)", side.treeKey(right: false) && row(photos)?.twist == 1 && side.debugSelectedPath == photos)
+        check("트리: 접힌 줄에서 →는 펼침", side.treeKey(right: true) && row(photos)?.twist == 2 && side.debugSelectedPath == photos)
+        // 읽는 중 → 열 수 없음: 읽지 못하는 폴더를 펼친다
+        try? fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked)
+        side.debugClickTwist(path: locked)
+        check("트리: 펼치면 읽는 동안 '읽는 중…' 안내 줄", next(locked).map { $0.note && $0.title == "읽는 중…" && $0.depth == row(locked)!.depth + 1 } == true)
+        check("트리: 읽지 못하면 '열 수 없어요' 안내 줄", await until { side.treeReads == 0 && next(locked)?.title == "열 수 없어요" } && next(locked)?.note == true)
+        side.debugClickTwist(path: locked)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked)
+        // 숨김 항목 보기를 켜면 숨김 폴더도
+        side.showHidden = true
+        check("트리: 숨김 항목 보기를 켜면 숨김 폴더도 보임", row(demo + "/.숨김") != nil)
+        side.showHidden = false
+        check("트리: 끄면 다시 뺌", row(demo + "/.숨김") == nil)
+        // 칸이 그 폴더를 다시 읽으면 트리도 고친다 (Windows observe)
+        try? fm.createDirectory(atPath: demo + "/새 폴더".decomposedStringWithCanonicalMapping, withIntermediateDirectories: true)
+        p.go(demo)
+        check("트리: 칸이 읽은 목록으로 새 하위 폴더를 더함", await until { !p.tab.loading && row(demo + "/새 폴더".decomposedStringWithCanonicalMapping) != nil })
+        // 다음 시험을 위해 처음처럼 (늘 보일 곳은 저장된 것, 홈)
+        side.setComputerOpen(false)
+        side.placeKeys = w.store.places
+        side.debugRefill()
+        p.go(NSHomeDirectory())
+        _ = await until { !p.tab.loading && side.treeReads == 0 }
+        side.setComputerOpen(false)
+    }
+
     /// 시험 폴더를 만든다 (임시 폴더 안. 한글 이름은 맥이 저장하는 나뉜 꼴로). 디스크의 실제 경로를 돌려준다
     static func makeDemoFolder(_ tag: String) -> String {
         let fm = FileManager.default
@@ -1476,7 +1556,8 @@ extension SelfTest {
                   && w.sidebar.debugDropOnFavorites(["/System", "/System/Library/CoreServices/Finder.app"]) && favTitles().count == defaults.count + 3
                   && favText().contains("\t/System\tdir") && favText().contains("Finder.app\tfile"))
         let reopenedFavs = MainWindowController(persists: false)
-        check("즐겨찾기: 다시 켜도 남음", reopenedFavs.sidebar.debugTitles == w.sidebar.debugTitles)
+        // 즐겨찾기 구역을 맞춰 본다 (폴더 트리는 창마다 그 창의 폴더를 따라 펼쳐 다를 수 있다)
+        check("즐겨찾기: 다시 켜도 남음", !reopenedFavs.sidebar.debugFavorites.isEmpty && reopenedFavs.sidebar.debugFavorites == w.sidebar.debugFavorites)
         reopenedFavs.window?.close()
         check("Global에서 빼기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/System") == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "Global에서 빼기"])
         w.sidebar.onRemoveFavorite?("/System")
@@ -2957,6 +3038,8 @@ extension SelfTest {
     /// 늘 보일 곳, Pinned 묶음에 끌어 놓아 고정하기
     static func sidebarLayoutChecks(_ w: MainWindowController, check: (String, Bool) -> Void) async {
         let side = w.sidebar, home = NSHomeDirectory()
+        // 지금 폴더(홈)를 따라 펼친 이 Mac의 트리는 접어 두고 본다 (위 묶음이 짧아야 바닥 붙이기를 볼 수 있다)
+        side.setComputerOpen(false)
         check("사이드바 짜임: 구분선 줄은 SIDE_DIVIDER_H(17)에 바닥 붙이기만큼 더함", Tok.sideDividerH == 17 && abs(side.debugDividerHeight - (Tok.sideDividerH + side.debugLowerExtra)) < 0.5)
         check("사이드바 짜임: 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙음 (마지막 줄 아래 4)", side.debugLowerExtra > 0 && abs(side.debugBottomGap - 4) <= 1)
         // 줄 자리: 줄은 양옆 8 안, 아이콘 8, 이름 32. 그룹 안은 이름을 20 더, 트리 한 단은 아이콘을 20 더
@@ -2973,6 +3056,8 @@ extension SelfTest {
         check("사이드바: 지금 칸의 폴더 줄은 떠 있는 카드", side.debugIsCurrent(path: home) && !side.debugIsCurrent(path: "/Applications"))
         check("사이드바: 마우스를 올린 줄에 옅은 면", side.debugHover(path: "/Applications") && !side.debugHover(path: nil))
         // 늘 보일 곳 (세션의 places, Windows와 같은 이름): 이 Mac 다음 줄들
+        // 지금 폴더를 따라 펼친 이 Mac의 트리 줄은 접어 두고 본다
+        side.setComputerOpen(false)
         side.placeKeys = ["downloads", "nothing", "/"]
         side.debugRefill()
         let t = side.debugTitles

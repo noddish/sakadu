@@ -432,7 +432,7 @@ typedef struct {
     uint32_t depth;  // 뿌리 바로 아래가 1
     int32_t icon;  // 이 Mac 아래 디스크 줄이면 넘긴 디스크의 차례, 아니면 -1
     uint8_t twisty;  // 0 하위 폴더 없음, 1 접힘, 2 펼침
-    uint8_t note;  // 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모)
+    uint8_t note;  // 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모, name은 보일 말)
 } SakaduTreeRow;
 SakaduTree *sakadu_tree_new(void);
 void sakadu_tree_free(SakaduTree *t);

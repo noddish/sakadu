@@ -134,6 +134,9 @@ nonisolated final class Listing: @unchecked Sendable {
     /// 거르기 전의 항목 수
     var total: Int { sakadu_listing_total(raw) }
 
+    /// 사이드바 폴더 트리가 이 폴더의 하위 폴더를 읽어 두었으면 이 목록으로 고친다 (숨겨 뺀 폴더도 함께 본다). 바뀌었으면 true
+    func observe(_ tree: OpaquePointer) -> Bool { sakadu_tree_observe(tree, raw) }
+
     /// 숨김이라 목록에서 뺀 항목 수 (숨김 항목 보기를 켜고 읽었으면 0)
     var hiddenCount: Int { sakadu_listing_hidden(raw) }
 

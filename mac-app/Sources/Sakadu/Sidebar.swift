@@ -44,8 +44,18 @@ final class SidebarViewController: NSViewController {
         var inGroup: Int?
         /// 트리의 깊이 (이 Mac 아래 디스크는 1): 한 단마다 들여 쓴다
         var depth = 0
-        /// 펼칠 수 있는 뿌리 줄(이 Mac)의 접기 표시: 줄 오른쪽 끝에 그린다
+        /// 접기 표시: 뿌리 줄(이 Mac·늘 보일 곳)은 줄 오른쪽 끝, 트리 줄은 아이콘 앞에 그린다
         var twist = Twist.none
+        /// 폴더 트리의 줄이면 그 자리 (펼치고 접을 때 쓴다)
+        var tree: TreeSpot?
+        /// 트리의 안내 줄 ('읽는 중…', '열 수 없어요'): 여린 작은 글이고 고르지 않는다
+        var isNote = false
+    }
+
+    /// 폴더 트리 줄의 자리: 매달린 뿌리(nil은 이 Mac, 아니면 늘 보일 곳의 경로)와 뿌리 줄 자신인지
+    struct TreeSpot: Equatable {
+        var root: String?
+        var isRoot: Bool
     }
 
     /// 즐겨찾기 고치기 (창이 저장하고 다시 채운다)
@@ -81,8 +91,17 @@ final class SidebarViewController: NSViewController {
     var commonFirst = false
     /// 늘 보일 곳 (세션의 places, Windows와 같은 값. 다음 reload부터 따른다)
     var placeKeys: [String] = []
-    /// 이 Mac 줄을 펼쳤는가 (앱이 켜 있는 동안만. Windows처럼 처음에는 접혀 있다)
-    private(set) var computerOpen = false
+    /// 폴더 트리 (공용 규칙 sakadu::side_tree. Windows와 같다): 이 Mac › 디스크 › 폴더, 늘 보일 곳 › 폴더.
+    /// 펼침과 읽은 하위 폴더는 앱이 켜 있는 동안만 둔다 (저장하지 않는다: 꺼진 NAS를 시작할 때 읽지 않게)
+    private nonisolated(unsafe) let tree: OpaquePointer = sakadu_tree_new()!
+    /// 숨김 항목 보기: 트리가 숨긴 폴더를 보일지 (지금 보는 폴더로 가는 길은 늘 보인다)
+    var showHidden = false { didSet { if showHidden != oldValue { treeChanged() } } }
+    /// 지금 폴더까지 펼친 뒤 그 줄이 생기면 보이게 스크롤한다 (손으로 펼치고 접으면 그만둔다)
+    private var treeReveal: (root: String?, path: String)?
+    /// 이름을 고치는 동안 트리가 바뀌었다: 끝난 뒤에 다시 채운다 (줄이 밀려 입력 칸이 엉뚱한 줄에 남지 않게)
+    private var treeDirty = false
+    /// 이 Mac 줄을 펼쳤는가 (Windows처럼 처음에는 접혀 있다)
+    var computerOpen: Bool { sakadu_tree_root_twisty(tree, nil, showHidden, nil) == 2 }
     /// 이 Mac 줄이 여는 곳 (Windows의 내 PC: 디스크 목록)
     static let computerPath = "/Volumes"
     /// 끌어 온 파일을 이 공간에 고정할 수 있는가 / 고정하기 (Pinned 묶음에 놓을 때)
@@ -122,7 +141,13 @@ final class SidebarViewController: NSViewController {
     var performDrop: (([String], Bool, String) -> Bool)?
     var onWorkspace: ((Int) -> Void)?
     /// 지금 칸의 폴더: 그 줄이 떠 있는 카드가 된다
-    var currentPath = "" { didSet { if currentPath != oldValue { outline.needsDisplay = true } } }
+    var currentPath = "" {
+        didSet {
+            guard currentPath != oldValue else { return }
+            outline.needsDisplay = true
+            followTree()
+        }
+    }
 
     private let switcher = WorkspaceSwitch()
     /// 패널 (머리·목록·찾기 결과): 사이드바 안에 있다가, 접어 둔 동안 잠시 띄우면 칸 위의 카드로 옮겨 간다 (`movePanel`)
@@ -159,7 +184,8 @@ final class SidebarViewController: NSViewController {
     private var searchPanel: NSView?
     private var sections: [Section] = []
     private var rowItems: [ObjectIdentifier: (Section, Int)] = [:]
-    private var boxes: [RowBox] = []
+    /// 구역마다의 줄 상자 (맥 목록이 줄마다 묻는다: 트리 줄이 수천 개여도 바로 찾게 구역별 배열로 둔다)
+    private var boxes: [ObjectIdentifier: [RowBox]] = [:]
 
     override func loadView() {
         let v = NSView()
@@ -197,6 +223,7 @@ final class SidebarViewController: NSViewController {
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
         outline.onRowKey = { [weak self] key in self?.rowKey(key) ?? false }
+        outline.onTreeKey = { [weak self] right in self?.treeKey(right: right) ?? false }
         outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         outline.onMiddle = { [weak self] in self?.openRowInTab($0) }
         outline.rowLook = { [weak self] in self?.rowLook($0) ?? (false, false) }
@@ -386,12 +413,7 @@ final class SidebarViewController: NSViewController {
 
     /// 시험용: 그 경로 줄의 우클릭 메뉴 항목 이름들
     func debugMenuTitles(path: String) -> [String] {
-        for r in 0..<outline.numberOfRows {
-            if let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].path == path {
-                return contextMenu(row: r)?.items.map(\.title) ?? []
-            }
-        }
-        return []
+        debugRow(path: path).flatMap { contextMenu(row: $0)?.items.map(\.title) } ?? []
     }
 
     /// 시험용: 디스크 줄의 남은 자리 글
@@ -481,7 +503,7 @@ final class SidebarViewController: NSViewController {
 
     /// 구역들을 바꾼 뒤 목록을 다시 그린다
     private func rebuild() {
-        boxes = sections.flatMap { s in s.rows.indices.map { RowBox(section: s, index: $0) } }
+        boxes = Dictionary(uniqueKeysWithValues: sections.map { s in (ObjectIdentifier(s), s.rows.indices.map { RowBox(section: s, index: $0) }) })
         outline.reloadData()
         expandAll()
         lowerExtra = -1
@@ -552,8 +574,147 @@ final class SidebarViewController: NSViewController {
     /// 이 Mac 줄을 펼치거나 접는다 (디스크 줄을 보이거나 숨긴다)
     func setComputerOpen(_ open: Bool) {
         guard open != computerOpen else { return }
-        computerOpen = open
+        treeReveal = nil
+        _ = sakadu_tree_set_open(tree, nil, nil, open)
+        treeChanged()
+    }
+
+    deinit { sakadu_tree_free(tree) }
+
+    // ── 폴더 트리 ──
+
+    /// 트리가 지금 보는 폴더로 칠 곳 (압축 파일 안은 디스크의 폴더가 아니라 뺀다)
+    private var treeKeep: String? { currentPath.isEmpty || Archive.of(currentPath) != nil ? nil : currentPath }
+
+    private static func twist(_ code: UInt8) -> Twist { code == 2 ? .open : code == 1 ? .closed : .none }
+
+    /// 트리 줄을 공용 규칙으로 모은다 (Windows rebuild_tree와 같은 차례): 이 Mac 아래(-1), 그다음 늘 보일 곳마다 (그 차례)
+    private func treeRows(disks: [Row], places: [String], keep: String?) -> [(root: Int, row: Row)] {
+        let n = withCStrings(disks.map(\.title)) { names in
+            withCStrings(disks.map(\.path)) { paths in
+                withCStrings(places) { sakadu_tree_rebuild(tree, names, paths, disks.count, $0, places.count, showHidden, keep) }
+            }
+        }
+        guard n > 0, let base = sakadu_tree_rows(tree) else { return [] }
+        return (0..<n).map { i in
+            let t = base[i]
+            let root = Int(t.root)
+            let spot = TreeSpot(root: root < 0 ? nil : places[root], isRoot: false)
+            // 안내 줄: 말은 공용 코드의 것 (이름 자리에 온다)
+            if t.note != 0 { return (root, Row(title: String(cString: t.name), path: "", art: .folder, depth: Int(t.depth), tree: spot, isNote: true)) }
+            let path = String(cString: t.path)
+            // 이 Mac 아래 디스크는 디스크 줄 그대로 (트리 줄이라 용량 막대는 없다. 남은 자리는 이름표에. Windows와 같다), 폴더는 맥의 표시 이름으로
+            var row = t.icon >= 0 && Int(t.icon) < disks.count ? disks[Int(t.icon)] : Row(title: treeName(path), path: path, art: .folder)
+            row.usage = nil
+            row.depth = Int(t.depth)
+            row.twist = Self.twist(t.twisty)
+            row.tree = spot
+            return (root, row)
+        }
+    }
+
+    /// 트리 폴더 줄의 이름: 맥의 표시 이름 ("Library" → "라이브러리"). 디스크에 묻는 것이라 앱이 켜 있는 동안 기억한다
+    /// (폴더가 수천 개인 곳을 펼쳐도 트리가 바뀔 때마다 다시 묻지 않게. 이름을 바꾸면 경로가 달라져 새로 묻는다)
+    private func treeName(_ path: String) -> String {
+        if let name = treeNames[path] { return name }
+        let name = Fmt.displayName(path)
+        treeNames[path] = name
+        return name
+    }
+    private var treeNames: [String: String] = [:]
+
+    /// 트리 줄을 펼치거나 접는다 (손으로: 따라가던 스크롤은 그만둔다). 새로 읽어야 하면 뒷줄에서 읽는다
+    private func toggleRow(_ row: Row) {
+        guard let spot = row.tree, row.twist != .none else { return }
+        treeReveal = nil
+        // 뿌리 줄은 그 뿌리 자신 (이 Mac은 읽을 것이 없다)
+        let path = spot.isRoot ? spot.root : row.path
+        if sakadu_tree_set_open(tree, spot.root, path, row.twist != .open), let path { readTree(path) }
+        treeChanged()
+    }
+
+    /// 하위 폴더를 뒷줄에서 읽고 트리에 넣는다 (읽는 중으로는 이미 적혀 있다).
+    /// Swift 작업 줄(수가 정해져 있다) 대신 GCD 줄에서 읽는다: 꺼진 NAS·자동 마운트에서는 한참 멈출 수 있어서
+    private func readTree(_ path: String) {
+        treeReads += 1
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let kids = TreeKids(raw: sakadu_tree_read(path))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // 창이 없어졌으면 읽은 것만 푼다
+                    guard let self else { sakadu_tree_finish(nil, path, kids.raw); return }
+                    sakadu_tree_finish(self.tree, path, kids.raw)
+                    self.treeReads -= 1
+                    self.treeChanged()
+                }
+            }
+        }
+    }
+
+    /// 뒷줄에서 읽는 중인 수 (확인용으로 기다릴 때 쓴다)
+    private(set) var treeReads = 0
+
+    /// 칸이 폴더를 읽었다: 트리가 그 폴더의 하위 폴더를 읽어 두었으면 고친다 (Windows의 observe)
+    func observeTree(_ listing: Listing) {
+        if listing.observe(tree) { treeChanged() }
+    }
+
+    /// 지금 칸의 폴더가 바뀌었다: 트리를 거기까지 펼친다 (Windows의 '지금 폴더 따라가기'. 끄는 설정은 아직 없다: 늘 따라간다).
+    /// 늘 보일 곳 가운데 그 폴더를 담은 가장 깊은 것 아래에서, 없으면 이 Mac › 디스크 아래에서. 접은 것을 다시 접지는 않는다
+    private func followTree() {
+        guard let dir = treeKeep else { return treeChanged() }
+        let places = placeRows().map(\.path)
+        let disks = Self.disks().map(\.path)
+        var root: Int32 = -1
+        let list = withCStrings(places) { p in withCStrings(disks) { d in sakadu_tree_follow(tree, p, places.count, d, disks.count, dir, &root) } }
+        if let list {
+            let items = sakadu_rows_items(list)
+            for i in 0..<sakadu_rows_count(list) { readTree(String(cString: items![i].path)) }
+            sakadu_rows_free(list)
+            treeReveal = (root < 0 ? nil : places[Int(root)], dir)
+        }
+        treeChanged()
+    }
+
+    /// 트리가 바뀐 뒤: 이 Mac 구역을 다시 채우고, 따라간 폴더의 줄이 생겼으면 보이게 한다
+    private func treeChanged() {
+        if rowField != nil { treeDirty = true; return }
         reloadPlaces()
+        guard let want = treeReveal,
+              let r = (0..<outline.numberOfRows).first(where: { r in
+                  guard let box = outline.item(atRow: r) as? RowBox else { return false }
+                  let row = box.section.rows[box.index]
+                  return !row.isNote && row.tree?.root == want.root && row.path == want.path
+              }) else { return }
+        outline.scrollRowToVisible(r)
+        treeReveal = nil
+    }
+
+    /// 키보드 → ←: 트리 줄을 펼치고 접는다 (Windows tree_key_right·left). →는 펼친 줄이면 첫 하위 줄로, ←는 접힌 줄이면 부모 줄로
+    func treeKey(right: Bool) -> Bool {
+        let r = outline.selectedRow
+        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return false }
+        let rows = box.section.rows
+        let row = rows[box.index]
+        guard let spot = row.tree else { return false }
+        if right {
+            switch row.twist {
+            case .closed: toggleRow(row)
+            case .open:
+                if box.index + 1 < rows.count, rows[box.index + 1].depth > row.depth, !rows[box.index + 1].isNote { selectRow(r + 1) }
+            case .none: break
+            }
+            return true
+        }
+        if row.twist == .open { toggleRow(row); return true }
+        guard row.depth > 0, let p = rows[..<box.index].lastIndex(where: { $0.tree?.root == spot.root && $0.depth == row.depth - 1 && !$0.isNote }) else { return false }
+        selectRow(r - (box.index - p))
+        return true
+    }
+
+    private func selectRow(_ r: Int) {
+        outline.selectRowIndexes([r], byExtendingSelection: false)
+        outline.scrollRowToVisible(r)
     }
 
     private func expandAll() {
@@ -568,12 +729,27 @@ final class SidebarViewController: NSViewController {
         return list.filter { FileManager.default.fileExists(atPath: $0) }.map { Row(title: Fmt.displayName($0), path: $0, art: art(for: $0, isDir: true)) }
     }
 
-    /// 이 Mac의 구역: 이 Mac 줄(펼쳤으면 그 아래 디스크들), 늘 보일 곳 (세션의 places: 이름이면 그 사용자 폴더, 경로면 디스크)
+    /// 이 Mac의 구역: 이 Mac 줄과 늘 보일 곳, 저마다 펼친 트리 줄을 그 아래에 (Windows와 같은 차례)
     private func places() -> [Row] {
         let disks = Self.disks()
-        var rows = [Row(title: "이 Mac", path: Self.computerPath, art: .computer, twist: computerOpen ? .open : .closed)]
-        // 펼친 이 Mac 아래의 디스크는 트리 줄이라 용량 막대가 없다 (Windows와 같다. 남은 자리는 이름표에)
-        if computerOpen { rows += disks.map { var d = $0; d.depth = 1; d.usage = nil; return d } }
+        let places = placeRows(disks: disks)
+        let keep = treeKeep
+        let grown = treeRows(disks: disks, places: places.map(\.path), keep: keep)
+        var rows = [Row(title: "이 Mac", path: Self.computerPath, art: .computer, twist: Self.twist(sakadu_tree_root_twisty(tree, nil, showHidden, keep)), tree: TreeSpot(root: nil, isRoot: true))]
+        rows += grown.filter { $0.root < 0 }.map(\.row)
+        for (i, place) in places.enumerated() {
+            var place = place
+            place.twist = Self.twist(sakadu_tree_root_twisty(tree, place.path, showHidden, keep))
+            place.tree = TreeSpot(root: place.path, isRoot: true)
+            rows.append(place)
+            rows += grown.filter { $0.root == i }.map(\.row)
+        }
+        return rows
+    }
+
+    /// 늘 보일 곳의 줄 (세션의 places: 이름이면 그 사용자 폴더, 경로면 디스크)
+    private func placeRows(disks: [Row]? = nil) -> [Row] {
+        var rows: [Row] = []
         let home = NSHomeDirectory()
         // Windows의 이름(알려진 폴더)을 맥의 같은 폴더로 (videos는 맥의 Movies)
         let known = ["desktop": "Desktop", "downloads": "Downloads", "documents": "Documents", "pictures": "Pictures", "music": "Music", "videos": "Movies"]
@@ -581,7 +757,7 @@ final class SidebarViewController: NSViewController {
             if let leaf = known[key.lowercased()] {
                 let path = home + "/" + leaf
                 if FileManager.default.fileExists(atPath: path) { rows.append(Row(title: Fmt.displayName(path), path: path, art: .folder)) }
-            } else if let d = disks.first(where: { $0.path == key }) {
+            } else if let d = (disks ?? Self.disks()).first(where: { $0.path == key }) {
                 rows.append(d)
             }
         }
@@ -618,7 +794,7 @@ final class SidebarViewController: NSViewController {
         // 뿌리 줄 오른쪽 끝의 접기 표시를 누르면 펼치고 접기만 한다 (Windows와 같다)
         if r >= 0, let event = NSApp.currentEvent, let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].twist != .none {
             let at = outline.convert(event.locationInWindow, from: nil)
-            if SidebarRowView.twistRect(width: outline.bounds.width, row: outline.rect(ofRow: r)).insetBy(dx: -Tok.spXS, dy: 0).contains(at) {
+            if SidebarRowView.twistRect(for: box.section.rows[box.index], width: outline.bounds.width, in: outline.rect(ofRow: r)).insetBy(dx: -Tok.spXS, dy: 0).contains(at) {
                 toggleRow(box.section.rows[box.index])
                 outline.deselectAll(nil)
                 return
@@ -626,11 +802,6 @@ final class SidebarViewController: NSViewController {
         }
         openRow(r, flip: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
         outline.deselectAll(nil)  // 마우스로 누른 줄에 키보드 선택 표시를 남기지 않는다
-    }
-
-    /// 펼칠 수 있는 줄을 펼치거나 접는다 (지금은 이 Mac)
-    private func toggleRow(_ row: Row) {
-        if row.path == Self.computerPath { setComputerOpen(row.twist != .open) }
     }
 
     /// 확인용: 그 경로 줄의 접기 표시를 누른 것처럼
@@ -673,7 +844,8 @@ final class SidebarViewController: NSViewController {
         _ = add("열기", #selector(menuOpen(_:)))
         _ = add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
         if row.twist != .none {
-            _ = add(row.twist == .open ? "접기" : "펼치기", #selector(menuToggle(_:)))
+            // 같은 폴더가 이 Mac 아래와 늘 보일 곳 아래에 둘 다 있을 수 있어 누른 줄 자체를 싣는다
+            add(row.twist == .open ? "접기" : "펼치기", #selector(menuToggle(_:))).representedObject = box
         }
         if box.section.key == "pinned" {
             menu.addItem(.separator())
@@ -707,8 +879,8 @@ final class SidebarViewController: NSViewController {
     @objc private func menuNewGroup(_ sender: NSMenuItem) { onFavoriteEdit?(.newGroup) }
 
     @objc private func menuToggle(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String, let row = sections.lazy.flatMap(\.rows).first(where: { $0.path == path && $0.twist != .none }) else { return }
-        toggleRow(row)
+        guard let box = sender.representedObject as? RowBox, box.index < box.section.rows.count else { return }
+        toggleRow(box.section.rows[box.index])
     }
 
     /// 이름 바꾸기…: 그룹 머리 줄이면 tag가 그 그룹 번호, 즐겨찾기 줄이면 -1이고 경로가 들어 있다
@@ -806,6 +978,10 @@ final class SidebarViewController: NSViewController {
         f.removeFromSuperview()
         if hadFocus { view.window?.makeFirstResponder(outline) }
         if commit { done?(text) }
+        if treeDirty {
+            treeDirty = false
+            treeChanged()
+        }
     }
 
     var isRenamingRow: Bool { rowField != nil }
@@ -821,7 +997,7 @@ final class SidebarViewController: NSViewController {
         for r in 0..<outline.numberOfRows {
             let item = outline.item(atRow: r)
             if let title {
-                if let box = item as? RowBox, box.section.rows[box.index].title == title { return contextMenu(row: r) }
+                if let t = debugFind({ $0.title == title }) { return contextMenu(row: t) }
             } else if favoritesSection(item) != nil {
                 return contextMenu(row: r)
             }
@@ -847,11 +1023,11 @@ final class SidebarViewController: NSViewController {
     }
     /// 확인용: 그 이름의 줄을 누른 것처럼 (그룹 머리 줄이면 접고 펼친다)
     func debugClick(title: String, command: Bool = false) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }) { openRow(r, flip: command) }
+        if let r = debugFind({ $0.title == title }) { openRow(r, flip: command) }
     }
     /// 확인용: 그 경로의 줄을 누른 것처럼 (command: ⌘를 누른 채)
     func debugClick(path: String, command: Bool = false) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }) { openRow(r, flip: command) }
+        if let r = debugRow(path: path) { openRow(r, flip: command) }
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
@@ -884,8 +1060,17 @@ final class SidebarViewController: NSViewController {
     /// 이 Mac의 구역만 다시 읽는다 (펼치거나 접을 때, 디스크를 꺼낸 뒤)
     private func reloadPlaces() {
         guard let i = sections.firstIndex(where: { $0.key == "places" }) else { return }
+        // 키보드로 고른 줄은 다시 채운 뒤에도 같은 줄에 (트리 줄이 늘고 줄어 번호가 밀려도)
+        let kept = (outline.item(atRow: outline.selectedRow) as? RowBox).map { ($0.section.key, $0.section.rows[$0.index]) }
         sections[i] = Section(key: "places", title: "Global", rows: places())
         rebuild()
+        if let (key, was) = kept, let r = (0..<outline.numberOfRows).first(where: { r in
+            guard let box = outline.item(atRow: r) as? RowBox, box.section.key == key else { return false }
+            let row = box.section.rows[box.index]
+            return row.path == was.path && row.tree == was.tree && row.groupHead == was.groupHead && row.title == was.title
+        }) {
+            outline.selectRowIndexes([r], byExtendingSelection: false)
+        }
     }
 
     // ── 끌어 놓기: 폴더 줄 위에 놓으면 그 폴더로 ──
@@ -1010,9 +1195,9 @@ final class SidebarViewController: NSViewController {
     }
     /// 확인용: 그 이름의 줄을 끌 수 있는지 (끌 때 맥이 묻는 규칙 그대로), 끌 때 적는 글을 다시 읽으면 같은지
     func debugCanDrag(title: String) -> Bool {
-        guard let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }),
-              let item = outline.item(atRow: r), let board = outlineView(outline, pasteboardWriterForItem: item) as? NSPasteboardItem else { return false }
-        return FavoriteDrag(text: board.string(forType: Self.favoriteDragType)) == favoriteDrag(of: item)
+        guard let r = debugFind({ $0.title == title }), let item = outline.item(atRow: r), let drag = favoriteDrag(of: item),
+              let board = outlineView(outline, pasteboardWriterForItem: item) as? NSPasteboardItem else { return false }
+        return FavoriteDrag(text: board.string(forType: Self.favoriteDragType)) == drag
     }
 
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
@@ -1080,9 +1265,25 @@ final class SidebarViewController: NSViewController {
         guard let dest = dropFolder(outline.item(atRow: r)) else { return false }
         return performDrop?(paths, false, dest) ?? false
     }
+    /// 확인용: 이 Mac 구역의 줄 (경로, 이름, 깊이, 접기 표시 0 없음·1 접힘·2 펼침, 안내 줄인지)
+    var debugTree: [(path: String, title: String, depth: Int, twist: Int, note: Bool)] {
+        (sections.first { $0.key == "places" }?.rows ?? []).map { ($0.path, $0.title, $0.depth, $0.twist == .open ? 2 : $0.twist == .closed ? 1 : 0, $0.isNote) }
+    }
+    /// 확인용: 그 경로의 줄을 키보드로 고른 것처럼
+    func debugSelect(path: String) {
+        if let r = debugRow(path: path) { outline.selectRowIndexes([r], byExtendingSelection: false) }
+    }
+    /// 확인용: 고른 줄의 경로
+    var debugSelectedPath: String? {
+        (outline.item(atRow: outline.selectedRow) as? RowBox).map { $0.section.rows[$0.index].path }
+    }
     /// 확인용: 그 경로의 줄 번호
-    func debugRow(path: String) -> Int? {
-        (0..<outline.numberOfRows).first { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }
+    func debugRow(path: String) -> Int? { debugFind { $0.path == path } }
+    /// 확인용: 맞는 줄. 같은 폴더가 폴더 트리에도 있을 수 있어 트리 밖의 줄(Pinned·즐겨찾기), 뿌리 줄(이 Mac·늘 보일 곳), 트리 줄 차례로 찾는다
+    func debugFind(_ match: (Row) -> Bool) -> Int? {
+        func row(_ r: Int) -> Row? { (outline.item(atRow: r) as? RowBox).map { $0.section.rows[$0.index] } }
+        let hits = (0..<outline.numberOfRows).filter { row($0).map(match) == true }
+        return hits.first { row($0)?.tree == nil } ?? hits.first { row($0)?.tree?.isRoot == true } ?? hits.first
     }
     /// 확인용: r번째 줄을 놓을 곳으로 켜거나 끄고, 그 줄의 글자가 강조 꼴인지 돌려준다
     func debugDropLit(row r: Int, on: Bool) -> Bool {
@@ -1115,13 +1316,12 @@ final class SidebarViewController: NSViewController {
 
     /// 확인용: 그 경로의 줄을 가운데 단추로 누른 것처럼
     func debugMiddleClick(path: String) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }) { openRowInTab(r) }
+        if let r = debugRow(path: path) { openRowInTab(r) }
     }
 
     /// 확인용: 줄을 키보드로 고르고 Return을 누른 것처럼
     func debugSelectAndOpen(path: String) -> Bool {
-        for r in 0..<outline.numberOfRows {
-            guard let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].path == path else { continue }
+        if let r = debugRow(path: path), let box = outline.item(atRow: r) as? RowBox {
             guard outlineView(outline, shouldSelectItem: box) else { return false }
             outline.selectRowIndexes([r], byExtendingSelection: false)
             guard outline.selectedRow == r else { return false }
@@ -1359,6 +1559,8 @@ final class SidebarOutline: NSOutlineView {
     /// 고른 줄에서 누른 키: 치우기(⌘⌫), 이름 바꾸기(F2). 한 일이 있으면 true
     enum RowKey { case remove, rename }
     var onRowKey: ((RowKey) -> Bool)?
+    /// → (true) ←: 트리 줄을 펼치고 접는다. 한 일이 있으면 true
+    var onTreeKey: ((Bool) -> Bool)?
 
     /// ⌘⌫는 메뉴 막대(휴지통으로 이동)보다 먼저 받는다: 키보드가 사이드바에 있을 때 칸의 파일이 휴지통으로 가지 않게.
     /// 치울 수 없는 줄이면 소리만 낸다
@@ -1373,6 +1575,11 @@ final class SidebarOutline: NSOutlineView {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods.isEmpty, event.keyCode == 120, selectedRow >= 0 {  // F2
             if onRowKey?(.rename) != true { NSSound.beep() }
+            return
+        }
+        // → ←: 트리 줄을 펼치고 접는다 (트리 줄이 아니면 맥 목록의 기본 동작)
+        if mods.isEmpty || mods == .function, event.specialKey == .rightArrow || event.specialKey == .leftArrow, selectedRow >= 0,
+           onTreeKey?(event.specialKey == .rightArrow) == true {
             return
         }
         // ⌘Return은 마우스의 ⌘+클릭처럼 설정과 반대로 연다 (여는 쪽이 ⌘를 본다)
@@ -1407,7 +1614,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
         if item == nil { return sections[index] }
         let s = item as! Section
-        return boxes.first { $0.section === s && $0.index == index }!
+        return boxes[ObjectIdentifier(s)]![index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { item is Section }
@@ -1418,7 +1625,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
         guard let box = item as? RowBox else { return nil }
         let row = box.section.rows[box.index]
-        return row.isPlaceholder ? nil : row.title
+        return row.isPlaceholder || row.isNote ? nil : row.title
     }
 
     /// 확인용: 그 구역의 그 경로 줄을 글자로 찾을 때 쓰는 이름
@@ -1526,9 +1733,11 @@ final class SidebarRowView: NSView {
         return Tok.spS + Tok.sideLabelL + (row.inGroup != nil ? Tok.indent : 0)
     }
 
-    /// 뿌리 줄의 접기 표시 자리: 줄 오른쪽 끝 (아이콘 줄을 Pinned·즐겨찾기와 맞추려고 앞에 두지 않는다)
-    static func twistRect(width: CGFloat, row r: NSRect) -> NSRect {
-        NSRect(x: width - Tok.spS * 2 - Tok.icon, y: r.minY, width: Tok.icon, height: r.height)
+    /// 접기 표시 자리: 뿌리 줄(이 Mac·늘 보일 곳)은 줄 오른쪽 끝 (아이콘 줄을 Pinned·즐겨찾기와 맞추려고 앞에 두지 않는다),
+    /// 트리 줄은 아이콘 바로 앞의 들여쓰기 한 칸 (Windows와 같다)
+    static func twistRect(for row: SidebarViewController.Row, width: CGFloat, in r: NSRect) -> NSRect {
+        if row.depth > 0 { return NSRect(x: iconX(row, width: width) - Tok.indent, y: r.minY, width: Tok.indent, height: r.height) }
+        return NSRect(x: width - Tok.spS * 2 - Tok.icon, y: r.minY, width: Tok.icon, height: r.height)
     }
 
     func configure(_ row: SidebarViewController.Row) {
@@ -1556,13 +1765,21 @@ final class SidebarRowView: NSView {
             ((row.detail ?? "") as NSString).draw(with: NSRect(x: x, y: Tok.spXS + TypeStyle.small.line, width: right - x, height: TypeStyle.small.line), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
             return
         }
+        // 트리의 안내 줄: 아이콘 자리부터 여린 작은 글 (Windows와 같다)
+        if row.isNote {
+            let x = Self.iconX(row, width: w)
+            let style = TypeStyle.small
+            (row.title as NSString).draw(with: NSRect(x: x, y: ((bounds.height - style.line) / 2).rounded(), width: max(0, right - x), height: style.line),
+                                         options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(Pal.faint))
+            return
+        }
         let text = dropLit ? Pal.selText : Pal.text
         var nameRight = right
-        // 오른쪽 끝의 접기 표시 (› 접힘, ⌄ 펼침)
+        // 접기 표시 (› 접힘, ⌄ 펼침): 뿌리 줄은 오른쪽 끝(이름은 그 앞에서 줄인다), 트리 줄은 아이콘 앞
         if row.twist != .none {
-            let tr = Self.twistRect(width: w, row: bounds)
+            let tr = Self.twistRect(for: row, width: w, in: bounds)
             draw(Icons.image(row.twist == .open ? "chevron-down" : "chevron-right", size: 12, color: Pal.faint), centeredIn: tr)
-            nameRight = tr.minX
+            if row.depth == 0 { nameRight = tr.minX }
         }
         // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 거의 찼으면(90% 넘게) 빨간색 (Windows paint_gauge)
         if let used = row.usage {
@@ -1769,4 +1986,17 @@ enum BuiltinArt {
         let name = "ws-" + id
         return Icons.paths(name) == nil ? nil : name
     }
+}
+
+/// 뒷줄에서 읽은 트리의 하위 폴더 (연결부가 준 것을 화면 줄로 넘긴다. 한 번만 넘긴다)
+private nonisolated struct TreeKids: @unchecked Sendable {
+    let raw: OpaquePointer?
+}
+
+/// C 문자열 배열로 잠깐 빌려 준다 (연결부 함수에 넘기는 동안만)
+func withCStrings<R>(_ list: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?) -> R) -> R {
+    let copies = list.map { strdup($0) }
+    defer { copies.forEach { free($0) } }
+    let ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+    return ptrs.withUnsafeBufferPointer { body($0.baseAddress) }
 }

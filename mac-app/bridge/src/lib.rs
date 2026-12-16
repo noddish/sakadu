@@ -3370,7 +3370,7 @@ pub struct SakaduTreeRow {
     pub icon: i32,
     /// 0 하위 폴더 없음, 1 접힘, 2 펼침
     pub twisty: u8,
-    /// 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모)
+    /// 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모, name은 보일 말)
     pub note: u8,
 }
 
@@ -3471,7 +3471,8 @@ pub unsafe extern "C" fn sakadu_tree_rebuild(
     t.rows = grown
         .into_iter()
         .map(|(root, r)| {
-            let (path, name) = (c_string(&r.path), c_string(&r.name));
+            // 안내 줄은 이름 자리에 그 말 (공용 코드의 말: 읽는 중…, 열 수 없어요)
+            let (path, name) = (c_string(&r.path), c_string(r.note.unwrap_or(&r.name)));
             let row = SakaduTreeRow {
                 root,
                 path: path.as_ptr(),
@@ -3602,7 +3603,7 @@ mod tests {
             let t = sakadu_tree_new();
             assert_eq!(sakadu_tree_root_twisty(t, place.as_ptr(), false, ptr::null()), 1, "모르면 펼칠 수 있다고 본다");
             assert!(sakadu_tree_set_open(t, place.as_ptr(), ptr::null(), true));
-            assert_eq!(rows(t, false), [(0, String::new(), 1, 0, 1)], "읽는 중");
+            assert_eq!(rows(t, false), [(0, "읽는 중…".to_string(), 1, 0, 1)], "읽는 중");
             sakadu_tree_finish(t, place.as_ptr(), sakadu_tree_read(place.as_ptr()));
             assert_eq!(rows(t, false), [(0, "a".to_string(), 1, 1, 0)], "숨긴 .h는 빼고");
             assert_eq!(sakadu_tree_root_twisty(t, place.as_ptr(), false, ptr::null()), 2);
