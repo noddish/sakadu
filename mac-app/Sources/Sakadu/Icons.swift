@@ -78,13 +78,13 @@ nonisolated enum Icons {
             frame.lineWidth = 1.3
             frame.stroke()
             func v(_ x: CGFloat) { NSRect(x: x - 0.65, y: ic.minY, width: 1.3, height: ic.height).fill() }
-            func h(_ y: CGFloat) { NSRect(x: ic.minX, y: y - 0.65, width: ic.width, height: 1.3).fill() }
+            func h(_ y: CGFloat, from l: CGFloat? = nil) { NSRect(x: l ?? ic.minX, y: y - 0.65, width: ic.maxX - (l ?? ic.minX), height: 1.3).fill() }
             switch saved {
             case 1: v(ic.midX)
             case 2: h(ic.midY)
-            case 3:
-                v(ic.minX + ic.width / 3)
-                v(ic.minX + ic.width * 2 / 3)
+            case 3:  // 왼쪽 하나 + 오른쪽 위아래
+                v(ic.midX)
+                h(ic.midY, from: ic.midX)
             case 4:
                 v(ic.midX)
                 h(ic.midY)

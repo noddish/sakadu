@@ -363,6 +363,12 @@ pub struct SakaduMetrics {
     pub menu_pad: f32,
     pub menu_sep_h: f32,
     pub menu_min_w: f32,
+    pub shadow_s_depth: f32,
+    pub shadow_s_strength: f32,
+    pub shadow_m_depth: f32,
+    pub shadow_m_strength: f32,
+    pub active_border_mix: f32,
+    pub tab_sep_alpha: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -411,6 +417,12 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         menu_pad: menu::MENU_PAD,
         menu_sep_h: menu::MENU_SEP_H,
         menu_min_w: menu::MENU_MIN_W,
+        shadow_s_depth: ui::SHADOW_S.0,
+        shadow_s_strength: ui::SHADOW_S.1,
+        shadow_m_depth: ui::SHADOW_M.0,
+        shadow_m_strength: ui::SHADOW_M.1,
+        active_border_mix: ui::paint::ACTIVE_BORDER_MIX,
+        tab_sep_alpha: ui::paint::TAB_SEP_ALPHA,
     }
 }
 

@@ -644,8 +644,14 @@ enum SelfTest {
             await wait()
             check("4칸 나누기", w.panes.panes.count == 4 && w.panes.layout == .four)
             let others = w.panes.panes.filter { $0 !== w.panes.active }
-            check("지금 칸만 바탕이 밝고 다른 칸은 가라앉음",
-                  w.panes.active.debugFill == Pal.pane && !others.isEmpty && others.allSatisfy { $0.debugFill == Pal.paneSunk })
+            let high = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            check("지금 칸만 바탕이 밝고 다른 칸은 가라앉음 (대비 높이기에서는 가라앉히지 않음)",
+                  w.panes.active.debugFill == Pal.pane && !others.isEmpty && others.allSatisfy { $0.debugFill == (high ? Pal.pane : Pal.paneSunk) })
+            let isDark = w.window?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let edge = w.panes.active.debugBorder
+            check("지금 칸 테두리: 강조 색을 섞은 1px, 다른 칸은 밝게 없음·어둡게 칸 테두리 색 (Windows와 같다)",
+                  edge.width == (high ? 2 : 1) && others.allSatisfy { $0.debugBorder.width == (high ? 2 : isDark ? 1 : 0) }
+                  && others.allSatisfy { $0.debugBorder.color != edge.color })
             await keyboardChecks(w, first: p, check: check, wait: wait)
             settingsChecks(check: check)
 
@@ -1014,7 +1020,7 @@ extension SelfTest {
         check("색 고르기: 설정·사이드바·파일에 남음", model.spaces[1].color == color && w.workspaceNames[1].1 == color && fileText().contains("wscolor=\(color)"))
         model.setColor(1, "red")
         check("색 고르기: 없는 색은 받지 않음", model.spaces[1].color == color)
-        // 지금 칸의 강조 선: 지금 작업 공간의 색을 따른다 (모든 칸에. 색을 비우면 설정의 강조 색: Windows와 같다)
+        // 지금 칸 테두리에 섞는 색: 지금 작업 공간의 색을 따른다 (모든 칸에. 색을 비우면 설정의 강조 색: Windows와 같다)
         func sameColor(_ a: NSColor, _ b: NSColor) -> Bool {
             var same = false
             w.window?.effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -1022,16 +1028,16 @@ extension SelfTest {
             }
             return same
         }
-        check("지금 칸의 강조 선: 지금 작업 공간의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), Pal.workspace("")))
+        check("지금 칸 테두리 색: 지금 작업 공간의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), Pal.workspace("")))
         check("강조 색: 지금 작업 공간의 색 (선택·지금 탭이 이 색을 쓴다)", sameColor(Pal.accent, Pal.workspace(color)) && Pal.accentKey == color)
         model.setColor(1, "")
         check("색 고르기: '강조 색'은 색을 비움", w.workspaceNames[1].1.isEmpty)
-        check("지금 칸의 강조 선: 색을 비운 공간은 설정의 강조 색 (기본 파랑)",
+        check("지금 칸 테두리 색: 색을 비운 공간은 설정의 강조 색 (기본 파랑)",
               w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace("")) } && Pal.accentKey == w.store.accent && sameColor(Pal.accent, Pal.workspace("")))
         model.setColor(1, color)
         model.setColor(0, color == "green" ? "pink" : "green")
         w.switchWorkspace(0)
-        check("지금 칸의 강조 선: 작업 공간을 바꾸면 그 공간의 색 (새로 짠 칸에도)", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color == "green" ? "pink" : "green")) })
+        check("지금 칸 테두리 색: 작업 공간을 바꾸면 그 공간의 색 (새로 짠 칸에도)", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color == "green" ? "pink" : "green")) })
         w.switchWorkspace(1)
         model.setColor(0, color0)
 
@@ -1136,33 +1142,41 @@ extension SelfTest {
         check("나눔 자리: 끝에 너무 붙지 않음", w.panes.split.x >= SplitSpot.range.lowerBound - 0.01)
 
         await layout(.three)
-        check("나눔 자리: 나누기를 바꾸면 같은 크기로", near(w.panes.debugSplitRatios, [1.0 / 3, 2.0 / 3]))
+        check("나눔 자리: 나누기를 바꾸면 같은 크기로", near(w.panes.debugSplitRatios, [0.5, 0.5]))
+        let f3 = w.panes.debugPaneFrames
+        check("세 칸: 왼쪽 하나 + 오른쪽 위아래 (칸 사이 8, 모서리 14)", f3.count == 3 && f3[0].height == w.panes.area.height
+              && f3[1].minX - f3[0].maxX == Tok.gap && f3[2].minY - f3[1].maxY == Tok.gap && f3[1].minX == f3[2].minX
+              && w.panes.panes[0].view.layer?.cornerRadius == Tok.rCard)
         w.panes.debugDragSplit(1, to: 0.8)
         w.panes.debugDragSplit(0, to: 0.2)
         await wait(0.2)
         check("나눔 자리: 세 칸의 두 줄을 다시 켜도 그대로", near(await reopened(), [0.2, 0.8]))
+        w.panes.debugDragSplit(2, to: 0.6)
+        await wait(0.2)
+        check("나눔 자리: 두 틈이 만나는 곳을 끌면 두 줄이 함께 움직임", near(w.panes.debugSplitRatios, [0.6, 0.6]))
 
         await layout(.four)
-        w.panes.debugDragSplit(0, to: 0.7, row: 0)
+        w.panes.debugDragSplit(0, to: 0.7)
         await wait(0.2)
-        check("나눔 자리: 네 칸의 세로 줄은 위아래가 함께 움직임", near(w.panes.debugSplitRatios, [0.5, 0.7, 0.7]))
-        w.panes.debugDragSplit(0, to: 0.4)
+        let f4 = w.panes.debugPaneFrames
+        check("나눔 자리: 네 칸의 세로 줄은 위아래가 함께 움직임", near(w.panes.debugSplitRatios, [0.7, 0.5]) && f4.count == 4 && f4[0].maxX == f4[2].maxX)
+        w.panes.debugDragSplit(1, to: 0.4)
         await wait(0.2)
-        check("나눔 자리: 네 칸을 다시 켜도 그대로", near(await reopened(), [0.4, 0.7, 0.7]))
+        check("나눔 자리: 네 칸을 다시 켜도 그대로", near(await reopened(), [0.7, 0.4]))
 
         // 작업 공간마다 따로 기억한다
         let first = w.store.current
         w.newWorkspace(nil)
         await wait(0.3)
         w.sidebar.endWorkspaceRename(commit: true)
-        w.panes.debugDragSplit(0, to: 0.6)
+        w.panes.debugDragSplit(1, to: 0.6)
         await wait(0.2)
         w.switchWorkspace(first)
         await wait(0.4)
         let back = w.panes.debugSplitRatios
         w.switchWorkspace(w.store.count - 1)
         await wait(0.4)
-        check("나눔 자리: 작업 공간마다 따로 기억함", near(back, [0.4, 0.7, 0.7]) && near(w.panes.debugSplitRatios, [0.6, 0.7, 0.7]))
+        check("나눔 자리: 작업 공간마다 따로 기억함", near(back, [0.7, 0.4]) && near(w.panes.debugSplitRatios, [0.7, 0.6]))
         let ask = w.confirmDelete
         w.confirmDelete = { _ in true }
         w.deleteWorkspace(nil)

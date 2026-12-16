@@ -122,22 +122,23 @@ final class PaneViewController: NSViewController {
     var isActive = false {
         didSet { showActive() }
     }
-    /// 칸이 여럿으로 나뉘었는지 (그때만 다른 칸을 가라앉히고 지금 칸에 강조 선을 긋는다)
+    /// 칸이 여럿으로 나뉘었는지 (그때만 다른 칸을 가라앉히고 지금 칸에 테두리를 두른다)
     var isSplit = false {
         didSet { showActive() }
     }
 
-    /// 지금 칸의 강조 선 색: 지금 작업 공간의 색 (메인 창이 맞춘다)
+    /// 지금 칸 테두리에 섞는 강조 색: 지금 작업 공간의 색 (메인 창이 맞춘다)
     var markColor: NSColor = Pal.accent {
-        didSet { strip.markColor = markColor }
+        didSet { showActive() }
     }
 
-    /// 지금 칸 표시: 다른 칸은 바탕을 한 단계 가라앉히고(시안 B안 paneSunk) 지금 탭·경로 끝 글자를 흐리게 한다
+    /// 지금 칸 표시 (Windows와 같다): 다른 칸은 바탕을 창 바탕 쪽으로 가라앉히고, 지금 칸은 강조 색을 섞은 1px 테두리.
+    /// 어두운 모드는 모든 칸에 칸 테두리 색 1px, 대비 높이기는 2px
     private func showActive() {
-        let sunk = isSplit && !isActive
+        let sunk = isSplit && !isActive && !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let fill = sunk ? Pal.paneSunk : Pal.pane
+        (viewIfLoaded as? PaneRootView)?.setLook(fill: fill, current: isActive && isSplit, accent: markColor)
         strip.paneActive = isActive
-        strip.marksActive = isSplit
         strip.fill = fill
         pathBar.paneActive = isActive
         pathBar.fill = fill
@@ -146,7 +147,6 @@ final class PaneViewController: NSViewController {
         tableScroll.backgroundColor = fill
         grid.backgroundColors = [fill]
         gridScroll.backgroundColor = fill
-        (viewIfLoaded as? PaneRootView)?.fill = fill
     }
 
     /// 확인용: 그 줄 선택 바탕의 둥근 끝 (위, 아래)
@@ -161,7 +161,12 @@ final class PaneViewController: NSViewController {
     var debugTabElements: [PressElement] { strip.debugElements }
     var debugTabStrip: FolderTabStrip { strip }
     var tabStrip: FolderTabStrip { strip }
-    var debugMarkColor: NSColor { strip.markColor }
+    var debugMarkColor: NSColor { markColor }
+    /// 확인용: 칸 테두리 (너비, 색)
+    var debugBorder: (width: CGFloat, color: NSColor?) {
+        let v = view as! PaneRootView
+        return (v.layer?.borderWidth ?? 0, v.layer?.borderColor.flatMap { NSColor(cgColor: $0) })
+    }
     var debugPathBar: PathBar { pathBar }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
     var debugShowsClose: Bool { strip.debugShowsClose(current) }
@@ -1388,9 +1393,52 @@ final class PaneViewController: NSViewController {
 }
 
 /// 칸 바탕 (pane 색)
+/// 칸 카드: 둥근 모서리(RADIUS)로 안의 것을 자르고, 테두리는 안의 것 위에 그린다 (Windows paint_pane_border와 같은 규칙)
 final class PaneRootView: NSView {
-    var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
+    private(set) var fill: NSColor = Pal.pane
+    private var current = false
+    private var accent: NSColor = Pal.accent
     override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Tok.rCard
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setLook(fill: NSColor, current: Bool, accent: NSColor) {
+        self.fill = fill
+        self.current = current
+        self.accent = accent
+        needsDisplay = true
+        applyBorder()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBorder()
+    }
+
+    /// 대비 높이기는 2px(지금 칸은 초점 색), 지금 칸은 칸 면과 강조 색을 섞은 1px, 어두운 모드는 칸 테두리 색 1px, 밝은 모드의 다른 칸은 없음
+    private func applyBorder() {
+        let look = effectiveAppearance
+        let high = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let dark = look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let width: CGFloat = high ? 2 : dark || current ? 1 : 0
+        let color: NSColor = switch () {
+        case _ where high && current: Pal.focus.resolved(in: look)
+        case _ where current: Pal.pane.resolved(in: look).blended(withFraction: Tok.activeBorderMix, of: accent.resolved(in: look)) ?? accent
+        default: Pal.sepStrong.resolved(in: look)
+        }
+        layer?.borderWidth = width
+        layer?.borderColor = color.cgColor
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         fill.setFill()
         dirtyRect.fill()

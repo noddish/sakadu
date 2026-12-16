@@ -294,7 +294,7 @@ struct ScreenState: Equatable {
     var active: Int
     var showHidden: Bool
     var panes: [PaneScreen]
-    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). nil이면 있던 자리를 둔다
+    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 세 칸은 오른쪽 위아래를 나누는 줄). nil이면 있던 자리를 둔다
     var split: SplitSpot? = nil
 }
 
@@ -303,8 +303,8 @@ struct SplitSpot: Equatable {
     var x: CGFloat
     var y: CGFloat
 
-    /// 칸이 같은 크기일 때의 자리
-    static func even(_ layout: PaneLayout) -> SplitSpot { layout == .three ? SplitSpot(x: 1.0 / 3, y: 2.0 / 3) : SplitSpot(x: 0.5, y: 0.5) }
+    /// 칸이 같은 크기일 때의 자리 (세 칸도 반반: 왼쪽 하나, 오른쪽 위아래. Windows와 같다)
+    static func even(_ layout: PaneLayout) -> SplitSpot { SplitSpot(x: 0.5, y: 0.5) }
     /// 끌 수 있는 범위 (공용 코드의 SPLIT_RANGE와 같다)
     static let range: ClosedRange<CGFloat> = 0.15...0.85
 

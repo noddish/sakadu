@@ -133,10 +133,10 @@ pub trait EntryArt<G> {
 
 /// 탭 사이 구분선의 높이와 진하기 (dim 색에 겹치는 양. 트리 가지 선과 같다)
 const TAB_SEP_H: f32 = 14.0;
-const TAB_SEP_ALPHA: f32 = 0.45;
+pub const TAB_SEP_ALPHA: f32 = 0.45;
 
 /// 지금 칸 테두리에 섞는 강조 색(공간 색)의 양: 카드 면에서 강조 색 쪽으로. 선택 바탕보다 진하고 강조 색보다는 옅게
-const ACTIVE_BORDER_MIX: f32 = 0.45;
+pub const ACTIVE_BORDER_MIX: f32 = 0.45;
 
 /// 칸 테두리 두께와 색: 칸이 여럿이면 지금 칸에만 강조 색(공간 색)의 옅은 1px 선, 나머지는 같은 옅은 선
 /// (밝은 테마는 선 없음). 끌어 놓을 대상일 때는 강조 색 2px.

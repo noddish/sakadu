@@ -27,10 +27,6 @@ final class FolderTabStrip: NSView {
     var current = 0 { didSet { rebuildElements(); needsDisplay = true } }
     /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵고 진하게. 다른 칸의 지금 탭은 흐리게)
     var paneActive = true { didSet { needsDisplay = true } }
-    /// 칸이 여럿일 때 지금 칸 표시 (지금 탭 위 끝 안쪽의 강조 색 선)
-    var marksActive = false { didSet { needsDisplay = true } }
-    /// 그 선의 색: 지금 작업 공간의 색 (색을 고르지 않은 공간은 맥의 강조 색)
-    var markColor: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 지금 탭 바탕 (아래 내용과 이어지므로 칸 바탕과 같은 색)
     var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
 
@@ -274,10 +270,6 @@ final class FolderTabStrip: NSView {
                 let edge = topRoundedOpen(r)
                 edge.lineWidth = 0.5
                 edge.stroke()
-                if paneActive && marksActive {
-                    markColor.setFill()
-                    NSRect(x: r.minX + Tok.spS, y: r.minY, width: max(0, r.width - Tok.spS * 2), height: 2).fill()
-                }
             } else {
                 if hoverTab == i {
                     Pal.hover.setFill()

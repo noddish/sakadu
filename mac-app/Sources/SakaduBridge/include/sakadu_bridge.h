@@ -39,6 +39,8 @@ typedef struct SakaduMetrics {
     float bar_w, side_row_h, side_header_h, side_label_h, indent;
     float tool_h, tool_w, rail_item, rail_pitch, card_w;
     float menu_row_h, menu_pad, menu_sep_h, menu_min_w;
+    float shadow_s_depth, shadow_s_strength, shadow_m_depth, shadow_m_strength;  // SHADOW_S, SHADOW_M (번지는 길이, 진하기)
+    float active_border_mix, tab_sep_alpha;  // 지금 칸 테두리에 섞는 강조 색의 양, 탭 사이 구분선의 진하기
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
 
