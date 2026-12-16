@@ -369,6 +369,10 @@ pub struct SakaduMetrics {
     pub shadow_m_strength: f32,
     pub active_border_mix: f32,
     pub tab_sep_alpha: f32,
+    pub tab_sep_h: f32,
+    pub chev_w: f32,
+    pub crumb_pad: f32,
+    pub view_w: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -423,6 +427,10 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         shadow_m_strength: ui::SHADOW_M.1,
         active_border_mix: ui::paint::ACTIVE_BORDER_MIX,
         tab_sep_alpha: ui::paint::TAB_SEP_ALPHA,
+        tab_sep_h: ui::paint::TAB_SEP_H,
+        chev_w: ui::CHEV_W,
+        crumb_pad: ui::CRUMB_PAD,
+        view_w: ui::VIEW_W,
     }
 }
 
@@ -745,6 +753,29 @@ pub unsafe extern "C" fn sakadu_tab_rects(strip: SakaduRect, natural: *const f32
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_tab_close_rect(chip: SakaduRect) -> SakaduRect {
     sakadu::ui::close_rect(chip.r()).into()
+}
+
+/// 경로 조각 자리 (ui::crumb_layout): widths는 조각마다 글자 폭 + CRUMB_PAD 양쪽. 자리(x0, x1)를 out에 둘씩 적고 그 수를 돌려준다.
+/// first에 보이는 첫 조각의 번호, ellipsis에 맨 앞이 "…" 자리인지를 적는다
+///
+/// # Safety
+/// `widths`는 `n`개, `out`은 `cap * 2`개의 float를 가리키고, `first`·`ellipsis`는 쓸 수 있는 자리여야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_crumb_layout(widths: *const f32, n: usize, area: SakaduRect, out: *mut f32, cap: usize, first: *mut usize, ellipsis: *mut bool) -> usize {
+    let widths = if n == 0 || widths.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(widths, n) } };
+    let lay = sakadu::ui::crumb_layout(widths, area.r());
+    unsafe {
+        *first = lay.first;
+        *ellipsis = lay.ellipsis;
+    }
+    let count = lay.spans.len().min(cap);
+    for (i, (x0, x1)) in lay.spans.into_iter().take(count).enumerate() {
+        unsafe {
+            *out.add(i * 2) = x0;
+            *out.add(i * 2 + 1) = x1;
+        }
+    }
+    count
 }
 
 /// 작업 막대에 둘 것 (ui::toolbar::ToolbarSpec). `left`·`right`는 쓸 수 있는 양 끝
@@ -3124,6 +3155,17 @@ mod tests {
         assert_eq!(sakadu_tab_close_rect(chips[1]), ui::close_rect(want[1]).into());
         // SAFETY: null이면 탭 없이 새 탭 자리만
         assert_eq!(unsafe { sakadu_tab_rects(strip, ptr::null(), 0, 0, ptr::null_mut()) }, ui::add_rect(strip.r(), &[]).into());
+        // 경로 조각: 넓으면 모두, 좁으면 앞을 "…" 하나로
+        for w in [600.0, 200.0, 90.0] {
+            let area = SakaduRect { l: 120.0, t: 0.0, r: 120.0 + w, b: 28.0 };
+            let widths = [60.0, 80.0, 70.0, 90.0, 66.0];
+            let (mut out, mut first, mut ellipsis) = ([0.0f32; 12], 0usize, false);
+            // SAFETY: widths 5개, out은 6쌍, first·ellipsis는 값 하나씩
+            let count = unsafe { sakadu_crumb_layout(widths.as_ptr(), widths.len(), area, out.as_mut_ptr(), 6, &mut first, &mut ellipsis) };
+            let want = ui::crumb_layout(&widths, area.r());
+            assert_eq!((first, ellipsis), (want.first, want.ellipsis));
+            assert_eq!(out[..count * 2].chunks(2).map(|c| (c[0], c[1])).collect::<Vec<_>>(), want.spans);
+        }
         // 작업 막대: 넓으면 모두, 좁으면 Windows와 같은 차례로 덜어 낸다
         for right in [1200.0, 400.0, 200.0] {
             let spec = SakaduToolbarSpec { left: 260.0, right, new_folder: true, hidden: true, search: true, ..Default::default() };

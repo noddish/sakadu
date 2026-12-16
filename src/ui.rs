@@ -953,15 +953,45 @@ pub fn crumbs(gfx: &impl Canvas, area: R, loc: &Location, root: Option<&str>) ->
         return Vec::new();
     }
     let widths: Vec<f32> = items.iter().map(|(l, _)| gfx.measure(l, Font::Normal) + CRUMB_PAD * 2.0).collect();
+    let lay = crumb_layout(&widths, area);
+    let mut spans = lay.spans.into_iter();
+    let mut out = Vec::new();
+    if lay.ellipsis
+        && let Some((x0, x1)) = spans.next()
+    {
+        out.push(Crumb { x0, x1, label: "…".into(), target: items[lay.first - 1].1.clone() });
+    }
+    for ((label, target), (x0, x1)) in items.into_iter().skip(lay.first).zip(spans) {
+        out.push(Crumb { x0, x1, label, target });
+    }
+    out
+}
+
+/// 경로 조각을 놓을 자리 (crumb_layout)
+#[derive(Debug, PartialEq)]
+pub struct CrumbLayout {
+    /// 보이는 첫 조각의 번호 (앞의 것은 뺐다)
+    pub first: usize,
+    /// 뺀 조각이 있어 맨 앞에 "…"(그 바로 앞 조각으로 간다)을 둔다
+    pub ellipsis: bool,
+    /// 놓을 자리 (x0, x1): "…"이 있으면 그것부터, 그다음 first부터의 조각들
+    pub spans: Vec<(f32, f32)>,
+}
+
+/// 경로 조각 자리: 조각마다의 폭(글자 + CRUMB_PAD 양쪽)만으로 정한다 (Windows의 crumbs와 맥 앱이 함께 쓴다).
+/// 자리가 모자라면 뒤에서부터 들어가는 만큼 두고 앞은 "…" 하나로 줄인다
+pub fn crumb_layout(widths: &[f32], area: R) -> CrumbLayout {
+    let Some(last) = widths.len().checked_sub(1) else {
+        return CrumbLayout { first: 0, ellipsis: false, spans: Vec::new() };
+    };
     let avail = area.w() - SP_XS;
-    let mut start = items.len() - 1;
+    let mut start = last;
     let mut total = widths[start];
     // "…"까지 넣으면 지금 폴더 이름이 60보다 좁아지는 칸이면 "…" 없이 지금 폴더만 (잘려도 이름이 보이게)
     let room_with_ellipsis = avail - (24.0 + CHEV_W);
     if start > 0 && room_with_ellipsis < widths[start].min(60.0) {
         let w = widths[start].min(avail.max(0.0));
-        let (label, target) = items.swap_remove(start);
-        return vec![Crumb { x0: area.l, x1: area.l + w, label, target }];
+        return CrumbLayout { first: start, ellipsis: false, spans: vec![(area.l, area.l + w)] };
     }
     while start > 0 {
         let ellipsis = if start - 1 > 0 { 24.0 + CHEV_W } else { 0.0 };
@@ -971,18 +1001,18 @@ pub fn crumbs(gfx: &impl Canvas, area: R, loc: &Location, root: Option<&str>) ->
         start -= 1;
         total += CHEV_W + widths[start];
     }
-    let mut out = Vec::new();
+    let mut spans = Vec::new();
     let mut x = area.l;
     if start > 0 {
-        out.push(Crumb { x0: x, x1: x + 24.0, label: "…".into(), target: items[start - 1].1.clone() });
+        spans.push((x, x + 24.0));
         x += 24.0 + CHEV_W;
     }
-    for (i, (label, target)) in items.into_iter().enumerate().skip(start) {
-        let w = widths[i].min((area.r - SP_XS - x).max(0.0));
-        out.push(Crumb { x0: x, x1: x + w, label, target });
+    for &width in &widths[start..] {
+        let w = width.min((area.r - SP_XS - x).max(0.0));
+        spans.push((x, x + w));
         x += w + CHEV_W;
     }
-    out
+    CrumbLayout { first: start, ellipsis: start > 0, spans }
 }
 
 /// 키보드 초점 테두리: r 안쪽에 FOCUS_W 굵기로
@@ -1106,6 +1136,22 @@ pub fn draw_pin(g: &impl Canvas, r: R, pinned: bool, c: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 경로 조각: 다 들어가면 모두, 모자라면 뒤에서부터 들어가는 만큼과 맨 앞 "…", 아주 좁으면 지금 폴더만
+    #[test]
+    fn crumb_layout_keeps_the_last_folder_and_folds_the_front() {
+        let widths = [60.0, 80.0, 70.0, 90.0];
+        let all = crumb_layout(&widths, R::new(0.0, 0.0, 600.0, 28.0));
+        assert_eq!((all.first, all.ellipsis, all.spans.len()), (0, false, 4));
+        assert_eq!(all.spans[1], (60.0 + CHEV_W, 60.0 + CHEV_W + 80.0));
+        let some = crumb_layout(&widths, R::new(0.0, 0.0, 240.0, 28.0));
+        assert!(some.first > 0 && some.ellipsis && some.spans.len() == widths.len() - some.first + 1);
+        assert_eq!(some.spans[0], (0.0, 24.0));
+        assert!(some.spans.last().unwrap().1 <= 240.0 - SP_XS);
+        let tight = crumb_layout(&widths, R::new(0.0, 0.0, 90.0, 28.0));
+        assert_eq!((tight.first, tight.ellipsis, tight.spans), (3, false, vec![(0.0, 86.0)]));
+        assert_eq!(crumb_layout(&[], R::new(0.0, 0.0, 90.0, 28.0)).spans, Vec::new());
+    }
 
     /// 좁은 칸의 자세히 보기: 가로 스크롤이면 내용 폭만큼 넓은 자리를 밀어 열을 다 보이고, 끄면(열 숨기기) 그대로 둔다
     #[test]

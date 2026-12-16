@@ -563,6 +563,12 @@ extension PaneViewController {
         toast.show(paths.count == 1 ? "경로를 복사했어요: \(paths[0])" : "경로 \(paths.count)개를 복사했어요")
     }
 
+    /// 지금 폴더의 경로를 글자로 담는다 (경로 줄의 경로 복사 단추. 말은 Windows와 같다)
+    func copyFolderPath() {
+        FileClipboard.writeText(tab.path)
+        toast.show("경로를 복사했어요: \(tab.path)")
+    }
+
     /// 클립보드의 파일을 이 폴더로 복사하거나 (move면) 옮긴다
     func pasteFiles(move: Bool) {
         if refuseChange() { return }

@@ -41,6 +41,7 @@ typedef struct SakaduMetrics {
     float menu_row_h, menu_pad, menu_sep_h, menu_min_w;
     float shadow_s_depth, shadow_s_strength, shadow_m_depth, shadow_m_strength;  // SHADOW_S, SHADOW_M (번지는 길이, 진하기)
     float active_border_mix, tab_sep_alpha;  // 지금 칸 테두리에 섞는 강조 색의 양, 탭 사이 구분선의 진하기
+    float tab_sep_h, chev_w, crumb_pad, view_w;  // 탭 사이 구분선 높이, 경로 조각 사이 꺾쇠 폭, 조각 안 여백, 보기 단추 폭
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
 
@@ -83,6 +84,8 @@ float sakadu_tab_natural_w(float text_w, size_t tabs);       // 이름에 맞춘
 // 탭 칩 자리를 out(n개)에 (가려진 칩은 폭 0). 새 탭(+) 자리를 돌려준다
 SakaduRect sakadu_tab_rects(SakaduRect strip, const float *natural, size_t n, size_t active, SakaduRect *out);
 SakaduRect sakadu_tab_close_rect(SakaduRect chip);           // 탭 칩 안의 닫기 단추
+// 경로 조각 자리 (ui::crumb_layout): 자리 (x0, x1)를 out에 둘씩 적고 그 수를 돌려준다. first: 보이는 첫 조각, ellipsis: 맨 앞이 "…" 자리
+size_t sakadu_crumb_layout(const float *widths, size_t n, SakaduRect area, float *out, size_t cap, size_t *first, bool *ellipsis);
 
 // 작업 막대 (높이 workbar_h, 막대 안의 좌표)
 typedef struct {

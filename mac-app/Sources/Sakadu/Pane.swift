@@ -142,6 +142,8 @@ final class PaneViewController: NSViewController {
         strip.fill = fill
         pathBar.paneActive = isActive
         pathBar.fill = fill
+        foot.fill = fill
+        foot.faint = sunk
         table.backgroundColor = fill
         table.headerView?.needsDisplay = true
         tableScroll.backgroundColor = fill
@@ -153,7 +155,7 @@ final class PaneViewController: NSViewController {
     func debugRowEnds(_ row: Int) -> (top: Bool, bottom: Bool)? {
         (table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.roundedEnds
     }
-    var debugViewValue: String? { pathBar.viewButton.accessibilityValue() as? String }
+    var debugViewValue: String? { foot.viewButton.accessibilityValue() as? String }
 
     var debugMessage: String? { message.isHidden ? nil : message.stringValue }
 
@@ -185,6 +187,7 @@ final class PaneViewController: NSViewController {
     private let gridScroll = NSScrollView()
     private let message = NSTextField(labelWithString: "")
     private let pathBar = PathBar()
+    private let foot = FootBar()
     private var columns: [NSUserInterfaceItemIdentifier: NSTableColumn] = [:]
     private var popover: NSPopover?
     private var restoring = false
@@ -238,8 +241,15 @@ final class PaneViewController: NSViewController {
 
         pathBar.translatesAutoresizingMaskIntoConstraints = false
         pathBar.onCrumb = { [weak self] in self?.go($0) }
-        pathBar.viewButton.target = self
-        pathBar.viewButton.action = #selector(showViewStops(_:))
+        for (b, a) in [(pathBar.backButton, #selector(backClicked(_:))), (pathBar.forwardButton, #selector(forwardClicked(_:))),
+                       (pathBar.upButton, #selector(upClicked(_:))), (pathBar.refreshButton, #selector(refreshClicked(_:))),
+                       (pathBar.copyButton, #selector(copyPathClicked(_:)))] {
+            b.target = self
+            b.action = a
+        }
+        foot.translatesAutoresizingMaskIntoConstraints = false
+        foot.viewButton.target = self
+        foot.viewButton.action = #selector(showViewStops(_:))
         pathBar.onEmptyClick = { [weak self] in self?.beginAddress() }
         pathBar.addressField.delegate = self
         pathBar.addressField.onFocus = { [weak self] in self?.becameActive() }
@@ -249,30 +259,35 @@ final class PaneViewController: NSViewController {
         pathBar.clearButton.action = #selector(clearFilterClicked(_:))
 
         toast.translatesAutoresizingMaskIntoConstraints = false
-        for v in [strip, tableScroll, gridScroll, message, pathBar, toast] as [NSView] { root.addSubview(v) }
+        // 위에서부터 칩 줄, 경로 줄, (열 머리와) 목록, 목록 아래 8, 아래쪽 줄 (Windows의 칸 안 짜임 ui::geom_with)
+        for v in [strip, pathBar, tableScroll, gridScroll, message, foot, toast] as [NSView] { root.addSubview(v) }
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             strip.heightAnchor.constraint(equalToConstant: Tok.tabStripH),
+            pathBar.topAnchor.constraint(equalTo: strip.bottomAnchor),
             pathBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             pathBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            pathBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            pathBar.heightAnchor.constraint(equalToConstant: Tok.pathBarH),
+            pathBar.heightAnchor.constraint(equalToConstant: Tok.pathH),
+            foot.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            foot.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            foot.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            foot.heightAnchor.constraint(equalToConstant: Tok.footH),
             message.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
             message.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spL),
             toast.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: pathBar.topAnchor, constant: -Tok.spS),
+            toast.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -Tok.spS),
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spM),
         ])
         for s in [tableScroll, gridScroll] {
             s.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                s.topAnchor.constraint(equalTo: strip.bottomAnchor),
+                s.topAnchor.constraint(equalTo: pathBar.bottomAnchor),
                 s.leadingAnchor.constraint(equalTo: root.leadingAnchor),
                 s.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                s.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
+                s.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -Tok.spS),
             ])
         }
         showActive()
@@ -282,7 +297,7 @@ final class PaneViewController: NSViewController {
 
     private func setUpTable() {
         table.style = .plain
-        table.rowHeight = Tok.rowMac
+        table.rowHeight = Tok.row
         table.intercellSpacing = .zero
         table.backgroundColor = Pal.pane
         table.gridStyleMask = []
@@ -290,7 +305,7 @@ final class PaneViewController: NSViewController {
         table.allowsEmptySelection = true
         table.allowsColumnReordering = false
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac))
+        table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.headerH))
         table.focusRingType = .none
         table.dataSource = self
         table.delegate = self
@@ -802,7 +817,7 @@ final class PaneViewController: NSViewController {
         gridScroll.isHidden = !icons
         let compact = t.stop == .compact
         hideColumns()
-        table.headerView = compact ? nil : (table.headerView ?? FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac)))
+        table.headerView = compact ? nil : (table.headerView ?? FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.headerH)))
         fitColumns()
         updateHeaders()
         restoring = true
@@ -843,9 +858,10 @@ final class PaneViewController: NSViewController {
         strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
         strip.current = current
         pathBar.crumbs = Self.crumbs(for: tab.path)
-        pathBar.viewButton.setArt(Icons.view(tab.stop.art))
-        pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
-        pathBar.viewButton.setAccessibilityValue(tab.stop.name)
+        pathBar.backButton.isEnabled = canGoBack
+        pathBar.forwardButton.isEnabled = canGoForward
+        pathBar.upButton.isEnabled = canGoUp
+        foot.setView(tab.stop)
         syncAddressField()
         syncFilterField()
         updateStatus()
@@ -861,12 +877,12 @@ final class PaneViewController: NSViewController {
     }
 
     private func updateStatus() {
-        guard let l = tab.listing else { pathBar.status = tab.loading ? "읽는 중…" : ""; return }
+        guard let l = tab.listing else { foot.status = tab.loading ? "읽는 중…" : ""; return }
         // 탭을 바꾸거나 닫은 직후에는 표가 아직 앞 탭의 선택을 지닌다: 이 목록에 없는 줄은 뺀다 (선택 항목 읽기와 같게)
         let rows = selectedRows.filter { $0 < l.count }
         let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
         // 걸러 보는 중이고 고른 것이 없으면 몇 개 가운데 몇 개가 남았는지
-        pathBar.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+        foot.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
     }
 
     // ── 경로 입력 ──
@@ -1053,7 +1069,7 @@ final class PaneViewController: NSViewController {
     func debugFilterKey(_ command: Selector) -> Bool {
         control(pathBar.filterField, textView: NSTextView(), doCommandBy: command)
     }
-    var debugStatus: String { pathBar.status }
+    var debugStatus: String { foot.status }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
         let archive = Archive.of(path)
@@ -1228,6 +1244,13 @@ final class PaneViewController: NSViewController {
         if let next { setStop(next) } else { NSSound.beep() }
     }
 
+    // 경로 줄의 이동 단추와 경로 복사
+    @objc private func backClicked(_ sender: Any?) { becameActive(); goBack() }
+    @objc private func forwardClicked(_ sender: Any?) { becameActive(); goForward() }
+    @objc private func upClicked(_ sender: Any?) { becameActive(); goUp() }
+    @objc private func refreshClicked(_ sender: Any?) { becameActive(); reload() }
+    @objc private func copyPathClicked(_ sender: Any?) { becameActive(); copyFolderPath() }
+
     @objc private func showViewStops(_ sender: IconButton) {
         if let p = popover, p.isShown { p.performClose(nil); return }
         let p = NSPopover()
@@ -1272,8 +1295,24 @@ final class PaneViewController: NSViewController {
     var debugIconGroups: [(label: String, count: Int)] {
         grid.layoutSubtreeIfNeeded()
         guard grid.heads else { return [] }
+        // 화면 밖의 머리글은 만들어지지 않는다: 그 묶음까지 스크롤해 읽고, 다 읽으면 스크롤을 되돌린다
+        let clip = gridScroll.contentView
+        let kept = clip.bounds.origin
+        defer {
+            if clip.bounds.origin != kept {
+                clip.scroll(to: kept)
+                gridScroll.reflectScrolledClipView(clip)
+                grid.layoutSubtreeIfNeeded()
+            }
+        }
         return grid.sections.indices.map { s in
-            let head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: s)) as? IconGroupHead
+            let at = IndexPath(item: 0, section: s)
+            var head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: at) as? IconGroupHead
+            if head == nil, let f = grid.layoutAttributesForSupplementaryElement(ofKind: NSCollectionView.elementKindSectionHeader, at: at)?.frame {
+                grid.scrollToVisible(f)
+                grid.layoutSubtreeIfNeeded()
+                head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: at) as? IconGroupHead
+            }
             return (head?.text ?? "", grid.numberOfItems(inSection: s))
         }
     }
@@ -1488,7 +1527,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        Tok.rowMac + (bands[row] == nil ? 0 : FileRowView.bandHeight)
+        Tok.row + (bands[row] == nil ? 0 : FileRowView.bandHeight)
     }
 
     // 끌어 놓기 (목록)
@@ -1549,7 +1588,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
 extension PaneViewController: NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
-        pathBar.viewButton.isOn = false
+        foot.viewButton.isOn = false
         popover = nil
     }
 }
@@ -1651,7 +1690,7 @@ final class ViewStopController: NSViewController {
 enum DragChip {
     static let maxWidth: CGFloat = 240
     /// 포인터에서 조각까지: 오른쪽 아래. 한 줄 높이만큼 내려, 포인터가 줄의 어디에 있어도 그 줄을 덮지 않는다
-    static let offset = NSPoint(x: Tok.spM, y: Tok.rowMac)
+    static let offset = NSPoint(x: Tok.spM, y: Tok.row)
     /// 여러 개를 끌면 조금씩 어긋나게 겹쳐 쌓는다 (넷째부터는 셋째 뒤에 숨는다. 개수는 맥이 붙이는 숫자가 알린다)
     static let step: CGFloat = 4
 
@@ -1665,7 +1704,7 @@ enum DragChip {
         let name = NSAttributedString(string: item.name, attributes: TypeStyle.body.attrs(Pal.text))
         let pad = Tok.spS, gap = Tok.spS - Tok.spHair
         let textW = min(ceil(name.size().width), maxWidth - pad * 2 - Tok.icon - gap)
-        let size = NSSize(width: pad + Tok.icon + gap + textW + pad, height: Tok.rowMac)
+        let size = NSSize(width: pad + Tok.icon + gap + textW + pad, height: Tok.row)
         let icon = Kinds.icon(item)
         return NSImage(size: size, flipped: false) { rect in
             appearance.performAsCurrentDrawingAppearance {

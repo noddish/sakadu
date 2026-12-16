@@ -541,7 +541,7 @@ final class FileHeaderCell: NSTableHeaderCell {
 
 final class FileHeaderView: NSTableHeaderView {
     override init(frame: NSRect) {
-        super.init(frame: NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: Tok.rowMac))
+        super.init(frame: NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: Tok.headerH))
     }
 
     @available(*, unavailable)

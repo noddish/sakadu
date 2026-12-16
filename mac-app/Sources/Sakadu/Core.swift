@@ -621,6 +621,17 @@ nonisolated enum Geom {
     /// 탭 칩 안의 닫기 단추
     static func tabClose(_ chip: CGRect) -> CGRect { rect(sakadu_tab_close_rect(sakadu(chip))) }
 
+    /// 경로 조각 자리 (ui::crumb_layout): widths는 조각마다 글자 폭 + CRUMB_PAD 양쪽.
+    /// first: 보이는 첫 조각, ellipsis: 맨 앞이 "…" 자리인지, spans: 놓을 (x0, x1)들 ("…"이 있으면 그것부터)
+    static func crumbLayout(widths: [CGFloat], area: CGRect) -> (first: Int, ellipsis: Bool, spans: [(x0: CGFloat, x1: CGFloat)]) {
+        let w = widths.map { Float($0) }
+        var out = [Float](repeating: 0, count: (w.count + 1) * 2)
+        var first = 0
+        var ellipsis = false
+        let n = sakadu_crumb_layout(w, w.count, sakadu(area), &out, w.count + 1, &first, &ellipsis)
+        return (first, ellipsis, (0..<n).map { (CGFloat(out[$0 * 2]), CGFloat(out[$0 * 2 + 1])) })
+    }
+
     /// 작업 막대 단추 자리 (막대 안의 좌표, 높이 workbar_h). 폭 0은 없는 단추
     struct Toolbar {
         var layout, tools, newFolder, hidden, search: CGRect

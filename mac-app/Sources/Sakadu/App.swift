@@ -2031,7 +2031,7 @@ extension SelfTest {
             let chip = DragChip.image(l[0], appearance: p.view.effectiveAppearance).size
             let spot = DragChip.frame(size: chip, pointer: NSPoint(x: 100, y: 100), index: 0)
             check("끌어 놓기: 끄는 그림은 작은 조각이고 포인터가 가리키는 줄을 덮지 않음",
-                  chip.width <= DragChip.maxWidth && chip.height == Tok.rowMac && spot.minX > 100 && spot.minY >= 100 + Tok.rowMac)
+                  chip.width <= DragChip.maxWidth && chip.height == Tok.row && spot.minX > 100 && spot.minY >= 100 + Tok.row)
         }
         func settle(_ ok: () -> Bool) async -> Bool {
             for _ in 0..<30 {
@@ -2081,19 +2081,36 @@ extension SelfTest {
         p.undoFileOp()
         check("경로 막대에 놓기: ⌘Z로 원래 자리로", await settle { fm.fileExists(atPath: memo) && !fm.fileExists(atPath: lifted) })
 
-        // 좁은 칸의 깊은 경로: 조각이 개수 글자와 보기 단추 위로 넘어가지 않는다 (앞 조각부터 뺀다)
-        let narrow = PathBar(frame: NSRect(x: 0, y: 0, width: 300, height: Tok.pathBarH))
+        // 경로 줄의 이동 단추 (Windows와 같다: 뒤로·앞으로·위로·새로 고침)
+        check("경로 줄: 이동 단추가 칸의 이동 상태를 따름", bar.backButton.isEnabled == p.canGoBack && !bar.forwardButton.isEnabled && bar.upButton.isEnabled)
+        bar.backButton.performClick(nil)
+        check("경로 줄: 뒤로 단추", await settle { p.tab.path == demo })
+        bar.forwardButton.performClick(nil)
+        check("경로 줄: 앞으로 단추", await settle { p.tab.path == docs })
+        bar.upButton.performClick(nil)
+        check("경로 줄: 위로 단추 (온 폴더를 고름)", await settle { p.tab.path == demo && p.selectedItems.map(\.name) == [(docs as NSString).lastPathComponent] })
+        FileClipboard.writeText("")
+        bar.copyButton.performClick(nil)
+        check("경로 줄: 경로 복사 단추는 지금 폴더의 경로", FileClipboard.board.string(forType: .string) == demo)
+        p.go(docs)
+        _ = await settle { p.tab.path == docs && p.tab.listing != nil }
+
+        // 좁은 칸의 깊은 경로: 조각이 경로 자리를 넘지 않는다 (앞을 "…" 하나로 접는다: 공용 계산 crumb_layout)
+        let narrow = PathBar(frame: NSRect(x: 0, y: 0, width: 300, height: Tok.pathH))
         narrow.crumbs = (0..<12).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
-        narrow.status = "3개 중 1개 선택 · 152 KB"
         let shown = narrow.debugCrumbFrames.filter { $0.width > 0 }
-        check("경로 막대: 좁으면 앞 조각부터 빼고 마지막 조각은 남김",
+        check("경로 줄: 좁으면 앞 조각부터 빼고 마지막 조각은 남김",
               shown.count < 12 && (narrow.debugCrumbFrames.last?.width ?? 0) > 0 && narrow.debugCrumbFrames.first?.width == 0)
-        check("경로 막대: 조각이 보기 단추와 개수 글자 위로 넘어가지 않음", shown.allSatisfy { $0.maxX <= narrow.debugCrumbLimit })
+        check("경로 줄: 조각이 경로 자리(경로 복사 단추 앞)를 넘지 않음", shown.allSatisfy { $0.maxX <= narrow.debugCrumbLimit })
         let ell = narrow.debugEllipsis, firstShown = shown.first ?? .zero
-        check("경로 막대: 앞 조각을 빼면 맨 앞에 … 을 그리고 이름표에 온전한 경로", ell.width > 0 && ell.maxX <= firstShown.minX && narrow.toolTip?.isEmpty == false)
-        let wide = PathBar(frame: NSRect(x: 0, y: 0, width: 900, height: Tok.pathBarH))
+        check("경로 줄: 앞 조각을 빼면 맨 앞에 … 을 그리고 이름표에 온전한 경로", ell.width > 0 && ell.maxX <= firstShown.minX && narrow.toolTip?.isEmpty == false)
+        var wentTo = ""
+        narrow.onCrumb = { wentTo = $0 }
+        let firstIndex = narrow.debugCrumbFrames.firstIndex { $0.width > 0 } ?? 0
+        check("경로 줄: … 을 누르면 보이는 첫 조각의 바로 앞 폴더로", narrow.debugPressEllipsis() && wentTo == "/깊은/\(firstIndex - 1)")
+        let wide = PathBar(frame: NSRect(x: 0, y: 0, width: 900, height: Tok.pathH))
         wide.crumbs = (0..<3).map { PathBar.Crumb(title: "폴더 \($0)", path: "/깊은/\($0)", icon: NSImage()) }
-        check("경로 막대: 다 들어가면 … 도 이름표도 없음", wide.debugEllipsis.width == 0 && wide.toolTip == nil)
+        check("경로 줄: 다 들어가면 … 도 이름표도 없음", wide.debugEllipsis.width == 0 && wide.toolTip == nil)
 
         // 사이드바 줄 위에 놓기: 시험 폴더의 업무 폴더와 파일 하나를 고정한 곳에 둔다 (실제 폴더는 건드리지 않는다)
         let sheet = at("문서/2026 주간보고.xlsx")
@@ -2782,7 +2799,7 @@ extension SelfTest {
         pin(["받는 폴더", "f70.txt"])
         _ = await settle()
         check("고정 줄: 고정한 둘이 맨 앞, 맨 위에서는 띠가 숨음 (목록의 그 줄이 제자리에)",
-              Array(names().prefix(2)) == ["받는 폴더", "f70.txt"] && t.frozenRows == 2 && t.frozenHeight == 2 * Tok.rowMac && p.pinBand.isHidden)
+              Array(names().prefix(2)) == ["받는 폴더", "f70.txt"] && t.frozenRows == 2 && t.frozenHeight == 2 * Tok.row && p.pinBand.isHidden)
 
         toBottom()
         await wait(0.1)
@@ -2858,7 +2875,7 @@ extension SelfTest {
         toBottom()
         await wait(0.1)
         check("고정 줄: 분류를 켜면 '고정됨' 머리글까지 따라옴",
-              t.frozenRows == 2 && t.frozenHeight == 2 * Tok.rowMac + FileRowView.bandHeight && !p.pinBand.isHidden
+              t.frozenRows == 2 && t.frozenHeight == 2 * Tok.row + FileRowView.bandHeight && !p.pinBand.isHidden
                   && p.pinBand.rows.first?.bandText != nil && p.pinBand.rows.first?.bandText == p.debugBands.first?.label)
         p.setGroup(.none)
 
@@ -3039,8 +3056,8 @@ extension SelfTest {
                   && names() == ["문서", "사진", "업무", "c.md", "a.txt", "b.txt"] && bands() == ["0:폴더", "3:MD 파일", "4:TXT 파일"]
                   && item("종류").map { w.validateMenuItem($0) && $0.state == .on } == true)
         let (first, second) = (p.debugRowRects(0), p.debugRowRects(1))
-        check("머리글 띠: 묶음의 첫 줄만 키가 크고, 칸은 띠 아래", first.row.height == Tok.rowMac + FileRowView.bandHeight && second.row.height == Tok.rowMac
-                  && first.cell.height == Tok.rowMac && first.cell.minY == first.row.minY + FileRowView.bandHeight)
+        check("머리글 띠: 묶음의 첫 줄만 키가 크고, 칸은 띠 아래", first.row.height == Tok.row + FileRowView.bandHeight && second.row.height == Tok.row
+                  && first.cell.height == Tok.row && first.cell.minY == first.row.minY + FileRowView.bandHeight)
         check("머리글 띠를 누르면 줄이 아님 (빈 곳처럼)", p.debugRow(at: NSPoint(x: 40, y: first.row.minY + 6)) == nil
                   && p.debugRow(at: NSPoint(x: 40, y: first.cell.midY)) == 0 && p.debugRow(at: NSPoint(x: 40, y: second.row.midY)) == 1)
 
@@ -3075,7 +3092,7 @@ extension SelfTest {
         // 간단히 보기는 묶음을 순서로만 보인다 (머리글 없음). 다시 목록으로 오면 머리글이 돌아온다
         if let kind = item("종류") { w.groupBy(kind) }
         p.setStop(.compact)
-        check("간단히 보기: 머리글 없이 순서만", bands().isEmpty && names() == ["문서", "사진", "업무", "c.md", "a.txt", "b.txt"] && p.debugRowRects(0).row.height == Tok.rowMac)
+        check("간단히 보기: 머리글 없이 순서만", bands().isEmpty && names() == ["문서", "사진", "업무", "c.md", "a.txt", "b.txt"] && p.debugRowRects(0).row.height == Tok.row)
         p.setStop(.list)
         check("목록 보기로 돌아오면 머리글도", bands() == ["0:폴더", "3:MD 파일", "4:TXT 파일"])
 
@@ -3121,7 +3138,7 @@ extension SelfTest {
         _ = await settle { names().count == 6 }
 
         if let none = item("없음") { w.groupBy(none) }
-        check("분류 없음으로: 머리글이 사라지고 줄 높이가 돌아옴", bands().isEmpty && p.tab.sort == SortOrder() && p.debugRowRects(0).row.height == Tok.rowMac)
+        check("분류 없음으로: 머리글이 사라지고 줄 높이가 돌아옴", bands().isEmpty && p.tab.sort == SortOrder() && p.debugRowRects(0).row.height == Tok.row)
         p.go(NSHomeDirectory())
         _ = await settle()
     }

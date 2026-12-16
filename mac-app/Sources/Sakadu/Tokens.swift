@@ -38,16 +38,17 @@ enum Tok {
     static let shadowM = (depth: CGFloat(m.shadow_m_depth), strength: CGFloat(m.shadow_m_strength))  // SHADOW_M: 칸이 여럿일 때 지금 칸
     static let activeBorderMix = CGFloat(m.active_border_mix)  // 지금 칸 테두리: 칸 면에서 강조 색 쪽으로 섞는 양
     static let tabSepAlpha = CGFloat(m.tab_sep_alpha)  // 탭 사이 구분선의 진하기 (dim 색에)
+    static let tabSepH = CGFloat(m.tab_sep_h)  // 탭 사이 구분선의 높이
+    static let headerH = CGFloat(m.header_h)  // HEADER_H: 열 머리
+    static let chevW = CGFloat(m.chev_w)  // CHEV_W: 경로 조각 사이 꺾쇠 자리
+    static let crumbPad = CGFloat(m.crumb_pad)  // CRUMB_PAD: 경로 조각 안 여백
+    static let viewW = CGFloat(m.view_w)  // VIEW_W: 보기 방식 단추 폭
 
     // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다
-    static let rowMac: CGFloat = 24  // 파일 줄 (Finder 밀도. Windows는 ROW_H 28)
-    static let iconS: CGFloat = 12
     static let sidebarWidth: CGFloat = 252  // .a-side
     static let sidebarRange: (CGFloat, CGFloat) = (210, 420)  // session::SIDE_W_RANGE
     static let tabStripH: CGFloat = 36  // 이어진 탭 줄
     static let tabMaxW: CGFloat = 176
-    static let pathBarH: CGFloat = 28  // 경로 막대 = ROW_H
-    static let crumbH: CGFloat = 20
     static let dateColW: CGFloat = 120
     static let sizeColW: CGFloat = 76
     static let kindColW: CGFloat = 152
