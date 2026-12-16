@@ -465,15 +465,7 @@ enum SelfTest {
             await wait()
             check("뒤로 가면 홈", p.tab.path == home)
             check("앞으로 갈 수 있음", p.canGoForward)
-            let tb = w.debugToolbar
-            check("도구 막대: 시스템 단추에 이름표(이름 + 단축키)", tb.bordered && tb.backTip == "뒤로  ⌘[" && tb.forwardTip == "앞으로  ⌘]" && tb.layoutTip == "화면 나누기  ⌥⌘1~5")
-            check("도구 막대: 뒤로는 꺼지고 앞으로는 켜짐", !tb.backOn && p.canGoForward)
-            check("도구 막대: 화면 나누기 메뉴 5개", tb.layoutMenu == PaneLayout.allCases.map(\.name))
-            check("도구 막대: 사용자가 편집할 수 있음", w.window?.toolbar?.allowsUserCustomization == true)
-            let nf = w.debugNewFolderItem
-            check("도구 막대: 새 폴더 단추 (시스템 단추, 이름표, 처음부터 보임)",
-                  nf?.isBordered == true && nf?.toolTip == "새 폴더  ⇧⌘N" && nf?.image != nil && nf?.action == #selector(MainWindowController.newFolder(_:))
-                  && w.debugToolbarDefaults.contains("newFolder") && w.validateToolbarItem(nf!))
+            await workbarChecks(w, check: check, wait: wait)
 
             p.newTab()
             await wait(0.3)
@@ -2296,15 +2288,16 @@ extension SelfTest {
         let rowMenu = p.contextMenu(row: 0)?.items.map(\.title) ?? [], blankMenu = p.contextMenu(row: nil)?.items.map(\.title) ?? []
         check("우클릭: 고른 것과 빈 곳 둘 다 경로 복사", rowMenu.contains("경로 복사") && blankMenu.contains("경로 복사"))
 
-        // 도구 막대의 새 폴더 단추: 메뉴의 새 폴더와 같은 일 (폴더가 생기고 이름 칸이 뜬다)
-        if let nf = w.debugNewFolderItem, let act = nf.action {
+        // 작업 막대의 새 폴더 단추: 메뉴의 새 폴더와 같은 일 (폴더가 생기고 이름 칸이 뜬다)
+        let nf = w.panes.workbar.newFolderButton
+        if nf.isEnabled, let act = nf.action {
             NSApp.sendAction(act, to: nf.target, from: nf)
-            check("도구 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", await settle { p.renaming != nil } && names().contains("새 폴더"))
+            check("작업 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", await settle { p.renaming != nil } && names().contains("새 폴더"))
             p.renaming?.end(nil)
             p.undo(nil)
             _ = await settle { !names().contains("새 폴더") }
         } else {
-            check("도구 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", false)
+            check("작업 막대: 새 폴더 단추를 누르면 폴더가 생기고 이름 칸이 뜸", false)
         }
 
         p.go(NSHomeDirectory())
@@ -2334,7 +2327,11 @@ extension SelfTest {
         check("목록 안내: 빈 폴더", await arrive(empty) && p.debugMessage == "폴더가 비어 있어요")
         p.go(hiddenOnly)
         check("목록 안내: 숨김 파일만 든 폴더는 비어 있다고 하지 않음", await arrive(hiddenOnly) && p.debugMessage == "숨김 항목만 있어요")
-        w.toggleHidden(nil)
+        // 작업 막대의 숨김 항목 단추로 켠다 (메뉴의 숨김 파일 보기와 같은 일)
+        let eye = w.panes.workbar.hiddenButton
+        check("작업 막대: 숨김 항목 단추는 꺼진 모습", !eye.isOn)
+        if let act = eye.action { NSApp.sendAction(act, to: eye.target, from: eye) }
+        check("작업 막대: 누르면 숨김 파일 보기가 켜지고 단추도 켜진 모습", w.showHidden && eye.isOn)
         var shown = false
         for _ in 0..<30 where !shown {
             await wait(0.1)
@@ -2344,6 +2341,49 @@ extension SelfTest {
         if w.showHidden != hiddenBefore { w.toggleHidden(nil) }
         p.go(NSHomeDirectory())
         _ = await arrive(NSHomeDirectory())
+    }
+
+    /// 작업 막대 (Windows와 같다): 오른쪽 끝부터 찾기, 새 폴더·숨김 항목, 칸 나누기. 신호등은 막대 높이의 가운데, 누르면 막대가 받는다
+    static func workbarChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let bar = w.panes.workbar, p = w.panes.active
+        bar.layoutSubtreeIfNeeded()
+        let g = bar.debugGeom
+        let right = bar.bounds.width - Tok.margin
+        check("작업 막대: 높이 52, 칸 카드들 바로 위", bar.frame.minY == 0 && bar.frame.height == Tok.bar && w.panes.area.minY == Tok.bar)
+        check("작업 막대: 오른쪽 끝부터 찾기·새 폴더와 숨김 항목·칸 나누기 (사이 8)",
+              abs(g.search.maxX - right) < 0.5 && g.search.width == Tok.toolW
+              && abs(g.tools.maxX - (g.search.minX - 8)) < 0.5 && g.newFolder.width == Tok.toolW && g.hidden.width == Tok.toolW
+              && abs(g.layout.maxX - (g.tools.minX - 8)) < 0.5 && g.layout.width == 52
+              && [g.search, g.tools, g.layout].allSatisfy { $0.minY == (Tok.bar - Tok.ctrl) / 2 && $0.height == Tok.ctrl })
+        check("작업 막대: 단추가 그 자리에", bar.layoutButton.frame == g.layout && bar.newFolderButton.frame == g.newFolder
+              && bar.hiddenButton.frame == g.hidden && w.search.box.frame == g.search)
+        check("작업 막대: 이름표 (이름 + 단축키)",
+              (bar.layoutButton.tipName, bar.layoutButton.tipKey) == ("화면 나누기", "⌥⌘1~5")
+              && (bar.newFolderButton.tipName, bar.newFolderButton.tipKey) == ("새 폴더", "⇧⌘N")
+              && (bar.hiddenButton.tipName, bar.hiddenButton.tipKey) == ("숨김 파일 보기", "⇧⌘."))
+        check("작업 막대: 화면 나누기 메뉴 5개", w.debugLayoutMenu == PaneLayout.allCases.map(\.name))
+        check("작업 막대: 새 폴더 단추는 메뉴의 새 폴더와 같이 켜짐", bar.newFolderButton.isEnabled == (p.canChangeFiles || p.inArchive))
+        check("작업 막대: 숨김 항목 단추가 설정을 따름", bar.hiddenButton.isOn == w.showHidden)
+        check("작업 막대: 시스템 도구 막대에 단추가 없고 고칠 수 없음",
+              w.window?.toolbar?.items.isEmpty == true && w.window?.toolbar?.allowsUserCustomization == false)
+        // 신호등: 막대(52)의 가운데 (맥의 비워 둔 도구 막대가 둔다)
+        if let win = w.window, let close = win.standardWindowButton(.closeButton) {
+            let r = close.convert(close.bounds, to: nil)
+            let mid = win.frame.height - r.midY
+            check("작업 막대: 신호등 단추가 막대 높이의 가운데", abs(mid - Tok.bar / 2) < 1.5)
+            // 누르면 막대의 단추가 받는다 (시스템 도구 막대가 가로채지 않는다)
+            let theme = win.contentView?.superview
+            func hits(_ v: NSView) -> Bool {
+                guard let theme else { return false }
+                let c = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
+                return theme.hitTest(theme.convert(c, from: nil)).map { $0 === v || $0.isDescendant(of: v) } ?? false
+            }
+            let searchButton = w.search.box.subviews.first { $0 is IconButton && !$0.isHidden }
+            check("작업 막대: 누르면 막대의 단추가 받음", hits(bar.layoutButton) && hits(bar.newFolderButton) && hits(bar.hiddenButton) && searchButton.map(hits) == true)
+        } else {
+            check("작업 막대: 신호등 단추가 막대 높이의 가운데", false)
+        }
+        check("작업 막대: 손쉬운 사용 (막대와 단추 넷)", bar.accessibilityRole() == .toolbar && (bar.accessibilityChildren()?.count ?? 0) == 4)
     }
 
     /// 걸러 보기 (이 폴더에서 거르기 ⇧⌘F): 경로 막대 자리의 입력 칸, 이름에 든 글자로 거르기, Esc로 풀기, 폴더를 옮기면 풀림
@@ -3767,6 +3807,10 @@ extension SelfTest {
         w.find(nil)
         await wait(0.3)
         check("⌘F: 결과 자리가 사이드바에 열림", w.sidebar.isShowingSearch && s.box.expanded && s.box.isEditing)
+        let wide = w.panes.workbar.debugGeom
+        check("작업 막대: 찾기를 펼치면 입력 칸이 240으로 늘고 다른 단추가 왼쪽으로 비켜남",
+              wide.search.width == SearchBox.openWidth && abs(s.box.frame.width - SearchBox.openWidth) < 0.5
+              && abs(wide.tools.maxX - (wide.search.minX - 8)) < 0.5 && abs(wide.layout.maxX - (wide.tools.minX - 8)) < 0.5)
         check("검색어가 없으면 안내", s.panel.debugHead == "디스크 전체에서 찾기" && s.panel.hits.isEmpty)
         check("Rust 색인이 시험 폴더를 다 훑음", s.index?.settle(ms: 10_000) == true && s.index?.status.ready == true)
 
@@ -4036,6 +4080,13 @@ extension SelfTest {
         await press(#selector(NSResponder.cancelOperation(_:)))
         check("Esc 한 번 더: 닫힘", !s.isOpen && !w.sidebar.isShowingSearch && !s.box.expanded)
         check("닫으면 키보드가 칸으로", (w.window?.firstResponder as? NSView)?.isDescendant(of: p.view) == true)
+        await wait(0.3)
+        check("작업 막대: 닫으면 돋보기 단추로 접힘", w.panes.workbar.debugGeom.search.width == Tok.toolW && abs(s.box.frame.width - Tok.toolW) < 0.5)
+        w.find(nil)
+        await wait(0.3)
+        s.box.field.stringValue = "견적"
+        s.box.debugPressClose()
+        check("작업 막대: 입력 칸의 닫기 단추를 누르면 찾기가 닫힘", !s.isOpen && !w.sidebar.isShowingSearch && !s.box.expanded && s.box.text.isEmpty)
         // 설정에서 찾을 곳을 바꾸면 바로 다시 모은다 (임시 설정 폴더의 search.txt에만 쓴다)
         let extra = makeDemoFolder("selftest-extra")
         defer { try? FileManager.default.removeItem(atPath: extra) }

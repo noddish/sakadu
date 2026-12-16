@@ -5,9 +5,13 @@ import AppKit
 final class IconButton: NSButton {
     var tipName: String
     var tipKey: String?
-    /// 메뉴가 열려 있거나 켜진 상태: 바탕을 유지한다
+    /// 메뉴가 열려 있거나 켜진 상태: 옅은 강조 색 바탕에 강조 색 그림 (Windows와 같다)
     var isOn = false { didSet { needsDisplay = true; updateTint() } }
     var radius: CGFloat
+    /// 바탕을 단추 안쪽으로 들이는 만큼 (작업 막대의 회색 묶음 안 단추: 3)
+    var inset: CGFloat = 0 { didSet { needsDisplay = true } }
+    /// 켜진 바탕에 강조 색을 섞은 테두리를 두른다 (회색 묶음 위의 켜고 끄는 단추: 옅은 바탕만으로는 잘 드러나지 않는다)
+    var onRing = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true; updateTint() } }
     private let side: CGSize
 
@@ -44,7 +48,7 @@ final class IconButton: NSButton {
     override var isEnabled: Bool { didSet { updateTint(); needsDisplay = true } }
 
     private func updateTint() {
-        contentTintColor = !isEnabled ? Pal.dim.withAlphaComponent(0.4) : (hovering || isOn) ? Pal.text : Pal.dim
+        contentTintColor = !isEnabled ? Pal.dim.withAlphaComponent(0.45) : isOn ? Pal.chipText : hovering ? Pal.text : Pal.dim
     }
 
     override func updateTrackingAreas() {
@@ -70,9 +74,20 @@ final class IconButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isEnabled && (hovering || isOn) {
-            (isOn ? Pal.press : Pal.hover).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let r = bounds.insetBy(dx: inset, dy: inset)
+        let rad = max(0, radius - inset)
+        if isOn {
+            Pal.accentSoft.setFill()
+            NSBezierPath(roundedRect: r, xRadius: rad, yRadius: rad).fill()
+            if onRing && !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                let ring = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, rad - 0.5), yRadius: max(0, rad - 0.5))
+                ring.lineWidth = 1
+                (Pal.accentSoft.blended(withFraction: Tok.activeBorderMix, of: Pal.accent) ?? Pal.accent).setStroke()
+                ring.stroke()
+            }
+        } else if isEnabled && hovering {
+            Pal.hover.setFill()
+            NSBezierPath(roundedRect: r, xRadius: rad, yRadius: rad).fill()
         }
         super.draw(dirtyRect)
     }

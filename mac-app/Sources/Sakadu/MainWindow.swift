@@ -88,6 +88,8 @@ final class PanesController: NSViewController, PaneDelegate {
 
     var active: PaneViewController { panes[activeIndex] }
 
+    /// 창 위 작업 막대 (칸 카드들 위의 52 줄: 칸 나누기, 새 폴더·숨김 항목, 찾기)
+    let workbar = Workbar()
     /// 끄는 탭 (TabDrag.swift): 떠서 마우스를 따라오는 카드와 끄는 동안의 값
     let tabCard = TabCardView()
     var tabDrag: TabDragState?
@@ -116,6 +118,7 @@ final class PanesController: NSViewController, PaneDelegate {
             self.updateCard()
         }
         root.addSubview(card)
+        root.addSubview(workbar)
         view = root
     }
 
@@ -125,7 +128,17 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func paneDidSelect(_ pane: PaneViewController) {
-        if pane === active { updateCard() }
+        guard pane === active else { return }
+        updateCard()
+        // 목록을 다 읽은 뒤에도 온다: 새 폴더를 쓸 수 있는지가 그때 정해진다
+        syncWorkbar()
+    }
+
+    /// 작업 막대의 상태: 칸 나누기 그림, 새 폴더(메뉴의 새 폴더와 같은 규칙. 압축 파일 안에서도 켜 두고 누르면 "읽기만 해요"라고 알린다), 숨김 항목
+    func syncWorkbar() {
+        workbar.setLayout(layout)
+        workbar.newFolderButton.isEnabled = active.canChangeFiles || active.inArchive
+        workbar.setHidden(showHidden)
     }
 
     /// 미리 보기 카드를 쓰는지 (설정. 끄면 어떤 파일을 골라도 뜨지 않는다)
@@ -299,9 +312,10 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 칸들이 놓이는 자리: 도구 막대 아래에서 양옆·아래 8을 뺀 곳 (Windows의 area)
+    /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다
     var area: CGRect {
         let b = host.bounds
-        let top = host.safeAreaInsets.top
+        let top = Tok.bar
         let left = host.safeAreaInsets.left
         return CGRect(x: left + Tok.margin, y: top, width: max(0, b.width - left - Tok.margin * 2), height: max(0, b.height - top - Tok.margin))
     }
@@ -314,8 +328,12 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 칸을 나눔 자리대로 놓는다 (공용 계산 ui::pane_rects)
     func placePanes() {
         guard isViewLoaded else { return }
-        let rects = Geom.paneRects(area: area, split: CGPoint(x: split.x, y: split.y), layout: layout.saved)
+        let a = area
+        let rects = Geom.paneRects(area: a, split: CGPoint(x: split.x, y: split.y), layout: layout.saved)
         for (p, r) in zip(panes.prefix(layout.count), rects) where p.view.frame != r { p.view.frame = r }
+        let bar = CGRect(x: 0, y: 0, width: host.bounds.width, height: Tok.bar)
+        if workbar.frame != bar { workbar.frame = bar }
+        workbar.left = a.minX
         host.needsDisplay = true
         host.window?.invalidateCursorRects(for: host)
         updateCard()
@@ -500,21 +518,18 @@ final class PanesController: NSViewController, PaneDelegate {
 
     func setShowHidden(_ on: Bool) {
         showHidden = on
+        workbar.setHidden(on)
         for p in panes { p.setShowHidden(on) }
         onScreenChange?()
     }
 }
 
-/// 메인 창: 사이드바(작업 공간 메뉴 + 구역) | 칸들.
-/// 도구 막대는 시스템 단추에 아이콘만 (뒤로·앞으로, 제목, 화면 나누기, 찾기). 이름과 단축키는 시스템 이름표(toolTip)로 알린다
-final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation {
+/// 메인 창: 사이드바(작업 공간 메뉴 + 구역) | 칸들. 칸들 위에 작업 막대 (Windows와 같다: 칸 나누기, 새 폴더·숨김 항목, 찾기).
+/// 시스템 도구 막대는 단추 없이 둔다: 신호등 단추를 작업 막대 높이(52)의 가운데에 두려고
+final class MainWindowController: NSWindowController, NSMenuItemValidation {
     let split = NSSplitViewController()
     let sidebar = SidebarViewController()
     let panes = PanesController()
-    /// 도구 막대에 실제로 들어간 항목 (사용자가 막대에서 빼면 없다)
-    private weak var backItem: NSToolbarItem?
-    private weak var forwardItem: NSToolbarItem?
-    private weak var layoutItem: NSMenuToolbarItem?
     let search = SearchController()
     let commands = CommandMenuController()
     /// 작업 공간 목록 (앱이 켜 있는 동안 하나). 화면이 바뀌면 지금 공간에 적어 저장한다
@@ -547,7 +562,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                            backing: .buffered, defer: false)
         win.minSize = NSSize(width: 720, height: 420)
         win.toolbarStyle = .unified
-        win.titleVisibility = .visible
+        // 제목은 그리지 않는다 (작업 막대가 그 자리를 쓴다. 창 메뉴·미션 컨트롤에는 제목이 그대로 보인다)
+        win.titleVisibility = .hidden
+        // 제목 막대의 바탕을 그리지 않는다: 그리면 칸 카드 위쪽(맥의 도구 막대 자리 66까지)을 덮는다. 작업 막대가 창 바탕 위에 직접 놓인다
+        win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
         win.tabbingMode = .disallowed
         super.init(window: win)
@@ -574,14 +592,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             MainActor.assumeIsolated { self?.sidebarResized() }
         }
 
-        let tb = NSToolbar(identifier: "sakadu.main")
-        tb.delegate = self
-        tb.displayMode = .iconOnly
-        // 사용자가 단추를 빼거나 순서를 바꿀 수 있다 (사용자 결정). 아이콘만 쓰는 꼴은 바꾸지 못하게 둔다
-        tb.allowsUserCustomization = true
-        tb.autosavesConfiguration = true
+        // 단추 없는 시스템 도구 막대: 제목 막대를 52로 만들어 신호등 단추가 작업 막대의 가운데에 온다. 단추는 작업 막대에 있다
+        // (예전 "sakadu.main"과 다른 이름이라 전에 저장된 단추 구성을 읽지 않는다)
+        let tb = NSToolbar(identifier: "sakadu.bar")
+        tb.allowsUserCustomization = false
+        tb.autosavesConfiguration = false
         if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
+        let bar = panes.workbar
+        bar.layoutButton.target = self
+        bar.layoutButton.action = #selector(showLayoutMenu(_:))
+        bar.newFolderButton.target = self
+        bar.newFolderButton.action = #selector(newFolder(_:))
+        bar.hiddenButton.target = self
+        bar.hiddenButton.action = #selector(toggleHidden(_:))
+        bar.search = search.box
 
         sidebar.onOpen = { [weak self] path in self?.open(path) }
         sidebar.onPick = { [weak self] path, flip in self?.openFromSidebar(path, flip: flip) }
@@ -1004,9 +1029,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         window?.title = p.tab.title
         // 제목을 ⌘-누르면 위 폴더들이 메뉴로 뜬다 (맥의 관례). 압축 파일 안은 디스크의 경로가 아니라 뺀다
         window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
-        backItem?.isEnabled = p.canGoBack
-        forwardItem?.isEnabled = p.canGoForward
-        layoutItem?.image = panes.layout.art
+        panes.syncWorkbar()
         sidebar.currentPath = p.tab.path
         search.folderChanged()
     }
@@ -1312,36 +1335,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         syncWorkspaces()
     }
 
-    // ── 도구 막대 ──
+    // ── 작업 막대 ──
 
-    private static let navID = NSToolbarItem.Identifier("nav")
-    private static let layoutID = NSToolbarItem.Identifier("layout")
-    private static let searchID = NSToolbarItem.Identifier("search")
-    private static let newFolderID = NSToolbarItem.Identifier("newFolder")
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, Self.navID, .flexibleSpace, Self.newFolderID, Self.layoutID, Self.searchID]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.toggleSidebar, .space]
-    }
-
-    /// 시스템 단추 하나: 아이콘만, 이름과 단축키는 이름표로 (`뒤로  ⌘[`)
-    private func toolbarButton(_ id: String, icon: String, name: String, key: String, action: Selector) -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: .init(id))
-        item.image = Icons.image(icon, label: name)
-        item.label = name
-        item.paletteLabel = name
-        item.toolTip = "\(name)  \(key)"
-        item.isBordered = true
-        item.target = self
-        item.action = action
-        item.autovalidates = false  // 켜고 끄기는 syncChrome이 한다
-        return item
-    }
-
-    /// 화면 나누기 메뉴 (도구 막대 단추가 편다). 체크는 validateMenuItem이 한다
+    /// 화면 나누기 메뉴 (작업 막대의 칸 나누기 단추가 편다). 체크는 validateMenuItem이 한다
     private func layoutMenu() -> NSMenu {
         let menu = NSMenu()
         for l in PaneLayout.allCases {
@@ -1355,70 +1351,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         return menu
     }
 
-    /// `flag`가 false면 사용자화 판에 보일 견본이다 (막대에 들어간 것만 기억한다)
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        switch id {
-        case Self.navID:
-            let group = NSToolbarItemGroup(itemIdentifier: id)
-            let b = toolbarButton("back", icon: "chevron-left", name: "뒤로", key: "⌘[", action: #selector(goBack(_:)))
-            let f = toolbarButton("forward", icon: "chevron-right", name: "앞으로", key: "⌘]", action: #selector(goForward(_:)))
-            group.subitems = [b, f]
-            group.label = "뒤로/앞으로"
-            group.paletteLabel = "뒤로/앞으로"
-            group.isNavigational = true
-            if flag {
-                backItem = b
-                forwardItem = f
-                b.isEnabled = !panes.panes.isEmpty && panes.active.canGoBack
-                f.isEnabled = !panes.panes.isEmpty && panes.active.canGoForward
-            }
-            return group
-        case Self.layoutID:
-            let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.image = panes.layout.art
-            item.label = "화면 나누기"
-            item.paletteLabel = "화면 나누기"
-            item.toolTip = "화면 나누기  ⌥⌘1~5"
-            item.isBordered = true
-            item.showsIndicator = false
-            item.menu = layoutMenu()
-            if flag { layoutItem = item }
-            return item
-        case Self.newFolderID:
-            let item = toolbarButton(id.rawValue, icon: "folder-add", name: "새 폴더", key: "⇧⌘N", action: #selector(newFolder(_:)))
-            // 지금 칸에 따라 켜고 끈다 (메뉴의 새 폴더와 같은 규칙: validateToolbarItem)
-            item.autovalidates = true
-            return item
-        case Self.searchID:
-            let item = NSToolbarItem(itemIdentifier: id)
-            item.label = "찾기"
-            item.paletteLabel = "찾기"
-            if flag {
-                // 돋보기에서 그 자리로 펼쳐지는 입력 칸 (시스템 찾기 칸은 설명 글자를 넣는 꼴이라 쓰지 않는다)
-                item.view = search.box
-                let menu = NSMenuItem(title: "찾기", action: #selector(find(_:)), keyEquivalent: "")
-                menu.target = self
-                item.menuFormRepresentation = menu
-            } else {
-                item.image = Icons.image("search", label: "찾기")
-            }
-            return item
-        default:
-            return nil
-        }
+    /// 칸 나누기 단추: 단추 바로 아래에 메뉴를 편다. 열려 있는 동안 단추는 옅은 강조 색
+    @objc func showLayoutMenu(_ sender: Any?) {
+        let button = panes.workbar.layoutButton
+        let menu = layoutMenu()
+        panes.workbar.layoutOpen = true
+        defer { panes.workbar.layoutOpen = false }
+        let y = button.isFlipped ? button.bounds.maxY + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
     }
 
-    /// 확인용: 도구 막대의 새 폴더 단추 (막대에서 뺐어도 볼 수 있게 새로 만든다)
-    var debugNewFolderItem: NSToolbarItem? {
-        window?.toolbar.flatMap { toolbar($0, itemForItemIdentifier: Self.newFolderID, willBeInsertedIntoToolbar: false) }
-    }
-    var debugToolbarDefaults: [String] { window?.toolbar.map { toolbarDefaultItemIdentifiers($0).map(\.rawValue) } ?? [] }
-
-    /// 확인용: 도구 막대 단추의 이름표와 켜짐
-    var debugToolbar: (backTip: String?, backOn: Bool, forwardTip: String?, layoutTip: String?, layoutMenu: [String], bordered: Bool) {
-        (backItem?.toolTip, backItem?.isEnabled ?? false, forwardItem?.toolTip, layoutItem?.toolTip,
-         layoutItem?.menu.items.map(\.title) ?? [], [backItem, forwardItem, layoutItem].allSatisfy { $0?.isBordered == true })
-    }
+    /// 확인용: 칸 나누기 메뉴의 줄 (펴지 않고 만든다)
+    var debugLayoutMenu: [String] { layoutMenu().items.map(\.title) }
 
     // ── 메뉴 동작 (메뉴 막대에서 응답 사슬로 온다) ──
 
@@ -1650,13 +1594,3 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 }
 
-extension MainWindowController: NSToolbarItemValidation {
-    /// 스스로 켜고 끄는 도구 막대 단추 (새 폴더): 메뉴의 같은 항목과 같은 규칙
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        let p = panes.active
-        switch item.action {
-        case #selector(newFolder(_:)): return p.canChangeFiles || p.inArchive
-        default: return true
-        }
-    }
-}

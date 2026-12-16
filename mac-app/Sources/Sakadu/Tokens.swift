@@ -44,6 +44,8 @@ enum Tok {
     static let crumbPad = CGFloat(m.crumb_pad)  // CRUMB_PAD: 경로 조각 안 여백
     static let viewW = CGFloat(m.view_w)  // VIEW_W: 보기 방식 단추 폭
     static let findW = CGFloat(m.find_w)  // FIND_W: 칩 줄 돋보기 폭
+    static let toolW = CGFloat(m.tool_w)  // TOOL_W: 작업 막대 단추 폭
+    static let toolR = CGFloat(m.tool_r)  // TOOL_R: 작업 막대 단추 묶음의 모서리
 
     // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다
     static let sidebarWidth: CGFloat = 252  // .a-side

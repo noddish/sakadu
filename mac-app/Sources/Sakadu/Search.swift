@@ -1,6 +1,6 @@
 import AppKit
 
-/// 찾기 (시안 '찾기'): 도구 막대엔 돋보기 아이콘만. 누르거나 ⌘F면 그 자리에서 입력 칸이 펼쳐지고, 결과는 사이드바 자리에 남는다.
+/// 찾기 (Windows와 같다): 작업 막대 오른쪽 끝엔 돋보기 단추만. 누르거나 ⌘F면 그 자리에서 입력 칸이 펼쳐지고, 결과는 사이드바 자리에 남는다.
 /// 입력할 때마다 Rust 색인(SearchIndex)에서 뒷줄로 찾는다. 결과를 둔 채 칸에서 일할 수 있다: 칸을 누르면 키보드만 칸으로 간다.
 /// ↑↓로 고르고 Return이면 칸에서 그 자리를 연다 (폴더는 들어가고, 파일은 그 폴더에서 고른다). ⌘Return·두 번 누르면 파일 자체를 연다.
 /// Esc는 글자를 지우고, 빈 칸에서 한 번 더 누르면 닫는다.
@@ -51,6 +51,7 @@ final class SearchController {
         box.onEnter = { [weak self] withCommand in self?.enter(openItem: withCommand) }
         box.onEscape = { [weak self] in self?.escape() }
         box.onEndEmpty = { [weak self] in self?.close() }
+        box.onClose = { [weak self] in self?.close() }
         box.onEditing = { [weak self] _ in self?.panel.restyleRows() }
         panel.onClose = { [weak self] in self?.close() }
         panel.onScope = { [weak self] in self?.toggleNarrow() }
@@ -452,7 +453,7 @@ final class SearchController {
 
 /// 평소엔 돋보기 아이콘만. 누르거나 ⌘F면 그 자리에서 입력 칸이 펼쳐지고, 비운 채로 벗어나면 다시 접힌다.
 /// 칸 안에 설명 글자를 넣지 않는다 (돋보기와 이름표로 뜻을 전한다)
-final class SearchBox: NSView, NSSearchFieldDelegate {
+final class SearchBox: NSView, NSTextFieldDelegate {
     var onOpen: (() -> Void)?
     var onText: ((String) -> Void)?
     var onMove: ((Int) -> Void)?
@@ -464,11 +465,17 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
     var onEscape: (() -> Void)?
     var onEndEmpty: (() -> Void)?
     var onEditing: ((Bool) -> Void)?
+    /// 입력 칸의 닫기 단추: 찾기를 닫는다 (Windows와 같다)
+    var onClose: (() -> Void)?
+    /// 펼치거나 접었다: 작업 막대가 자리를 다시 잡는다
+    var onResize: (() -> Void)?
 
-    private let button = IconButton(icon: "search", tip: "찾기", key: "⌘F")
+    /// 접힌 돋보기 단추 (작업 막대 단추 폭 36)
+    private let button = IconButton(icon: "search", tip: "찾기", key: "⌘F", size: NSSize(width: Tok.toolW, height: Tok.ctrl), radius: Tok.toolR)
+    /// 펼친 칸의 돋보기 그림 (누르는 것이 아니다)과 닫기 단추. 자리는 Windows search_field_parts와 같다
+    private let mark = NSImageView()
+    private let closeButton = IconButton(icon: "close", tip: "찾기 닫기", key: "Esc", size: NSSize(width: 28, height: 28), iconSize: 12, radius: Tok.toolR)
     let field = SearchField()
-    /// 지금 너비 (접힘 32, 펼침 240). 도구 막대는 이 크기(intrinsicContentSize)를 따라 자리를 다시 잡는다
-    private var span: CGFloat = Tok.ctrl
     private(set) var expanded = false
     /// 입력 칸에 키보드가 있다 (글자를 치기 전에도)
     var isEditing: Bool {
@@ -477,74 +484,102 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
     }
     static let openWidth: CGFloat = 240
 
+    override var isFlipped: Bool { true }
+
     override init(frame: NSRect) {
-        super.init(frame: frame)
-        translatesAutoresizingMaskIntoConstraints = false
+        super.init(frame: NSRect(x: 0, y: 0, width: Tok.toolW, height: Tok.ctrl))
         button.target = self
         button.action = #selector(expandClicked)
-        // 도구 막대의 다른 단추처럼 시스템 이름표를 쓴다
-        button.toolTip = "찾기  ⌘F"
-        field.translatesAutoresizingMaskIntoConstraints = false
-        // 빈 칸에 시스템이 넣는 "검색" 글자도 넣지 않는다 (nil이면 시스템 글자가 보인다)
+        button.inset = 3
+        closeButton.target = self
+        closeButton.action = #selector(closeClicked)
+        closeButton.inset = 3
+        mark.image = Icons.image("search", label: nil)
+        mark.contentTintColor = Pal.dim
+        mark.imageScaling = .scaleNone
         field.placeholderString = ""
         field.delegate = self
         field.onCopyKey = { [weak self] in self?.copyKey(textPicked: (self?.field.currentEditor()?.selectedRange.length ?? 0) > 0) ?? false }
-        field.isHidden = true
-        field.sendsSearchStringImmediately = true
+        field.onFocus = { [weak self] in self?.needsDisplay = true }
         field.target = self
         field.action = #selector(fieldAction)
         field.setAccessibilityLabel("디스크 전체에서 이름으로 찾기")
+        // 자리는 틀(frame)로 둔다 (place)
+        button.translatesAutoresizingMaskIntoConstraints = true
+        closeButton.translatesAutoresizingMaskIntoConstraints = true
+        for v in [mark, closeButton, field] as [NSView] { v.isHidden = true }
         addSubview(button)
+        addSubview(mark)
         addSubview(field)
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        NSLayoutConstraint.activate([
-            button.centerYAnchor.constraint(equalTo: centerYAnchor),
-            button.trailingAnchor.constraint(equalTo: trailingAnchor),
-            field.leadingAnchor.constraint(equalTo: leadingAnchor),
-            field.trailingAnchor.constraint(equalTo: trailingAnchor),
-            field.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        addSubview(closeButton)
+        place()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    var text: String { field.stringValue }
+    /// 조각 자리 (Windows search_field_parts): 돋보기 l+4~l+32, 글자 l+32~r-32, 닫기 r-30~r-2 (위아래 2 들임). 접힌 단추는 상자 전체
+    private func place() {
+        let b = bounds
+        button.frame = b
+        mark.frame = NSRect(x: 4, y: 0, width: 28, height: b.height)
+        closeButton.frame = NSRect(x: b.width - 30, y: 2, width: 28, height: max(0, b.height - 4))
+        let lineH = ceil(field.intrinsicContentSize.height)
+        field.frame = NSRect(x: 32, y: ((b.height - lineH) / 2).rounded(), width: max(0, b.width - 64), height: lineH)
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) { place() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds
+        if !expanded {
+            // 접힌 돋보기: 다른 단추 묶음과 같은 회색 판
+            (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? Pal.window : Pal.control).setFill()
+            NSBezierPath(roundedRect: r, xRadius: Tok.toolR, yRadius: Tok.toolR).fill()
+            return
+        }
+        // 입력 칸: 들어간 바탕에 테두리 (키보드가 있으면 강조 색 1.5)
+        let high = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        (high ? Pal.window : Pal.field).setFill()
+        NSBezierPath(roundedRect: r, xRadius: Tok.toolR, yRadius: Tok.toolR).fill()
+        let focused = isEditing
+        let w: CGFloat = focused ? 1.5 : 1
+        let color = !focused ? Pal.sep : high ? Pal.focus : Pal.accent.withAlphaComponent(0.55)
+        let ring = NSBezierPath(roundedRect: r.insetBy(dx: w / 2, dy: w / 2), xRadius: Tok.toolR, yRadius: Tok.toolR)
+        ring.lineWidth = w
+        color.setStroke()
+        ring.stroke()
+    }
 
     @objc private func expandClicked() { onOpen?() }
+    @objc private func closeClicked() { onClose?() }
 
     /// 입력 칸을 펼치고 키보드를 준다 (이미 펼쳐져 있으면 글자를 고른다)
     func expand() {
         if !expanded {
             expanded = true
             button.isHidden = true
-            field.isHidden = false
-            resize(Self.openWidth)
+            for v in [mark, closeButton, field] as [NSView] { v.isHidden = false }
+            resize()
         }
         window?.makeFirstResponder(field)
         field.currentEditor()?.selectAll(nil)
+        needsDisplay = true
         onEditing?(true)
     }
 
     func collapse() {
         guard expanded else { return }
         expanded = false
-        field.isHidden = true
+        for v in [mark, closeButton, field] as [NSView] { v.isHidden = true }
         button.isHidden = false
-        resize(Tok.ctrl)
+        resize()
     }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: span, height: Tok.ctrl) }
-
-    private func resize(_ w: CGFloat) {
-        span = w
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
-            ctx.allowsImplicitAnimation = true
-            invalidateIntrinsicContentSize()
-            window?.contentView?.superview?.layoutSubtreeIfNeeded()
-        }
+    /// 작업 막대에 자리를 다시 잡게 한다 (펼침 240, 접힘 36. Windows처럼 움직임 없이 바로)
+    private func resize() {
+        needsDisplay = true
+        onResize?()
     }
 
     /// 글자를 지운다. keepOpen이 아니면 칸도 접는다
@@ -556,12 +591,13 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
         }
     }
 
-    // 입력 칸 안의 지우기 단추도 여기로 온다
+    // 입력 칸에서 Return이 아닌 길로 오는 동작 (지금은 쓰지 않지만 글자와 맞춰 둔다)
     @objc private func fieldAction() { onText?(field.stringValue) }
 
     func controlTextDidChange(_ obj: Notification) { onText?(field.stringValue) }
 
     func controlTextDidEndEditing(_ obj: Notification) {
+        needsDisplay = true
         onEditing?(false)
         // 비운 채로 벗어나면 접고 결과 자리도 닫는다. 글자가 있으면 결과를 남긴다
         if field.stringValue.isEmpty {
@@ -572,6 +608,10 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
 
     /// 입력 칸의 ⌘C: 고른 글자가 있으면 그 글자를 담게 두고(false), 없으면 고른 결과를 파일로 담는다
     func copyKey(textPicked: Bool) -> Bool { textPicked ? false : onCopy?() ?? false }
+
+    /// 확인용: 펼친 칸의 닫기 단추를 누른다
+    func debugPressClose() { closeClicked() }
+    var text: String { field.stringValue }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
         switch sel {
@@ -588,10 +628,33 @@ final class SearchBox: NSView, NSSearchFieldDelegate {
     }
 }
 
-/// 찾기 입력 칸: ⌘C를 메뉴(글자 복사)보다 먼저 받아 본다
-final class SearchField: NSSearchField {
+/// 찾기 입력 칸: 테두리 없는 글자 칸 (상자는 SearchBox가 Windows처럼 그린다). ⌘C를 메뉴(글자 복사)보다 먼저 받아 본다
+final class SearchField: NSTextField {
     /// 치는 중의 ⌘C. 받아서 처리했으면 true (아니면 글자 복사로 넘어간다)
     var onCopyKey: (() -> Bool)?
+    /// 키보드를 받았다 (상자의 테두리를 다시 그린다)
+    var onFocus: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        font = TypeStyle.body.font
+        textColor = Pal.text
+        lineBreakMode = .byTruncatingTail
+        usesSingleLineMode = true
+        cell?.isScrollable = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])

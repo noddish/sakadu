@@ -374,6 +374,7 @@ pub struct SakaduMetrics {
     pub crumb_pad: f32,
     pub view_w: f32,
     pub find_w: f32,
+    pub tool_r: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -433,6 +434,7 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         crumb_pad: ui::CRUMB_PAD,
         view_w: ui::VIEW_W,
         find_w: ui::FIND_W,
+        tool_r: toolbar::TOOL_R,
     }
 }
 

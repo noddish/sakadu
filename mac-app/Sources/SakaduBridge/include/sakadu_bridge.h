@@ -43,6 +43,7 @@ typedef struct SakaduMetrics {
     float active_border_mix, tab_sep_alpha;  // 지금 칸 테두리에 섞는 강조 색의 양, 탭 사이 구분선의 진하기
     float tab_sep_h, chev_w, crumb_pad, view_w;  // 탭 사이 구분선 높이, 경로 조각 사이 꺾쇠 폭, 조각 안 여백, 보기 단추 폭
     float find_w;  // 칩 줄 돋보기 폭
+    float tool_r;  // 작업 막대 단추 묶음의 모서리 (폭·높이는 위의 tool_w·tool_h)
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
 

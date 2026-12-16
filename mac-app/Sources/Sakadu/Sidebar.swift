@@ -158,8 +158,9 @@ final class SidebarViewController: NSViewController {
         v.addSubview(switcher)
         v.addSubview(scroll)
         NSLayoutConstraint.activate([
-            // 시안: 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 도구 막대 52 - 4)
-            switcher.topAnchor.constraint(equalTo: v.safeAreaLayoutGuide.topAnchor, constant: Tok.spXS - Tok.spS),
+            // 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
+            // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다)
+            switcher.topAnchor.constraint(equalTo: v.topAnchor, constant: Tok.bar + Tok.spXS - Tok.spS),
             switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS),
             switcher.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -Tok.spS),
             switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl),

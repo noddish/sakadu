@@ -14,7 +14,7 @@ const TOOL_GAP: f32 = 8.0;
 /// 고르는 단추(칸 나누기): 지금 모양 그림과 아래 화살표
 const PICK_W: f32 = 52.0;
 /// 단추 묶음의 모서리
-const TOOL_R: f32 = 10.0;
+pub const TOOL_R: f32 = 10.0;
 /// 검색 입력 칸의 가장 좁은 폭 (자리가 모자라면 다른 단추를 먼저 덜어 낸다)
 pub const SEARCH_MIN_W: f32 = 120.0;
 
