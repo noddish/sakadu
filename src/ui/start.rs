@@ -203,7 +203,9 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
         heads.push(("Pinned", R::new(x0, y, x0 + w, y + SECTION_H)));
         y += SECTION_H + 4.0;
         if favs.is_empty() {
-            notes.push(("경로 오른쪽 책갈피로 고정한 폴더가 여기에 카드로 보여요".to_string(), R::new(x0, y, x0 + w, y + NOTE_H)));
+            // 칸 아래쪽 줄이 있는 짜임(Windows, #181)에는 책갈피 단추가 없다
+            let note = if crate::ui::Chrome::PLATFORM.foot { "끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요" } else { "경로 오른쪽 책갈피로 고정한 폴더가 여기에 카드로 보여요" };
+            notes.push((note.to_string(), R::new(x0, y, x0 + w, y + NOTE_H)));
             y += NOTE_H;
         }
         place_cards(favs, x0, &mut y, cols, card_w, &mut items);

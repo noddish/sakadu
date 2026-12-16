@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::workspaces;
-use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, RailSpace, paint_rail, paint_rail_lifted, rail_geom, rail_image_rect};
+use sakadu::ui::rail::{RailGeom, RailHover, RailScene, RailSide, paint_rail, paint_rail_lifted, rail_geom, rail_image_rect};
 
 impl App {
     /// 작업 공간 레일을 두는 변 (화면 설정)
@@ -57,30 +57,14 @@ impl App {
             g.fill(line, t.border);
         }
         let current = self.workspaces.current.unwrap_or(0);
-        let spaces: Vec<RailSpace> = self
-            .workspaces
-            .list
-            .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 고른 기본 아이콘, 그것도 없으면 가방)
-                let custom = self.ws_icons.contains_key(&w.icon);
-                let glyph = Some(sakadu::ws_icon::glyph_or_default(&w.icon));
-                // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
-                if i == current {
-                    RailSpace { color: t.accent, layout: self.layout, custom, glyph }
-                } else {
-                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom, glyph }
-                }
-            })
-            .collect();
+        let spaces = self.space_looks();
         let hover = match self.hover {
             Hit::Rail(i) => RailHover::Space(i),
             Hit::RailAdd => RailHover::Add,
             _ => RailHover::None,
         };
         // 파일을 끌어 지금 공간 아이콘 위에 올리면(패널이 닫혀 있을 때) 이 공간에 고정할 수 있다고 켜 보인다
-        let drop = (self.side_drop == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
+        let drop = (self.side_drop_shown() == Some(Side::PinEmpty) && self.side_panel() != Some(Panel::Main)).then_some(current);
         let scene = RailScene { geom: &rail, spaces: &spaces, current, hover, drop };
         paint_rail(g, &t, &scene);
         // 고른 그림은 단추판 위, 판 둘레가 남는 자리에 (미리 풀어 둔 픽셀로 그린다)
@@ -105,6 +89,15 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기(&M)") } else { Entry::item(SWITCH, "이 Workspace로 바꾸기(&O)") }];
     entries.extend(look);
     if count > 1 {
+        // 차례 옮기기: 레일은 끌어서 옮기고, 레일이 없는 방식(회전판·목록)은 여기서 한 칸씩
+        if with_app(|a| !a.ws_view().has_rail()).unwrap_or(false) {
+            use sakadu::ui::menu::MenuLine;
+            let mut up = MenuLine::new("위로 옮기기").key(Some('U'));
+            up.disabled = index == 0;
+            let mut down = MenuLine::new("아래로 옮기기").key(Some('J'));
+            down.disabled = index + 1 >= count;
+            entries.extend([Entry::Sep, Entry::Item(MOVE_UP, up), Entry::Item(MOVE_DOWN, down)]);
+        }
         entries.push(Entry::Sep);
         entries.push(Entry::item(DELETE, "이 Workspace 지우기…(&D)"));
     }

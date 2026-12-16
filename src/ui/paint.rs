@@ -19,9 +19,14 @@ pub enum PaneHover {
     TabClose(usize),
     TabAdd,
     Star,
+    /// 경로 줄 왼쪽의 이동 단추
+    Back,
+    Fwd,
+    Up,
+    Refresh,
     /// 경로 줄의 경로 복사 단추
     CopyPath,
-    /// 경로 줄의 보기 방식 단추
+    /// 보기 방식 단추 (아래쪽 줄, 없으면 경로 줄)
     ViewPick,
     Crumb(usize),
     CrumbEmpty,
@@ -67,15 +72,20 @@ pub struct PaneScene<'a> {
     /// 탭 칩 자리와 새 탭(+) 자리
     pub chips: Vec<R>,
     pub add: R,
-    /// 칩 줄 오른쪽 글(항목 수·고른 개수)과 그 자리. hot이면 진하게 (잠깐 뜨는 알림 글)
+    /// 항목 수·고른 개수 글. hot이면 진하게 (잠깐 뜨는 알림 글).
+    /// 아래쪽 줄이 있는 짜임(geom의 foot)이면 그 왼쪽(geom의 status)에 그리고, count_rect는 칩 줄 오른쪽에 남긴 자리(탭 칩을 자르는 선)일 뿐이다.
+    /// 아래쪽 줄이 없으면 칩 줄 오른쪽 count_rect에 그린다
     pub count_text: String,
     pub count_rect: R,
     pub count_hot: bool,
     pub filter: Option<FilterChip>,
     /// 경로 오른쪽 즐겨찾기 별 (폴더일 때만): 켜짐 여부
     pub starred: Option<bool>,
-    /// 경로 줄의 보기 방식 단추 (시작 화면에는 없다): 이 칸의 보기 메뉴가 열려 있는지
+    /// 보기 방식 단추 (시작 화면에는 없다): 이 칸의 보기 메뉴가 열려 있는지
     pub view_button: Option<bool>,
+    /// 경로 줄 왼쪽 이동 단추를 쓸 수 있는지: (뒤로, 앞으로, 위로). 새로 고침은 늘 쓸 수 있다.
+    /// None이면 그리지 않는다 (자리는 geom의 back·fwd·up·refresh, 폭 0이면 없다)
+    pub nav: Option<(bool, bool, bool)>,
     /// 경로 맨 앞 이름 (Windows "내 PC")
     pub root: Option<&'a str>,
     /// 경로 입력 중. 입력 상자가 없으면(그림 시험) 그 글자를 직접 그린다
@@ -225,8 +235,9 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
     }
     gfx.unclip();
 
-    // 칩 줄 오른쪽: 필터 칩(글자를 치면), 아니면 항목 수·고른 개수
+    // 칩 줄 오른쪽: 필터 칩(글자를 치면), 아니면 항목 수·고른 개수 (아래쪽 줄이 있으면 개수는 그쪽에)
     match &s.filter {
+        None if g.foot.h() > 0.0 => {}
         None => gfx.text(&s.count_text, s.count_rect, Font::Small, if s.count_hot { t.text } else { t.faint }),
         Some(f) => {
             let fchip = f.chip;
@@ -246,6 +257,47 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
             }
             gfx.glyph(G_CLOSE, f.clear, true, t.dim);
         }
+    }
+
+    // 이동 단추 (경로 줄 왼쪽): 단추 판 없이 그림만, 올리면 옅은 바탕. 쓸 수 없으면 흐리게. 새로 고침은 늘 쓸 수 있다
+    if let Some((can_back, can_fwd, can_up)) = s.nav {
+        let off = if t.high_contrast { t.faint } else { alpha(t.dim, 0.45) };
+        for (b, glyph, on, h) in [(g.back, G_CHEVRON_LEFT, can_back, PaneHover::Back), (g.fwd, G_CHEVRON, can_fwd, PaneHover::Fwd), (g.up, G_SORT_UP, can_up, PaneHover::Up), (g.refresh, G_REFRESH, true, PaneHover::Refresh)] {
+            if b.w() <= 0.0 {
+                continue;
+            }
+            let hot = on && p_hover == h;
+            if hot {
+                gfx.fill_round(b.inset(SP_HAIR, SP_HAIR), R_CTRL, t.hover);
+            }
+            gfx.glyph(glyph, b, false, if !on { off } else if hot { t.text } else { t.dim });
+        }
+    }
+    // 보기 방식: 지금 모양 그림과 작은 아래 화살표. 메뉴가 열려 있으면 옅은 강조 색
+    let view_button = || {
+        let Some(open) = s.view_button.filter(|_| g.view.w() > 0.0) else { return };
+        let hot = p_hover == PaneHover::ViewPick;
+        if open {
+            gfx.fill_round(g.view, R_CTRL, t.accent_soft);
+        } else if hot {
+            gfx.fill_round(g.view, R_CTRL, t.hover);
+        }
+        let c = if open { t.chip_text } else if hot { t.text } else { t.dim };
+        // 모양 그림 22 + 화살표 14가 단추(44) 안 양쪽 4 사이에 들어간다. 아래 화살표는 무게가 위에 있어 1 내린다 (눈 보정)
+        draw_view_icon(gfx, R::new(g.view.l + SP_XS, g.view.t, g.view.l + SP_XS + 22.0, g.view.b), s.view, c);
+        gfx.glyph(G_CHEVRON_DOWN, R::new(g.view.r - SP_XS - 14.0, g.view.t + 1.0, g.view.r - SP_XS, g.view.b + 1.0), true, if open { c } else { t.faint });
+    };
+    // 아래쪽 줄: 왼쪽 개수·고른 크기, 오른쪽 보기 방식 단추. 지금 칸이 아닌 칸은 글자를 한 단계 옅게
+    if g.foot.h() > 0.0 {
+        let c = if s.count_hot {
+            t.text
+        } else if active || !multi {
+            t.dim
+        } else {
+            t.faint
+        };
+        gfx.text(&s.count_text, g.status, Font::Small, c);
+        view_button();
     }
 
     // 경로: 상자 없이 글자만. 경로 위에 올리면 옅은 바탕(빈 곳을 누르면 경로 입력), 조각에 올리면 그 조각이 한 단계 진하게
@@ -288,18 +340,9 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
             }
             gfx.glyph(G_COPY, g.copy, false, if hot { t.text } else { t.dim });
         }
-        // 보기 방식: 지금 모양 그림과 작은 아래 화살표. 메뉴가 열려 있으면 옅은 강조 색
-        if let Some(open) = s.view_button.filter(|_| g.view.w() > 0.0) {
-            let hot = p_hover == PaneHover::ViewPick;
-            if open {
-                gfx.fill_round(g.view, R_CTRL, t.accent_soft);
-            } else if hot {
-                gfx.fill_round(g.view, R_CTRL, t.hover);
-            }
-            let c = if open { t.chip_text } else if hot { t.text } else { t.dim };
-            // 모양 그림 22 + 화살표 14가 단추(44) 안 양쪽 4 사이에 들어간다. 아래 화살표는 무게가 위에 있어 1 내린다 (눈 보정)
-            draw_view_icon(gfx, R::new(g.view.l + SP_XS, g.view.t, g.view.l + SP_XS + 22.0, g.view.b), s.view, c);
-            gfx.glyph(G_CHEVRON_DOWN, R::new(g.view.r - SP_XS - 14.0, g.view.t + 1.0, g.view.r - SP_XS, g.view.b + 1.0), true, if open { c } else { t.faint });
+        // 아래쪽 줄이 없는 짜임: 보기 방식 단추는 경로 줄 오른쪽 (경로를 입력하는 동안은 숨는다)
+        if g.foot.h() <= 0.0 {
+            view_button();
         }
         gfx.clip(g.crumbs);
         for (i, c) in cs.iter().enumerate() {
@@ -801,6 +844,7 @@ mod tests {
             filter: None,
             starred: Some(false),
             view_button: Some(false),
+            nav: Some((true, false, true)),
             root: None,
             address: false,
             address_text: None,
@@ -831,6 +875,44 @@ mod tests {
         let texts = g.texts.borrow();
         assert!(texts.contains(&p[0].loc.title()));
         assert!(!texts.contains(&p[1].loc.title()));
+    }
+
+    /// 아래쪽 줄이 있는 짜임(Windows): 개수 글은 아래쪽 줄 왼쪽에 (다른 칸이면 한 단계 옅게), 보기 방식 단추는 그 오른쪽.
+    /// 경로 줄 왼쪽에 이동 단추 넷이 그려지고, 쓸 수 없는 것(앞으로)은 흐리다. 아래쪽 줄이 없는 짜임에서는 개수가 칩 줄 오른쪽에 있다
+    #[test]
+    fn foot_row_holds_the_count_and_the_path_row_the_nav_buttons() {
+        let p = tabs(10);
+        let r = R::new(0.0, 0.0, 800.0, 600.0);
+        let g = geom(r);
+        let draw = |active: bool, multi: bool| {
+            let rec = Rec::default();
+            let mut s = scene(&p, r, Vec::new());
+            (s.active, s.multi) = (active, multi);
+            let count_rect = s.count_rect;
+            paint_pane_head(&rec, &Theme::LIGHT, &s);
+            (rec, count_rect)
+        };
+        let (rec, count_rect) = draw(true, true);
+        let at = rec.texts.borrow().iter().position(|t| t == "10개").expect("the count is drawn");
+        let place = rec.text_rects.borrow()[at];
+        if !Chrome::PLATFORM.foot {
+            assert_eq!(place, count_rect);
+            return;
+        }
+        assert_eq!(place, g.status);
+        assert_eq!(rec.text_colors.borrow()[at], Theme::LIGHT.dim);
+        let (rec, _) = draw(false, true);
+        let at = rec.texts.borrow().iter().position(|t| t == "10개").unwrap();
+        assert_eq!(rec.text_colors.borrow()[at], Theme::LIGHT.faint, "a pane that is not the current one is one step fainter");
+        // 보기 방식 단추의 아래 화살표는 아래쪽 줄 안에
+        let (rec, _) = draw(true, true);
+        let glyphs = rec.glyphs.borrow();
+        assert!(glyphs.iter().any(|(c, q, _)| *c == G_CHEVRON_DOWN && inside(*q, R::new(g.foot.l, g.foot.t, g.foot.r, g.foot.b + 1.0))));
+        // 이동 단추: 자리마다 하나, 앞으로(쓸 수 없음)만 흐리다
+        for (b, glyph) in [(g.back, G_CHEVRON_LEFT), (g.fwd, G_CHEVRON), (g.up, G_SORT_UP), (g.refresh, G_REFRESH)] {
+            let (_, _, c) = glyphs.iter().find(|(k, q, _)| *k == glyph && *q == b).copied().unwrap_or_else(|| panic!("{glyph:x} at {b:?}"));
+            assert_eq!(c == Theme::LIGHT.dim, glyph != G_CHEVRON, "{glyph:x}");
+        }
     }
 
     /// 짧은 날짜 꼴에서도 앞날짜는 긴 꼴로 나온다: 열이 좁으면 말줄임 대신 열에 맞춘 짧은 꼴로

@@ -9,6 +9,10 @@ pub(crate) struct Rec {
     pub texts: RefCell<Vec<String>>,
     /// 글자마다 받은 자리 (texts와 같은 순서)
     pub text_rects: RefCell<Vec<R>>,
+    /// 글자마다 받은 색 (texts와 같은 순서)
+    pub text_colors: RefCell<Vec<Color>>,
+    /// 아이콘 (번호, 자리, 색)
+    pub glyphs: RefCell<Vec<(u16, R, Color)>>,
     /// 둥근 면 (자리, 색)
     pub rounds: RefCell<Vec<(R, Color)>>,
     /// 둥근 테두리
@@ -27,15 +31,20 @@ impl Canvas for Rec {
     fn stroke_round(&self, r: R, _: f32, _: Color, _: f32) {
         self.strokes.borrow_mut().push(r);
     }
-    fn text(&self, s: &str, r: R, _: Font, _: Color) {
+    fn text(&self, s: &str, r: R, _: Font, c: Color) {
         self.texts.borrow_mut().push(s.to_string());
         self.text_rects.borrow_mut().push(r);
+        self.text_colors.borrow_mut().push(c);
     }
     fn measure(&self, s: &str, _: Font) -> f32 {
         s.chars().count() as f32 * 7.0
     }
-    fn glyph(&self, _: u16, _: R, _: bool, _: Color) {}
-    fn glyph_font(&self, _: u16, _: R, _: Font, _: Color) {}
+    fn glyph(&self, g: u16, r: R, _: bool, c: Color) {
+        self.glyphs.borrow_mut().push((g, r, c));
+    }
+    fn glyph_font(&self, g: u16, r: R, _: Font, c: Color) {
+        self.glyphs.borrow_mut().push((g, r, c));
+    }
     fn clip(&self, _: R) {}
     fn unclip(&self) {}
 }

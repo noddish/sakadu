@@ -53,6 +53,8 @@ pub struct CardGeom {
 /// panes: 보이는 칸(번호, 자리), active: 지금 칸(고른 파일이 있는 칸), large: 크게 보기(놓인 칸을 채운다. 지금 칸이면 이름 자리는 남긴다).
 /// 놓을 만한 칸이 없으면(좁거나 낮으면) None
 pub fn card_geom(panes: &[(usize, R)], active: usize, large: bool) -> Option<CardGeom> {
+    // 칸 아래쪽 줄(개수·보기 단추)은 가리지 않는다: 그 위까지를 칸으로 본다 (아래쪽 줄이 없는 짜임이면 칸 그대로)
+    let panes: Vec<(usize, R)> = panes.iter().map(|&(i, r)| (i, R::new(r.l, r.t, r.r, geom(r).foot.t))).collect();
     let small_h = BODY_H + FOOT_H;
     let fits = |r: &R, own: bool| r.w() >= MIN_W + 2.0 * CARD_MARGIN + if own { NAME_ROOM } else { 0.0 } && r.h() >= small_h + 2.0 * CARD_MARGIN;
     // 다른 칸 가운데 창의 오른쪽 아래에 가장 가까운 칸: 아래쪽이 먼저, 그다음 오른쪽
@@ -184,14 +186,18 @@ mod tests {
         p.iter().find(|(k, _)| *k == i).unwrap().1
     }
 
-    /// 두 칸: 카드는 지금 칸이 아닌 칸의 오른쪽 아래에, 모서리에서 24 떨어져 놓인다
+    /// 두 칸: 카드는 지금 칸이 아닌 칸의 오른쪽 아래에, 모서리(아래쪽 줄이 있으면 그 위)에서 24 떨어져 놓인다
     #[test]
     fn card_sits_in_the_other_pane_bottom_right() {
         let p = panes(Layout::TwoV);
         let m = card_geom(&p, 0, false).unwrap();
         let host = rect_of(&p, 1);
         assert_eq!(m.host, 1);
-        assert_eq!((m.card.r, m.card.b, m.card.w()), (host.r - CARD_MARGIN, host.b - CARD_MARGIN, CARD_W));
+        assert_eq!((m.card.r, m.card.b, m.card.w()), (host.r - CARD_MARGIN, geom(host).foot.t - CARD_MARGIN, CARD_W));
+        // 보기 방식 단추가 아래쪽 줄에 있는 짜임(Windows)에서만: 예전 짜임에서는 단추가 경로 줄에 있어 카드가 그 아래에 놓인다
+        if crate::ui::Chrome::PLATFORM.foot {
+            assert!(m.card.b < geom(host).view.t, "the card keeps the view button in the foot row clear");
+        }
         // 그림 자리와 이름 줄이 카드를 위아래로 나누고, 단추는 이름 줄 안에서 겹치지 않는다
         assert_eq!((m.body.t, m.body.b, m.foot.b), (m.card.t, m.foot.t, m.card.b));
         assert!(m.expand.r <= m.close.l && m.close.r <= m.card.r && m.expand.t >= m.foot.t && m.expand.b <= m.foot.b);
@@ -251,14 +257,15 @@ mod tests {
         assert_eq!((m.host, m.card.w()), (1, 260.0 - 2.0 * CARD_MARGIN - 52.0));
     }
 
-    /// 크게 보기: 놓인 칸을 여백만 남기고 채운다
+    /// 크게 보기: 놓인 칸을 여백만 남기고 채운다 (아래쪽 줄은 남긴다)
     #[test]
     fn large_card_fills_its_pane() {
         let p = panes(Layout::TwoV);
         let small = card_geom(&p, 0, false).unwrap();
         let large = card_geom(&p, 0, true).unwrap();
         assert_eq!(large.host, small.host);
-        assert_eq!(large.card, rect_of(&p, 1).inset(CARD_MARGIN, CARD_MARGIN));
+        let host = rect_of(&p, 1);
+        assert_eq!(large.card, R::new(host.l, host.t, host.r, geom(host).foot.t).inset(CARD_MARGIN, CARD_MARGIN));
         assert!(large.body.h() > small.body.h() && large.foot.h() == small.foot.h());
     }
 }

@@ -120,17 +120,12 @@ impl App {
         }
     }
 
-    /// 칸 영역 위 도구 막대: 뒤로·앞으로·위로, 칸 나누기, 숨김 항목(눈), 검색.
+    /// 칸 영역 위 도구 막대: 칸 나누기, 새 폴더, 숨김 항목(눈), 검색 (이동 단추는 칸마다 경로 줄에 있다).
     /// 창 단추는 paint_caption
     pub(super) fn paint_workbar(&self) {
         let m = self.toolbar();
         let p = self.active;
-        let tab = self.panes[p].tab();
         let hover = match self.hover {
-            Hit::Back(_) => ToolbarHover::Back,
-            Hit::Fwd(_) => ToolbarHover::Fwd,
-            Hit::Up(_) => ToolbarHover::Up,
-            Hit::Refresh(_) => ToolbarHover::Refresh,
             Hit::LayoutPick => ToolbarHover::Layout,
             Hit::NewFolderButton => ToolbarHover::NewFolder,
             Hit::HiddenButton => ToolbarHover::Hidden,
@@ -145,9 +140,10 @@ impl App {
             &ToolbarScene {
                 geom: &m,
                 layout: self.layout,
-                can_back: !tab.back.is_empty(),
-                can_fwd: !tab.fwd.is_empty(),
-                can_up: can_go_up(&tab.loc),
+                // 도구 막대에는 이동 단추 묶음이 없다
+                can_back: false,
+                can_fwd: false,
+                can_up: false,
                 can_new_folder: self.can_new_folder(p),
                 hidden_on: self.show_hidden,
                 preview_on: false,
@@ -184,12 +180,12 @@ impl App {
             Hit::FindButton(p) => (self.find_button_rect(p, &geom(self.pane_rect(p)?))?, "이 폴더에서 찾기 · 목록에서 바로 글자를 쳐도 돼요".to_string()),
             Hit::HiddenButton => (self.toolbar().hidden, (if self.show_hidden { "숨김 항목 감추기" } else { "숨김 항목 보기" }).to_string()),
             Hit::NewFolderButton => (self.toolbar().new_folder, "새 폴더".to_string()),
-            Hit::Back(_) => (self.toolbar().back, "뒤로".to_string()),
-            Hit::Fwd(_) => (self.toolbar().fwd, "앞으로".to_string()),
-            Hit::Up(_) => (self.toolbar().up, "위로".to_string()),
+            Hit::Back(p) => (geom(self.pane_rect(p)?).back, "뒤로".to_string()),
+            Hit::Fwd(p) => (geom(self.pane_rect(p)?).fwd, "앞으로".to_string()),
+            Hit::Up(p) => (geom(self.pane_rect(p)?).up, "위로".to_string()),
             // 새로 고침은 단축키도 함께 (keys.txt에서 바꾼 키를 따른다. 키를 지웠으면 이름만)
-            Hit::Refresh(_) => (
-                self.toolbar().refresh,
+            Hit::Refresh(p) => (
+                geom(self.pane_rect(p)?).refresh,
                 match self.keys.get(crate::keys::Action::Refresh) {
                     Some(k) => format!("새로 고침  {}", k.label()),
                     None => "새로 고침".to_string(),
@@ -204,6 +200,7 @@ impl App {
             // 드롭박스형의 접힌 단추: 지금 공간의 이름 (패널이 떠 있으면 머리에 보이니 붙이지 않는다)
             Hit::WsCompact if self.side_panel() == Some(Panel::Main) => return None,
             Hit::WsCompact => (self.drop_compact_rect()?, self.workspaces.current_name()?.to_string()),
+            Hit::WsCarousel(h) => return self.carousel_tip(h),
             Hit::SidePin => (self.side_pin_rect()?, "접기".to_string()),
             Hit::PalClose => (self.pal_close_rect(), "검색 닫기".to_string()),
             // 검색 입력 칸: 찾는 방법 (전에는 빈 패널에 늘 적혀 있었다)
@@ -319,11 +316,11 @@ impl App {
             _ => None,
         };
         let drop_zone = self.drop_zone.filter(|(dp, _)| *dp == p).map(|(_, z)| z);
-        // 경로 오른쪽 책갈피: 폴더일 때만. 이 공간에 고정했거나 '모든 공간'(즐겨찾기)에 있으면 켜진다
-        let starred = self.panes[p].tab().loc.dir().map(|d| {
-            let d = util::normalize(d);
-            self.workspaces.current().is_some_and(|w| w.pin_index(&d).is_some()) || self.favs.find(&d).is_some()
-        });
+        // 경로 줄 왼쪽 이동 단추: 뒤로·앞으로는 그 탭의 방문 기록, 위로는 폴더일 때 (새로 고침은 늘 쓸 수 있다)
+        let nav = {
+            let tab = self.panes[p].tab();
+            Some((!tab.back.is_empty(), !tab.fwd.is_empty(), can_go_up(&tab.loc)))
+        };
         // 네모 상자 고르기 (화면 좌표)
         let marquee = match self.drag {
             Drag::Marquee { pane, x0, y0, x, y } if pane == p => {
@@ -342,7 +339,7 @@ impl App {
         let (tabs, add) = self.chips(p, &g);
         // 끄는 동안 빈자리를 만들고, 자리가 바뀐 칩은 미끄러져 간다 (끄는 칩은 따로 떠서 그린다)
         let (tabs, add) = self.shown_chips(p, &tabs, add, tab_drag.as_ref());
-        let count_text = self.head_count_text(p);
+        let count_text = self.foot_text(p);
         let count_rect = self.head_right_rect(p, &g);
         // 팝업이 열려 있으면 입력 상자(자식 창)는 화면 밖에 있으니 필터 글자를 직접 그린다
         let edit_in_chip = active && !(self.view_menu.is_some() || self.settings.is_some());
@@ -397,8 +394,10 @@ impl App {
             count_rect,
             count_hot: false,
             filter,
-            starred,
+            // 책갈피 단추는 없다 (이 공간에 고정은 끌어 놓기·우클릭 메뉴·Ctrl+D, #181)
+            starred: None,
             view_button: (pane.tab().loc != Location::Start).then_some(view_open == Some(p)),
+            nav,
             root: Some("내 PC"),
             address: edit_mode == EditMode::Address(p),
             address_text: None,
@@ -463,7 +462,10 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::Tab(q, i) if q == p => PaneHover::Tab(i),
         Hit::TabClose(q, i) if q == p => PaneHover::TabClose(i),
         Hit::TabAdd(q) if q == p => PaneHover::TabAdd,
-        Hit::Star(q) if q == p => PaneHover::Star,
+        Hit::Back(q) if q == p => PaneHover::Back,
+        Hit::Fwd(q) if q == p => PaneHover::Fwd,
+        Hit::Up(q) if q == p => PaneHover::Up,
+        Hit::Refresh(q) if q == p => PaneHover::Refresh,
         Hit::CopyPath(q) if q == p => PaneHover::CopyPath,
         Hit::View(q) if q == p => PaneHover::ViewPick,
         Hit::Crumb(q, i) if q == p => PaneHover::Crumb(i),

@@ -1,6 +1,7 @@
 //! 창 메시지 처리: handle, 마우스, 키
 
 use super::*;
+use sakadu::ui::ws_carousel::CarouselHit;
 
 impl App {
     // ---------- 메시지 처리 ----------
@@ -54,7 +55,7 @@ impl App {
                     if self.settings.is_some() || self.cmd.is_some() {
                         return Some(LRESULT(1));
                     }
-                    // 도구 막대의 뒤로 단추처럼, 고치던 이름은 먼저 끝낸다 (안 그러면 상자가 다른 폴더에 남아 있다가 반쯤 친 이름으로 바뀐다)
+                    // 경로 줄의 뒤로 단추처럼, 고치던 이름은 먼저 끝낸다 (안 그러면 상자가 다른 폴더에 남아 있다가 반쯤 친 이름으로 바뀐다)
                     self.end_edits_for_click();
                     let (x, y) = self.dip(lp);
                     let p = self.hit(x, y).pane().unwrap_or(self.active);
@@ -551,14 +552,14 @@ impl App {
         if dbl
             && matches!(
                 hit,
-                Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
+                Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::WsCarousel(CarouselHit::Tile(_) | CarouselHit::Name) | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
                     | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
         }
         // 떠 있는 패널 밖을 누르면 패널은 닫고, 누른 것은 그대로 처리한다
-        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
+        if self.side_floating() && !matches!(hit, Hit::Side(_) | Hit::SidePin | Hit::SidePanel | Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::WsCarousel(_) | Hit::SearchButton | Hit::SearchField | Hit::SettingsButton) {
             self.close_peek();
         }
         let ctrl = key_down(VK_CONTROL);
@@ -621,6 +622,8 @@ impl App {
             // 드롭박스형: 머리의 단추는 작업 공간 메뉴, 접힌 단추는 패널 여닫기 (레일의 지금 공간 아이콘과 같다)
             Hit::WsSwitch => self.drop_switch_click(),
             Hit::WsCompact => self.bar_click(Panel::Main),
+            // 회전판형: 옆 타일·‹ ›는 그 공간으로, 가운데 타일·이름은 바꾸기 판
+            Hit::WsCarousel(h) => self.carousel_click(h),
             Hit::SidePin => self.side_collapse(),
             Hit::SidePanel => {}
             Hit::SideResize => capture(self, Drag::SideW { start_x: x, start_w: self.side_w }),
@@ -653,7 +656,6 @@ impl App {
                 }
             }
             Hit::CrumbEmpty(p) => self.begin_address(p),
-            Hit::Star(p) => self.toggle_star(p),
             Hit::CopyPath(p) => self.copy_folder_path(p),
             Hit::Header(p, key) => self.toggle_sort(p, key),
             Hit::ZoneHead(p, zone) => {
@@ -790,6 +792,7 @@ impl App {
                     | Hit::RailAdd
                     | Hit::WsSwitch
                     | Hit::WsCompact
+                    | Hit::WsCarousel(_)
             )
     }
 
@@ -922,6 +925,16 @@ impl App {
                 self.pending.push(Deferred::WsDropMenu { pt });
                 return true;
             }
+            // 회전판형: 타일은 그 공간의 메뉴(레일 아이콘과 같다), 이름은 지금 공간의 메뉴
+            Hit::WsCarousel(h @ (CarouselHit::Tile(_) | CarouselHit::Name)) => {
+                let index = match h {
+                    CarouselHit::Tile(i) => i,
+                    _ => self.workspaces.current.unwrap_or(0),
+                };
+                let pt = self.to_screen(x, y);
+                self.pending.push(Deferred::RailMenu { index, pt });
+                return true;
+            }
             _ => {}
         }
         if let Hit::Start(p, i) = self.hit(x, y) {
@@ -1010,6 +1023,11 @@ impl App {
         }
         // 보기 메뉴가 열려 있으면 휠로 뒤쪽 목록이 움직이지 않게
         if self.view_menu.is_some() {
+            return;
+        }
+        // 회전판 위에서 휠: 옆 공간으로 (목록은 그 아래에서 굴린다)
+        if self.carousel_area().is_some_and(|r| r.contains(x, y)) {
+            self.carousel_wheel(delta);
             return;
         }
         if self.side_panel_rect().is_some_and(|r| r.contains(x, y)) {

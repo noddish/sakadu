@@ -4675,7 +4675,7 @@ impl App {
     fn toolbar(&self) -> ToolbarGeom {
         let a = self.content_area();
         let search_w = if self.find_shown() { find::FIELD_W } else { 0.0 };
-        toolbar_geom(&ToolbarSpec { left: a.l, right: a.r, up: false, refresh: false, new_folder: false, hidden: true, preview: true, search: true, search_w })
+        toolbar_geom(&ToolbarSpec { left: a.l, right: a.r, nav: true, up: false, refresh: false, new_folder: false, hidden: true, preview: true, search: true, search_w })
     }
 
     /// 칸 p의 경로 줄에 있는 보기 방식 단추 (좁아서 없으면 폭 0)
@@ -5769,6 +5769,8 @@ impl App {
             starred: dir.map(|d| self.is_marked(d)),
             // 보기 메뉴는 지금 칸에 대해 열린다. 시작 화면에는 보기 방식 단추가 없다
             view_button: (!start).then(|| active && self.menu_shown().is_some_and(|(k, _)| k == MenuKind::View)),
+            // 이동 단추는 도구 막대에 있다 (ui::Chrome::LEGACY)
+            nav: None,
             root: None,
             address: editing,
             // 창에서는 입력 상자가 글자를 그린다. 그림 시험에서만 직접 그린다

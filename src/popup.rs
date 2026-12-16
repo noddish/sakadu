@@ -189,7 +189,7 @@ impl Level {
         let rows = menu_rows(self.menu(), &self.lines, self.scroll);
         for (j, icon) in self.icons.iter().enumerate() {
             let Some(icon) = icon else { continue };
-            let r = menu_icon_rect(rows[j]);
+            let r = menu_icon_rect(rows[j], &self.lines);
             if r.t < 0.0 || r.b > self.h {
                 continue;
             }
@@ -234,6 +234,10 @@ thread_local! {
     /// 잡아 둔 마우스를 잃었다 (다른 창이 가져갔다): 메뉴를 닫는다
     static LOST_CAPTURE: Cell<bool> = const { Cell::new(false) };
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
+    /// 줄 위에서 오른쪽 단추를 떼면 고르지 않고 그 줄을 알린다 (show_rows로 연 메뉴만)
+    static RIGHT_ROWS: Cell<bool> = const { Cell::new(false) };
+    /// 방금 닫힌 메뉴의 줄을 오른쪽 단추로 골랐다: 뗀 자리 (화면 좌표)
+    static RIGHT_PICKED: Cell<Option<POINT>> = const { Cell::new(None) };
 }
 
 const CLASS: windows::core::PCWSTR = w!("SakaduMenu");
@@ -261,6 +265,15 @@ pub fn show(owner: HWND, pt: POINT, entries: &[Entry], above: bool) -> u32 {
     show_with_icons(owner, pt, entries, above, &[])
 }
 
+/// show_with_icons와 같고, 줄을 오른쪽 단추로 고를 수 있다: (고른 번호, 오른쪽 단추로 골랐으면 뗀 자리(화면 좌표)).
+/// 오른쪽 단추로 고른 줄은 부르는 쪽이 그 자리에 그 줄의 메뉴를 띄운다 (바꾸기 판의 작업 공간 줄)
+pub fn show_rows(owner: HWND, pt: POINT, entries: &[Entry], icons: &[Icon]) -> (u32, Option<POINT>) {
+    RIGHT_ROWS.set(true);
+    let id = show_with_icons(owner, pt, entries, false, icons);
+    RIGHT_ROWS.set(false);
+    (id, RIGHT_PICKED.get().filter(|_| id != 0))
+}
+
 /// show와 같고, 줄 앞 그림(MenuIcon::Image의 번호)을 함께 준다
 pub fn show_with_icons(owner: HWND, pt: POINT, entries: &[Entry], above: bool, icons: &[Icon]) -> u32 {
     show_filling(owner, pt, &mut entries.to_vec(), above, &mut icons.to_vec(), &mut |_, _| None)
@@ -276,6 +289,7 @@ pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, 
     let dpi = unsafe { GetDpiForWindow(owner) }.max(96) as f32 * style.zoom;
     let Some(root) = open_level(owner, entries, &[], &style, dpi, Place::At(pt, above), icons) else { return 0 };
     let root_hwnd = root.hwnd;
+    RIGHT_PICKED.set(None);
     OPEN.with(|o| *o.borrow_mut() = Some(Open { levels: vec![root], style, dpi, owner, icons: std::mem::take(icons) }));
     LOST_CAPTURE.set(false);
     unsafe {
@@ -420,9 +434,12 @@ fn mouse(o: &mut Open, root: &mut [Entry], fill: &mut Fill, msg: u32, p: POINT, 
             }
             Step::Go
         }
-        // 떼기: 하위 메뉴가 아닌 줄이면 고른다
+        // 떼기: 하위 메뉴가 아닌 줄이면 고른다 (show_rows로 연 메뉴의 오른쪽 단추는 그 줄을 알리기만 한다)
         _ => match (*armed, item.map(|j| &o.levels[i].picks[j])) {
-            (true, Some(Pick::Id(id))) => Step::Done(*id),
+            (true, Some(Pick::Id(id))) => {
+                RIGHT_PICKED.set((msg == WM_RBUTTONUP && RIGHT_ROWS.get()).then_some(p));
+                Step::Done(*id)
+            }
             _ => Step::Go,
         },
     }
@@ -621,7 +638,13 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
     if lines.is_empty() {
         return None;
     }
-    let line_icons = lines.iter().map(|l| if let MenuIcon::Image(k) = l.icon { icons.get(k as usize).cloned() } else { None }).collect();
+    let line_icons = lines
+        .iter()
+        .map(|l| match l.icon {
+            MenuIcon::Image(k) | MenuIcon::Space { image: Some(k), .. } => icons.get(k as usize).cloned(),
+            _ => None,
+        })
+        .collect();
     let mut gfx = Gfx::new(dpi, HIMAGELIST::default(), &style.font).ok()?;
     gfx.set_text_look(TextLook::from_key(&style.text));
     let scale = dpi / 96.0;

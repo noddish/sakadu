@@ -31,8 +31,9 @@ impl App {
     pub(super) fn toolbar_spec_at(&self, left: f32) -> ToolbarSpec {
         // 검색이 열려 있으면 돋보기 자리가 입력 칸으로 늘어난다
         let search_w = if self.pal_shown() { SEARCH_FIELD_W } else { 0.0 };
-        // 자동 미리 보기 단추는 두지 않는다: 미리 보기는 Space(훑어보기), 자동 카드는 설정에서 켠다
-        ToolbarSpec { left, right: self.caption_left() - 8.0, up: true, refresh: true, new_folder: true, hidden: true, preview: false, search: true, search_w }
+        // 자동 미리 보기 단추는 두지 않는다: 미리 보기는 Space(훑어보기), 자동 카드는 설정에서 켠다.
+        // 뒤로·앞으로·위로·새로 고침은 칸마다 경로 줄에 있다 (#181)
+        ToolbarSpec { left, right: self.caption_left() - 8.0, nav: false, up: false, refresh: false, new_folder: true, hidden: true, preview: false, search: true, search_w }
     }
 
     pub(super) fn toolbar(&self) -> ToolbarGeom {
@@ -55,8 +56,8 @@ impl App {
         self.pane_rect(p).map(|r| geom(r).list)
     }
 
-    /// 칸 p의 칩 줄 오른쪽 글자: 불러오는 중이거나, 항목 수와 고른 개수·크기
-    pub(super) fn head_count_text(&self, p: usize) -> String {
+    /// 칸 p의 아래쪽 줄 글자: 불러오는 중이거나, 항목 수와 고른 개수·크기
+    pub(super) fn foot_text(&self, p: usize) -> String {
         let tab = self.panes[p].tab();
         if tab.loc == Location::Start {
             return String::new();
@@ -91,7 +92,7 @@ impl App {
         !tab.filter.is_empty() || (p == self.active && self.find_open.as_ref().is_some_and(|(q, id, loc)| *q == p && *id == tab.id && *loc == tab.loc))
     }
 
-    /// 칩 줄의 돋보기 (이 폴더에서 찾기): 항목 수 글자 바로 왼쪽. 필터 칩이 보이거나, 칸이 좁아
+    /// 칩 줄의 돋보기 (이 폴더에서 찾기): 칩 줄 오른쪽 끝. 필터 칩이 보이거나, 칸이 좁아
     /// 탭 칩 하나와 새 탭(+) 자리가 남지 않으면 없다 (글자를 치면 바로 걸러지는 것은 그대로)
     pub(super) fn find_button_rect(&self, p: usize, g: &PaneGeom) -> Option<R> {
         if self.filter_shown(p) {
@@ -102,15 +103,11 @@ impl App {
         (r.l - SP_S >= g.head.l + SP_S + CHIP_MIN + 32.0).then_some(r)
     }
 
-    /// 칩 줄 오른쪽 자리의 폭: 필터 칩, 아니면 항목 수 글자 (너무 길면 칩에 자리를 남기고 줄인다)
+    /// 칩 줄 오른쪽 자리의 폭: 필터 칩, 아니면 0 (항목 수는 아래쪽 줄에 있다)
     pub(super) fn head_right_w(&self, p: usize, g: &PaneGeom) -> f32 {
-        if self.filter_shown(p) {
-            return filter_chip(g).w();
-        }
-        self.gfx.measure(&self.head_count_text(p), Font::Small).min(g.head.w() * 0.35)
+        if self.filter_shown(p) { filter_chip(g).w() } else { 0.0 }
     }
 
-    /// 칩 줄 오른쪽 자리: 필터 칩, 아니면 항목 수 글자. 좁은 칸에서 탭 칩과 겹치면 이쪽이 위에 그려지고 먼저 눌린다
     /// 날짜 열 내용 폭 (ui::date_col_width). 배율·날짜 꼴·글자 그리기 방식·글꼴이 같으면 기억해 둔 값
     pub(super) fn date_col_w(&self) -> f32 {
         let key = (self.gfx.dpi.to_bits(), self.look.dates != "full", self.look.text.clone(), self.look.font.clone());
@@ -129,6 +126,7 @@ impl App {
         resolve_cols(self.panes[p].cols, self.date_col_w())
     }
 
+    /// 칩 줄 오른쪽 자리: 필터 칩, 아니면 오른쪽 끝의 폭 0 자리. 좁은 칸에서 탭 칩과 겹치면 이쪽이 위에 그려지고 먼저 눌린다
     pub(super) fn head_right_rect(&self, p: usize, g: &PaneGeom) -> R {
         if self.filter_shown(p) {
             return filter_chip(g);
@@ -227,9 +225,8 @@ impl App {
             }
         }
         if y < WORKBAR_H {
-            // 도구 막대: 뒤로·앞으로·위로는 지금 칸에 대해 움직인다 (보기 방식은 칸마다 경로 줄에 있다)
+            // 도구 막대: 칸 나누기·새 폴더·숨김 항목·검색 (이동 단추와 보기 방식은 칸마다 있다). 빈 곳은 창을 끄는 자리
             let m = self.toolbar();
-            let p = self.active;
             // 입력 칸으로 늘어난 검색: 닫기 단추, 나머지 둘레는 입력 칸 (빈 곳으로 두면 창을 끄는 자리가 된다)
             if let Some((_, _, close)) = search_field_parts(&m) {
                 if close.contains(x, y) {
@@ -240,10 +237,6 @@ impl App {
                 }
             }
             let hits = [
-                (m.back, Hit::Back(p)),
-                (m.fwd, Hit::Fwd(p)),
-                (m.up, Hit::Up(p)),
-                (m.refresh, Hit::Refresh(p)),
                 (m.layout, Hit::LayoutPick),
                 (m.new_folder, Hit::NewFolderButton),
                 (m.hidden, Hit::HiddenButton),
@@ -308,14 +301,17 @@ impl App {
                 return Hit::TabStrip(p);
             }
             let start = tab.loc == Location::Start;
-            if tab.loc.dir().is_some() && self.edit_mode != EditMode::Address(p) && g.star.contains(x, y) {
-                return Hit::Star(p);
+            // 경로 줄 왼쪽 이동 단추 (좁은 칸에서 빠진 것은 폭 0이라 닿지 않는다)
+            for (b, h) in [(g.back, Hit::Back(p)), (g.fwd, Hit::Fwd(p)), (g.up, Hit::Up(p)), (g.refresh, Hit::Refresh(p))] {
+                if b.contains(x, y) {
+                    return h;
+                }
             }
             if tab.loc.dir().is_some() && self.edit_mode != EditMode::Address(p) && g.copy.contains(x, y) {
                 return Hit::CopyPath(p);
             }
-            // 경로 줄의 보기 방식 단추 (시작 화면에는 없다)
-            if !start && self.edit_mode != EditMode::Address(p) && g.view.contains(x, y) {
+            // 아래쪽 줄의 보기 방식 단추 (시작 화면에는 없다)
+            if !start && g.view.contains(x, y) {
                 return Hit::View(p);
             }
             if g.crumb.contains(x, y) {
