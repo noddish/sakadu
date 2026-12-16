@@ -4,8 +4,6 @@ use super::*;
 
 /// 도구 막대의 검색 입력 칸이 넉넉할 때의 폭
 const SEARCH_FIELD_W: f32 = 240.0;
-/// 칩 줄 돋보기(이 폴더에서 찾기)의 폭 (높이는 탭 칩과 같다)
-const FIND_W: f32 = 28.0;
 
 impl App {
     // ---------- 레이아웃 ----------
@@ -98,9 +96,7 @@ impl App {
         if self.filter_shown(p) {
             return None;
         }
-        let count = self.head_right_rect(p, g);
-        let r = R::new(count.l - SP_XS - FIND_W, g.head.t + SP_S, count.l - SP_XS, g.head.b - SP_S);
-        (r.l - SP_S >= g.head.l + SP_S + CHIP_MIN + 32.0).then_some(r)
+        find_button(g, self.head_right_rect(p, g))
     }
 
     /// 칩 줄 오른쪽 자리의 폭: 필터 칩, 아니면 0 (항목 수는 아래쪽 줄에 있다)

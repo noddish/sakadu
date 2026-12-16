@@ -1,9 +1,9 @@
 import AppKit
 
-/// 이어진 탭 (시안 `[data-tabs='folder']`): 고른 탭이 아래 내용과 붙는다.
-/// 줄 높이 36, 탭 너비 최대 176에서 줄어든다. 고르지 않은 탭끼리는 가는 세로선으로 나눈다.
-/// 시안과 달리 첫 탭은 칸 왼쪽 끝과 줄 위 끝에 붙인다 (사용자 결정: 탭 옆·위에 남는 회색 띠가 거슬린다).
-/// 그래서 탭은 줄 높이를 다 쓰고, 칸 끝에 붙은 모서리는 둥글리지 않는다.
+/// 칸의 칩 줄 (Windows와 같다): 높이 44, 탭은 알약 모양의 칩이고 그 뒤에 새 탭(+), 오른쪽 끝에 돋보기(이 폴더에서 거르기).
+/// 자리는 공용 계산 그대로다 (ui::chip_strip, tab_rects, tab_natural_w, close_rect, add_rect, find_button, filter_chip):
+/// 칩은 이름 길이대로, 넘치면 지금 탭은 제 폭을 지키고 나머지가 줄어든다. 지금 탭은 바탕이 있는 칩(지금 칸이면 옅은 강조 색),
+/// 나머지는 글자만이고 바탕 없는 칩끼리는 짧은 세로선으로 나눈다. 걸러 보는 동안은 돋보기 대신 오른쪽에 거르기 칩이 선다.
 /// 탭을 끄는 걸음 (탭 줄이 알리고, 칸 관리자가 떠 있는 탭과 놓을 곳을 정한다)
 enum TabDragPhase {
     /// 그 탭을 끌기 시작했다 (함께 오는 자리는 처음 누른 자리)
@@ -13,7 +13,7 @@ enum TabDragPhase {
 }
 
 final class FolderTabStrip: NSView {
-    struct Item {
+    struct Item: Equatable {
         var title: String
         var path: String
     }
@@ -21,13 +21,13 @@ final class FolderTabStrip: NSView {
     var items: [Item] = [] {
         didSet {
             if items.count != oldValue.count { flow = nil }
-            rebuildTips(); rebuildElements(); needsDisplay = true
+            rebuildTips(); rebuildElements(); needsLayout = true; needsDisplay = true
         }
     }
-    var current = 0 { didSet { rebuildElements(); needsDisplay = true } }
-    /// 이 칸이 지금 칸인지 (지금 탭 글자를 굵고 진하게. 다른 칸의 지금 탭은 흐리게)
+    var current = 0 { didSet { rebuildTips(); rebuildElements(); needsLayout = true; needsDisplay = true } }
+    /// 이 칸이 지금 칸인지 (지금 탭 칩을 옅은 강조 색으로. 다른 칸의 지금 탭은 회색 바탕)
     var paneActive = true { didSet { needsDisplay = true } }
-    /// 지금 탭 바탕 (아래 내용과 이어지므로 칸 바탕과 같은 색)
+    /// 칸 바탕 (다른 칸은 한 단계 가라앉힌다)
     var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
 
     var onSelect: ((Int) -> Void)?
@@ -38,23 +38,49 @@ final class FolderTabStrip: NSView {
     /// 탭 위에 파일을 놓으면 그 탭의 폴더로 (칸이 잇는다). 놓을 탭은 선택 색으로 강조한다
     private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
 
+    /// 돋보기: 누르면 이 폴더에서 거르기 (⇧⌘F와 같다). 걸러 보는 동안과 칸이 좁을 때는 없다
+    let findButton = IconButton(icon: "search", tip: "이 폴더에서 거르기", key: "⇧⌘F", size: NSSize(width: Tok.findW, height: Tok.findW), radius: Tok.findW / 2)
+    /// 걸러 보기: 켜면 돋보기 자리에 거르기 칩(그림, 입력 칸, 개수, 풀기)이 선다. 칸에 설명 글자는 넣지 않는다 (앞의 그림과 이름표로 알린다)
+    var filtering = false {
+        didSet {
+            guard filtering != oldValue else { return }
+            showFields()
+            needsLayout = true
+            needsDisplay = true
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        }
+    }
+    let filterField = FilterField()
+    let clearButton = IconButton(icon: "close", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), iconSize: 12, radius: 10)
+    /// 거르기 칩 안의 개수 ("12개", 고른 것이 있으면 "2/12개". Windows와 같다)
+    var filterCount = "" { didSet { if filterCount != oldValue { needsDisplay = true } } }
+
     private var hoverTab: Int?
     private var hoverClose = false
     private var hoverAdd = false
 
-    private let padX: CGFloat = 0
-    private let addSide: CGFloat = Tok.row  // .tab-add 28
-    private let closeSide = Tok.icon
-
     override var isFlipped: Bool { true }
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Tok.tabStripH) }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Tok.head) }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        for v in [findButton, clearButton] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(v)
+        }
+        filterField.font = TypeStyle.body.font
+        addSubview(filterField)
+        showFields()
         setAccessibilityElement(true)
         setAccessibilityRole(.tabGroup)
         setAccessibilityLabel("탭")
         registerForDraggedTypes([.fileURL])
+    }
+
+    private func showFields() {
+        filterField.isHidden = !filtering
+        clearButton.isHidden = !filtering
+        findButton.isHidden = filtering || chipGeom.find.width <= 0
     }
 
     // ── 끌어 놓기: 탭 위에 놓으면 그 탭의 폴더로 ──
@@ -83,24 +109,62 @@ final class FolderTabStrip: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    // ── 자리 ──
+    // ── 자리 (공용 계산) ──
 
-    private var tabWidth: CGFloat {
-        guard !items.isEmpty else { return 0 }
-        let room = bounds.width - Tok.spS - addSide - Tok.spXS
-        return max(56, min(Tok.tabMaxW, floor(room / CGFloat(items.count))))
+    private struct ChipGeom {
+        var chips: [NSRect] = []
+        var add = NSRect.zero
+        var find = NSRect.zero
+        var filter = NSRect.zero
+        /// 칩을 그리는 오른쪽 끝 (오른쪽 자리 앞까지)
+        var clipRight: CGFloat = 0
+    }
+    private struct GeomKey: Equatable {
+        var width: CGFloat
+        var titles: [String]
+        var current: Int
+        var filtering: Bool
+    }
+    private var geomCache: (key: GeomKey, geom: ChipGeom)?
+
+    private var chipGeom: ChipGeom {
+        let key = GeomKey(width: bounds.width, titles: items.map(\.title), current: current, filtering: filtering)
+        if let c = geomCache, c.key == key { return c.geom }
+        let pane = CGRect(x: 0, y: 0, width: bounds.width, height: Tok.head + 400)
+        let g = Geom.pane(pane)
+        var out = ChipGeom()
+        // 오른쪽 자리: 걸러 보는 동안은 거르기 칩, 아니면 오른쪽 끝의 폭 0 자리 (개수는 아래쪽 줄에 있다)
+        let right = filtering ? g.filter : NSRect(x: g.head.maxX - Tok.spS, y: g.head.minY + Tok.spS, width: 0, height: g.head.height - Tok.spS * 2)
+        out.filter = filtering ? g.filter : .zero
+        out.find = filtering ? .zero : Geom.findButton(pane: pane, right: right)
+        let reserve = right.width + (out.find.width > 0 ? out.find.width + Tok.spXS : 0)
+        let strip = Geom.chipStrip(pane: pane, right: reserve)
+        let natural = items.map { Geom.tabNaturalW(Self.textWidth($0.title), tabs: items.count) }
+        (out.chips, out.add) = Geom.tabRects(strip: strip, natural: natural, active: current)
+        out.clipRight = max(0, right.minX - Tok.spXS)
+        geomCache = (key, out)
+        return out
     }
 
-    /// 탭이 그려지는 자리 (끄는 동안과 놓은 뒤에는 미끄러지는 중일 수 있다)
+    static func textWidth(_ s: String) -> CGFloat { (s as NSString).size(withAttributes: TypeStyle.body.attrs(Pal.text)).width }
+
+    /// 탭이 그려지는 자리 (끄는 동안과 놓은 뒤에는 미끄러지는 중일 수 있다. 가려진 칩은 폭 0)
     private func tabRect(_ i: Int) -> NSRect {
         var r = slotRect(i)
-        if let f = flow, f.count == items.count + 1 { r.origin.x = f[i] }
+        if let f = flow, f.count == items.count + 1, r.width > 0 { r.origin.x = f[i] }
         return r
     }
 
     /// 탭의 제자리 (끌지 않을 때의 자리)
     func slotRect(_ i: Int) -> NSRect {
-        NSRect(x: padX + CGFloat(i) * tabWidth, y: 0, width: tabWidth, height: bounds.height)
+        let c = chipGeom.chips
+        return c.indices.contains(i) ? c[i] : .zero
+    }
+
+    /// 보이는 칩 사이의 간격 (칩이 하나뿐이면 4. Windows strip_origin_gap과 같다)
+    var dragGap: CGFloat {
+        let shown = chipGeom.chips.filter { $0.width > 0 }
+        return shown.count >= 2 ? max(0, shown[1].minX - shown[0].maxX) : Tok.spXS
     }
 
     // ── 탭 끌기: 빈자리를 만들며 비켜나기 (계산은 공용 코드 StripPlan, Windows와 같다) ──
@@ -114,10 +178,12 @@ final class FolderTabStrip: NSView {
     var debugNoMotion = false
     private var motion: Bool { !debugNoMotion && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    private var slots: [CGFloat] { (0...items.count).map { padX + CGFloat($0) * tabWidth } }
+    private var slots: [CGFloat] { let g = chipGeom; return g.chips.map(\.minX) + [g.add.minX] }
 
     private func plan() -> StripPlan {
-        StripPlan.make(sizes: items.map { _ in tabWidth }, origin: padX, skip: drag?.skip, drop: drag?.drop)
+        let chips = chipGeom.chips
+        let origin = chips.first { $0.width > 0 }?.minX ?? 0
+        return StripPlan.make(sizes: chips.map(\.width), origin: origin, gap: dragGap, skip: drag?.skip, drop: drag?.drop)
     }
 
     /// 가야 할 자리 (끄는 중이면 빈자리를 둔 자리, 아니면 제자리)
@@ -193,10 +259,7 @@ final class FolderTabStrip: NSView {
     var debugDragGoals: [CGFloat?]? { drag.map { _ in plan().targets } }
     var debugDragSkip: Int? { drag?.skip }
 
-    private func closeRect(_ i: Int) -> NSRect {
-        let r = tabRect(i)
-        return NSRect(x: r.maxX - Tok.spXS - closeSide, y: r.midY - closeSide / 2, width: closeSide, height: closeSide)
-    }
+    private func closeRect(_ i: Int) -> NSRect { Geom.tabClose(tabRect(i)) }
 
     // ── 손쉬운 사용: 탭, 탭 닫기, 새 탭을 하나씩 내놓는다 ──
 
@@ -221,7 +284,11 @@ final class FolderTabStrip: NSView {
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
-    override func accessibilityChildren() -> [Any]? { elements }
+    override func accessibilityChildren() -> [Any]? {
+        var list: [Any] = elements
+        if filtering { list += [filterField, clearButton] } else if !findButton.isHidden { list.append(findButton) }
+        return list
+    }
 
     /// 확인용
     var debugElements: [PressElement] { elements }
@@ -230,14 +297,36 @@ final class FolderTabStrip: NSView {
     private var canClose: Bool { items.count > 1 }
 
     private var addRect: NSRect {
-        let end = flow.flatMap { $0.count == items.count + 1 ? $0.last : nil } ?? padX + CGFloat(items.count) * tabWidth
-        let x = end + Tok.spXS
-        return NSRect(x: x, y: (bounds.height - addSide) / 2, width: addSide, height: addSide)
+        var r = chipGeom.add
+        if let f = flow, f.count == items.count + 1, let x = f.last { r.origin.x = x }
+        return r
     }
 
     private func rebuildTips() {
         removeAllToolTips()
-        for (i, it) in items.enumerated() { addToolTip(tabRect(i), owner: it.path as NSString, userData: nil) }
+        for (i, it) in items.enumerated() where tabRect(i).width > 0 { addToolTip(tabRect(i), owner: it.path as NSString, userData: nil) }
+    }
+
+    override func layout() {
+        super.layout()
+        let g = chipGeom
+        showFields()
+        findButton.frame = g.find
+        // 거르기 칩 안: 그림 (왼쪽 8), 입력 칸 (왼쪽 28부터 개수 앞까지), 개수, 풀기 (오른쪽 4). Windows filter_parts와 같은 자리
+        let chip = g.filter
+        clearButton.frame = NSRect(x: chip.maxX - 24, y: chip.minY + 4, width: 20, height: max(0, chip.height - 8))
+        let count = countRect(chip)
+        let line = TypeStyle.body.line
+        filterField.frame = NSRect(x: chip.minX + 28, y: chip.midY - line / 2, width: max(0, max(count.minX - 6, chip.minX + 60) - chip.minX - 28), height: line)
+        rebuildTips()
+    }
+
+    /// 거르기 칩 안의 개수 자리 ("0,000개"만큼은 늘 잡아 둔다: 개수가 바뀌어도 입력 칸이 밀리지 않게)
+    private func countRect(_ chip: NSRect) -> NSRect {
+        let attrs = TypeStyle.small.attrs(Pal.dim)
+        let w = ceil(max((filterCount as NSString).size(withAttributes: attrs).width, ("0,000개" as NSString).size(withAttributes: attrs).width))
+        let right = chip.maxX - 24 - 4
+        return NSRect(x: right - w, y: chip.minY, width: w, height: chip.height)
     }
 
     override func resize(withOldSuperviewSize oldSize: NSSize) {
@@ -247,50 +336,48 @@ final class FolderTabStrip: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        rebuildTips()
+        needsLayout = true
     }
 
     // ── 그리기 ──
 
     override func draw(_ dirtyRect: NSRect) {
-        Pal.strip.setFill()
+        fill.setFill()
         bounds.fill()
-        // 아래 가는 선 (지금 탭이 이 선을 덮어 내용과 이어진다)
-        Pal.sep.setFill()
-        NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
-
+        let g = chipGeom
+        let hc = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        // 칩은 오른쪽 자리(돋보기·거르기 칩) 앞까지만 그린다
+        NSGraphicsContext.saveGraphicsState()
+        NSRect(x: 1, y: 0, width: max(1, g.clipRight - 1), height: bounds.height).clip()
+        let filled = { (k: Int) in k == self.current || self.hoverTab == k }
         for i in items.indices where drag?.skip != i {
             let r = tabRect(i)
+            guard r.width > 0 else { continue }  // 칸이 좁아 가려진 탭 (휠·⌃Tab으로 닿는다)
             let cur = i == current
-            if cur {
-                let path = topRounded(r.insetBy(dx: 0, dy: 0), extendBottom: 1)
-                fill.setFill()
-                path.fill()
-                Pal.sepStrong.setStroke()
-                let edge = topRoundedOpen(r)
-                edge.lineWidth = 0.5
-                edge.stroke()
-            } else {
-                if hoverTab == i {
-                    Pal.hover.setFill()
-                    topRounded(r, extendBottom: 0).fill()
-                }
-                // 고르지 않은 탭끼리 가는 세로선
-                if i > 0 && i - 1 != current && hoverTab != i && hoverTab != i - 1 {
-                    Pal.sepStrong.setFill()
-                    NSRect(x: r.minX - 0.5, y: r.minY + 9, width: 1, height: r.height - 18).fill()
-                }
-            }
+            let pill = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
             // 놓을 탭: 목록의 놓을 줄과 같은 선택 색
             let drop = drops.hot == i
             if drop {
                 Pal.selFill.setFill()
-                topRounded(r, extendBottom: 0).fill()
+                pill.fill()
+            } else if cur {
+                (paneActive ? Pal.accentSoft : Pal.selInactive).setFill()
+                pill.fill()
+                // 대비 높이기에서는 바탕색만으로 구분이 어려우니 테두리를 더한다
+                if hc {
+                    let ring = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: r.height / 2, yRadius: r.height / 2)
+                    ring.lineWidth = 1
+                    (paneActive ? Pal.focus : Pal.sepStrong).setStroke()
+                    ring.stroke()
+                }
+            } else if hoverTab == i {
+                Pal.hover.setFill()
+                pill.fill()
             }
             let showClose = canClose && (cur || hoverTab == i) && !drop
-            let style: TypeStyle = cur && paneActive ? .strong : .body
-            let color: NSColor = drop ? Pal.selText : cur && paneActive ? Pal.text : Pal.dim
-            let textRight = showClose ? closeRect(i).minX - Tok.spXS : r.maxX - Tok.spXS
+            let style = TypeStyle.body
+            let color: NSColor = drop ? Pal.selText : cur && paneActive ? Pal.chipText : Pal.text
+            let textRight = showClose ? closeRect(i).minX - Tok.spHair : r.maxX - Tok.spM
             let textRect = NSRect(x: r.minX + Tok.spM, y: r.midY - style.line / 2, width: max(0, textRight - r.minX - Tok.spM), height: style.line)
             (items[i].title as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(color))
             if showClose {
@@ -302,46 +389,44 @@ final class FolderTabStrip: NSView {
                 drawIcon("close", in: c, size: 12, color: hoverClose && hoverTab == i ? Pal.text : Pal.dim)
             }
         }
-        // 새 탭 단추
+        // 탭 사이 구분선: 바탕 없는 탭끼리 붙은 곳에만 짧은 세로선 (Windows #166과 같다)
+        if drag == nil {
+            let line = Pal.dim.withAlphaComponent(Pal.dim.alphaComponent * Tok.tabSepAlpha)
+            line.setFill()
+            for i in items.indices.dropLast() {
+                let a = tabRect(i), b = tabRect(i + 1)
+                guard a.width > 0, b.width > 0, !filled(i), !filled(i + 1), drops.hot != i, drops.hot != i + 1 else { continue }
+                let x = ((a.maxX + b.minX) / 2).rounded()
+                NSRect(x: x - 0.5, y: a.midY - Tok.tabSepH / 2, width: 1, height: Tok.tabSepH).fill()
+            }
+        }
+        // 새 탭(+): 평소엔 흐리게, 올리면 옅은 바탕
         if hoverAdd {
             Pal.hover.setFill()
-            NSBezierPath(ovalIn: addRect).fill()
+            NSBezierPath(roundedRect: addRect, xRadius: addRect.height / 2, yRadius: addRect.height / 2).fill()
         }
         drawIcon("add", in: addRect, size: 16, color: hoverAdd ? Pal.text : Pal.dim)
-    }
+        NSGraphicsContext.restoreGraphicsState()
 
-    private func topRounded(_ r: NSRect, extendBottom: CGFloat) -> NSBezierPath {
-        let rad = Tok.rCtrl
-        let p = NSBezierPath()
-        let bottom = r.maxY + extendBottom
-        p.move(to: NSPoint(x: r.minX, y: bottom))
-        if r.minX <= 0 {
-            p.line(to: NSPoint(x: r.minX, y: r.minY))  // 칸 왼쪽 끝에 붙은 모서리는 각지게
-        } else {
-            p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
-            p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
+        // 거르기 칩: 옅은 강조 색 바탕에 거르기 그림, 입력 칸, 개수, 풀기
+        if filtering, g.filter.width > 0 {
+            let chip = g.filter
+            Pal.accentSoft.setFill()
+            NSBezierPath(roundedRect: chip, xRadius: chip.height / 2, yRadius: chip.height / 2).fill()
+            if hc {
+                let ring = NSBezierPath(roundedRect: chip.insetBy(dx: 0.5, dy: 0.5), xRadius: chip.height / 2, yRadius: chip.height / 2)
+                ring.lineWidth = 1
+                Pal.sepStrong.setStroke()
+                ring.stroke()
+            }
+            drawIcon("filter", in: NSRect(x: chip.minX + Tok.spS, y: chip.minY, width: Tok.icon, height: chip.height), size: 16, color: Pal.chipText)
+            let count = countRect(chip)
+            let style = TypeStyle.small
+            let attrs = style.attrs(Pal.dim)
+            let w = ceil((filterCount as NSString).size(withAttributes: attrs).width)
+            (filterCount as NSString).draw(with: NSRect(x: count.maxX - w - 1, y: count.midY - style.line / 2, width: w + 1, height: style.line),
+                                           options: [.usesLineFragmentOrigin], attributes: attrs)
         }
-        p.line(to: NSPoint(x: r.maxX - rad, y: r.minY))
-        p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
-        p.line(to: NSPoint(x: r.maxX, y: bottom))
-        p.close()
-        return p
-    }
-
-    /// 옆 테두리와 둥근 모서리만 (아래는 내용과 이어지고, 위는 줄 위 끝에 붙어 선을 긋지 않는다.
-    /// 칸 왼쪽 끝에 붙은 쪽도 긋지 않는다)
-    private func topRoundedOpen(_ r: NSRect) -> NSBezierPath {
-        let rad = Tok.rCtrl
-        let p = NSBezierPath()
-        if r.minX > 0 {
-            p.move(to: NSPoint(x: r.minX, y: r.maxY))
-            p.line(to: NSPoint(x: r.minX, y: r.minY + rad))
-            p.appendArc(withCenter: NSPoint(x: r.minX + rad, y: r.minY + rad), radius: rad, startAngle: 180, endAngle: 270)
-        }
-        p.move(to: NSPoint(x: r.maxX - rad, y: r.minY))
-        p.appendArc(withCenter: NSPoint(x: r.maxX - rad, y: r.minY + rad), radius: rad, startAngle: 270, endAngle: 360)
-        p.line(to: NSPoint(x: r.maxX, y: r.maxY))
-        return p
     }
 
     /// 사카두 아이콘을 r 가운데에 (판의 왼쪽 위를 점 경계에 맞춘다)
@@ -360,14 +445,15 @@ final class FolderTabStrip: NSView {
     }
 
     private func tabAt(_ p: NSPoint) -> Int? {
-        items.indices.first { tabRect($0).contains(p) }
+        guard p.x < chipGeom.clipRight else { return nil }
+        return items.indices.first { tabRect($0).width > 0 && tabRect($0).contains(p) }
     }
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         let t = tabAt(p)
-        let c = canClose && (t.map { closeRect($0).insetBy(dx: -2, dy: -2).contains(p) } ?? false)
-        let a = addRect.contains(p)
+        let c = canClose && (t.map { closeRect($0).contains(p) } ?? false)
+        let a = addRect.contains(p) && p.x < chipGeom.clipRight
         if t != hoverTab || c != hoverClose || a != hoverAdd {
             hoverTab = t
             hoverClose = c
@@ -385,10 +471,10 @@ final class FolderTabStrip: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if addRect.contains(p) {
+        if addRect.contains(p) && p.x < chipGeom.clipRight {
             onAdd?()
         } else if let t = tabAt(p) {
-            if canClose, closeRect(t).insetBy(dx: -2, dy: -2).contains(p), current == t || hoverTab == t {
+            if canClose, closeRect(t).contains(p), current == t || hoverTab == t {
                 onClose?(t)
             } else {
                 onSelect?(t)

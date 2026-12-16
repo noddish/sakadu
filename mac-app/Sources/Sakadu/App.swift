@@ -1866,15 +1866,15 @@ extension SelfTest {
         p.closeTab()
         await wait(0.2)
 
-        // 걸러 보는 중에 열면 걸러 보기 칸 대신 보이고, 닫으면 걸러 보기 칸이 돌아온다
+        // 걸러 보는 중에 열어도 거르기 칩은 칩 줄에 그대로 (경로 입력 상자는 경로 줄, 거르기 칩은 칩 줄: Windows와 같다)
         w.filterHere(nil)
         p.debugTypeFilter("회의")
         w.typePath(nil)
         await wait(0.1)
-        check("경로 입력: 걸러 보는 중에는 걸러 보기 칸 대신 보임", p.debugAddress.shown && !p.debugFilter.shown && p.tab.filter == "회의")
+        check("경로 입력: 걸러 보는 중에도 거르기 칩은 칩 줄에 그대로", p.debugAddress.shown && p.debugFilter.shown && p.tab.filter == "회의")
         _ = p.debugAddressKey(esc)
         await wait(0.1)
-        check("경로 입력: 닫으면 걸러 보기 칸이 돌아옴", !p.debugAddress.shown && p.debugFilter.shown && p.debugFilter.text == "회의")
+        check("경로 입력: 닫아도 거르기 칩은 그대로", !p.debugAddress.shown && p.debugFilter.shown && p.debugFilter.text == "회의")
         p.clearFilter()
         // Tab 완성: 치던 폴더 이름을 채운다 (폴더만, 대소문자 가리지 않고)
         let comp = demo + "/완성"
@@ -1924,13 +1924,18 @@ extension SelfTest {
         await wait(0.4)
         let strip = p.debugTabStrip
         strip.debugNoMotion = true
-        let tw = strip.slotRect(0).width
         func order() -> [String] { p.tabs.map(\.path) }
-        check("탭 끌기: 준비 (탭 셋)", order() == [first, "/Library", "/System"] && tw > 0)
+        /// 탭 줄 s에서 skip을 뺀 탭들을 앞에서부터 놓았을 때 k개 뒤(그 다음 칩과의 사이)의 x: 칩은 이름 길이대로라 폭이 저마다 다르다
+        func dropX(_ s: FolderTabStrip, skip: Int?, after k: Int) -> CGFloat {
+            let widths = s.items.indices.filter { $0 != skip }.map { s.slotRect($0).width }
+            return widths.prefix(k).reduce(s.slotRect(0).minX) { $0 + $1 + s.dragGap } - s.dragGap / 2 - 1
+        }
+        let o = strip.slotRect(0).minX
+        check("탭 끌기: 준비 (탭 셋, 칩은 이름 길이대로)", order() == [first, "/Library", "/System"] && strip.slotRect(0).width > 0 && strip.slotRect(1).minX > strip.slotRect(0).maxX)
 
-        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: tw * 2.5, hold: true)
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: dropX(strip, skip: 0, after: 2) + 40, hold: true)
         check("탭 끌기: 끄는 동안 카드가 뜨고 그 탭은 줄에서 빠짐", !w.panes.tabCard.isHidden && w.panes.tabCard.title == p.tabs[0].title && strip.debugDragSkip == 0)
-        check("탭 끌기: 다른 탭이 당겨지고 놓을 자리가 빔", strip.debugDragGoals == [nil, 0, tw])
+        check("탭 끌기: 다른 탭이 당겨지고 놓을 자리가 빔", strip.debugDragGoals == [nil, o, o + strip.slotRect(1).width + strip.dragGap])
         w.panes.debugDropTab()
         check("탭 끌기: 맨 뒤에 놓으면 맨 뒤로, 옮긴 탭이 지금 탭", order() == ["/Library", "/System", first] && p.current == 2 && p.tab.path == first)
         check("탭 끌기: 놓으면 카드가 사라지고 줄이 제자리로", w.panes.tabCard.isHidden && strip.debugDragSkip == nil && strip.debugDragGoals == nil)
@@ -1941,19 +1946,20 @@ extension SelfTest {
             print("참고  탭 끌기 실패 때: 경로 \(p.tab.path), 읽는 중 \(p.tab.loading), 목록 \(p.tab.listing.map { "\($0.count)개" } ?? "없음"), 오류 \(p.tab.error ?? "없음"), 거른 글자 [\(p.tab.filter)]")
         }
 
-        w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: tw * 0.4)
+        w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: dropX(strip, skip: 2, after: 0))
         check("탭 끌기: 맨 앞에 놓으면 맨 앞으로", order() == [first, "/Library", "/System"] && p.current == 0)
-        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: tw * 1.4)
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: dropX(strip, skip: 0, after: 1))
         check("탭 끌기: 가운데에 놓으면 가운데로", order() == ["/Library", first, "/System"] && p.current == 1)
-        w.panes.debugDragTab(pane: 0, tab: 1, to: 0, x: tw * 1.5)
+        w.panes.debugDragTab(pane: 0, tab: 1, to: 0, x: dropX(strip, skip: 1, after: 1))
         check("탭 끌기: 제자리에 놓으면 그대로", order() == ["/Library", first, "/System"] && p.current == 1)
         // 끄는 도중 Esc: 그만두고 제자리로. 그 뒤 마우스를 움직이거나 떼어도 옮겨지지 않는다
-        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: tw * 2.5, hold: true)
+        let endX = dropX(strip, skip: 0, after: 2) + 40
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 0, x: endX, hold: true)
         check("탭 끌기 Esc: 끄는 동안 Esc를 받을 준비가 됨", w.panes.tabDrag != nil && w.panes.tabDragKeys != nil)
         w.panes.cancelTabDrag()
         check("탭 끌기 Esc: 그만두면 카드가 사라지고 순서는 그대로", w.panes.tabDrag == nil && w.panes.tabDragKeys == nil && w.panes.tabCard.isHidden && order() == ["/Library", first, "/System"] && p.current == 1)
-        w.panes.dragTab(p, .moved, at: strip.convert(NSPoint(x: tw * 2.5, y: strip.bounds.midY), to: nil))
-        w.panes.dragTab(p, .ended, at: strip.convert(NSPoint(x: tw * 2.5, y: strip.bounds.midY), to: nil))
+        w.panes.dragTab(p, .moved, at: strip.convert(NSPoint(x: endX, y: strip.bounds.midY), to: nil))
+        w.panes.dragTab(p, .ended, at: strip.convert(NSPoint(x: endX, y: strip.bounds.midY), to: nil))
         check("탭 끌기 Esc: 그 뒤 마우스를 떼어도 옮겨지지 않음", order() == ["/Library", first, "/System"] && w.panes.tabCard.isHidden)
         w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: 0, onList: true)
         check("탭 끌기: 제 칸의 목록 위에 놓으면 그대로 (누른 탭이 지금 탭이 될 뿐)", order() == ["/Library", first, "/System"] && w.panes.tabCard.isHidden && strip.debugDragSkip == nil)
@@ -1974,12 +1980,12 @@ extension SelfTest {
         await wait(0.4)
         func lefts() -> [String] { left.tabs.map(\.path) }
         func rights() -> [String] { right.tabs.map(\.path) }
-        let rw = right.debugTabStrip.slotRect(0).width
+        let rs = right.debugTabStrip
         check("탭 끌기: 준비 (두 칸)", lefts() == ["/Library", first, "/System/Library"] && rights() == [other])
 
-        w.panes.debugDragTab(pane: 0, tab: 2, to: 1, x: rw * 0.4, hold: true)
+        w.panes.debugDragTab(pane: 0, tab: 2, to: 1, x: dropX(rs, skip: nil, after: 0), hold: true)
         check("탭 끌기: 다른 칸의 탭 줄 위에서는 그 줄에 빈자리가 생김",
-              right.debugTabStrip.debugDragGoals == [w.panes.tabCard.frame.width] && right.debugTabStrip.debugDragSkip == nil && left.debugTabStrip.debugDragSkip == 2)
+              rs.debugDragGoals == [rs.slotRect(0).minX + w.panes.tabCard.frame.width + rs.dragGap] && rs.debugDragSkip == nil && left.debugTabStrip.debugDragSkip == 2)
         w.panes.debugDropTab()
         check("탭 끌기: 다른 칸의 탭 줄에 놓으면 그 자리로 옮기고 그 칸이 지금 칸",
               lefts() == ["/Library", first] && rights() == ["/System/Library", other] && right.current == 0 && w.panes.active === right)
@@ -1991,8 +1997,8 @@ extension SelfTest {
 
         w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: 0, onList: true)
         check("탭 끌기: 다른 칸의 목록 위에 놓으면 그 칸의 맨 뒤로", lefts() == [first] && rights() == ["/System/Library", other, "/Library"] && right.current == 2)
-        // 탭이 늘면 탭 너비가 줄 수 있다: 지금 너비로 둘째 탭 앞쪽을 겨눈다
-        w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: right.debugTabStrip.slotRect(0).width * 1.4)
+        // 탭이 늘면 칩이 줄 수 있다: 지금 자리로 첫 칩과 둘째 칩 사이를 겨눈다
+        w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: dropX(rs, skip: nil, after: 1))
         check("탭 끌기: 하나뿐인 탭은 남고 받는 칸에 같은 폴더가 새 탭으로",
               lefts() == [first] && rights() == ["/System/Library", first, other, "/Library"] && right.current == 1 && left.tabs[0] !== right.tabs[1])
         await wait(0.4)
@@ -2365,15 +2371,22 @@ extension SelfTest {
 
         let item = NSApp.mainMenu?.items.first { $0.title == "편집" }?.submenu?.items.first { $0.action == #selector(MainWindowController.filterHere(_:)) }
         check("메뉴: 이 폴더에서 거르기 ⇧⌘F", item?.keyEquivalent == "f" && item?.keyEquivalentModifierMask == [.command, .shift])
-        check("거르기: 평소에는 입력 칸이 없고 경로가 보임", !p.debugFilter.shown && !p.debugPathBar.filtering)
+        let strip = p.debugTabStrip
+        check("거르기: 평소에는 거르기 칩이 없고 칩 줄 오른쪽에 돋보기", !p.debugFilter.shown && !strip.filtering && !strip.findButton.isHidden
+              && strip.findButton.frame.maxX <= strip.bounds.maxX - Tok.spS && strip.findButton.frame.width == Tok.findW)
         w.filterHere(nil)
         await wait(0.1)
-        check("거르기: ⇧⌘F로 경로 막대 자리에 입력 칸이 열리고 키보드를 받음", p.debugFilter.shown && p.debugFilter.typing && p.debugFilter.text.isEmpty
-              && p.debugPathBar.filterField.placeholderString == nil && names() == all)
+        check("거르기: ⇧⌘F로 칩 줄 오른쪽에 거르기 칩이 열리고 키보드를 받음 (돋보기는 숨음)", p.debugFilter.shown && p.debugFilter.typing && p.debugFilter.text.isEmpty
+              && strip.filterField.placeholderString == nil && strip.findButton.isHidden && names() == all)
+        check("거르기: 거르기 칩 안의 입력 칸이 탭 칩과 겹치지 않음",
+              strip.items.indices.allSatisfy { strip.slotRect($0).maxX <= strip.filterField.frame.minX } && strip.filterField.frame.width > 40)
         p.debugTypeFilter("REPORT")
         check("거르기: 이름에 든 글자로 (대소문자를 가리지 않음), 맞는 첫 항목을 고름", names() == ["Report-1.TXT", "report-2.txt"] && selected() == ["Report-1.TXT"])
         p.select(rows: [])
-        check("거르기: 몇 개 가운데 몇 개인지", p.debugStatus == "5개 중 2개")
+        check("거르기: 몇 개 가운데 몇 개인지 (아래쪽 줄), 칩 안에는 남은 개수", p.debugStatus == "5개 중 2개" && strip.filterCount == "2개")
+        p.select(rows: [0])
+        check("거르기: 고르면 칩 안의 개수가 고른/남은 개수", strip.filterCount == "1/2개")
+        p.select(rows: [])
         p.debugTypeFilter("견적")
         check("거르기: 디스크에 풀려 적힌 한글 이름도 맞음", names() == ["견적서 2026.pdf"])
         p.debugTypeFilter("없는 이름")
@@ -2422,7 +2435,12 @@ extension SelfTest {
         await wait(0.1)
         p.focus()
         await wait(0.1)
-        check("거르기: 아무것도 치지 않고 떠나면 입력 칸이 닫힘", !p.debugFilter.shown)
+        check("거르기: 아무것도 치지 않고 떠나면 입력 칸이 닫힘", !p.debugFilter.shown && !strip.findButton.isHidden)
+        strip.findButton.performClick(nil)
+        await wait(0.1)
+        check("거르기: 돋보기를 누르면 거르기 칩이 열리고 키보드를 받음", p.debugFilter.shown && p.debugFilter.typing)
+        p.focus()
+        await wait(0.1)
 
         // 다른 폴더로 가면 풀린다 (돌아와도 거르지 않는다)
         w.filterHere(nil)

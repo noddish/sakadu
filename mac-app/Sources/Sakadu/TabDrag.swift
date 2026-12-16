@@ -11,7 +11,7 @@ struct TabDragState {
     var to: (pane: Int, at: Int)?
 }
 
-/// 떠서 마우스를 따라오는 탭 (끄는 동안만 보인다)
+/// 떠서 마우스를 따라오는 탭 칩 (끄는 동안만 보인다. Windows paint_tab_card와 같다: 칸 바탕의 알약에 테두리와 그림자)
 final class TabCardView: NSView {
     var title = "" { didSet { needsDisplay = true } }
 
@@ -22,9 +22,9 @@ final class TabCardView: NSView {
         isHidden = true
         wantsLayer = true
         let s = NSShadow()
-        s.shadowColor = NSColor.black.withAlphaComponent(0.22)
-        s.shadowBlurRadius = 10
-        s.shadowOffset = NSSize(width: 0, height: -3)
+        s.shadowColor = NSColor.black.withAlphaComponent(min(Tok.shadowM.strength * 1.5, 0.4))
+        s.shadowBlurRadius = Tok.shadowM.depth / 2
+        s.shadowOffset = NSSize(width: 0, height: -Tok.shadowM.depth / 4)
         shadow = s
     }
 
@@ -32,14 +32,14 @@ final class TabCardView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: Tok.rCtrl, yRadius: Tok.rCtrl)
+        let rad = bounds.height / 2
         Pal.pane.setFill()
-        path.fill()
-        Pal.sepStrong.setStroke()
-        path.lineWidth = 1
-        path.stroke()
-        let style = TypeStyle.strong
+        NSBezierPath(roundedRect: bounds, xRadius: rad, yRadius: rad).fill()
+        let ring = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: rad - 0.5, yRadius: rad - 0.5)
+        (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? Pal.focus : Pal.sep).setStroke()
+        ring.lineWidth = 1
+        ring.stroke()
+        let style = TypeStyle.body
         let text = NSRect(x: Tok.spM, y: bounds.midY - style.line / 2, width: max(0, bounds.width - Tok.spM * 2), height: style.line)
         (title as NSString).draw(with: text, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(Pal.text))
     }

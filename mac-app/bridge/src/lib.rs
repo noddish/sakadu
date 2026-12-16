@@ -373,6 +373,7 @@ pub struct SakaduMetrics {
     pub chev_w: f32,
     pub crumb_pad: f32,
     pub view_w: f32,
+    pub find_w: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -431,6 +432,7 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         chev_w: ui::CHEV_W,
         crumb_pad: ui::CRUMB_PAD,
         view_w: ui::VIEW_W,
+        find_w: ui::FIND_W,
     }
 }
 
@@ -720,6 +722,14 @@ pub extern "C" fn sakadu_pane_geom(pane: SakaduRect) -> SakaduPaneGeom {
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_chip_strip(pane: SakaduRect, right: f32) -> SakaduRect {
     sakadu::ui::chip_strip(&sakadu::ui::geom_with(pane.r(), sakadu::ui::Chrome::WINDOWS), right).into()
+}
+
+/// 칩 줄의 돋보기 자리 (ui::find_button): 오른쪽 자리 `right`(필터 칩, 없으면 오른쪽 끝의 폭 0 자리) 바로 왼쪽.
+/// 칸이 좁아 둘 자리가 없으면 폭 0
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_find_button(pane: SakaduRect, right: SakaduRect) -> SakaduRect {
+    let g = sakadu::ui::geom_with(pane.r(), sakadu::ui::Chrome::WINDOWS);
+    sakadu::ui::find_button(&g, right.r()).map_or(SakaduRect::default(), Into::into)
 }
 
 /// 탭 칩의 이름에 맞춘 폭 (ui::tab_natural_w): 이름 글자 폭 `text_w`, 칸의 탭 수 `tabs`
@@ -3153,6 +3163,15 @@ mod tests {
         assert_eq!(chips.to_vec(), want.iter().map(|r| SakaduRect::from(*r)).collect::<Vec<_>>());
         assert_eq!(add, ui::add_rect(strip.r(), &want).into());
         assert_eq!(sakadu_tab_close_rect(chips[1]), ui::close_rect(want[1]).into());
+        // 돋보기: 넓은 칸은 오른쪽 끝 바로 왼쪽, 좁은 칸은 없다
+        let wide_r = SakaduRect { l: 0.0, t: 0.0, r: 900.0, b: 700.0 };
+        let wg = ui::geom_with(wide_r.r(), ui::Chrome::WINDOWS);
+        let edge = SakaduRect { l: wg.head.r - ui::SP_S, t: wg.head.t + ui::SP_S, r: wg.head.r - ui::SP_S, b: wg.head.b - ui::SP_S };
+        let find = sakadu_find_button(wide_r, edge);
+        assert!(find.r == edge.l - ui::SP_XS && find.r - find.l == ui::FIND_W);
+        let narrow_r = SakaduRect { l: 0.0, t: 0.0, r: 120.0, b: 700.0 };
+        let narrow_edge = SakaduRect { l: 120.0 - ui::SP_S, r: 120.0 - ui::SP_S, ..edge };
+        assert_eq!(sakadu_find_button(narrow_r, narrow_edge), SakaduRect::default());
         // SAFETY: null이면 탭 없이 새 탭 자리만
         assert_eq!(unsafe { sakadu_tab_rects(strip, ptr::null(), 0, 0, ptr::null_mut()) }, ui::add_rect(strip.r(), &[]).into());
         // 경로 조각: 넓으면 모두, 좁으면 앞을 "…" 하나로

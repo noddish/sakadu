@@ -397,6 +397,16 @@ pub fn filter_chip(g: &PaneGeom) -> R {
     R::new(g.head.r - SP_S - w, g.head.t + SP_S, g.head.r - SP_S, g.head.b - SP_S)
 }
 
+/// 칩 줄의 돋보기(이 폴더에서 찾기) 폭
+pub const FIND_W: f32 = 28.0;
+
+/// 칩 줄의 돋보기 자리: 오른쪽 자리(right: 필터 칩, 없으면 오른쪽 끝의 폭 0 자리) 바로 왼쪽.
+/// 칸이 좁아 탭 칩 하나와 새 탭(+) 자리가 남지 않으면 없다
+pub fn find_button(g: &PaneGeom, right: R) -> Option<R> {
+    let r = R::new(right.l - SP_XS - FIND_W, g.head.t + SP_S, right.l - SP_XS, g.head.b - SP_S);
+    (r.l - SP_S >= g.head.l + SP_S + CHIP_MIN + 32.0).then_some(r)
+}
+
 /// 칩 줄에서 탭 칩과 새 탭(+)이 놓일 곳: 왼쪽 여백 8, 오른쪽은 항목 수·필터 칩 자리(right)를 뺀 곳
 pub fn chip_strip(g: &PaneGeom, right: f32) -> R {
     let l = g.head.l + SP_S;

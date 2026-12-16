@@ -253,10 +253,12 @@ final class PaneViewController: NSViewController {
         pathBar.onEmptyClick = { [weak self] in self?.beginAddress() }
         pathBar.addressField.delegate = self
         pathBar.addressField.onFocus = { [weak self] in self?.becameActive() }
-        pathBar.filterField.delegate = self
-        pathBar.filterField.onFocus = { [weak self] in self?.becameActive() }
-        pathBar.clearButton.target = self
-        pathBar.clearButton.action = #selector(clearFilterClicked(_:))
+        strip.filterField.delegate = self
+        strip.filterField.onFocus = { [weak self] in self?.becameActive() }
+        strip.clearButton.target = self
+        strip.clearButton.action = #selector(clearFilterClicked(_:))
+        strip.findButton.target = self
+        strip.findButton.action = #selector(findClicked(_:))
 
         toast.translatesAutoresizingMaskIntoConstraints = false
         // 위에서부터 칩 줄, 경로 줄, (열 머리와) 목록, 목록 아래 8, 아래쪽 줄 (Windows의 칸 안 짜임 ui::geom_with)
@@ -265,7 +267,7 @@ final class PaneViewController: NSViewController {
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            strip.heightAnchor.constraint(equalToConstant: Tok.tabStripH),
+            strip.heightAnchor.constraint(equalToConstant: Tok.head),
             pathBar.topAnchor.constraint(equalTo: strip.bottomAnchor),
             pathBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             pathBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -877,12 +879,14 @@ final class PaneViewController: NSViewController {
     }
 
     private func updateStatus() {
-        guard let l = tab.listing else { foot.status = tab.loading ? "읽는 중…" : ""; return }
+        guard let l = tab.listing else { foot.status = tab.loading ? "읽는 중…" : ""; strip.filterCount = ""; return }
         // 탭을 바꾸거나 닫은 직후에는 표가 아직 앞 탭의 선택을 지닌다: 이 목록에 없는 줄은 뺀다 (선택 항목 읽기와 같게)
         let rows = selectedRows.filter { $0 < l.count }
         let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
         // 걸러 보는 중이고 고른 것이 없으면 몇 개 가운데 몇 개가 남았는지
         foot.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+        // 거르기 칩 안의 개수: 남은 개수, 고른 것이 있으면 "고른/남은개" (Windows filter_count_text와 같다)
+        strip.filterCount = rows.isEmpty ? "\(l.count)개" : "\(rows.count)/\(l.count)개"
     }
 
     // ── 경로 입력 ──
@@ -1004,12 +1008,12 @@ final class PaneViewController: NSViewController {
 
     // ── 걸러 보기 (이 폴더에서 거르기) ──
 
-    /// ⇧⌘F: 경로 막대 자리에 입력 칸을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
+    /// ⇧⌘F·돋보기: 칩 줄 오른쪽에 거르기 칩을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
     func beginFilter() {
         guard tab.error == nil else { NSSound.beep(); return }
         endRename()
-        pathBar.filtering = true
-        view.window?.makeFirstResponder(pathBar.filterField)
+        strip.filtering = true
+        view.window?.makeFirstResponder(strip.filterField)
     }
 
     /// 거를 글자를 바꾼다. 글자를 치는 동안에는 맞는 첫 항목을 골라 Return으로 바로 열 수 있게 한다 (Windows와 같다)
@@ -1028,13 +1032,19 @@ final class PaneViewController: NSViewController {
     /// 걸러 보기를 풀고 입력 칸을 닫는다. 걸러 보는 중도 입력 칸이 열린 것도 아니면 false (Esc를 다음 차례에 넘긴다)
     @discardableResult
     func clearFilter() -> Bool {
-        guard pathBar.filtering || !tab.filter.isEmpty else { return false }
-        let typing = pathBar.filterField.currentEditor() != nil
+        guard strip.filtering || !tab.filter.isEmpty else { return false }
+        let typing = strip.filterField.currentEditor() != nil
         setFilter("")
-        pathBar.filterField.stringValue = ""
-        pathBar.filtering = false
+        strip.filterField.stringValue = ""
+        strip.filtering = false
         if typing { focus() }
         return true
+    }
+
+    /// 칩 줄의 돋보기: 이 칸을 지금 칸으로 하고 거르기 칩을 연다 (⇧⌘F와 같다)
+    @objc private func findClicked(_ sender: Any?) {
+        becameActive()
+        beginFilter()
     }
 
     @objc private func clearFilterClicked(_ sender: Any?) {
@@ -1044,30 +1054,30 @@ final class PaneViewController: NSViewController {
 
     /// 입력 칸을 지금 탭에 맞춘다: 걸러 보는 중이거나 글자를 치는 중이면 보인다
     private func syncFilterField() {
-        let field = pathBar.filterField
+        let field = strip.filterField
         let typing = field.currentEditor() != nil
         if typing && tab.filter.isEmpty && !field.stringValue.isEmpty {
             // 치는 중에 폴더가 바뀌어 풀렸다 (다른 탭, 다른 폴더): 칸을 닫고 목록에 키보드를 돌려준다
             field.stringValue = ""
-            pathBar.filtering = false
+            strip.filtering = false
             focus()
             return
         }
         if field.stringValue != tab.filter { field.stringValue = tab.filter }
-        pathBar.filtering = typing || !tab.filter.isEmpty
+        strip.filtering = typing || !tab.filter.isEmpty
     }
 
     /// 확인용: 걸러 보기 입력 칸이 보이는지와 그 글자, 치는 중인지
     var debugFilter: (shown: Bool, text: String, typing: Bool) {
-        (pathBar.filtering && !pathBar.filterField.isHidden, pathBar.filterField.stringValue, pathBar.filterField.currentEditor() != nil)
+        (strip.filtering && !strip.filterField.isHidden, strip.filterField.stringValue, strip.filterField.currentEditor() != nil)
     }
     /// 확인용: 입력 칸에 글자를 친 것처럼 / 키를 누른 것처럼
     func debugTypeFilter(_ text: String) {
-        pathBar.filterField.stringValue = text
+        strip.filterField.stringValue = text
         setFilter(text)
     }
     func debugFilterKey(_ command: Selector) -> Bool {
-        control(pathBar.filterField, textView: NSTextView(), doCommandBy: command)
+        control(strip.filterField, textView: NSTextView(), doCommandBy: command)
     }
     var debugStatus: String { foot.status }
 
@@ -1724,8 +1734,8 @@ enum DragChip {
 
 extension PaneViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ note: Notification) {
-        guard (note.object as? NSTextField) === pathBar.filterField else { return }
-        setFilter(pathBar.filterField.stringValue)
+        guard (note.object as? NSTextField) === strip.filterField else { return }
+        setFilter(strip.filterField.stringValue)
     }
 
     /// 입력 칸을 떠났다: 거르는 글자가 없으면 칸을 닫고 경로를 다시 보인다
@@ -1736,8 +1746,8 @@ extension PaneViewController: NSTextFieldDelegate {
             addressTab = nil
             return
         }
-        guard (note.object as? NSTextField) === pathBar.filterField else { return }
-        if tab.filter.isEmpty { pathBar.filtering = false }
+        guard (note.object as? NSTextField) === strip.filterField else { return }
+        if tab.filter.isEmpty { strip.filtering = false }
     }
 
     /// Esc는 풀고 닫기, Return·↓·Tab은 거른 채로 목록으로
@@ -1766,7 +1776,7 @@ extension PaneViewController: NSTextFieldDelegate {
                 return false
             }
         }
-        guard control === pathBar.filterField else { return false }
+        guard control === strip.filterField else { return false }
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
             clearFilter()

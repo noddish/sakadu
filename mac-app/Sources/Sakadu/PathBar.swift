@@ -19,19 +19,7 @@ final class PathBar: NSView {
     /// 경로 조각 위에 파일을 놓으면 그 폴더로 (칸이 잇는다). 놓을 조각은 선택 색으로 강조한다
     private(set) lazy var drops = FolderDropZone { [weak self] in self?.needsDisplay = true }
 
-    /// 걸러 보기 (이 폴더에서 거르기): 켜면 경로 조각 자리가 입력 칸이 된다. 칸에 설명 글자는 넣지 않는다 (앞의 그림과 이름표로 알린다)
-    var filtering = false {
-        didSet {
-            guard filtering != oldValue else { return }
-            showFields()
-            hover = nil
-            removeAllToolTips()
-            needsLayout = true
-            needsDisplay = true
-            NSAccessibility.post(element: self, notification: .layoutChanged)
-        }
-    }
-    /// 경로 입력: 켜면 경로 조각 자리가 입력 상자가 된다 (걸러 보기보다 먼저다: 끝나면 걸러 보기 칸이 다시 보인다).
+    /// 경로 입력: 켜면 경로 조각 자리가 입력 상자가 된다.
     /// 상자에 설명 글자는 넣지 않는다 (이름표와 손쉬운 사용 이름으로 알린다)
     var addressing = false {
         didSet {
@@ -50,16 +38,8 @@ final class PathBar: NSView {
 
     private func showFields() {
         addressField.isHidden = !addressing
-        let filter = filtering && !addressing
-        filterField.isHidden = !filter
-        filterMark.isHidden = !filter
-        clearButton.isHidden = !filter
-        copyButton.isHidden = addressing || filtering || !nearPath
+        copyButton.isHidden = addressing || !nearPath
     }
-
-    let filterField = FilterField()
-    let clearButton = IconButton(icon: "close", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), iconSize: 12, radius: Tok.rRow)
-    private let filterMark = NSImageView()
 
     /// 이동 단추: 단추 판 없이 그림만 (올리면 옅은 바탕, 쓸 수 없으면 흐리게). 새로 고침은 늘 쓸 수 있다
     let backButton = IconButton(icon: "chevron-left", tip: "뒤로", key: "⌘[", size: NSSize(width: Tok.navW, height: Tok.pathH))
@@ -85,21 +65,16 @@ final class PathBar: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for b in [backButton, forwardButton, upButton, refreshButton, copyButton, clearButton] {
+        for b in [backButton, forwardButton, upButton, refreshButton, copyButton] {
             b.translatesAutoresizingMaskIntoConstraints = true
             addSubview(b)
         }
         copyButton.isHidden = true
-        filterMark.image = Icons.image("filter", size: 12, label: "이 폴더에서 거르기")
-        filterMark.contentTintColor = Pal.dim
-        filterMark.toolTip = "이 폴더에서 거르기  ⇧⌘F"
         addressField.font = TypeStyle.body.font
         addressField.setAccessibilityLabel("경로 입력")
         addressField.toolTip = "경로 입력  ⌘L"
-        for v in [filterMark, filterField, clearButton, addressField] as [NSView] {
-            v.isHidden = true
-            addSubview(v)
-        }
+        addressField.isHidden = true
+        addSubview(addressField)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("경로 막대")
@@ -110,7 +85,7 @@ final class PathBar: NSView {
 
     private func crumbAt(_ info: NSDraggingInfo) -> Int? {
         let p = convert(info.draggingLocation, from: nil)
-        return filtering || addressing ? nil : frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
+        return addressing ? nil : frames.firstIndex { $0.contains(p) }.flatMap { crumbs.indices.contains($0) ? $0 : nil }
     }
 
     private func dragOver(_ info: NSDraggingInfo) -> NSDragOperation {
@@ -157,9 +132,6 @@ final class PathBar: NSView {
         var list: [Any] = [backButton, forwardButton, upButton, refreshButton].filter { !$0.isHidden && $0.frame.width > 0 }
         if addressing {
             list.append(addressField)
-        } else if filtering {
-            list.append(filterField)
-            list.append(clearButton)
         } else {
             if let t = ellipsisTarget {
                 let e = PressElement(in: self, role: .button, label: "…", help: t.path, rect: { [weak self] in self?.ellipsis ?? .zero }, press: { [weak self] in self?.onCrumb?(t.path) })
@@ -203,13 +175,6 @@ final class PathBar: NSView {
         crumbArea = g.crumb
         addressBox = g.address
         layoutCrumbs()
-        // 걸러 보기: 그림, 입력 칸, 풀기 단추가 경로 자리를 쓴다
-        let midY = bounds.height / 2
-        filterMark.frame = NSRect(x: crumbArea.minX + Tok.spXS, y: midY - 7, width: 14, height: 14)
-        let end = max(crumbArea.maxX, g.copy.maxX)
-        clearButton.frame = NSRect(x: end - 20, y: midY - 10, width: 20, height: 20)
-        let fx = filterMark.frame.maxX + Tok.spXS
-        filterField.frame = NSRect(x: fx, y: midY - 9, width: max(0, clearButton.frame.minX - Tok.spXS - fx), height: 18)
         // 경로 입력: 상자 안쪽 8에 글자
         addressField.frame = NSRect(x: addressBox.minX + Tok.spS, y: addressBox.midY - TypeStyle.body.line / 2, width: max(0, addressBox.width - Tok.spS * 2), height: TypeStyle.body.line)
     }
@@ -228,7 +193,7 @@ final class PathBar: NSView {
             return NSRect(x: s.x0, y: crumbArea.minY, width: s.x1 - s.x0, height: crumbArea.height)
         }
         // 앞 조각을 접었으면 이름표로 온전한 경로를 알린다
-        toolTip = lay.first > 0 && !filtering && !addressing ? crumbs.last.map { Fmt.displayPath($0.path) } : nil
+        toolTip = lay.first > 0 && !addressing ? crumbs.last.map { Fmt.displayPath($0.path) } : nil
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -244,7 +209,6 @@ final class PathBar: NSView {
             ring.stroke()
             return
         }
-        if filtering { return }
         // 경로 위에 올리면 옅은 바탕 (빈 곳을 누르면 경로 입력)
         if hover != nil || nearPathArea {
             Pal.hover.setFill()
@@ -300,9 +264,9 @@ final class PathBar: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        let h = filtering || addressing ? nil : hit(p)
-        let area = !filtering && !addressing && crumbArea.contains(p)
-        nearPath = !filtering && !addressing && (crumbArea.contains(p) || copyButton.frame.contains(p))
+        let h = addressing ? nil : hit(p)
+        let area = !addressing && crumbArea.contains(p)
+        nearPath = !addressing && (crumbArea.contains(p) || copyButton.frame.contains(p))
         if h != hover || area != nearPathArea {
             hover = h
             nearPathArea = area
@@ -322,7 +286,7 @@ final class PathBar: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        if filtering || addressing { return }
+        if addressing { return }
         if let k = hit(p) {
             if k == -1 { if let t = ellipsisTarget { onCrumb?(t.path) } } else { onCrumb?(crumbs[k].path) }
         } else if crumbArea.contains(p) {
@@ -403,7 +367,7 @@ final class FilterField: NSTextField {
         isBordered = false
         drawsBackground = false
         focusRingType = .none
-        font = TypeStyle.small.font
+        font = TypeStyle.body.font
         textColor = Pal.text
         lineBreakMode = .byTruncatingTail
         usesSingleLineMode = true

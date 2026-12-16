@@ -607,6 +607,9 @@ nonisolated enum Geom {
     /// 탭 칩과 새 탭이 놓일 곳 (칸 pane의 탭 줄에서 오른쪽 right 폭을 뺀 곳)
     static func chipStrip(pane: CGRect, right: CGFloat) -> CGRect { rect(sakadu_chip_strip(sakadu(pane), Float(right))) }
 
+    /// 칩 줄의 돋보기 자리 (오른쪽 자리 right 바로 왼쪽). 칸이 좁으면 폭 0
+    static func findButton(pane: CGRect, right: CGRect) -> CGRect { rect(sakadu_find_button(sakadu(pane), sakadu(right))) }
+
     /// 이름 글자 폭 textW에 맞춘 탭 칩 폭 (칸의 탭 수 tabs)
     static func tabNaturalW(_ textW: CGFloat, tabs: Int) -> CGFloat { CGFloat(sakadu_tab_natural_w(Float(textW), tabs)) }
 
