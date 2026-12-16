@@ -58,6 +58,8 @@ pub struct SakaduListing {
     dir: Option<String>,
     /// 숨김이라 목록에서 뺀 항목들의 이름 (pane::top_key 꼴): 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다
     hidden: Vec<String>,
+    /// 숨김이라 목록에서 뺀 폴더들: 사이드바 폴더 트리가 이 폴더의 하위 폴더를 고칠 때(sakadu_tree_observe) 함께 본다
+    hidden_dirs: Vec<Entry>,
     /// 걸러 보기에 친 글자 (pane::filter_needle 꼴). 비어 있으면 거르지 않는다. 폴더를 다시 읽으면 화면이 다시 넣는다
     filter: String,
 }
@@ -75,6 +77,7 @@ impl SakaduListing {
             // 압축 파일 안에는 고정이 없다 (디스크의 폴더가 아니다)
             dir: sakadu::archive_path::archive_of(path).is_none().then(|| path.to_string()),
             hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
+            hidden_dirs: gone.iter().filter(|e| e.is_dir()).cloned().collect(),
             filter: String::new(),
         };
         l.read_tops();
@@ -3343,11 +3346,300 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
     }
 }
 
+// ── 사이드바 폴더 트리 ─────────────────────────────────
+// 규칙은 공용 코드 sakadu::side_tree (Windows와 같다). 하위 폴더 읽기는 화면이 뒷줄에서 sakadu_tree_read로 하고 sakadu_tree_finish로 넘긴다.
+// 뿌리는 경로로 받는다: null이면 '이 Mac'(Windows의 내 PC), 아니면 늘 보이는 곳의 경로
+
+/// 펼친 상태·읽은 하위 폴더와 마지막으로 모은 줄
+pub struct SakaduTree {
+    tree: sakadu::side_tree::Tree,
+    rows: Vec<SakaduTreeRow>,
+    _strings: Vec<CString>,
+}
+
+/// 보이는 트리 줄 하나 (뿌리 줄인 이 Mac·늘 보이는 곳은 빼고 그 아래의 줄). 글자는 다음 sakadu_tree_rebuild까지 유효하다
+#[repr(C)]
+pub struct SakaduTreeRow {
+    /// 매달린 뿌리: -1 이 Mac, 아니면 sakadu_tree_rebuild에 넘긴 늘 보이는 곳의 차례
+    pub root: i32,
+    pub path: *const c_char,
+    pub name: *const c_char,
+    /// 뿌리 바로 아래가 1
+    pub depth: u32,
+    /// 이 Mac 아래 디스크 줄이면 넘긴 디스크의 차례, 아니면 -1
+    pub icon: i32,
+    /// 0 하위 폴더 없음, 1 접힘, 2 펼침
+    pub twisty: u8,
+    /// 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모)
+    pub note: u8,
+}
+
+/// 뒷줄에서 읽은 하위 폴더 (sakadu_tree_finish가 받아 푼다)
+pub struct SakaduTreeKids(sakadu::side_tree::Kids);
+
+fn twisty_code(t: sakadu::side_tree::Twisty) -> u8 {
+    use sakadu::side_tree::Twisty;
+    match t {
+        Twisty::None => 0,
+        Twisty::Closed => 1,
+        Twisty::Open => 2,
+    }
+}
+
+/// 뿌리 경로 (null이면 이 Mac)
+unsafe fn tree_root(root: *const c_char) -> String {
+    // SAFETY: 부르는 쪽이 null이거나 유효한 문자열을 넘긴다
+    unsafe { str_of(root) }.map_or_else(|| sakadu::side_tree::COMPUTER.to_string(), str::to_string)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_tree_new() -> *mut SakaduTree {
+    Box::into_raw(Box::new(SakaduTree { tree: Default::default(), rows: Vec::new(), _strings: Vec::new() }))
+}
+
+/// # Safety
+/// `t`는 null이거나 sakadu_tree_new가 준 것이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_free(t: *mut SakaduTree) {
+    if !t.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(t) });
+    }
+}
+
+/// 뿌리 root 아래의 path 줄(null이면 뿌리 줄 자신)을 펼치거나 접는다.
+/// 새로 읽어야 하면 true를 돌려주고 읽는 중으로 적는다: 화면이 뒷줄에서 sakadu_tree_read(path)를 부른다 (뿌리 줄 자신이면 그 경로)
+///
+/// # Safety
+/// `t`는 유효한 트리, `root`·`path`는 null이거나 유효한 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_set_open(t: *mut SakaduTree, root: *const c_char, path: *const c_char, open: bool) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 트리와 문자열을 넘긴다
+    let (Some(t), root) = (unsafe { t.as_mut() }, unsafe { tree_root(root) }) else { return false };
+    let path = unsafe { str_of(path) }.map_or_else(|| root.clone(), str::to_string);
+    let read = t.tree.set_open(&sakadu::side_tree::root_key_of(&root), &path, open);
+    if read {
+        t.tree.begin_read(&path);
+    }
+    read
+}
+
+/// 뿌리 줄(이 Mac·늘 보이는 곳)의 접기 표시: 0 없음, 1 접힘, 2 펼침. keep: 지금 보는 폴더 (null이면 없음)
+///
+/// # Safety
+/// `t`는 유효한 트리, 문자열은 null이거나 유효한 것
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_root_twisty(t: *const SakaduTree, root: *const c_char, show_hidden: bool, keep: *const c_char) -> u8 {
+    // SAFETY: 부르는 쪽이 유효한 트리와 문자열을 넘긴다
+    let Some(t) = (unsafe { t.as_ref() }) else { return 0 };
+    let root = unsafe { tree_root(root) };
+    twisty_code(t.tree.root_twisty(&root, show_hidden, unsafe { str_of(keep) }))
+}
+
+/// 보이는 줄을 다시 모은다: 이 Mac 아래(디스크 이름·경로 nd개), 그다음 늘 보이는 곳 np개 아래 차례로. 줄 수를 돌려준다
+///
+/// # Safety
+/// `t`는 유효한 트리, 목록은 null이거나 그 수만큼의 문자열, `keep`은 null이거나 유효한 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_rebuild(
+    t: *mut SakaduTree,
+    disk_names: *const *const c_char,
+    disk_paths: *const *const c_char,
+    nd: usize,
+    places: *const *const c_char,
+    np: usize,
+    show_hidden: bool,
+    keep: *const c_char,
+) -> usize {
+    use sakadu::side_tree::{COMPUTER, TreeRow};
+    // SAFETY: 부르는 쪽이 유효한 트리와 목록을 넘긴다
+    let Some(t) = (unsafe { t.as_mut() }) else { return 0 };
+    let (names, paths, places) = unsafe { (texts(disk_names, nd), texts(disk_paths, nd), texts(places, np)) };
+    let keep = unsafe { str_of(keep) };
+    let drives: Vec<(String, String, i32)> = names.into_iter().zip(paths).enumerate().map(|(i, (n, p))| (n, p, i as i32)).collect();
+    let mut grown: Vec<(i32, TreeRow)> = Vec::new();
+    let mut grow = |root: &str, index: i32| {
+        let mut out = Vec::new();
+        t.tree.grow(root, &drives, show_hidden, keep, &mut out);
+        grown.extend(out.into_iter().map(|r| (index, r)));
+    };
+    grow(COMPUTER, -1);
+    for (i, p) in places.iter().enumerate() {
+        grow(p, i as i32);
+    }
+    let mut strings = Vec::with_capacity(grown.len() * 2);
+    t.rows = grown
+        .into_iter()
+        .map(|(root, r)| {
+            let (path, name) = (c_string(&r.path), c_string(&r.name));
+            let row = SakaduTreeRow {
+                root,
+                path: path.as_ptr(),
+                name: name.as_ptr(),
+                depth: r.depth as u32,
+                icon: r.icon,
+                twisty: twisty_code(r.twisty),
+                note: match r.note {
+                    None => 0,
+                    Some(sakadu::side_tree::READING) => 1,
+                    Some(_) => 2,
+                },
+            };
+            strings.push(path);
+            strings.push(name);
+            row
+        })
+        .collect();
+    t._strings = strings;
+    t.rows.len()
+}
+
+/// 마지막으로 모은 줄 (sakadu_tree_rebuild가 돌려준 수만큼)
+///
+/// # Safety
+/// `t`는 null이거나 유효한 트리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_rows(t: *const SakaduTree) -> *const SakaduTreeRow {
+    // SAFETY: 부르는 쪽이 유효한 트리를 넘긴다
+    unsafe { t.as_ref() }.map_or(ptr::null(), |t| t.rows.as_ptr())
+}
+
+/// 폴더 path의 하위 폴더를 읽는다 (디스크를 읽으니 뒷줄에서 부른다). 트리를 건드리지 않는다
+///
+/// # Safety
+/// `path`는 유효한 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_read(path: *const c_char) -> *mut SakaduTreeKids {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let kids = unsafe { str_of(path) }.map_or(sakadu::side_tree::Kids::Failed, sakadu::side_tree::read_kids);
+    Box::into_raw(Box::new(SakaduTreeKids(kids)))
+}
+
+/// 뒷줄에서 읽은 것을 트리에 넣는다 (kids는 여기서 푼다). 줄은 sakadu_tree_rebuild로 다시 모은다
+///
+/// # Safety
+/// `t`는 유효한 트리, `path`는 유효한 문자열, `kids`는 sakadu_tree_read가 준 것 (한 번만 넘긴다)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_finish(t: *mut SakaduTree, path: *const c_char, kids: *mut SakaduTreeKids) {
+    if kids.is_null() {
+        return;
+    }
+    // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+    let kids = unsafe { Box::from_raw(kids) }.0;
+    if let (Some(t), Some(path)) = (unsafe { t.as_mut() }, unsafe { str_of(path) }) {
+        t.tree.finish_read(path, kids);
+    }
+}
+
+/// 칸이 폴더를 읽었다: 트리가 그 폴더의 하위 폴더를 읽어 두었으면 고친다 (숨김이라 목록에서 뺀 폴더도 함께 본다). 바뀌었으면 true
+///
+/// # Safety
+/// `t`는 유효한 트리, `l`은 null이거나 풀지 않은 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_observe(t: *mut SakaduTree, l: *const SakaduListing) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 트리와 목록을 넘긴다
+    let (Some(t), Some(l)) = (unsafe { t.as_mut() }, unsafe { l.as_ref() }) else { return false };
+    let Some(dir) = l.dir.as_deref() else { return false };
+    let all: Vec<Entry> = l.entries.iter().chain(&l.hidden_dirs).cloned().collect();
+    t.tree.observe(dir, &all)
+}
+
+/// 지금 폴더 dir까지 펼친다 (Windows의 '지금 폴더 따라가기'): 늘 보이는 곳 가운데 dir을 담은 가장 깊은 것 아래에서, 없으면 이 Mac › 디스크 아래에서.
+/// 펼칠 곳이 없으면 null. 있으면 새로 읽어야 할 경로들(줄의 path)을 돌려주고 읽는 중으로 적는다. root_out: 펼친 뿌리 (-1 이 Mac, 아니면 places의 차례)
+///
+/// # Safety
+/// `t`는 유효한 트리, 목록은 null이거나 그 수만큼의 문자열, `dir`은 유효한 문자열, `root_out`은 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_follow(
+    t: *mut SakaduTree,
+    places: *const *const c_char,
+    np: usize,
+    disk_paths: *const *const c_char,
+    nd: usize,
+    dir: *const c_char,
+    root_out: *mut i32,
+) -> *mut SakaduRows {
+    use sakadu::side_tree::{COMPUTER, follow_plan, root_key_of};
+    // SAFETY: 부르는 쪽이 유효한 트리·목록·문자열을 넘긴다
+    let (Some(t), Some(dir)) = (unsafe { t.as_mut() }, unsafe { str_of(dir) }) else { return ptr::null_mut() };
+    let (places, disks) = unsafe { (texts(places, np), texts(disk_paths, nd)) };
+    let Some((root, steps)) = follow_plan(&places, Some(&disks), dir) else { return ptr::null_mut() };
+    if !root_out.is_null() {
+        let index = if root == COMPUTER { -1 } else { places.iter().position(|p| *p == root).map_or(-1, |i| i as i32) };
+        // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다
+        unsafe { *root_out = index };
+    }
+    let mut b = RowsBuilder::default();
+    for p in t.tree.open_along(&root_key_of(&root), &steps) {
+        b.push(0, false, true, "", &p);
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// 자리 계산은 공용 코드(Windows) 그대로 나온다: 칸 배치·틈, 칸 안 짜임, 탭 칩, 작업 막대
+
+    /// 사이드바 폴더 트리: 늘 보이는 곳 펼치기·읽기, 지금 폴더 따라가기, 칸이 읽은 목록으로 고치기(숨긴 폴더도), 이 Mac › 디스크
+    #[test]
+    fn folder_tree_reads_follows_and_observes() {
+        let root = std::env::temp_dir().join(format!("sakadu-bridge-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join(".h")).unwrap();
+        let path = root.to_string_lossy().into_owned();
+        let place = c_string(&path);
+        let places = [place.as_ptr()];
+        let rows = |t: *mut SakaduTree, hidden: bool| -> Vec<(i32, String, u32, u8, u8)> {
+            unsafe {
+                let n = sakadu_tree_rebuild(t, ptr::null(), ptr::null(), 0, places.as_ptr(), 1, hidden, ptr::null());
+                std::slice::from_raw_parts(sakadu_tree_rows(t), n).iter().map(|r| (r.root, CStr::from_ptr(r.name).to_string_lossy().into_owned(), r.depth, r.twisty, r.note)).collect()
+            }
+        };
+        unsafe {
+            let t = sakadu_tree_new();
+            assert_eq!(sakadu_tree_root_twisty(t, place.as_ptr(), false, ptr::null()), 1, "모르면 펼칠 수 있다고 본다");
+            assert!(sakadu_tree_set_open(t, place.as_ptr(), ptr::null(), true));
+            assert_eq!(rows(t, false), [(0, String::new(), 1, 0, 1)], "읽는 중");
+            sakadu_tree_finish(t, place.as_ptr(), sakadu_tree_read(place.as_ptr()));
+            assert_eq!(rows(t, false), [(0, "a".to_string(), 1, 1, 0)], "숨긴 .h는 빼고");
+            assert_eq!(sakadu_tree_root_twisty(t, place.as_ptr(), false, ptr::null()), 2);
+
+            // 지금 폴더 a/b를 따라간다: a를 펼치고 읽는다
+            let dir = c_string(&format!("{path}/a/b"));
+            let mut at = 9;
+            let r = sakadu_tree_follow(t, places.as_ptr(), 1, ptr::null(), 0, dir.as_ptr(), &mut at);
+            assert!(!r.is_null());
+            let read: Vec<String> = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r)).iter().map(|x| CStr::from_ptr(x.path).to_string_lossy().into_owned()).collect();
+            sakadu_rows_free(r);
+            assert_eq!((at, read.clone()), (0, vec![format!("{path}/a")]));
+            let a = c_string(&read[0]);
+            sakadu_tree_finish(t, a.as_ptr(), sakadu_tree_read(a.as_ptr()));
+            assert_eq!(rows(t, false), [(0, "a".to_string(), 1, 2, 0), (0, "b".to_string(), 2, 0, 0)]);
+            let outside = c_string("/nowhere/at/all");
+            assert!(sakadu_tree_follow(t, places.as_ptr(), 1, ptr::null(), 0, outside.as_ptr(), &mut at).is_null(), "디스크를 모르면 따라갈 곳이 없다");
+
+            // 칸이 이 폴더를 읽었다 (숨김을 보지 않는 목록): 새 폴더 c가 생기고, 숨긴 .h는 그대로 남는다
+            std::fs::create_dir(root.join("c")).unwrap();
+            let l = SakaduListing::new(&path, sakadu::listing::list_dir(&path).unwrap(), false);
+            assert!(sakadu_tree_observe(t, &l));
+            assert!(!sakadu_tree_observe(t, &l), "같으면 바뀐 것이 없다 (숨겨 뺀 폴더도 친다)");
+            assert_eq!(rows(t, true).iter().filter(|r| r.2 == 1).map(|r| r.1.as_str()).collect::<Vec<_>>(), [".h", "a", "c"]);
+
+            // 이 Mac: 넘긴 디스크가 그 아래 줄이 된다 (아이콘은 디스크 차례)
+            assert!(!sakadu_tree_set_open(t, ptr::null(), ptr::null(), true), "이 Mac 자신은 읽을 것이 없다");
+            let (names, disks) = ([c"Macintosh HD".as_ptr()], [c"/".as_ptr()]);
+            let n = sakadu_tree_rebuild(t, names.as_ptr(), disks.as_ptr(), 1, places.as_ptr(), 1, false, ptr::null());
+            let first = &*sakadu_tree_rows(t);
+            assert_eq!((n, first.root, first.icon, first.depth, first.twisty), (4, -1, 0, 1, 1));
+            assert_eq!(CStr::from_ptr(first.name).to_str(), Ok("Macintosh HD"));
+            assert_eq!(sakadu_tree_root_twisty(t, ptr::null(), false, ptr::null()), 2);
+            sakadu_tree_free(t);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     #[test]
     fn layout_values_come_from_the_shared_code() {
         use sakadu::ui;

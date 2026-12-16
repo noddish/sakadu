@@ -421,6 +421,30 @@ void sakadu_outcome_free(SakaduOutcome *o);
 size_t sakadu_stem_units(const char *name, bool is_dir);  // 이름을 고칠 때 미리 골라 둘 앞부분 (UTF-16 단위)
 void sakadu_jobs_testing(void);  // 시험 모드: 가짜 휴지통, 임시 폴더 밖은 멈춤 (--selftest만)
 
+// ── 사이드바 폴더 트리 (공용 sakadu::side_tree. Windows와 같은 규칙) ──
+// 뿌리는 경로로 넘긴다: NULL이면 '이 Mac', 아니면 늘 보이는 곳의 경로. 펼침과 읽은 것은 앱이 켜 있는 동안만 둔다
+typedef struct SakaduTree SakaduTree;
+typedef struct SakaduTreeKids SakaduTreeKids;
+typedef struct {
+    int32_t root;  // -1 이 Mac, 아니면 sakadu_tree_rebuild에 넘긴 늘 보이는 곳의 차례
+    const char *path;
+    const char *name;
+    uint32_t depth;  // 뿌리 바로 아래가 1
+    int32_t icon;  // 이 Mac 아래 디스크 줄이면 넘긴 디스크의 차례, 아니면 -1
+    uint8_t twisty;  // 0 하위 폴더 없음, 1 접힘, 2 펼침
+    uint8_t note;  // 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모)
+} SakaduTreeRow;
+SakaduTree *sakadu_tree_new(void);
+void sakadu_tree_free(SakaduTree *t);
+bool sakadu_tree_set_open(SakaduTree *t, const char *root, const char *path, bool open);  // path NULL은 뿌리 줄 자신. true면 뒷줄에서 읽는다
+uint8_t sakadu_tree_root_twisty(const SakaduTree *t, const char *root, bool show_hidden, const char *keep);
+size_t sakadu_tree_rebuild(SakaduTree *t, const char *const *disk_names, const char *const *disk_paths, size_t nd, const char *const *places, size_t np, bool show_hidden, const char *keep);
+const SakaduTreeRow *sakadu_tree_rows(const SakaduTree *t);  // 다음 rebuild까지 유효하다
+SakaduTreeKids *sakadu_tree_read(const char *path);  // 디스크를 읽는다: 뒷줄에서
+void sakadu_tree_finish(SakaduTree *t, const char *path, SakaduTreeKids *kids);  // kids를 받아 푼다
+bool sakadu_tree_observe(SakaduTree *t, const SakaduListing *l);  // 칸이 읽은 목록으로 고친다. 바뀌었으면 true
+SakaduRows *sakadu_tree_follow(SakaduTree *t, const char *const *places, size_t np, const char *const *disk_paths, size_t nd, const char *dir, int32_t *root_out);  // 지금 폴더까지 펼친다. 읽을 경로들 (없으면 NULL)
+
 #ifdef __cplusplus
 }
 #endif
