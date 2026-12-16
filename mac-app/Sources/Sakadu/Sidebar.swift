@@ -220,7 +220,7 @@ final class SidebarViewController: NSViewController {
     /// 고른 줄에서 누른 키: ⌘⌫는 그 줄을 치우고(고정 풀기, 즐겨찾기에서 빼기, 그룹 지우기), F2는 이름을 고친다.
     /// 우클릭 메뉴의 같은 줄을 부른다 (규칙이 한 곳에 있게). 그 줄에 그런 메뉴가 없으면 false
     func rowKey(_ key: SidebarOutline.RowKey) -> Bool {
-        let titles = key == .remove ? ["고정 풀기", "즐겨찾기에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
+        let titles = key == .remove ? ["고정 풀기", "Global에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
         guard outline.selectedRow >= 0, let item = contextMenu(row: outline.selectedRow)?.items.first(where: { titles.contains($0.title) }),
               let action = item.action else { return false }
         return NSApp.sendAction(action, to: item.target, from: item)
@@ -518,7 +518,7 @@ final class SidebarViewController: NSViewController {
         if box.section.key == "pinned" {
             menu.addItem(.separator())
             _ = add("이름 바꾸기…", #selector(menuRenamePin(_:)))
-            _ = add("즐겨찾기로 옮기기", #selector(menuPinToFavorites(_:)))
+            _ = add("Global에 두기", #selector(menuPinToFavorites(_:)))
             _ = add("고정 풀기", #selector(menuUnpin(_:)))
         }
         if box.section.key == "favs" {
@@ -535,7 +535,7 @@ final class SidebarViewController: NSViewController {
                 parent.submenu = sub
                 menu.addItem(parent)
             }
-            _ = add("즐겨찾기에서 빼기", #selector(menuRemoveFavorite(_:)))
+            _ = add("Global에서 빼기", #selector(menuRemoveFavorite(_:)))
         }
         if row.ejectable {
             menu.addItem(.separator())
@@ -623,7 +623,7 @@ final class SidebarViewController: NSViewController {
         f.usesSingleLineMode = true
         f.lineBreakMode = .byTruncatingTail
         f.delegate = self
-        f.setAccessibilityLabel(box.section.key == "pinned" ? "고정한 곳 이름" : row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
+        f.setAccessibilityLabel(box.section.key == "pinned" ? "Pinned 이름" : row.groupHead == nil ? "Global 이름" : "그룹 이름")
         let line = outline.rect(ofRow: r)
         let x = SidebarRowView.labelX(row)
         f.frame = NSRect(x: x - 2, y: line.midY - 11, width: max(40, line.width - x - Tok.spM + 2), height: 22)
@@ -1011,7 +1011,7 @@ final class SidebarViewController: NSViewController {
         f.usesSingleLineMode = true
         f.lineBreakMode = .byTruncatingTail
         f.delegate = self
-        f.setAccessibilityLabel("작업 공간 이름")
+        f.setAccessibilityLabel("Workspace 이름")
         f.frame = switcher.convert(switcher.nameRect, to: view).insetBy(dx: -2, dy: -2)
         view.addSubview(f)
         nameField = f
@@ -1075,9 +1075,9 @@ extension SidebarViewController: NSTextFieldDelegate {
 /// 작업 공간 만들기·이름 바꾸기·지우기 메뉴 항목 (사이드바의 작업 공간 메뉴와 메뉴 막대가 같이 쓴다. 메인 창이 받는다)
 enum WorkspaceCommands {
     static var items: [(String, Selector)] {
-        [("새 작업 공간", #selector(MainWindowController.newWorkspace(_:))),
+        [("새 Workspace 만들기 (지금 화면으로)", #selector(MainWindowController.newWorkspace(_:))),
          ("이름 바꾸기…", #selector(MainWindowController.renameWorkspace(_:))),
-         ("작업 공간 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
+         ("이 Workspace 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
     }
 }
 
@@ -1452,7 +1452,7 @@ final class SidebarRowBackground: NSTableRowView {
 
 /// 작업 공간 메뉴 단추 (시안 .ws-switch): 색 타일 20 + 이름(15pt 굵게) + 아래 꺾쇠. 높이 32, 둥글기 10
 final class WorkspaceSwitch: NSControl {
-    var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
+    var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("Workspace: \(name)") } }
     var color: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 고른 아이콘의 경로 (없으면 기본 그림)
     var icon: String? { didSet { needsDisplay = true } }
@@ -1541,7 +1541,7 @@ final class WorkspaceSwitch: NSControl {
 
     override func mouseEntered(with event: NSEvent) {
         hovering = true
-        Tip.shared.schedule(for: self, name: "작업 공간 바꾸기", key: "⌃1~9")
+        Tip.shared.schedule(for: self, name: "Workspace 바꾸기", key: "⌃1~9")
     }
 
     override func mouseExited(with event: NSEvent) {

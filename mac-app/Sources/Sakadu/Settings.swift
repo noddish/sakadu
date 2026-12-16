@@ -368,8 +368,8 @@ extension SettingsView {
             Toggle("폴더를 새 탭에서 열기", isOn: $model.sideNewTab)
             Toggle("열려 있는 폴더는 그 탭으로", isOn: $model.sideReuseTab)
             Picker("위에 둘 구역", selection: $model.sideCommonFirst) {
-                Text("고정한 곳").tag(false)
-                Text("즐겨찾기와 위치").tag(true)
+                Text("Pinned 먼저").tag(false)
+                Text("Global 먼저").tag(true)
             }
         } header: {
             Text("사이드바")
@@ -429,7 +429,7 @@ extension SettingsView {
                     if i == model.currentSpace {
                         Image(systemName: "checkmark")
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("지금 작업 공간")
+                            .accessibilityLabel("지금 Workspace")
                     }
                 }
                 .contextMenu {
@@ -441,7 +441,7 @@ extension SettingsView {
             }
             .onMove { model.dropSpaces($0, before: $1) }
         } header: {
-            Text("작업 공간")
+            Text("Workspace")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("줄을 끌어 순서를 바꿔요. ⌃1부터 ⌃9까지가 이 순서를 따라요.")

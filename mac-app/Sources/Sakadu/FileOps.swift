@@ -824,7 +824,7 @@ extension PaneViewController {
             let item = NSMenuItem(title: main.pinTitle, action: #selector(MainWindowController.togglePin(_:)), keyEquivalent: "")
             item.target = main
             menu.addItem(item)
-            let fav = NSMenuItem(title: "즐겨찾기에 추가", action: #selector(MainWindowController.addFavorite(_:)), keyEquivalent: "")
+            let fav = NSMenuItem(title: "Global에 추가", action: #selector(MainWindowController.addFavorite(_:)), keyEquivalent: "")
             fav.target = main
             menu.addItem(fav)
         }

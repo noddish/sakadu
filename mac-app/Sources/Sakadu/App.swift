@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
         // ⌃⌘P: Windows의 Ctrl+P 자리. ⌘P는 맥 관례로 프린트라 비워 두고, 사이드바 고정(⌃⌘T)과 같은 ⌃⌘ 묶음에 둔다
         add(file, "맨 위에 고정", #selector(MainWindowController.toggleTop(_:)), "p", [.control, .command])
-        add(file, "즐겨찾기에 추가", #selector(MainWindowController.addFavorite(_:)), "", [])
+        add(file, "Global에 추가", #selector(MainWindowController.addFavorite(_:)), "", [])
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
         add(file, "탭 닫기", #selector(MainWindowController.closeTabOrWindow(_:)), "w")
@@ -162,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(go, "응용 프로그램", #selector(MainWindowController.goPlace(_:)), "a", [.command, .shift], tag: 3)
         add(go, "문서", #selector(MainWindowController.goPlace(_:)), "o", [.command, .shift], tag: 4)
 
-        workspaceMenu = submenu(bar, "작업 공간")
+        workspaceMenu = submenu(bar, "Workspace")
         fillWorkspaceMenu(workspaces)
 
         let window = submenu(bar, "윈도우")
@@ -453,7 +453,7 @@ enum SelfTest {
                       && Fmt.displayPath("/Applications") == Fmt.displayName("/") + " › " + Fmt.displayName("/Applications"))
             let gaps = w.sidebar.debugRowGaps
             check("사이드바: 구역 사이에 시안에 없는 틈이 없음", gaps.contains { $0.header } && gaps.allSatisfy { $0.gap == 0 })
-            check("사이드바: 작업 공간 메뉴가 신호등 바로 아래", abs(w.sidebar.debugSwitcherTop - 48) < 1)
+            check("사이드바: Workspace 메뉴가 신호등 바로 아래", abs(w.sidebar.debugSwitcherTop - 48) < 1)
 
             p.go("/Applications")
             await wait()
@@ -553,7 +553,7 @@ enum SelfTest {
             check("사이드바: 이 Mac의 접기 표시를 누르면 펼쳐져 디스크가 한 단 들여 보임", w.sidebar.computerOpen && w.sidebar.debugRow(path: "/") != nil
                       && w.sidebar.debugMenuTitles(path: computer) == ["열기", "새 탭에서 열기", "접기"])
             check("우클릭: 사이드바 줄은 열기·새 탭에서 열기 (즐겨찾기 줄은 빼기도), 시동 디스크에 꺼내기 없음",
-                  sideMenu == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "즐겨찾기에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
+                  sideMenu == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "Global에서 빼기"] && w.sidebar.debugMenuTitles(path: "/") == ["열기", "새 탭에서 열기"])
             check("사이드바: 디스크의 남은 자리를 글로", w.sidebar.debugDiskDetails.contains { $0.contains(" 중 ") && $0.hasSuffix(" 남음") })
             w.sidebar.setComputerOpen(false)
             check("사이드바: 이 Mac을 다시 접으면 디스크 줄이 빠짐", w.sidebar.debugRow(path: "/") == nil)
@@ -638,7 +638,7 @@ enum SelfTest {
             let today = Fmt.date(Date()), yesterday = Fmt.date(Date().addingTimeInterval(-86400))
             check("오늘·어제에 시각을 붙임", (today.hasPrefix("오늘 오전 ") || today.hasPrefix("오늘 오후 ")) && yesterday.hasPrefix("어제 오") && today.contains(":"))
             check("사이드바: 구역 이름이 없고, 고정한 것이 없으면 안내 두 줄 (단축키는 약속하지 않음)",
-                  !w.sidebar.debugTitles.contains { $0.contains("⌃⌘T") || ["즐겨찾기", "위치", "고정한 곳"].contains($0) }
+                  !w.sidebar.debugTitles.contains { $0.contains("⌃⌘T") || ["즐겨찾기", "위치", "고정한 곳", "Pinned", "Global"].contains($0) }
                       && w.sidebar.debugTitles.contains(SidebarViewController.pinHint.title))
             await sidebarLayoutChecks(w, check: check)
 
@@ -883,7 +883,7 @@ extension SelfTest {
         await wait(0.3)
         w.switchWorkspace(home)
         await wait(0.3)
-        check("작업 공간을 다녀와도 탭이 남음", w.panes.active.tabs.map(\.path) == before && w.panes.active.tab.path == "/Applications")
+        check("Workspace를 다녀와도 탭이 남음", w.panes.active.tabs.map(\.path) == before && w.panes.active.tab.path == "/Applications")
         w.panes.active.closeTab()
         if added { w.debugRemoveLastWorkspace() }
     }
@@ -904,7 +904,7 @@ extension SelfTest {
         check("새 그룹: 만들면 맨 끝에 생기고 이름을 바로 고칠 수 있음", side.debugPick("새 그룹", in: side.debugMenu(title: nil)) && side.debugFavorites.last == "#새 그룹" && side.isRenamingRow)
         side.debugCommitRowRename(" 업무 ")
         check("새 그룹: 고친 이름이 사이드바와 파일에 남음", !side.isRenamingRow && side.debugFavorites.last == "#업무" && fileText().contains("group\t업무\topen"))
-        check("그룹으로 옮기기: 즐겨찾기 줄의 우클릭 메뉴", side.debugMenu(title: usr)?.items.map(\.title) == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "그룹으로 옮기기", "즐겨찾기에서 빼기"]
+        check("그룹으로 옮기기: 즐겨찾기 줄의 우클릭 메뉴", side.debugMenu(title: usr)?.items.map(\.title) == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "그룹으로 옮기기", "Global에서 빼기"]
                   && side.debugMenu(title: usr)?.items[4].submenu?.items.map(\.title) == ["그룹 없음", "", "업무"])
         check("그룹으로 옮기기: 그 그룹의 끝으로 들어가고 들여 써 보임", side.debugPick("그룹으로 옮기기/업무", in: side.debugMenu(title: usr)) && side.debugFavorites == start + [lib, sys, "#업무", "·" + usr])
         check("그룹으로 옮기기: 지금 있는 그룹에 표시", side.debugMenu(title: usr)?.items[4].submenu?.items.first { $0.title == "업무" }?.state == .on)
@@ -988,14 +988,14 @@ extension SelfTest {
 
     /// 설정 창의 작업 공간: 색 고르기와 순서 바꾸기 (임시 설정 폴더의 작업 공간으로 본다). 끝나면 만든 공간을 지운다
     static func spaceSettingsChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
-        guard let app = NSApp.delegate as? AppDelegate else { return check("설정의 작업 공간: 준비", false) }
+        guard let app = NSApp.delegate as? AppDelegate else { return check("설정의 Workspace: 준비", false) }
         let config = configFolder
         func fileText() -> String { (try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "" }
         func names() -> [String] { w.workspaceNames.map(\.0) }
         w.newWorkspace(nil)
         await wait(0.3)
         w.sidebar.debugCommitRename("정산")
-        check("설정의 작업 공간: 준비 (기본, 정산)", names() == ["기본", "정산"] && w.currentWorkspaceIndex == 1)
+        check("설정의 Workspace: 준비 (기본, 정산)", names() == ["기본", "정산"] && w.currentWorkspaceIndex == 1)
         // 기본 아이콘: 공용 코드의 목록 그대로이고, 하나하나에 맥의 그림(또는 글자)이 있다
         let builtins = WorkspaceStore.builtinIcons
         check("기본 아이콘: 공용 코드의 마흔 개, 세 묶음 (기간·업무·일상)", builtins.count == 40 && builtins.first == BuiltinIcon(id: "day", name: "일간", groupStart: false)
@@ -1006,7 +1006,7 @@ extension SelfTest {
         check("기본 아이콘: 그림이 서로 다르고 고르지 않았을 때의 그림과도 다름", Set(arts).count == arts.count && !arts.contains(BuiltinArt.plain))
         func tilePNG(_ builtin: String?) -> Data { WorkspaceSwitch.tile(color: .systemBlue, side: 20, builtin: builtin).tiffRepresentation ?? Data() }
         check("기본 아이콘: 고르면 판의 그림이 바뀜 (모르는 이름은 고르지 않은 그림)", tilePNG("team") != tilePNG(nil) && tilePNG("day") != tilePNG(nil) && tilePNG("team") != tilePNG("day") && tilePNG("nope") == tilePNG(nil))
-        check("설정의 작업 공간: 고를 색은 공용 코드의 여섯에 '강조 색'", WorkspaceDesk.colors.map(\.key) == ["", "blue", "purple", "orange", "green", "pink", "teal"])
+        check("설정의 Workspace: 고를 색은 공용 코드의 여섯에 '강조 색'", WorkspaceDesk.colors.map(\.key) == ["", "blue", "purple", "orange", "green", "pink", "teal"])
         // 그림 고르는 창은 띄우지 않고 고른 것처럼 돌려준다
         var picked: String?
         var desk = w.workspaceDesk
@@ -1015,7 +1015,7 @@ extension SelfTest {
                                   places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
                                   onPlaces: {}, spaces: desk)
         app.settings.show { model }
-        check("설정의 작업 공간: 목록과 지금 공간을 보임", model.spaces.map(\.name) == names() && model.currentSpace == 1)
+        check("설정의 Workspace: 목록과 지금 공간을 보임", model.spaces.map(\.name) == names() && model.currentSpace == 1)
         let colorBefore = w.workspaceNames[1].1
         let color0 = w.workspaceNames[0].1
         model.setColor(1, colorBefore == "green" ? "pink" : "green")
@@ -1031,8 +1031,8 @@ extension SelfTest {
             }
             return same
         }
-        check("지금 칸 테두리 색: 지금 작업 공간의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), Pal.workspace("")))
-        check("강조 색: 지금 작업 공간의 색 (선택·지금 탭이 이 색을 쓴다)", sameColor(Pal.accent, Pal.workspace(color)) && Pal.accentKey == color)
+        check("지금 칸 테두리 색: 지금 Workspace의 색", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color)) } && !sameColor(Pal.workspace(color), Pal.workspace("")))
+        check("강조 색: 지금 Workspace의 색 (선택·지금 탭이 이 색을 쓴다)", sameColor(Pal.accent, Pal.workspace(color)) && Pal.accentKey == color)
         model.setColor(1, "")
         check("색 고르기: '강조 색'은 색을 비움", w.workspaceNames[1].1.isEmpty)
         check("지금 칸 테두리 색: 색을 비운 공간은 설정의 강조 색 (기본 파랑)",
@@ -1040,7 +1040,7 @@ extension SelfTest {
         model.setColor(1, color)
         model.setColor(0, color == "green" ? "pink" : "green")
         w.switchWorkspace(0)
-        check("지금 칸 테두리 색: 작업 공간을 바꾸면 그 공간의 색 (새로 짠 칸에도)", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color == "green" ? "pink" : "green")) })
+        check("지금 칸 테두리 색: Workspace를 바꾸면 그 공간의 색 (새로 짠 칸에도)", w.panes.panes.allSatisfy { sameColor($0.debugMarkColor, Pal.workspace(color == "green" ? "pink" : "green")) })
         w.switchWorkspace(1)
         model.setColor(0, color0)
 
@@ -1105,13 +1105,13 @@ extension SelfTest {
         // 창 쪽에서 바꾼 것도 설정 창에 따라온다
         w.renameWorkspace(nil)
         w.sidebar.debugCommitRename("월말")
-        check("설정의 작업 공간: 창에서 고친 이름이 따라옴", model.spaces.map(\.name) == ["기본", "월말"])
+        check("설정의 Workspace: 창에서 고친 이름이 따라옴", model.spaces.map(\.name) == ["기본", "월말"])
         let ask = w.confirmDelete
         w.confirmDelete = { _ in true }
         w.deleteWorkspace(nil)
         w.confirmDelete = ask
         await wait(0.3)
-        check("설정의 작업 공간: 지우면 목록에서도 빠짐", model.spaces.map(\.name) == ["기본"] && names() == ["기본"])
+        check("설정의 Workspace: 지우면 목록에서도 빠짐", model.spaces.map(\.name) == ["기본"] && names() == ["기본"])
         app.settings.close()
         app.settings.forget()
     }
@@ -1179,7 +1179,7 @@ extension SelfTest {
         let back = w.panes.debugSplitRatios
         w.switchWorkspace(w.store.count - 1)
         await wait(0.4)
-        check("나눔 자리: 작업 공간마다 따로 기억함", near(back, [0.7, 0.4]) && near(w.panes.debugSplitRatios, [0.7, 0.6]))
+        check("나눔 자리: Workspace마다 따로 기억함", near(back, [0.7, 0.4]) && near(w.panes.debugSplitRatios, [0.7, 0.6]))
         let ask = w.confirmDelete
         w.confirmDelete = { _ in true }
         w.deleteWorkspace(nil)
@@ -1231,7 +1231,7 @@ extension SelfTest {
         await wait(0.5)
         check("저장: 화면이 바뀌면 잠깐 모아서 저장함", w.debugSavePending)
         w.saveNow()
-        check("저장: 작업 공간 파일과 세션 파일이 생김", !w.debugSavePending && FileManager.default.fileExists(atPath: config + "/workspaces.txt") && FileManager.default.fileExists(atPath: config + "/session.txt"))
+        check("저장: Workspace 파일과 세션 파일이 생김", !w.debugSavePending && FileManager.default.fileExists(atPath: config + "/workspaces.txt") && FileManager.default.fileExists(atPath: config + "/session.txt"))
         let saved = w.panes.screen
         check("저장: 두 칸, 칸마다 탭·정렬·보기", saved.layout == .twoH && saved.showHidden && saved.panes.count >= 2
                   && saved.panes[0].tabs == ["/Applications", home] && saved.panes[0].active == 1 && saved.panes[0].stop == .iconL
@@ -1242,7 +1242,7 @@ extension SelfTest {
         await wait(0.6)
         check("복원: 다시 켜면 칸 나누기·탭·정렬·보기·숨김 항목 보기가 그대로", again.panes.screen == saved)
         check("복원: 지금 칸과 지금 탭도 그대로", again.panes.activeIndex == w.panes.activeIndex && again.panes.active.tab.path == w.panes.active.tab.path)
-        check("복원: 작업 공간 이름은 '기본'", again.workspaceNames.map(\.0) == w.workspaceNames.map(\.0) && w.workspaceNames.first?.0 == "기본")
+        check("복원: Workspace 이름은 '기본'", again.workspaceNames.map(\.0) == w.workspaceNames.map(\.0) && w.workspaceNames.first?.0 == "기본")
         check("복원: 돌아온 칸이 폴더를 읽음", (again.panes.panes[1].tab.listing?.count ?? 0) > 0 && again.panes.panes[1].showHidden)
         again.window?.close()
 
@@ -1272,25 +1272,25 @@ extension SelfTest {
         let work = w.panes.screen
         w.switchWorkspace(other)
         await wait(0.4)
-        check("작업 공간: 바꾸면 그 공간의 화면(한 칸)이 열림", w.currentWorkspaceIndex == other && w.panes.layout == .one && w.panes.panes.allSatisfy { $0.tab.path != "/System" })
-        check("작업 공간: 숨김 항목 보기는 공간과 상관없이 그대로", w.showHidden && w.panes.active.showHidden)
-        check("작업 공간: 바꾸면 바로 저장함", !w.debugSavePending && ((try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "").components(separatedBy: "workspace=").count == 3)
+        check("Workspace: 바꾸면 그 공간의 화면(한 칸)이 열림", w.currentWorkspaceIndex == other && w.panes.layout == .one && w.panes.panes.allSatisfy { $0.tab.path != "/System" })
+        check("Workspace: 숨김 항목 보기는 공간과 상관없이 그대로", w.showHidden && w.panes.active.showHidden)
+        check("Workspace: 바꾸면 바로 저장함", !w.debugSavePending && ((try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "").components(separatedBy: "workspace=").count == 3)
         w.panes.active.go("/Library")
         w.panes.active.setStop(.compact)
         await wait(0.3)
         let play = w.panes.screen
         w.switchWorkspace(base)
         await wait(0.4)
-        check("작업 공간: 돌아오면 떠날 때의 화면(두 칸, 칸마다 탭)", w.panes.screen == work)
-        check("작업 공간: 사이드바의 작업 공간 이름이 따라감", w.sidebar.debugWorkspaceName == w.workspaceNames[base].0)
+        check("Workspace: 돌아오면 떠날 때의 화면(두 칸, 칸마다 탭)", w.panes.screen == work)
+        check("Workspace: 사이드바의 Workspace 이름이 따라감", w.sidebar.debugWorkspaceName == w.workspaceNames[base].0)
 
         // 다시 켠 것처럼: 지금 공간의 화면으로 열리고, 다른 공간의 화면도 파일에 남아 있다
         let reopened = MainWindowController(persists: false)
         await wait(0.5)
-        check("작업 공간: 다시 켜면 마지막으로 있던 공간과 그 화면", reopened.currentWorkspaceIndex == base && reopened.panes.screen == work)
+        check("Workspace: 다시 켜면 마지막으로 있던 공간과 그 화면", reopened.currentWorkspaceIndex == base && reopened.panes.screen == work)
         reopened.switchWorkspace(other)
         await wait(0.4)
-        check("작업 공간: 다시 켠 뒤에도 다른 공간의 화면이 남아 있음", reopened.panes.screen == play)
+        check("Workspace: 다시 켠 뒤에도 다른 공간의 화면이 남아 있음", reopened.panes.screen == play)
         reopened.window?.close()
 
         w.panes.setShowHidden(false)
@@ -1300,18 +1300,18 @@ extension SelfTest {
 
         // 작업 공간 만들기·이름 바꾸기·지우기
         func fileText() -> String { (try? String(contentsOfFile: config + "/workspaces.txt", encoding: .utf8)) ?? "" }
-        func barTitles() -> [String] { NSApp.mainMenu?.items.first { $0.title == "작업 공간" }?.submenu?.items.map(\.title) ?? [] }
-        let commands = ["새 작업 공간", "이름 바꾸기…", "작업 공간 지우기…"]
-        check("작업 공간 메뉴: 공간들 아래에 만들기·이름 바꾸기·지우기 (사이드바와 메뉴 막대)",
+        func barTitles() -> [String] { NSApp.mainMenu?.items.first { $0.title == "Workspace" }?.submenu?.items.map(\.title) ?? [] }
+        let commands = ["새 Workspace 만들기 (지금 화면으로)", "이름 바꾸기…", "이 Workspace 지우기…"]
+        check("Workspace 메뉴: 공간들 아래에 만들기·이름 바꾸기·지우기 (사이드바와 메뉴 막대)",
               w.sidebar.workspaceMenu().items.map(\.title) == ["기본", ""] + commands && barTitles() == ["기본", "", "고정하기", ""] + commands)
         let remove = NSMenuItem(title: "", action: #selector(MainWindowController.deleteWorkspace(_:)), keyEquivalent: "")
-        check("작업 공간: 하나뿐이면 지우기는 꺼짐", !w.validateMenuItem(remove))
+        check("Workspace: 하나뿐이면 지우기는 꺼짐", !w.validateMenuItem(remove))
         let here = w.panes.screen
         let folder = w.panes.active.tab.title
         w.newWorkspace(nil)
         await wait(0.3)
-        check("새 작업 공간: 지금 화면 그대로 새 공간으로 옮김 (이름은 지금 폴더)", w.workspaceNames.map(\.0) == ["기본", folder] && w.currentWorkspaceIndex == 1 && w.panes.screen == here)
-        check("새 작업 공간: 이름 자리에서 바로 고칠 수 있음", w.sidebar.isRenamingWorkspace)
+        check("새 Workspace: 지금 화면 그대로 새 공간으로 옮김 (이름은 지금 폴더)", w.workspaceNames.map(\.0) == ["기본", folder] && w.currentWorkspaceIndex == 1 && w.panes.screen == here)
+        check("새 Workspace: 이름 자리에서 바로 고칠 수 있음", w.sidebar.isRenamingWorkspace)
         w.sidebar.debugCommitRename("  월말 정산 ")
         check("이름 바꾸기: 고친 이름이 사이드바·메뉴 막대·파일에 남음", !w.sidebar.isRenamingWorkspace && w.sidebar.debugWorkspaceName == "월말 정산"
                   && barTitles() == ["기본", "월말 정산", "", "고정하기", ""] + commands && fileText().contains("workspace=월말 정산"))
@@ -1325,7 +1325,7 @@ extension SelfTest {
         check("이름 바꾸기: 빈 이름과 Esc는 그대로 둠", w.workspaceNames.map(\.0) == ["기본", "기본 2"] && !w.sidebar.isRenamingWorkspace)
         w.panes.active.go("/Library")
         await wait(0.3)
-        check("작업 공간: 둘이면 지우기가 켜짐", w.validateMenuItem(remove))
+        check("Workspace: 둘이면 지우기가 켜짐", w.validateMenuItem(remove))
         var asked: [String] = []
         let ask = w.confirmDelete
         w.confirmDelete = { asked.append($0); return false }
@@ -1343,7 +1343,7 @@ extension SelfTest {
         pane.go("/Library")
         await wait(0.4)
         pane.select(rows: [])
-        let pin = NSApp.mainMenu?.items.first { $0.title == "작업 공간" }?.submenu?.items.first { $0.action == #selector(MainWindowController.togglePin(_:)) }
+        let pin = NSApp.mainMenu?.items.first { $0.title == "Workspace" }?.submenu?.items.first { $0.action == #selector(MainWindowController.togglePin(_:)) }
         check("고정하기: 메뉴 막대에 ⌃⌘T", pin?.keyEquivalent == "t" && pin?.keyEquivalentModifierMask == [.control, .command])
         check("고정하기: 고정한 것이 없으면 안내 줄", Array(w.sidebar.debugTitles.prefix(2)) == ["#pinned", SidebarViewController.pinHint.title])
         w.togglePin(nil)
@@ -1359,7 +1359,7 @@ extension SelfTest {
         let reopenedPins = MainWindowController(persists: false)
         check("고정하기: 다시 켜도 남음", Array(reopenedPins.sidebar.debugTitles.prefix(4)) == Array(w.sidebar.debugTitles.prefix(4)))
         reopenedPins.window?.close()
-        check("고정 풀기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/Library") == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "즐겨찾기로 옮기기", "고정 풀기"])
+        check("고정 풀기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/Library") == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "Global에 두기", "고정 풀기"])
         // 고정한 줄: 이름 붙이기, 끌어 순서 바꾸기, 즐겨찾기로 옮기기
         let pinTitles = { Array(w.sidebar.debugTitles.dropFirst().prefix(3)) }
         let start = pinTitles()
@@ -1383,7 +1383,7 @@ extension SelfTest {
         w.sidebar.debugCommitRowRename("옮길 것")
         w.editPin(.toFavorites(picked[1]))
         check("고정한 줄: 즐겨찾기로 옮기면 고정에서 빠지고 즐겨찾기에 그 이름으로 들어감", !fileText().contains(picked[1]) && favFile().contains("옮길 것\t" + picked[1])
-              && w.sidebar.debugTitles.contains("옮길 것") && pane.toast.text == "‘옮길 것’ 즐겨찾기로 옮겼어요")
+              && w.sidebar.debugTitles.contains("옮길 것") && pane.toast.text == "‘옮길 것’ Global에 두었어요")
         // 뒤의 시험이 처음 모습을 보게 되돌린다: 즐겨찾기에서 빼고 다시 고정한다
         w.removeFavorite(picked[1])
         // 즐겨찾기 파일이 없었으면 다시 없앤다 (임시 설정 폴더의 것. 뒤의 시험이 "파일이 없을 때"를 본다)
@@ -1400,7 +1400,7 @@ extension SelfTest {
         check("사이드바 키: 즐겨찾기 넣기 (준비)", w.addFavorites([(picked[0], MainWindowController.isFolder(picked[0]))]) && favFile().contains(picked[0]))
         check("사이드바 키: F2로 즐겨찾기 줄의 이름 칸이 열림", w.sidebar.debugRowKey(.rename, path: picked[0], section: "favs") && w.sidebar.isRenamingRow)
         w.sidebar.debugCommitRowRename("")
-        check("사이드바 키: ⌘⌫로 즐겨찾기에서 빼기 (고정한 곳의 같은 폴더는 그대로)", w.sidebar.debugRowKey(.remove, path: picked[0], section: "favs") && !favFile().contains(picked[0]) && fileText().contains(picked[0]))
+        check("사이드바 키: ⌘⌫로 Global에서 빼기 (고정한 곳의 같은 폴더는 그대로)", w.sidebar.debugRowKey(.remove, path: picked[0], section: "favs") && !favFile().contains(picked[0]) && fileText().contains(picked[0]))
         if keyFavBefore.isEmpty { try? FileManager.default.removeItem(atPath: config + "/favorites.txt") }
         check("사이드바 키: 되돌림 (준비)", pinTitles() == start)
         check("사이드바 키: 글자를 치면 그 이름의 줄로 (줄의 보이는 이름을 알려 줌)", w.sidebar.debugTypeName(path: "/Library", section: "pinned") == start.first && start.first?.isEmpty == false)
@@ -1449,28 +1449,28 @@ extension SelfTest {
         }
         let defaults = favTitles()
         check("즐겨찾기: 파일이 없으면 맥의 기본 폴더들", defaults.first == "홈" && defaults.count >= 5 && favText().isEmpty)
-        check("즐겨찾기: 파일 메뉴와 목록 우클릭에 '즐겨찾기에 추가'",
+        check("즐겨찾기: 파일 메뉴와 목록 우클릭에 'Global에 추가'",
               NSApp.mainMenu?.items.first { $0.title == "파일" }?.submenu?.items.contains { $0.action == #selector(MainWindowController.addFavorite(_:)) } == true
-                  && pane.contextMenu(row: nil)?.items.contains { $0.title == "즐겨찾기에 추가" } == true)
+                  && pane.contextMenu(row: nil)?.items.contains { $0.title == "Global에 추가" } == true)
         pane.go("/Library")
         await wait(0.4)
         pane.select(rows: [])
         w.addFavorite(nil)
-        check("즐겨찾기에 추가: 고른 것이 없으면 지금 폴더, 보이던 기본 폴더들도 그대로 남음", favTitles() == defaults + [Fmt.displayName("/Library")]
+        check("Global에 추가: 고른 것이 없으면 지금 폴더, 보이던 기본 폴더들도 그대로 남음", favTitles() == defaults + [Fmt.displayName("/Library")]
                   && favText().components(separatedBy: "\nitem\t").count == defaults.count + 2 && favText().contains("\t/Library\tdir"))
-        check("즐겨찾기에 추가: 알림", pane.toast.text == "‘\(Fmt.displayName("/Library"))’ 즐겨찾기에 넣었어요")
+        check("Global에 추가: 알림", pane.toast.text == "‘\(Fmt.displayName("/Library"))’ Global에 넣었어요")
         w.addFavorite(nil)
-        check("즐겨찾기에 추가: 이미 있으면 그대로", favTitles().count == defaults.count + 1 && pane.toast.text == "이미 즐겨찾기에 있어요")
+        check("Global에 추가: 이미 있으면 그대로", favTitles().count == defaults.count + 1 && pane.toast.text == "이미 Global에 있어요")
         check("즐겨찾기: 구역에 끌어 놓으면 넣음 (압축 파일 안은 안 됨)", w.sidebar.debugDragOverFavorites(["/System"]) && !w.sidebar.debugDragOverFavorites([])
                   && w.sidebar.debugDropOnFavorites(["/System", "/System/Library/CoreServices/Finder.app"]) && favTitles().count == defaults.count + 3
                   && favText().contains("\t/System\tdir") && favText().contains("Finder.app\tfile"))
         let reopenedFavs = MainWindowController(persists: false)
         check("즐겨찾기: 다시 켜도 남음", reopenedFavs.sidebar.debugTitles == w.sidebar.debugTitles)
         reopenedFavs.window?.close()
-        check("즐겨찾기에서 빼기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/System") == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "즐겨찾기에서 빼기"])
+        check("Global에서 빼기: 사이드바 줄의 우클릭 메뉴", w.sidebar.debugMenuTitles(path: "/System") == ["열기", "새 탭에서 열기", "", "이름 바꾸기…", "Global에서 빼기"])
         w.sidebar.onRemoveFavorite?("/System")
         w.sidebar.onRemoveFavorite?(home + "/Desktop")
-        check("즐겨찾기에서 빼기: 사이드바와 파일에서 빠짐 (기본 폴더도 뺄 수 있음)", favTitles().count == defaults.count + 1 && !favTitles().contains(Fmt.displayName(home + "/Desktop"))
+        check("Global에서 빼기: 사이드바와 파일에서 빠짐 (기본 폴더도 뺄 수 있음)", favTitles().count == defaults.count + 1 && !favTitles().contains(Fmt.displayName(home + "/Desktop"))
                   && !favText().contains("\t/System\tdir") && !favText().contains("/Desktop\t"))
         for path in w.sidebar.favoritePaths { w.sidebar.onRemoveFavorite?(path) }
         check("즐겨찾기: 다 빼도 기본 폴더들이 되살아나지 않음", favTitles().isEmpty && w.sidebar.debugTitles.contains("#favs"))
@@ -1500,7 +1500,7 @@ extension SelfTest {
         check("열 너비: 끌어 바꾸면 그 칸이 기억함 (다른 열은 그대로)", p.screen.cols == ColWidths(date: 170, kind: Tok.kindColW, size: 96))
         w.saveNow()
         let saved = w.store.screen(w.store.current)?.panes.first?.cols
-        check("열 너비: 작업 공간에 적힘", saved == ColWidths(date: 170, kind: Tok.kindColW, size: 96))
+        check("열 너비: Workspace에 적힘", saved == ColWidths(date: 170, kind: Tok.kindColW, size: 96))
         let again = MainWindowController(persists: false)
         await wait(0.4)
         let ap = again.panes.active
@@ -1546,7 +1546,7 @@ extension SelfTest {
         w.debugAddWorkspace()
         w.switchWorkspace(w.store.count - 1)
         await wait(0.3)
-        check("사이드바 너비: 작업 공간을 바꿔도 그대로 (세션에 하나)", w.store.current != space && w.sideWidth == 300 && abs(w.debugSidebarWidth - 300) < 1)
+        check("사이드바 너비: Workspace를 바꿔도 그대로 (세션에 하나)", w.store.current != space && w.sideWidth == 300 && abs(w.debugSidebarWidth - 300) < 1)
         w.switchWorkspace(space)
         w.debugRemoveLastWorkspace()
         await wait(0.3)
@@ -2410,7 +2410,7 @@ extension SelfTest {
         run(p.tabMenu(0), "이 공간에 고정")
         check("탭 메뉴: 이 공간에 고정", w.store.isPinned("/Library") && p.toast.text == "‘\(Fmt.displayName("/Library"))’ 고정했어요")
         run(p.tabMenu(0), "이 공간에 고정")
-        check("탭 메뉴: 이미 고정돼 있으면 알리고 풀지 않음", w.store.isPinned("/Library") && p.toast.text == "이미 이 작업 공간에 고정돼 있어요")
+        check("탭 메뉴: 이미 고정돼 있으면 알리고 풀지 않음", w.store.isPinned("/Library") && p.toast.text == "이미 이 Workspace에 고정돼 있어요")
         if !pinnedBefore { w.togglePins([("/Library", true)]) }
 
         // 처음처럼: 시작 폴더 탭 하나
@@ -2663,7 +2663,7 @@ extension SelfTest {
         // Pinned 묶음에 끌어 놓으면 이 공간에 고정
         check("사이드바: Pinned 묶음에 끌어 오면 고정할 수 있음 (빈 것은 아님)", side.debugDragOverPinned(["/Library"]) && !side.debugDragOverPinned([]))
         check("사이드바: Pinned 묶음에 놓으면 고정됨", side.debugDropOnPinned(["/Library"]) && w.store.isPinned("/Library") && side.debugTitles.contains(Fmt.displayName("/Library")))
-        check("사이드바: 이미 고정한 것을 다시 놓으면 그대로 두고 알림", !side.debugDropOnPinned(["/Library"]) && w.panes.active.toast.text == "이미 이 작업 공간에 고정돼 있어요")
+        check("사이드바: 이미 고정한 것을 다시 놓으면 그대로 두고 알림", !side.debugDropOnPinned(["/Library"]) && w.panes.active.toast.text == "이미 이 Workspace에 고정돼 있어요")
         side.onUnpin?("/Library")
         check("사이드바: 고정 시험 뒤 처음대로 (안내 줄)", !w.store.isPinned("/Library") && side.debugTitles.contains(SidebarViewController.pinHint.title))
     }
@@ -3681,7 +3681,7 @@ extension SelfTest {
         let card = v.debugCard
         check("명령 메뉴: 판이 창 가운데 위쪽에", abs(card.midX - v.bounds.midX) < 1 && card.minY >= Tok.spXL && card.minY < v.bounds.height * 0.3 && card.width <= CommandMenuView.width)
         let rows = v.debugRows
-        check("명령 메뉴: 치기 전에는 열린 탭부터, 묶음 이름과 함께", rows.first == "# 열린 탭" && rows.contains("# 즐겨찾기") && rows.contains("# 최근 위치"))
+        check("명령 메뉴: 치기 전에는 열린 탭부터, 묶음 이름과 함께", rows.first == "# 열린 탭" && rows.contains("# Global") && rows.contains("# 최근 위치"))
         check("명령 메뉴: 첫 줄이 골라져 있음 (묶음 이름은 건너뜀)", v.debugHot?.label == "usr")
         check("명령 메뉴: 최근 위치는 치기 전에 다섯까지", rows.drop { $0 != "# 최근 위치" }.dropFirst().prefix { !$0.hasPrefix("# ") }.count <= CommandList.recentShown)
         let second = rows.filter { !$0.hasPrefix("# ") }.dropFirst().first
@@ -3792,7 +3792,7 @@ extension SelfTest {
         let names = listed.map(\.label)
         check("명령: 메뉴 막대의 명령이 이름과 단축키 그대로", listed.first { $0.label == "새 폴더" }?.keys == "⇧⌘N" && listed.first { $0.label == "찾기" }?.keys == "⌘F" && names.contains("설정…"))
         check("명령: 하위 메뉴는 그 이름을 앞에 붙임", names.contains("정렬 기준: 이름") && !names.contains("이름"))
-        check("명령: 명령 메뉴 자체와 작업 공간 줄은 뺌", !names.contains("명령 메뉴") && !names.contains("기본") && !listed.contains { $0.label.isEmpty })
+        check("명령: 명령 메뉴 자체와 Workspace 줄은 뺌", !names.contains("명령 메뉴") && !names.contains("기본") && !listed.contains { $0.label.isEmpty })
         check("명령: 지금 쓸 수 없는 것은 없음 (고른 것이 없으면 복제·휴지통, 뒤로 갈 곳이 없는 앞으로)", !names.contains("복제") && !names.contains("휴지통으로 이동") && !names.contains("앞으로") && names.contains("뒤로"))
         check("명령: 치기 전에는 갈 곳 다음에", w.commands.view?.debugRows.last.map { names.contains($0) } == true && w.commands.view?.debugRows.contains("# 명령") == true)
         w.commands.close()
@@ -3872,7 +3872,7 @@ extension SelfTest {
         let favFile = configFolder + "/favorites.txt"
         let favBefore = FileManager.default.contents(atPath: favFile)
         if let v = hotOn("APPL", where: isFavorite) {
-            let ok = v.debugClose.tip == "즐겨찾기에서 빼기  ⌘⌫" && v.debugRemove()
+            let ok = v.debugClose.tip == "Global에서 빼기  ⌘⌫" && v.debugRemove()
             check("빼기: 즐겨찾기에서 뺌", ok && !w.commandItems("").contains { $0.group == .favorite && $0.alias == "Applications" })
         } else {
             check("빼기: 즐겨찾기 줄을 고름", false)
@@ -3887,7 +3887,7 @@ extension SelfTest {
         w.debugAddWorkspace()
         let spaces = w.workspaceNames.count, here = w.currentWorkspaceIndex
         let space = await pick("", where: { if case .workspace = $0.kind { return true } else { return false } })
-        check("명령 메뉴: 다른 작업 공간으로 바꿈 (지금 공간은 줄에 없음)", space && spaces == 2 && w.currentWorkspaceIndex != here)
+        check("명령 메뉴: 다른 Workspace로 바꿈 (지금 공간은 줄에 없음)", space && spaces == 2 && w.currentWorkspaceIndex != here)
         w.switchWorkspace(here)
         w.debugRemoveLastWorkspace()
         let back = NSMenuItem()
