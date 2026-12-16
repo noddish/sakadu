@@ -199,7 +199,7 @@ final class ToastView: NSView {
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(label)
         closeMark.translatesAutoresizingMaskIntoConstraints = false
-        closeMark.image = NSImage.symbol("xmark", "알림 닫기", size: 9, weight: .bold)
+        closeMark.image = Icons.image("close", size: 12, label: "알림 닫기")
         closeMark.contentTintColor = NSColor.white.withAlphaComponent(0.7)
         closeMark.isHidden = true
         addSubview(closeMark)
@@ -240,7 +240,7 @@ final class ToastView: NSView {
         if first {
             show(note, sticky: true)
             isProgress = true
-            closeMark.image = NSImage.symbol("xmark", "그만두기", size: 9, weight: .bold)
+            closeMark.image = Icons.image("close", size: 12, label: "그만두기")
             setAccessibilityHelp("누르면 그만둬요")
         } else if note != text {
             text = note
@@ -266,7 +266,7 @@ final class ToastView: NSView {
         if isProgress {
             isProgress = false
             onStop = nil
-            closeMark.image = NSImage.symbol("xmark", "알림 닫기", size: 9, weight: .bold)
+            closeMark.image = Icons.image("close", size: 12, label: "알림 닫기")
             setAccessibilityHelp(nil)
         }
         text = note
@@ -561,6 +561,13 @@ extension PaneViewController {
         if paths.isEmpty { paths = [tab.path] }
         FileClipboard.writeText(paths.joined(separator: "\n"))
         toast.show(paths.count == 1 ? "경로를 복사했어요: \(paths[0])" : "경로 \(paths.count)개를 복사했어요")
+    }
+
+    /// 지금 탭(또는 그 탭)의 폴더 경로를 글자로 담는다 (경로 줄의 경로 복사 단추, 탭 메뉴. 말은 Windows와 같다)
+    func copyFolderPath(of t: PaneTab? = nil) {
+        let path = (t ?? tab).path
+        FileClipboard.writeText(path)
+        toast.show("경로를 복사했어요: \(path)")
     }
 
     /// 클립보드의 파일을 이 폴더로 복사하거나 (move면) 옮긴다

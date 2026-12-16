@@ -5,14 +5,19 @@ import AppKit
 final class IconButton: NSButton {
     var tipName: String
     var tipKey: String?
-    /// 메뉴가 열려 있거나 켜진 상태: 바탕을 유지한다
+    /// 메뉴가 열려 있거나 켜진 상태: 옅은 강조 색 바탕에 강조 색 그림 (Windows와 같다)
     var isOn = false { didSet { needsDisplay = true; updateTint() } }
     var radius: CGFloat
+    /// 바탕을 단추 안쪽으로 들이는 만큼 (작업 막대의 회색 묶음 안 단추: 3)
+    var inset: CGFloat = 0 { didSet { needsDisplay = true } }
+    /// 켜진 바탕에 강조 색을 섞은 테두리를 두른다 (회색 묶음 위의 켜고 끄는 단추: 옅은 바탕만으로는 잘 드러나지 않는다)
+    var onRing = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true; updateTint() } }
     private let side: CGSize
 
-    init(symbol: String, tip: String, key: String? = nil, size: CGSize = CGSize(width: Tok.ctrl, height: Tok.ctrl),
-         pointSize: CGFloat = 15, radius: CGFloat = Tok.rCtrl, weight: NSFont.Weight = .regular) {
+    /// icon: 사카두 아이콘 이름 (Icons), iconSize: 그림 판 (16, 작은 단추는 12)
+    init(icon: String, tip: String, key: String? = nil, size: CGSize = CGSize(width: Tok.ctrl, height: Tok.ctrl),
+         iconSize: CGFloat = 16, radius: CGFloat = Tok.rCtrl) {
         tipName = tip
         tipKey = key
         side = size
@@ -21,7 +26,7 @@ final class IconButton: NSButton {
         isBordered = false
         bezelStyle = .regularSquare
         imagePosition = .imageOnly
-        image = .symbol(symbol, tip, size: pointSize, weight: weight)
+        image = Icons.image(icon, size: iconSize, label: tip)
         setAccessibilityLabel(tip)
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: size.width).isActive = true
@@ -34,14 +39,16 @@ final class IconButton: NSButton {
 
     override var intrinsicContentSize: NSSize { side }
 
-    func setSymbol(_ name: String, pointSize: CGFloat = 15) {
-        image = .symbol(name, tipName, size: pointSize)
+    /// 그림을 바꾼다 (보기 단추: 보기 단계마다 다른 그림)
+    func setArt(_ art: NSImage) {
+        art.accessibilityDescription = tipName
+        image = art
     }
 
     override var isEnabled: Bool { didSet { updateTint(); needsDisplay = true } }
 
     private func updateTint() {
-        contentTintColor = !isEnabled ? Pal.dim.withAlphaComponent(0.4) : (hovering || isOn) ? Pal.text : Pal.dim
+        contentTintColor = !isEnabled ? Pal.dim.withAlphaComponent(0.45) : isOn ? Pal.chipText : hovering ? Pal.text : Pal.dim
     }
 
     override func updateTrackingAreas() {
@@ -67,9 +74,20 @@ final class IconButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if isEnabled && (hovering || isOn) {
-            (isOn ? Pal.press : Pal.hover).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let r = bounds.insetBy(dx: inset, dy: inset)
+        let rad = max(0, radius - inset)
+        if isOn {
+            Pal.accentSoft.setFill()
+            NSBezierPath(roundedRect: r, xRadius: rad, yRadius: rad).fill()
+            if onRing && !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                let ring = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: max(0, rad - 0.5), yRadius: max(0, rad - 0.5))
+                ring.lineWidth = 1
+                (Pal.accentSoft.blended(withFraction: Tok.activeBorderMix, of: Pal.accent) ?? Pal.accent).setStroke()
+                ring.stroke()
+            }
+        } else if isEnabled && hovering {
+            Pal.hover.setFill()
+            NSBezierPath(roundedRect: r, xRadius: rad, yRadius: rad).fill()
         }
         super.draw(dirtyRect)
     }

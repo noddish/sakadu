@@ -30,26 +30,43 @@ enum PaneLayout: Int, CaseIterable {
         self = PaneLayout(rawValue: Int(saved) + 1) ?? .one
     }
 
-    var symbol: String {
-        switch self {
-        case .one: "rectangle"
-        case .twoH: "rectangle.split.2x1"
-        case .twoV: "rectangle.split.1x2"
-        case .three: "rectangle.split.3x1"
-        case .four: "rectangle.split.2x2"
-        }
+    /// 화면 나누기 그림 (Windows와 같은 모양. Icons.layout)
+    var art: NSImage { Icons.layout(saved, label: name) }
+}
+
+/// 칸들이 놓이는 바탕: 회색 창 바탕 위에 칸 카드 (Windows와 같다: 칸 배치 ui::pane_rects, 사이·바깥 8).
+/// 칸 사이 틈을 끌면 나눔 자리가 바뀐다. 칸의 그림자는 여기서 칸 아래에 그린다
+final class PanesHost: NSView {
+    weak var owner: PanesController?
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Pal.window.setFill()
+        dirtyRect.fill()
+        owner?.drawShadows()
+    }
+
+    override func resetCursorRects() {
+        guard let o = owner else { return }
+        let s = o.gaps
+        if let v = s.vertical { addCursorRect(v, cursor: .resizeLeftRight) }
+        if let h = s.horizontal { addCursorRect(h, cursor: .resizeUpDown) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if owner?.beginSplitDrag(at: convert(event.locationInWindow, from: nil)) != true { super.mouseDown(with: event) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        owner?.splitDragged(to: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        owner?.endSplitDrag()
     }
 }
 
-/// 칸 나눔: 가는 선 (시안 '칸 나눔: 가는 선')
-final class HairSplitView: NSSplitView {
-    override var dividerThickness: CGFloat { 1 }
-    // 시스템 구분선 색: 밝게·어둡게·대비 높이기를 따라 늘 보인다 (Pal.sep 8%는 칸 사이에서 거의 안 보였다)
-    override var dividerColor: NSColor { .separatorColor }
-}
-
-/// 칸들을 화면 나누기에 맞춰 놓는다. 지금 칸이 사이드바·도구 막대·메뉴의 대상이다
-final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate {
+final class PanesController: NSViewController, PaneDelegate {
     private(set) var panes: [PaneViewController] = []
     /// 화면에 보이는 칸들. 칸을 줄이면 뒤의 칸은 접힌 채 남아 있다 (다시 늘리면 돌아온다): 가거나 고를 곳은 여기서만 찾는다
     var shown: [PaneViewController] { Array(panes.prefix(layout.count)) }
@@ -61,7 +78,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
     /// 칸이 폴더를 옮겼다 (최근 위치에 적는다)
     var onVisit: ((String) -> Void)?
     private(set) var showHidden = false
-    private let host = NSView()
+    private var host: PanesHost { view as! PanesHost }
     /// 옆 칸 미리 보기 카드: 지금 칸에서 미리 볼 수 있는 파일 하나를 고르면 다른 칸의 오른쪽 아래에 뜬다
     let card = PreviewCardView()
     /// 모든 칸의 모든 탭이 연 폴더를 감시한다 (숨은 탭은 바뀌었다고만 적어 두고, 고를 때 다시 읽는다)
@@ -71,6 +88,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
 
     var active: PaneViewController { panes[activeIndex] }
 
+    /// 창 위 작업 막대 (칸 카드들 위의 52 줄: 칸 나누기, 새 폴더·숨김 항목, 찾기)
+    let workbar = Workbar()
     /// 끄는 탭 (TabDrag.swift): 떠서 마우스를 따라오는 카드와 끄는 동안의 값
     let tabCard = TabCardView()
     var tabDrag: TabDragState?
@@ -78,22 +97,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
     var tabDragKeys: Any?
 
     override func loadView() {
-        let root = PaneRootView()
-        host.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(host)
-        let line = HairlineView()
-        line.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(line)
-        NSLayoutConstraint.activate([
-            line.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
-            line.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            line.heightAnchor.constraint(equalToConstant: 1),
-            host.topAnchor.constraint(equalTo: line.bottomAnchor),
-            host.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            host.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
+        let root = PanesHost()
+        root.owner = self
         card.isHidden = true
         card.onExpand = { [weak self] in
             guard let self else { return }
@@ -113,17 +118,27 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
             self.updateCard()
         }
         root.addSubview(card)
+        root.addSubview(workbar)
         view = root
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        if splitWaiting { applySplit() }
-        updateCard()
+        placePanes()
     }
 
     func paneDidSelect(_ pane: PaneViewController) {
-        if pane === active { updateCard() }
+        guard pane === active else { return }
+        updateCard()
+        // 목록을 다 읽은 뒤에도 온다: 새 폴더를 쓸 수 있는지가 그때 정해진다
+        syncWorkbar()
+    }
+
+    /// 작업 막대의 상태: 칸 나누기 그림, 새 폴더(메뉴의 새 폴더와 같은 규칙. 압축 파일 안에서도 켜 두고 누르면 "읽기만 해요"라고 알린다), 숨김 항목
+    func syncWorkbar() {
+        workbar.setLayout(layout)
+        workbar.newFolderButton.isEnabled = active.canChangeFiles || active.inArchive
+        workbar.setHidden(showHidden)
     }
 
     /// 미리 보기 카드를 쓰는지 (설정. 끄면 어떤 파일을 골라도 뜨지 않는다)
@@ -275,140 +290,170 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         active.focus()
     }
 
+    /// 보이는 칸을 바탕에 올린다 (접어 둔 칸은 내린다). 미리 보기 카드와 끄는 탭은 늘 칸 위에 둔다
     private func rebuild() {
-        // 칸을 다시 짜는 동안의 크기 변화는 사용자가 끈 것이 아니다 (applySplit이 끝나며 푼다)
-        splitMoving = true
-        host.subviews.forEach { $0.removeFromSuperview() }
         let shown = Array(panes.prefix(layout.count))
-        func split(_ vertical: Bool, _ views: [NSView]) -> NSSplitView {
-            let s = HairSplitView()
-            s.isVertical = vertical
-            s.dividerStyle = .thin
-            s.delegate = self
-            for v in views { s.addArrangedSubview(v) }
-            return s
+        for p in panes where !shown.contains(where: { $0 === p }) { p.view.removeFromSuperview() }
+        for p in shown where p.view.superview !== host {
+            p.view.translatesAutoresizingMaskIntoConstraints = true
+            host.addSubview(p.view, positioned: .below, relativeTo: card)
         }
-        let root: NSView
-        switch layout {
-        case .one: root = shown[0].view
-        case .twoH: root = split(true, shown.map(\.view))
-        case .twoV: root = split(false, shown.map(\.view))
-        case .three: root = split(true, shown.map(\.view))
-        case .four: root = split(false, [split(true, [shown[0].view, shown[1].view]), split(true, [shown[2].view, shown[3].view])])
-        }
-        root.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(root)
-        NSLayoutConstraint.activate([
-            root.topAnchor.constraint(equalTo: host.topAnchor),
-            root.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            root.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-        ])
-        host.layoutSubtreeIfNeeded()
-        applySplit()
+        placePanes()
     }
 
-    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 작업 공간마다 저장된다
+    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 세 칸은 오른쪽 위아래를 나누는 줄. Windows와 같다). 작업 공간마다 저장된다
     private(set) var split = SplitSpot.even(.one)
-    /// 나눔 자리를 코드가 옮기는 동안: 그때의 크기 변화는 사용자가 끈 것으로 읽지 않는다
-    private var splitMoving = false
-    /// 아직 크기가 없어 자리를 잡지 못했다: 크기가 생기면(viewDidLayout) 잡는다
-    private var splitWaiting = false
 
-    /// 저장된 자리 가운데 그 나누기에 쓸 수 있는 것. 나란히 세 칸인데 두 줄이 붙어 있으면(다른 나누기에서 온 값) 같은 크기로 둔다
+    /// 저장된 자리 가운데 그 나누기에 쓸 수 있는 것 (범위 안으로)
     static func usable(_ s: SplitSpot?, for layout: PaneLayout) -> SplitSpot {
         guard let s else { return .even(layout) }
         let r = SplitSpot.range
-        let spot = SplitSpot(x: min(max(s.x, r.lowerBound), r.upperBound), y: min(max(s.y, r.lowerBound), r.upperBound))
-        if layout == .three, spot.y - spot.x < 0.15 { return .even(layout) }
-        return spot
+        return SplitSpot(x: min(max(s.x, r.lowerBound), r.upperBound), y: min(max(s.y, r.lowerBound), r.upperBound))
     }
 
-    private var rootSplit: NSSplitView? { host.subviews.first as? NSSplitView }
-    private var rowSplits: [NSSplitView] { rootSplit?.arrangedSubviews.compactMap { $0 as? NSSplitView } ?? [] }
+    /// 칸들이 놓이는 자리: 도구 막대 아래에서 양옆·아래 8을 뺀 곳 (Windows의 area)
+    /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다
+    var area: CGRect {
+        let b = host.bounds
+        let top = Tok.bar
+        let left = host.safeAreaInsets.left
+        return CGRect(x: left + Tok.margin, y: top, width: max(0, b.width - left - Tok.margin * 2), height: max(0, b.height - top - Tok.margin))
+    }
 
-    /// 나눔 줄을 저장된 자리에 둔다
-    private func applySplit() {
-        splitMoving = true
-        defer { splitMoving = false }
-        guard let root = rootSplit else { splitWaiting = false; return }
-        guard root.bounds.width > 1, root.bounds.height > 1 else { splitWaiting = true; return }
-        splitWaiting = false
-        func place(_ s: NSSplitView, _ ratios: [CGFloat]) {
-            let total = (s.isVertical ? s.bounds.width : s.bounds.height) - s.dividerThickness * CGFloat(ratios.count)
-            for (i, r) in ratios.enumerated() { s.setPosition((total * r).rounded() + s.dividerThickness * CGFloat(i), ofDividerAt: i) }
+    /// 칸 사이 틈 (세로, 가로)과 두 틈이 만나는 곳 (세 칸·네 칸. 여기를 끌면 두 줄이 함께 움직인다)
+    var gaps: (vertical: CGRect?, horizontal: CGRect?, cross: CGRect?) {
+        Geom.splitters(area: area, split: CGPoint(x: split.x, y: split.y), layout: layout.saved)
+    }
+
+    /// 칸을 나눔 자리대로 놓는다 (공용 계산 ui::pane_rects)
+    func placePanes() {
+        guard isViewLoaded else { return }
+        let a = area
+        let rects = Geom.paneRects(area: a, split: CGPoint(x: split.x, y: split.y), layout: layout.saved)
+        for (p, r) in zip(panes.prefix(layout.count), rects) where p.view.frame != r { p.view.frame = r }
+        let bar = CGRect(x: 0, y: 0, width: host.bounds.width, height: Tok.bar)
+        if workbar.frame != bar { workbar.frame = bar }
+        workbar.left = a.minX
+        host.needsDisplay = true
+        host.window?.invalidateCursorRects(for: host)
+        updateCard()
+    }
+
+    /// 끄는 나눔 줄: 누른 곳과 틈의 왼쪽(위) 끝 사이 (세로 줄은 x, 가로 줄은 y. 만나는 곳이면 둘 다)
+    private var splitDrag: (x: CGFloat?, y: CGFloat?)?
+
+    /// 틈을 눌렀으면 끌기를 시작한다 (Windows와 같은 차례: 만나는 곳 → 세로 틈 → 가로 틈)
+    func beginSplitDrag(at p: CGPoint) -> Bool {
+        let g = gaps
+        if let c = g.cross, c.contains(p), let v = g.vertical, let h = g.horizontal {
+            splitDrag = (p.x - v.minX, p.y - h.minY)
+        } else if let v = g.vertical, v.contains(p) {
+            splitDrag = (p.x - v.minX, nil)
+        } else if let h = g.horizontal, h.contains(p) {
+            splitDrag = (nil, p.y - h.minY)
+        } else {
+            return false
         }
-        switch layout {
-        case .one: break
-        case .twoH: place(root, [split.x])
-        case .twoV: place(root, [split.y])
-        case .three: place(root, [split.x, split.y])
-        case .four:
-            place(root, [split.y])
-            root.layoutSubtreeIfNeeded()
-            rowSplits.forEach { place($0, [split.x]) }
-        }
+        return true
     }
 
-    /// 나눔 줄 i의 자리 (0~1)
-    private func ratio(_ s: NSSplitView, _ i: Int) -> CGFloat? {
-        let n = s.arrangedSubviews.count
-        guard i < n - 1 else { return nil }
-        let total = (s.isVertical ? s.bounds.width : s.bounds.height) - s.dividerThickness * CGFloat(n - 1)
-        guard total > 1 else { return nil }
-        let f = s.arrangedSubviews[i].frame
-        return ((s.isVertical ? f.maxX : f.maxY) - s.dividerThickness * CGFloat(i)) / total
-    }
-
-    /// 사용자가 나눔 줄을 끌었다: 그 자리를 읽어 적는다. 네 칸이면 다른 줄의 세로 줄을 같은 자리로 맞춘다 (저장 형식에 세로 줄은 하나다)
-    func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard !splitMoving, !splitWaiting, let s = notification.object as? NSSplitView, let root = rootSplit else { return }
+    /// 틈의 왼쪽(위) 끝이 오는 자리로 비율을 정한다 (Windows: (x - 왼쪽) / (너비 - 틈), 범위 안으로).
+    /// 누른 곳과 틈 끝의 거리를 지켜 누르자마자 틈이 튀지 않게 한다
+    func splitDragged(to p: CGPoint) {
+        guard let d = splitDrag else { return }
+        let a = area
         var now = split
-        switch layout {
-        case .one: return
-        case .twoH: now.x = ratio(root, 0) ?? now.x
-        case .twoV: now.y = ratio(root, 0) ?? now.y
-        case .three:
-            now.x = ratio(root, 0) ?? now.x
-            now.y = ratio(root, 1) ?? now.y
-        case .four:
-            if s === root { now.y = ratio(root, 0) ?? now.y } else { now.x = ratio(s, 0) ?? now.x }
-        }
+        if let dx = d.x { now.x = Self.ratio(p.x - dx - a.minX, a.width) }
+        if let dy = d.y { now.y = Self.ratio(p.y - dy - a.minY, a.height) }
         guard now != split else { return }
         split = now
-        if layout == .four, s !== root {
-            splitMoving = true
-            for other in rowSplits where other !== s {
-                let total = other.bounds.width - other.dividerThickness
-                other.setPosition((total * now.x).rounded(), ofDividerAt: 0)
-            }
-            splitMoving = false
-        }
-        updateCard()
+        placePanes()
         onScreenChange?()
     }
 
-    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        max(proposedMinimumPosition, (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) * SplitSpot.range.lowerBound)
+    func endSplitDrag() { splitDrag = nil }
+
+    private static func ratio(_ at: CGFloat, _ length: CGFloat) -> CGFloat {
+        let r = SplitSpot.range
+        return min(max(at / max(1, length - Tok.gap), r.lowerBound), r.upperBound)
     }
 
-    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
-        min(proposedMaximumPosition, (splitView.isVertical ? splitView.bounds.width : splitView.bounds.height) * SplitSpot.range.upperBound)
+    /// 칸의 그림자 (Windows의 soft_shadow): 칸이 여럿이면 지금 칸만 진하게 떠 있고, 하나면 밝은 테마에서 옅게. 고대비에서는 없다
+    func drawShadows() {
+        let shown = Array(panes.prefix(layout.count))
+        let multi = shown.count > 1
+        guard !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast else { return }
+        let dark = host.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        for (i, p) in shown.enumerated() {
+            if multi && i == activeIndex {
+                Self.softShadow(p.view.frame, depth: Tok.shadowM.depth, strength: Tok.shadowM.strength, dark: dark)
+            } else if !multi && !dark {
+                Self.softShadow(p.view.frame, depth: Tok.shadowS.depth, strength: Tok.shadowS.strength, dark: false)
+            }
+        }
     }
 
-    /// 확인용: 나눔 줄을 그 자리로 끈 것처럼 (row는 네 칸일 때 세로 줄을 끌 줄: 0 윗줄, 1 아랫줄. nil이면 뿌리의 줄)
-    func debugDragSplit(_ i: Int, to r: CGFloat, row: Int? = nil) {
-        guard let s = row.map({ rowSplits.indices.contains($0) ? rowSplits[$0] : nil }) ?? rootSplit else { return }
-        let n = s.arrangedSubviews.count
-        let total = (s.isVertical ? s.bounds.width : s.bounds.height) - s.dividerThickness * CGFloat(n - 1)
-        s.setPosition((total * r).rounded() + s.dividerThickness * CGFloat(i), ofDividerAt: i)
-        s.layoutSubtreeIfNeeded()
+    /// 아래로 부드럽게 번지는 그림자: 조금씩 내려가며 커지는 옅은 둥근 사각형 8겹 (ui::soft_shadow와 같은 계산. 위가 0인 좌표)
+    static func softShadow(_ r: CGRect, depth: CGFloat, strength: CGFloat, dark: Bool) {
+        let layers = 8
+        let (base, k): ((CGFloat, CGFloat, CGFloat), CGFloat) = dark ? ((0, 0, 0), 2.5) : ((0.06, 0.09, 0.16), 1)
+        let ink = NSColor(srgbRed: base.0, green: base.1, blue: base.2, alpha: min(strength * k, 0.7) / CGFloat(layers))
+        let radius = Tok.rCard
+        ink.setFill()
+        for i in 1...layers {
+            let f = CGFloat(i) / CGFloat(layers)
+            let spread = depth * (f * 0.5 - 0.25)
+            let dy = depth * f * 0.6
+            let s = CGRect(x: r.minX - spread, y: r.minY + dy - spread, width: r.width + spread * 2, height: r.height + spread * 2)
+            NSBezierPath(roundedRect: s, xRadius: radius + max(spread, 0), yRadius: radius + max(spread, 0)).fill()
+        }
+        // 가장자리에 붙은 얇은 그림자 (카드가 바닥에 닿은 곳)
+        ink.withAlphaComponent(dark ? 0.25 : 0.05).setFill()
+        NSBezierPath(roundedRect: CGRect(x: r.minX - 0.5, y: r.minY + 0.5, width: r.width + 1, height: r.height + 1), xRadius: radius + 0.5, yRadius: radius + 0.5).fill()
     }
-    /// 확인용: 지금 화면에 놓인 나눔 줄의 자리들 (뿌리의 줄들, 그다음 줄마다의 세로 줄)
+
+    /// 확인용: 나눔 줄을 그 비율 자리로 끈 것처럼 (axis 0 세로 줄, 1 가로 줄: 만나는 곳에서 먼 곳을 잡는다. 2 만나는 곳: 두 줄 모두 r로)
+    func debugDragSplit(_ axis: Int, to r: CGFloat) {
+        let a = area
+        let g = gaps
+        let start: CGPoint
+        switch axis {
+        case 0:
+            guard let v = g.vertical else { return }
+            start = CGPoint(x: v.midX, y: v.minY + 2)
+        case 1:
+            guard let h = g.horizontal else { return }
+            start = CGPoint(x: h.maxX - 2, y: h.midY)
+        default:
+            guard let c = g.cross else { return }
+            start = CGPoint(x: c.midX, y: c.midY)
+        }
+        guard beginSplitDrag(at: start), let d = splitDrag else { return }
+        splitDragged(to: CGPoint(x: d.x.map { a.minX + r * (a.width - Tok.gap) + $0 } ?? start.x,
+                                 y: d.y.map { a.minY + r * (a.height - Tok.gap) + $0 } ?? start.y))
+        endSplitDrag()
+    }
+
+    /// 확인용: 지금 화면에 놓인 칸에서 읽은 나눔 자리 (나누기에 있는 줄만: 세로 줄 x, 가로 줄 y 차례)
     var debugSplitRatios: [CGFloat] {
-        guard let root = rootSplit else { return [] }
-        return (0..<max(0, root.arrangedSubviews.count - 1)).compactMap { ratio(root, $0) } + rowSplits.compactMap { ratio($0, 0) }
+        let a = area
+        let f = panes.prefix(layout.count).map(\.view.frame)
+        guard a.width > Tok.gap, a.height > Tok.gap, !f.isEmpty else { return [] }
+        let x = (f[0].maxX - a.minX) / (a.width - Tok.gap)
+        let y: CGFloat = switch layout {
+        case .three: (f[1].maxY - a.minY) / (a.height - Tok.gap)
+        default: (f[0].maxY - a.minY) / (a.height - Tok.gap)
+        }
+        return switch layout {
+        case .one: []
+        case .twoH: [x]
+        case .twoV: [y]
+        case .three, .four: [x, y]
+        }
     }
+
+    /// 확인용: 지금 보이는 칸들의 자리 (이 뷰의 좌표, 위가 0)
+    var debugPaneFrames: [CGRect] { panes.prefix(layout.count).map(\.view.frame) }
 
     /// 그 폴더를 연 탭이 있으면 그 탭으로 간다 (지금 칸을 먼저 찾고, 그다음 다른 칸을 차례로). 없으면 false.
     /// 보이는 칸만 찾는다: 칸을 줄여 접어 둔 칸은 남아 있어도 화면에 없다
@@ -422,8 +467,8 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
         return false
     }
 
-    /// 지금 칸의 강조 선 색 (지금 작업 공간의 색). 새로 생기는 칸에도 준다
-    var markColor: NSColor = .controlAccentColor {
+    /// 지금 칸 테두리에 섞는 색 (지금 작업 공간의 색). 새로 생기는 칸에도 준다
+    var markColor: NSColor = Pal.accent {
         didSet { panes.forEach { $0.markColor = markColor } }
     }
 
@@ -434,6 +479,7 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
             p.isActive = k == i
             p.markColor = markColor
         }
+        host.needsDisplay = true  // 그림자는 지금 칸 아래에
         updateCard()
         onChange?()
         onScreenChange?()
@@ -472,21 +518,18 @@ final class PanesController: NSViewController, PaneDelegate, NSSplitViewDelegate
 
     func setShowHidden(_ on: Bool) {
         showHidden = on
+        workbar.setHidden(on)
         for p in panes { p.setShowHidden(on) }
         onScreenChange?()
     }
 }
 
-/// 메인 창: 사이드바(작업 공간 메뉴 + 구역) | 칸들.
-/// 도구 막대는 시스템 단추에 아이콘만 (뒤로·앞으로, 제목, 화면 나누기, 찾기). 이름과 단축키는 시스템 이름표(toolTip)로 알린다
-final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuItemValidation {
+/// 메인 창: 사이드바(작업 공간 메뉴 + 구역) | 칸들. 칸들 위에 작업 막대 (Windows와 같다: 칸 나누기, 새 폴더·숨김 항목, 찾기).
+/// 시스템 도구 막대는 단추 없이 둔다: 신호등 단추를 작업 막대 높이(52)의 가운데에 두려고
+final class MainWindowController: NSWindowController, NSMenuItemValidation {
     let split = NSSplitViewController()
     let sidebar = SidebarViewController()
     let panes = PanesController()
-    /// 도구 막대에 실제로 들어간 항목 (사용자가 막대에서 빼면 없다)
-    private weak var backItem: NSToolbarItem?
-    private weak var forwardItem: NSToolbarItem?
-    private weak var layoutItem: NSMenuToolbarItem?
     let search = SearchController()
     let commands = CommandMenuController()
     /// 작업 공간 목록 (앱이 켜 있는 동안 하나). 화면이 바뀌면 지금 공간에 적어 저장한다
@@ -519,7 +562,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                            backing: .buffered, defer: false)
         win.minSize = NSSize(width: 720, height: 420)
         win.toolbarStyle = .unified
-        win.titleVisibility = .visible
+        // 제목은 그리지 않는다 (작업 막대가 그 자리를 쓴다. 창 메뉴·미션 컨트롤에는 제목이 그대로 보인다)
+        win.titleVisibility = .hidden
+        // 제목 막대의 바탕을 그리지 않는다: 그리면 칸 카드 위쪽(맥의 도구 막대 자리 66까지)을 덮는다. 작업 막대가 창 바탕 위에 직접 놓인다
+        win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
         win.tabbingMode = .disallowed
         super.init(window: win)
@@ -546,14 +592,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             MainActor.assumeIsolated { self?.sidebarResized() }
         }
 
-        let tb = NSToolbar(identifier: "sakadu.main")
-        tb.delegate = self
-        tb.displayMode = .iconOnly
-        // 사용자가 단추를 빼거나 순서를 바꿀 수 있다 (사용자 결정). 아이콘만 쓰는 꼴은 바꾸지 못하게 둔다
-        tb.allowsUserCustomization = true
-        tb.autosavesConfiguration = true
+        // 단추 없는 시스템 도구 막대: 제목 막대를 52로 만들어 신호등 단추가 작업 막대의 가운데에 온다. 단추는 작업 막대에 있다
+        // (예전 "sakadu.main"과 다른 이름이라 전에 저장된 단추 구성을 읽지 않는다)
+        let tb = NSToolbar(identifier: "sakadu.bar")
+        tb.allowsUserCustomization = false
+        tb.autosavesConfiguration = false
         if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
+        let bar = panes.workbar
+        bar.layoutButton.target = self
+        bar.layoutButton.action = #selector(showLayoutMenu(_:))
+        bar.newFolderButton.target = self
+        bar.newFolderButton.action = #selector(newFolder(_:))
+        bar.hiddenButton.target = self
+        bar.hiddenButton.action = #selector(toggleHidden(_:))
+        bar.search = search.box
 
         sidebar.onOpen = { [weak self] path in self?.open(path) }
         sidebar.onPick = { [weak self] path, flip in self?.openFromSidebar(path, flip: flip) }
@@ -641,8 +694,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
         sidebar.commonFirst = store.side(.commonFirst)
-        // 지금 칸의 강조 선은 지금 작업 공간의 색으로 (색을 고르지 않은 공간은 맥의 강조 색)
-        panes.markColor = Pal.workspace(workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : "")
+        // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸 테두리도 그 색
+        let space = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : ""
+        if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }
+        panes.markColor = Pal.workspace(space)
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
         onWorkspacesChange?()
     }
@@ -662,17 +717,28 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     /// ⌃⌘T: 고른 것(없으면 지금 폴더)을 지금 작업 공간에 고정하거나 푼다
     @objc func togglePin(_ sender: Any?) { togglePins(pinTargets) }
 
-    func togglePins(_ items: [(path: String, isDir: Bool)]) {
+    /// note: 알림을 띄울 칸 (없으면 지금 칸)
+    func togglePins(_ items: [(path: String, isDir: Bool)], note: PaneViewController? = nil) {
+        let pane = note ?? panes.active
         // 압축 파일 안은 디스크의 자리가 아니라 고정하지 않는다
         guard !items.contains(where: { Archive.of($0.path) != nil }) else {
-            panes.active.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
+            pane.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
             return
         }
         guard let pinned = store.togglePins(items) else { return }
         syncWorkspaces()
         saveNow()
         let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(items.count)개"
-        panes.active.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
+        pane.toast.show(pinned ? "\(what) 고정했어요" : "\(what) 고정을 풀었어요")
+    }
+
+    /// 탭 메뉴의 '이 공간에 고정': 고정만 한다. 이미 있으면 알린다 (Windows pin_one과 같다)
+    func pinFolder(_ path: String, note: PaneViewController) {
+        if store.isPinned(path) {
+            note.toast.show("이미 이 작업 공간에 고정돼 있어요")
+            return
+        }
+        togglePins([(path, true)], note: note)
     }
 
     /// 고정한 줄을 고친다: 이름, 순서, 즐겨찾기로 옮기기. 바뀌면 바로 저장하고 사이드바를 다시 채운다
@@ -974,9 +1040,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         window?.title = p.tab.title
         // 제목을 ⌘-누르면 위 폴더들이 메뉴로 뜬다 (맥의 관례). 압축 파일 안은 디스크의 경로가 아니라 뺀다
         window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
-        backItem?.isEnabled = p.canGoBack
-        forwardItem?.isEnabled = p.canGoForward
-        layoutItem?.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
+        panes.syncWorkbar()
         sidebar.currentPath = p.tab.path
         search.folderChanged()
     }
@@ -1016,6 +1080,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard full != Fmt.fullDates else { return }
         Fmt.fullDates = full
         // 보이는 날짜를 새 꼴로 다시 그린다
+        panes.panes.forEach { $0.redrawRows() }
+        search.redraw()
+    }
+
+    /// 강조 색이 바뀌었다: 창 안을 모두 다시 그린다 (색은 그릴 때 읽는다)
+    func redrawAll() {
+        func walk(_ v: NSView) {
+            v.needsDisplay = true
+            v.subviews.forEach(walk)
+        }
+        if let v = window?.contentView { walk(v) }
         panes.panes.forEach { $0.redrawRows() }
         search.redraw()
     }
@@ -1109,43 +1184,43 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let text = typed.trimmingCharacters(in: .whitespaces)
         var all: [CommandItem] = []
         if CommandMatch.looksLikePath(text) {
-            all.append(CommandItem(group: .path, symbol: "arrow.right", label: text, kind: .goPath(text)))
+            all.append(CommandItem(group: .path, icon: "", label: text, kind: .goPath(text)))
         }
         // 보이는 칸의 탭만: 접힌 칸의 탭으로 가면 화면에 없는 칸이 지금 칸이 된다
         let split = panes.shown.count > 1
         for (pi, p) in panes.shown.enumerated() {
             for (ti, t) in p.tabs.enumerated() {
                 // 칸의 마지막 탭은 닫지 못한다
-                all.append(CommandItem(group: .tab, symbol: "square.on.square", label: t.title, sub: Fmt.displayPath(t.path),
+                all.append(CommandItem(group: .tab, icon: "", label: t.title, sub: Fmt.displayPath(t.path),
                                        keys: split ? "\(pi + 1)번 칸" : "", kind: .tab(pane: pi, tab: ti), remove: p.tabs.count > 1 ? "탭 닫기" : nil))
             }
         }
-        func place(_ group: CommandItem.Group, _ symbol: String, _ s: SideItem) -> CommandItem {
+        func place(_ group: CommandItem.Group, _ s: SideItem) -> CommandItem {
             let leaf = (s.path as NSString).lastPathComponent
             // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
             let label = s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name
-            return CommandItem(group: group, symbol: symbol, label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
+            return CommandItem(group: group, icon: "", label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
                                kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "즐겨찾기에서 빼기")
         }
         if workspaces.indices.contains(currentWorkspace) {
-            all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, "pin", $0) }
+            all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, $0) }
         }
         let favs = Core.favorites()?.filter { !$0.isGroup }
             ?? SidebarViewController.defaultFavorites().map { SideItem(name: $0.title, path: $0.path, isDir: true, isGroup: false, collapsed: false) }
-        all += favs.map { place(.favorite, "star", $0) }
+        all += favs.map { place(.favorite, $0) }
         let recent = store.recent
         for path in text.isEmpty ? Array(recent.prefix(CommandList.recentShown)) : recent {
-            all.append(CommandItem(group: .recent, symbol: "clock", label: Fmt.displayName(path),
+            all.append(CommandItem(group: .recent, icon: "", label: Fmt.displayName(path),
                                    sub: Fmt.displayPath((path as NSString).deletingLastPathComponent), kind: .recent(path), alias: (path as NSString).lastPathComponent,
                                    remove: "최근 위치에서 빼기"))
         }
         for (i, w) in workspaces.enumerated() where i != currentWorkspace {
-            all.append(CommandItem(group: .workspace, symbol: "square.stack", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
+            all.append(CommandItem(group: .workspace, icon: "workspace-list", label: w.name, keys: i < 9 ? "⌃\(i + 1)" : "", kind: .workspace(i)))
         }
         all += menuCommands
         // 마지막 줄: 찾기(⌘F)에서 디스크 전체로 (경로를 친 것이 아닐 때)
         if !text.isEmpty, !CommandMatch.looksLikePath(text) {
-            all.append(CommandItem(group: .search, symbol: "magnifyingglass", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
+            all.append(CommandItem(group: .search, icon: "search", label: "디스크에서 ‘\(text)’ 찾기", keys: "⌘F", kind: .searchDisk(text)))
         }
         return CommandList.pick(all, typed: text, used: usedCommands)
     }
@@ -1271,36 +1346,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         syncWorkspaces()
     }
 
-    // ── 도구 막대 ──
+    // ── 작업 막대 ──
 
-    private static let navID = NSToolbarItem.Identifier("nav")
-    private static let layoutID = NSToolbarItem.Identifier("layout")
-    private static let searchID = NSToolbarItem.Identifier("search")
-    private static let newFolderID = NSToolbarItem.Identifier("newFolder")
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, Self.navID, .flexibleSpace, Self.newFolderID, Self.layoutID, Self.searchID]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.toggleSidebar, .space]
-    }
-
-    /// 시스템 단추 하나: 아이콘만, 이름과 단축키는 이름표로 (`뒤로  ⌘[`)
-    private func toolbarButton(_ id: String, symbol: String, name: String, key: String, action: Selector) -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: .init(id))
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
-        item.label = name
-        item.paletteLabel = name
-        item.toolTip = "\(name)  \(key)"
-        item.isBordered = true
-        item.target = self
-        item.action = action
-        item.autovalidates = false  // 켜고 끄기는 syncChrome이 한다
-        return item
-    }
-
-    /// 화면 나누기 메뉴 (도구 막대 단추가 편다). 체크는 validateMenuItem이 한다
+    /// 화면 나누기 메뉴 (작업 막대의 칸 나누기 단추가 편다). 체크는 validateMenuItem이 한다
     private func layoutMenu() -> NSMenu {
         let menu = NSMenu()
         for l in PaneLayout.allCases {
@@ -1308,76 +1356,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.keyEquivalentModifierMask = [.option, .command]
             item.tag = l.rawValue
             item.target = self
-            item.image = .symbol(l.symbol, l.name, size: 14)
+            item.image = l.art
             menu.addItem(item)
         }
         return menu
     }
 
-    /// `flag`가 false면 사용자화 판에 보일 견본이다 (막대에 들어간 것만 기억한다)
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        switch id {
-        case Self.navID:
-            let group = NSToolbarItemGroup(itemIdentifier: id)
-            let b = toolbarButton("back", symbol: "chevron.left", name: "뒤로", key: "⌘[", action: #selector(goBack(_:)))
-            let f = toolbarButton("forward", symbol: "chevron.right", name: "앞으로", key: "⌘]", action: #selector(goForward(_:)))
-            group.subitems = [b, f]
-            group.label = "뒤로/앞으로"
-            group.paletteLabel = "뒤로/앞으로"
-            group.isNavigational = true
-            if flag {
-                backItem = b
-                forwardItem = f
-                b.isEnabled = !panes.panes.isEmpty && panes.active.canGoBack
-                f.isEnabled = !panes.panes.isEmpty && panes.active.canGoForward
-            }
-            return group
-        case Self.layoutID:
-            let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.image = NSImage(systemSymbolName: panes.layout.symbol, accessibilityDescription: "화면 나누기")
-            item.label = "화면 나누기"
-            item.paletteLabel = "화면 나누기"
-            item.toolTip = "화면 나누기  ⌥⌘1~5"
-            item.isBordered = true
-            item.showsIndicator = false
-            item.menu = layoutMenu()
-            if flag { layoutItem = item }
-            return item
-        case Self.newFolderID:
-            let item = toolbarButton(id.rawValue, symbol: "folder.badge.plus", name: "새 폴더", key: "⇧⌘N", action: #selector(newFolder(_:)))
-            // 지금 칸에 따라 켜고 끈다 (메뉴의 새 폴더와 같은 규칙: validateToolbarItem)
-            item.autovalidates = true
-            return item
-        case Self.searchID:
-            let item = NSToolbarItem(itemIdentifier: id)
-            item.label = "찾기"
-            item.paletteLabel = "찾기"
-            if flag {
-                // 돋보기에서 그 자리로 펼쳐지는 입력 칸 (시스템 찾기 칸은 설명 글자를 넣는 꼴이라 쓰지 않는다)
-                item.view = search.box
-                let menu = NSMenuItem(title: "찾기", action: #selector(find(_:)), keyEquivalent: "")
-                menu.target = self
-                item.menuFormRepresentation = menu
-            } else {
-                item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "찾기")
-            }
-            return item
-        default:
-            return nil
-        }
+    /// 칸 나누기 단추: 단추 바로 아래에 메뉴를 편다. 열려 있는 동안 단추는 옅은 강조 색
+    @objc func showLayoutMenu(_ sender: Any?) {
+        let button = panes.workbar.layoutButton
+        let menu = layoutMenu()
+        panes.workbar.layoutOpen = true
+        defer { panes.workbar.layoutOpen = false }
+        let y = button.isFlipped ? button.bounds.maxY + 4 : -4
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
     }
 
-    /// 확인용: 도구 막대의 새 폴더 단추 (막대에서 뺐어도 볼 수 있게 새로 만든다)
-    var debugNewFolderItem: NSToolbarItem? {
-        window?.toolbar.flatMap { toolbar($0, itemForItemIdentifier: Self.newFolderID, willBeInsertedIntoToolbar: false) }
-    }
-    var debugToolbarDefaults: [String] { window?.toolbar.map { toolbarDefaultItemIdentifiers($0).map(\.rawValue) } ?? [] }
-
-    /// 확인용: 도구 막대 단추의 이름표와 켜짐
-    var debugToolbar: (backTip: String?, backOn: Bool, forwardTip: String?, layoutTip: String?, layoutMenu: [String], bordered: Bool) {
-        (backItem?.toolTip, backItem?.isEnabled ?? false, forwardItem?.toolTip, layoutItem?.toolTip,
-         layoutItem?.menu.items.map(\.title) ?? [], [backItem, forwardItem, layoutItem].allSatisfy { $0?.isBordered == true })
-    }
+    /// 확인용: 칸 나누기 메뉴의 줄 (펴지 않고 만든다)
+    var debugLayoutMenu: [String] { layoutMenu().items.map(\.title) }
 
     // ── 메뉴 동작 (메뉴 막대에서 응답 사슬로 온다) ──
 
@@ -1609,13 +1605,3 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 }
 
-extension MainWindowController: NSToolbarItemValidation {
-    /// 스스로 켜고 끄는 도구 막대 단추 (새 폴더): 메뉴의 같은 항목과 같은 규칙
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        let p = panes.active
-        switch item.action {
-        case #selector(newFolder(_:)): return p.canChangeFiles || p.inArchive
-        default: return true
-        }
-    }
-}

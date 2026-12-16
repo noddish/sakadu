@@ -185,7 +185,7 @@ final class FileRowView: NSTableRowView {
         // 머리글 띠는 고른 줄에 들지 않는다
         r.size.height -= band
         if isFlipped { r.origin.y += band }
-        (isEmphasized ? Pal.selFill : NSColor.unemphasizedSelectedContentBackgroundColor).setFill()
+        (isEmphasized ? Pal.selFill : Pal.selInactive).setFill()
         let ends = roundedEnds
         // 줄 보기는 뒤집힌 좌표다: minY가 위
         let top = isFlipped ? ends.top : ends.bottom, bottom = isFlipped ? ends.bottom : ends.top
@@ -299,12 +299,11 @@ final class FileCell: NSTableCellView {
     private func restyle() {
         let selected = backgroundStyle == .emphasized
         let style: TypeStyle = role == .name ? .body : .small
-        let onFill = NSColor.alternateSelectedControlTextColor
-        let color: NSColor = role == .name ? (selected ? onFill : Pal.text) : (selected ? onFill.withAlphaComponent(0.82) : Pal.dim)
+        let color: NSColor = role == .name ? (selected ? Pal.selText : Pal.text) : Pal.dim
         var a = style.attrs(color, align: role == .size ? .right : .natural, truncate: role == .name ? .byTruncatingMiddle : .byTruncatingTail)
         if role != .name { a[.font] = NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: style.weight) }
         label.attributedStringValue = NSAttributedString(string: text, attributes: a)
-        if pinned { pin.image = PinMark.image(selected ? onFill.withAlphaComponent(0.82) : Pal.dim, size: Self.pinSize) }
+        if pinned { pin.image = PinMark.image(Pal.dim, size: Self.pinSize) }
     }
 }
 
@@ -503,8 +502,7 @@ final class PinBandView: NSView, NSDraggingSource {
 /// 맨 위에 고정한 항목의 작은 핀 그림 (목록의 이름 뒤, 아이콘의 귀퉁이)
 enum PinMark {
     static func image(_ color: NSColor, size: CGFloat) -> NSImage? {
-        let conf = NSImage.SymbolConfiguration(pointSize: size - 2, weight: .medium).applying(.init(paletteColors: [color]))
-        return NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "맨 위에 고정됨")?.withSymbolConfiguration(conf)
+        Icons.image("pin-fill", "pin", size: size, label: "맨 위에 고정됨", color: color)
     }
 }
 
@@ -526,10 +524,7 @@ final class FileHeaderCell: NSTableHeaderCell {
         let color = sortedAscending != nil ? Pal.text : Pal.dim
         let attrs = TypeStyle.small.attrs(color)
         let s = stringValue as NSString
-        let config = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold).applying(.init(paletteColors: [Pal.text]))
-        let img = sortedAscending.flatMap {
-            NSImage(systemSymbolName: $0 ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(config)
-        }
+        let img = sortedAscending.flatMap { Icons.image($0 ? "chevron-up" : "chevron-down", size: 12, color: Pal.text) }
         let iw = img.map { $0.size.width + Tok.spXS } ?? 0
         let w = min(max(0, cellFrame.width - leadingPad - trailingPad - iw), ceil(s.size(withAttributes: attrs).width))
         let x = alignment == .right ? cellFrame.maxX - trailingPad - iw - w : cellFrame.minX + leadingPad
@@ -546,7 +541,7 @@ final class FileHeaderCell: NSTableHeaderCell {
 
 final class FileHeaderView: NSTableHeaderView {
     override init(frame: NSRect) {
-        super.init(frame: NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: Tok.rowMac))
+        super.init(frame: NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: Tok.headerH))
     }
 
     @available(*, unavailable)

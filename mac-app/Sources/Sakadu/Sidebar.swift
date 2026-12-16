@@ -5,10 +5,25 @@ import AppKit
 /// - 즐겨찾기: 어느 공간에서나 보이는 것
 /// - 위치: 붙어 있는 디스크
 final class SidebarViewController: NSViewController {
+    /// 줄의 그림: 폴더·파일·디스크는 시스템 아이콘(Windows와 같다: 폴더 줄은 모두 같은 폴더 아이콘), 그룹 머리는 사카두 꺾쇠
+    enum Art: Equatable {
+        case icon(String)
+        case folder
+        case file(String)
+
+        var image: NSImage? {
+            switch self {
+            case .icon(let name): Icons.image(name, size: 12)
+            case .folder: Icons.folder
+            case .file(let path): Icons.file(path)
+            }
+        }
+    }
+
     struct Row {
         var title: String
         var path: String
-        var symbol: String
+        var art: Art
         var isPlaceholder = false
         var usage: Double?
         /// 디스크의 남은 자리 글 ("494 GB 중 312 GB 남음"): 이름표와 VoiceOver로 알린다
@@ -143,8 +158,9 @@ final class SidebarViewController: NSViewController {
         v.addSubview(switcher)
         v.addSubview(scroll)
         NSLayoutConstraint.activate([
-            // 시안: 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 도구 막대 52 - 4)
-            switcher.topAnchor.constraint(equalTo: v.safeAreaLayoutGuide.topAnchor, constant: Tok.spXS - Tok.spS),
+            // 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
+            // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다)
+            switcher.topAnchor.constraint(equalTo: v.topAnchor, constant: Tok.bar + Tok.spXS - Tok.spS),
             switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS),
             switcher.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -Tok.spS),
             switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl),
@@ -248,7 +264,7 @@ final class SidebarViewController: NSViewController {
         // 고정한 곳이 없으면 구역을 보이지 않는다: 고정하기(⌃⌘T)가 아직 없어서, 없는 단축키를 약속하는 안내 글을 두지 않는다
         // 이름을 따로 붙이지 않은 줄(저장된 이름이 경로 끝 그대로)은 탭·경로 막대와 같은 맥의 표시 이름으로 보인다 ("Library" → "라이브러리")
         func title(_ item: SideItem) -> String { item.name == (item.path as NSString).lastPathComponent ? Fmt.displayName(item.path) : item.name }
-        let pinRows = pins.map { Row(title: title($0), path: $0.path, symbol: Self.symbol(for: $0.path, isDir: $0.isDir)) }
+        let pinRows = pins.map { Row(title: title($0), path: $0.path, art: Self.art(for: $0.path, isDir: $0.isDir)) }
         endRowRename(commit: false)
         favoriteGroups = (favorites ?? []).filter(\.isGroup).map(\.name)
         // 그룹 없는 줄들, 그다음 그룹마다 머리 줄과 (펼쳐져 있으면) 그 안의 줄들
@@ -260,9 +276,9 @@ final class SidebarViewController: NSViewController {
                 if item.isGroup {
                     group = (group ?? -1) + 1
                     hidden = item.collapsed
-                    rows.append(Row(title: item.name, path: "", symbol: item.collapsed ? "chevron.right" : "chevron.down", groupHead: group, collapsed: item.collapsed))
+                    rows.append(Row(title: item.name, path: "", art: .icon(item.collapsed ? "chevron-right" : "chevron-down"), groupHead: group, collapsed: item.collapsed))
                 } else if !hidden {
-                    rows.append(Row(title: title(item), path: item.path, symbol: Self.symbol(for: item.path, isDir: item.isDir), inGroup: group))
+                    rows.append(Row(title: title(item), path: item.path, art: Self.art(for: item.path, isDir: item.isDir), inGroup: group))
                 }
             }
             return rows
@@ -283,12 +299,9 @@ final class SidebarViewController: NSViewController {
     /// 즐겨찾기를 아직 만들지 않았을 때 보일 맥 기본 폴더 (저장하지 않는다)
     static func defaultFavorites() -> [Row] {
         let home = NSHomeDirectory()
-        let list: [(String, String)] = [
-            (home, "house"), (home + "/Desktop", "menubar.dock.rectangle"), (home + "/Documents", "doc"),
-            (home + "/Downloads", "arrow.down.circle"), ("/Applications", "app"),
-        ]
+        let list = [home, home + "/Desktop", home + "/Documents", home + "/Downloads", "/Applications"]
         // 그림은 저장한 즐겨찾기와 같은 곳에서 정한다: 처음 하나를 넣었을 때 줄의 그림이 바뀌지 않게
-        return list.filter { FileManager.default.fileExists(atPath: $0.0) }.map { Row(title: Fmt.displayName($0.0), path: $0.0, symbol: symbol(for: $0.0, isDir: true)) }
+        return list.filter { FileManager.default.fileExists(atPath: $0) }.map { Row(title: Fmt.displayName($0), path: $0, art: art(for: $0, isDir: true)) }
     }
 
     static func places() -> [Row] {
@@ -304,25 +317,14 @@ final class SidebarViewController: NSViewController {
                 usage = 1 - Double(free) / Double(total)
                 detail = "\(Fmt.bytes(UInt64(total))) 중 \(Fmt.bytes(UInt64(max(0, free)))) 남음"
             }
-            let symbol = v?.volumeIsLocal == false ? "server.rack" : (v?.volumeIsRemovable == true ? "externaldrive" : "internaldrive")
             // 꺼낼 수 있는 것: 시스템이 꺼낼 수 있다고 한 디스크, 네트워크 디스크, 안에 달리지 않은 디스크. 시동 디스크는 아니다
             let ejectable = u.path != "/" && (v?.volumeIsEjectable == true || v?.volumeIsLocal == false || v?.volumeIsInternal == false)
-            return Row(title: name, path: u.path, symbol: symbol, usage: usage, detail: detail, ejectable: ejectable)
+            return Row(title: name, path: u.path, art: .file(u.path), usage: usage, detail: detail, ejectable: ejectable)
         }
     }
 
-    static func symbol(for path: String, isDir: Bool) -> String {
-        let home = NSHomeDirectory()
-        switch path {
-        case home: return "house"
-        case home + "/Desktop": return "menubar.dock.rectangle"
-        case home + "/Documents": return "doc"
-        case home + "/Downloads": return "arrow.down.circle"
-        case home + "/Pictures": return "photo"
-        case "/Applications": return "app"  // square.grid.2x2는 아이콘 보기의 기호다
-        default: return isDir ? "folder" : "doc"
-        }
-    }
+    /// 저장한 줄의 그림: 폴더는 폴더 아이콘, 파일(앱 같은 패키지 포함)은 그 아이콘
+    static func art(for path: String, isDir: Bool) -> Art { isDir ? .folder : .file(path) }
 
     // ── 동작 ──
 
@@ -1124,13 +1126,12 @@ final class SidebarRowView: NSView {
             label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.small.attrs(Pal.dim))
         } else if row.groupHead != nil {
             // 그룹 머리 줄: 꺾쇠와 이름을 한 단 흐리게 (줄보다 조용하게)
-            icon.image = .symbol(row.symbol, nil, size: 10, weight: .semibold)
-            icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : Pal.dim
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? .alternateSelectedControlTextColor : Pal.dim))
+            icon.image = row.art.image
+            icon.contentTintColor = dropLit ? Pal.selText : Pal.dim
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? Pal.selText : Pal.dim))
         } else {
-            icon.image = .symbol(row.symbol, row.title, size: 14)
-            icon.contentTintColor = dropLit ? .alternateSelectedControlTextColor : .controlAccentColor
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? .alternateSelectedControlTextColor : Pal.text))
+            icon.image = row.art.image  // 시스템 아이콘이라 색을 입히지 않는다
+            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? Pal.selText : Pal.text))
         }
         usage = row.usage
         needsDisplay = true
@@ -1170,11 +1171,12 @@ final class SidebarRowBackground: NSTableRowView {
             Pal.press.setFill()
             NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
         }
-        // 키보드로 고른 줄: 사이드바에 키보드가 있을 때만 강조 색 테두리
+        // 키보드로 고른 줄: 사이드바에 키보드가 있을 때만 포커스 테두리 (design-rules 7장: focus 색 1.25)
         if isSelected, let table = superview as? NSTableView, table.window?.firstResponder === table {
-            NSColor.controlAccentColor.setStroke()
-            let ring = NSBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), xRadius: Tok.rRow - 1, yRadius: Tok.rRow - 1)
-            ring.lineWidth = 2
+            Pal.focus.setStroke()
+            let inset = Tok.focusW / 2
+            let ring = NSBezierPath(roundedRect: r.insetBy(dx: inset, dy: inset), xRadius: Tok.rRow - inset, yRadius: Tok.rRow - inset)
+            ring.lineWidth = Tok.focusW
             ring.stroke()
         }
     }
@@ -1183,7 +1185,7 @@ final class SidebarRowBackground: NSTableRowView {
 /// 작업 공간 메뉴 단추 (시안 .ws-switch): 색 타일 20 + 이름(15pt 굵게) + 아래 꺾쇠. 높이 32, 둥글기 10
 final class WorkspaceSwitch: NSControl {
     var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
-    var color: NSColor = .controlAccentColor { didSet { needsDisplay = true } }
+    var color: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 고른 아이콘의 경로 (없으면 기본 그림)
     var icon: String? { didSet { needsDisplay = true } }
     /// 고른 기본 아이콘의 이름
@@ -1212,11 +1214,14 @@ final class WorkspaceSwitch: NSControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 작업 공간 그림: 고른 그림 파일이 있으면 그 그림(모서리를 둥글려), 아니면 공간 색 바탕에 흰 그림
-    /// (고른 기본 아이콘 builtin이 있으면 그것, 없으면 겹친 네모)
+    /// 작업 공간 그림: 고른 그림 파일이 있으면 그 그림(모서리를 둥글려), 아니면 공간 색 바탕에 사카두 그림
+    /// (고른 기본 아이콘 builtin이 있으면 그것, 없으면 가방). 그림 색은 공간 색 위에서 더 또렷한 흰색·검정 (Windows와 같다)
     static func tile(color: NSColor, side: CGFloat, icon: String? = nil, builtin: String? = nil) -> NSImage {
         let picture = icon.flatMap(picture(at:))
-        return NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
+        let art = Icons.paths(builtin.flatMap(BuiltinArt.icon(for:)) ?? BuiltinArt.plain) ?? []
+        // 타일 32에 그림 16, 20에 12 (docs/design-rules.md 5.3)
+        let g = side >= 32 ? side / 2 : (side * 0.6).rounded()
+        return NSImage(size: NSSize(width: side, height: side), flipped: true) { r in
             let shape = NSBezierPath(roundedRect: r, xRadius: side * 0.3, yRadius: side * 0.3)
             if let picture {
                 shape.addClip()
@@ -1229,21 +1234,7 @@ final class WorkspaceSwitch: NSControl {
             }
             color.setFill()
             shape.fill()
-            // 일간·월간·연간은 글자로 그린다 (Windows와 같은 모습: 日·月·年)
-            if let letter = builtin.flatMap(BuiltinArt.letter(for:)) {
-                let text = NSAttributedString(string: letter, attributes: [.font: NSFont.systemFont(ofSize: side * 0.62, weight: .semibold), .foregroundColor: NSColor.white])
-                let size = text.size()
-                text.draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2))
-                return true
-            }
-            let config = NSImage.SymbolConfiguration(pointSize: side * 0.55, weight: .semibold).applying(.init(paletteColors: [.white]))
-            let symbol = builtin.flatMap(BuiltinArt.symbol(for:)) ?? BuiltinArt.plain
-            if let g = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config) {
-                // 넓적한 그림도 판 안에 들게 줄인다
-                let s = min(1, side * 0.78 / max(g.size.width, g.size.height, 1))
-                let fit = NSSize(width: g.size.width * s, height: g.size.height * s)
-                g.draw(in: NSRect(x: r.midX - fit.width / 2, y: r.midY - fit.height / 2, width: fit.width, height: fit.height))
-            }
+            Icons.draw(art, in: NSRect(x: (r.midX - g / 2).rounded(), y: (r.midY - g / 2).rounded(), width: g, height: g), color: Pal.inkOn(color))
             return true
         }
     }
@@ -1268,8 +1259,7 @@ final class WorkspaceSwitch: NSControl {
         if !isEditing {
             (name as NSString).draw(with: nameRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: TypeStyle.title.attrs(Pal.text))
         }
-        let config = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold).applying(.init(paletteColors: [Pal.dim]))
-        if let c = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(config) {
+        if let c = Icons.image("chevron-down", size: 12, color: Pal.dim) {
             c.draw(in: NSRect(x: bounds.width - Tok.spS - chevronW / 2 - c.size.width / 2, y: bounds.midY - c.size.height / 2, width: c.size.width, height: c.size.height),
                    from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
@@ -1301,28 +1291,15 @@ final class WorkspaceSwitch: NSControl {
     }
 }
 
-/// 고를 수 있는 기본 아이콘의 맥 그림 (이름은 공용 코드 ws_icon::BUILTIN의 것. 공용 코드의 글자 번호는 Windows 글꼴의 것이라
-/// 맥에서는 같은 뜻의 맥 기본 그림으로 짝짓는다). 목록에 새 이름이 생겼는데 여기 없으면 겹친 네모로 보인다 (시험이 알린다)
+/// 고를 수 있는 기본 아이콘의 그림 (이름은 공용 코드 ws_icon::BUILTIN의 것). 그림은 Windows와 같은 공용 아이콘 표의 것이다.
+/// 목록에 새 이름이 생겼는데 표에 없으면 가방으로 보인다 (시험이 알린다)
 enum BuiltinArt {
-    /// 아이콘을 고르지 않은 공간의 그림
-    static let plain = "square.on.square"
+    /// 아이콘을 고르지 않은 공간의 그림 (가방)
+    static let plain = "ws-default"
 
-    /// 글자로 그리는 것 (Windows와 같은 글자)
-    static func letter(for id: String) -> String? { letters[id] }
-    /// 맥 기본 그림의 이름
-    static func symbol(for id: String) -> String? { symbols[id] }
-
-    private static let letters = ["day": "日", "month": "月", "year": "年"]
-    private static let symbols = [
-        // 업무
-        "project": "folder", "coupon": "ticket", "campaign": "megaphone", "marketing": "chart.line.uptrend.xyaxis", "accounting": "function",
-        "sales": "banknote", "analytics": "chart.bar", "report": "doc.text", "todo": "checklist", "payment": "creditcard",
-        "finance": "building.columns", "order": "cart", "stock": "shippingbox", "customer": "person", "team": "person.3",
-        "meeting": "bubble.left.and.bubble.right", "support": "headphones", "idea": "lightbulb", "deadline": "alarm", "urgent": "exclamationmark.triangle",
-        // 일상
-        "home": "house", "document": "doc", "picture": "photo", "music": "music.note", "video": "film",
-        "download": "arrow.down.circle", "code": "chevron.left.forwardslash.chevron.right", "game": "gamecontroller", "globe": "globe", "people": "person.2",
-        "mail": "envelope", "calendar": "calendar", "shop": "bag", "study": "book", "heart": "heart",
-        "star": "star", "cloud": "cloud",
-    ]
+    /// 고른 기본 아이콘의 사카두 그림 이름 ("ws-" + 저장 이름. 일간·월간·연간의 日·月·年도 같은 선으로 그린다). 표에 없으면 nil
+    static func icon(for id: String) -> String? {
+        let name = "ws-" + id
+        return Icons.paths(name) == nil ? nil : name
+    }
 }

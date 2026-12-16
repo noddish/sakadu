@@ -1,0 +1,131 @@
+import AppKit
+
+/// 창 위 작업 막대 (Windows와 같다): 칸 카드들 위의 높이 52 줄. 오른쪽 끝부터 찾기, 새 폴더·숨김 항목 묶음, 칸 나누기 단추.
+/// 자리는 공용 계산 그대로다 (ui::toolbar::toolbar_geom): 좁으면 숨김 항목 → 새 폴더 → 돋보기 차례로 빠진다 (모두 메뉴와 단축키로 된다).
+/// 뒤로·앞으로는 칸마다 경로 줄에 있고, 폴더 이름은 탭과 경로에 있어 여기에 두지 않는다. 로고도 두지 않는다 (사용자 결정).
+/// 신호등 단추는 맥의 것 그대로다: 비워 둔 시스템 도구 막대가 이 줄 높이의 가운데에 둔다. 빈 곳을 끌면 창이 움직인다
+final class Workbar: NSView {
+    /// 칸 나누기: 지금 모양 그림과 아래 꺾쇠. 누르면 메뉴
+    let layoutButton = IconButton(icon: "more", tip: "화면 나누기", key: "⌥⌘1~5", size: NSSize(width: 52, height: Tok.ctrl), radius: Tok.toolR)
+    let newFolderButton = IconButton(icon: "folder-add", tip: "새 폴더", key: "⇧⌘N", size: NSSize(width: Tok.toolW, height: Tok.ctrl), radius: Tok.toolR)
+    /// 숨김 파일 보기 (눈: 감으면 숨김, 뜨면 보임). 켜져 있으면 옅은 강조 색 바탕
+    let hiddenButton = IconButton(icon: "eye-off", tip: "숨김 파일 보기", key: "⇧⌘.", size: NSSize(width: Tok.toolW, height: Tok.ctrl), radius: Tok.toolR)
+    /// 찾기 (돋보기에서 그 자리로 펼쳐지는 입력 칸). 창이 넣어 준다
+    var search: SearchBox? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            guard let s = search else { return }
+            s.translatesAutoresizingMaskIntoConstraints = true
+            s.onResize = { [weak self] in
+                self?.needsLayout = true
+                self?.layoutSubtreeIfNeeded()
+            }
+            addSubview(s)
+            needsLayout = true
+        }
+    }
+    /// 왼쪽 끝 (칸 카드의 왼쪽 가장자리. 사이드바가 내용 위에 떠 있으면 그만큼 비운다)
+    var left: CGFloat = Tok.margin { didSet { if left != oldValue { needsLayout = true } } }
+    /// 칸 나누기 메뉴가 열려 있다 (단추를 옅은 강조 색으로)
+    var layoutOpen = false { didSet { layoutButton.isOn = layoutOpen; needsDisplay = true } }
+
+    private var geom = Geom.Toolbar(layout: .zero, tools: .zero, newFolder: .zero, hidden: .zero, search: .zero)
+
+    override var isFlipped: Bool { true }
+    /// 창 옮기기는 mouseDown이 직접 한다 (맥에 맡기면 두 번 누르기가 막대까지 오는지 알 수 없다)
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for b in [layoutButton, newFolderButton, hiddenButton] {
+            b.translatesAutoresizingMaskIntoConstraints = true
+            b.inset = 3
+            addSubview(b)
+        }
+        hiddenButton.onRing = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.toolbar)
+        setAccessibilityLabel("작업 막대")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 칸 나누기 그림 (지금 모양. 단추 안 왼쪽 8~32 자리: Windows paint_toolbar와 같다. 아래 꺾쇠는 막대가 옅게 그린다)
+    func setLayout(_ layout: PaneLayout) {
+        let w: CGFloat = 52
+        let art = NSImage(size: NSSize(width: w, height: 16), flipped: false) { _ in
+            Icons.layout(layout.saved).draw(in: NSRect(x: 8 + 2, y: 0, width: 20, height: 16))
+            return true
+        }
+        art.isTemplate = true
+        layoutButton.setArt(art)
+        layoutButton.setAccessibilityValue(layout.name)
+    }
+
+    /// 숨김 항목 단추: 켜져 있으면 뜬 눈에 옅은 강조 색 바탕
+    func setHidden(_ on: Bool) {
+        hiddenButton.isOn = on
+        if let art = Icons.image(on ? "eye" : "eye-off", label: hiddenButton.tipName) { hiddenButton.setArt(art) }
+        hiddenButton.setAccessibilityValue(on ? 1 : 0)
+    }
+
+    override func layout() {
+        super.layout()
+        let open = search?.expanded == true
+        geom = Geom.toolbar(left: left, right: bounds.width - Tok.margin, newFolder: true, hidden: true, search: search != nil,
+                            searchW: open ? SearchBox.openWidth : 0)
+        let place: [(NSView, CGRect)] = [(layoutButton, geom.layout), (newFolderButton, geom.newFolder), (hiddenButton, geom.hidden)]
+        for (v, r) in place {
+            v.isHidden = r.width <= 0
+            if r.width > 0 { v.frame = r }
+        }
+        if let s = search {
+            s.isHidden = geom.search.width <= 0
+            if geom.search.width > 0 { s.frame = geom.search }
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // 단추 묶음의 판: 칸 나누기(메뉴가 열려 있으면 옅은 강조 색), 새 폴더·숨김 항목, 접힌 돋보기
+        let track = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? Pal.window : Pal.control
+        func plate(_ r: CGRect, _ color: NSColor) {
+            guard r.width > 0 else { return }
+            color.setFill()
+            NSBezierPath(roundedRect: r, xRadius: Tok.toolR, yRadius: Tok.toolR).fill()
+        }
+        plate(geom.layout, layoutOpen ? Pal.accentSoft : track)
+        plate(geom.tools, track)
+        // 칸 나누기의 아래 꺾쇠 (단추 그림은 지금 모양만. 꺾쇠는 옅게: Windows와 같다)
+        if geom.layout.width > 0, let chev = Icons.image("chevron-down", size: 12) {
+            let tint = layoutOpen ? Pal.chipText : Pal.faint
+            let r = NSRect(x: geom.layout.maxX - 20 + 1, y: geom.layout.midY - 6 + 1, width: 12, height: 12)
+            let art = NSImage(size: r.size, flipped: false) { b in
+                chev.draw(in: b)
+                tint.set()
+                b.fill(using: .sourceAtop)
+                return true
+            }
+            art.draw(in: r)
+        }
+    }
+
+    /// 빈 곳을 끌면 창이 움직이고, 두 번 누르면 맥의 제목 막대처럼 (설정: 확대·최소화·아무것도 하지 않음)
+    override func mouseDown(with event: NSEvent) {
+        guard let win = window else { return }
+        guard event.clickCount == 2 else { return win.performDrag(with: event) }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "Minimize": win.performMiniaturize(nil)
+        case "None": break
+        default: win.performZoom(nil)
+        }
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        ([layoutButton, newFolderButton, hiddenButton] as [NSView] + (search.map { [$0] } ?? [])).filter { !$0.isHidden }
+    }
+
+    /// 확인용: 단추 자리 (폭 0은 없는 단추)
+    var debugGeom: Geom.Toolbar { layoutSubtreeIfNeeded(); return geom }
+}

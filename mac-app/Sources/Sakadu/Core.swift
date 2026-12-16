@@ -294,7 +294,7 @@ struct ScreenState: Equatable {
     var active: Int
     var showHidden: Bool
     var panes: [PaneScreen]
-    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). nil이면 있던 자리를 둔다
+    /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 세 칸은 오른쪽 위아래를 나누는 줄). nil이면 있던 자리를 둔다
     var split: SplitSpot? = nil
 }
 
@@ -303,8 +303,8 @@ struct SplitSpot: Equatable {
     var x: CGFloat
     var y: CGFloat
 
-    /// 칸이 같은 크기일 때의 자리
-    static func even(_ layout: PaneLayout) -> SplitSpot { layout == .three ? SplitSpot(x: 1.0 / 3, y: 2.0 / 3) : SplitSpot(x: 0.5, y: 0.5) }
+    /// 칸이 같은 크기일 때의 자리 (세 칸도 반반: 왼쪽 하나, 오른쪽 위아래. Windows와 같다)
+    static func even(_ layout: PaneLayout) -> SplitSpot { SplitSpot(x: 0.5, y: 0.5) }
     /// 끌 수 있는 범위 (공용 코드의 SPLIT_RANGE와 같다)
     static let range: ClosedRange<CGFloat> = 0.15...0.85
 
@@ -474,6 +474,12 @@ final class WorkspaceStore {
     /// 바뀌었으면 true
     @discardableResult
     func setLook(_ which: Look, _ value: Int) -> Bool { sakadu_workspaces_set_look(raw, which.rawValue, UInt32(max(0, value))) }
+    /// 설정의 강조 색 키 (세션의 accent, Windows와 같은 값. 없으면 "blue"): 색을 고르지 않은 작업 공간의 강조 색
+    var accent: String {
+        guard let s = sakadu_workspaces_accent(raw) else { return "blue" }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
+    }
 
     /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위). 고친 적이 없으면 nil (화면의 기본 너비를 쓴다)
     var sideWidth: CGFloat? {
@@ -523,6 +529,127 @@ final class WorkspaceStore {
         if sakadu_workspaces_save(raw, &err) { return nil }
         defer { sakadu_string_free(err) }
         return err.map { String(cString: $0) } ?? "저장하지 못했어요"
+    }
+}
+
+/// 디자인 값 (공용 코드 palette·ui·typo·icons, docs/design-rules.md). Windows와 같은 값이다
+nonisolated enum Design {
+    /// 밝게·어둡게 테마의 색. accent는 강조 색 키("blue" …, "system"), system은 맥의 강조 색 ("system"일 때)
+    static func theme(dark: Bool, accent: String, system: SakaduRgba) -> SakaduTheme {
+        var t = SakaduTheme()
+        sakadu_theme(dark, accent, system, &t)
+        return t
+    }
+
+    /// 이름 있는 강조 색 (작업 공간 색). "system"과 모르는 키는 nil
+    static func accentColor(_ key: String, dark: Bool) -> SakaduRgba? {
+        var c = SakaduRgba()
+        return sakadu_accent_color(key, dark, &c) ? c : nil
+    }
+
+    /// 색 면(작업 공간 타일) 위의 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
+    static func inkOn(_ bg: SakaduRgba) -> SakaduRgba { sakadu_ink_on(bg) }
+
+    static let metrics = sakadu_metrics()
+
+    /// 글자 단계 (sakadu_type_style의 번호)
+    enum Step: UInt32 { case title = 0, normal, strong, meta, small, caption, label }
+    static func type(_ t: Step) -> SakaduTypeStyle {
+        var s = SakaduTypeStyle()
+        _ = sakadu_type_style(t.rawValue, &s)
+        return s
+    }
+}
+
+/// 자리 계산: Windows와 같은 공용 계산(sakadu::ui)을 부른다. 좌표는 위가 0이다 (뒤집은 뷰에서 그대로 쓴다)
+nonisolated enum Geom {
+    static func rect(_ r: SakaduRect) -> CGRect {
+        CGRect(x: CGFloat(r.l), y: CGFloat(r.t), width: CGFloat(r.r - r.l), height: CGFloat(r.b - r.t))
+    }
+
+    static func sakadu(_ r: CGRect) -> SakaduRect {
+        SakaduRect(l: Float(r.minX), t: Float(r.minY), r: Float(r.maxX), b: Float(r.maxY))
+    }
+
+    /// 칸 자리를 칸 번호 차례로 (화면 나누기 layout은 저장 번호. split.x 세로 줄, split.y 가로 줄의 비율)
+    static func paneRects(area: CGRect, split: CGPoint, layout: UInt8) -> [CGRect] {
+        var out = [SakaduRect](repeating: SakaduRect(), count: 4)
+        let n = sakadu_pane_rects(sakadu(area), Float(split.x), Float(split.y), layout, &out, out.count)
+        return out.prefix(n).map(rect)
+    }
+
+    /// 칸 사이 틈: 세로 틈, 가로 틈, 두 줄이 만나는 곳 (없으면 nil)
+    static func splitters(area: CGRect, split: CGPoint, layout: UInt8) -> (vertical: CGRect?, horizontal: CGRect?, cross: CGRect?) {
+        var v = SakaduRect(), h = SakaduRect(), c = SakaduRect()
+        let bits = sakadu_splitters(sakadu(area), Float(split.x), Float(split.y), layout, &v, &h, &c)
+        return (bits & 1 != 0 ? rect(v) : nil, bits & 2 != 0 ? rect(h) : nil, bits & 4 != 0 ? rect(c) : nil)
+    }
+
+    /// 나눔 비율의 범위 (끌 때도 저장할 때도)
+    static let splitRange: ClosedRange<CGFloat> = {
+        var lo: Float = 0, hi: Float = 0
+        sakadu_split_range(&lo, &hi)
+        return CGFloat(lo)...CGFloat(hi)
+    }()
+
+    /// 칸 안 자리 (Windows 짜임). 폭 0은 없는 것
+    struct Pane {
+        var head, back, fwd, up, refresh, crumb, copy, view, header, list, foot, status, address, filter: CGRect
+    }
+
+    static func pane(_ r: CGRect) -> Pane {
+        let g = sakadu_pane_geom(sakadu(r))
+        return Pane(head: rect(g.head), back: rect(g.back), fwd: rect(g.fwd), up: rect(g.up), refresh: rect(g.refresh), crumb: rect(g.crumb),
+                    copy: rect(g.copy), view: rect(g.view), header: rect(g.header), list: rect(g.list), foot: rect(g.foot), status: rect(g.status),
+                    address: rect(g.address), filter: rect(g.filter))
+    }
+
+    /// 탭 칩과 새 탭이 놓일 곳 (칸 pane의 탭 줄에서 오른쪽 right 폭을 뺀 곳)
+    static func chipStrip(pane: CGRect, right: CGFloat) -> CGRect { rect(sakadu_chip_strip(sakadu(pane), Float(right))) }
+
+    /// 칩 줄의 돋보기 자리 (오른쪽 자리 right 바로 왼쪽). 칸이 좁으면 폭 0
+    static func findButton(pane: CGRect, right: CGRect) -> CGRect { rect(sakadu_find_button(sakadu(pane), sakadu(right))) }
+
+    /// 이름 글자 폭 textW에 맞춘 탭 칩 폭 (칸의 탭 수 tabs)
+    static func tabNaturalW(_ textW: CGFloat, tabs: Int) -> CGFloat { CGFloat(sakadu_tab_natural_w(Float(textW), tabs)) }
+
+    /// 탭 칩 자리 (가려진 칩은 폭 0)와 새 탭(+) 자리
+    static func tabRects(strip: CGRect, natural: [CGFloat], active: Int) -> (chips: [CGRect], add: CGRect) {
+        let n = natural.map { Float($0) }
+        var out = [SakaduRect](repeating: SakaduRect(), count: n.count)
+        let add = sakadu_tab_rects(sakadu(strip), n, n.count, max(0, active), &out)
+        return (out.map(rect), rect(add))
+    }
+
+    /// 탭 칩 안의 닫기 단추
+    static func tabClose(_ chip: CGRect) -> CGRect { rect(sakadu_tab_close_rect(sakadu(chip))) }
+
+    /// 경로 조각 자리 (ui::crumb_layout): widths는 조각마다 글자 폭 + CRUMB_PAD 양쪽.
+    /// first: 보이는 첫 조각, ellipsis: 맨 앞이 "…" 자리인지, spans: 놓을 (x0, x1)들 ("…"이 있으면 그것부터)
+    static func crumbLayout(widths: [CGFloat], area: CGRect) -> (first: Int, ellipsis: Bool, spans: [(x0: CGFloat, x1: CGFloat)]) {
+        let w = widths.map { Float($0) }
+        var out = [Float](repeating: 0, count: (w.count + 1) * 2)
+        var first = 0
+        var ellipsis = false
+        let n = sakadu_crumb_layout(w, w.count, sakadu(area), &out, w.count + 1, &first, &ellipsis)
+        return (first, ellipsis, (0..<n).map { (CGFloat(out[$0 * 2]), CGFloat(out[$0 * 2 + 1])) })
+    }
+
+    /// 작업 막대 단추 자리 (막대 안의 좌표, 높이 workbar_h). 폭 0은 없는 단추
+    struct Toolbar {
+        var layout, tools, newFolder, hidden, search: CGRect
+    }
+
+    static func toolbar(left: CGFloat, right: CGFloat, newFolder: Bool, hidden: Bool, search: Bool, searchW: CGFloat) -> Toolbar {
+        var spec = SakaduToolbarSpec()
+        spec.left = Float(left)
+        spec.right = Float(right)
+        spec.new_folder = newFolder
+        spec.hidden = hidden
+        spec.search = search
+        spec.search_w = Float(searchW)
+        let g = sakadu_toolbar_geom(spec)
+        return Toolbar(layout: rect(g.layout), tools: rect(g.tools), newFolder: rect(g.new_folder), hidden: rect(g.hidden), search: rect(g.search))
     }
 }
 

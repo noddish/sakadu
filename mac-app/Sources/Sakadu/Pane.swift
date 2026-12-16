@@ -44,11 +44,15 @@ enum ViewStop: Int, CaseIterable {
         self = ViewStop.allCases.first { $0.saved == saved } ?? .list
     }
 
-    var symbol: String {
+    /// 보기 단추 그림 (Windows의 보기 그림: 간단히 = 목록, 목록 = 자세히, 아이콘은 크기마다)
+    var art: Icons.View {
         switch self {
-        case .compact: "text.justify.leading"
-        case .list: "list.bullet"
-        default: "square.grid.2x2"
+        case .compact: .list
+        case .list: .details
+        case .iconS: .small
+        case .iconM: .medium
+        case .iconL: .large
+        case .iconXL: .huge
         }
     }
 }
@@ -118,38 +122,40 @@ final class PaneViewController: NSViewController {
     var isActive = false {
         didSet { showActive() }
     }
-    /// 칸이 여럿으로 나뉘었는지 (그때만 다른 칸을 가라앉히고 지금 칸에 강조 선을 긋는다)
+    /// 칸이 여럿으로 나뉘었는지 (그때만 다른 칸을 가라앉히고 지금 칸에 테두리를 두른다)
     var isSplit = false {
         didSet { showActive() }
     }
 
-    /// 지금 칸의 강조 선 색: 지금 작업 공간의 색 (메인 창이 맞춘다)
-    var markColor: NSColor = .controlAccentColor {
-        didSet { strip.markColor = markColor }
+    /// 지금 칸 테두리에 섞는 강조 색: 지금 작업 공간의 색 (메인 창이 맞춘다)
+    var markColor: NSColor = Pal.accent {
+        didSet { showActive() }
     }
 
-    /// 지금 칸 표시: 다른 칸은 바탕을 한 단계 가라앉히고(시안 B안 paneSunk) 지금 탭·경로 끝 글자를 흐리게 한다
+    /// 지금 칸 표시 (Windows와 같다): 다른 칸은 바탕을 창 바탕 쪽으로 가라앉히고, 지금 칸은 강조 색을 섞은 1px 테두리.
+    /// 어두운 모드는 모든 칸에 칸 테두리 색 1px, 대비 높이기는 2px
     private func showActive() {
-        let sunk = isSplit && !isActive
+        let sunk = isSplit && !isActive && !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let fill = sunk ? Pal.paneSunk : Pal.pane
+        (viewIfLoaded as? PaneRootView)?.setLook(fill: fill, current: isActive && isSplit, accent: markColor)
         strip.paneActive = isActive
-        strip.marksActive = isSplit
         strip.fill = fill
         pathBar.paneActive = isActive
         pathBar.fill = fill
+        foot.fill = fill
+        foot.faint = sunk
         table.backgroundColor = fill
         table.headerView?.needsDisplay = true
         tableScroll.backgroundColor = fill
         grid.backgroundColors = [fill]
         gridScroll.backgroundColor = fill
-        (viewIfLoaded as? PaneRootView)?.fill = fill
     }
 
     /// 확인용: 그 줄 선택 바탕의 둥근 끝 (위, 아래)
     func debugRowEnds(_ row: Int) -> (top: Bool, bottom: Bool)? {
         (table.rowView(atRow: row, makeIfNecessary: true) as? FileRowView)?.roundedEnds
     }
-    var debugViewValue: String? { pathBar.viewButton.accessibilityValue() as? String }
+    var debugViewValue: String? { foot.viewButton.accessibilityValue() as? String }
 
     var debugMessage: String? { message.isHidden ? nil : message.stringValue }
 
@@ -157,7 +163,12 @@ final class PaneViewController: NSViewController {
     var debugTabElements: [PressElement] { strip.debugElements }
     var debugTabStrip: FolderTabStrip { strip }
     var tabStrip: FolderTabStrip { strip }
-    var debugMarkColor: NSColor { strip.markColor }
+    var debugMarkColor: NSColor { markColor }
+    /// 확인용: 칸 테두리 (너비, 색)
+    var debugBorder: (width: CGFloat, color: NSColor?) {
+        let v = view as! PaneRootView
+        return (v.layer?.borderWidth ?? 0, v.layer?.borderColor.flatMap { NSColor(cgColor: $0) })
+    }
     var debugPathBar: PathBar { pathBar }
     var debugCrumbElements: [PressElement] { pathBar.debugElements }
     var debugShowsClose: Bool { strip.debugShowsClose(current) }
@@ -176,6 +187,7 @@ final class PaneViewController: NSViewController {
     private let gridScroll = NSScrollView()
     private let message = NSTextField(labelWithString: "")
     private let pathBar = PathBar()
+    private let foot = FootBar()
     private var columns: [NSUserInterfaceItemIdentifier: NSTableColumn] = [:]
     private var popover: NSPopover?
     private var restoring = false
@@ -211,6 +223,7 @@ final class PaneViewController: NSViewController {
         strip.onClose = { [weak self] in self?.closeTab($0) }
         strip.onAdd = { [weak self] in self?.newTab() }
         strip.onWheel = { [weak self] in self?.cycleTab($0) }
+        strip.menuFor = { [weak self] in self?.tabMenu($0) }
         strip.onDrag = { [weak self] phase, at in self.map { $0.delegate?.paneTabDrag($0, phase, at: at) } }
         wireDrops(strip.drops)
         wireDrops(pathBar.drops)
@@ -229,41 +242,55 @@ final class PaneViewController: NSViewController {
 
         pathBar.translatesAutoresizingMaskIntoConstraints = false
         pathBar.onCrumb = { [weak self] in self?.go($0) }
-        pathBar.viewButton.target = self
-        pathBar.viewButton.action = #selector(showViewStops(_:))
+        for (b, a) in [(pathBar.backButton, #selector(backClicked(_:))), (pathBar.forwardButton, #selector(forwardClicked(_:))),
+                       (pathBar.upButton, #selector(upClicked(_:))), (pathBar.refreshButton, #selector(refreshClicked(_:))),
+                       (pathBar.copyButton, #selector(copyPathClicked(_:)))] {
+            b.target = self
+            b.action = a
+        }
+        foot.translatesAutoresizingMaskIntoConstraints = false
+        foot.viewButton.target = self
+        foot.viewButton.action = #selector(showViewStops(_:))
         pathBar.onEmptyClick = { [weak self] in self?.beginAddress() }
         pathBar.addressField.delegate = self
         pathBar.addressField.onFocus = { [weak self] in self?.becameActive() }
-        pathBar.filterField.delegate = self
-        pathBar.filterField.onFocus = { [weak self] in self?.becameActive() }
-        pathBar.clearButton.target = self
-        pathBar.clearButton.action = #selector(clearFilterClicked(_:))
+        strip.filterField.delegate = self
+        strip.filterField.onFocus = { [weak self] in self?.becameActive() }
+        strip.clearButton.target = self
+        strip.clearButton.action = #selector(clearFilterClicked(_:))
+        strip.findButton.target = self
+        strip.findButton.action = #selector(findClicked(_:))
 
         toast.translatesAutoresizingMaskIntoConstraints = false
-        for v in [strip, tableScroll, gridScroll, message, pathBar, toast] as [NSView] { root.addSubview(v) }
+        // 위에서부터 칩 줄, 경로 줄, (열 머리와) 목록, 목록 아래 8, 아래쪽 줄 (Windows의 칸 안 짜임 ui::geom_with)
+        for v in [strip, pathBar, tableScroll, gridScroll, message, foot, toast] as [NSView] { root.addSubview(v) }
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            strip.heightAnchor.constraint(equalToConstant: Tok.tabStripH),
+            strip.heightAnchor.constraint(equalToConstant: Tok.head),
+            pathBar.topAnchor.constraint(equalTo: strip.bottomAnchor),
             pathBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             pathBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            pathBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            pathBar.heightAnchor.constraint(equalToConstant: Tok.pathBarH),
+            pathBar.heightAnchor.constraint(equalToConstant: Tok.pathH),
+            foot.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            foot.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            foot.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            foot.heightAnchor.constraint(equalToConstant: Tok.footH),
             message.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             message.centerYAnchor.constraint(equalTo: tableScroll.centerYAnchor),
             message.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spL),
             toast.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: pathBar.topAnchor, constant: -Tok.spS),
+            toast.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -Tok.spS),
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spM),
         ])
         for s in [tableScroll, gridScroll] {
             s.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                s.topAnchor.constraint(equalTo: strip.bottomAnchor),
+                s.topAnchor.constraint(equalTo: pathBar.bottomAnchor),
                 s.leadingAnchor.constraint(equalTo: root.leadingAnchor),
                 s.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                s.bottomAnchor.constraint(equalTo: pathBar.topAnchor),
+                s.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -Tok.spS),
             ])
         }
         showActive()
@@ -273,7 +300,7 @@ final class PaneViewController: NSViewController {
 
     private func setUpTable() {
         table.style = .plain
-        table.rowHeight = Tok.rowMac
+        table.rowHeight = Tok.row
         table.intercellSpacing = .zero
         table.backgroundColor = Pal.pane
         table.gridStyleMask = []
@@ -281,7 +308,7 @@ final class PaneViewController: NSViewController {
         table.allowsEmptySelection = true
         table.allowsColumnReordering = false
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac))
+        table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.headerH))
         table.focusRingType = .none
         table.dataSource = self
         table.delegate = self
@@ -620,6 +647,88 @@ final class PaneViewController: NSViewController {
         delegate?.paneDidNavigate(self)
     }
 
+    /// 다른 탭 모두 닫기·오른쪽 탭 닫기 (Windows close_tabs): 누른 탭은 남는다. 지금 탭이 닫히면 누른 탭이 지금 탭이 된다.
+    /// 닫은 탭은 하나씩 다시 열 수 있다 (⇧⌘T: 앞의 것부터 있던 자리에)
+    func closeTabs(keeping keep: Int, rightOnly: Bool) {
+        guard tabs.indices.contains(keep) else { return }
+        let targets = rightOnly ? Array(keep + 1 ..< tabs.count) : tabs.indices.filter { $0 != keep }
+        guard !targets.isEmpty else { return }
+        let kept = tabs[keep], was = tab
+        if targets.contains(current) { rememberSelection() }
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for i in targets.reversed() {
+            let gone = tabs.remove(at: i)
+            gone.listing = nil
+            gone.loading = false
+            gone.gen += 1
+            closed.append((gone, i))
+        }
+        if closed.count > Self.closedKeep { closed.removeFirst(closed.count - Self.closedKeep) }
+        current = tabs.firstIndex { $0 === was } ?? tabs.firstIndex { $0 === kept } ?? 0
+        refreshChrome()
+        showBody()
+        if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+    }
+
+    /// 탭의 우클릭 메뉴 (Windows #164와 같은 줄). 누른 탭으로 바꾸지는 않는다 (브라우저와 같다). 쓸 수 없는 줄은 뺀다.
+    /// "모두 닫기"는 두지 않았다: 맥 앱에는 빈 칸에 둘 시작 화면이 없다
+    func tabMenu(_ t: Int) -> NSMenu? {
+        guard tabs.indices.contains(t) else { return nil }
+        let n = tabs.count, target = tabs[t]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector, key: String = "", mods: NSEvent.ModifierFlags = []) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = mods
+            item.target = self
+            // 번호가 아니라 탭 자체를 들고 간다: 메뉴가 떠 있는 동안 탭이 바뀌어도 누른 탭에 한다
+            item.representedObject = target
+            menu.addItem(item)
+        }
+        // 마지막 탭은 닫지 않는다 (⌘W도 칸의 마지막 탭은 칸·창을 닫는다)
+        if n > 1 {
+            add("닫기", #selector(tabMenuClose(_:)), key: "w", mods: .command)
+            add("다른 탭 모두 닫기", #selector(tabMenuCloseOthers(_:)))
+        }
+        if t + 1 < n { add("오른쪽 탭 닫기", #selector(tabMenuCloseRight(_:))) }
+        if canReopenTab {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            add("닫은 탭 다시 열기", #selector(tabMenuReopen(_:)), key: "t", mods: [.command, .shift])
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        add("경로 복사", #selector(tabMenuCopyPath(_:)))
+        // 책갈피 단추 대신 (Windows #181). 압축 파일 안은 고정하지 않는다
+        if Archive.of(target.path) == nil { add("이 공간에 고정", #selector(tabMenuPin(_:))) }
+        return menu
+    }
+
+    /// 확인용: 탭 줄의 그 탭 위에서 오른쪽 단추를 누른 것처럼 (맥이 탭 줄에 묻는 메뉴)
+    func debugRightClickTab(_ t: Int) -> NSMenu? {
+        guard let win = view.window else { return nil }
+        strip.layoutSubtreeIfNeeded()
+        let r = strip.slotRect(t)
+        let at = strip.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+        guard let e = NSEvent.mouseEvent(with: .rightMouseDown, location: at, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                                         context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+        return strip.menu(for: e)
+    }
+
+    private func menuTab(_ sender: NSMenuItem) -> Int? {
+        guard let t = sender.representedObject as? PaneTab else { return nil }
+        return tabs.firstIndex { $0 === t }
+    }
+
+    @objc private func tabMenuClose(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTab(t) } }
+    @objc private func tabMenuCloseOthers(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: false) } }
+    @objc private func tabMenuCloseRight(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: true) } }
+    @objc private func tabMenuReopen(_ sender: NSMenuItem) { reopenClosedTab() }
+    @objc private func tabMenuCopyPath(_ sender: NSMenuItem) { if let t = menuTab(sender) { copyFolderPath(of: tabs[t]) } }
+    @objc private func tabMenuPin(_ sender: NSMenuItem) {
+        guard let t = menuTab(sender) else { return }
+        (view.window?.windowController as? MainWindowController)?.pinFolder(tabs[t].path, note: self)
+    }
+
     /// 닫은 탭들 (앱이 켜 있는 동안, 이 칸에서. 최근 것이 뒤)과 그 탭이 있던 자리
     private var closed: [(tab: PaneTab, index: Int)] = []
     private static let closedKeep = 20
@@ -793,7 +902,7 @@ final class PaneViewController: NSViewController {
         gridScroll.isHidden = !icons
         let compact = t.stop == .compact
         hideColumns()
-        table.headerView = compact ? nil : (table.headerView ?? FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.rowMac)))
+        table.headerView = compact ? nil : (table.headerView ?? FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.headerH)))
         fitColumns()
         updateHeaders()
         restoring = true
@@ -834,9 +943,10 @@ final class PaneViewController: NSViewController {
         strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
         strip.current = current
         pathBar.crumbs = Self.crumbs(for: tab.path)
-        pathBar.viewButton.setSymbol(tab.stop.symbol, pointSize: 12)
-        pathBar.viewButton.tipName = "보기: \(tab.stop.name)"
-        pathBar.viewButton.setAccessibilityValue(tab.stop.name)
+        pathBar.backButton.isEnabled = canGoBack
+        pathBar.forwardButton.isEnabled = canGoForward
+        pathBar.upButton.isEnabled = canGoUp
+        foot.setView(tab.stop)
         syncAddressField()
         syncFilterField()
         updateStatus()
@@ -852,12 +962,14 @@ final class PaneViewController: NSViewController {
     }
 
     private func updateStatus() {
-        guard let l = tab.listing else { pathBar.status = tab.loading ? "읽는 중…" : ""; return }
+        guard let l = tab.listing else { foot.status = tab.loading ? "읽는 중…" : ""; strip.filterCount = ""; return }
         // 탭을 바꾸거나 닫은 직후에는 표가 아직 앞 탭의 선택을 지닌다: 이 목록에 없는 줄은 뺀다 (선택 항목 읽기와 같게)
         let rows = selectedRows.filter { $0 < l.count }
         let bytes = rows.reduce(UInt64(0)) { s, i in let it = l[i]; return s + (it.isDir ? 0 : it.size) }
         // 걸러 보는 중이고 고른 것이 없으면 몇 개 가운데 몇 개가 남았는지
-        pathBar.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+        foot.status = !tab.filter.isEmpty && rows.isEmpty ? "\(l.total)개 중 \(l.count)개" : Fmt.status(total: l.count, selected: rows.count, selectedBytes: bytes)
+        // 거르기 칩 안의 개수: 남은 개수, 고른 것이 있으면 "고른/남은개" (Windows filter_count_text와 같다)
+        strip.filterCount = rows.isEmpty ? "\(l.count)개" : "\(rows.count)/\(l.count)개"
     }
 
     // ── 경로 입력 ──
@@ -979,12 +1091,12 @@ final class PaneViewController: NSViewController {
 
     // ── 걸러 보기 (이 폴더에서 거르기) ──
 
-    /// ⇧⌘F: 경로 막대 자리에 입력 칸을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
+    /// ⇧⌘F·돋보기: 칩 줄 오른쪽에 거르기 칩을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
     func beginFilter() {
         guard tab.error == nil else { NSSound.beep(); return }
         endRename()
-        pathBar.filtering = true
-        view.window?.makeFirstResponder(pathBar.filterField)
+        strip.filtering = true
+        view.window?.makeFirstResponder(strip.filterField)
     }
 
     /// 거를 글자를 바꾼다. 글자를 치는 동안에는 맞는 첫 항목을 골라 Return으로 바로 열 수 있게 한다 (Windows와 같다)
@@ -1003,13 +1115,19 @@ final class PaneViewController: NSViewController {
     /// 걸러 보기를 풀고 입력 칸을 닫는다. 걸러 보는 중도 입력 칸이 열린 것도 아니면 false (Esc를 다음 차례에 넘긴다)
     @discardableResult
     func clearFilter() -> Bool {
-        guard pathBar.filtering || !tab.filter.isEmpty else { return false }
-        let typing = pathBar.filterField.currentEditor() != nil
+        guard strip.filtering || !tab.filter.isEmpty else { return false }
+        let typing = strip.filterField.currentEditor() != nil
         setFilter("")
-        pathBar.filterField.stringValue = ""
-        pathBar.filtering = false
+        strip.filterField.stringValue = ""
+        strip.filtering = false
         if typing { focus() }
         return true
+    }
+
+    /// 칩 줄의 돋보기: 이 칸을 지금 칸으로 하고 거르기 칩을 연다 (⇧⌘F와 같다)
+    @objc private func findClicked(_ sender: Any?) {
+        becameActive()
+        beginFilter()
     }
 
     @objc private func clearFilterClicked(_ sender: Any?) {
@@ -1019,32 +1137,32 @@ final class PaneViewController: NSViewController {
 
     /// 입력 칸을 지금 탭에 맞춘다: 걸러 보는 중이거나 글자를 치는 중이면 보인다
     private func syncFilterField() {
-        let field = pathBar.filterField
+        let field = strip.filterField
         let typing = field.currentEditor() != nil
         if typing && tab.filter.isEmpty && !field.stringValue.isEmpty {
             // 치는 중에 폴더가 바뀌어 풀렸다 (다른 탭, 다른 폴더): 칸을 닫고 목록에 키보드를 돌려준다
             field.stringValue = ""
-            pathBar.filtering = false
+            strip.filtering = false
             focus()
             return
         }
         if field.stringValue != tab.filter { field.stringValue = tab.filter }
-        pathBar.filtering = typing || !tab.filter.isEmpty
+        strip.filtering = typing || !tab.filter.isEmpty
     }
 
     /// 확인용: 걸러 보기 입력 칸이 보이는지와 그 글자, 치는 중인지
     var debugFilter: (shown: Bool, text: String, typing: Bool) {
-        (pathBar.filtering && !pathBar.filterField.isHidden, pathBar.filterField.stringValue, pathBar.filterField.currentEditor() != nil)
+        (strip.filtering && !strip.filterField.isHidden, strip.filterField.stringValue, strip.filterField.currentEditor() != nil)
     }
     /// 확인용: 입력 칸에 글자를 친 것처럼 / 키를 누른 것처럼
     func debugTypeFilter(_ text: String) {
-        pathBar.filterField.stringValue = text
+        strip.filterField.stringValue = text
         setFilter(text)
     }
     func debugFilterKey(_ command: Selector) -> Bool {
-        control(pathBar.filterField, textView: NSTextView(), doCommandBy: command)
+        control(strip.filterField, textView: NSTextView(), doCommandBy: command)
     }
-    var debugStatus: String { pathBar.status }
+    var debugStatus: String { foot.status }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
         let archive = Archive.of(path)
@@ -1219,6 +1337,13 @@ final class PaneViewController: NSViewController {
         if let next { setStop(next) } else { NSSound.beep() }
     }
 
+    // 경로 줄의 이동 단추와 경로 복사
+    @objc private func backClicked(_ sender: Any?) { becameActive(); goBack() }
+    @objc private func forwardClicked(_ sender: Any?) { becameActive(); goForward() }
+    @objc private func upClicked(_ sender: Any?) { becameActive(); goUp() }
+    @objc private func refreshClicked(_ sender: Any?) { becameActive(); reload() }
+    @objc private func copyPathClicked(_ sender: Any?) { becameActive(); copyFolderPath() }
+
     @objc private func showViewStops(_ sender: IconButton) {
         if let p = popover, p.isShown { p.performClose(nil); return }
         let p = NSPopover()
@@ -1263,8 +1388,24 @@ final class PaneViewController: NSViewController {
     var debugIconGroups: [(label: String, count: Int)] {
         grid.layoutSubtreeIfNeeded()
         guard grid.heads else { return [] }
+        // 화면 밖의 머리글은 만들어지지 않는다: 그 묶음까지 스크롤해 읽고, 다 읽으면 스크롤을 되돌린다
+        let clip = gridScroll.contentView
+        let kept = clip.bounds.origin
+        defer {
+            if clip.bounds.origin != kept {
+                clip.scroll(to: kept)
+                gridScroll.reflectScrolledClipView(clip)
+                grid.layoutSubtreeIfNeeded()
+            }
+        }
         return grid.sections.indices.map { s in
-            let head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: s)) as? IconGroupHead
+            let at = IndexPath(item: 0, section: s)
+            var head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: at) as? IconGroupHead
+            if head == nil, let f = grid.layoutAttributesForSupplementaryElement(ofKind: NSCollectionView.elementKindSectionHeader, at: at)?.frame {
+                grid.scrollToVisible(f)
+                grid.layoutSubtreeIfNeeded()
+                head = grid.supplementaryView(forElementKind: NSCollectionView.elementKindSectionHeader, at: at) as? IconGroupHead
+            }
             return (head?.text ?? "", grid.numberOfItems(inSection: s))
         }
     }
@@ -1384,9 +1525,52 @@ final class PaneViewController: NSViewController {
 }
 
 /// 칸 바탕 (pane 색)
+/// 칸 카드: 둥근 모서리(RADIUS)로 안의 것을 자르고, 테두리는 안의 것 위에 그린다 (Windows paint_pane_border와 같은 규칙)
 final class PaneRootView: NSView {
-    var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
+    private(set) var fill: NSColor = Pal.pane
+    private var current = false
+    private var accent: NSColor = Pal.accent
     override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Tok.rCard
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setLook(fill: NSColor, current: Bool, accent: NSColor) {
+        self.fill = fill
+        self.current = current
+        self.accent = accent
+        needsDisplay = true
+        applyBorder()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBorder()
+    }
+
+    /// 대비 높이기는 2px(지금 칸은 초점 색), 지금 칸은 칸 면과 강조 색을 섞은 1px, 어두운 모드는 칸 테두리 색 1px, 밝은 모드의 다른 칸은 없음
+    private func applyBorder() {
+        let look = effectiveAppearance
+        let high = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let dark = look.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let width: CGFloat = high ? 2 : dark || current ? 1 : 0
+        let color: NSColor = switch () {
+        case _ where high && current: Pal.focus.resolved(in: look)
+        case _ where current: Pal.pane.resolved(in: look).blended(withFraction: Tok.activeBorderMix, of: accent.resolved(in: look)) ?? accent
+        default: Pal.sepStrong.resolved(in: look)
+        }
+        layer?.borderWidth = width
+        layer?.borderColor = color.cgColor
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         fill.setFill()
         dirtyRect.fill()
@@ -1436,7 +1620,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        Tok.rowMac + (bands[row] == nil ? 0 : FileRowView.bandHeight)
+        Tok.row + (bands[row] == nil ? 0 : FileRowView.bandHeight)
     }
 
     // 끌어 놓기 (목록)
@@ -1497,7 +1681,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
 extension PaneViewController: NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
-        pathBar.viewButton.isOn = false
+        foot.viewButton.isOn = false
         popover = nil
     }
 }
@@ -1557,8 +1741,8 @@ final class ViewStopController: NSViewController {
 
     override func loadView() {
         let v = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        let left = NSImageView(image: .symbol("text.justify.leading", "간단히", size: 11) ?? NSImage())
-        let right = NSImageView(image: .symbol("square.grid.2x2", "아이콘", size: 14) ?? NSImage())
+        let left = NSImageView(image: Icons.view(.list, label: "간단히"))
+        let right = NSImageView(image: Icons.view(.large, label: "아이콘"))
         for i in [left, right] { i.contentTintColor = Pal.dim }
         slider.minValue = 0
         slider.maxValue = Double(ViewStop.allCases.count - 1)
@@ -1599,7 +1783,7 @@ final class ViewStopController: NSViewController {
 enum DragChip {
     static let maxWidth: CGFloat = 240
     /// 포인터에서 조각까지: 오른쪽 아래. 한 줄 높이만큼 내려, 포인터가 줄의 어디에 있어도 그 줄을 덮지 않는다
-    static let offset = NSPoint(x: Tok.spM, y: Tok.rowMac)
+    static let offset = NSPoint(x: Tok.spM, y: Tok.row)
     /// 여러 개를 끌면 조금씩 어긋나게 겹쳐 쌓는다 (넷째부터는 셋째 뒤에 숨는다. 개수는 맥이 붙이는 숫자가 알린다)
     static let step: CGFloat = 4
 
@@ -1613,7 +1797,7 @@ enum DragChip {
         let name = NSAttributedString(string: item.name, attributes: TypeStyle.body.attrs(Pal.text))
         let pad = Tok.spS, gap = Tok.spS - Tok.spHair
         let textW = min(ceil(name.size().width), maxWidth - pad * 2 - Tok.icon - gap)
-        let size = NSSize(width: pad + Tok.icon + gap + textW + pad, height: Tok.rowMac)
+        let size = NSSize(width: pad + Tok.icon + gap + textW + pad, height: Tok.row)
         let icon = Kinds.icon(item)
         return NSImage(size: size, flipped: false) { rect in
             appearance.performAsCurrentDrawingAppearance {
@@ -1633,8 +1817,8 @@ enum DragChip {
 
 extension PaneViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ note: Notification) {
-        guard (note.object as? NSTextField) === pathBar.filterField else { return }
-        setFilter(pathBar.filterField.stringValue)
+        guard (note.object as? NSTextField) === strip.filterField else { return }
+        setFilter(strip.filterField.stringValue)
     }
 
     /// 입력 칸을 떠났다: 거르는 글자가 없으면 칸을 닫고 경로를 다시 보인다
@@ -1645,8 +1829,8 @@ extension PaneViewController: NSTextFieldDelegate {
             addressTab = nil
             return
         }
-        guard (note.object as? NSTextField) === pathBar.filterField else { return }
-        if tab.filter.isEmpty { pathBar.filtering = false }
+        guard (note.object as? NSTextField) === strip.filterField else { return }
+        if tab.filter.isEmpty { strip.filtering = false }
     }
 
     /// Esc는 풀고 닫기, Return·↓·Tab은 거른 채로 목록으로
@@ -1675,7 +1859,7 @@ extension PaneViewController: NSTextFieldDelegate {
                 return false
             }
         }
-        guard control === pathBar.filterField else { return false }
+        guard control === strip.filterField else { return false }
         switch selector {
         case #selector(NSResponder.cancelOperation(_:)):
             clearFilter()

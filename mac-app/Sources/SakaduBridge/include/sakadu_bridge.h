@@ -16,6 +16,93 @@ extern "C" {
 const char *sakadu_core_version(void);
 void sakadu_string_free(char *s);
 
+// ── 디자인 (색·크기·글자·아이콘) ──
+// 값의 단일 출처는 공용 코드다 (docs/design-rules.md). Windows와 같은 값을 꺼내 준다.
+typedef struct SakaduRgba { float r, g, b, a; } SakaduRgba;  // sRGB 0~1
+
+// palette::Theme의 색 역할 (sunk: 칸이 여럿일 때 지금 칸이 아닌 칸의 면)
+typedef struct SakaduTheme {
+    SakaduRgba window, pane, sunk, strip, field, text, dim, faint, border, hover;
+    SakaduRgba sel, sel_text, sel_inactive, accent, accent_soft, thumb, pane_border, chip_text, focus, control;
+} SakaduTheme;
+
+// accent: 강조 색 키("blue", "green" …, "system". NULL·모르는 키는 파랑). system_accent: 맥의 강조 색 ("system"일 때. a가 0이면 없음)
+void sakadu_theme(bool dark, const char *accent, SakaduRgba system_accent, SakaduTheme *out);
+bool sakadu_accent_color(const char *key, bool dark, SakaduRgba *out);  // 이름 있는 강조 색(작업 공간 색). "system"·모르는 키는 false
+SakaduRgba sakadu_ink_on(SakaduRgba bg);  // 색 면(작업 공간 타일) 위의 그림 색: 흰색과 검정 가운데 더 또렷한 쪽
+
+typedef struct SakaduMetrics {
+    float sp_hair, sp_xs, sp_s, sp_m, sp_l, sp_xl;
+    float icon, logo_size, workbar_h, margin, gap;
+    float head_h, path_h, header_h, row_h, foot_h, nav_w, scroll_w, list_r_inset;
+    float radius, r_pane, r_ctrl, r_row, focus_w, a_hover, a_press, a_disabled;
+    float bar_w, side_row_h, side_header_h, side_label_h, indent;
+    float tool_h, tool_w, rail_item, rail_pitch, card_w;
+    float menu_row_h, menu_pad, menu_sep_h, menu_min_w;
+    float shadow_s_depth, shadow_s_strength, shadow_m_depth, shadow_m_strength;  // SHADOW_S, SHADOW_M (번지는 길이, 진하기)
+    float active_border_mix, tab_sep_alpha;  // 지금 칸 테두리에 섞는 강조 색의 양, 탭 사이 구분선의 진하기
+    float tab_sep_h, chev_w, crumb_pad, view_w;  // 탭 사이 구분선 높이, 경로 조각 사이 꺾쇠 폭, 조각 안 여백, 보기 단추 폭
+    float find_w;  // 칩 줄 돋보기 폭
+    float tool_r;  // 작업 막대 단추 묶음의 모서리 (폭·높이는 위의 tool_w·tool_h)
+} SakaduMetrics;
+SakaduMetrics sakadu_metrics(void);
+
+// 글자 단계 (typo): which 0 제목, 1 본문, 2 굵은 본문, 3 날짜·크기 열, 4 작은 글, 5 썸네일 이름, 6 구역 이름.
+// weight 400·600, tnum 고정폭 숫자, align 0 왼쪽·1 오른쪽·2 가운데
+typedef struct SakaduTypeStyle { float size; uint32_t weight; bool tnum; uint32_t align; } SakaduTypeStyle;
+bool sakadu_type_style(uint32_t which, SakaduTypeStyle *out);
+
+// 사카두 아이콘 (icons): 판(view × view) 위의 경로들. 조각 kind 0 옮기기·1 선(점 하나), 2 3차 곡선(조절점 둘·끝점), 3 닫기.
+// paint 0 선만(둥근 끝·이음), 1 칠하고 같은 선도, 2 칠하기만. 돌려준 것은 앱이 끝날 때까지 유효하다 (풀지 않는다)
+typedef struct SakaduSeg { uint32_t kind; float pts[6]; } SakaduSeg;
+typedef struct SakaduIconPath { uint32_t paint; const SakaduSeg *segs; size_t count; } SakaduIconPath;
+typedef struct SakaduIcon { const SakaduIconPath *paths; size_t count; float view; } SakaduIcon;
+const SakaduIcon *sakadu_icon(const char *name);  // "chevron-left", "ws-day" …. 없으면 NULL
+size_t sakadu_icon_count(void);
+const char *sakadu_icon_name(size_t i);  // 넘으면 NULL
+float sakadu_icon_stroke(float size);  // size로 그릴 때의 선 굵기
+
+// ── 자리 계산 (Windows와 같은 공용 계산 sakadu::ui. 좌표는 위가 0) ──
+typedef struct {
+    float l, t, r, b;
+} SakaduRect;
+
+// 칸 배치: area 안에 화면 나누기 layout(저장 번호)의 칸 자리를 칸 번호 차례로 out에. 칸 수를 돌려준다
+size_t sakadu_pane_rects(SakaduRect area, float split_x, float split_y, uint8_t layout, SakaduRect *out, size_t cap);
+// 칸 사이 틈: 있는 것을 비트로 (1 세로, 2 가로, 4 두 줄이 만나는 곳). 받을 곳은 null이어도 된다
+uint8_t sakadu_splitters(SakaduRect area, float split_x, float split_y, uint8_t layout, SakaduRect *vertical, SakaduRect *horizontal, SakaduRect *cross);
+void sakadu_split_range(float *min, float *max);  // 나눔 비율의 범위 (workspaces::SPLIT_RANGE)
+
+// 칸 안 자리 (Windows 짜임): 폭 0은 없는 것
+typedef struct {
+    SakaduRect head, back, fwd, up, refresh, crumb, copy, view, header, list, foot, status;
+    SakaduRect address;  // 경로 입력 상자
+    SakaduRect filter;   // 걸러 보는 중의 필터 칩
+} SakaduPaneGeom;
+
+SakaduPaneGeom sakadu_pane_geom(SakaduRect pane);
+SakaduRect sakadu_chip_strip(SakaduRect pane, float right);  // 탭 칩과 새 탭이 놓일 곳 (오른쪽 right 폭은 뺀다)
+float sakadu_tab_natural_w(float text_w, size_t tabs);       // 이름에 맞춘 탭 칩 폭
+SakaduRect sakadu_find_button(SakaduRect pane, SakaduRect right);  // 칩 줄의 돋보기 (자리가 없으면 폭 0)
+// 탭 칩 자리를 out(n개)에 (가려진 칩은 폭 0). 새 탭(+) 자리를 돌려준다
+SakaduRect sakadu_tab_rects(SakaduRect strip, const float *natural, size_t n, size_t active, SakaduRect *out);
+SakaduRect sakadu_tab_close_rect(SakaduRect chip);           // 탭 칩 안의 닫기 단추
+// 경로 조각 자리 (ui::crumb_layout): 자리 (x0, x1)를 out에 둘씩 적고 그 수를 돌려준다. first: 보이는 첫 조각, ellipsis: 맨 앞이 "…" 자리
+size_t sakadu_crumb_layout(const float *widths, size_t n, SakaduRect area, float *out, size_t cap, size_t *first, bool *ellipsis);
+
+// 작업 막대 (높이 workbar_h, 막대 안의 좌표)
+typedef struct {
+    float left, right;
+    bool nav, up, refresh, new_folder, hidden, preview, search;
+    float search_w;
+} SakaduToolbarSpec;
+
+typedef struct {
+    SakaduRect nav, back, fwd, up, refresh, layout, tools, new_folder, hidden, preview, search;
+} SakaduToolbarGeom;
+
+SakaduToolbarGeom sakadu_toolbar_geom(SakaduToolbarSpec spec);  // 자리가 모자라면 Windows와 같은 차례로 단추를 뺀다
+
 // ── 폴더 읽기 ──
 #define SAKADU_ENTRY_DIR 1u
 #define SAKADU_ENTRY_HIDDEN 2u
@@ -162,6 +249,7 @@ bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
    세션 파일이 없거나 모르는 값이면 0. set은 바뀌었으면 true */
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
+char *sakadu_workspaces_accent(const SakaduWorkspaces *w);  // 설정의 강조 색 키 (세션의 accent, 없으면 "blue"). sakadu_string_free로 푼다
 // 사이드바 너비 (세션의 sidew, Windows와 같은 범위 210~420). 고친 적이 없으면(세션이 없거나 Windows의 기본 220 그대로면) 0.
 // set은 범위로 묶어 넣고(숫자가 아니면 그대로) 바뀌었으면 true. 저장할 때 세션 파일에 적힌다
 float sakadu_workspaces_side_width(const SakaduWorkspaces *w);

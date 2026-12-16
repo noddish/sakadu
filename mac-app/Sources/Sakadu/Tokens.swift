@@ -1,115 +1,211 @@
 import AppKit
+import SakaduBridge
 
-/// 디자인 값. 단일 출처는 design/mac-prototype/tokens.js: 이름과 값을 그대로 옮겼다. 바꿀 때는 tokens.js를 먼저 고친다.
+/// 크기·간격·둥글기. 값의 단일 출처는 공용 코드 ui·palette (docs/design-rules.md 4장): 연결부로 받는다 (Windows와 같은 값).
 /// 글꼴은 시스템 글꼴(영문·숫자 SF Pro, 한글 Apple SD Gothic Neo)이고 앱에 글꼴 파일을 넣지 않는다.
 enum Tok {
-    // 간격 (4pt 격자)
-    static let spHair: CGFloat = 2
-    static let spXS: CGFloat = 4
-    static let spS: CGFloat = 8
-    static let spM: CGFloat = 12
-    static let spL: CGFloat = 16
-    static let spXL: CGFloat = 24
-    static let spXXL: CGFloat = 32
+    private static let m = Design.metrics
+
+    // 간격 (4 격자)
+    static let spHair = CGFloat(m.sp_hair)
+    static let spXS = CGFloat(m.sp_xs)
+    static let spS = CGFloat(m.sp_s)
+    static let spM = CGFloat(m.sp_m)
+    static let spL = CGFloat(m.sp_l)
+    static let spXL = CGFloat(m.sp_xl)
 
     // 크기
-    static let row: CGFloat = 28  // ROW_H: 사이드바 줄, 경로 막대
-    static let rowMac: CGFloat = 24  // ROW_H_MAC: 파일 줄 (Finder 밀도)
-    static let ctrl: CGFloat = 32  // CTRL_H: 단추, 입력 칸
-    static let tool: CGFloat = 36  // TOOL_H
-    static let head: CGFloat = 44  // HEAD_H
-    static let bar: CGFloat = 52  // BAR_H: 도구 막대
-    static let icon: CGFloat = 16
-    static let iconS: CGFloat = 12
+    static let row = CGFloat(m.row_h)  // ROW_H: 줄 하나 (사이드바 줄, 경로 막대)
+    static let ctrl = CGFloat(m.tool_h)  // TOOL_H: 단추, 입력 칸
+    static let head = CGFloat(m.head_h)  // HEAD_H: 칸 머리 (탭 줄)
+    static let bar = CGFloat(m.workbar_h)  // WORKBAR_H: 창 위 막대
+    static let icon = CGFloat(m.icon)  // ICON: 아이콘 판
+    static let margin = CGFloat(m.margin)  // MARGIN: 창 가장자리에서 칸까지
+    static let gap = CGFloat(m.gap)  // GAP: 칸 사이
+    static let pathH = CGFloat(m.path_h)  // PATH_H: 경로 줄
+    static let footH = CGFloat(m.foot_h)  // FOOT_H: 아래 줄 (개수·보기 단추)
+    static let navW = CGFloat(m.nav_w)  // NAV_W: 뒤로·앞으로 단추 너비
 
-    // 둥글기
-    static let rCard: CGFloat = 14
-    static let rCtrl: CGFloat = 10
-    static let rRow: CGFloat = 6
+    // 둥글기·선·겹침
+    static let rCard = CGFloat(m.radius)  // RADIUS: 칸·카드
+    static let rCtrl = CGFloat(m.r_ctrl)  // R_CTRL: 단추, 입력 칸
+    static let rRow = CGFloat(m.r_row)  // R_ROW: 줄, 칩
+    static let focusW = CGFloat(m.focus_w)  // FOCUS_W: 키보드 포커스 테두리
+    static let aHover = CGFloat(m.a_hover)  // A_HOVER: 올림 겹침
+    static let aPress = CGFloat(m.a_press)  // A_PRESS: 누르는 중, 놓을 자리
+    static let aDisabled = CGFloat(m.a_disabled)  // A_DISABLED: 꺼진 것
+    static let shadowS = (depth: CGFloat(m.shadow_s_depth), strength: CGFloat(m.shadow_s_strength))  // SHADOW_S: 칸이 하나일 때 카드
+    static let shadowM = (depth: CGFloat(m.shadow_m_depth), strength: CGFloat(m.shadow_m_strength))  // SHADOW_M: 칸이 여럿일 때 지금 칸
+    static let activeBorderMix = CGFloat(m.active_border_mix)  // 지금 칸 테두리: 칸 면에서 강조 색 쪽으로 섞는 양
+    static let tabSepAlpha = CGFloat(m.tab_sep_alpha)  // 탭 사이 구분선의 진하기 (dim 색에)
+    static let tabSepH = CGFloat(m.tab_sep_h)  // 탭 사이 구분선의 높이
+    static let headerH = CGFloat(m.header_h)  // HEADER_H: 열 머리
+    static let chevW = CGFloat(m.chev_w)  // CHEV_W: 경로 조각 사이 꺾쇠 자리
+    static let crumbPad = CGFloat(m.crumb_pad)  // CRUMB_PAD: 경로 조각 안 여백
+    static let viewW = CGFloat(m.view_w)  // VIEW_W: 보기 방식 단추 폭
+    static let findW = CGFloat(m.find_w)  // FIND_W: 칩 줄 돋보기 폭
+    static let toolW = CGFloat(m.tool_w)  // TOOL_W: 작업 막대 단추 폭
+    static let toolR = CGFloat(m.tool_r)  // TOOL_R: 작업 막대 단추 묶음의 모서리
 
-    // 시안에서 정한 자리값
+    // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다
     static let sidebarWidth: CGFloat = 252  // .a-side
     static let sidebarRange: (CGFloat, CGFloat) = (210, 420)  // session::SIDE_W_RANGE
-    static let tabStripH: CGFloat = 36  // 이어진 탭 줄
-    static let tabMaxW: CGFloat = 176
-    static let pathBarH: CGFloat = 28  // 경로 막대 = ROW_H
-    static let crumbH: CGFloat = 20
     static let dateColW: CGFloat = 120
     static let sizeColW: CGFloat = 76
     static let kindColW: CGFloat = 152
 }
 
-/// 글자 단계 (tokens.js `type`). 행간은 줄 높이를 고정한 곳(파일 줄, 사이드바)에서 가운데 맞춤으로 쓴다
+/// 글자 단계 (docs/design-rules.md 3장). 크기·굵기·숫자 꼴은 공용 코드 typo에서 받는다 (Windows와 같은 값). 자간은 글꼴 기본값.
+/// 줄 높이는 맥의 시스템 글꼴에 맞춘 값이고, 줄 높이를 고정한 곳(파일 줄, 사이드바)에서 가운데 맞춤으로 쓴다
 struct TypeStyle {
     let size: CGFloat
     let line: CGFloat
     let weight: NSFont.Weight
-    /// 자간(pt). 0이면 SF의 크기별 자동 자간 그대로
-    let track: CGFloat
+    /// 고정폭 숫자 (날짜·크기·개수)
+    var tnum = false
     var mono = false
 
+    init(_ t: Design.Step, line: CGFloat) {
+        let s = Design.type(t)
+        size = CGFloat(s.size)
+        weight = s.weight >= 600 ? .semibold : .regular
+        tnum = s.tnum
+        self.line = line
+    }
+
+    init(size: CGFloat, line: CGFloat, weight: NSFont.Weight, mono: Bool) {
+        (self.size, self.line, self.weight, self.mono) = (size, line, weight, mono)
+    }
+
     var font: NSFont {
-        mono ? .monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+        mono ? .monospacedSystemFont(ofSize: size, weight: weight)
+            : tnum ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
     }
 
     func attrs(_ color: NSColor, align: NSTextAlignment = .natural, truncate: NSLineBreakMode = .byTruncatingTail) -> [NSAttributedString.Key: Any] {
         let p = NSMutableParagraphStyle()
         p.lineBreakMode = truncate
         p.alignment = align
-        var a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: p]
-        if track != 0 { a[.kern] = track }
-        return a
+        return [.font: font, .foregroundColor: color, .paragraphStyle: p]
     }
 
-    static let title = TypeStyle(size: 15, line: 20, weight: .semibold, track: -0.2)  // T_TITLE
-    static let body = TypeStyle(size: 13, line: 18, weight: .regular, track: 0)  // T_BODY
-    static let strong = TypeStyle(size: 13, line: 18, weight: .semibold, track: 0)  // T_BODY_STRONG
-    static let small = TypeStyle(size: 12, line: 16, weight: .regular, track: 0)  // T_SMALL
-    static let label = TypeStyle(size: 11, line: 14, weight: .semibold, track: 0.1)  // T_LABEL
-    static let mono = TypeStyle(size: 12, line: 18, weight: .regular, track: 0, mono: true)  // T_MONO
+    static let title = TypeStyle(.title, line: 20)  // Title: 작업 공간 이름, 설정 쪽 제목
+    static let body = TypeStyle(.normal, line: 18)  // Normal·Name: 탭, 메뉴, 본문, 파일 이름
+    static let strong = TypeStyle(.strong, line: 18)  // Strong
+    static let meta = TypeStyle(.meta, line: 18)  // Meta: 날짜·크기 열 (고정폭 숫자)
+    static let small = TypeStyle(.small, line: 16)  // Small: 설명, 개수 (고정폭 숫자)
+    static let caption = TypeStyle(.caption, line: 16)  // Caption: 썸네일 아래 이름
+    static let label = TypeStyle(.label, line: 16)  // Label: 구역 이름 (faint)
+    static let mono = TypeStyle(size: 12, line: 18, weight: .regular, mono: true)  // Mono: 글 파일 미리 보기
 }
 
-/// 색 (tokens.js `color.light` / `color.dark`). 밝게·어둡게는 맥 설정을 따라 저절로 바뀐다.
-/// 선택 색만은 맥의 시스템 색을 쓴다: 기본값이 tokens의 selFill(#0064E1)과 같고, 사용자가 고른 강조 색을 따른다.
+/// 색. 값의 단일 출처는 공용 코드 palette (docs/design-rules.md 2장): 연결부(sakadu_theme)로 밝게·어둡게 두 벌을 받아 두고,
+/// 그릴 때 맥 설정(밝게·어둡게)에 맞는 벌을 고른다. 강조 색은 Windows와 같은 규칙이다: 지금 작업 공간의 색, 색을 고르지 않은 공간이면
+/// 설정의 강조 색(세션의 accent, 기본 파랑). 바꾸는 곳은 `setAccent` 하나.
+/// 맥 설정 '대비 높이기'를 켜면 글자·선·겹침을 더 진하게 한다 (Windows 고대비 모드의 색 묶음은 맥에 없다: 맥 앱만의 값)
 enum Pal {
-    static let window = dyn(0xF1F2F4, 0x141518)
-    static let pane = dyn(0xFFFFFF, 0x1E1F23)
-    static let paneSunk = dyn(0xFAFAFB, 0x1A1B1E)
-    static let strip = dyn(0xF4F5F7, 0x18191C)
-    static let field = dyn(0xEEF0F3, 0x2A2C31)
-    static let text = dyn(0x1B1C1F, 0xECEDEF)
-    // 뒤의 두 값은 맥 설정 '대비 높이기'를 켰을 때 (tokens.js에는 없고 맥 앱에서만 쓴다: 글자는 더 진하게, 선과 바탕은 더 뚜렷하게)
-    static let dim = dyn(0x5F636B, 0xA3A6AD, hc: (0x3A3D43, 0xD2D4D9))
-    /// 글자에는 쓰지 않는다 (작은 글자의 대비가 모자란다). 경로 꺾쇠처럼 글자가 아닌 것에만
-    static let faint = dyn(0x8A8E96, 0x7E828A, hc: (0x5F636B, 0xA3A6AD))
-    static let sep = dynA((0, 0, 0, 0.08), (255, 255, 255, 0.08), hc: ((0, 0, 0, 0.35), (255, 255, 255, 0.40)))
-    static let sepStrong = dynA((0, 0, 0, 0.14), (255, 255, 255, 0.14), hc: ((0, 0, 0, 0.50), (255, 255, 255, 0.55)))
-    static let hover = dynA((27, 28, 31, 0.06), (255, 255, 255, 0.06), hc: ((27, 28, 31, 0.12), (255, 255, 255, 0.14)))
-    static let press = dynA((27, 28, 31, 0.10), (255, 255, 255, 0.10), hc: ((27, 28, 31, 0.20), (255, 255, 255, 0.22)))
-    static let accent = dyn(0x0A72EF, 0x4C9BFF)
-    static let accentSoft = dyn(0xDCE8FD, 0x1F3354)
-    static let selInactive = dyn(0xE2E4E8, 0x34373E)
-    /// 이름표(툴팁) 바탕: style.css .tip
+    static let window = role { $0.window }
+    static let pane = role { $0.pane }
+    /// 칸이 여럿일 때 지금 칸이 아닌 칸의 면 (palette::sunk)
+    static let paneSunk = role { $0.sunk }
+    static let strip = role { $0.strip }
+    static let field = role { $0.field }
+    static let text = role { $0.text }
+    static let dim = role(hc: (0x3A3D43, 0xD2D4D9)) { $0.dim }
+    static let faint = role(hc: (0x5F636B, 0xA3A6AD)) { $0.faint }
+    /// 구분선 (border)
+    static let sep = role(hcA: ((0, 0, 0, 0.35), (255, 255, 255, 0.40))) { $0.border }
+    /// 칸·카드 테두리 (pane_border)
+    static let sepStrong = role(hcA: ((0, 0, 0, 0.50), (255, 255, 255, 0.55))) { $0.pane_border }
+    /// 줄·단추에 올렸을 때의 겹침 (밝게 검정 6%, 어둡게 흰색 6%)
+    static let hover = overlay(Tok.aHover, hc: 2)
+    /// 누르는 중, 지금 위치 (밝게 검정 10%, 어둡게 흰색 10%)
+    static let press = overlay(Tok.aPress, hc: 2)
+    static let accent = role { $0.accent }
+    /// 옅은 강조 바탕 (지금 탭 칩, 필터 칩)
+    static let accentSoft = role { $0.accent_soft }
+    /// 옅은 강조 바탕 위 강조 글자
+    static let chipText = role { $0.chip_text }
+    /// 지금 칸의 선택 바탕과 그 위 글자
+    static let selFill = role { $0.sel }
+    static let selText = role { $0.sel_text }
+    /// 다른 칸(키보드가 없는 목록)에 남은 선택
+    static let selInactive = role { $0.sel_inactive }
+    /// 키보드 포커스 테두리 (Tok.focusW)
+    static let focus = role { $0.focus }
+    /// 단추판
+    static let control = role { $0.control }
+    /// 스크롤 막대 손잡이
+    static let thumb = role { $0.thumb }
+    /// 이름표(툴팁) 바탕 (예전 시안 style.css .tip. 맥 앱만의 값)
     static let tip = dyn(0x1D1E21, 0x3A3B40)
 
-    static var selFill: NSColor { .selectedContentBackgroundColor }
+    /// 설정의 강조 색 키 (세션의 accent): 색을 고르지 않은 작업 공간의 색
+    private(set) static var settingsAccent = "blue"
+    /// 지금 강조 색 키 (지금 작업 공간의 색, 없으면 settingsAccent)
+    private(set) static var accentKey = "blue"
 
-    /// 작업 공간 색 (workspaces::COLORS, 값은 palette::ACCENTS). 빈 이름은 강조 색
+    /// 강조 색을 정한다 (Windows의 accent_key와 같은 규칙: 공간 색이 있으면 그것, 없으면 설정의 강조 색). 바뀌었으면 true: 부른 쪽이 다시 그린다
+    @discardableResult
+    static func setAccent(space: String, settings: String) -> Bool {
+        let key = space.isEmpty ? settings : space
+        guard key != accentKey || settings != settingsAccent else { return false }
+        settingsAccent = settings
+        accentKey = key
+        ThemeBox.shared.resolve(accent: key)
+        return true
+    }
+
+    /// 맥의 강조 색이 바뀌었다: "system"을 쓰고 있으면 다시 정한다. 바뀌었으면 true
+    static func systemAccentChanged() -> Bool {
+        guard accentKey == "system" else { return false }
+        ThemeBox.shared.resolve(accent: accentKey)
+        return true
+    }
+
+    /// 작업 공간 색 (workspaces::COLORS, 값은 palette::ACCENTS). 빈 이름은 설정의 강조 색 (Windows의 space_color와 같다)
     static func workspace(_ name: String) -> NSColor {
-        switch name {
-        case "blue": dyn(0x2F6FEB, 0x5B9BFF)
-        case "green": dyn(0x1E9E5A, 0x4CC38A)
-        case "purple": dyn(0x7B4DE0, 0xA98BFF)
-        case "orange": dyn(0xD9731A, 0xFFA552)
-        case "pink": dyn(0xD6457C, 0xFF7EB0)
-        case "teal": dyn(0x0F9AA8, 0x3CC8D6)
-        default: .controlAccentColor
+        let key = name.isEmpty ? settingsAccent : name
+        if let l = Design.accentColor(key, dark: false), let d = Design.accentColor(key, dark: true) {
+            let light = color(l), dark = color(d)
+            return NSColor(name: nil) { $0.isDark ? dark : light }
+        }
+        // "system"이나 모르는 키: 맥의 강조 색으로 만든 테마의 강조 색
+        let light = color(ThemeBox.system(dark: false)), dark = color(ThemeBox.system(dark: true))
+        return key == "system" ? NSColor(name: nil) { $0.isDark ? dark : light } : accent
+    }
+
+    nonisolated static func hex(_ v: UInt32, _ a: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: a)
+    }
+
+    /// 색 면(작업 공간 타일) 위의 그림 색: 흰색과 검정 가운데 더 또렷한 쪽 (지금 그리는 모습의 색으로 본다)
+    static func inkOn(_ bg: NSColor) -> NSColor {
+        guard let c = bg.usingColorSpace(.sRGB) else { return .white }
+        return color(Design.inkOn(SakaduRgba(r: Float(c.redComponent), g: Float(c.greenComponent), b: Float(c.blueComponent), a: 1)))
+    }
+
+    nonisolated static func color(_ c: SakaduRgba) -> NSColor {
+        NSColor(srgbRed: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: CGFloat(c.a))
+    }
+
+    typealias RGBA = (CGFloat, CGFloat, CGFloat, CGFloat)
+
+    /// 테마의 색 역할 하나. 그릴 때마다 지금 강조 색의 테마에서 읽는다. `hc`·`hcA`: '대비 높이기'를 켰을 때의 (밝게, 어둡게) 값
+    private static func role(hc: (UInt32, UInt32)? = nil, hcA: (RGBA, RGBA)? = nil, _ pick: @escaping @Sendable (SakaduTheme) -> SakaduRgba) -> NSColor {
+        let high: (NSColor, NSColor)? = hc.map { (hex($0.0), hex($0.1)) } ?? hcA.map { (rgba($0.0), rgba($0.1)) }
+        return NSColor(name: nil) { ap in
+            if ap.isHighContrast, let high { return ap.isDark ? high.1 : high.0 }
+            return color(pick(ThemeBox.shared.theme(dark: ap.isDark)))
         }
     }
 
-    static func hex(_ v: UInt32, _ a: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: a)
+    /// 겹침 색: 밝게는 검정, 어둡게는 흰색을 alpha만큼. 대비 높이기에서는 hc배
+    private static func overlay(_ alpha: CGFloat, hc: CGFloat) -> NSColor {
+        dynA((0, 0, 0, alpha), (255, 255, 255, alpha), hc: ((0, 0, 0, alpha * hc), (255, 255, 255, alpha * hc)))
     }
+
+    private static func rgba(_ v: RGBA) -> NSColor { NSColor(srgbRed: v.0 / 255, green: v.1 / 255, blue: v.2 / 255, alpha: v.3) }
 
     /// `hc`: '대비 높이기'를 켰을 때의 (밝게, 어둡게) 값. 없으면 평소 값
     static func dyn(_ light: UInt32, _ dark: UInt32, hc: (UInt32, UInt32)? = nil) -> NSColor {
@@ -118,13 +214,48 @@ enum Pal {
         return NSColor(name: nil) { $0.isHighContrast ? ($0.isDark ? hd : hl) : ($0.isDark ? d : l) }
     }
 
-    typealias RGBA = (CGFloat, CGFloat, CGFloat, CGFloat)
-
     static func dynA(_ light: RGBA, _ dark: RGBA, hc: (RGBA, RGBA)? = nil) -> NSColor {
-        func c(_ v: RGBA) -> NSColor { NSColor(srgbRed: v.0 / 255, green: v.1 / 255, blue: v.2 / 255, alpha: v.3) }
-        let l = c(light), d = c(dark)
-        let hl = hc.map { c($0.0) } ?? l, hd = hc.map { c($0.1) } ?? d
+        let l = rgba(light), d = rgba(dark)
+        let hl = hc.map { rgba($0.0) } ?? l, hd = hc.map { rgba($0.1) } ?? d
         return NSColor(name: nil) { $0.isHighContrast ? ($0.isDark ? hd : hl) : ($0.isDark ? d : l) }
+    }
+}
+
+/// 공용 코드가 정한 밝게·어둡게 테마 두 벌. 그릴 때(어느 줄에서든) 읽고, 강조 색이 바뀔 때만 고친다
+nonisolated final class ThemeBox: @unchecked Sendable {
+    static let shared = ThemeBox()
+    private let lock = NSLock()
+    private var light: SakaduTheme
+    private var dark: SakaduTheme
+
+    private init() {
+        light = Design.theme(dark: false, accent: "blue", system: ThemeBox.system(dark: false))
+        dark = Design.theme(dark: true, accent: "blue", system: ThemeBox.system(dark: true))
+    }
+
+    func theme(dark isDark: Bool) -> SakaduTheme {
+        lock.lock()
+        defer { lock.unlock() }
+        return isDark ? dark : light
+    }
+
+    func resolve(accent: String) {
+        let l = Design.theme(dark: false, accent: accent, system: Self.system(dark: false))
+        let d = Design.theme(dark: true, accent: accent, system: Self.system(dark: true))
+        lock.lock()
+        (light, dark) = (l, d)
+        lock.unlock()
+    }
+
+    /// 맥의 강조 색 (밝게·어둡게에서 각각 읽는다). 강조 색 키가 "system"일 때 쓴다
+    static func system(dark: Bool) -> SakaduRgba {
+        var out = SakaduRgba()
+        NSAppearance(named: dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            if let c = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                out = SakaduRgba(r: Float(c.redComponent), g: Float(c.greenComponent), b: Float(c.blueComponent), a: 1)
+            }
+        }
+        return out
     }
 }
 
@@ -138,13 +269,5 @@ extension NSAppearance {
     var isHighContrast: Bool {
         let m = bestMatch(from: Self.four)
         return m == .accessibilityHighContrastAqua || m == .accessibilityHighContrastDarkAqua
-    }
-}
-
-extension NSImage {
-    /// SF Symbol (이름표는 접근성용 설명)
-    static func symbol(_ name: String, _ label: String? = nil, size: CGFloat = 13, weight: NSFont.Weight = .regular) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: label)?
-            .withSymbolConfiguration(.init(pointSize: size, weight: weight))
     }
 }
