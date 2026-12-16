@@ -1,7 +1,9 @@
 # 사카두 맥 앱
 
 맥 버전 사카두. 화면은 Swift(AppKit)로 새로 만들고, 속 기능은 Windows판과 같은 Rust 공용 코드(`src/lib.rs`)를 쓴다.
-화면 모습은 `design/mac-prototype/`의 시안에서 정한 조합을 따른다 (값의 단일 출처: `design/mac-prototype/tokens.js`).
+화면 모습은 2026-12-16부터 **Windows 최신판을 따른다** (맥에 꼭 필요한 것만 맥 방식: 창 단추, 메뉴 막대, `⌘` 키, `Space` 훑어보기, 휴지통).
+색·크기·글자 단계·아이콘은 Windows와 같은 공용 코드에서 받아 Swift가 그린다 (규칙: `docs/design-rules.md`).
+처음 화면은 `design/mac-prototype/`의 시안에서 정했다.
 
 ## 구조
 
@@ -24,7 +26,8 @@ Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공�
 | `Package.swift` | Swift 패키지. Rust 정적 라이브러리(`target/<프로필>/libsakadu_bridge.a`)를 붙인다 |
 | `bridge/` | Rust 연결부 크레이트(`sakadu-bridge`). 저장소 Cargo 작업 공간에 들어 있다 |
 | `Sources/SakaduBridge/include/sakadu_bridge.h` | C 머리 파일. `bridge/src/lib.rs`와 짝을 맞춘다 |
-| `Sources/Sakadu/Tokens.swift` | 디자인 값 (tokens.js를 옮김) |
+| `Sources/Sakadu/Tokens.swift` | 디자인 값: 색·크기·글자 단계는 공용 코드(`src/palette.rs`, `src/typo.rs`, `src/ui/`)에서 받는다. 맥에만 있는 자리 값 몇 개 |
+| `Sources/Sakadu/Icons.swift` | 사카두 아이콘: 공용 아이콘 표(`src/icons.rs`)를 선으로 그린다. 화면 나누기·보기 그림. 파일·폴더·디스크는 시스템 아이콘 |
 | `Sources/Sakadu/Core.swift` | Rust 연결부를 부르는 유일한 곳 |
 | `Sources/Sakadu/MainWindow.swift` | 창, 도구 막대, 화면 나누기 |
 | `Sources/Sakadu/Sidebar.swift` | 작업 공간 메뉴와 사이드바 구역 |
@@ -90,7 +93,8 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --sear
   - 치는 동안 맞는 첫 항목을 고른다. `Return`·`↓`·`Tab`은 거른 채로 목록으로, `Esc`(입력 칸에서도 목록에서도)나 × 단추는 풀기
   - 탭마다 따로이고 저장하지 않는다. 다른 폴더로 가거나 새 폴더를 만들면 풀린다. 폴더가 바뀌어 다시 읽어도, 정렬·분류를 바꿔도 거른 채다
   - 규칙은 공용 코드 `pane::filter_matches` (Windows의 걸러 보기와 같다). `--snapshot 그림.png --filter 글자`로 거른 모습을 찍는다
-- 칸이 여럿일 때 지금 칸의 지금 탭 위 강조 선은 지금 작업 공간의 색이다 (색을 고르지 않은 공간은 맥의 강조 색)
+- 칸이 여럿일 때 지금 칸의 지금 탭 위 강조 선은 지금 작업 공간의 색이다 (색을 고르지 않은 공간은 설정의 강조 색. 기본 파랑, Windows와 같다)
+- 선택 색은 Windows와 같다: 고른 줄은 옅은 강조 색 바탕에 진한 글자, 다른 칸의 고른 줄은 회색 바탕
 - 칸: 이어진 탭(`⌘T`·`⌘W`, 다음·이전 탭 `⌃Tab`·`⌃⇧Tab`), 목록 24pt 줄, 열 머리나 보기 › 정렬 기준으로 정렬, 아래 경로 막대와 보기 단추
 - `⌘W`는 탭 → 칸 → 창 순서로 닫는다 (창 닫기 `⇧⌘W`). 다음·이전 칸은 `⌥⌘→`·`⌥⌘←`나 목록에서 `Tab`·`⇧Tab`
 - 지금 칸: 지금 탭 위의 강조 색 줄, 다른 칸은 한 단 가라앉은 바탕
@@ -121,8 +125,8 @@ target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --snapshot find.png --sear
   - 색은 공용 코드의 여섯 가지와 "강조 색". 아이콘은 PNG 파일(1MB, 1024×1024까지)을 고르면 사본을 설정 폴더의 `icons/`에 넣는다 (Windows와 같은 방식)
   - 아이콘을 고른 공간은 색 바탕 대신 그 그림으로 보인다 (사이드바, 작업 공간 메뉴, 메뉴 막대)
   - 기본 아이콘: 그림 메뉴 › 아이콘에서 마흔 가지(기간·업무·일상) 가운데 고른다. Windows와 같은 목록이고 파일에는 이름만 적힌다 (`wsicon=team`)
-    - 공간 색 바탕 위에 흰 그림으로 보인다. 그림은 같은 뜻의 맥 기본 그림(SF Symbols)이라 Windows와 모양은 다르다. 일간·월간·연간은 Windows처럼 日·月·年 글자다
-    - `--snapshot 그림.png --icon-sheet`는 마흔 가지를 모두 늘어놓은 그림을 찍는다
+    - 공간 색 바탕 위에 Windows와 같은 그림(공용 아이콘 표의 `ws-…`)으로 보인다. 그림 색은 바탕 위에서 더 또렷한 흰색·검정 (`palette::ink_on`). 고르지 않은 공간은 가방
+    - `--snapshot 그림.png --icon-sheet`는 앱 아이콘 세트 전체와 마흔 가지를 늘어놓은 그림을 찍는다
 - 고정하기 `⌃⌘T`: 고른 것(없으면 지금 폴더)을 지금 작업 공간의 "고정한 곳"에 넣고 뺀다. 목록 우클릭, 사이드바 줄의 "고정 풀기"
 - 즐겨찾기(어느 작업 공간에서나): 파일 › 즐겨찾기에 추가, 목록 우클릭, 사이드바의 즐겨찾기 구역에 끌어 넣기, 줄 우클릭 › 즐겨찾기에서 빼기
   - 즐겨찾기 파일이 없을 때만 맥의 기본 폴더들을 보인다. 처음 넣거나 빼거나 고칠 때 보이던 것을 그대로 적어 둔다
