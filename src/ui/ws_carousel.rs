@@ -107,6 +107,12 @@ pub fn ring_offset(i: usize, current: usize, n: usize) -> i64 {
     if off * 2 > n as i64 { off - n as i64 } else { off }
 }
 
+/// 이름 줄 (머리 자리 너비 전체): 앱은 이 줄 오른쪽 끝에 고정 핀을 둔다
+pub fn carousel_name_row(area: R) -> R {
+    let t = area.t + SP_S + TILE[0] + SP_XS;
+    R::new(area.l, t, area.r, t + NAME_H)
+}
+
 /// 한쪽에 몇 개의 옆 타일이 들어가는가: half는 띠 가운데에서 띠 끝까지의 거리
 fn side_fit(half: f32) -> usize {
     (0..=SIDE_MAX).rev().find(|&k| k == 0 || tile_offset(k as f32) + TILE[k.min(2)] / 2.0 <= half).unwrap_or(0)
@@ -154,7 +160,7 @@ pub fn carousel_geom(area: R, n: usize, current: usize, shift: f32, name_w: f32,
     }
     tiles.sort_by(|a, b| b.0.total_cmp(&a.0));
     // 이름 줄: 가운데 정렬. 오른쪽 단추 자리를 왼쪽에도 비워 둔다
-    let name_t = row.b + SP_XS;
+    let name_t = carousel_name_row(area).t;
     let room = (area.w() / 2.0 - SP_S - reserve).max(0.0);
     let want = name_w.ceil() + SP_XS + CHEVRON_W;
     let w = want.min(room * 2.0);
@@ -222,7 +228,12 @@ pub fn paint_carousel(g: &impl Canvas, t: &Theme, s: &CarouselScene) {
         g.glyph_sized(G_CHEVRON_DOWN, m.chevron, 10.0, if hovered { t.text } else { t.dim });
     }
     for (i, r) in m.dots.iter().enumerate() {
-        let c = if i == s.current { if t.high_contrast { t.text } else { s.spaces.get(i).map_or(t.text, |sp| sp.color) } } else { t.faint };
+        // 지금 공간의 점은 공간 색 (고대비는 강조 색: 다른 점의 회색 글자 색과 다른 빛으로 알아보게)
+        let c = match (i == s.current, t.high_contrast) {
+            (true, true) => t.accent,
+            (true, false) => s.spaces.get(i).map_or(t.text, |sp| sp.color),
+            (false, _) => t.faint,
+        };
         g.fill_round(*r, DOT / 2.0, c);
     }
 }

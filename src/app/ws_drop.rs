@@ -22,8 +22,9 @@ impl DropSpace {
 }
 
 impl App {
+    /// 레일 없이 사이드바 머리에서 공간을 고르는 방식인가 (드롭박스형·회전판형): 접힌 단추와 바꾸기 판을 함께 쓴다
     fn drop_view(&self) -> bool {
-        self.ws_view() == WsView::Dropdown
+        !self.ws_view().has_rail()
     }
 
     /// 지금 공간의 모습: 화면을 따라가므로 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
@@ -34,7 +35,7 @@ impl App {
 
     /// 사이드바 머리의 드롭박스 단추 자리. 드롭박스형이 아니거나 작업 공간 패널이 보이지 않으면 None
     pub(super) fn drop_switch(&self) -> Option<SwitchGeom> {
-        if !self.drop_view() || self.side_panel() != Some(Panel::Main) {
+        if self.ws_view() != WsView::Dropdown || self.side_panel() != Some(Panel::Main) {
             return None;
         }
         let title = self.side_title_rect()?;

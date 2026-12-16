@@ -1,5 +1,6 @@
 //! 작업 공간: 바꾸고, 새로 만들고, 이름·색·아이콘을 바꾸고, 차례를 옮기고, 지운다. 작업 공간 메뉴의 줄과 그 실행도 여기 있다.
-//! 표시 방식(아이콘 나열 ws_rail.rs, 드롭박스 ws_drop.rs)과 상관없는 것만 둔다: 두 방식은 여기 것을 부르고, 서로는 부르지 않는다.
+//! 표시 방식(아이콘 나열 ws_rail.rs, 드롭박스 ws_drop.rs, 회전판 ws_carousel.rs)과 상관없는 것만 둔다: 각 방식은 여기 것을 부르고,
+//! 서로는 부르지 않는다 (회전판형은 레일 없는 방식끼리 접힌 단추와 바꾸기 판을 드롭박스형과 함께 쓴다).
 //! 바꿀 때 지금 작업 공간은 그 순간의 화면으로 저장해 두고(save_session도 늘 지금 작업 공간을 함께 저장한다),
 //! 고른 작업 공간의 칸 나누기·칸·탭, 사이드 패널, 미리 보기와 고정한 파일, 검색어를 되살린다. 강조 색도 그 공간의 색으로 바뀐다.
 //! 떠나는 공간의 칸·탭(읽어 둔 목록, 선택, 스크롤)은 메모리에 두었다가, 돌아오면 바로 보여 주고 뒤에서 새로 읽는다.
@@ -73,11 +74,34 @@ impl App {
         crate::theme::accent_color(key, self.theme.dark).unwrap_or(self.theme.accent)
     }
 
-    /// 이름 입력 상자의 테두리 자리 (사이드바 패널 머리의 이름 줄. 드롭박스형은 공간 아이콘 오른쪽부터)
+    /// 모든 공간의 모습 (레일·회전판 타일): 색, 칸 나누기 모양, 고른 그림
+    pub(super) fn space_looks(&self) -> Vec<sakadu::ui::rail::RailSpace> {
+        use sakadu::ui::rail::RailSpace;
+        let current = self.workspaces.current.unwrap_or(0);
+        self.workspaces
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                // 고른 그림이 풀려 있을 때만 그 그림으로 (없거나 읽지 못했으면 고른 기본 아이콘, 그것도 없으면 가방)
+                let custom = self.ws_icons.contains_key(&w.icon);
+                let glyph = Some(sakadu::ws_icon::glyph_or_default(&w.icon));
+                // 지금 공간은 화면을 따라간다: 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
+                if i == current {
+                    RailSpace { color: self.theme.accent, layout: self.layout, custom, glyph }
+                } else {
+                    RailSpace { color: self.space_color(w), layout: Layout::ALL[(w.state.layout as usize).min(4)], custom, glyph }
+                }
+            })
+            .collect()
+    }
+
+    /// 이름 입력 상자의 테두리 자리 (사이드바 패널 머리의 이름 줄. 드롭박스형은 공간 아이콘 오른쪽부터, 회전판형은 타일 아래 이름 줄)
     pub(super) fn workspace_rename_rect(&self) -> R {
         match self.ws_view() {
             sakadu::ui::ws_switch::WsView::Rail => self.side_title_rect().map(|r| R::new(r.l - 4.0, r.t + 3.0, r.r, r.b - 3.0)),
             sakadu::ui::ws_switch::WsView::Dropdown => self.drop_rename_rect(),
+            sakadu::ui::ws_switch::WsView::Carousel => self.carousel_rename_rect(),
         }
         .unwrap_or_default()
     }
@@ -229,6 +253,7 @@ impl App {
         crate::stall::step("작업 공간 바꾸기: 마무리 저장");
         self.save_workspaces();
         self.save_session();
+        self.carousel_switched(leaving, i);
     }
 
     /// 작업 공간 i를 지운다 (마지막 하나는 지우지 않는다). 지금 공간을 지웠으면 그 자리의 다음 공간으로 바꾼다
