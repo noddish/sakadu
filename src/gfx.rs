@@ -49,6 +49,13 @@ impl sakadu::ui::Canvas for Gfx {
     fn glyph_font(&self, code: u16, r: R, f: Font, c: Color) {
         Gfx::glyph_font(self, code, r, f, c)
     }
+    fn glyph_sized(&self, code: u16, r: R, size: f32, c: Color) {
+        // 사카두 아이콘 표에 있으면 그 크기 그대로 도형으로, 없으면 가까운 크기의 아이콘 글자로
+        if !self.vector_icon(code, r, size, c) {
+            let f = if size < 11.0 { Font::GlyphSmall } else if size < 14.0 { Font::GlyphMid } else { Font::Glyph };
+            Gfx::glyph_font(self, code, r, f, c);
+        }
+    }
     fn clip(&self, r: R) {
         Gfx::clip(self, r)
     }

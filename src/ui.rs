@@ -17,6 +17,7 @@ pub mod start;
 #[cfg(test)]
 pub(crate) mod test_canvas;
 pub mod toolbar;
+pub mod ws_carousel;
 pub mod ws_switch;
 
 /// 공통 화면 코드가 쓰는 그리기 (각 OS의 Gfx가 같은 이름의 메서드로 구현한다)
@@ -40,6 +41,11 @@ pub trait Canvas {
     /// 아이콘 글자 (Segoe 번호, 맥은 SF Symbols로 바꿔 그린다). small은 10px, 아니면 16px
     fn glyph(&self, code: u16, r: R, small: bool, c: Color);
     fn glyph_font(&self, code: u16, r: R, f: Font, c: Color);
+    /// 크기(한 변 px)를 직접 준 아이콘 (작업 공간 회전판의 타일처럼 정해진 세 크기에 맞지 않는 곳).
+    /// 도형으로 그리는 쪽(Windows)은 그 크기로 그리고, 아니면 가까운 크기의 아이콘 글자로 그린다
+    fn glyph_sized(&self, code: u16, r: R, size: f32, c: Color) {
+        self.glyph_font(code, r, if size < 11.0 { Font::GlyphSmall } else if size < 14.0 { Font::GlyphMid } else { Font::Glyph }, c)
+    }
     /// r 밖에는 그리지 않는다 (unclip까지)
     fn clip(&self, r: R);
     fn unclip(&self);
