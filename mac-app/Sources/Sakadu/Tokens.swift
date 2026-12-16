@@ -54,6 +54,19 @@ enum Tok {
     static let sideDividerH = CGFloat(m.side_divider_h)  // SIDE_DIVIDER_H: 두 묶음 사이 구분 줄
     static let sideGauge = NSSize(width: CGFloat(m.side_gauge_w), height: CGFloat(m.side_gauge_h))  // 드라이브 줄의 용량 막대
     static let indent = CGFloat(m.indent)  // INDENT: 그룹 안 항목·트리 한 단의 들여쓰기
+    static let sideHeader = CGFloat(m.side_header_h)  // SIDE_HEADER_H: 사이드바 머리 (Workspace 이름·단추)
+    // Workspace 보기 (ui::rail, ui::ws_carousel, ui::ws_switch)
+    static let barW = CGFloat(m.bar_w)  // BAR_W: 레일 띠 두께
+    static let railItem = CGFloat(m.rail_item)  // RAIL_ITEM: 레일 아이콘 한 변
+    static let railPitch = CGFloat(m.rail_pitch)  // RAIL_PITCH: 아이콘 사이 거리
+    static let railR = CGFloat(m.rail_r)  // 레일 아이콘 모서리
+    static let railRingGap = CGFloat(m.rail_ring_gap)  // 지금 공간 고리까지 거리
+    static let railImageInset = CGFloat(m.rail_image_inset)  // 고른 그림을 판 안쪽으로 들이는 폭
+    static let carouselH = CGFloat(m.carousel_h)  // CAROUSEL_H: 회전판 전체 높이
+    static let carouselTile = [CGFloat(m.carousel_tile.0), CGFloat(m.carousel_tile.1), CGFloat(m.carousel_tile.2)]  // 타일: 가운데·첫째 옆·둘째 옆
+    static let carouselTileR = [CGFloat(m.carousel_tile_r.0), CGFloat(m.carousel_tile_r.1), CGFloat(m.carousel_tile_r.2)]
+    static let switchIcon = CGFloat(m.switch_icon)  // SWITCH_ICON: 목록 단추 안의 공간 아이콘
+    static let wsCompact = CGFloat(m.ws_compact)  // COMPACT: 사이드바를 접었을 때 남는 지금 공간 단추
 
     // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다
     static let sidebarWidth: CGFloat = 252  // .a-side

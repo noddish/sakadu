@@ -469,6 +469,17 @@ final class WorkspaceStore {
     enum Look: UInt32 {
         case theme = 0
         case dates = 1
+        /// Workspace 보기 (0 레일, 1 목록, 2 회전판. SpaceView)
+        case spaces = 2
+        /// 레일을 둘 창의 변 (0 왼쪽, 1 오른쪽, 2 위, 3 아래. RailEdge)
+        case rail = 3
+    }
+
+    /// i번 공간의 한 줄 요약 ("두 칸 · 리뉴얼". Windows의 목록 메뉴와 같은 말)
+    func summary(_ i: Int) -> String {
+        guard i >= 0, let s = sakadu_workspace_summary(raw, i) else { return "" }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
     }
     func look(_ which: Look) -> Int { Int(sakadu_workspaces_look(raw, which.rawValue)) }
     /// 바뀌었으면 true

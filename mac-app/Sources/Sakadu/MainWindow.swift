@@ -312,12 +312,38 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 칸들이 놓이는 자리: 도구 막대 아래에서 양옆·아래 8을 뺀 곳 (Windows의 area)
-    /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다
+    /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다.
+    /// 레일이 칸 쪽(오른쪽·위·아래)에 있으면 그 띠를 뺀 나머지에서 (Windows의 body)
     var area: CGRect {
+        let b = rail == nil ? belowBar : Geom.railStrip(belowBar, edge: railEdge, rest: true)
+        return CGRect(x: b.minX + Tok.margin, y: b.minY, width: max(0, b.width - Tok.margin * 2), height: max(0, b.height - Tok.margin))
+    }
+
+    /// 작업 막대 아래 전부 (사이드바가 내용 위에 떠 있으면 그만큼 비운다): 레일 띠와 칸들이 나눠 쓴다
+    private var belowBar: CGRect {
         let b = host.bounds
-        let top = Tok.bar
         let left = host.safeAreaInsets.left
-        return CGRect(x: left + Tok.margin, y: top, width: max(0, b.width - left - Tok.margin * 2), height: max(0, b.height - top - Tok.margin))
+        return CGRect(x: left, y: Tok.bar, width: max(0, b.width - left), height: max(0, b.height - Tok.bar))
+    }
+
+    /// 칸 쪽에 둔 Workspace 레일 (레일 보기이고 변이 오른쪽·위·아래일 때. 왼쪽 레일은 사이드바 안에 있다)
+    private(set) weak var rail: NSView?
+    private(set) var railEdge: RailEdge = .left
+
+    /// 레일을 칸 쪽의 그 변에 둔다 (nil이면 치운다)
+    func placeRail(_ r: NSView?, edge: RailEdge) {
+        guard isViewLoaded else { return }
+        if let old = rail, old !== r, old.superview === host { old.removeFromSuperview() }
+        rail = r
+        railEdge = edge
+        if let r {
+            if r.superview !== host {
+                r.removeFromSuperview()
+                r.translatesAutoresizingMaskIntoConstraints = true
+                host.addSubview(r, positioned: .below, relativeTo: workbar)
+            }
+        }
+        placePanes()
     }
 
     /// 칸 사이 틈 (세로, 가로)과 두 틈이 만나는 곳 (세 칸·네 칸. 여기를 끌면 두 줄이 함께 움직인다)
@@ -334,6 +360,10 @@ final class PanesController: NSViewController, PaneDelegate {
         let bar = CGRect(x: 0, y: 0, width: host.bounds.width, height: Tok.bar)
         if workbar.frame != bar { workbar.frame = bar }
         workbar.left = a.minX
+        if let rail {
+            let r = Geom.railStrip(belowBar, edge: railEdge)
+            if rail.frame != r { rail.frame = r }
+        }
         host.needsDisplay = true
         host.window?.invalidateCursorRects(for: host)
         updateCard()
@@ -657,6 +687,19 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             return p.tab.path
         }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
+        sidebar.switchMenu = { [weak self] in self?.switchMenu() }
+        sidebar.currentSpaceMenu = { [weak self] in self.flatMap { $0.spaceMenu($0.currentWorkspace) } }
+        sidebar.carousel.onPick = { [weak self] i in self?.switchWorkspace(i) }
+        sidebar.carousel.onName = { [weak self] r in self?.showSwitchMenu(at: r) }
+        sidebar.carousel.spaceMenu = { [weak self] i in self?.spaceMenu(i) }
+        sidebar.carousel.currentMenu = { [weak self] in self.flatMap { $0.spaceMenu($0.currentWorkspace) } }
+        rail.onPick = { [weak self] i in self?.switchWorkspace(i) }
+        rail.onAdd = { [weak self] in self?.newWorkspace(nil) }
+        rail.spaceMenu = { [weak self] i in self?.spaceMenu(i) }
+        rail.listMenu = { [weak self] in self?.listMenu() }
+        rail.onMove = { [weak self] a, b in self?.moveWorkspace(a, to: b) ?? false }
+        rail.canPin = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
+        rail.addPins = { [weak self] paths in self?.pinPaths(paths) ?? false }
         sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
         sidebar.onPinEdit = { [weak self] edit in self?.editPin(edit) }
         sidebar.onRemoveFavorite = { [weak self] path in self?.removeFavorite(path) }
@@ -668,6 +711,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
+        _ = sidebar.view
+        applySpaceView()
         panes.cardOn = store.side(.card)
         panes.show(store.screen(store.current))
         // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
@@ -694,6 +739,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         workspaces = store.list
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
+        rail.spaces = workspaces
+        rail.current = currentWorkspace
         sidebar.commonFirst = store.side(.commonFirst)
         sidebar.placeKeys = store.places
         // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸 테두리도 그 색
@@ -959,6 +1006,145 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
                       setBuiltin: { [weak self] i, id in self?.setWorkspaceBuiltinIcon(i, id) ?? false })
     }
 
+    // ── Workspace 보기 (레일·목록·회전판. Windows와 같은 설정 spaces=·rail=) ──
+
+    /// Workspace 레일 (레일 보기일 때만 보인다. 왼쪽이면 유리 사이드바 안의 왼쪽 줄, 아니면 칸 쪽의 그 변)
+    let rail = WorkspaceRail()
+
+    var spaceView: SpaceView { SpaceView(rawValue: store.look(.spaces)) ?? .rail }
+    /// 레일을 둘 변: 맥은 왼쪽·오른쪽만 둔다 (사용자 결정. 위·아래는 칸 쪽에만 띠가 생겨 떠 보인다).
+    /// Windows가 적은 위·아래는 왼쪽으로 보인다 (파일은 고치지 않는다: 설정에서 고를 때만 적는다)
+    var railEdge: RailEdge { RailEdge(rawValue: store.look(.rail)) == .right ? .right : .left }
+
+    /// 세션의 Workspace 보기와 레일 변을 화면에 건다 (켤 때와 바꿀 때)
+    func applySpaceView() {
+        let view = spaceView, edge = railEdge
+        sidebar.spaceView = view
+        rail.edge = edge
+        let inside = view == .rail && edge == .left
+        sidebar.placeRail(inside ? rail : nil)
+        panes.placeRail(view == .rail && !inside ? rail : nil, edge: edge)
+        fitSidebar()
+    }
+
+    /// 사이드바 안에 레일이 있으면 그 폭만큼 사이드바가 넓다 (기억하는 너비 sidew는 레일을 뺀 패널 너비. Windows와 같다)
+    private func fitSidebar() {
+        guard let side = split.splitViewItems.first else { return }
+        let inset = sidebar.railInset
+        side.minimumThickness = Tok.sidebarRange.0 + inset
+        side.maximumThickness = Tok.sidebarRange.1 + inset
+        guard sideReady, !side.isCollapsed else { return }
+        sideReady = false
+        split.splitView.setPosition(sideWidth + inset, ofDividerAt: 0)
+        sideReady = true
+    }
+
+    /// i번 공간의 메뉴 (Windows show_rail_menu와 같은 줄): 이름 바꾸기·이 Workspace로 바꾸기, 색, 아이콘, (레일이 없으면) 위로·아래로 옮기기, 지우기
+    func spaceMenu(_ i: Int) -> NSMenu? {
+        guard workspaces.indices.contains(i) else { return nil }
+        let space = workspaces[i]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if i == currentWorkspace {
+            menu.addItem(actionItem("이름 바꾸기") { [weak self] in self?.renameWorkspace(nil) })
+        } else {
+            menu.addItem(actionItem("이 Workspace로 바꾸기") { [weak self] in self?.switchWorkspace(i) })
+        }
+        let colors = NSMenu()
+        colors.autoenablesItems = false
+        for c in WorkspaceStore.colorChoices {
+            let name = WorkspaceDesk.colors.first { $0.key == c }?.name ?? c
+            let item = actionItem(name, state: space.color == c ? .on : .off) { [weak self] in self?.setWorkspaceColor(i, c) }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(c), side: 14)
+            colors.addItem(item)
+        }
+        colors.addItem(.separator())
+        colors.addItem(actionItem("설정의 강조 색 따르기", state: space.color.isEmpty ? .on : .off) { [weak self] in self?.setWorkspaceColor(i, "") })
+        let colorItem = NSMenuItem(title: "색", action: nil, keyEquivalent: "")
+        colorItem.submenu = colors
+        menu.addItem(colorItem)
+        let icons = NSMenu()
+        icons.autoenablesItems = false
+        icons.addItem(actionItem("가방 (기본)", state: space.icon == nil && space.builtin == nil ? .on : .off) { [weak self] in self?.resetWorkspaceIcon(i) })
+        for icon in WorkspaceStore.builtinIcons {
+            if icon.groupStart { icons.addItem(.separator()) }
+            let item = actionItem(icon.name, state: space.builtin == icon.id ? .on : .off) { [weak self] in self?.setWorkspaceBuiltinIcon(i, icon.id) }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 14, builtin: icon.id)
+            icons.addItem(item)
+        }
+        icons.addItem(.separator())
+        icons.addItem(actionItem("내 그림 고르기…") { [weak self] in self?.pickWorkspacePicture(i) })
+        let iconItem = NSMenuItem(title: "아이콘", action: nil, keyEquivalent: "")
+        iconItem.submenu = icons
+        menu.addItem(iconItem)
+        let n = workspaces.count
+        // 레일은 끌어 옮긴다. 목록·회전판에는 옮길 곳이 없어 메뉴에 둔다
+        if n > 1, spaceView != .rail {
+            menu.addItem(.separator())
+            menu.addItem(actionItem("위로 옮기기", enabled: i > 0) { [weak self] in self?.moveWorkspace(i, to: i - 1) })
+            menu.addItem(actionItem("아래로 옮기기", enabled: i < n - 1) { [weak self] in self?.moveWorkspace(i, to: i + 1) })
+        }
+        if n > 1 {
+            if spaceView == .rail { menu.addItem(.separator()) }
+            menu.addItem(actionItem("이 Workspace 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
+        }
+        return menu
+    }
+
+    /// 레일의 +를 우클릭: 모든 공간(눌러 바꾸기, 요약 한 줄)과 만들기·이름 바꾸기·지우기 (Windows와 같다)
+    func listMenu() -> NSMenu {
+        store.follow(panes.screen)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (i, space) in workspaces.enumerated() {
+            let item = actionItem(space.name, state: i == currentWorkspace ? .on : .off) { [weak self] in self?.switchWorkspace(i) }
+            let summary = store.summary(i)
+            if !summary.isEmpty {
+                // 이름 뒤에 요약을 흐리게 (Windows는 오른쪽 끝에. 맥 메뉴는 탭 칸을 쓴다)
+                let text = NSMutableAttributedString(string: space.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                let para = NSMutableParagraphStyle()
+                para.tabStops = [NSTextTab(textAlignment: .left, location: 160)]
+                text.append(NSAttributedString(string: "\t" + summary, attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor]))
+                text.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: text.length))
+                item.attributedTitle = text
+            }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 14, icon: space.icon, builtin: space.builtin)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(actionItem("새 Workspace 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
+        menu.addItem(actionItem("이름 바꾸기") { [weak self] in self?.renameWorkspace(nil) })
+        if workspaces.count > 1 {
+            let i = currentWorkspace
+            menu.addItem(actionItem("이 Workspace 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
+        }
+        return menu
+    }
+
+    /// 목록 보기의 바꾸기 판 (Windows와 같은 줄): 공간들(지금 것에 표시, 1~9를 누르면 그 줄), 만들기
+    func switchMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (i, space) in workspaces.enumerated() {
+            let item = actionItem(space.name, state: i == currentWorkspace ? .on : .off) { [weak self] in self?.switchWorkspace(i) }
+            if i < 9 {
+                item.keyEquivalent = String(i + 1)
+                item.keyEquivalentModifierMask = []
+            }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16, icon: space.icon, builtin: space.builtin)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(actionItem("새 Workspace 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
+        return menu
+    }
+
+    /// i번 공간의 그림을 PNG 파일에서 고른다
+    private func pickWorkspacePicture(_ i: Int) {
+        guard let path = WorkspaceDesk.openPanel() else { return }
+        if let why = setWorkspaceIcon(i, from: path) { panes.active.toast.show(why, sticky: true) }
+    }
+
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
 
     /// 지금 화면으로 새 공간을 만들어 그리로 옮기고, 이름을 바로 고칠 수 있게 한다 (이름은 지금 폴더 이름, 겹치면 번호가 붙는다)
@@ -981,22 +1167,34 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         }
     }
 
-    /// 지울지 묻는다 (시험에서는 바꿔 끼운다)
-    var confirmDelete: (String) -> Bool = { name in
+    /// 지울지 묻는다: 지울 공간의 이름, 지금 공간이면 지운 뒤에 바뀔 공간의 이름 (시험에서는 바꿔 끼운다). 말은 Windows와 같다
+    var confirmDelete: (String, String?) -> Bool = { name, next in
         let a = NSAlert()
         a.messageText = "‘\(name)’ Workspace를 지울까요?"
-        a.informativeText = "이 Workspace에 고정한 것과 열어 둔 탭도 함께 지워져요. 파일과 폴더는 그대로 있어요."
+        a.informativeText = "이 Workspace에 고정한 것도 함께 지워져요." + (next.map { "\n지우면 ‘\($0)’ Workspace로 바뀌어요." } ?? "")
         a.addButton(withTitle: "지우기").hasDestructiveAction = true
         a.addButton(withTitle: "취소")
         return a.runModal() == .alertFirstButtonReturn
     }
 
     /// 지금 공간을 지운다 (마지막 하나는 지우지 않는다). 그 자리의 다음 공간을 연다
-    @objc func deleteWorkspace(_ sender: Any?) {
+    @objc func deleteWorkspace(_ sender: Any?) { deleteWorkspace(at: currentWorkspace) }
+
+    /// i번 공간을 지운다 (먼저 묻는다. 마지막 하나는 지우지 않는다). 지금 공간이면 그 자리의 다음 공간을 연다
+    func deleteWorkspace(at i: Int) {
         sidebar.endWorkspaceRename(commit: true)
-        guard store.count > 1, workspaces.indices.contains(currentWorkspace) else { NSSound.beep(); return }
-        guard confirmDelete(workspaces[currentWorkspace].name), store.remove(store.current) else { return }
-        openCurrentWorkspace()
+        guard store.count > 1, workspaces.indices.contains(i) else { NSSound.beep(); return }
+        let current = i == currentWorkspace
+        // 지운 뒤에 바뀔 공간: 그 자리의 다음 공간 (끝이면 앞 공간)
+        let next = current ? workspaces[i + 1 < workspaces.count ? i + 1 : i - 1].name : nil
+        store.follow(panes.screen)
+        guard confirmDelete(workspaces[i].name, next), store.remove(i) else { return }
+        if current {
+            openCurrentWorkspace()
+        } else {
+            syncWorkspaces()
+            saveNow()
+        }
     }
 
     /// 화면이 바뀌었다: 지금 공간에 적고, 잇따른 변화를 잠깐 모아 한 번에 저장한다
@@ -1037,7 +1235,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 사이드바를 기억한 너비로 놓는다 (창을 띄울 때). 그 뒤의 너비 변화는 사용자가 끈 것으로 읽는다
     func placeSidebar() {
-        split.splitView.setPosition(sideWidth, ofDividerAt: 0)
+        split.splitView.setPosition(sideWidth + sidebar.railInset, ofDividerAt: 0)
         sideReady = true
     }
 
@@ -1045,7 +1243,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 처음 너비를 놓기 전의 자리 잡기, 접은 동안, 창 크기를 바꾸는 동안(좁아진 창에 밀려 줄어든 것)은 적지 않는다
     private func sidebarResized() {
         guard sideReady, window?.inLiveResize != true, let side = split.splitViewItems.first, !side.isCollapsed else { return }
-        let width = side.viewController.view.frame.width.rounded()
+        let width = (side.viewController.view.frame.width - sidebar.railInset).rounded()
         guard width >= Tok.sidebarRange.0, width <= Tok.sidebarRange.1, abs(width - sideWidth) >= 1 else { return }
         sideWidth = width
         store.setSideWidth(width)
@@ -1053,7 +1251,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     }
 
     /// 확인용: 사이드바가 지금 화면에서 차지하는 너비
-    var debugSidebarWidth: CGFloat { split.splitViewItems.first?.viewController.view.frame.width ?? 0 }
+    /// 확인용: 사이드바 패널이 지금 화면에서 차지하는 너비 (안에 둔 레일은 뺀다)
+    var debugSidebarWidth: CGFloat { (split.splitViewItems.first?.viewController.view.frame.width ?? 0) - sidebar.railInset }
+    /// 확인용: 사이드바를 그 패널 너비로 끈 것처럼 (안에 둔 레일 폭을 더해 나눔 줄을 옮긴다)
+    func debugDragSidebar(to width: CGFloat) { split.splitView.setPosition(width + sidebar.railInset, ofDividerAt: 0) }
 
     // ── 화면 맞추기 ──
 
@@ -1090,8 +1291,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 테마나 날짜 꼴을 바꾸고 바로 저장한다 (설정 창이 부른다)
     func setLook(_ which: WorkspaceStore.Look, _ value: Int) {
         guard store.setLook(which, value) else { return }
-        applyLook()
+        if which == .spaces || which == .rail { applySpaceView() } else { applyLook() }
         saveNow()
+        onSideChange?()
     }
 
     /// 세션의 테마와 날짜 꼴을 화면에 건다 (켤 때와 바꿀 때). 테마는 앱 전체(설정 창·메뉴 포함)에 건다
@@ -1392,6 +1594,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         defer { panes.workbar.layoutOpen = false }
         let y = button.isFlipped ? button.bounds.maxY + 4 : -4
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
+    }
+
+    /// 회전판의 이름을 눌렀다: 그 아래에 바꾸기 판 (목록 보기의 것과 같다)
+    private func showSwitchMenu(at r: NSRect) {
+        let c = sidebar.carousel
+        c.renaming = false
+        switchMenu().popUp(positioning: nil, at: NSPoint(x: r.minX, y: r.maxY + 4), in: c)
     }
 
     /// 확인용: 칸 나누기 메뉴의 줄 (펴지 않고 만든다)

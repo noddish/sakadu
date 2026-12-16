@@ -125,6 +125,26 @@ final class SidebarViewController: NSViewController {
     var currentPath = "" { didSet { if currentPath != oldValue { outline.needsDisplay = true } } }
 
     private let switcher = WorkspaceSwitch()
+    /// 회전판 (Workspace 보기가 회전판일 때 머리 자리)
+    let carousel = WorkspaceCarousel()
+    /// 머리 자리의 높이·레일 자리 (보기와 레일 변에 따라 바뀐다)
+    private var headerHeight: NSLayoutConstraint?
+    private var headerLead: NSLayoutConstraint?
+    private var listLead: NSLayoutConstraint?
+    /// 유리판 안 왼쪽 줄에 둔 레일 (레일 보기이고 변이 왼쪽일 때만)
+    private weak var rail: NSView?
+    /// 목록 보기에서 머리 단추를 눌렀다: 바꾸기 판 (메인 창이 만든다)
+    var switchMenu: (() -> NSMenu?)?
+    /// 머리의 공간을 우클릭: 지금 공간의 메뉴
+    var currentSpaceMenu: (() -> NSMenu?)?
+
+    /// Workspace 보기: 레일은 머리에 이름만, 목록은 단추(누르면 바꾸기 판), 회전판은 공간 타일
+    var spaceView: SpaceView = .rail {
+        didSet {
+            guard spaceView != oldValue, isViewLoaded else { return }
+            applyHeader()
+        }
+    }
     private let outline = SidebarOutline()
     private let listScroll = NSScrollView()
     private var searchPanel: NSView?
@@ -137,6 +157,8 @@ final class SidebarViewController: NSViewController {
         switcher.translatesAutoresizingMaskIntoConstraints = false
         switcher.target = self
         switcher.action = #selector(showWorkspaceMenu)
+        switcher.onMenu = { [weak self] in self?.currentSpaceMenu?() }
+        carousel.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = listScroll
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -177,21 +199,77 @@ final class SidebarViewController: NSViewController {
         outline.setAccessibilityLabel("사이드바")
 
         v.addSubview(switcher)
+        v.addSubview(carousel)
         v.addSubview(scroll)
+        let height = switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl)
+        let lead = switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS)
+        let listLead = scroll.leadingAnchor.constraint(equalTo: v.leadingAnchor)
         NSLayoutConstraint.activate([
-            // 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
+            // 작업 공간 머리가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
             // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다)
             switcher.topAnchor.constraint(equalTo: v.topAnchor, constant: Tok.bar + Tok.spXS - Tok.spS),
-            switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS),
+            lead,
             switcher.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -Tok.spS),
-            switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl),
+            height,
+            // 회전판은 머리 자리 전체 (패널 너비. 자리 계산이 양옆 여백을 둔다)
+            carousel.topAnchor.constraint(equalTo: switcher.topAnchor),
+            carousel.leadingAnchor.constraint(equalTo: switcher.leadingAnchor, constant: -Tok.spS),
+            carousel.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+            carousel.bottomAnchor.constraint(equalTo: switcher.bottomAnchor),
             scroll.topAnchor.constraint(equalTo: switcher.bottomAnchor),  // 시안 .ws-switch: 아래 여백 없음
-            scroll.leadingAnchor.constraint(equalTo: v.leadingAnchor),
+            listLead,
             scroll.trailingAnchor.constraint(equalTo: v.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: v.bottomAnchor),
         ])
+        headerHeight = height
+        headerLead = lead
+        self.listLead = listLead
         view = v
+        applyHeader()
     }
+
+    /// 보기에 맞춰 머리를 바꾼다: 레일은 이름만(누르는 것이 아니다), 목록은 단추, 회전판은 타일 (높이 CAROUSEL_H)
+    private func applyHeader() {
+        endWorkspaceRename(commit: true)
+        let wheel = spaceView == .carousel
+        switcher.plain = spaceView == .rail
+        switcher.isHidden = wheel
+        carousel.isHidden = !wheel
+        headerHeight?.constant = wheel ? Tok.carouselH : Tok.ctrl
+        view.needsLayout = true
+    }
+
+    /// 레일을 유리판 안 왼쪽 줄에 둔다 (nil이면 치운다): 작업 막대 아래부터 바닥까지 BAR_W, 머리와 목록은 그 오른쪽
+    func placeRail(_ r: NSView?) {
+        guard isViewLoaded, r !== rail || r?.superview !== view else { return }
+        if let old = rail, old.superview === view { old.removeFromSuperview() }
+        rail = r
+        let inset = r == nil ? 0 : Tok.barW
+        headerLead?.constant = Tok.spS + inset
+        listLead?.constant = inset
+        guard let r else { return }
+        r.removeFromSuperview()
+        r.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(r)
+        NSLayoutConstraint.activate([
+            r.topAnchor.constraint(equalTo: view.topAnchor, constant: Tok.bar),
+            r.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            r.widthAnchor.constraint(equalToConstant: Tok.barW),
+            r.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    /// 사이드바 안 왼쪽에 레일이 있으면 그 폭 (사이드바 전체 너비 = 패널 너비 + 이 폭)
+    /// 확인용: 보이는 줄의 칸 뷰가 모두 목록 너비를 채우는지 (안쪽 들여쓰기 뺌)
+    var debugCellsFill: Bool {
+        view.layoutSubtreeIfNeeded()
+        return (0..<outline.numberOfRows).allSatisfy { r in
+            guard let v = outline.view(atColumn: 0, row: r, makeIfNecessary: false) else { return true }
+            return abs(v.frame.maxX - outline.bounds.width) < 2
+        }
+    }
+
+    var railInset: CGFloat { rail?.superview === view ? Tok.barW : 0 }
 
     // ── 찾기 결과 ──
 
@@ -202,7 +280,7 @@ final class SidebarViewController: NSViewController {
         view.addSubview(p)
         NSLayoutConstraint.activate([
             p.topAnchor.constraint(equalTo: listScroll.topAnchor),
-            p.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            p.leadingAnchor.constraint(equalTo: listScroll.leadingAnchor),
             p.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             p.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
@@ -264,6 +342,11 @@ final class SidebarViewController: NSViewController {
         guard let h = view.window?.contentView?.frame.height else { return -1 }
         return h - switcher.convert(switcher.bounds, to: nil).maxY
     }
+    /// 확인용: 머리 자리의 높이와 왼쪽 끝 (사이드바 안), 머리가 이름만인지
+    var debugHeader: (height: CGFloat, left: CGFloat, plain: Bool, wheel: Bool) {
+        view.layoutSubtreeIfNeeded()
+        return (switcher.frame.height, switcher.frame.minX, switcher.plain, !carousel.isHidden)
+    }
 
     // ── 채우기 ──
 
@@ -278,6 +361,8 @@ final class SidebarViewController: NSViewController {
         switcher.color = Pal.workspace(ws?.color ?? "")
         switcher.icon = ws?.icon
         switcher.builtin = ws?.builtin
+        carousel.spaces = list
+        carousel.current = current
     }
 
     private var lastPins: [SideItem] = []
@@ -1003,7 +1088,7 @@ final class SidebarViewController: NSViewController {
     func beginWorkspaceRename(commit: @escaping (String) -> Void) {
         endWorkspaceRename(commit: false)
         let f = NSTextField(string: switcher.name)
-        f.font = TypeStyle.title.font
+        f.font = spaceView == .carousel ? TypeStyle.strong.font : TypeStyle.title.font
         f.isBordered = false
         f.drawsBackground = true
         f.backgroundColor = .textBackgroundColor
@@ -1012,11 +1097,12 @@ final class SidebarViewController: NSViewController {
         f.lineBreakMode = .byTruncatingTail
         f.delegate = self
         f.setAccessibilityLabel("Workspace 이름")
-        f.frame = switcher.convert(switcher.nameRect, to: view).insetBy(dx: -2, dy: -2)
+        f.frame = (spaceView == .carousel ? carousel.convert(carousel.nameRect, to: view) : switcher.convert(switcher.nameRect, to: view)).insetBy(dx: -2, dy: -2)
         view.addSubview(f)
         nameField = f
         nameCommit = commit
         switcher.isEditing = true
+        carousel.renaming = true
         view.window?.makeFirstResponder(f)
         f.currentEditor()?.selectAll(nil)
     }
@@ -1031,6 +1117,7 @@ final class SidebarViewController: NSViewController {
         let hadFocus = f.currentEditor() != nil
         f.removeFromSuperview()
         switcher.isEditing = false
+        carousel.renaming = false
         if hadFocus { view.window?.makeFirstResponder(outline) }
         if commit { done?(text) }
     }
@@ -1046,7 +1133,7 @@ final class SidebarViewController: NSViewController {
 
     @objc private func showWorkspaceMenu() {
         endWorkspaceRename(commit: true)
-        let menu = workspaceMenu()
+        guard !switcher.plain, let menu = switchMenu?() ?? Optional(workspaceMenu()) else { return }
         switcher.isOpen = true
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: switcher.bounds.height + Tok.spXS), in: switcher)
         switcher.isOpen = false
@@ -1280,12 +1367,15 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         if let s = item as? Section {
             let v = SectionHeaderView()
+            // 열 너비를 따라간다 (손으로 만든 뷰는 따라가지 않는다: 사이드바 안에 레일을 두면 처음 만든 뒤에 사이드바가 넓어진다)
+            v.autoresizingMask = [.width]
             v.lineY = s === lowerFirst ? lowerExtra + Tok.spS : nil
             return v
         }
         guard let box = item as? RowBox else { return nil }
         let row = box.section.rows[box.index]
         let v = SidebarRowView()
+        v.autoresizingMask = [.width]
         v.configure(row)
         // 디스크 줄은 막대만으로는 값을 알 수 없다: 경로와 남은 자리를 이름표와 VoiceOver로 알린다
         v.toolTip = row.isPlaceholder || row.path.isEmpty ? nil : [row.path, row.detail].compactMap { $0 }.joined(separator: "\n")
@@ -1368,6 +1458,13 @@ final class SidebarRowView: NSView {
         self.row = row
         iconImage = row.isPlaceholder ? nil : row.art.image
         needsDisplay = true
+    }
+
+    /// 너비가 바뀌면 다시 그린다: 글자를 줄 너비에서 자르므로
+    override func setFrameSize(_ newSize: NSSize) {
+        let wider = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if wider { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1462,9 +1559,21 @@ final class WorkspaceSwitch: NSControl {
     /// 이름을 고치는 중: 이름은 그 자리의 입력 칸이 보인다
     var isEditing = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
+    /// 레일 보기의 머리: 이름만 그리고 누르는 것이 아니다 (공간은 레일에서 고른다. Windows와 같다)
+    var plain = false {
+        didSet {
+            needsDisplay = true
+            setAccessibilityRole(plain ? .staticText : .popUpButton)
+        }
+    }
+    /// 우클릭: 지금 공간의 메뉴
+    var onMenu: (() -> NSMenu?)?
 
     /// 이름을 그리는 자리 (고칠 때 입력 칸이 여기에 뜬다)
     var nameRect: NSRect {
+        if plain {
+            return NSRect(x: Tok.spS, y: bounds.midY - TypeStyle.title.line / 2, width: max(0, bounds.width - Tok.spS * 2), height: TypeStyle.title.line)
+        }
         let chevronW: CGFloat = 12
         let tx = Tok.spS + 20 + Tok.spS
         return NSRect(x: tx, y: bounds.midY - TypeStyle.title.line / 2, width: bounds.width - tx - Tok.spS - chevronW - Tok.spS, height: TypeStyle.title.line)
@@ -1517,6 +1626,12 @@ final class WorkspaceSwitch: NSControl {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if plain {
+            if !isEditing {
+                (name as NSString).draw(with: nameRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: TypeStyle.title.attrs(Pal.text))
+            }
+            return
+        }
         if hovering || isOpen {
             (isOpen ? Pal.press : Pal.hover).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Tok.rCtrl, yRadius: Tok.rCtrl).fill()
@@ -1540,8 +1655,14 @@ final class WorkspaceSwitch: NSControl {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard !plain else { return }
         hovering = true
         Tip.shared.schedule(for: self, name: "Workspace 바꾸기", key: "⌃1~9")
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        Tip.shared.cancel(for: self)
+        return onMenu?()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1551,11 +1672,12 @@ final class WorkspaceSwitch: NSControl {
 
     override func mouseDown(with event: NSEvent) {
         Tip.shared.cancel(for: self)
+        guard !plain else { return }
         sendAction(action, to: target)
     }
 
     override func accessibilityPerformPress() -> Bool {
-        sendAction(action, to: target)
+        !plain && sendAction(action, to: target)
     }
 }
 

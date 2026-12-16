@@ -687,6 +687,7 @@ enum SelfTest {
             await confirmChecks(w, check: check, wait: wait)
             await columnChecks(w, check: check, wait: wait)
             await sidebarWidthChecks(w, check: check, wait: wait)
+            await workspaceViewChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1107,7 +1108,7 @@ extension SelfTest {
         w.sidebar.debugCommitRename("월말")
         check("설정의 Workspace: 창에서 고친 이름이 따라옴", model.spaces.map(\.name) == ["기본", "월말"])
         let ask = w.confirmDelete
-        w.confirmDelete = { _ in true }
+        w.confirmDelete = { _, _ in true }
         w.deleteWorkspace(nil)
         w.confirmDelete = ask
         await wait(0.3)
@@ -1181,7 +1182,7 @@ extension SelfTest {
         await wait(0.4)
         check("나눔 자리: Workspace마다 따로 기억함", near(back, [0.7, 0.4]) && near(w.panes.debugSplitRatios, [0.7, 0.6]))
         let ask = w.confirmDelete
-        w.confirmDelete = { _ in true }
+        w.confirmDelete = { _, _ in true }
         w.deleteWorkspace(nil)
         w.confirmDelete = ask
         await wait(0.3)
@@ -1328,10 +1329,10 @@ extension SelfTest {
         check("Workspace: 둘이면 지우기가 켜짐", w.validateMenuItem(remove))
         var asked: [String] = []
         let ask = w.confirmDelete
-        w.confirmDelete = { asked.append($0); return false }
+        w.confirmDelete = { name, _ in asked.append(name); return false }
         w.deleteWorkspace(nil)
         check("지우기: 먼저 묻고, 취소하면 그대로", asked == ["기본 2"] && w.workspaceNames.count == 2 && w.currentWorkspaceIndex == 1)
-        w.confirmDelete = { _ in true }
+        w.confirmDelete = { _, _ in true }
         w.deleteWorkspace(nil)
         await wait(0.4)
         check("지우기: 지우면 남은 공간의 화면이 열리고 파일에서도 빠짐", w.workspaceNames.map(\.0) == ["기본"] && w.currentWorkspaceIndex == 0 && w.panes.screen == here
@@ -1520,13 +1521,173 @@ extension SelfTest {
     }
 
     /// 사이드바 너비: 끌어 바꾸면 세션에 적고(Windows와 같은 sidew), 다시 켜면 그 너비로. 작업 공간과는 상관없다
+    /// Workspace 보기 셋 (Windows와 같은 설정 spaces=·rail=): 레일(사이드바 안 왼쪽 줄, 칸 쪽 변), 목록, 회전판과 공간 메뉴
+    static func workspaceViewChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let config = SelfTest.configFolder
+        func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
+        func names() -> [String] { w.workspaceNames.map(\.0) }
+        let rail = w.rail
+        check("Workspace 보기: 처음은 레일, 왼쪽", w.spaceView == .rail && w.railEdge == .left)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        let head = w.sidebar.debugHeader
+        check("레일: 유리 사이드바 안 왼쪽 줄 (작업 막대 아래, 폭 BAR_W)",
+              rail.superview === w.sidebar.view && rail.frame.minX == 0 && abs(rail.frame.width - Tok.barW) < 0.5 && abs(w.sidebar.view.bounds.height - rail.frame.height - Tok.bar) < 0.5)
+        check("레일: 머리는 이름만이고 레일 오른쪽에서 시작", head.plain && !head.wheel && abs(head.left - (Tok.barW + Tok.spS)) < 0.5)
+        check("레일: 사이드바가 넓어진 뒤에도 줄이 목록 너비를 채움 (안내 글이 잘리지 않음)", w.sidebar.debugCellsFill)
+        check("레일: 사이드바 너비는 패널 너비 + 레일", abs(w.split.splitViewItems[0].viewController.view.frame.width - w.debugSidebarWidth - Tok.barW) < 1)
+
+        let base = w.currentWorkspaceIndex
+        w.debugAddWorkspace()
+        w.debugAddWorkspace()
+        let n = w.store.count
+        let g = rail.geom
+        check("레일: 공간마다 아이콘, 끝에 + (공용 자리 계산)", g.spaces.count == n && g.spaces.map(\.0) == Array(0..<n)
+              && abs(g.spaces[0].1.width - Tok.railItem) < 0.5 && abs(g.spaces[1].1.minY - g.spaces[0].1.minY - Tok.railPitch) < 0.5 && g.add.minY > g.spaces[n - 1].1.maxY)
+        rail.debugPress(.space(n - 1))
+        await wait(0.2)
+        check("레일: 다른 공간을 누르면 그리로", w.currentWorkspaceIndex == n - 1 && rail.current == n - 1)
+        rail.debugPress(.space(base))
+        await wait(0.2)
+
+        // 끌어 순서 바꾸기 (Windows와 같은 계산: 끄는 아이콘이 빠진 자리를 나머지가 당겨 채우고, 카드 가운데가 지난 아이콘 뒤에 빈자리가 난다)
+        let before = names()
+        let moved = rail.debugDrag(0, by: Tok.railPitch * 0.8)
+        check("레일: 끌면 순서가 바뀜 (공용 계산 strip_plan)", moved && names() == [before[1], before[0]] + before.dropFirst(2) && names()[w.currentWorkspaceIndex] == before[base])
+        _ = rail.debugDrag(1, by: -Tok.railPitch * 1.2)
+        check("레일: 되돌려 끌면 제자리", names() == before && w.currentWorkspaceIndex == base)
+        check("레일: 맨 앞을 위로 끌면 그대로 (띠 안으로 묶는다)", !rail.debugDrag(0, by: -Tok.railPitch) && names() == before)
+        check("레일: 끝으로 끌면 맨 뒤로", rail.debugDrag(0, by: Tok.railPitch * CGFloat(n)) && names() == Array(before.dropFirst()) + [before[0]])
+        _ = rail.debugDrag(n - 1, by: -Tok.railPitch * CGFloat(n))
+        check("레일: 맨 앞으로 되돌림", names() == before && w.currentWorkspaceIndex == base)
+
+        // 파일 놓기: 지금 공간 아이콘에만
+        let folder = NSTemporaryDirectory() + "rail-pin-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let cur = rail.geom.spaces.first { $0.0 == w.currentWorkspaceIndex }!.1
+        let other = rail.geom.spaces.first { $0.0 != w.currentWorkspaceIndex }!.1
+        check("레일 놓기: 다른 공간 아이콘에는 놓지 못함", !rail.debugDragOver([folder], at: NSPoint(x: other.midX, y: other.midY)) && !rail.debugDropLit)
+        check("레일 놓기: 지금 공간 아이콘 위면 강조", rail.debugDragOver([folder], at: NSPoint(x: cur.midX, y: cur.midY)) && rail.debugDropLit)
+        check("레일 놓기: 놓으면 지금 공간에 고정", rail.debugDrop([folder], at: NSPoint(x: cur.midX, y: cur.midY)) && w.store.isPinned(folder) && !rail.debugDropLit)
+        w.togglePins([(folder, true)])
+        try? FileManager.default.removeItem(atPath: folder)
+
+        // 공간 메뉴 (Windows show_rail_menu와 같은 줄)
+        let mine = w.spaceMenu(w.currentWorkspaceIndex)?.items.map(\.title) ?? []
+        check("공간 메뉴: 지금 공간은 이름 바꾸기·색·아이콘·지우기 (레일은 옮기기 없음)", mine == ["이름 바꾸기", "색", "아이콘", "", "이 Workspace 지우기…"])
+        let otherIndex = (w.currentWorkspaceIndex + 1) % n
+        let menu = w.spaceMenu(otherIndex)
+        check("공간 메뉴: 다른 공간은 그리로 바꾸기가 먼저", menu?.items.first?.title == "이 Workspace로 바꾸기")
+        let colors = menu?.item(withTitle: "색")?.submenu?.items ?? []
+        let had = w.workspaceNames[otherIndex].1
+        check("공간 메뉴: 색 여섯과 강조 색 따르기, 지금 색에 체크", colors.count == WorkspaceStore.colorChoices.count + 2 && colors.last?.title == "설정의 강조 색 따르기"
+              && colors.filter { $0.state == .on }.count == 1 && (had.isEmpty ? colors.last?.state == .on : colors[WorkspaceStore.colorChoices.firstIndex(of: had) ?? 0].state == .on))
+        let pick = WorkspaceStore.colorChoices.first { $0 != had } ?? ""
+        colors[WorkspaceStore.colorChoices.firstIndex(of: pick) ?? 0].debugFire()
+        check("공간 메뉴: 색을 고르면 그 공간의 색", w.workspaceNames[otherIndex].1 == pick && w.currentWorkspaceIndex == base)
+        let icons = w.spaceMenu(otherIndex)?.item(withTitle: "아이콘")?.submenu?.items ?? []
+        check("공간 메뉴: 아이콘은 가방(기본)·기본 아이콘·내 그림",
+              icons.first?.title == "가방 (기본)" && icons.last?.title == "내 그림 고르기…" && icons.filter { !$0.isSeparatorItem }.count == WorkspaceStore.builtinIcons.count + 2)
+        icons.first { $0.title == WorkspaceStore.builtinIcons.first?.name }?.debugFire()
+        check("공간 메뉴: 기본 아이콘을 고르면 그 공간에", rail.spaces[otherIndex].builtin == WorkspaceStore.builtinIcons.first?.id)
+        w.spaceMenu(otherIndex)?.item(withTitle: "아이콘")?.submenu?.items.first?.debugFire()
+        w.spaceMenu(otherIndex)?.item(withTitle: "색")?.submenu?.items.last?.debugFire()
+        check("공간 메뉴: 가방(기본)·강조 색 따르기로 되돌림", rail.spaces[otherIndex].builtin == nil && w.workspaceNames[otherIndex].1.isEmpty)
+
+        // +를 우클릭한 목록 메뉴
+        let list = w.listMenu().items
+        check("목록 메뉴: 공간들(지금 것에 체크) 다음에 만들기·이름 바꾸기·지우기",
+              list.prefix(n).map { $0.title.components(separatedBy: "\t")[0] } == names() && list[base].state == .on
+              && list.dropFirst(n).map(\.title) == ["", "새 Workspace 만들기 (지금 화면으로)", "이름 바꾸기", "이 Workspace 지우기…"])
+        check("목록 메뉴: 이름 뒤에 한 줄 요약", list[0].attributedTitle?.string.contains("\t") == true && list[0].attributedTitle?.string.contains("칸") == true)
+
+        // 지우기: 지금 공간이 아닌 것도 지운다. 묻는 말에 바뀔 공간
+        let ask = w.confirmDelete
+        var asked: [(String, String?)] = []
+        w.confirmDelete = { name, next in asked.append((name, next)); return true }
+        let gone = names()[n - 1]
+        w.spaceMenu(n - 1)?.items.last?.debugFire()
+        await wait(0.2)
+        check("지우기: 다른 공간을 지우면 지금 공간은 그대로", asked.count == 1 && asked[0].0 == gone && asked[0].1 == nil && w.store.count == n - 1 && names()[w.currentWorkspaceIndex] == before[base])
+        rail.debugPress(.space(n - 2))
+        await wait(0.2)
+        let last = names()[n - 2], prev = names()[n - 3]
+        w.spaceMenu(n - 2)?.items.last?.debugFire()
+        await wait(0.2)
+        check("지우기: 지금 공간을 지우면 바뀔 공간을 알리고 그리로", asked.count == 2 && asked[1].0 == last && asked[1].1 == prev && names()[w.currentWorkspaceIndex] == prev)
+        w.confirmDelete = ask
+        rail.debugPress(.space(base))
+        await wait(0.2)
+
+        // + 누르기: 새 공간을 만들고 이름 고치기
+        let count = w.store.count
+        rail.debugPress(.add)
+        await wait(0.2)
+        check("레일 +: 지금 화면으로 새 공간을 만들고 이름 고치기", w.store.count == count + 1 && w.currentWorkspaceIndex == count && w.sidebar.isRenamingWorkspace)
+        w.sidebar.debugCommitRename("레일")
+        check("레일 +: 고친 이름", names().last == "레일")
+
+        // 목록 보기
+        w.setLook(.spaces, SpaceView.list.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("목록 보기: 레일이 없고 머리는 단추", rail.superview == nil && !w.sidebar.debugHeader.plain && abs(w.sidebar.debugHeader.left - Tok.spS) < 0.5)
+        check("목록 보기: 세션에 Windows와 같은 말로", sessionText().contains("\nspaces=dropdown\n"))
+        let sw = w.switchMenu().items
+        check("목록 보기: 바꾸기 판은 공간들(1~9, 지금 것에 체크)과 만들기",
+              sw.prefix(w.store.count).map(\.keyEquivalent) == (1...w.store.count).map(String.init) && sw[0].keyEquivalentModifierMask.isEmpty
+              && sw[w.currentWorkspaceIndex].state == .on && sw.last?.title == "새 Workspace 만들기 (지금 화면으로)")
+        let ordered = w.spaceMenu(0)?.items.map(\.title) ?? []
+        check("목록 보기: 공간 메뉴에 위로·아래로 옮기기", ordered.contains("위로 옮기기") && ordered.contains("아래로 옮기기"))
+        check("목록 보기: 사이드바 너비에 레일이 없음", abs(w.split.splitViewItems[0].viewController.view.frame.width - w.debugSidebarWidth) < 1)
+
+        // 회전판
+        w.setLook(.spaces, SpaceView.carousel.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        let wheel = w.sidebar.carousel
+        check("회전판: 머리 자리가 CAROUSEL_H", w.sidebar.debugHeader.wheel && abs(wheel.frame.height - Tok.carouselH) < 0.5 && sessionText().contains("\nspaces=carousel\n"))
+        check("회전판: 지금 공간이 가운데 (맨 위에 그린다)", wheel.debugTiles.last == w.currentWorkspaceIndex && Set(wheel.debugTiles).count == w.store.count)
+        wheel.debugNoMotion = true
+        let start = w.currentWorkspaceIndex
+        wheel.debugPress(.next)
+        check("회전판: › 다음 공간", w.currentWorkspaceIndex == (start + 1) % w.store.count && wheel.current == w.currentWorkspaceIndex)
+        wheel.debugPress(.prev)
+        wheel.debugPress(.prev)
+        check("회전판: ‹ 두 번이면 이전 공간 (처음에서 끝으로 돈다)", w.currentWorkspaceIndex == (start - 1 + w.store.count) % w.store.count)
+        wheel.debugNoMotion = false
+        wheel.debugPress(.next)
+        check("회전판: 미끄러지는 중", wheel.debugSliding && wheel.shift != 0)
+        await wait(0.4)
+        check("회전판: 220ms 뒤에 멈춤", !wheel.debugSliding && wheel.shift == 0 && w.currentWorkspaceIndex == start)
+
+        // 레일을 칸 쪽 변에
+        w.setLook(.spaces, SpaceView.rail.rawValue)
+        w.setLook(.rail, RailEdge.right.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        let host = w.panes.view
+        check("오른쪽 레일: 칸 쪽 오른쪽 끝 (작업 막대 아래)", rail.superview === host && abs(rail.frame.maxX - host.bounds.maxX) < 0.5 && abs(rail.frame.minY - Tok.bar) < 0.5 && abs(rail.frame.width - Tok.barW) < 0.5)
+        check("오른쪽 레일: 칸들은 띠 앞에서 끝남", abs(w.panes.area.maxX - (rail.frame.minX - Tok.margin)) < 0.5 && sessionText().contains("\nrail=right\n"))
+        check("오른쪽 레일: 사이드바 머리는 이름만, 왼쪽 줄 없음", w.sidebar.debugHeader.plain && abs(w.sidebar.debugHeader.left - Tok.spS) < 0.5)
+        // 맥은 왼쪽·오른쪽만: Windows가 적은 위·아래는 왼쪽(사이드바 안)으로 보이고, 파일은 그대로 둔다
+        w.setLook(.rail, RailEdge.top.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("위 레일(Windows 값): 맥에서는 사이드바 안 왼쪽 줄, 파일은 그대로", w.railEdge == .left && rail.superview === w.sidebar.view && abs(w.panes.area.minY - Tok.bar) < 0.5 && sessionText().contains("\nrail=top\n"))
+        w.setLook(.rail, RailEdge.bottom.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("아래 레일(Windows 값): 맥에서는 사이드바 안 왼쪽 줄", w.railEdge == .left && rail.superview === w.sidebar.view)
+        w.setLook(.rail, RailEdge.left.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("왼쪽으로 돌리면 사이드바 안으로", rail.superview === w.sidebar.view && abs(w.panes.area.minY - Tok.bar) < 0.5)
+
+        while w.store.count > 1 && w.currentWorkspaceIndex < w.store.count - 1 { w.debugRemoveLastWorkspace() }
+        w.saveNow()
+    }
+
     static func sidebarWidthChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let config = SelfTest.configFolder
         func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
         let side = w.split.splitViewItems[0]
         check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
         // 끈 것처럼: 나눔 줄을 옮긴다
-        w.split.splitView.setPosition(300, ofDividerAt: 0)
+        w.debugDragSidebar(to: 300)
         await wait(0.1)
         check("사이드바 너비: 끌어 바꾸면 기억하고 저장을 기다림", w.sideWidth == 300 && w.store.sideWidth == 300 && w.debugSavePending)
         w.saveNow()
@@ -1551,11 +1712,11 @@ extension SelfTest {
         w.debugRemoveLastWorkspace()
         await wait(0.3)
         // 형식에서 220은 Windows의 기본 너비('고친 적 없음'): 꼭 그 값으로 끌어도 기본으로 돌아가지 않는다
-        w.split.splitView.setPosition(220, ofDividerAt: 0)
+        w.debugDragSidebar(to: 220)
         await wait(0.1)
         w.saveNow()
         check("사이드바 너비: 꼭 220으로 두어도 기본으로 돌아가지 않음", w.store.sideWidth == 221 && sessionText().contains("\nsidew=221\n"))
-        w.split.splitView.setPosition(Tok.sidebarWidth, ofDividerAt: 0)
+        w.debugDragSidebar(to: Tok.sidebarWidth)
         await wait(0.1)
         w.saveNow()
     }

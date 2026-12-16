@@ -127,6 +127,10 @@ struct WorkspaceDesk {
     @Published var theme = 0 { didSet { if theme != oldValue { side?.setLook(.theme, theme) } } }
     /// 날짜 꼴: 0 "오늘 오후 2:32", 1 "2026-11-03 09:12"
     @Published var dates = 0 { didSet { if dates != oldValue { side?.setLook(.dates, dates) } } }
+    /// Workspace 보기: 0 아이콘 나열(레일), 1 목록, 2 회전판 (SpaceView)
+    @Published var spaceView = 0 { didSet { if spaceView != oldValue { side?.setLook(.spaces, spaceView) } } }
+    /// 레일을 둘 변: 0 왼쪽, 1 오른쪽, 2 위, 3 아래 (RailEdge)
+    @Published var rail = 0 { didSet { if rail != oldValue { side?.setLook(.rail, rail) } } }
 
     /// 창 쪽에서 바뀐 값을 다시 읽는다 (보기 메뉴에서 카드를 켜고 껐을 때)
     func refreshSide() {
@@ -200,6 +204,8 @@ struct WorkspaceDesk {
             showCard = side.get(.card)
             theme = side.look(.theme)
             dates = side.look(.dates)
+            spaceView = side.look(.spaces)
+            rail = side.look(.rail) == RailEdge.right.rawValue ? RailEdge.right.rawValue : RailEdge.left.rawValue  // 위·아래는 맥에서 왼쪽
         }
         self.indexAtStartup = indexAtStartup
         self.save = save
@@ -356,6 +362,25 @@ extension SettingsView {
             Picker("날짜", selection: $model.dates) {
                 Text("오늘 오후 2:32").tag(0)
                 Text("2026-11-03 09:12").tag(1)
+            }
+            // Windows와 같은 차례: 아이콘 나열, 회전판, 목록
+            Picker(selection: $model.spaceView) {
+                Text("아이콘 나열").tag(SpaceView.rail.rawValue)
+                Text("회전판").tag(SpaceView.carousel.rawValue)
+                Text("목록").tag(SpaceView.list.rawValue)
+            } label: {
+                Text("Workspace 표시")
+                Text("아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위에서 돌려 보거나 목록에서 골라요")
+            }
+            .pickerStyle(.segmented)
+            if model.spaceView == SpaceView.rail.rawValue {
+                Picker(selection: $model.rail) {
+                    Text("왼쪽").tag(RailEdge.left.rawValue)
+                    Text("오른쪽").tag(RailEdge.right.rawValue)
+                } label: {
+                    Text("Workspace 아이콘")
+                    Text("Workspace 아이콘 모음을 창의 어느 쪽에 둘지 골라요")
+                }
             }
         } header: {
             Text("화면")

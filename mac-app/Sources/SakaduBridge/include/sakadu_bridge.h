@@ -246,6 +246,7 @@ bool sakadu_workspaces_reset_icon(SakaduWorkspaces *w, size_t i);
 // group_start에는 여기서 새 묶음이 시작하는지. 끝을 넘으면 null. 그림은 앱이 이름에 맞춰 그린다
 char *sakadu_builtin_icon(size_t k, char **name, bool *group_start);
 char *sakadu_workspace_builtin_icon(const SakaduWorkspaces *w, size_t i);         // 고르지 않았으면 null
+char *sakadu_workspace_summary(const SakaduWorkspaces *w, size_t i);              // 한 줄 요약 "두 칸 · 리뉴얼" (Windows 목록 메뉴와 같은 말). sakadu_string_free로 푼다
 bool sakadu_workspaces_set_builtin_icon(SakaduWorkspaces *w, size_t i, const char *id);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다

@@ -1934,6 +1934,18 @@ pub unsafe extern "C" fn sakadu_workspace_builtin_icon(w: *const SakaduWorkspace
     if ws_icon::builtin(&ws.icon).is_some() { give_string(&ws.icon) } else { ptr::null_mut() }
 }
 
+/// i번 작업 공간의 한 줄 요약 (sakadu::workspaces::summary. Windows의 Workspace 목록 메뉴와 같은 말: "두 칸 · 리뉴얼").
+/// 없으면 null. 돌려준 글자는 sakadu_string_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_summary(w: *const SakaduWorkspaces, i: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    give_string(&workspaces::summary(&ws.state))
+}
+
 /// i번 작업 공간의 아이콘을 기본 아이콘 `id`로 바꾼다 (sakadu::ws_icon::assign_builtin. 쓰지 않게 된 사본은 지운다).
 /// 모르는 이름이거나 이미 그 아이콘이면 false
 ///
