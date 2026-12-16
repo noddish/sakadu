@@ -125,12 +125,21 @@ final class SidebarViewController: NSViewController {
     var currentPath = "" { didSet { if currentPath != oldValue { outline.needsDisplay = true } } }
 
     private let switcher = WorkspaceSwitch()
+    /// 패널 (머리·목록·찾기 결과): 사이드바 안에 있다가, 접어 둔 동안 잠시 띄우면 칸 위의 카드로 옮겨 간다 (`movePanel`)
+    let panelBox = NSView()
+    /// 머리 오른쪽의 접기 단추 (Windows의 SidePin: 회전판은 이름 줄 오른쪽 끝)
+    let collapseButton = IconButton(icon: "sidebar-left", tip: "접기", key: "⌃⌘S", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rCtrl)
+    /// 접기 단추를 눌렀다
+    var onCollapse: (() -> Void)?
+    /// 패널이 사이드바 안에 있을 때의 자리 (레일 폭만큼 들인다)
+    private var boxInSidebar: [NSLayoutConstraint] = []
+    private var boxLead: NSLayoutConstraint?
+    private var headerTop: NSLayoutConstraint?
+    private var collapseY: NSLayoutConstraint?
     /// 회전판 (Workspace 보기가 회전판일 때 머리 자리)
     let carousel = WorkspaceCarousel()
     /// 머리 자리의 높이·레일 자리 (보기와 레일 변에 따라 바뀐다)
     private var headerHeight: NSLayoutConstraint?
-    private var headerLead: NSLayoutConstraint?
-    private var listLead: NSLayoutConstraint?
     /// 유리판 안 왼쪽 줄에 둔 레일 (레일 보기이고 변이 왼쪽일 때만)
     private weak var rail: NSView?
     /// 목록 보기에서 머리 단추를 눌렀다: 바꾸기 판 (메인 창이 만든다)
@@ -198,35 +207,98 @@ final class SidebarViewController: NSViewController {
         outline.focusRingType = .none
         outline.setAccessibilityLabel("사이드바")
 
-        v.addSubview(switcher)
-        v.addSubview(carousel)
-        v.addSubview(scroll)
+        let box = panelBox
+        box.translatesAutoresizingMaskIntoConstraints = false
+        collapseButton.target = self
+        collapseButton.action = #selector(collapseClicked)
+        box.addSubview(switcher)
+        box.addSubview(carousel)
+        box.addSubview(scroll)
+        box.addSubview(collapseButton)
+        v.addSubview(box)
         let height = switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl)
-        let lead = switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS)
-        let listLead = scroll.leadingAnchor.constraint(equalTo: v.leadingAnchor)
+        let lead = switcher.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: Tok.spS)
+        let listLead = scroll.leadingAnchor.constraint(equalTo: box.leadingAnchor)
+        // 작업 공간 머리가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
+        // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다). 떠 있는 카드에서는 카드 위 끝에서 (`movePanel`)
+        let top = switcher.topAnchor.constraint(equalTo: box.topAnchor, constant: Self.headerTopInSidebar)
+        let pinY = collapseButton.centerYAnchor.constraint(equalTo: switcher.topAnchor, constant: Tok.ctrl / 2)
         NSLayoutConstraint.activate([
-            // 작업 공간 머리가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
-            // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다)
-            switcher.topAnchor.constraint(equalTo: v.topAnchor, constant: Tok.bar + Tok.spXS - Tok.spS),
+            top,
             lead,
-            switcher.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -Tok.spS),
+            // 오른쪽 끝은 접기 단추 자리 (단추 + 양옆 틈)
+            switcher.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -(Tok.spS + Tok.mini + Tok.spXS)),
             height,
-            // 회전판은 머리 자리 전체 (패널 너비. 자리 계산이 양옆 여백을 둔다)
+            collapseButton.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -Tok.spS),
+            pinY,
+            // 회전판은 머리 자리 전체 (패널 너비. 자리 계산이 양옆 여백과 접기 단추 자리를 둔다)
             carousel.topAnchor.constraint(equalTo: switcher.topAnchor),
             carousel.leadingAnchor.constraint(equalTo: switcher.leadingAnchor, constant: -Tok.spS),
-            carousel.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+            carousel.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             carousel.bottomAnchor.constraint(equalTo: switcher.bottomAnchor),
             scroll.topAnchor.constraint(equalTo: switcher.bottomAnchor),  // 시안 .ws-switch: 아래 여백 없음
             listLead,
-            scroll.trailingAnchor.constraint(equalTo: v.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+            scroll.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: box.bottomAnchor),
         ])
         headerHeight = height
-        headerLead = lead
-        self.listLead = listLead
+        headerTop = top
+        collapseY = pinY
         view = v
+        movePanel(into: nil)
         applyHeader()
     }
+
+    /// 사이드바 안에서 머리의 위 끝 (창 위에서 48)
+    static let headerTopInSidebar = Tok.bar + Tok.spXS - Tok.spS
+
+    /// 패널을 옮긴다: nil이면 사이드바 안(레일 폭만큼 들여), 아니면 그 뷰(떠 있는 카드)를 가득 채운다
+    func movePanel(into host: NSView?) {
+        let box = panelBox
+        guard box.superview !== (host ?? view) || boxInSidebar.isEmpty else { return }
+        endWorkspaceRename(commit: true)
+        NSLayoutConstraint.deactivate(boxInSidebar)
+        box.removeFromSuperview()
+        let to = host ?? view
+        to.addSubview(box)
+        let lead = box.leadingAnchor.constraint(equalTo: to.leadingAnchor, constant: host == nil ? railInset : 0)
+        boxInSidebar = [
+            box.topAnchor.constraint(equalTo: to.topAnchor),
+            lead,
+            box.trailingAnchor.constraint(equalTo: to.trailingAnchor),
+            box.bottomAnchor.constraint(equalTo: to.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(boxInSidebar)
+        boxLead = host == nil ? lead : nil
+        headerTop?.constant = host == nil ? Self.headerTopInSidebar : Tok.spXS
+        to.layoutSubtreeIfNeeded()
+    }
+
+    /// 패널이 지금 떠 있는 카드에 있는가
+    var panelFloats: Bool { panelBox.superview != nil && panelBox.superview !== view }
+
+    /// 사이드바를 접었으면 사이드바 안의 패널을 뗀다 (레일만 남는다). 숨기기만 하면 패널의 자리 규칙이 남아 사이드바가 레일 폭까지 줄지 않는다
+    func showPanel(_ on: Bool) {
+        if on {
+            if panelBox.superview == nil { movePanel(into: nil) }
+        } else if panelBox.superview === view {
+            endWorkspaceRename(commit: true)
+            NSLayoutConstraint.deactivate(boxInSidebar)
+            boxInSidebar = []
+            boxLead = nil
+            panelBox.removeFromSuperview()
+        }
+    }
+
+    /// 패널이 보이는 곳에 있는가 (사이드바 안이나 떠 있는 카드)
+    var panelInWindow: Bool { panelBox.superview != nil }
+
+    /// 접기 단추의 그림: 패널이 왼쪽이면 왼쪽 막대, 오른쪽이면 오른쪽 막대 (Windows G_COLLAPSE·G_COLLAPSE_RIGHT)
+    func setCollapseSide(right: Bool) {
+        if let art = Icons.image(right ? "sidebar-right" : "sidebar-left", label: collapseButton.tipName) { collapseButton.setArt(art) }
+    }
+
+    @objc private func collapseClicked() { onCollapse?() }
 
     /// 보기에 맞춰 머리를 바꾼다: 레일은 이름만(누르는 것이 아니다), 목록은 단추, 회전판은 타일 (높이 CAROUSEL_H)
     private func applyHeader() {
@@ -236,6 +308,9 @@ final class SidebarViewController: NSViewController {
         switcher.isHidden = wheel
         carousel.isHidden = !wheel
         headerHeight?.constant = wheel ? Tok.carouselH : Tok.ctrl
+        // 접기 단추: 머리 줄의 가운데, 회전판은 이름 줄의 가운데 (이름 줄의 높이는 너비와 상관없다)
+        collapseY?.constant = wheel ? Geom.carousel(area: CGRect(x: 0, y: 0, width: 240, height: Tok.carouselH), n: 1, current: 0, shift: 0, nameW: 40,
+                                                    reserve: WorkspaceCarousel.reserve).nameButton.midY : Tok.ctrl / 2
         view.needsLayout = true
     }
 
@@ -244,9 +319,7 @@ final class SidebarViewController: NSViewController {
         guard isViewLoaded, r !== rail || r?.superview !== view else { return }
         if let old = rail, old.superview === view { old.removeFromSuperview() }
         rail = r
-        let inset = r == nil ? 0 : Tok.barW
-        headerLead?.constant = Tok.spS + inset
-        listLead?.constant = inset
+        boxLead?.constant = r == nil ? 0 : Tok.barW
         guard let r else { return }
         r.removeFromSuperview()
         r.translatesAutoresizingMaskIntoConstraints = false
@@ -277,12 +350,12 @@ final class SidebarViewController: NSViewController {
     func setSearchPanel(_ p: NSView) {
         p.translatesAutoresizingMaskIntoConstraints = false
         p.isHidden = true
-        view.addSubview(p)
+        panelBox.addSubview(p)
         NSLayoutConstraint.activate([
             p.topAnchor.constraint(equalTo: listScroll.topAnchor),
             p.leadingAnchor.constraint(equalTo: listScroll.leadingAnchor),
-            p.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            p.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            p.trailingAnchor.constraint(equalTo: panelBox.trailingAnchor),
+            p.bottomAnchor.constraint(equalTo: panelBox.bottomAnchor),
         ])
         searchPanel = p
     }
@@ -342,10 +415,12 @@ final class SidebarViewController: NSViewController {
         guard let h = view.window?.contentView?.frame.height else { return -1 }
         return h - switcher.convert(switcher.bounds, to: nil).maxY
     }
+    /// 확인용: 머리 단추의 자리 (창 좌표)
+    var debugHeaderFrame: NSRect { switcher.convert(switcher.bounds, to: nil) }
     /// 확인용: 머리 자리의 높이와 왼쪽 끝 (사이드바 안), 머리가 이름만인지
     var debugHeader: (height: CGFloat, left: CGFloat, plain: Bool, wheel: Bool) {
         view.layoutSubtreeIfNeeded()
-        return (switcher.frame.height, switcher.frame.minX, switcher.plain, !carousel.isHidden)
+        return (switcher.frame.height, switcher.convert(switcher.bounds, to: view).minX, switcher.plain, !carousel.isHidden)
     }
 
     // ── 채우기 ──
@@ -1097,8 +1172,8 @@ final class SidebarViewController: NSViewController {
         f.lineBreakMode = .byTruncatingTail
         f.delegate = self
         f.setAccessibilityLabel("Workspace 이름")
-        f.frame = (spaceView == .carousel ? carousel.convert(carousel.nameRect, to: view) : switcher.convert(switcher.nameRect, to: view)).insetBy(dx: -2, dy: -2)
-        view.addSubview(f)
+        f.frame = (spaceView == .carousel ? carousel.convert(carousel.nameRect, to: panelBox) : switcher.convert(switcher.nameRect, to: panelBox)).insetBy(dx: -2, dy: -2)
+        panelBox.addSubview(f)
         nameField = f
         nameCommit = commit
         switcher.isEditing = true
@@ -1123,6 +1198,8 @@ final class SidebarViewController: NSViewController {
     }
 
     var isRenamingWorkspace: Bool { nameField != nil }
+    /// 줄(즐겨찾기·고정한 곳)의 이름을 고치는 중
+    var isEditingRow: Bool { rowField != nil }
 
     /// 확인용: 이름 칸에 글을 넣고 Return을 누른 것처럼 / Esc를 누른 것처럼
     func debugCommitRename(_ text: String) {

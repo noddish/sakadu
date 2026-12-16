@@ -26,6 +26,15 @@ final class Workbar: NSView {
     }
     /// 왼쪽 끝 (칸 카드의 왼쪽 가장자리. 사이드바가 내용 위에 떠 있으면 그만큼 비운다)
     var left: CGFloat = Tok.margin { didSet { if left != oldValue { needsLayout = true } } }
+    /// 사이드바를 접었을 때 신호등 오른쪽에 남는 지금 공간 단추 (목록·회전판 보기. Windows drop_compact_rect)
+    let compact = WorkspaceCompact()
+    var showsCompact = false {
+        didSet {
+            guard showsCompact != oldValue else { return }
+            compact.isHidden = !showsCompact
+            needsLayout = true
+        }
+    }
     /// 칸 나누기 메뉴가 열려 있다 (단추를 옅은 강조 색으로)
     var layoutOpen = false { didSet { layoutButton.isOn = layoutOpen; needsDisplay = true } }
 
@@ -43,6 +52,8 @@ final class Workbar: NSView {
             addSubview(b)
         }
         hiddenButton.onRing = true
+        compact.isHidden = true
+        addSubview(compact)
         setAccessibilityElement(true)
         setAccessibilityRole(.toolbar)
         setAccessibilityLabel("작업 막대")
@@ -73,7 +84,15 @@ final class Workbar: NSView {
     override func layout() {
         super.layout()
         let open = search?.expanded == true
-        geom = Geom.toolbar(left: left, right: bounds.width - Tok.margin, newFolder: true, hidden: true, search: search != nil,
+        // 지금 공간 단추: 신호등 오른쪽, 막대 높이의 가운데 (도구 막대는 그 오른쪽부터. Windows drop_toolbar_left)
+        var from = left
+        if showsCompact {
+            let side = Tok.wsCompact
+            let x = max(left, lightsRight + Tok.spS)
+            compact.frame = NSRect(x: x, y: ((Tok.bar - side) / 2).rounded(), width: side, height: side)
+            from = compact.frame.maxX + Tok.spS
+        }
+        geom = Geom.toolbar(left: from, right: bounds.width - Tok.margin, newFolder: true, hidden: true, search: search != nil,
                             searchW: open ? SearchBox.openWidth : 0)
         let place: [(NSView, CGRect)] = [(layoutButton, geom.layout), (newFolderButton, geom.newFolder), (hiddenButton, geom.hidden)]
         for (v, r) in place {
@@ -122,8 +141,14 @@ final class Workbar: NSView {
         }
     }
 
+    /// 신호등 단추의 오른쪽 끝 (이 막대의 좌표. 창에 없으면 0)
+    private var lightsRight: CGFloat {
+        guard let zoom = window?.standardWindowButton(.zoomButton), let sup = zoom.superview else { return 0 }
+        return convert(sup.convert(zoom.frame, to: nil), from: nil).maxX
+    }
+
     override func accessibilityChildren() -> [Any]? {
-        ([layoutButton, newFolderButton, hiddenButton] as [NSView] + (search.map { [$0] } ?? [])).filter { !$0.isHidden }
+        ((showsCompact ? [compact] : []) + [layoutButton, newFolderButton, hiddenButton] as [NSView] + (search.map { [$0] } ?? [])).filter { !$0.isHidden }
     }
 
     /// 확인용: 단추 자리 (폭 0은 없는 단추)

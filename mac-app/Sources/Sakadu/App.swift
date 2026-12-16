@@ -145,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(view, "명령 메뉴", #selector(MainWindowController.showCommands(_:)), "k")
         view.addItem(.separator())
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
-        add(view, "사이드바 보기", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])
+        add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
         add(view, "미리 보기 카드", #selector(MainWindowController.toggleCard(_:)), "", [])
         add(view, "다시 읽기", #selector(MainWindowController.reloadFolder(_:)), "r")
 
@@ -357,6 +357,15 @@ enum Snapshot {
             if let note = value("--note") { w.panes.active.toast.show(note) }
             // --rename-space: 작업 공간 이름을 고치는 모습
             if args.contains("--rename-space") { w.renameWorkspace(nil) }
+            // 접어 둔 패널을 잠시 띄운 모습 (세션에 side=none이 적힌 설정으로)
+            if args.contains("--float") {
+                w.floatPanel()
+                // 실제 마우스는 보지 않는다 (패널 밖이면 찍기 전에 닫힌다): 카드 가운데에 있는 것으로
+                w.mouseInWindow = {
+                    let r = w.panes.view.convert(w.panelCard.contentFrame, to: nil)
+                    return NSPoint(x: r.midX, y: r.midY)
+                }
+            }
             if let note = value("--progress") { w.panes.active.toast.showProgress(note) {} }
             // --commands 글자: 명령 메뉴를 열고 그 글자를 친 모습 (빈 글자면 치기 전)
             if let typed = value("--commands") {
@@ -688,6 +697,7 @@ enum SelfTest {
             await columnChecks(w, check: check, wait: wait)
             await sidebarWidthChecks(w, check: check, wait: wait)
             await workspaceViewChecks(w, check: check, wait: wait)
+            await panelChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -1681,10 +1691,159 @@ extension SelfTest {
         w.saveNow()
     }
 
+    /// 사이드바 접기와 잠시 띄우기 (Windows sidebar.rs의 bar_click·side_collapse·side_track과 같은 규칙)
+    static func panelChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let config = SelfTest.configFolder
+        func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
+        let rail = w.rail
+        let side = w.split.splitViewItems[0]
+        func thickness() -> CGFloat { w.window?.contentView?.layoutSubtreeIfNeeded(); return side.viewController.view.frame.width }
+        // 마우스 자리는 시험이 정한다 (실제 마우스를 쓰지 않는다)
+        var mouse: NSPoint? = .zero
+        w.mouseInWindow = { mouse }
+        func inWindow(_ v: NSView) -> NSPoint { let r = v.convert(v.bounds, to: nil); return NSPoint(x: r.midX, y: r.midY) }
+        w.debugAddWorkspace()
+        let current = w.currentWorkspaceIndex
+
+        check("접기: 처음은 열려 있음 (세션 파일이 없을 때)", w.panelShown && !side.isCollapsed && abs(thickness() - w.sideWidth - Tok.barW) < 1)
+        // 지금 공간 아이콘을 누르면 접는다: 레일만 남는다
+        rail.debugPress(.space(current))
+        await wait(0.2)
+        check("접기: 지금 공간 아이콘을 누르면 레일만 남음", !w.panelShown && !side.isCollapsed && abs(thickness() - Tok.barW) < 1 && !w.sidebar.panelInWindow && rail.superview === w.sidebar.view)
+        check("접기: 공간은 그대로", w.currentWorkspaceIndex == current)
+        check("접기: 세션에 Windows와 같은 말로 바로 저장", sessionText().contains("\nside=none\n") && !w.debugSavePending)
+        check("접기: 칸이 레일 바로 옆까지 넓어짐", abs(w.panes.view.convert(w.panes.view.bounds, to: nil).minX - Tok.barW) < 1)
+        check("접기: 레일 보기에서는 지금 공간 단추가 없음", w.panes.workbar.compact.isHidden)
+        let menu = NSMenuItem(title: "", action: #selector(MainWindowController.togglePanel(_:)), keyEquivalent: "")
+        _ = w.validateMenuItem(menu)
+        check("접기: 메뉴의 사이드바 보기는 체크 없음", menu.state == .off)
+
+        // 머무르면 잠시 띄운다 (0.3초)
+        rail.debugSetHover(NSPoint(x: rail.geom.spaces[current].1.midX, y: rail.geom.spaces[current].1.midY))
+        check("띄우기: 아이콘에 올리자마자는 아직", !w.floating)
+        await wait(0.5)
+        let card = w.panelCard
+        check("띄우기: 0.3초 머무르면 칸 위에 뜸", w.floating && card.superview === w.panes.view && w.sidebar.panelBox.superview === card.content)
+        check("띄우기: 레일 바로 옆, 작업 막대 아래, 기억한 너비", abs(card.contentFrame.minX) < 0.5 && abs(card.contentFrame.minY - Tok.bar) < 0.5 && abs(card.contentFrame.width - w.sideWidth) < 0.5)
+        check("띄우기: 칸은 밀리지 않음 (사이드바는 레일 폭 그대로)", abs(thickness() - Tok.barW) < 1)
+        check("띄우기: 세션은 그대로 접은 것", sessionText().contains("\nside=none\n"))
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("띄우기: 패널 머리에 접기 단추", !w.sidebar.collapseButton.isHidden && w.sidebar.collapseButton.window != nil && w.sidebar.collapseButton.tipName == "접기")
+        // 레일이나 카드 위에 있으면 닫히지 않고, 나가면 0.4초 뒤에 닫힌다
+        mouse = inWindow(card.content)
+        await wait(0.7)
+        check("띄우기: 패널 위에 있으면 그대로", w.floating)
+        mouse = inWindow(rail)
+        await wait(0.7)
+        check("띄우기: 레일 위에 있어도 그대로", w.floating)
+        mouse = NSPoint(x: (w.window?.frame.width ?? 900) - 40, y: 60)
+        await wait(0.2)
+        check("띄우기: 나간 직후에는 아직", w.floating)
+        await wait(0.6)
+        check("띄우기: 나가고 0.4초 뒤에 닫힘", !w.floating && card.superview == nil && !w.sidebar.panelInWindow)
+
+        // 떠 있는 동안 지금 공간을 누르면 열어 둔다
+        w.floatPanel()
+        mouse = inWindow(rail)
+        rail.debugPress(.space(current))
+        await wait(0.2)
+        check("띄운 패널에서 지금 공간을 누르면 열어 둠", w.panelShown && !w.floating && card.superview == nil
+              && w.sidebar.panelBox.superview === w.sidebar.view && abs(thickness() - w.sideWidth - Tok.barW) < 1 && sessionText().contains("\nside=main\n"))
+        _ = w.validateMenuItem(menu)
+        check("열기: 메뉴의 사이드바 보기에 체크", menu.state == .on)
+        // 머리의 접기 단추
+        w.sidebar.collapseButton.performClick(nil)
+        await wait(0.2)
+        check("접기 단추: 열어 둔 패널을 접음", !w.panelShown && abs(thickness() - Tok.barW) < 1)
+        // 띄운 패널의 접기 단추는 띄운 것만 닫는다
+        w.floatPanel()
+        w.sidebar.collapseButton.performClick(nil)
+        check("접기 단추: 떠 있는 패널은 닫기만", !w.floating && !w.panelShown)
+        // 떠 있는 패널에서 위치를 고르면 닫힌다
+        w.floatPanel()
+        w.sidebar.onPick?(NSHomeDirectory(), false)
+        check("띄우기: 위치를 고르면 닫힘", !w.floating && w.panes.active.tab.path == NSHomeDirectory())
+        // 패널 밖을 누르면 바로 닫힌다
+        w.floatPanel()
+        w.debugClickForFloat(at: inWindow(w.panes.active.view))
+        check("띄우기: 칸을 누르면 바로 닫힘", !w.floating)
+        w.floatPanel()
+        w.debugClickForFloat(at: inWindow(card.content))
+        check("띄우기: 패널을 누르면 그대로", w.floating)
+        w.closeFloat()
+        // 메뉴 막대의 사이드바 보기 (⌃⌘S)
+        w.togglePanel(nil)
+        check("⌃⌘S: 펴기", w.panelShown && abs(thickness() - w.sideWidth - Tok.barW) < 1)
+        w.togglePanel(nil)
+        check("⌃⌘S: 접기", !w.panelShown)
+
+        // 찾기를 여는 동안만 편다
+        w.find(nil)
+        await wait(0.2)
+        check("찾기: 접어 두었으면 결과를 보이려고 폄 (세션은 그대로)", w.panelShown && abs(thickness() - w.sideWidth - Tok.barW) < 1 && sessionText().contains("\nside=none\n"))
+        w.search.close()
+        await wait(0.2)
+        check("찾기: 닫으면 다시 접음", !w.panelShown && abs(thickness() - Tok.barW) < 1)
+
+        // 다시 켜도 접힌 채
+        let again = MainWindowController(persists: false)
+        again.window?.contentView?.layoutSubtreeIfNeeded()
+        again.placeSidebar()
+        again.window?.contentView?.layoutSubtreeIfNeeded()
+        check("접기: 다시 켜도 접힌 채", !again.panelShown && abs(again.split.splitViewItems[0].viewController.view.frame.width - Tok.barW) < 1)
+        again.window?.close()
+
+        // 목록 보기: 모두 접고 신호등 오른쪽에 지금 공간 단추
+        w.setLook(.spaces, SpaceView.list.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        let compact = w.panes.workbar.compact
+        let lights = w.window?.standardWindowButton(.zoomButton).map { $0.convert($0.bounds, to: nil).maxX } ?? 0
+        check("목록 보기에서 접기: 사이드바를 모두 접음", side.isCollapsed && !w.panelShown)
+        check("목록 보기에서 접기: 신호등 오른쪽에 지금 공간 단추 (COMPACT)", !compact.isHidden && abs(compact.frame.width - Tok.wsCompact) < 0.5
+              && compact.convert(compact.bounds, to: nil).minX > lights && abs(compact.frame.midY - Tok.bar / 2) < 1 && compact.space.name == w.workspaceNames[w.currentWorkspaceIndex].0)
+        check("목록 보기에서 접기: 작업 막대 단추는 지금 공간 단추를 넘지 않음", w.panes.workbar.debugGeom.layout.minX > compact.frame.maxX)
+        compact.debugHover(true)
+        await wait(0.5)
+        check("목록 보기: 단추에 머무르면 칸 왼쪽 여백에서 뜸", w.floating && abs(card.contentFrame.minX - Tok.margin) < 0.5 && abs(card.contentFrame.minY - Tok.bar) < 0.5)
+        compact.debugHover(false)
+        mouse = inWindow(compact)
+        await wait(0.6)
+        check("목록 보기: 단추 위에 있으면 그대로", w.floating)
+        _ = compact.accessibilityPerformPress()
+        await wait(0.2)
+        check("목록 보기: 단추를 누르면 열어 둠, 단추는 숨음", w.panelShown && !w.floating && !side.isCollapsed && compact.isHidden)
+        check("목록 보기: 머리의 접기 단추는 머리 단추 오른쪽", w.sidebar.collapseButton.convert(w.sidebar.collapseButton.bounds, to: nil).minX > w.sidebar.debugHeaderFrame.maxX)
+
+        // 회전판: 접기 단추는 이름 줄 오른쪽 끝
+        w.setLook(.spaces, SpaceView.carousel.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        let wheel = w.sidebar.carousel
+        let pin = w.sidebar.collapseButton.convert(w.sidebar.collapseButton.bounds, to: wheel)
+        check("회전판: 접기 단추는 이름 줄 오른쪽 끝 (비워 둔 자리)", abs(pin.midY - wheel.geom.nameButton.midY) < 1 && abs(pin.maxX - (wheel.bounds.maxX - Tok.spS)) < 1
+              && pin.minX >= wheel.geom.nameButton.maxX)
+        w.sidebar.collapseButton.performClick(nil)
+        check("회전판: 접으면 지금 공간 단추", side.isCollapsed && !compact.isHidden)
+
+        // 오른쪽 레일: 사이드바는 모두 접고, 띄우면 레일 왼쪽에
+        w.setLook(.spaces, SpaceView.rail.rawValue)
+        w.setLook(.rail, RailEdge.right.rawValue)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("오른쪽 레일에서 접기: 사이드바를 모두 접고 단추 없음", side.isCollapsed && compact.isHidden && rail.superview === w.panes.view)
+        w.floatPanel()
+        check("오른쪽 레일: 띄우면 레일 바로 왼쪽", w.floating && abs(card.contentFrame.maxX - rail.frame.minX) < 0.5)
+        w.closeFloat()
+        w.setLook(.rail, RailEdge.left.rawValue)
+        w.setPanel(open: true)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("되돌림: 레일 왼쪽, 열림", w.panelShown && !side.isCollapsed && abs(thickness() - w.sideWidth - Tok.barW) < 1 && sessionText().contains("\nside=main\n"))
+        w.mouseInWindow = { nil }
+        while w.store.count > 1 && w.currentWorkspaceIndex < w.store.count - 1 { w.debugRemoveLastWorkspace() }
+        w.saveNow()
+    }
+
     static func sidebarWidthChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let config = SelfTest.configFolder
         func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
-        let side = w.split.splitViewItems[0]
         check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
         // 끈 것처럼: 나눔 줄을 옮긴다
         w.debugDragSidebar(to: 300)
@@ -1698,9 +1857,10 @@ extension SelfTest {
         check("사이드바 너비: 다시 켜도 그대로", again.sideWidth == 300 && abs(again.debugSidebarWidth - 300) < 1)
         again.window?.close()
 
-        side.isCollapsed = true
+        // 접고 펴기는 사이드바 보기(⌃⌘S)로 한다: 레일이 안에 있으면 맥의 분할 창 접기로는 끝까지 접히지 않는다
+        w.setPanel(open: false)
         await wait(0.1)
-        side.isCollapsed = false
+        w.setPanel(open: true)
         await wait(0.3)
         check("사이드바 너비: 접었다 펴도 그대로", w.sideWidth == 300 && w.store.sideWidth == 300 && abs(w.debugSidebarWidth - 300) < 1)
         let space = w.store.current

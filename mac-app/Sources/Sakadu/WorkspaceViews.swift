@@ -269,7 +269,12 @@ final class WorkspaceRail: NSView {
     override func mouseExited(with event: NSEvent) { hover = .none }
 
     /// 이름표: 공간은 그 이름, +는 하는 일 (Windows와 같은 말. 단축키는 적지 않는다)
+    /// 지금 공간 아이콘에 마우스가 올라오고 떠났다 (머무르면 접은 패널을 잠시 띄운다: Windows와 같다)
+    var onHoverCurrent: ((Bool) -> Void)?
+    var isHoveringCurrent: Bool { hover == .space(current) }
+
     private func hoverChanged() {
+        onHoverCurrent?(isHoveringCurrent)
         let g = geom
         switch hover {
         case .space(let i):
@@ -473,7 +478,7 @@ final class WorkspaceCarousel: NSView {
     var currentMenu: (() -> NSMenu?)?
 
     /// 이름 줄 오른쪽 끝에 두는 접기 단추의 자리 폭 (Windows PIN_RESERVE = MINI 24 + 8)
-    static let reserve: CGFloat = 24 + 8
+    static let reserve: CGFloat = Tok.mini + Tok.spS
     /// 미끄러지는 시간과 가장 먼 거리 (Windows SLIDE_MS, SLIDE_MAX)
     static let slideTime: TimeInterval = 0.22
     static let slideMax = 2
@@ -701,4 +706,145 @@ final class WorkspaceCarousel: NSView {
     var debugSliding: Bool { slideStart != nil }
     /// 보이는 타일의 공간 번호 (그리는 차례: 가운데가 끝)
     var debugTiles: [Int] { geom.tiles.map(\.0) }
+}
+
+/// 사이드바를 접었을 때 작업 막대 왼쪽(신호등 오른쪽)에 남는 지금 공간 단추 (목록·회전판 보기. Windows paint_ws_compact와 같다).
+/// 누르면 사이드바가 열리고, 머무르면 잠시 떠서 열린다. 우클릭은 바꾸기 판
+final class WorkspaceCompact: NSView {
+    var space = WorkspaceInfo(name: "", color: "", pins: []) {
+        didSet {
+            needsDisplay = true
+            setAccessibilityLabel("Workspace: \(space.name)")
+        }
+    }
+    var onPress: (() -> Void)?
+    var onHover: ((Bool) -> Void)?
+    var switchMenu: (() -> NSMenu?)?
+    private(set) var hovering = false {
+        didSet {
+            guard hovering != oldValue else { return }
+            needsDisplay = true
+            onHover?(hovering)
+            if hovering { Tip.shared.schedule(for: self, name: space.name, key: nil) } else { Tip.shared.cancel(for: self) }
+        }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityHelp("사이드바 펼치기")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// COMPACT_R (ui::ws_switch)
+    static let radius: CGFloat = 10
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ap = effectiveAppearance
+        let color = Pal.workspace(space.color).resolved(in: ap)
+        let r = bounds
+        if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+            if hovering {
+                Pal.focus.setStroke()
+                let p = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: Self.radius, yRadius: Self.radius)
+                p.lineWidth = 1
+                p.stroke()
+            }
+        } else {
+            (Pal.window.resolved(in: ap).blended(withFraction: hovering ? 0.30 : 0.18, of: color) ?? color).setFill()
+            NSBezierPath(roundedRect: r, xRadius: Self.radius, yRadius: Self.radius).fill()
+        }
+        let inner = r.insetBy(dx: Tok.spXS, dy: Tok.spXS)
+        WorkspaceSwitch.tile(color: color, side: inner.width, icon: space.icon, builtin: space.builtin).draw(in: inner)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseDown(with event: NSEvent) { Tip.shared.cancel(for: self) }
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onPress?() }
+    }
+    override func menu(for event: NSEvent) -> NSMenu? { switchMenu?() }
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return true
+    }
+
+    /// 확인용: 마우스를 올리고 내린 것처럼
+    func debugHover(_ on: Bool) { hovering = on }
+}
+
+/// 접어 둔 패널을 잠시 띄우는 카드 (Windows: 패널 바탕 + 테두리 + 그림자 SHADOW_M). 칸들 위에 뜬다.
+/// 그림자를 그리려고 내용보다 pad만큼 크고, 그 바깥을 누르면 아래(칸)가 받는다
+final class PanelCard: NSView {
+    /// 패널이 들어가는 둥근 판 (내용을 둥근 모서리로 자른다)
+    let content = PanelCardContent()
+    static let pad: CGFloat = 24
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(content)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 내용의 자리(부모 좌표)에 맞춰 카드를 놓는다
+    func place(_ r: CGRect) {
+        frame = r.insetBy(dx: -Self.pad, dy: -Self.pad)
+        content.frame = bounds.insetBy(dx: Self.pad, dy: Self.pad)
+        needsDisplay = true
+    }
+
+    /// 내용이 놓인 자리 (부모 좌표)
+    var contentFrame: CGRect { frame.insetBy(dx: Self.pad, dy: Self.pad) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        PanesController.softShadow(content.frame, depth: Tok.shadowM.depth, strength: Tok.shadowM.strength, dark: dark)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let sup = superview else { return nil }
+        return content.frame.contains(convert(point, from: sup)) ? super.hitTest(point) : nil
+    }
+}
+
+final class PanelCardContent: NSView {
+    override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Tok.rCard
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("사이드바")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() {
+        let hc = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        layer?.backgroundColor = Pal.pane.resolved(in: effectiveAppearance).cgColor
+        layer?.borderColor = (hc ? Pal.sepStrong : Pal.sep).resolved(in: effectiveAppearance).cgColor
+    }
 }

@@ -66,6 +66,8 @@ enum Tok {
     static let carouselTile = [CGFloat(m.carousel_tile.0), CGFloat(m.carousel_tile.1), CGFloat(m.carousel_tile.2)]  // 타일: 가운데·첫째 옆·둘째 옆
     static let carouselTileR = [CGFloat(m.carousel_tile_r.0), CGFloat(m.carousel_tile_r.1), CGFloat(m.carousel_tile_r.2)]
     static let switchIcon = CGFloat(m.switch_icon)  // SWITCH_ICON: 목록 단추 안의 공간 아이콘
+    /// MINI (Windows src/app/sidebar.rs): 패널 머리의 작은 단추 (접기). 회전판이 이름 줄 오른쪽에 비우는 자리(24 + 8)와 같은 값
+    static let mini: CGFloat = 24
     static let wsCompact = CGFloat(m.ws_compact)  // COMPACT: 사이드바를 접었을 때 남는 지금 공간 단추
 
     // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다

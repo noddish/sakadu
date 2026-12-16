@@ -2142,6 +2142,37 @@ pub unsafe extern "C" fn sakadu_workspaces_places(w: *const SakaduWorkspaces) ->
     give_string(&places)
 }
 
+/// 사이드바 패널을 열어 두었는가 (세션의 side: Windows와 같은 값. `session::side_open`). 세션 파일이 없으면 연다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_panel_open(w: *const SakaduWorkspaces) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).is_none_or(|b| session::side_open(&b.side))
+}
+
+/// 사이드바 패널을 열고 접는다 (side=main·none). 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_panel_open(w: *mut SakaduWorkspaces, open: bool) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (이 값은 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(b) = w.base.as_mut() else { return false };
+    // 이미 그쪽이면 적힌 이름 그대로 둔다 (Windows가 적은 찾기 패널 search를 main으로 바꾸지 않게)
+    if session::side_open(&b.side) == open {
+        return false;
+    }
+    b.side = (if open { session::SIDE_MAIN } else { session::SIDE_NONE }).to_string();
+    true
+}
+
 /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위 `session::SIDE_W_RANGE`).
 /// 세션 파일이 없거나 Windows의 기본 너비(`session::SIDE_W_DEFAULT`) 그대로면 0: 고친 적이 없다 (화면이 제 기본 너비를 쓴다)
 ///
@@ -3690,6 +3721,10 @@ mod tests {
             assert!(!sakadu_workspaces_set_side_width(w, session::SIDE_W_DEFAULT) && sakadu_workspaces_side_width(w) == 0.0);
             assert!(sakadu_workspaces_set_side_width(w, 9999.0) && sakadu_workspaces_side_width(w) == session::SIDE_W_RANGE.1);
             assert!(!sakadu_workspaces_set_side_width(w, f32::NAN) && sakadu_workspaces_set_side_width(w, 300.0) && !sakadu_workspaces_set_side_width(w, 300.0));
+            // 사이드바 패널: 처음엔 열려 있고, 접으면 side=none (Windows와 같은 말)
+            assert!(sakadu_workspaces_panel_open(w));
+            assert!(!sakadu_workspaces_set_panel_open(w, true), "이미 열려 있으면 적힌 이름 그대로");
+            assert!(sakadu_workspaces_set_panel_open(w, false) && !sakadu_workspaces_panel_open(w) && !sakadu_workspaces_set_panel_open(w, false));
             let mut error = ptr::null_mut();
             assert!(sakadu_workspaces_save(w, &mut error), "저장");
             assert!(error.is_null());
@@ -3706,6 +3741,8 @@ mod tests {
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
             assert!(text.contains("sidew=300\n") && text.contains("places=\n"), "{text}");
             assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
+            assert!(text.contains("side=none\n") && !sakadu_workspaces_panel_open(w), "접은 사이드바도 남는다");
+            assert!(sakadu_workspaces_set_panel_open(w, true) && sakadu_workspaces_panel_open(w));
             sakadu_workspaces_free(w);
             // 늘 보일 곳 (Windows가 적은 세션의 places=): 적힌 차례 그대로 줄마다 하나
             std::fs::write(dir.join("session.txt"), text.replace("places=\n", "places=downloads,documents,/Volumes/백업\n")).unwrap();

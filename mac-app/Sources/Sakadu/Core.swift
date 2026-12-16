@@ -499,6 +499,12 @@ final class WorkspaceStore {
         return String(cString: s).split(separator: "\n").map(String.init)
     }
 
+    /// 사이드바 패널을 열어 두었는가 (세션의 side: Windows와 같은 값. 세션 파일이 없으면 연다)
+    var panelOpen: Bool { sakadu_workspaces_panel_open(raw) }
+    /// 사이드바 패널을 열고 접는다 (저장할 때 세션 파일에 side=main·none으로)
+    @discardableResult
+    func setPanelOpen(_ open: Bool) -> Bool { sakadu_workspaces_set_panel_open(raw, open) }
+
     /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위). 고친 적이 없으면 nil (화면의 기본 너비를 쓴다)
     var sideWidth: CGFloat? {
         let v = sakadu_workspaces_side_width(raw)
