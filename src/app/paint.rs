@@ -200,6 +200,7 @@ impl App {
             // 드롭박스형의 접힌 단추: 지금 공간의 이름 (패널이 떠 있으면 머리에 보이니 붙이지 않는다)
             Hit::WsCompact if self.side_panel() == Some(Panel::Main) => return None,
             Hit::WsCompact => (self.drop_compact_rect()?, self.workspaces.current_name()?.to_string()),
+            Hit::WsCarousel(h) => return self.carousel_tip(h),
             Hit::SidePin => (self.side_pin_rect()?, "접기".to_string()),
             Hit::PalClose => (self.pal_close_rect(), "검색 닫기".to_string()),
             // 검색 입력 칸: 찾는 방법 (전에는 빈 패널에 늘 적혀 있었다)

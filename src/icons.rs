@@ -139,6 +139,52 @@ pub static ICONS: &[Icon] = &[
     Icon { code: G_WIN_RESTORE, name: "window-restore", paths: &[(Paint::Stroke, "M4.75 5.25H9A1.75 1.75 0 0 1 10.75 7V11.25A1.75 1.75 0 0 1 9 13H4.75A1.75 1.75 0 0 1 3 11.25V7A1.75 1.75 0 0 1 4.75 5.25Z"), (Paint::Stroke, "M5.25 3h6a1.75 1.75 0 0 1 1.75 1.75v6")] },
     // 닫기
     Icon { code: G_WIN_CLOSE, name: "window-close", paths: &[(Paint::Stroke, "M3.25 3.25l9.5 9.5M12.75 3.25l-9.5 9.5")] },
+    // ---- 작업 공간 그림 (design-rules 5.3). 번호는 ws_icon::BUILTIN의 것 그대로, 이름은 "ws-" + 저장 이름 ----
+    // 아이콘을 고르지 않은 공간: 가방 (ws_icon::DEFAULT_GLYPH)
+    Icon { code: 0xE821, name: "ws-default", paths: &[(Paint::Stroke, "M3 4.75h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5v-6A1.5 1.5 0 0 1 3 4.75z"), (Paint::Stroke, "M5.75 4.75v-1A1.25 1.25 0 0 1 7 2.5h2a1.25 1.25 0 0 1 1.25 1.25v1M1.5 8.75h13")] },
+    // 기간: 日·月·年 (글자 모양을 같은 선으로)
+    Icon { code: 0x65E5, name: "ws-day", paths: &[(Paint::Stroke, "M4 2.5h8v11H4zM4 8h8")] },
+    Icon { code: 0x6708, name: "ws-month", paths: &[(Paint::Stroke, "M5.5 2.5h6v10.25a1 1 0 0 1-1 1h-1"), (Paint::Stroke, "M5.5 2.5v7c0 2-.75 3.25-2.25 4.25M5.5 6h6M5.5 9.25h6")] },
+    Icon { code: 0x5E74, name: "ws-year", paths: &[(Paint::Stroke, "M6.25 1.75 4.5 4.75M5.5 4h8M5 7.5h7.5M5 7.5v3.5M2 11h12M8.75 4v10.25")] },
+    // 업무
+    Icon { code: 0xEADF, name: "ws-project", paths: &[(Paint::Stroke, "M3.25 2.75h9.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5z"), (Paint::Stroke, "M4.75 5.75h3.5M6.5 8h4M9 10.25h2.5")] },
+    Icon { code: 0xE8EC, name: "ws-coupon", paths: &[(Paint::Stroke, "M2.25 4.25h11.5V6.5a1.5 1.5 0 0 0 0 3v2.25H2.25V9.5a1.5 1.5 0 0 0 0-3z"), (Paint::Stroke, "M9.75 4.75v.5M9.75 7.75v.5M9.75 10.75v.5")] },
+    Icon { code: 0xE7C1, name: "ws-campaign", paths: &[(Paint::Stroke, "M2.25 6.25v3.5h2.5L11 13V3L4.75 6.25z"), (Paint::Stroke, "M4.75 9.75 5.5 13h1.75L6.75 10.5M13.5 6.25v3.5")] },
+    Icon { code: 0xE789, name: "ws-marketing", paths: &[(Paint::Stroke, "M1.75 8A6.25 6.25 0 1 0 14.25 8A6.25 6.25 0 1 0 1.75 8Z"), (Paint::Stroke, "M5 8A3 3 0 1 0 11 8A3 3 0 1 0 5 8Z"), (Paint::Fill, "M7 8A1 1 0 1 0 9 8A1 1 0 1 0 7 8Z")] },
+    Icon { code: 0xE8EF, name: "ws-accounting", paths: &[(Paint::Stroke, "M4 1.75h8a1.5 1.5 0 0 1 1.5 1.5v9.5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-9.5A1.5 1.5 0 0 1 4 1.75z"), (Paint::Stroke, "M5.25 4.75h5.5M5.5 8h.25M7.875 8h.25M10.25 8h.25M5.5 11h.25M7.875 11h.25M10.25 11h.25")] },
+    Icon { code: 0xEAFC, name: "ws-sales", paths: &[(Paint::Stroke, "M2.25 2.25v11.5h11.5"), (Paint::Stroke, "M4.75 10.5 7.5 7.5l2 2 3.75-4.25M10.75 5.25h2.5v2.5")] },
+    Icon { code: 0xEB05, name: "ws-analytics", paths: &[(Paint::Stroke, "M7.25 3.25A5.5 5.5 0 1 0 12.75 8.75H7.25z"), (Paint::Stroke, "M9.25 1.75A5 5 0 0 1 14.25 6.75H9.25z")] },
+    Icon { code: 0xE9F9, name: "ws-report", paths: &[(Paint::Stroke, "M4 1.75h5l3.5 3.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-9.5A1.5 1.5 0 0 1 4 1.75z"), (Paint::Stroke, "M9 1.75v3.5h3.5M5.5 12v-1.75M8 12V8.5M10.5 12v-2.5")] },
+    Icon { code: 0xE9D5, name: "ws-todo", paths: &[(Paint::Stroke, "M2 4.5l1.25 1.25L5.5 3.25M2 10.5l1.25 1.25 2.25-2.5"), (Paint::Stroke, "M8 4.75h6M8 10.75h6")] },
+    Icon { code: 0xE8C7, name: "ws-payment", paths: &[(Paint::Stroke, "M3 3.25h10a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5v-6.5A1.5 1.5 0 0 1 3 3.25z"), (Paint::Stroke, "M1.5 6.5h13M4 10h2.5")] },
+    Icon { code: 0xE825, name: "ws-finance", paths: &[(Paint::Stroke, "M2 6.25 8 2.5l6 3.75z"), (Paint::Stroke, "M3.75 8.25v3.5M6.5 8.25v3.5M9.5 8.25v3.5M12.25 8.25v3.5M2 13.75h12")] },
+    Icon { code: 0xE7BF, name: "ws-order", paths: &[(Paint::Stroke, "M2.25 4.75 8 2l5.75 2.75v6.5L8 14l-5.75-2.75z"), (Paint::Stroke, "M2.25 4.75 8 7.5l5.75-2.75M8 7.5V14")] },
+    Icon { code: 0xE7B8, name: "ws-stock", paths: &[(Paint::Stroke, "M1.75 13.75V5.75L8 2.25l6.25 3.5v8"), (Paint::Stroke, "M4.75 13.75v-5.5h6.5v5.5M4.75 11h6.5")] },
+    Icon { code: 0xE77B, name: "ws-customer", paths: &[(Paint::Stroke, "M5.25 5A2.75 2.75 0 1 0 10.75 5A2.75 2.75 0 1 0 5.25 5Z"), (Paint::Stroke, "M2.75 14c.5-2.9 2.5-4.5 5.25-4.5s4.75 1.6 5.25 4.5")] },
+    Icon { code: 0xE902, name: "ws-team", paths: &[(Paint::Stroke, "M6 5A2 2 0 1 0 10 5A2 2 0 1 0 6 5Z"), (Paint::Stroke, "M2 7A1.5 1.5 0 1 0 5 7A1.5 1.5 0 1 0 2 7ZM11 7A1.5 1.5 0 1 0 14 7A1.5 1.5 0 1 0 11 7Z"), (Paint::Stroke, "M4.5 13.25c.35-2.25 1.6-3.5 3.5-3.5s3.15 1.25 3.5 3.5M1.25 12.5c.2-1.5 1-2.35 2.25-2.5M14.75 12.5c-.2-1.5-1-2.35-2.25-2.5")] },
+    Icon { code: 0xE8F2, name: "ws-meeting", paths: &[(Paint::Stroke, "M3.25 2.75h5.5a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5H6L3.75 10.5V8.75h-.5a1.5 1.5 0 0 1-1.5-1.5v-3a1.5 1.5 0 0 1 1.5-1.5z"), (Paint::Stroke, "M12.25 6h.5a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5h-.5v1.75L10 12H7.75a1.5 1.5 0 0 1-1.5-1.5")] },
+    Icon { code: 0xE8BD, name: "ws-support", paths: &[(Paint::Stroke, "M3 9V7.75a5 5 0 0 1 10 0V9"), (Paint::Stroke, "M2.75 8.75h2v3.75H3.5a.75.75 0 0 1-.75-.75zM13.25 8.75h-2v3.75h1.25a.75.75 0 0 0 .75-.75z"), (Paint::Stroke, "M12.5 12.5c0 .9-.75 1.5-2 1.5H8.75")] },
+    Icon { code: 0xEA80, name: "ws-idea", paths: &[(Paint::Stroke, "M5.75 10.75C4.4 9.85 3.5 8.4 3.5 6.75a4.5 4.5 0 0 1 9 0c0 1.65-.9 3.1-2.25 4v1h-4.5z"), (Paint::Stroke, "M6.25 14h3.5")] },
+    Icon { code: 0xE823, name: "ws-deadline", paths: &[(Paint::Stroke, "M4 1.75h8M4 14.25h8"), (Paint::Stroke, "M5 1.75v2.5L8 8l3-3.75v-2.5M5 14.25v-2.5L8 8l3 3.75v2.5")] },
+    Icon { code: 0xE945, name: "ws-urgent", paths: &[(Paint::Stroke, "M8 2.25 14.25 13.25H1.75z"), (Paint::Stroke, "M8 6.25v3.25"), (Paint::Fill, "M7.15 11.4A0.85 0.85 0 1 0 8.85 11.4A0.85 0.85 0 1 0 7.15 11.4Z")] },
+    // 일상
+    Icon { code: 0xE80F, name: "ws-home", paths: &[(Paint::Stroke, "M2 7.25 8 2.25l6 5"), (Paint::Stroke, "M3.75 6v7.5h8.5V6M6.75 13.5V10h2.5v3.5")] },
+    Icon { code: 0xE8A5, name: "ws-document", paths: &[(Paint::Stroke, "M4 1.75h5l3.5 3.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-9.5A1.5 1.5 0 0 1 4 1.75z"), (Paint::Stroke, "M9 1.75v3.5h3.5M5.25 8.5h5.5M5.25 11.25h4")] },
+    Icon { code: 0xE8B9, name: "ws-picture", paths: &[(Paint::Stroke, "M3.25 2.75h9.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5z"), (Paint::Stroke, "M1.75 11.25 5.25 8l3 2.75 2-1.75 4 3.25"), (Paint::Stroke, "M9.5 5.75A1.25 1.25 0 1 0 12 5.75A1.25 1.25 0 1 0 9.5 5.75Z")] },
+    Icon { code: 0xE8D6, name: "ws-music", paths: &[(Paint::Stroke, "M6 12V3.5L13 2.25v8M6 6l7-1.25"), (Paint::Stroke, "M2.5 12A1.75 1.75 0 1 0 6 12A1.75 1.75 0 1 0 2.5 12ZM9.5 10.25A1.75 1.75 0 1 0 13 10.25A1.75 1.75 0 1 0 9.5 10.25Z")] },
+    Icon { code: 0xE714, name: "ws-video", paths: &[(Paint::Stroke, "M3 4h6.5A1.5 1.5 0 0 1 11 5.5v5a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 3 4z"), (Paint::Stroke, "M11 7.25 14.5 5.5v5L11 8.75")] },
+    Icon { code: 0xE896, name: "ws-download", paths: &[(Paint::Stroke, "M8 2v8M4.75 6.75 8 10l3.25-3.25M2.75 13.5h10.5")] },
+    Icon { code: 0xE943, name: "ws-code", paths: &[(Paint::Stroke, "M5 4.25 1.75 8 5 11.75M11 4.25 14.25 8 11 11.75M9.25 2.75l-2.5 10.5")] },
+    Icon { code: 0xE7FC, name: "ws-game", paths: &[(Paint::Stroke, "M5 4.5h6a3.25 3.25 0 0 1 3.2 3.8l-.45 2.4a1.75 1.75 0 0 1-3.05.8L9.75 10.25h-3.5L5.3 11.5a1.75 1.75 0 0 1-3.05-.8L1.8 8.3A3.25 3.25 0 0 1 5 4.5z"), (Paint::Stroke, "M5 6.5v2.5M3.75 7.75h2.5M10.5 7h.25M11.75 8.5H12")] },
+    Icon { code: 0xE774, name: "ws-globe", paths: &[(Paint::Stroke, "M1.75 8A6.25 6.25 0 1 0 14.25 8A6.25 6.25 0 1 0 1.75 8Z"), (Paint::Stroke, "M8 1.75C6.25 3.5 5.4 5.6 5.4 8s.85 4.5 2.6 6.25M8 1.75c1.75 1.75 2.6 3.85 2.6 6.25s-.85 4.5-2.6 6.25M1.75 8h12.5")] },
+    Icon { code: 0xE716, name: "ws-people", paths: &[(Paint::Stroke, "M3.75 5.5A2.25 2.25 0 1 0 8.25 5.5A2.25 2.25 0 1 0 3.75 5.5Z"), (Paint::Stroke, "M1.75 13.5c.4-2.4 2.1-3.75 4.25-3.75s3.85 1.35 4.25 3.75M10.25 3.4a2.25 2.25 0 1 1 .5 4.4M11.75 9.9c1.3.4 2.15 1.6 2.5 3.6")] },
+    Icon { code: 0xE715, name: "ws-mail", paths: &[(Paint::Stroke, "M3 3.5h10a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 3 3.5z"), (Paint::Stroke, "M2 4.75 8 9l6-4.25")] },
+    Icon { code: 0xE787, name: "ws-calendar", paths: &[(Paint::Stroke, "M3.25 3h9.5a1.5 1.5 0 0 1 1.5 1.5v8.25a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5V4.5A1.5 1.5 0 0 1 3.25 3z"), (Paint::Stroke, "M1.75 6.5h12.5M5.25 1.75v2.5M10.75 1.75v2.5M5 9.25h.5M7.75 9.25h.5M10.5 9.25h.5M5 11.75h.5M7.75 11.75h.5")] },
+    Icon { code: 0xE719, name: "ws-shop", paths: &[(Paint::Stroke, "M1.75 2.5h1.75l1.75 7.75h7.25l1.5-5.5H4.25"), (Paint::Stroke, "M5.25 12.75A1 1 0 1 0 7.25 12.75A1 1 0 1 0 5.25 12.75ZM10.25 12.75A1 1 0 1 0 12.25 12.75A1 1 0 1 0 10.25 12.75Z")] },
+    Icon { code: 0xE7BE, name: "ws-study", paths: &[(Paint::Stroke, "M8 4.25C6.5 3 4.5 2.75 1.75 3v9.5c2.75-.25 4.75 0 6.25 1.25 1.5-1.25 3.5-1.5 6.25-1.25V3C11.5 2.75 9.5 3 8 4.25z"), (Paint::Stroke, "M8 4.25v9.5")] },
+    Icon { code: 0xEB51, name: "ws-heart", paths: &[(Paint::Stroke, "M8 13.5S2 10 2 6.25a3 3 0 0 1 6-1.25 3 3 0 0 1 6 1.25C14 10 8 13.5 8 13.5z")] },
+    Icon { code: 0xE734, name: "ws-star", paths: &[(Paint::Stroke, "M8 2 9.53 6.15 13.94 6.32 10.47 9.05 11.67 13.31 8 10.85 4.33 13.31 5.53 9.05 2.06 6.32 6.47 6.15z")] },
+    Icon { code: 0xE753, name: "ws-cloud", paths: &[(Paint::Stroke, "M4.75 12.75h7a2.75 2.75 0 0 0 .1-5.5 4.25 4.25 0 0 0-8.1-.9A3.25 3.25 0 0 0 4.75 12.75z")] },
 ];
 
 /// 그 번호의 사카두 아이콘. 없으면 None (그리는 쪽이 글꼴로 그린다)
@@ -552,6 +598,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 작업 공간 그림: 고를 수 있는 기본 그림 40개와 가방이 모두 표에 있고, 이름이 저장 이름과 짝이 맞는다 (#181, 5.3)
+    #[test]
+    fn every_workspace_icon_is_drawn() {
+        for (id, label, code) in crate::ws_icon::BUILTIN {
+            let i = icon(code).unwrap_or_else(|| panic!("{id}({label}): 그림 없음"));
+            assert_eq!(i.name, format!("ws-{id}"), "{label}");
+        }
+        assert_eq!(icon(crate::ws_icon::DEFAULT_GLYPH).map(|i| i.name), Some("ws-default"));
     }
 
     #[test]

@@ -22,8 +22,9 @@ impl DropSpace {
 }
 
 impl App {
+    /// 레일 없이 사이드바 머리에서 공간을 고르는 방식인가 (드롭박스형·회전판형): 접힌 단추와 바꾸기 판을 함께 쓴다
     fn drop_view(&self) -> bool {
-        self.ws_view() == WsView::Dropdown
+        !self.ws_view().has_rail()
     }
 
     /// 지금 공간의 모습: 화면을 따라가므로 저장해 둔 것이 아니라 지금 칸 나누기와 지금 강조 색
@@ -34,7 +35,7 @@ impl App {
 
     /// 사이드바 머리의 드롭박스 단추 자리. 드롭박스형이 아니거나 작업 공간 패널이 보이지 않으면 None
     pub(super) fn drop_switch(&self) -> Option<SwitchGeom> {
-        if !self.drop_view() || self.side_panel() != Some(Panel::Main) {
+        if self.ws_view() != WsView::Dropdown || self.side_panel() != Some(Panel::Main) {
             return None;
         }
         let title = self.side_title_rect()?;
@@ -101,33 +102,42 @@ impl App {
     }
 }
 
-/// 드롭박스형의 작업 공간 메뉴: 모든 작업 공간(지금 것에 체크, 공간 색 동그라미), 새로 만들기,
-/// 지금 공간의 이름 바꾸기·색·아이콘·차례 옮기기·지우기, 설정 (레일 맨 아래에 있던 설정 단추가 이 방식에는 없다).
+/// 바꾸기 판 (레일이 없는 방식의 작업 공간 목록): 줄마다 공간 타일, 이름, 오른쪽 끝에 고르는 숫자(1~9). 지금 공간은 선택 바탕.
+/// 구분선 아래에 새로 만들기 (설정은 창 왼쪽 위의 앱 아이콘 단추가 늘 맡는다, #125).
+/// 이름 바꾸기·색·아이콘·차례 옮기기·지우기는 줄을 우클릭해 그 공간의 메뉴에서 한다 (ws_rail::show_rail_menu).
 /// 줄의 번호와 실행은 공통이다 (workspace_ui::space_cmd, run_space_cmd)
 pub(super) fn show_drop_menu(hwnd: HWND, pt: POINT) {
-    use crate::popup::Entry;
+    use crate::popup::{Entry, Icon};
     use sakadu::ui::menu::{MenuIcon, MenuLine};
     use workspace_ui::space_cmd::*;
-    let Some((spaces, current)) = with_app(|a| {
-        let spaces: Vec<(String, Color)> = a.workspaces.list.iter().map(|w| (w.name.clone(), a.space_color(w))).collect();
-        (spaces, a.workspaces.current.unwrap_or(0))
+    let Some((rows, icons, current)) = with_app(|a| {
+        let mut icons = Vec::new();
+        let rows: Vec<(String, MenuIcon)> = a
+            .workspaces
+            .list
+            .iter()
+            .zip(a.space_looks())
+            .map(|(w, look)| {
+                // 고른 그림은 메뉴 창에 넘겨 타일 안에 그리게 한다 (번호는 icons 목록의 자리)
+                let image = a.ws_icons.get(&w.icon).filter(|_| look.custom).map(|(iw, ih, pixels)| {
+                    icons.push(Icon { w: *iw, h: *ih, pixels: pixels.clone() });
+                    icons.len() as u32 - 1
+                });
+                let glyph = if image.is_some() { None } else { look.glyph };
+                (w.name.clone(), MenuIcon::Space { color: look.color, glyph, image })
+            })
+            .collect();
+        (rows, icons, a.workspaces.current.unwrap_or(0))
     }) else {
         return;
     };
-    let Some(look) = workspace_ui::space_look_entries(current) else { return };
-    let count = spaces.len();
-    let mut entries: Vec<Entry> =
-        spaces.into_iter().enumerate().map(|(i, (name, color))| Entry::Item(PICK + i as u32, MenuLine::new(name).icon(MenuIcon::Swatch(color)).checked(i == current).key(workspace_ui::space_key(i)))).collect();
-    entries.extend([Entry::Sep, Entry::item(NEW, "새 Workspace 만들기 (지금 화면으로)(&N)"), Entry::Sep, Entry::item(RENAME, "이름 바꾸기(&M)")]);
-    entries.extend(look);
-    if count > 1 {
-        let mut up = MenuLine::new("위로 옮기기").key(Some('U'));
-        up.disabled = current == 0;
-        let mut down = MenuLine::new("아래로 옮기기").key(Some('J'));
-        down.disabled = current + 1 >= count;
-        entries.extend([Entry::Sep, Entry::Item(MOVE_UP, up), Entry::Item(MOVE_DOWN, down), Entry::Sep, Entry::item(DELETE, "이 Workspace 지우기…(&D)")]);
+    let mut entries: Vec<Entry> = rows.into_iter().enumerate().map(|(i, (name, icon))| Entry::Item(PICK + i as u32, MenuLine::new(name).icon(icon).current(i == current).key_right(workspace_ui::space_key(i)))).collect();
+    entries.extend([Entry::Sep, Entry::item(NEW, "새 Workspace 만들기 (지금 화면으로)(&N)")]);
+    let (cmd, right) = crate::popup::show_rows(hwnd, pt, &entries, &icons);
+    // 공간 줄을 우클릭했다: 뗀 자리에 그 공간의 메뉴
+    if let Some(at) = right.filter(|_| cmd >= PICK) {
+        ws_rail::show_rail_menu(hwnd, (cmd - PICK) as usize, at);
+        return;
     }
-    entries.extend([Entry::Sep, Entry::item(SETTINGS, "설정(&S)")]);
-    let cmd = crate::popup::show(hwnd, pt, &entries, false);
     workspace_ui::run_space_cmd(hwnd, current, cmd);
 }
