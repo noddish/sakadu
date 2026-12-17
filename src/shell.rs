@@ -660,26 +660,86 @@ fn invoke(cm: &IContextMenu, hwnd: HWND, verb: Verb, pt: Option<POINT>, dir: Opt
     unsafe { cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) }
 }
 
-/// 셸 메뉴를 미리 만드는 스레드에 보낼 파일들 (warm_up_menus가 띄운 뒤에 생긴다)
-static MENU_WARM_TX: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<String>>>> = std::sync::Mutex::new(None);
+/// 이번 실행에서 셸 메뉴를 미리 만들어 둘 파일 종류 수 (#188). 셸 메뉴를 만들 때마다 Windows의 Work Folders 확장
+/// (workfoldersshell.dll)이 스레드를 하나 남기므로(우클릭 때도 같다) 끝없이 늘지 않게 묶는다
+pub const MENU_WARM_TYPES: usize = 32;
+/// 인터넷에서 받은 파일이라 건너뛴 경로를 기억할 수 (넘으면 그 종류는 더 해 보지 않는다)
+const MENU_WARM_SKIPPED: usize = 256;
 
-/// 셸 확장 DLL을 미리 불러 두어 첫 우클릭 메뉴를 빠르게 한다.
-/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번 하고,
-/// 그 뒤로는 그 스레드가 남아 warm_menu_types가 보내는 파일의 메뉴를 하나씩 미리 만든다
-pub fn warm_up_menus() {
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
-    {
-        let mut slot = MENU_WARM_TX.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_some() {
-            return;
-        }
-        *slot = Some(tx);
+/// 셸 메뉴를 미리 만들 줄 (#188). 줄을 비우는 스레드는 다 비우면 끝난다: 메시지를 돌리지 않는 STA에
+/// 셸 확장이 만든 창·객체를 붙잡아 두지 않게
+struct MenuWarm {
+    /// (종류, 경로)
+    queue: std::collections::VecDeque<(String, String)>,
+    /// 줄을 비우는 스레드가 돌고 있는지
+    running: bool,
+    /// 메뉴를 만들었거나 만들 차례인 종류 (소문자 확장자)
+    types: std::collections::BTreeSet<String>,
+    /// 인터넷에서 받은 파일이라 건너뛴 경로. 그 종류는 다음에 다른 파일로 다시 해 본다
+    skipped: std::collections::BTreeSet<String>,
+}
+
+impl MenuWarm {
+    const fn new() -> MenuWarm {
+        MenuWarm { queue: std::collections::VecDeque::new(), running: false, types: std::collections::BTreeSet::new(), skipped: std::collections::BTreeSet::new() }
     }
+
+    /// 아직 해 보지 않은 종류만 줄에 넣는다 (MENU_WARM_TYPES까지). 줄을 비우는 스레드를 새로 띄워야 하면 true
+    fn add(&mut self, samples: Vec<(String, String)>) -> bool {
+        for (ext, path) in samples {
+            if self.types.len() >= MENU_WARM_TYPES {
+                break;
+            }
+            if self.types.insert(ext.clone()) {
+                self.queue.push_back((ext, path));
+            }
+        }
+        !self.queue.is_empty() && !std::mem::replace(&mut self.running, true)
+    }
+
+    /// 다음 파일. 줄이 비었으면 None이고, 비우던 스레드는 끝난 것으로 친다 (같은 잠금 안에서)
+    fn next(&mut self) -> Option<(String, String)> {
+        let next = self.queue.pop_front();
+        if next.is_none() {
+            self.running = false;
+        }
+        next
+    }
+
+    /// 인터넷에서 받은 파일이라 건너뛴다: 그 종류는 만든 것으로 치지 않고 다음에 다른 파일로 다시 해 본다.
+    /// 건너뛴 경로가 너무 많으면 그 종류는 그만 해 본다
+    fn skip(&mut self, ext: &str, path: String) {
+        if self.skipped.len() < MENU_WARM_SKIPPED {
+            self.skipped.insert(path);
+            self.types.remove(ext);
+        }
+    }
+}
+
+static MENU_WARM: std::sync::Mutex<MenuWarm> = std::sync::Mutex::new(MenuWarm::new());
+
+fn menu_warm() -> std::sync::MutexGuard<'static, MenuWarm> {
+    MENU_WARM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 메뉴를 미리 만드는 스레드: 낮은 우선순위, 제 STA
+fn menu_warm_thread(work: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         }
         let _com = ComInit::sta();
+        work();
+    });
+}
+
+/// 셸 확장 DLL을 미리 불러 두어 첫 우클릭 메뉴를 빠르게 한다.
+/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번만 실행하고,
+/// 그동안 warm_menu_types로 들어온 파일이 있으면 이어서 만든다
+pub fn warm_up_menus() {
+    // 줄을 비우는 스레드가 이미 돌고 있으면 그 스레드가 줄을 맡는다
+    let drain = !std::mem::replace(&mut menu_warm().running, true);
+    menu_warm_thread(move || {
         let t = std::time::Instant::now();
         // 폴더용·파일용 확장이 다르므로 둘 다 연다
         let mut items = Vec::new();
@@ -703,34 +763,46 @@ pub fn warm_up_menus() {
             m.fill_all();
         }
         crate::diag::log(|| format!("menu: warm-up done in {:?}", t.elapsed()));
-        // 셸 메뉴는 파일 종류(확장자)마다 처음 만들 때 그 종류의 확장을 불러오느라 수백 ms 더 걸린다.
-        // 여기서 한 번 만들어 두면 본 창의 첫 우클릭도 두 번째처럼 빠르다
-        // (측정 2026-12-17: png 첫 우클릭 550~660ms → 335~360ms)
-        for batch in rx {
-            for p in batch {
-                // 인터넷에서 받은 파일·고정 디스크 밖의 파일은 사용자가 누르기 전에 확장에 건네지 않는다
-                if !crate::origin::trusted(&p) {
-                    continue;
-                }
-                let t = std::time::Instant::now();
-                if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&p))
-                    && let Ok(mut m) = ShellMenu::new(cm, false, &[])
-                {
-                    m.fill_all();
-                }
-                crate::diag::log(|| format!("menu: warmed .{} in {:?}", util::ext_lower(&p), t.elapsed()));
-            }
+        if drain {
+            warm_queued_menus();
         }
     });
 }
 
-/// 이 파일들의 셸 메뉴를 뒤 스레드에서 미리 만든다 (warm_up_menus 뒤에만. 기다리지 않는다)
-pub fn warm_menu_types(paths: Vec<String>) {
-    if paths.is_empty() {
-        return;
+/// 줄에 든 파일의 셸 메뉴를 하나씩 만든다. 줄이 비면 끝난다 (running을 내리는 것도 같은 잠금 안에서)
+fn warm_queued_menus() {
+    loop {
+        let next = menu_warm().next();
+        let Some((ext, path)) = next else { return };
+        // 인터넷에서 받은 파일은 사용자가 누르기 전에 셸 확장에 건네지 않는다
+        if !crate::origin::trusted(&path) {
+            crate::diag::log(|| format!("menu: warm skipped .{ext} (not trusted)"));
+            menu_warm().skip(&ext, path);
+            continue;
+        }
+        let t = std::time::Instant::now();
+        if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&path))
+            && let Ok(mut m) = ShellMenu::new(cm, false, &[])
+        {
+            m.fill_all();
+        }
+        crate::diag::log(|| format!("menu: warmed .{ext} in {:?}", t.elapsed()));
     }
-    if let Some(tx) = MENU_WARM_TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = tx.send(paths);
+}
+
+/// 셸 메뉴를 미리 만들었거나 만들 차례인 종류와, 받은 파일이라 건너뛴 경로 (새로 고를 때 뺀다)
+pub fn menu_warm_known() -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    let w = menu_warm();
+    (w.types.clone(), w.skipped.clone())
+}
+
+/// 이 파일들((종류, 경로))의 셸 메뉴를 뒤 스레드에서 미리 만든다 (#188). 기다리지 않는다.
+/// 셸 메뉴는 파일 종류마다 처음 만들 때 그 종류의 확장을 불러오느라 수백 ms 더 걸린다: 한 번 만들어 두면 본 창의
+/// 첫 우클릭도 두 번째처럼 빠르다 (측정 2026-12-17: png 첫 우클릭 550~660ms → 335~360ms)
+pub fn warm_menu_types(samples: Vec<(String, String)>) {
+    let start = menu_warm().add(samples);
+    if start {
+        menu_warm_thread(warm_queued_menus);
     }
 }
 
@@ -1609,6 +1681,53 @@ mod tests {
     use super::*;
     use std::time::Instant;
     use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
+
+    fn sample(ext: &str) -> (String, String) {
+        (ext.to_string(), format!("C:\\d\\a.{ext}"))
+    }
+
+    /// 셸 메뉴 미리 만들기 줄: 같은 종류는 한 번, 스레드는 하나만 띄우고 줄이 비면 끝난다 (#188)
+    #[test]
+    fn menu_warm_queue_takes_each_type_once() {
+        let mut w = MenuWarm::new();
+        assert!(w.add(vec![sample("png"), sample("png"), sample("txt")]), "첫 파일이 오면 스레드를 띄운다");
+        assert_eq!(w.queue.len(), 2);
+        assert!(!w.add(vec![sample("pdf"), sample("txt")]), "도는 스레드가 이어서 맡는다");
+        assert_eq!(w.queue.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>(), ["png", "txt", "pdf"]);
+        for _ in 0..3 {
+            assert!(w.next().is_some());
+        }
+        assert!(w.next().is_none() && !w.running, "줄이 비면 스레드는 끝난다");
+        assert!(!w.add(vec![sample("png")]), "해 본 종류는 다시 넣지 않는다");
+        assert!(w.add(vec![sample("zip")]), "끝난 뒤에 새 종류가 오면 다시 띄운다");
+    }
+
+    /// 인터넷에서 받은 파일이라 건너뛴 종류는 만든 것으로 치지 않는다: 다른 파일로 다시 해 볼 수 있다 (#188)
+    #[test]
+    fn menu_warm_skipped_file_frees_its_type() {
+        let mut w = MenuWarm::new();
+        w.add(vec![sample("pdf")]);
+        let (ext, path) = w.next().unwrap();
+        w.skip(&ext, path.clone());
+        assert!(!w.types.contains("pdf") && w.skipped.contains(&path));
+        w.next();
+        assert!(w.add(vec![("pdf".to_string(), "C:\\d\\b.pdf".to_string())]));
+        // 건너뛴 경로가 가득 차면 그 종류는 그만 해 본다 (든 채로 둔다)
+        let mut full = MenuWarm::new();
+        full.skipped = (0..MENU_WARM_SKIPPED).map(|i| format!("p{i}")).collect();
+        full.add(vec![sample("pdf")]);
+        let (ext, path) = full.next().unwrap();
+        full.skip(&ext, path);
+        assert!(full.types.contains("pdf"));
+    }
+
+    #[test]
+    fn menu_warm_stops_at_the_type_limit() {
+        let mut w = MenuWarm::new();
+        w.add((0..MENU_WARM_TYPES + 5).map(|i| sample(&format!("e{i}"))).collect());
+        assert_eq!(w.types.len(), MENU_WARM_TYPES);
+        assert_eq!(w.queue.len(), MENU_WARM_TYPES);
+    }
 
     /// 압축 파일 안을 읽고, 그 안의 항목을 꺼내 복사한다 (셸 압축 폴더). 시험 압축 파일은 Windows에 든 tar로 만든다.
     /// 셸 복사 창이 잠깐 뜰 수 있어 손으로 돌린다: cargo test archive_round_trip -- --ignored

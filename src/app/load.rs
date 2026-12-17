@@ -27,31 +27,42 @@ fn new_names(before: &std::collections::HashSet<String>, entries: &[Entry]) -> V
 
 /// 폴더를 열 때 셸 메뉴를 미리 만들어 둘 파일 수 (#188)
 const MENU_WARM_BATCH: usize = 8;
-/// 이번 실행에서 셸 메뉴를 미리 만들어 둘 파일 종류 수. 셸 메뉴를 만들 때마다 Windows의 Work Folders 확장
-/// (workfoldersshell.dll)이 스레드를 하나 남기므로(우클릭 때도 같다) 끝없이 늘지 않게 묶는다
-const MENU_WARM_TYPES: usize = 32;
 /// 처음 보는 종류를 찾을 때 볼 항목 수 (아주 큰 폴더에서도 목록 반영이 늦지 않게)
 const MENU_WARM_SCAN: usize = 10_000;
+/// 셸 메뉴를 미리 만들지 않을 파일 속성: 연결(재분석 지점: 심볼릭 링크, OneDrive 같은 클라우드 파일), 오프라인,
+/// 열거나 읽으면 내려받는 파일. 셸 확장이 파일을 읽으면 다른 곳을 찾아가거나 내려받기를 시작할 수 있다
+const MENU_WARM_SKIP_ATTRS: u32 = 0x400 | 0x1000 | 0x4_0000 | 0x40_0000;
 
-/// 셸 메뉴를 미리 만들어 둘 파일: 아직 만들어 보지 않은 종류(확장자, 소문자)마다 목록에 먼저 온 파일 하나 (종류, 경로).
-/// 숨긴 파일과 바로 가기는 뺀다 (바로 가기는 메뉴를 만들 때 가리키는 곳을 찾아가 네트워크를 기다릴 수 있다)
-fn menu_samples(dir: &str, entries: &[Entry], seen: &HashSet<String>) -> Vec<(String, String)> {
-    let room = MENU_WARM_TYPES.saturating_sub(seen.len()).min(MENU_WARM_BATCH);
+/// 셸 메뉴를 미리 만들어 둘 파일: 아직 해 보지 않은 종류(types에 없는 확장자, 소문자)마다 목록에 먼저 온 파일 하나 (종류, 경로).
+/// 숨긴 파일, 바로 가기(메뉴를 만들 때 가리키는 곳을 찾아가 네트워크를 기다릴 수 있다), 위 속성의 파일,
+/// 인터넷에서 받은 파일이라 건너뛴 경로(skipped)는 뺀다
+fn menu_samples(dir: &str, entries: &[Entry], types: &std::collections::BTreeSet<String>, skipped: &std::collections::BTreeSet<String>) -> Vec<(String, String)> {
+    let room = shell::MENU_WARM_TYPES.saturating_sub(types.len()).min(MENU_WARM_BATCH);
     let mut out: Vec<(String, String)> = Vec::new();
     for e in entries.iter().take(MENU_WARM_SCAN) {
         if out.len() >= room {
             break;
         }
-        if e.kind != Kind::File || e.is_hidden() {
+        if e.kind != Kind::File || e.is_hidden() || e.attrs & MENU_WARM_SKIP_ATTRS != 0 {
             continue;
         }
         let ext = e.ext_lower();
-        if matches!(ext.as_str(), "lnk" | "url") || seen.contains(&ext) || out.iter().any(|(x, _)| *x == ext) {
+        if matches!(ext.as_str(), "lnk" | "url") || types.contains(&ext) || out.iter().any(|(x, _)| *x == ext) {
             continue;
         }
-        out.push((ext, util::join(dir, &e.name_string())));
+        let path = util::join(dir, &e.name_string());
+        if !skipped.contains(&path) {
+            out.push((ext, path));
+        }
     }
     out
+}
+
+/// 폴더가 Windows가 깔린 드라이브(windir의 드라이브)에 있는지. 셸 메뉴 미리 만들기는 여기서만 한다 (#188):
+/// USB 외장 하드도 고정 디스크로 잡혀 드라이브 종류만으로는 가릴 수 없다
+fn on_windows_drive(dir: &str, windir: &str) -> bool {
+    let (d, w) = (dir.as_bytes(), windir.as_bytes());
+    d.len() >= 3 && w.len() >= 3 && d[1] == b':' && d[2] == b'\\' && w[1] == b':' && d[0].is_ascii_alphabetic() && d[0].eq_ignore_ascii_case(&w[0])
 }
 
 impl App {
@@ -150,13 +161,16 @@ impl App {
                     crate::office::warm_up();
                 }
                 // 처음 보는 파일 종류는 셸 메뉴를 뒤에서 미리 만들어 둔다: 종류마다 첫 우클릭이 확장을 불러오느라 수백 ms 더 걸린다 (#188).
-                // 이 PC의 고정 디스크만 (외장·네트워크 디스크는 메뉴를 만들 때 디스크를 깨우거나 기다릴 수 있다)
-                if is_active && let Some(dir) = tab.loc.dir().filter(|_| !l.archive) {
-                    let samples = menu_samples(dir, &entries, &self.menu_types);
+                // Windows가 깔린 드라이브만 (외장·네트워크 디스크는 메뉴를 만들 때 디스크를 깨우거나 기다릴 수 있다)
+                if is_active
+                    && let Some(dir) = tab.loc.dir().filter(|_| !l.archive)
+                    && std::env::var("WINDIR").is_ok_and(|w| on_windows_drive(dir, &w))
+                {
+                    let (types, skipped) = shell::menu_warm_known();
+                    let samples = menu_samples(dir, &entries, &types, &skipped);
+                    // 드라이브 안의 연결(정션 등)을 거쳐 다른 디스크에 닿는 폴더는 뺀다
                     if !samples.is_empty() && crate::origin::on_fixed_disk(dir) {
-                        let (types, paths): (Vec<String>, Vec<String>) = samples.into_iter().unzip();
-                        self.menu_types.extend(types);
-                        shell::warm_menu_types(paths);
+                        shell::warm_menu_types(samples);
                     }
                 }
                 // 메뉴 줄로 새로 생긴 항목: 골라서 보이는 곳으로, 하나뿐이면 이름 상자까지 (MenuWatch)
@@ -484,10 +498,17 @@ mod tests {
         assert!(new_names(&before, &entries[..2]).is_empty());
     }
 
+    type Set = std::collections::BTreeSet<String>;
+
     #[test]
     fn menu_samples_take_one_file_per_new_type() {
         let mut hidden = Entry::from_str("thumbs.db", Kind::File);
         hidden.attrs |= crate::listing::ATTR_HIDDEN;
+        // OneDrive에만 있는 파일(읽으면 내려받는다)과 심볼릭 링크는 건너뛴다
+        let mut cloud = Entry::from_str("클라우드.pdf", Kind::File);
+        cloud.attrs |= 0x40_0000;
+        let mut link = Entry::from_str("링크.pdf", Kind::File);
+        link.attrs |= 0x400;
         let entries = [
             Entry::from_str("사진", Kind::Dir),
             Entry::from_str("a.PNG", Kind::File),
@@ -496,25 +517,47 @@ mod tests {
             Entry::from_str("README", Kind::File),
             Entry::from_str("바로 가기.lnk", Kind::File),
             hidden,
+            cloud,
+            link,
             Entry::from_str("c.jpg", Kind::File),
         ];
-        let seen: HashSet<String> = ["jpg".to_string()].into_iter().collect();
-        let got = menu_samples("C:\\자료", &entries, &seen);
+        let types: Set = ["jpg".to_string()].into_iter().collect();
+        let got = menu_samples("C:\\자료", &entries, &types, &Set::new());
         assert_eq!(
             got,
             [("png".to_string(), "C:\\자료\\a.PNG".to_string()), ("txt".to_string(), "C:\\자료\\메모.txt".to_string()), (String::new(), "C:\\자료\\README".to_string())]
         );
         // 드라이브 맨 위에서도 경로가 맞다
-        assert_eq!(menu_samples("C:\\", &entries[1..2], &HashSet::new())[0].1, "C:\\a.PNG");
+        assert_eq!(menu_samples("C:\\", &entries[1..2], &Set::new(), &Set::new())[0].1, "C:\\a.PNG");
+    }
+
+    /// 인터넷에서 받은 파일이라 건너뛴 경로는 다시 고르지 않고, 같은 종류의 다른 파일을 고른다
+    #[test]
+    fn menu_samples_pass_over_skipped_files() {
+        let entries = [Entry::from_str("받은.pdf", Kind::File), Entry::from_str("내.pdf", Kind::File)];
+        let skipped: Set = ["C:\\d\\받은.pdf".to_string()].into_iter().collect();
+        assert_eq!(menu_samples("C:\\d", &entries, &Set::new(), &skipped), [("pdf".to_string(), "C:\\d\\내.pdf".to_string())]);
+        let both: Set = ["C:\\d\\받은.pdf".to_string(), "C:\\d\\내.pdf".to_string()].into_iter().collect();
+        assert!(menu_samples("C:\\d", &entries, &Set::new(), &both).is_empty());
     }
 
     #[test]
     fn menu_samples_stop_at_the_batch_and_total_limits() {
         let entries: Vec<Entry> = (0..20).map(|i| Entry::from_str(&format!("f.e{i}"), Kind::File)).collect();
-        assert_eq!(menu_samples("C:\\d", &entries, &HashSet::new()).len(), MENU_WARM_BATCH);
-        let almost: HashSet<String> = (0..MENU_WARM_TYPES - 3).map(|i| format!("x{i}")).collect();
-        assert_eq!(menu_samples("C:\\d", &entries, &almost).len(), 3);
-        let full: HashSet<String> = (0..MENU_WARM_TYPES).map(|i| format!("x{i}")).collect();
-        assert!(menu_samples("C:\\d", &entries, &full).is_empty());
+        assert_eq!(menu_samples("C:\\d", &entries, &Set::new(), &Set::new()).len(), MENU_WARM_BATCH);
+        let almost: Set = (0..shell::MENU_WARM_TYPES - 3).map(|i| format!("x{i}")).collect();
+        assert_eq!(menu_samples("C:\\d", &entries, &almost, &Set::new()).len(), 3);
+        let full: Set = (0..shell::MENU_WARM_TYPES).map(|i| format!("x{i}")).collect();
+        assert!(menu_samples("C:\\d", &entries, &full, &Set::new()).is_empty());
+    }
+
+    #[test]
+    fn menu_warm_only_on_the_windows_drive() {
+        assert!(on_windows_drive("C:\\Users\\me\\사진", "C:\\WINDOWS"));
+        assert!(on_windows_drive("c:\\", "C:\\Windows"));
+        assert!(!on_windows_drive("D:\\자료", "C:\\WINDOWS"));
+        assert!(!on_windows_drive("\\\\nas\\공유", "C:\\WINDOWS"));
+        assert!(!on_windows_drive("C:", "C:\\WINDOWS"));
+        assert!(!on_windows_drive("C:\\자료", ""));
     }
 }

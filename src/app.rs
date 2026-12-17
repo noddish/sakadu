@@ -646,8 +646,6 @@ pub struct App {
     wheel: Option<Wheel>,
     /// 네트워크 폴더(소문자 경로) → 이번 실행에서 마지막으로 읽은 목록. 연결이 끊기면 흐리게 보여 준다
     net_cache: HashMap<String, Vec<Entry>>,
-    /// 셸 메뉴를 미리 만들어 둔 파일 종류(확장자, 소문자). 이번 실행 동안만 (#188)
-    menu_types: HashSet<String>,
     /// 페이드가 시작된 때: 말풍선·정보 카드, 알림, 보기 메뉴
     tip_at: Option<std::time::Instant>,
     toast_at: Option<std::time::Instant>,
@@ -1191,7 +1189,6 @@ impl App {
             undo_rev: 0,
             wheel: None,
             net_cache: HashMap::new(),
-            menu_types: HashSet::new(),
             tip_at: None,
             toast_at: None,
             view_menu_at: None,
