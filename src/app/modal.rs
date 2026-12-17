@@ -291,6 +291,8 @@ pub(super) struct MenuState {
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
     top: Option<bool>,
+    /// 고른 항목을 숨기거나 풀 수 있으면: 지금 모두 숨김인지 (App::hide_state, #191. 목록의 속성으로만 정한다)
+    hidden: Option<bool>,
     /// '공유 공간' 하위 메뉴의 줄 (#145). 비었으면 하위 메뉴를 두지 않는다
     spaces: Vec<SpaceLine>,
     /// 고른 것에 공유 파일이 있다: 메뉴의 '삭제'도 사카두가 묻고 지운다 (#145)
@@ -306,6 +308,7 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
         MenuState {
             sort: a.panes.get(pane).map(|p| p.sort),
             top: a.top_state(pane, paths),
+            hidden: a.hide_state(pane, paths),
             spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
             shared: paths.iter().any(|p| a.in_shared_folder(p)),
             link_folder: zones::link_folder_of(paths, here.as_deref(), |d| a.spaces.of_folder(d).is_some()),
@@ -384,7 +387,7 @@ fn menu_in_archive(dir: Option<&str>, paths: &[String]) -> bool {
 /// 메뉴가 뜨지 않고 계속 기다리는 것처럼 보였다. 다른 프로그램의 줄(압축 등)은 '탐색기 메뉴 불러오기'를 고를 때 만든다
 const MANY_ITEMS: usize = 100;
 
-/// 많이 골랐을 때의 가벼운 메뉴 줄 (#190): 사카두가 넣는 줄(Link 폴더에서 보기·맨 위 고정·Link) | 잘라내기·복사 | 삭제 | 속성 |
+/// 많이 골랐을 때의 가벼운 메뉴 줄 (#190): 사카두가 넣는 줄(Link 폴더에서 보기·맨 위 고정·숨기기·Link) | 잘라내기·복사 | 삭제 | 속성 |
 /// 탐색기 메뉴 불러오기. 사카두 줄의 글은 build_menu가 넣는 것과 같다. 압축 파일 안은 읽기만 하므로 잘라내기·삭제를 뺀다
 /// (build_menu가 탐색기 메뉴에서 빼는 줄과 같다)
 fn many_lines(state: &MenuState, in_archive: bool) -> Vec<crate::popup::Entry> {
@@ -396,6 +399,11 @@ fn many_lines(state: &MenuState, in_archive: bool) -> Vec<crate::popup::Entry> {
     match state.top {
         Some(true) => out.push(Entry::item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
         Some(false) => out.push(Entry::item(ID_TOP_ON, "맨 위에 고정(&U)")),
+        None => {}
+    }
+    match state.hidden {
+        Some(true) => out.push(Entry::item(ID_HIDE_OFF, "숨김 풀기(&I)")),
+        Some(false) => out.push(Entry::item(ID_HIDE_ON, "숨기기(&I)")),
         None => {}
     }
     if !state.spaces.is_empty() {
@@ -498,6 +506,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
         None => {}
     }
+    match state.hidden {
+        Some(true) => custom.push(Custom::Item(ID_HIDE_OFF, "숨김 풀기(&I)")),
+        Some(false) => custom.push(Custom::Item(ID_HIDE_ON, "숨기기(&I)")),
+        None => {}
+    }
     if !state.spaces.is_empty() {
         let lines = state
             .spaces
@@ -541,7 +554,7 @@ pub(super) fn prepare_menu(hwnd: HWND, pane: usize, paths: Vec<String>, dir: Opt
     }
 }
 
-/// 사카두가 메뉴에 넣은 줄(새 탭에서 열기, 고정, Global, Link, 맨 위 고정, 정렬·분류)을 한다. 그런 줄이 아니면 false.
+/// 사카두가 메뉴에 넣은 줄(새 탭에서 열기, 고정, Global, Link, 맨 위 고정, 숨기기, 정렬·분류)을 한다. 그런 줄이 아니면 false.
 /// 탐색기 메뉴와 많이 골랐을 때의 가벼운 메뉴(#190)가 함께 쓴다
 fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String>, state: &MenuState, id: u32) -> bool {
     match id {
@@ -580,6 +593,9 @@ fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String
         }
         ID_TOP_ON | ID_TOP_OFF => {
             with_app(|a| a.pin_top(pane, paths, id == ID_TOP_ON));
+        }
+        ID_HIDE_ON | ID_HIDE_OFF => {
+            with_app(|a| a.set_hidden(pane, paths.to_vec(), id == ID_HIDE_ON));
         }
         // '정렬 기준'·'분류 방법'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)
         _ if (ID_SORT_KEY..=ID_SORT_DESC).contains(&id) || (ID_GROUP_KEY..ID_GROUP_KEY + 16).contains(&id) => {
@@ -779,6 +795,19 @@ mod many_menu_tests {
         assert_eq!(lines[4], "64 잘라내기(T)");
         let state = MenuState { top: Some(false), ..MenuState::default() };
         assert_eq!(shown(&many_lines(&state, false))[..2], ["2 맨 위에 고정(U)", "-"]);
+    }
+
+    /// 숨기기(#191)도 탐색기 메뉴와 같은 글로 맨 위 고정 다음에: 모두 숨김이면 '숨김 풀기'. 고르는 글자 I는 다른 줄과 겹치지 않는다
+    #[test]
+    fn many_menu_offers_hide_and_unhide() {
+        let state = MenuState { top: Some(false), hidden: Some(false), ..MenuState::default() };
+        let lines = shown(&many_lines(&state, false));
+        assert_eq!(lines[..3], ["2 맨 위에 고정(U)", "11 숨기기(I)", "-"]);
+        assert_eq!(lines.iter().filter(|l| l.ends_with("(I)")).count(), 1);
+        let state = MenuState { hidden: Some(true), ..MenuState::default() };
+        assert_eq!(shown(&many_lines(&state, false))[..2], ["12 숨김 풀기(I)", "-"]);
+        // 압축 파일 안에서는 hide_state가 None이라 줄이 없다
+        assert!(!shown(&many_lines(&MenuState::default(), true)).iter().any(|l| l.contains("숨기")));
     }
 }
 

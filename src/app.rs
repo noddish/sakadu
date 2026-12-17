@@ -107,6 +107,9 @@ const ID_SPACE_FROM_MARKS: u32 = shell::MENU_CUSTOM + 8;
 const ID_SHOW_IN_LINK: u32 = shell::MENU_CUSTOM + 9;
 /// 폴더 줄·빈 곳 메뉴의 '이 공간에 고정' (#181, 책갈피 단추 대신)
 const ID_PIN_HERE: u32 = shell::MENU_CUSTOM + 10;
+/// 항목 메뉴의 '숨기기' / '숨김 풀기' (#191)
+const ID_HIDE_ON: u32 = shell::MENU_CUSTOM + 11;
+const ID_HIDE_OFF: u32 = shell::MENU_CUSTOM + 12;
 const ID_SPACE_ADD: u32 = shell::MENU_CUSTOM + 0x100;
 /// '공유 공간' 하위 메뉴에 보일 있는 공간의 수 (넘으면 설정에서 더한다)
 const SPACE_MENU_MAX: usize = 30;
@@ -610,6 +613,8 @@ pub struct App {
     /// 폴더 변경 알림으로 다시 읽기를 걸어 둔 칸, 마지막으로 알림 때문에 다시 읽은 때 (첫 알림은 바로, 이어지는 알림은 묶는다)
     notify_pending: [bool; 4],
     notify_read: [Option<std::time::Instant>; 4],
+    /// 숨기기(#191)가 도는 동안 폴더 변경 알림으로 다시 읽지 않는 폴더 (작업마다 shell::held_dirs를 더하고, 끝나면 뺀다)
+    reload_held: Vec<String>,
     /// 네모 상자로 고르기 시작할 때의 선택 (보이는 순서)
     marquee_base: Vec<bool>,
     /// 네모 고르기를 시작한 곳 (0 = 그 폴더 자신, n = 공유 구역 n, #145): 그 안의 항목만 고른다
@@ -1184,6 +1189,7 @@ impl App {
             ws_panes: HashMap::new(),
             notify_pending: [false; 4],
             notify_read: [None; 4],
+            reload_held: Vec::new(),
             marquee_base: Vec::new(),
             marquee_area: 0,
             new_tab_home: sess.as_ref().map_or_else(|| session::NEW_TAB_START.to_string(), |s| s.new_tab.clone()),
