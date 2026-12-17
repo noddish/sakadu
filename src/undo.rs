@@ -348,7 +348,9 @@ impl Undo {
 
     /// handled(처리된 항목 경로)에 없는 항목만 남긴 기록
     pub fn left_after(&self, handled: &[String]) -> Option<Undo> {
-        let done = |p: &str| handled.iter().any(|h| util::eq_path(h, p));
+        // 소문자로 맞춘 경로의 모음: util::eq_path와 같은 비교다. 항목마다 모두와 견주면 5,000개 숨기기를 되돌린 뒤 2초가 걸렸다 (#191)
+        let handled: HashSet<String> = handled.iter().map(|h| h.to_lowercase()).collect();
+        let done = |p: &str| handled.contains(&p.to_lowercase());
         let left = match self {
             Undo::Rename { now, .. } | Undo::Create(now, _) => (!done(now)).then(|| self.clone()),
             Undo::Move(v) => Some(Undo::Move(v.iter().filter(|(now, ..)| !done(now)).cloned().collect())),
