@@ -479,12 +479,14 @@ impl App {
         }
     }
 
-    /// 칸 p가 dirs 가운데 하나를 보이고 있는가: 그 칸의 폴더이거나, 읽어 보이는 공유 구역의 폴더면
-    /// (구역은 칸마다 셋까지만 감시한다: 넷째부터는 reload_dirs로만 새로 읽는다)
+    /// 칸 p가 dirs 가운데 하나를 보이고 있는가: 그 칸의 폴더이거나, 읽어 보이는 공유 구역의 폴더이거나,
+    /// 트리 보기에서 펼쳐 둔 폴더면 (구역은 칸마다 셋까지만 감시하고, 펼친 폴더는 감시가 닿지 않을 수 있다:
+    /// 드라이브 맨 위는 그 안까지 보지 않는다. 그런 곳은 reload_dirs로만 새로 읽는다. 다시 읽으면 펼친 폴더도 다시 읽는다)
     fn shows_dir(&self, p: usize, dirs: &[String]) -> bool {
         let tab = self.panes[p].tab();
         tab.loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)))
             || tab.zones.iter().any(|z| z.state == ZoneState::Ready && !z.collapsed && dirs.iter().any(|x| sakadu::spaces::same_dir(x, &z.folder)))
+            || (tab.tree_on() && dirs.iter().any(|x| tab.is_expanded(x)))
     }
 
     /// 되돌리기가 일부만 됐으면 알리고, 실패한 항목은 기록으로 되돌려 놓아 다시 시도할 수 있게 한다
