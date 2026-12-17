@@ -44,6 +44,8 @@ final class StartScreenView: NSView {
     var onForget: ((String) -> Void)?
     /// 마우스로 눌렀다 (이 칸을 지금 칸으로)
     var onActivate: (() -> Void)?
+    /// Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (목록과 같다). 옮겼으면 true
+    var onTab: ((Int) -> Bool)?
     /// 글자 키: 칸이 거르기 칩을 열고 넘겨받았으면 true (목록과 같다)
     var onType: ((NSEvent) -> Bool)?
 
@@ -295,6 +297,11 @@ final class StartScreenView: NSView {
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let n = items.count
+        // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (목록·아이콘 보기와 같다). 하나면 시스템 키보드 탐색에 맡긴다
+        if event.specialKey == .tab || event.specialKey == .backTab, mods.subtracting([.shift]).isEmpty,
+           onTab?(event.specialKey == .backTab || mods.contains(.shift) ? -1 : 1) == true {
+            return
+        }
         switch event.specialKey {
         case .leftArrow? where mods.isEmpty: move(0)
         case .rightArrow? where mods.isEmpty: move(1)
@@ -329,7 +336,12 @@ final class StartScreenView: NSView {
         return true
     }
 
-    override func becomeFirstResponder() -> Bool { needsDisplay = true; return true }
+    // 키보드를 받으면 이 칸이 지금 칸이 된다 (목록·아이콘 보기와 같다: 메뉴의 ⌘W·⌘T가 이 칸에 간다)
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        onActivate?()
+        return true
+    }
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
 
     /// 키보드로 옮긴 항목이 보이게 스크롤한다. 첫 항목이면 제목까지 보이게 맨 위로

@@ -693,6 +693,7 @@ enum SelfTest {
             await filterChecks(w, check: check, wait: wait)
             await tabMenuChecks(w, check: check, wait: wait)
             await startChecks(w, check: check, wait: wait)
+            await startPaneChecks(w, check: check, wait: wait)
             await emptyNoticeChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
@@ -2845,6 +2846,35 @@ extension SelfTest {
     }
 
     /// 새 탭 시작 화면 (Windows와 같다): ⌘T가 여는 곳, 고정한 폴더·최근 위치·위치 칸, 키·거르기·열기, 모두 닫기, 사이드바에서 채우기
+    /// 칸이 둘일 때의 시작 화면: 키보드를 받으면 그 칸이 지금 칸이 되고, Tab·⇧Tab은 칸을 옮긴다 (목록과 같다)
+    static func startPaneChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        func key(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: w.window?.windowNumber ?? 0,
+                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        }
+        w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.twoH.rawValue; return i }())
+        await wait(0.3)
+        let panes = w.panes.shown
+        guard panes.count == 2 else { return check("시작 화면 두 칸: 칸이 둘", false) }
+        panes[0].focus()
+        await wait(0.1)
+        let second = panes[1]
+        second.addTab()
+        await wait(0.2)
+        check("시작 화면 두 칸: 다른 칸의 +로 연 시작 화면이 키보드를 받으면 그 칸이 지금 칸 (⌘W·⌘T가 그 칸에 간다)",
+              second.tab.isStart && w.window?.firstResponder === second.startView && w.panes.activeIndex == 1)
+        second.startView.keyDown(with: key("\t", 48, []))
+        check("시작 화면 두 칸: Tab은 다음 칸 (목록과 같다)", w.panes.activeIndex == 0)
+        w.panes.active.table.keyDown(with: key("\t", 48, []))
+        await wait(0.1)
+        second.startView.keyDown(with: key("\u{19}", 48, [.shift]))
+        check("시작 화면 두 칸: ⇧Tab은 이전 칸", w.panes.activeIndex == 0)
+        second.closeTab()
+        await wait(0.2)
+        w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
+        await wait(0.3)
+    }
+
     static func startChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let p = w.panes.active
         let orig = p.tab.path

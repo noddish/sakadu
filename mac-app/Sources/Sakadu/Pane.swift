@@ -527,6 +527,7 @@ final class PaneViewController: NSViewController {
         startView.onOpen = { [weak self] path, newTab in self?.openFromStart(path, newTab: newTab) }
         startView.onForget = { [weak self] in self?.onForgetRecent?($0) }
         startView.onActivate = { [weak self] in self?.becameActive() }
+        startView.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         startView.onType = { [weak self] in self?.typeToFilter($0) ?? false }
     }
 
