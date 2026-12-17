@@ -884,12 +884,17 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 고정을 켜고 끌 것: 지금 칸에서 고른 것, 고른 것이 없으면 지금 폴더. 앱 같은 패키지는 파일로 고정한다 (누르면 열린다)
     private var pinTargets: [(path: String, isDir: Bool)] {
         let p = panes.active
+        // 시작 화면은 폴더가 아니다: 고정·Global에 넣을 것이 없다 (Windows favorite_target과 같다)
+        guard !p.tab.isStart else { return [] }
         let chosen = p.selectedItems
         return chosen.isEmpty ? [(p.tab.path, true)] : chosen.map { ($0.path, $0.isDir && !$0.isPackage) }
     }
 
     /// 메뉴에 보일 이름: 모두 고정돼 있으면 "고정 풀기"
-    var pinTitle: String { pinTargets.allSatisfy { store.isPinned($0.path) } ? "고정 풀기" : "고정하기" }
+    var pinTitle: String {
+        let t = pinTargets
+        return !t.isEmpty && t.allSatisfy { store.isPinned($0.path) } ? "고정 풀기" : "고정하기"
+    }
 
     /// ⌃⌘T: 고른 것(없으면 지금 폴더)을 지금 작업 공간에 고정하거나 푼다
     @objc func togglePin(_ sender: Any?) { togglePins(pinTargets) }
@@ -2180,7 +2185,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         case #selector(reopenClosedTab(_:)): return p.canReopenTab
         case #selector(togglePin(_:)):
             item.title = pinTitle
-            return true
+            return !pinTargets.isEmpty
+        case #selector(addFavorite(_:)):
+            return !pinTargets.isEmpty
         case #selector(toggleCard(_:)):
             item.state = store.side(.card) ? .on : .off
             return true

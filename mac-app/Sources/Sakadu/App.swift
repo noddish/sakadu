@@ -2882,6 +2882,14 @@ extension SelfTest {
         check("시작 화면: Pinned 카드 (Global이 없으면 맥의 기본 폴더들)", sv.items.contains { $0.kind == .place && $0.path == home })
         check("시작 화면: 위치 칸에 디스크와 남은 자리", sv.items.contains { $0.kind == .disk && $0.path == "/" && ($0.disk?.total ?? 0) > 0 })
         check("시작 화면: 파일 작업은 쓸 수 없음 (새 폴더·붙여넣기)", !p.canChangeFiles && !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.newFolder(_:)), keyEquivalent: "")))
+        let pinsBefore = w.store.list[w.store.current].pins.count
+        check("시작 화면: 고정하기 ⌃⌘T·Global에 추가는 쓸 수 없음 (::start를 폴더로 넣지 않는다)",
+              !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.togglePin(_:)), keyEquivalent: ""))
+              && !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.addFavorite(_:)), keyEquivalent: "")))
+        w.togglePin(nil)
+        w.addFavorite(nil)
+        check("시작 화면: 그래도 불리면 아무것도 넣지 않음", w.store.list[w.store.current].pins.count == pinsBefore && !w.store.isPinned(PaneTab.startPath)
+              && !((try? String(contentsOfFile: SelfTest.configFolder + "/favorites.txt", encoding: .utf8)) ?? "").contains(PaneTab.startPath))
         check("시작 화면: 감시할 폴더에 넣지 않음, 최근 위치에 적지 않음", !w.store.recent.contains(PaneTab.startPath))
 
         // 최근 위치: 다녀간 폴더가 보이고, 메뉴로 뺄 수 있다
