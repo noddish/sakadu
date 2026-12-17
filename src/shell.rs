@@ -660,10 +660,22 @@ fn invoke(cm: &IContextMenu, hwnd: HWND, verb: Verb, pt: Option<POINT>, dir: Opt
     unsafe { cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) }
 }
 
+/// 셸 메뉴를 미리 만드는 스레드에 보낼 파일들 (warm_up_menus가 띄운 뒤에 생긴다)
+static MENU_WARM_TX: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<String>>>> = std::sync::Mutex::new(None);
+
 /// 셸 확장 DLL을 미리 불러 두어 첫 우클릭 메뉴를 빠르게 한다.
-/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번만 실행
+/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번 하고,
+/// 그 뒤로는 그 스레드가 남아 warm_menu_types가 보내는 파일의 메뉴를 하나씩 미리 만든다
 pub fn warm_up_menus() {
-    std::thread::spawn(|| {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+    {
+        let mut slot = MENU_WARM_TX.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        *slot = Some(tx);
+    }
+    std::thread::spawn(move || {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         }
@@ -691,7 +703,35 @@ pub fn warm_up_menus() {
             m.fill_all();
         }
         crate::diag::log(|| format!("menu: warm-up done in {:?}", t.elapsed()));
+        // 셸 메뉴는 파일 종류(확장자)마다 처음 만들 때 그 종류의 확장을 불러오느라 수백 ms 더 걸린다.
+        // 여기서 한 번 만들어 두면 본 창의 첫 우클릭도 두 번째처럼 빠르다
+        // (측정 2026-12-17: png 첫 우클릭 550~660ms → 335~360ms)
+        for batch in rx {
+            for p in batch {
+                // 인터넷에서 받은 파일·고정 디스크 밖의 파일은 사용자가 누르기 전에 확장에 건네지 않는다
+                if !crate::origin::trusted(&p) {
+                    continue;
+                }
+                let t = std::time::Instant::now();
+                if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&p))
+                    && let Ok(mut m) = ShellMenu::new(cm, false, &[])
+                {
+                    m.fill_all();
+                }
+                crate::diag::log(|| format!("menu: warmed .{} in {:?}", util::ext_lower(&p), t.elapsed()));
+            }
+        }
     });
+}
+
+/// 이 파일들의 셸 메뉴를 뒤 스레드에서 미리 만든다 (warm_up_menus 뒤에만. 기다리지 않는다)
+pub fn warm_menu_types(paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Some(tx) = MENU_WARM_TX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = tx.send(paths);
+    }
 }
 
 /// 항목에 셸 동사(copy, cut, properties 등)를 실행

@@ -25,6 +25,35 @@ fn new_names(before: &std::collections::HashSet<String>, entries: &[Entry]) -> V
     entries.iter().map(|e| e.name_string()).filter(|n| !before.contains(&n.to_lowercase())).collect()
 }
 
+/// 폴더를 열 때 셸 메뉴를 미리 만들어 둘 파일 수 (#188)
+const MENU_WARM_BATCH: usize = 8;
+/// 이번 실행에서 셸 메뉴를 미리 만들어 둘 파일 종류 수. 셸 메뉴를 만들 때마다 Windows의 Work Folders 확장
+/// (workfoldersshell.dll)이 스레드를 하나 남기므로(우클릭 때도 같다) 끝없이 늘지 않게 묶는다
+const MENU_WARM_TYPES: usize = 32;
+/// 처음 보는 종류를 찾을 때 볼 항목 수 (아주 큰 폴더에서도 목록 반영이 늦지 않게)
+const MENU_WARM_SCAN: usize = 10_000;
+
+/// 셸 메뉴를 미리 만들어 둘 파일: 아직 만들어 보지 않은 종류(확장자, 소문자)마다 목록에 먼저 온 파일 하나 (종류, 경로).
+/// 숨긴 파일과 바로 가기는 뺀다 (바로 가기는 메뉴를 만들 때 가리키는 곳을 찾아가 네트워크를 기다릴 수 있다)
+fn menu_samples(dir: &str, entries: &[Entry], seen: &HashSet<String>) -> Vec<(String, String)> {
+    let room = MENU_WARM_TYPES.saturating_sub(seen.len()).min(MENU_WARM_BATCH);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for e in entries.iter().take(MENU_WARM_SCAN) {
+        if out.len() >= room {
+            break;
+        }
+        if e.kind != Kind::File || e.is_hidden() {
+            continue;
+        }
+        let ext = e.ext_lower();
+        if matches!(ext.as_str(), "lnk" | "url") || seen.contains(&ext) || out.iter().any(|(x, _)| *x == ext) {
+            continue;
+        }
+        out.push((ext, util::join(dir, &e.name_string())));
+    }
+    out
+}
+
 impl App {
     /// 빈 곳 메뉴의 셸 확장 줄을 실행하기 직전: 칸 p의 탭을 잠깐 지켜본다 (MenuWatch)
     pub(super) fn watch_menu_result(&mut self, p: usize, verb: &str) {
@@ -119,6 +148,16 @@ impl App {
                 // 보는 폴더에 Office 문서가 있으면 훑어보기 도우미를 미리 띄운다: 시스템 글꼴을 읽는 1–2초를 Space를 누르기 전에 끝내 둔다
                 if is_active && !l.archive && entries.iter().any(|e| e.kind == crate::listing::Kind::File && crate::office::is_office_ext(&e.ext_lower())) {
                     crate::office::warm_up();
+                }
+                // 처음 보는 파일 종류는 셸 메뉴를 뒤에서 미리 만들어 둔다: 종류마다 첫 우클릭이 확장을 불러오느라 수백 ms 더 걸린다 (#188).
+                // 이 PC의 고정 디스크만 (외장·네트워크 디스크는 메뉴를 만들 때 디스크를 깨우거나 기다릴 수 있다)
+                if is_active && let Some(dir) = tab.loc.dir().filter(|_| !l.archive) {
+                    let samples = menu_samples(dir, &entries, &self.menu_types);
+                    if !samples.is_empty() && crate::origin::on_fixed_disk(dir) {
+                        let (types, paths): (Vec<String>, Vec<String>) = samples.into_iter().unzip();
+                        self.menu_types.extend(types);
+                        shell::warm_menu_types(paths);
+                    }
                 }
                 // 메뉴 줄로 새로 생긴 항목: 골라서 보이는 곳으로, 하나뿐이면 이름 상자까지 (MenuWatch)
                 if let Some(w) = self.menu_watch.take() {
@@ -443,5 +482,39 @@ mod tests {
         let entries = [Entry::from_str("a001.txt", Kind::File), Entry::from_str("README", Kind::File), Entry::from_str("새 폴더", Kind::Dir)];
         assert_eq!(new_names(&before, &entries), ["새 폴더"]);
         assert!(new_names(&before, &entries[..2]).is_empty());
+    }
+
+    #[test]
+    fn menu_samples_take_one_file_per_new_type() {
+        let mut hidden = Entry::from_str("thumbs.db", Kind::File);
+        hidden.attrs |= crate::listing::ATTR_HIDDEN;
+        let entries = [
+            Entry::from_str("사진", Kind::Dir),
+            Entry::from_str("a.PNG", Kind::File),
+            Entry::from_str("b.png", Kind::File),
+            Entry::from_str("메모.txt", Kind::File),
+            Entry::from_str("README", Kind::File),
+            Entry::from_str("바로 가기.lnk", Kind::File),
+            hidden,
+            Entry::from_str("c.jpg", Kind::File),
+        ];
+        let seen: HashSet<String> = ["jpg".to_string()].into_iter().collect();
+        let got = menu_samples("C:\\자료", &entries, &seen);
+        assert_eq!(
+            got,
+            [("png".to_string(), "C:\\자료\\a.PNG".to_string()), ("txt".to_string(), "C:\\자료\\메모.txt".to_string()), (String::new(), "C:\\자료\\README".to_string())]
+        );
+        // 드라이브 맨 위에서도 경로가 맞다
+        assert_eq!(menu_samples("C:\\", &entries[1..2], &HashSet::new())[0].1, "C:\\a.PNG");
+    }
+
+    #[test]
+    fn menu_samples_stop_at_the_batch_and_total_limits() {
+        let entries: Vec<Entry> = (0..20).map(|i| Entry::from_str(&format!("f.e{i}"), Kind::File)).collect();
+        assert_eq!(menu_samples("C:\\d", &entries, &HashSet::new()).len(), MENU_WARM_BATCH);
+        let almost: HashSet<String> = (0..MENU_WARM_TYPES - 3).map(|i| format!("x{i}")).collect();
+        assert_eq!(menu_samples("C:\\d", &entries, &almost).len(), 3);
+        let full: HashSet<String> = (0..MENU_WARM_TYPES).map(|i| format!("x{i}")).collect();
+        assert!(menu_samples("C:\\d", &entries, &full).is_empty());
     }
 }
