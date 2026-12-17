@@ -2859,6 +2859,15 @@ extension SelfTest {
         func settle() async { for _ in 0..<30 where p.tab.loading { await wait(0.1) } }
 
         check("시작 화면: 새 탭을 여는 곳의 기본은 시작 화면 (세션 newtab2, Windows와 같다)", w.store.newTabPlace == PaneTab.startPath)
+        // 설정이 '지금 폴더'(::same)면 새 탭은 지금 폴더 (nil을 시작 화면으로 바꾸지 않는다)
+        let place = w.panes.newTabPlace
+        w.panes.newTabPlace = { nil }
+        p.addTab()
+        await wait(0.2)
+        check("시작 화면: 새 탭 설정이 지금 폴더면 ⌘T·+는 지금 폴더를 엶", p.tab.path == orig && !p.tab.isStart)
+        p.closeTab()
+        await wait(0.2)
+        w.panes.newTabPlace = place
         let before = p.tabs.count
         w.newTab(nil)
         await wait(0.2)
@@ -4702,6 +4711,11 @@ extension SelfTest {
         w.find(nil)
         await wait(0.3)
         check("결과 우클릭 뒤에도 결과가 남음", s.panel.debugNames == ["버릴것.txt"] && s.box.isEditing)
+        check("미리 보기 창: 찾기 입력 칸에 키보드가 있으면 고른 결과를 봄", s.previewHit?.name == "버릴것.txt")
+        w.panes.active.focus()
+        check("미리 보기 창: 칸으로 돌아가면 찾기 결과를 보지 않음 (Windows pal_focus와 같다)", s.previewHit == nil && !s.box.isEditing)
+        w.window?.makeFirstResponder(s.box.field)
+        check("미리 보기 창: 다시 찾기 입력 칸으로 오면 결과를 봄", s.box.isEditing && s.previewHit != nil)
         check("결과 줄을 끌면 그 파일이 실림", s.panel.debugDragURL(0)?.path == junk && s.panel.debugDragURL(9) == nil)
         _ = p.performDrop(paths: [junk], copyOnly: true, to: demo + "/문서")
         for _ in 0..<30 where !FileManager.default.fileExists(atPath: demo + "/문서/버릴것.txt") { await wait(0.2) }

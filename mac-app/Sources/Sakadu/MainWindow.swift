@@ -298,7 +298,11 @@ final class PanesController: NSViewController, PaneDelegate {
         p.watch = watch
         p.showHidden = showHidden
         p.startData = { [weak self] in self?.startData() ?? StartData() }
-        p.newTabPlace = { [weak self] in self?.newTabPlace() ?? PaneTab.startPath }
+        // nil은 '지금 폴더' (설정 ::same)라 시작 화면으로 바꾸지 않는다. 관리자가 없을 때만 시작 화면
+        p.newTabPlace = { [weak self] in
+            guard let self else { return PaneTab.startPath }
+            return self.newTabPlace()
+        }
         p.onForgetRecent = { [weak self] in self?.onForgetRecent?($0) }
         addChild(p)
         return p

@@ -42,9 +42,10 @@ final class SearchController {
     private(set) var hot = 0 { didSet { onHot?() } }
     /// 고른 결과 줄이 바뀌었다 (미리 보기 창이 따라간다)
     var onHot: (() -> Void)?
-    /// 미리 보기 창에 보일 결과: 찾기가 열려 있고 결과가 있으면 고른 줄 (Windows의 search_preview_pick)
+    /// 미리 보기 창에 보일 결과: 찾기 입력 칸에 키보드가 있고 결과가 있으면 고른 줄 (Windows의 search_preview_pick: pal_focus일 때만).
+    /// 칸으로 돌아가면 칸에서 고른 것이 먼저다
     var previewHit: SearchHit? {
-        guard isOpen, let r = result, r.hits.indices.contains(hot) else { return nil }
+        guard isOpen, box.isEditing, let r = result, r.hits.indices.contains(hot) else { return nil }
         return r.hits[hot]
     }
     /// 고른 줄들 (hot은 늘 든다)과, ⇧로 넓힐 때의 기준 줄
@@ -61,7 +62,11 @@ final class SearchController {
         box.onEscape = { [weak self] in self?.escape() }
         box.onEndEmpty = { [weak self] in self?.close() }
         box.onClose = { [weak self] in self?.close() }
-        box.onEditing = { [weak self] _ in self?.panel.restyleRows() }
+        box.onEditing = { [weak self] _ in
+            self?.panel.restyleRows()
+            // 키보드가 찾기와 칸 사이를 오가면 미리 보기 창이 따라간다
+            self?.onHot?()
+        }
         panel.onClose = { [weak self] in self?.close() }
         panel.onScope = { [weak self] in self?.toggleNarrow() }
         panel.onFilter = { [weak self] f in self?.setFilter(f) }
