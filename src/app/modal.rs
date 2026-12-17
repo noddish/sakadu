@@ -68,6 +68,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::DragOut(paths, copy_only) => {
             let _ = shell::drag_out(hwnd, &paths, copy_only);
         }
+        Deferred::Verb { paths, verb: "properties", pane } => open_properties(hwnd, pane, &paths),
         Deferred::Verb { paths, verb, pane } => {
             // 복사·잘라내기는 탐색기 메뉴 없이 바로 클립보드에 (안 되면 메뉴의 동사로)
             let quick = matches!(verb, "copy" | "cut") && shell::put_files_on_clipboard(hwnd, &paths, verb == "cut").inspect_err(|e| crate::diag::log(|| format!("clipboard: data object failed: {e}"))).is_ok();
@@ -153,6 +154,14 @@ pub(super) fn open_one(hwnd: HWND, pane: usize, path: &str, dir: Option<&str>, e
         return;
     }
     shell::open_path(hwnd, path, dir);
+}
+
+/// 속성 창을 연다 (Alt+Enter, 메뉴의 '속성'). 열지 못하면 알린다: 많이 골랐을 때 아무 말 없이 뜨지 않았다 (#190)
+fn open_properties(hwnd: HWND, pane: usize, paths: &[String]) {
+    if let Err(e) = shell::show_properties(hwnd, paths) {
+        crate::diag::log(|| format!("properties: {} items failed: {e}", paths.len()));
+        with_app(|a| a.flash(pane.min(a.panes.len() - 1), "속성 창을 열지 못했어요"));
+    }
 }
 
 /// 팝업 메뉴를 띄우는 동안 표시해 둔다: 메뉴 위로 간 마우스 때문에 떠 있는 패널이 닫히지 않게
@@ -633,6 +642,10 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
         "opennewwindow" if single_dir => {
             with_app(|a| a.new_tab(pane, Some(Location::Dir(util::normalize(&paths[0]))), true));
         }
+        // 한 폴더 안의 여럿은 Alt+Enter와 같이 여러 파일 속성 창을 바로 연다 (#190): 많이 고르면 메뉴의 '속성'이 뜨지 않았다
+        "properties" if shell::properties_way(&paths, crate::archive::inside) == shell::PropsWay::Multi => {
+            open_properties(hwnd, pane, &paths);
+        }
         // 빈 곳 메뉴의 '새 폴더'(반디집 등 다른 프로그램이 넣은 줄, 새로 만들기 > 폴더)는 사카두가 직접 만든다: Ctrl+Shift+N과 같이
         // 걸러 보기를 풀고 이름 상자를 열고 되돌릴 수 있다. 반디집의 Windows 11 메뉴 확장은 탐색기 창 밖에서 실행되면 아무것도 만들지 않았다 (#101)
         _ if paths.is_empty() && is_new_folder_line(&picked) => {
@@ -646,6 +659,9 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
             // 셸 확장의 줄은 결과를 화면에 알리지 않으므로, 아무 일도 없을 때 원인을 찾을 수 있게 남긴다 (#101)
             let r = menu.invoke(hwnd, picked.id, Some(pt), dir.as_deref());
             crate::diag::log(|| format!("menu: invoke id {} verb {:?} -> {r:?}", picked.id, picked.verb));
+            if picked.verb == "properties" && r.is_err() {
+                with_app(|a| a.flash(pane.min(a.panes.len() - 1), "속성 창을 열지 못했어요"));
+            }
         }
     }
 }

@@ -728,6 +728,35 @@ pub fn invoke_verb(hwnd: HWND, paths: &[String], verb: &str) -> Result<()> {
     ShellMenu::new(cm, false, &[])?.invoke_verb(hwnd, verb, None)
 }
 
+/// 속성 창을 여는 길 (#190)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PropsWay {
+    /// 여러 파일 속성 창을 바로 연다 (SHMultiFileProperties)
+    Multi,
+    /// 탐색기 메뉴의 '속성' (그 항목에 맞는 창: 드라이브면 드라이브 속성 창)
+    Verb,
+}
+
+/// 한 폴더 안의 여러 항목이면 여러 파일 속성 창을 바로 연다: 탐색기 메뉴를 만들지 않아 많이 골라도 바로 뜬다
+/// (탐색기 메뉴는 고른 항목마다 일해 2000개에 1~1.6초, 느린 외장 하드에서는 훨씬 오래 걸렸다).
+/// 항목 하나, 드라이브(부모가 없다), 다른 폴더에 흩어진 것, 압축 파일 안(in_archive)은 탐색기 메뉴의 '속성'으로
+pub fn properties_way(paths: &[String], in_archive: impl Fn(&str) -> bool) -> PropsWay {
+    let Some(dir) = paths.first().and_then(|p| util::parent(p)) else { return PropsWay::Verb };
+    let one_folder = paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, &dir)));
+    if paths.len() > 1 && one_folder && !in_archive(&paths[0]) { PropsWay::Multi } else { PropsWay::Verb }
+}
+
+/// 고른 항목의 속성 창을 연다 (properties_way). Ok는 창을 띄우기 시작했다는 뜻이다 (창은 셸이 따로 띄운다)
+pub fn show_properties(hwnd: HWND, paths: &[String]) -> Result<()> {
+    match properties_way(paths, crate::archive::inside) {
+        PropsWay::Multi => {
+            let obj: IDataObject = ui_object(hwnd, paths)?;
+            unsafe { SHMultiFileProperties(&obj, 0) }
+        }
+        PropsWay::Verb => invoke_verb(hwnd, paths, "properties"),
+    }
+}
+
 // ---------- 열기·경로 ----------
 
 pub fn open_path(hwnd: HWND, path: &str, dir: Option<&str>) {
@@ -1619,6 +1648,21 @@ mod tests {
         let mixed = vec![paths[0].clone(), inner.to_string_lossy().into_owned()];
         assert!(ui_object_in_one_folder::<IDataObject>(HWND::default(), &mixed).is_none(), "two folders");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 속성 창의 길: 한 폴더 안의 여럿만 여러 파일 속성 창, 하나·드라이브·흩어진 것·압축 파일 안은 탐색기 메뉴의 '속성'
+    #[test]
+    fn properties_way_picks_the_multi_file_sheet_for_one_folder() {
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let plain = |_: &str| false;
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\하위 폴더"]), plain), PropsWay::Multi);
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "e:\\사진\\B.JPG"]), plain), PropsWay::Multi, "case");
+        assert_eq!(properties_way(&v(&["\\\\nas\\공유\\a.txt", "\\\\nas\\공유\\b.txt"]), plain), PropsWay::Multi, "network");
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg"]), plain), PropsWay::Verb, "one item");
+        assert_eq!(properties_way(&v(&["C:\\", "D:\\"]), plain), PropsWay::Verb, "drives");
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\여행\\b.jpg"]), plain), PropsWay::Verb, "two folders");
+        assert_eq!(properties_way(&v(&["E:\\묶음.zip\\a.txt", "E:\\묶음.zip\\b.txt"]), |p: &str| p.contains(".zip\\")), PropsWay::Verb, "archive");
+        assert_eq!(properties_way(&[], plain), PropsWay::Verb);
     }
 
     /// 압축 파일 안의 항목도 같은 결과다 (빠른 길이든 예전 길이든): 데이터 객체가 압축 파일 안의 경로를 담고, 메뉴가 만들어진다.
