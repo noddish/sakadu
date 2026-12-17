@@ -64,6 +64,8 @@ pub const WM_APP_CHILDREN: u32 = WM_APP + 14;
 pub const WM_APP_TREE: u32 = WM_APP + 15;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 감시 자리: shell::WATCH_SLOTS)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
+/// 뒤에서 새 폴더를 만든 결과 (app::file_ops::FolderMade). 변경 알림 자리(0x10~0x1F) 뒤
+pub const WM_APP_FOLDER_MADE: u32 = WM_APP + 0x20;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };
