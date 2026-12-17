@@ -1,18 +1,21 @@
-# v로 시작하는 태그를 푸시하면 빌드해서 초안(draft) 릴리스를 만든다. 내용을 확인한 뒤 GitHub에서 직접 게시한다
 name: Release
 
 on:
   push:
-    tags: ['v*']
+    branches: ['build/v0.25.1']
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.repository == 'noddish/sakadu'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: 2733ba29c7fc79e9a20366d3e596827746459f21
+          persist-credentials: false
       - name: Test
         run: cargo test --locked
       - name: Build
@@ -27,7 +30,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $name = "Sakadu-${{ github.ref_name }}-windows-x64"
+          $name = "Sakadu-v0.25.1-windows-x64"
           New-Item -ItemType Directory "dist/$name" | Out-Null
           Copy-Item target/release/sakadu.exe, office/target/release/sakadu-office.exe, README.md, LICENSE "dist/$name/"
           # 도우미에 들어간 꾸러미(Craft, 글꼴 등)의 라이선스 고지
@@ -36,10 +39,26 @@ jobs:
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           # 줄 끝을 LF로 맞춰야 Linux·Git Bash의 sha256sum -c가 파일 이름을 제대로 읽는다
           "$hash  $name.zip`n" | Out-File -Encoding ascii -NoNewline "dist/$name.zip.sha256"
-      - name: Create draft release
+          Write-Host "Sakadu ZIP SHA256 $hash"
+          $items = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "dist/$name.zip").Path)
+          try {
+            foreach ($entry in @('sakadu.exe','sakadu-office.exe','README.md','LICENSE','sakadu-office-notices.txt')) {
+              if ($items.GetEntry($entry).Length -le 0) { throw "Missing $entry" }
+            }
+            if ($items.Entries.Count -ne 5) { throw 'Unexpected ZIP contents' }
+          } finally { $items.Dispose() }
+      - name: Tag the tested main commit and create a draft
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: noddish/sakadu
         run: |
-          $name = "Sakadu-${{ github.ref_name }}-windows-x64"
-          gh release create "${{ github.ref_name }}" "dist/$name.zip" "dist/$name.zip.sha256" --draft --generate-notes --title "Sakadu ${{ github.ref_name }}"
+          $sha = "2733ba29c7fc79e9a20366d3e596827746459f21"
+          if ((git rev-parse HEAD) -ne $sha) { throw 'Unexpected checkout' }
+          $tag = 'v0.25.1'
+          $name = "Sakadu-$tag-windows-x64"
+          $obj = gh api --method POST repos/noddish/sakadu/git/tags -f "tag=$tag" -f "message=Sakadu $tag" -f "object=$sha" -f type=commit --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $obj -notmatch '^[0-9a-f]{40}$') { throw 'Tag object failed' }
+          gh api --method POST repos/noddish/sakadu/git/refs -f "ref=refs/tags/$tag" -f "sha=$obj"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot create tag' }
+          gh release create $tag "dist/$name.zip" "dist/$name.zip.sha256" --verify-tag --target $sha --draft --generate-notes --title "Sakadu $tag"
