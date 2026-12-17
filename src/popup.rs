@@ -284,6 +284,7 @@ pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, 
     if OPEN.with(|o| o.borrow().is_some()) || !register() {
         return 0;
     }
+    let t = std::time::Instant::now();
     let style = crate::with_app(|a| a.menu_style()).unwrap_or_default();
     let dpi = unsafe { GetDpiForWindow(owner) }.max(96) as f32 * style.zoom;
     let Some(root) = open_level(owner, entries, &[], &style, dpi, Place::At(pt, above), icons) else { return 0 };
@@ -301,6 +302,8 @@ pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, 
             l.paint(&theme);
         }
     });
+    // 메뉴 창을 만들어 처음 그리기까지 (#188)
+    crate::diag::log(|| format!("menu: popup shown in {:?}", t.elapsed()));
     let foreground = unsafe { GetForegroundWindow() };
     // 메뉴 위로 마우스가 움직였거나 메뉴 안에서 눌렀다: 그 뒤의 떼기만 고른다 (메뉴를 연 누름의 떼기로 고르지 않게)
     let mut armed = false;
@@ -644,7 +647,10 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
             _ => None,
         })
         .collect();
-    let gfx = Gfx::new(dpi, HIMAGELIST::default(), &style.font).ok()?;
+    let mut gfx = Gfx::new(dpi, HIMAGELIST::default(), &style.font).ok()?;
+    // 메뉴는 작고 잠깐 뜬다: 그래픽 장치 렌더 타깃보다 CPU로 그리는 쪽이 첫 그림이 빠르다
+    // (측정 2026-12-17: 첫 그림 14ms -> 8~10ms, 메뉴 창을 띄우기까지 24ms -> 17ms)
+    gfx.software = true;
     let scale = dpi / 96.0;
     let anchor = match place {
         Place::At(pt, _) => pt,
