@@ -1192,7 +1192,8 @@ fn run_file_op(owner: HWND, op: &FileOp) -> Result<Vec<Done>> {
                     fo.SetOperationFlags(FILEOPERATION_FLAGS(to_recycle))?;
                     fo.DeleteItem(&item(p)?, None)?;
                 }
-                Undo::Recycle(_) => {}
+                // 휴지통 복원과 숨김 되돌리기는 셸 파일 작업을 쓰지 않는다 (run_undo)
+                Undo::Recycle(_) | Undo::Hidden { .. } => {}
             },
         }
         let r = fo.PerformOperations();
