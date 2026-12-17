@@ -751,6 +751,10 @@ impl App {
         let Some(s) = self.spot_of_seq(seq) else { return };
         let Some(t) = self.pv(s).and_then(|pv| pv.target.clone()) else { return };
         self.show_preview(s, t, link);
+        // 다른 뒤 결과처럼 훑어보기 창은 본 창이 그릴 때를 기다리지 않고 처리기 창 자리를 맞춘다 (on_preview_msg)
+        if s == Spot::Quick {
+            self.sync_quick_host();
+        }
     }
 
     /// 무엇으로 보여 줄지 정하고 읽기 시작한다. link: 바로 가기가 가리키는 파일 (따라가지 않으면 None)
