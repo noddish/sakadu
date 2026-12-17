@@ -213,7 +213,7 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 저장된 탭 경로 가운데 지금 열 수 있는 것과, 그에 맞춘 지금 탭 번호. 없어진 폴더는 뺀다 (다 없으면 홈).
-    /// Windows의 '내 PC'는 디스크 목록으로, 시작 화면은 홈으로 연다. 압축 파일 안은 그 압축 파일이 있으면 둔다
+    /// Windows의 '내 PC'는 디스크 목록으로 연다. 시작 화면은 시작 화면으로 둔다. 압축 파일 안은 그 압축 파일이 있으면 둔다
     static func usable(_ paths: [String], active: Int) -> (paths: [String], active: Int) {
         var kept: [String] = []
         var at = 0
@@ -221,8 +221,8 @@ final class PanesController: NSViewController, PaneDelegate {
             var path: String?
             if p == "::computer" {
                 path = "/Volumes"
-            } else if p == "::start" {
-                path = NSHomeDirectory()
+            } else if p == PaneTab.startPath {
+                path = p
             } else if p.hasPrefix("/") {
                 var dir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: p, isDirectory: &dir), dir.boolValue {
@@ -243,9 +243,22 @@ final class PanesController: NSViewController, PaneDelegate {
         p.delegate = self
         p.watch = watch
         p.showHidden = showHidden
+        p.startData = { [weak self] in self?.startData() ?? StartData() }
+        p.newTabPlace = { [weak self] in self?.newTabPlace() ?? PaneTab.startPath }
+        p.onForgetRecent = { [weak self] in self?.onForgetRecent?($0) }
         addChild(p)
         return p
     }
+
+    /// 시작 화면에 보일 것 (메인 창이 모은다)
+    var startData: () -> StartData = { StartData() }
+    /// ⌘T·+로 여는 새 탭의 자리 (nil이면 지금 탭과 같은 폴더)
+    var newTabPlace: () -> String? = { PaneTab.startPath }
+    /// 시작 화면의 최근 위치에서 뺐다
+    var onForgetRecent: ((String) -> Void)?
+
+    /// 시작 화면에 보일 것이 바뀌었다: 시작 화면을 보이는 칸들을 다시 그린다
+    func refreshStart() { for p in panes { p.refreshStart() } }
 
     func setLayout(_ l: PaneLayout) {
         guard l != layout else { return }
@@ -524,8 +537,8 @@ final class PanesController: NSViewController, PaneDelegate {
 
     func paneDidNavigate(_ pane: PaneViewController) {
         syncWatch()
-        // 다녀간 폴더를 최근 위치에 (압축 파일 안은 디스크의 폴더가 아니라 뺀다)
-        if !pane.inArchive { onVisit?(pane.tab.path) }
+        // 다녀간 폴더를 최근 위치에 (압축 파일 안은 디스크의 폴더가 아니라 뺀다. 시작 화면은 폴더가 아니다)
+        if !pane.inArchive && !pane.tab.isStart { onVisit?(pane.tab.path) }
         if pane === active { onChange?() }
         onScreenChange?()
     }
@@ -548,7 +561,7 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 감시할 폴더를 탭들이 연 폴더로 맞춘다. 압축 파일 안은 디스크의 폴더가 아니라 뺀다 (예전 시제품·Windows와 같다)
     private func syncWatch() {
         var dirs: [String] = []
-        for p in panes { for t in p.tabs where !dirs.contains(t.path) && Archive.of(t.path) == nil { dirs.append(t.path) } }
+        for p in panes { for t in p.tabs where !t.isStart && !dirs.contains(t.path) && Archive.of(t.path) == nil { dirs.append(t.path) } }
         watch?.set(dirs)
     }
 
@@ -682,7 +695,19 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             }
         }
         search.onNote = { [weak self] note in self?.panes.active.toast.show(note) }
-        panes.onVisit = { [weak self] path in self?.store.noteRecent(path) }
+        panes.onVisit = { [weak self] path in
+            // 설정에서 껐으면 기록하지 않는다 (Windows #167). 시작 화면을 보이는 칸이 있으면 새 기록을 보인다
+            guard let self, self.store.side(.startRecent), self.store.noteRecent(path) else { return }
+            self.panes.refreshStart()
+        }
+        panes.startData = { [weak self] in self?.startData() ?? StartData() }
+        panes.newTabPlace = { [weak self] in self?.newTabPlace() }
+        panes.onForgetRecent = { [weak self] path in
+            guard let self else { return }
+            self.store.forgetRecent(path)
+            self.panes.refreshStart()
+            self.saveNow()
+        }
         commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
         commands.onClose = { [weak self] in self?.panes.active.focus() }
         commands.onRun = { [weak self] item, place in self?.runCommand(item, place) }
@@ -692,9 +717,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             self?.menuCommands = CommandList.menuCommands(NSApp.mainMenu, in: self?.window, skip: [#selector(MainWindowController.showCommands(_:)), #selector(MainWindowController.pickWorkspace(_:))])
         }
         search.currentFolder = { [weak self] in
-            guard let p = self?.panes.active, !p.inArchive else { return nil }
+            guard let p = self?.panes.active, !p.inArchive, !p.tab.isStart else { return nil }
             return p.tab.path
         }
+        search.onStart = { [weak self] in self?.panes.active.tab.isStart == true }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
         sidebar.switchMenu = { [weak self] in self?.switchMenu() }
         sidebar.currentSpaceMenu = { [weak self] in self.flatMap { $0.spaceMenu($0.currentWorkspace) } }
@@ -768,6 +794,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }
         panes.markColor = Pal.workspace(space)
         sidebar.reload(pins: workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], favorites: Core.favorites())
+        panes.refreshStart()
         onWorkspacesChange?()
     }
 
@@ -1468,11 +1495,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         let p = panes.active
         window?.title = p.tab.title
         // 제목을 ⌘-누르면 위 폴더들이 메뉴로 뜬다 (맥의 관례). 압축 파일 안은 디스크의 경로가 아니라 뺀다
-        window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
+        window?.representedURL = p.inArchive || p.tab.isStart ? nil : URL(fileURLWithPath: p.tab.path)
         panes.syncWorkbar()
         // 트리가 숨긴 폴더를 보일지를 먼저 맞춘다 (지금 폴더를 따라 펼칠 때 쓴다)
         sidebar.showHidden = panes.showHidden
-        sidebar.currentPath = p.tab.path
+        sidebar.currentPath = p.tab.isStart ? "" : p.tab.path
         search.folderChanged()
     }
 
@@ -1547,7 +1574,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             panes.active.focus()
             return
         }
-        if store.side(.newTab) != flip { panes.active.newTab(path: path) } else { panes.active.go(path) }
+        // 빈 새 탭(시작 화면)에서 고르면 그 탭을 채운다: 빈 탭이 남지 않게 (Windows와 같다)
+        if store.side(.newTab) != flip && !panes.active.tab.isStart { panes.active.newTab(path: path) } else { panes.active.go(path) }
         panes.active.focus()
     }
 
@@ -1623,7 +1651,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         for (pi, p) in panes.shown.enumerated() {
             for (ti, t) in p.tabs.enumerated() {
                 // 칸의 마지막 탭은 닫지 못한다
-                all.append(CommandItem(group: .tab, icon: "", label: t.title, sub: Fmt.displayPath(t.path),
+                all.append(CommandItem(group: .tab, icon: "", label: t.title, sub: t.isStart ? "" : Fmt.displayPath(t.path),
                                        keys: split ? "\(pi + 1)번 칸" : "", kind: .tab(pane: pi, tab: ti), remove: p.tabs.count > 1 ? "탭 닫기" : nil))
             }
         }
@@ -1667,6 +1695,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             if item.group == .pin { togglePins([(path, isDir)]) } else { removeFavorite(path) }
         case .recent(let path):
             store.forgetRecent(path)
+            panes.refreshStart()
             saveNow()
         default:
             break
@@ -1830,7 +1859,27 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         syncChrome()
     }
 
-    @objc func newTab(_ sender: Any?) { panes.active.newTab() }
+    @objc func newTab(_ sender: Any?) { panes.active.addTab() }
+
+    /// 시작 화면에 보일 것: 이 공간에 고정한 것, Global(없으면 맥의 기본 폴더들), 최근 위치(설정에서 껐으면 없음), 디스크
+    func startData() -> StartData {
+        func place(_ s: SideItem) -> StartData.Place {
+            let leaf = (s.path as NSString).lastPathComponent
+            // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
+            return StartData.Place(name: s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name, path: s.path, isDir: s.isDir)
+        }
+        let pins = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins.filter { !$0.isGroup } : []
+        let favs = Core.favorites()?.filter { !$0.isGroup }
+            ?? SidebarViewController.defaultFavorites().map { SideItem(name: $0.title, path: $0.path, isDir: true, isGroup: false, collapsed: false) }
+        return StartData(pins: pins.map(place), favs: favs.map(place), recent: store.side(.startRecent) ? store.recent : [], disks: StartData.disks())
+    }
+
+    /// ⌘T·+로 여는 새 탭의 자리 (세션의 newtab2. Windows와 같은 값): 시작 화면, 같은 폴더(nil), 또는 그 폴더
+    func newTabPlace() -> String? {
+        let v = store.newTabPlace
+        if v == "::same" { return nil }
+        return v.hasPrefix("/") || v == PaneTab.startPath ? v : PaneTab.startPath
+    }
 
     /// ⌘W: 탭을 닫는다. 칸의 마지막 탭이면 칸이 여럿일 때는 그 칸만 접고, 하나뿐이면 창을 닫는다
     @objc func closeTabOrWindow(_ sender: Any?) {

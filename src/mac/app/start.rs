@@ -82,7 +82,7 @@ impl App {
     /// 고정한 폴더 카드 → 최근 위치 줄 → 위치 카드 (맥에는 아직 목록 필터가 없어 다 보인다)
     fn start_layout(&self, area: R, scroll: f32) -> StartView {
         let drives = self.start_drives();
-        shared::start_layout(area, "", scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: &self.recent, computer: false, drives: &drives, drives_label: "위치" })
+        shared::start_layout(area, "", scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: &self.recent, computer: false, drives: &drives, drives_label: "위치", foot_row: sakadu::ui::Chrome::PLATFORM.foot })
     }
 
     /// 시작 화면의 스크롤 끝. 시작 화면이 아니면 None

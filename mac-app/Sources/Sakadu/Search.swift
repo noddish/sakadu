@@ -29,6 +29,8 @@ final class SearchController {
     static let privacyURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
     /// 지금 칸의 폴더 (창이 준다). 압축 파일 안처럼 디스크의 폴더가 아니면 nil
     var currentFolder: (() -> String?)?
+    /// 지금 칸이 새 탭 시작 화면을 보이는지 (그때 currentFolder는 nil: 폴더가 아니다)
+    var onStart: () -> Bool = { false }
     /// 지금 폴더 아래에서만 찾는다 (⌥⌘F, 머리 줄의 찾는 곳을 눌러 바꾼다). 닫으면 풀린다
     private(set) var narrowed = false
     /// 종류·수정한 날짜로 거르기 (머리 줄의 거르기 단추). 닫으면 풀린다
@@ -178,14 +180,15 @@ final class SearchController {
     private func refreshScope() {
         panel.narrowed = narrowed
         if narrowed {
-            panel.scope = "찾는 곳: " + (currentFolder?().map { Fmt.displayName($0) } ?? "압축 파일 안")
+            panel.scope = "찾는 곳: " + (currentFolder?().map { Fmt.displayName($0) } ?? (onStart() ? "새 탭" : "압축 파일 안"))
         } else {
             panel.scope = Self.scopeText(index?.roots ?? [])
         }
     }
 
     /// 좁힌 폴더가 찾는 곳 밖일 때의 말 (홈의 라이브러리, 다른 디스크, 압축 파일 안)
-    static func outsideText(_ folder: String?) -> String {
+    static func outsideText(_ folder: String?, start: Bool = false) -> String {
+        if folder == nil && start { return "새 탭은 폴더가 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
         guard let folder else { return "압축 파일 안은 찾는 곳이 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
         return "이 폴더(\(Fmt.displayName(folder)))는 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요. 아래를 누르면 이 폴더도 찾을 곳에 더해요."
     }
@@ -239,7 +242,7 @@ final class SearchController {
         var scope: String?
         var note: String?
         if narrowed, let idx = index {
-            if let f = currentFolder?(), idx.covers(f) { scope = f } else { note = Self.outsideText(currentFolder?()) }
+            if let f = currentFolder?(), idx.covers(f) { scope = f } else { note = Self.outsideText(currentFolder?(), start: onStart()) }
         }
         panel.offer = outsideFolder
         guard let idx = index, note == nil, !q.trimmingCharacters(in: .whitespaces).isEmpty else {

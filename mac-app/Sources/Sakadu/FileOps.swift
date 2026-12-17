@@ -652,6 +652,7 @@ extension PaneViewController {
 
     /// 고른 것의 경로를 글자로 담는다 (한 줄에 하나, 따옴표 없이). 고른 것이 없으면 지금 폴더. 규칙과 말은 Windows와 같다
     func copyPaths() {
+        guard !tab.isStart else { NSSound.beep(); return }
         var paths = selectedItems.map(\.path)
         if paths.isEmpty { paths = [tab.path] }
         FileClipboard.writeText(paths.joined(separator: "\n"))
@@ -661,6 +662,7 @@ extension PaneViewController {
     /// 지금 탭(또는 그 탭)의 폴더 경로를 글자로 담는다 (경로 줄의 경로 복사 단추, 탭 메뉴. 말은 Windows와 같다)
     func copyFolderPath(of t: PaneTab? = nil) {
         let path = (t ?? tab).path
+        guard path.hasPrefix("/") else { NSSound.beep(); return }
         FileClipboard.writeText(path)
         toast.show("경로를 복사했어요: \(path)")
     }
@@ -881,11 +883,12 @@ extension PaneViewController {
     /// 탭·경로 조각처럼 폴더를 뜻하는 자리에 놓기: 디스크의 폴더일 때만 (압축 파일과 그 안은 읽기만 한다)
     func wireDrops(_ zone: FolderDropZone) {
         zone.operation = { [weak self] paths, copyOnly, dest in
-            guard let self, Archive.of(dest) == nil else { return [] }
+            // 시작 화면 탭은 폴더가 아니라 놓을 곳이 없다
+            guard let self, dest.hasPrefix("/"), Archive.of(dest) == nil else { return [] }
             return self.dropOperation(paths: paths, copyOnly: copyOnly, to: dest)
         }
         zone.perform = { [weak self] paths, copyOnly, dest in
-            guard let self, Archive.of(dest) == nil else { return false }
+            guard let self, dest.hasPrefix("/"), Archive.of(dest) == nil else { return false }
             return self.performDrop(paths: paths, copyOnly: copyOnly, to: dest)
         }
     }

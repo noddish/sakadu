@@ -75,6 +75,8 @@ pub struct StartData<'a> {
     pub drives: &'a [StartDrive<'a>],
     /// 드라이브 구역의 이름 (Windows "드라이브", 맥 "위치")
     pub drives_label: &'static str,
+    /// 칸 아래쪽 줄이 있는 짜임인지 (Windows #181과 새 맥 앱. 고정한 폴더가 없을 때의 안내가 다르다: 책갈피 단추가 없다)
+    pub foot_row: bool,
 }
 
 /// 키보드로 옮길 쪽
@@ -204,7 +206,7 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
         y += SECTION_H + 4.0;
         if favs.is_empty() {
             // 칸 아래쪽 줄이 있는 짜임(Windows, #181)에는 책갈피 단추가 없다
-            let note = if crate::ui::Chrome::PLATFORM.foot { "끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요" } else { "경로 오른쪽 책갈피로 고정한 폴더가 여기에 카드로 보여요" };
+            let note = if d.foot_row { "끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요" } else { "경로 오른쪽 책갈피로 고정한 폴더가 여기에 카드로 보여요" };
             notes.push((note.to_string(), R::new(x0, y, x0 + w, y + NOTE_H)));
             y += NOTE_H;
         }
@@ -440,7 +442,7 @@ mod tests {
         let favs = Favorites { items: vec![f("업무", "/w/업무", true), f("사진", "/w/사진", true)], groups: Vec::new() };
         let recent = ["/w/업무".to_string(), "/w/다운로드".to_string()];
         let drives = [StartDrive { name: "홈", free: 0, total: 0 }, StartDrive { name: "외장 디스크", free: 1, total: 4 }];
-        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &drives, drives_label: "위치" };
+        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &drives, drives_label: "위치", foot_row: false };
         let area = R::new(0.0, 0.0, 700.0, 600.0);
         let v = start_layout(area, "", 0.0, &d);
         let kinds: Vec<&StartItem> = v.items.iter().map(|(it, _)| it).collect();
@@ -467,6 +469,18 @@ mod tests {
         assert_eq!(a.items[2].1.t - 30.0, b.items[2].1.t);
     }
 
+    /// 고정한 폴더가 없을 때의 안내는 짜임을 따른다: 아래쪽 줄이 있는 짜임(Windows, 새 맥 앱)에는 책갈피 단추가 없다
+    #[test]
+    fn empty_pins_note_follows_the_chrome() {
+        let favs = Favorites { items: Vec::new(), groups: Vec::new() };
+        let note = |foot_row: bool| {
+            let d = StartData { pins: &[], favs: &favs, recent: &[], computer: false, drives: &[], drives_label: "위치", foot_row };
+            start_layout(R::new(0.0, 0.0, 700.0, 600.0), "", 0.0, &d).notes.into_iter().map(|(s, _)| s).collect::<Vec<_>>()
+        };
+        assert_eq!(note(true), ["끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요"]);
+        assert_eq!(note(false), ["경로 오른쪽 책갈피로 고정한 폴더가 여기에 카드로 보여요"]);
+    }
+
     /// 고정한 폴더와 최근 위치에서 겹친 것 빼기도 같은 폴더 규칙을 따른다: Windows는 대소문자만 다르면 하나로,
     /// 맥은 Work와 work를 다른 폴더로 둘 다 보인다
     #[test]
@@ -475,7 +489,7 @@ mod tests {
         let pins = [f("Work", "/w/Work")];
         let favs = Favorites { items: vec![f("work", "/w/work")], groups: Vec::new() };
         let recent = ["/w/WORK".to_string()];
-        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &[], drives_label: "위치" };
+        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &[], drives_label: "위치", foot_row: false };
         let v = start_layout(R::new(0.0, 0.0, 700.0, 600.0), "", 0.0, &d);
         let kinds: Vec<StartItem> = v.items.into_iter().map(|(it, _)| it).collect();
         let work = StartItem::Fav { name: "Work".into(), path: "/w/Work".into() };

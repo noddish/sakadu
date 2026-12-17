@@ -69,7 +69,7 @@ impl App {
     /// 제목 → 즐겨찾기 폴더 카드 → 최근 위치 줄 → 드라이브 카드 (공통 배치: sakadu::ui::start::start_layout)
     fn start_layout(&self, area: R, filter: &str, scroll: f32) -> StartView {
         let drives = start_drives(&self.places);
-        shared::start_layout(area, filter, scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: self.shown_recent(), computer: true, drives: &drives, drives_label: "드라이브" })
+        shared::start_layout(area, filter, scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: self.shown_recent(), computer: true, drives: &drives, drives_label: "드라이브", foot_row: sakadu::ui::Chrome::PLATFORM.foot })
     }
 
     /// 시작 화면과 명령 메뉴에 보일 최근 위치: 설정에서 껐으면 없다 (#167)

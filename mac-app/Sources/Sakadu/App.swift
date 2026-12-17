@@ -347,6 +347,11 @@ enum Snapshot {
                 w.panes.active.select(rows: [])
                 w.panes.active.toast.hide()
             }
+            // --start-keys 수: 시작 화면(--open ::start)에서 ↓를 그만큼 누른 모습 (키보드 테두리)
+            if let n = value("--start-keys").flatMap(Int.init) {
+                w.panes.active.focus()
+                for _ in 0...n { w.panes.active.startView.debugKey("down") }
+            }
             // --scroll-end: 목록을 끝까지 내린 모습 (고정한 줄이 위에 남는지)
             if args.contains("--scroll-end") { w.panes.active.debugScrollToEnd() }
             // --rename: 첫 줄의 이름 고치기 칸, --note 말: 알림
@@ -684,6 +689,7 @@ enum SelfTest {
             await externalOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
             await tabMenuChecks(w, check: check, wait: wait)
+            await startChecks(w, check: check, wait: wait)
             await emptyNoticeChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
@@ -2785,8 +2791,8 @@ extension SelfTest {
         check("탭 메뉴: 준비 (탭 넷, 지금 탭은 셋째)", n == 4 && p.current == 2 && p.tab.path == "/Library")
         let mid = p.tabMenu(1)
         let reopenLine = p.canReopenTab ? ["-", "닫은 탭 다시 열기"] : []
-        check("탭 메뉴: 닫기·다른 탭 모두 닫기·오른쪽 탭 닫기 | 경로 복사·이 공간에 고정",
-              titles(mid) == ["닫기", "다른 탭 모두 닫기", "오른쪽 탭 닫기"] + reopenLine + ["-", "경로 복사", "이 공간에 고정"])
+        check("탭 메뉴: 닫기·다른 탭 모두 닫기·오른쪽 탭 닫기·모두 닫기 | 경로 복사·이 공간에 고정",
+              titles(mid) == ["닫기", "다른 탭 모두 닫기", "오른쪽 탭 닫기", "모두 닫기"] + reopenLine + ["-", "경로 복사", "이 공간에 고정"])
         check("탭 메뉴: 닫기에 ⌘W", mid?.items.first?.keyEquivalent == "w" && mid?.items.first?.keyEquivalentModifierMask == .command)
         check("탭 메뉴: 마지막 탭에는 오른쪽 탭 닫기가 없음", !titles(p.tabMenu(3)).contains("오른쪽 탭 닫기"))
         check("탭 메뉴: 메뉴를 열어도 지금 탭은 그대로", p.current == 2)
@@ -2815,7 +2821,9 @@ extension SelfTest {
         await wait(0.2)
         check("탭 메뉴: 다른 탭 모두 닫기 (누른 탭만 남아 지금 탭)", p.tabs.map(\.path) == ["/Library"] && p.current == 0)
         let one = titles(p.tabMenu(0))
-        check("탭 메뉴: 탭이 하나면 닫는 줄이 없음", !one.contains("닫기") && !one.contains("다른 탭 모두 닫기") && one.first == "닫은 탭 다시 열기")
+        // 모두 닫기는 남는다: 시작 화면 탭 하나로 바꾼다 (Windows와 같다)
+        check("탭 메뉴: 탭이 하나면 닫는 줄은 모두 닫기만", !one.contains("닫기") && !one.contains("다른 탭 모두 닫기") && one.first == "모두 닫기"
+              && one.dropFirst().first == "-" && one.contains("닫은 탭 다시 열기"))
 
         // 이 공간에 고정: 고정만 하고, 이미 있으면 알린다 (임시 설정 폴더에만 쓴다)
         let pinnedBefore = w.store.isPinned("/Library")
@@ -2829,6 +2837,126 @@ extension SelfTest {
         // 처음처럼: 시작 폴더 탭 하나
         p.go(start)
         await wait(0.3)
+        p.toast.hide()
+    }
+
+    /// 새 탭 시작 화면 (Windows와 같다): ⌘T가 여는 곳, 고정한 폴더·최근 위치·위치 칸, 키·거르기·열기, 모두 닫기, 사이드바에서 채우기
+    static func startChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let p = w.panes.active
+        let orig = p.tab.path
+        let demo = makeDemoFolder("start")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let sv = p.startView
+        func titles(_ m: NSMenu?) -> [String] { m?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? [] }
+        func run(_ m: NSMenu?, _ title: String) {
+            guard let m, let i = m.items.firstIndex(where: { $0.title == title }) else { return }
+            m.performActionForItem(at: i)
+        }
+        func settle() async { for _ in 0..<30 where p.tab.loading { await wait(0.1) } }
+
+        check("시작 화면: 새 탭을 여는 곳의 기본은 시작 화면 (세션 newtab2, Windows와 같다)", w.store.newTabPlace == PaneTab.startPath)
+        let before = p.tabs.count
+        w.newTab(nil)
+        await wait(0.2)
+        check("시작 화면: ⌘T가 시작 화면 탭을 엶 (이름 '새 탭')", p.tabs.count == before + 1 && p.tab.isStart && p.tab.title == "새 탭"
+              && p.debugTabStrip.items[p.current].title == "새 탭")
+        check("시작 화면: 목록 대신 보이고 경로 조각·개수·보기 단추가 없음, 위로 갈 수 없음",
+              !sv.isHiddenOrHasHiddenAncestor && p.table.isHiddenOrHasHiddenAncestor && p.debugPathBar.crumbs.isEmpty && p.debugStatus.isEmpty && !p.canGoUp)
+        check("시작 화면: 키보드를 받음", p.view.window?.firstResponder === sv)
+        check("시작 화면: 찾기는 폴더로 보지 않음 (좁혀 찾기의 안내는 새 탭)", w.search.currentFolder?() == nil && w.search.onStart()
+              && SearchController.outsideText(nil, start: true).hasPrefix("새 탭은"))
+        let home = NSHomeDirectory()
+        check("시작 화면: Pinned 카드 (Global이 없으면 맥의 기본 폴더들)", sv.items.contains { $0.kind == .place && $0.path == home })
+        check("시작 화면: 위치 칸에 디스크와 남은 자리", sv.items.contains { $0.kind == .disk && $0.path == "/" && ($0.disk?.total ?? 0) > 0 })
+        check("시작 화면: 파일 작업은 쓸 수 없음 (새 폴더·붙여넣기)", !p.canChangeFiles && !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.newFolder(_:)), keyEquivalent: "")))
+        check("시작 화면: 감시할 폴더에 넣지 않음, 최근 위치에 적지 않음", !w.store.recent.contains(PaneTab.startPath))
+
+        // 최근 위치: 다녀간 폴더가 보이고, 메뉴로 뺄 수 있다
+        p.go(demo)
+        await settle()
+        p.goBack()
+        await wait(0.2)
+        check("시작 화면: 뒤로 가면 다시 시작 화면", p.tab.isStart)
+        let recentRow = sv.items.firstIndex { $0.kind == .recent && $0.path == demo }
+        check("시작 화면: 다녀간 폴더가 최근 위치 줄에 보임", recentRow != nil)
+        if let r = recentRow {
+            check("시작 화면: 최근 위치의 우클릭 메뉴 (열기·새 탭에서 열기 | 최근 위치에서 빼기)", titles(sv.menu(for: r)) == ["열기", "새 탭에서 열기", "-", "최근 위치에서 빼기"])
+            run(sv.menu(for: r), "최근 위치에서 빼기")
+            check("시작 화면: 최근 위치에서 빼면 기록과 화면에서 없어짐", !w.store.recent.contains(demo) && !sv.items.contains { $0.path == demo })
+        }
+        if let place = sv.items.firstIndex(where: { $0.kind == .place }) {
+            check("시작 화면: 고정한 폴더 카드의 메뉴에는 빼기가 없음", titles(sv.menu(for: place)) == ["열기", "새 탭에서 열기"])
+        }
+        w.store.setSide(.startRecent, false)
+        p.go(demo)
+        await settle()
+        p.goBack()
+        await wait(0.2)
+        check("시작 화면: 설정에서 최근 위치를 끄면 보이지 않고 적지 않음", !sv.items.contains { $0.kind == .recent } && !w.store.recent.contains(demo))
+        w.store.setSide(.startRecent, true)
+        p.refreshStart()
+
+        // 키: 처음 누른 ↓는 테두리만, 다음부터 옮긴다. Return으로 이 탭에서 연다
+        p.focus()
+        sv.debugKey("home")
+        check("시작 화면: 처음 누른 키는 테두리만 (자리는 그대로)", sv.debugState.cursor == 0 && sv.debugState.keys)
+        sv.debugKey("right")
+        check("시작 화면: →로 옆 카드", sv.debugState.cursor == 1)
+        sv.debugKey("end")
+        check("시작 화면: End로 마지막 (위치 칸)", sv.debugState.cursor == sv.items.count - 1 && sv.items.last?.kind == .disk)
+        sv.debugKey("home")
+        let first = sv.items.first?.path
+        let tabsNow = p.tabs.count
+        sv.debugKey("return")
+        await settle()
+        check("시작 화면: Return은 이 탭을 그 곳으로 채움 (탭이 늘지 않음, 뒤로 가면 시작 화면)", p.tab.path == first && p.tabs.count == tabsNow && p.tab.back.last == PaneTab.startPath)
+        p.goBack()
+        await wait(0.2)
+
+        // 거르기: 글자를 치면 이름에 그 글자가 든 곳만 남고 맞는 첫 것에 테두리. Return은 그것을 연다
+        w.filterHere(nil)
+        p.debugTypeFilter("응용")
+        check("시작 화면: 거르기는 이름으로 (응용 프로그램), 칩 안의 개수", !sv.items.isEmpty && sv.items.allSatisfy { $0.name.contains("응용") }
+              && sv.debugState.cursor == 0 && sv.debugState.keys && p.debugTabStrip.filterCount == "\(sv.items.count)개")
+        p.debugTypeFilter("없는 이름 ㅁㄴㅇ")
+        check("시작 화면: 맞는 곳이 없으면 안내", sv.items.isEmpty)
+        p.debugTypeFilter("응용")
+        _ = p.debugFilterKey(#selector(NSResponder.insertNewline(_:)))
+        await settle()
+        check("시작 화면: 거르기 칸의 Return으로 맞는 첫 곳을 엶", p.tab.path == "/Applications" && !p.tab.isStart)
+        p.goBack()
+        await wait(0.2)
+        check("시작 화면: 다른 곳에 갔다 오면 거른 글자는 풀림", p.tab.isStart && p.tab.filter.isEmpty && sv.items.count > 1)
+
+        // ⌘+누르기·⌘Return·메뉴의 새 탭에서 열기: 시작 화면은 남고 새 탭에서
+        let n = p.tabs.count
+        sv.open(0, newTab: true)
+        await settle()
+        check("시작 화면: 새 탭에서 열기 (시작 화면 탭은 남음)", p.tabs.count == n + 1 && p.tab.path == first && p.tabs[p.current - 1].isStart)
+        p.closeTab()
+        await wait(0.2)
+        sv.onOpen?(demo + "/없는 폴더", false)
+        check("시작 화면: 없어진 곳은 열지 않고 알림", p.tab.isStart && p.toast.text.contains("찾을 수 없어요"))
+
+        // 모두 닫기: 시작 화면 탭 하나만 남는다. 그 탭 하나면 모두 닫기가 없다. 닫은 탭은 다시 연다
+        p.newTab(path: "/Library")
+        await settle()
+        run(p.tabMenu(0), "모두 닫기")
+        await wait(0.2)
+        check("시작 화면: 탭 메뉴의 모두 닫기는 시작 화면 탭 하나를 남김", p.tabs.count == 1 && p.tab.isStart)
+        check("시작 화면: 시작 화면 탭 하나면 모두 닫기·경로 복사·고정이 없음", !titles(p.tabMenu(0)).contains("모두 닫기")
+              && !titles(p.tabMenu(0)).contains("경로 복사") && !titles(p.tabMenu(0)).contains("이 공간에 고정"))
+        check("시작 화면: 세션에 ::start로 적고 다시 열면 시작 화면 (Windows와 같은 말)", p.screen.tabs == [PaneTab.startPath]
+              && PanesController.usable([PaneTab.startPath, "/없는/폴더"], active: 0).paths == [PaneTab.startPath])
+
+        // 사이드바에서 고르면 빈 시작 화면 탭을 채운다 (새 탭에서 열기 설정이어도. Windows와 같다)
+        w.sidebar.debugClick(path: "/Applications")
+        await settle()
+        check("시작 화면: 사이드바에서 고르면 그 탭을 채움 (새 탭을 더 열지 않음)", p.tabs.count == 1 && p.tab.path == "/Applications")
+
+        // 처음처럼
+        p.go(orig)
+        await settle()
         p.toast.hide()
     }
 

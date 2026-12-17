@@ -2015,12 +2015,14 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
 }
 
 /// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
-/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common). 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위)
+/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent).
+/// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬)
 fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     match which {
         0 => Some(&mut look.side_new_tab),
         1 => Some(&mut look.reuse_tab),
         2 => Some(&mut look.side_common_first),
+        4 => Some(&mut look.start_recent),
         _ => None,
     }
 }
@@ -2240,6 +2242,222 @@ pub unsafe extern "C" fn sakadu_workspaces_recent(w: *const SakaduWorkspaces) ->
         }
     }
     b.finish()
+}
+
+/// 새 탭(⌘T·+)을 열 곳 (세션의 newtab2. Windows와 같은 값): "::start" 시작 화면, "::same" 지금 탭과 같은 폴더, 또는 폴더 경로.
+/// 세션 파일이 없으면 시작 화면. `sakadu_string_free`로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_new_tab(w: *const SakaduWorkspaces) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let base = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref());
+    give_string(base.map_or(session::NEW_TAB_START, |b| b.new_tab.as_str()))
+}
+
+// ── 새 탭 시작 화면 (sakadu::ui::start: Windows와 같은 자리 계산. 그리기는 앱이) ──
+
+/// 시작 화면에 놓을 곳 하나 (고정한 것·Global): 보이는 이름, 경로, 폴더인지
+#[repr(C)]
+pub struct SakaduPlace {
+    pub name: *const c_char,
+    pub path: *const c_char,
+    pub is_dir: bool,
+}
+
+/// 위치(디스크) 칸 하나: 이름과 남은·전체 바이트 (모르면 total 0: 막대 없이)
+#[repr(C)]
+pub struct SakaduStartDrive {
+    pub name: *const c_char,
+    pub free: u64,
+    pub total: u64,
+}
+
+/// 시작 화면의 항목 하나. kind 0 고정한 폴더(Pinned·Global), 1 최근 위치, 3 위치(drive번 디스크).
+/// name·path는 시작 화면을 풀 때까지 빌려준다 (위치는 path가 빈 글자)
+#[repr(C)]
+pub struct SakaduStartItem {
+    pub kind: u32,
+    pub drive: usize,
+    pub rect: SakaduRect,
+    pub name: *const c_char,
+    pub path: *const c_char,
+}
+
+/// 시작 화면의 글자 한 줄 (구역 이름, 안내)
+#[repr(C)]
+pub struct SakaduStartText {
+    pub text: *const c_char,
+    pub rect: SakaduRect,
+}
+
+/// 계산한 시작 화면 (sakadu_start_free로 푼다)
+pub struct SakaduStart {
+    items: Vec<(u32, usize, SakaduRect, CString, CString)>,
+    heads: Vec<(CString, SakaduRect)>,
+    notes: Vec<(CString, SakaduRect)>,
+    title: SakaduRect,
+    height: f32,
+}
+
+unsafe fn places(list: *const SakaduPlace, n: usize) -> Vec<favorites::Favorite> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: 부르는 쪽이 n개의 값을 넘긴다
+    let list = unsafe { std::slice::from_raw_parts(list, n) };
+    list.iter()
+        // SAFETY: 이름·경로는 null이거나 NUL로 끝나는 문자열
+        .filter_map(|p| unsafe { Some(favorites::Favorite { name: str_of(p.name)?.to_string(), path: str_of(p.path)?.to_string(), is_dir: p.is_dir }) })
+        .collect()
+}
+
+/// 시작 화면 자리 (ui::start::start_layout): area는 칸 안의 시작 화면 자리(위가 0), filter는 거르는 글자, scroll은 내린 만큼.
+/// pins: 이 Workspace에 고정한 것, favs: Global, recent: 최근 위치(최근 것이 앞. 보이지 않게 했으면 0개), drives: 위치(디스크).
+/// 칸 아래쪽 줄이 있는 짜임이다 (새 맥 앱)
+///
+/// # Safety
+/// 목록마다 그 개수만큼의 유효한 값, 글자는 null이거나 NUL로 끝나는 문자열
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sakadu_start_layout(
+    area: SakaduRect,
+    filter: *const c_char,
+    scroll: f32,
+    pins: *const SakaduPlace,
+    n_pins: usize,
+    favs: *const SakaduPlace,
+    n_favs: usize,
+    recent: *const *const c_char,
+    n_recent: usize,
+    drives: *const SakaduStartDrive,
+    n_drives: usize,
+) -> *mut SakaduStart {
+    use sakadu::ui::start::{StartData, StartDrive, StartItem, start_layout};
+    // SAFETY: 위와 같다
+    let (pins, favs, recent) = unsafe { (places(pins, n_pins), places(favs, n_favs), texts(recent, n_recent)) };
+    let favs = favorites::Favorites { items: favs, groups: Vec::new() };
+    let names: Vec<String> = if drives.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: 부르는 쪽이 n_drives개의 값을 넘긴다
+        unsafe { std::slice::from_raw_parts(drives, n_drives) }.iter().map(|d| unsafe { str_of(d.name) }.unwrap_or("").to_string()).collect()
+    };
+    let list: Vec<StartDrive> = if drives.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: 위와 같다
+        unsafe { std::slice::from_raw_parts(drives, n_drives) }.iter().zip(&names).map(|(d, name)| StartDrive { name, free: d.free, total: d.total }).collect()
+    };
+    // SAFETY: null이거나 NUL로 끝나는 문자열
+    let filter = unsafe { str_of(filter) }.unwrap_or("");
+    let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &list, drives_label: "위치", foot_row: true };
+    let v = start_layout(area.r(), filter, scroll, &d);
+    let items = v
+        .items
+        .into_iter()
+        .map(|(it, r)| match it {
+            StartItem::Fav { name, path } => (0, 0, r.into(), c_string(&name), c_string(&path)),
+            StartItem::Recent(path) => (1, 0, r.into(), c_string(sakadu::ui::start::recent_label(&path)), c_string(&path)),
+            StartItem::Computer => (2, 0, r.into(), c_string("이 Mac"), c_string("")),
+            StartItem::Drive(i) => (3, i, r.into(), c_string(names.get(i).map_or("", String::as_str)), c_string("")),
+        })
+        .collect();
+    let heads = v.heads.into_iter().map(|(s, r)| (c_string(s), r.into())).collect();
+    let notes = v.notes.into_iter().map(|(s, r)| (c_string(&s), r.into())).collect();
+    Box::into_raw(Box::new(SakaduStart { items, heads, notes, title: v.title.into(), height: v.height }))
+}
+
+/// 항목 수
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 시작 화면
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_start_count(s: *const SakaduStart) -> usize {
+    // SAFETY: 위와 같다
+    unsafe { s.as_ref() }.map_or(0, |s| s.items.len())
+}
+
+/// i번 항목 (없으면 false)
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 시작 화면, `out`은 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_start_item(s: *const SakaduStart, i: usize, out: *mut SakaduStartItem) -> bool {
+    // SAFETY: 위와 같다
+    let (Some(s), Some(out)) = (unsafe { s.as_ref() }, unsafe { out.as_mut() }) else { return false };
+    let Some((kind, drive, rect, name, path)) = s.items.get(i) else { return false };
+    *out = SakaduStartItem { kind: *kind, drive: *drive, rect: *rect, name: name.as_ptr(), path: path.as_ptr() };
+    true
+}
+
+/// 글자 줄: which 0 구역 이름, 1 안내. i번 (없으면 false)
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 시작 화면, `out`은 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_start_text(s: *const SakaduStart, which: u32, i: usize, out: *mut SakaduStartText) -> bool {
+    // SAFETY: 위와 같다
+    let (Some(s), Some(out)) = (unsafe { s.as_ref() }, unsafe { out.as_mut() }) else { return false };
+    let list = if which == 0 { &s.heads } else { &s.notes };
+    let Some((text, rect)) = list.get(i) else { return false };
+    *out = SakaduStartText { text: text.as_ptr(), rect: *rect };
+    true
+}
+
+/// 제목 자리 (높이 0이면 그리지 않는다: 칸이 낮다)와 스크롤과 상관없는 내용 전체 높이
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 시작 화면, `title`은 null이거나 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_start_frame(s: *const SakaduStart, title: *mut SakaduRect) -> f32 {
+    // SAFETY: 위와 같다
+    let Some(s) = (unsafe { s.as_ref() }) else { return 0.0 };
+    // SAFETY: null이거나 쓸 수 있는 곳
+    if let Some(t) = unsafe { title.as_mut() } {
+        *t = s.title;
+    }
+    s.height
+}
+
+/// # Safety
+/// `s`는 null이거나 sakadu_start_layout이 돌려준 것 (한 번만)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_start_free(s: *mut SakaduStart) {
+    if !s.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(s) });
+    }
+}
+
+/// 화살표 방향의 다음 항목 (ui::start::neighbor): nav 0 ← 1 → 2 ↑ 3 ↓ 4 Home 5 End. rects는 항목 자리 n개
+///
+/// # Safety
+/// `rects`는 null이거나 n개의 값
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_start_neighbor(rects: *const SakaduRect, n: usize, from: usize, nav: u32) -> usize {
+    use sakadu::ui::start::Nav;
+    if rects.is_null() || n == 0 {
+        return 0;
+    }
+    // SAFETY: 부르는 쪽이 n개의 값을 넘긴다
+    let rs: Vec<sakadu::draw::R> = unsafe { std::slice::from_raw_parts(rects, n) }.iter().map(|r| r.r()).collect();
+    let nav = match nav {
+        0 => Nav::Left,
+        1 => Nav::Right,
+        2 => Nav::Up,
+        3 => Nav::Down,
+        4 => Nav::Home,
+        _ => Nav::End,
+    };
+    sakadu::ui::start::neighbor(&rs, from, nav)
+}
+
+/// 디스크를 쓴 비율 0~1 (ui::start::drive_used): 전체를 모르면 -1. 90%를 넘으면 막대를 빨갛게 그린다 (paint_gauge)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_drive_used(free: u64, total: u64) -> f32 {
+    sakadu::ui::start::drive_used(free, total).unwrap_or(-1.0)
 }
 
 /// 작업 공간 파일과 세션 파일에 저장한다 (workspaces::save_with_session). 못 했으면 false이고 `error`에 까닭 (sakadu_string_free로 푼다)
@@ -3908,6 +4126,57 @@ mod tests {
         assert!(path("/usr") && path(" ~/문서") && path("smb://nas/share") && !path("문서") && !path(""));
         // SAFETY: null은 맞지 않는 것으로 친다
         assert!(unsafe { sakadu_cmd_score(ptr::null(), ptr::null()) } == -1 && !unsafe { sakadu_cmd_looks_like_path(ptr::null()) });
+    }
+
+    /// 시작 화면: 공용 자리 계산 그대로 (고정한 폴더 카드, 최근 위치, 위치 칸), 글자 줄, 화살표 이웃, 디스크 막대
+    #[test]
+    fn start_screen_comes_from_the_shared_layout() {
+        let (work, work_p) = (c"업무", c"/w/업무");
+        let (photo, photo_p) = (c"사진", c"/w/사진");
+        let (down, home) = (c"/w/다운로드", c"홈");
+        let pins = [SakaduPlace { name: work.as_ptr(), path: work_p.as_ptr(), is_dir: true }];
+        let favs = [SakaduPlace { name: photo.as_ptr(), path: photo_p.as_ptr(), is_dir: true }];
+        let recent = [work_p.as_ptr(), down.as_ptr()];
+        let drives = [SakaduStartDrive { name: home.as_ptr(), free: 1, total: 4 }];
+        let area = SakaduRect { l: 0.0, t: 0.0, r: 700.0, b: 600.0 };
+        // SAFETY: 모두 위에 둔 값들이다
+        unsafe {
+            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1);
+            let n = sakadu_start_count(s);
+            let mut items = Vec::new();
+            for i in 0..n {
+                let mut it = std::mem::zeroed::<SakaduStartItem>();
+                assert!(sakadu_start_item(s, i, &mut it));
+                items.push((it.kind, CStr::from_ptr(it.name).to_str().unwrap().to_string(), CStr::from_ptr(it.path).to_str().unwrap().to_string(), it.rect));
+            }
+            let kinds: Vec<(u32, &str, &str)> = items.iter().map(|(k, n, p, _)| (*k, n.as_str(), p.as_str())).collect();
+            // 고정한 폴더는 최근 위치에 또 보이지 않는다
+            assert_eq!(kinds, [(0, "업무", "/w/업무"), (0, "사진", "/w/사진"), (1, "다운로드", "/w/다운로드"), (3, "홈", "")]);
+            let mut t = std::mem::zeroed::<SakaduStartText>();
+            let heads: Vec<String> = (0..).map_while(|i| sakadu_start_text(s, 0, i, &mut t).then(|| CStr::from_ptr(t.text).to_str().unwrap().to_string())).collect();
+            assert_eq!(heads, ["Pinned", "최근 위치", "위치"]);
+            let mut title = SakaduRect::default();
+            let h = sakadu_start_frame(s, &mut title);
+            assert!(h > 0.0 && title.b > title.t);
+            // 화살표: 첫 카드에서 →는 옆 카드, ↓는 아래 줄, End는 마지막
+            let rects: Vec<SakaduRect> = items.iter().map(|it| it.3).collect();
+            assert_eq!(sakadu_start_neighbor(rects.as_ptr(), n, 0, 1), 1);
+            assert_eq!(sakadu_start_neighbor(rects.as_ptr(), n, 0, 3), 2);
+            assert_eq!(sakadu_start_neighbor(rects.as_ptr(), n, 0, 5), n - 1);
+            sakadu_start_free(s);
+            // 거르기와 안내 (아래쪽 줄이 있는 짜임의 말)
+            let f = c"없는 이름";
+            let s = sakadu_start_layout(area, f.as_ptr(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1);
+            assert_eq!(sakadu_start_count(s), 0);
+            assert!(sakadu_start_text(s, 1, 0, &mut t));
+            sakadu_start_free(s);
+            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0);
+            assert!(sakadu_start_text(s, 1, 0, &mut t));
+            assert_eq!(CStr::from_ptr(t.text).to_str().unwrap(), "끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요");
+            sakadu_start_free(s);
+        }
+        assert_eq!(sakadu_drive_used(1, 4), 0.75);
+        assert_eq!(sakadu_drive_used(0, 0), -1.0);
     }
 
     #[test]
