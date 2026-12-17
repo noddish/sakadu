@@ -121,6 +121,12 @@ const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 /// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
 const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
 const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
+/// 많이 골랐을 때의 가벼운 메뉴(#190) 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기
+const ID_MANY_CUT: u32 = shell::MENU_CUSTOM + 0x40;
+const ID_MANY_COPY: u32 = shell::MENU_CUSTOM + 0x41;
+const ID_MANY_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
+const ID_MANY_PROPERTIES: u32 = shell::MENU_CUSTOM + 0x43;
+const ID_MANY_SHELL: u32 = shell::MENU_CUSTOM + 0x44;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -1039,7 +1045,8 @@ fn make_edit_font(dpi: f32, family: &str) -> HFONT {
 
 impl App {
     pub fn new(hwnd: HWND, sess: Option<session::Session>) -> windows::core::Result<App> {
-        let look = sess.as_ref().map(|s| s.look.clone()).unwrap_or_default();
+        // 설정 파일이 없으면(새로 설치) #186의 기본값으로 연다
+        let look = session::look_or_first_run(sess.as_ref());
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * look.zoom as f32 / 100.0;
         let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
@@ -1172,7 +1179,7 @@ impl App {
             card: preview_card::Card::new(),
             gif: None,
             press_on_card: false,
-            auto_card: sess.as_ref().is_some_and(|s| s.auto_card),
+            auto_card: session::auto_card_or_first_run(sess.as_ref()),
             preview_host,
             tray: None,
             stale: [false; 4],

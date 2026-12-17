@@ -294,8 +294,7 @@ impl App {
             return;
         }
         // 커서만 남은 항목으로 대신하지 않는다 (지우기와 같다): 방금 풀어 둔 항목이 숨지 않게.
-        // 고른 폴더 안의 것을 빼지(outermost) 않는다: 폴더와 그 안의 것을 함께 숨겨도 탈이 없고,
-        // 그 계산은 고른 수의 제곱만큼 걸려 5,000개에 50초가 넘었다 (#191에서 잰 것)
+        // 고른 폴더 안의 것을 빼지(outermost) 않는다: 폴더와 그 안의 것을 함께 숨겨도 탈이 없다
         let paths = self.panes[p].tab().marked_paths();
         if paths.is_empty() {
             return self.flash(p, "숨길 항목을 먼저 고르세요");
