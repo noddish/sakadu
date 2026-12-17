@@ -158,6 +158,8 @@ pub struct Gfx {
     tabular: Option<IDWriteTypography>,
     /// 파일 이름 줄임 결과. 글꼴·배율·글자 그리기 방식이 바뀌면 비운다
     names: RefCell<sakadu::typo::NameCache>,
+    /// 그래픽 장치 대신 CPU로 그린다 (작고 잠깐 뜨는 창: 장치 렌더 타깃은 만드는 데만 시간이 더 든다)
+    pub software: bool,
     /// 사카두 아이콘(sakadu::icons)의 도형: 번호 → (칠하는 방법, 판 좌표의 도형). 팩토리 자원이라 렌더 타깃을 다시 만들어도 쓴다
     vectors: RefCell<HashMap<u16, Vec<(sakadu::icons::Paint, ID2D1PathGeometry)>>>,
     /// 앱 로고의 도형 (판 좌표, 처음 그릴 때 만든다). 팩토리 자원
@@ -296,6 +298,7 @@ impl Gfx {
                 layer: RefCell::new(None),
                 tabular,
                 names: RefCell::new(sakadu::typo::NameCache::default()),
+                software: false,
                 vectors: RefCell::new(HashMap::new()),
                 logo: RefCell::new(None),
                 round,
@@ -452,7 +455,7 @@ impl Gfx {
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
                 let props = D2D1_RENDER_TARGET_PROPERTIES {
-                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    r#type: if self.software { D2D1_RENDER_TARGET_TYPE_SOFTWARE } else { D2D1_RENDER_TARGET_TYPE_DEFAULT },
                     pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_UNKNOWN, alphaMode: D2D1_ALPHA_MODE_UNKNOWN },
                     dpiX: self.dpi,
                     dpiY: self.dpi,

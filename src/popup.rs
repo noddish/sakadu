@@ -646,6 +646,9 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
         })
         .collect();
     let mut gfx = Gfx::new(dpi, HIMAGELIST::default(), &style.font).ok()?;
+    // 메뉴는 작고 잠깐 뜬다: 그래픽 장치 렌더 타깃보다 CPU로 그리는 쪽이 첫 그림이 빠르다
+    // (측정 2026-12-17: 첫 그림 14ms -> 8~10ms, 메뉴 창을 띄우기까지 24ms -> 17ms)
+    gfx.software = true;
     gfx.set_text_look(TextLook::from_key(&style.text));
     let scale = dpi / 96.0;
     let anchor = match place {
