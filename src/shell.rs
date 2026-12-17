@@ -1666,20 +1666,21 @@ mod tests {
     }
 
     /// 압축 파일 안의 항목도 같은 결과다 (빠른 길이든 예전 길이든): 데이터 객체가 압축 파일 안의 경로를 담고, 메뉴가 만들어진다.
-    /// 시험 압축 파일은 Windows에 든 tar로 만들고, 꺼내거나 고치지 않는다 (셸 창이 뜰 수 있다)
+    /// 시험 압축 파일은 Windows에 든 tar로 만들고, 꺼내거나 고치지 않는다 (셸 창이 뜰 수 있다).
+    /// 이름은 영문이다: 영문 Windows(CI)의 tar는 인자로 받은 한글 이름을 ??로 바꿔 열지 못한다 (한글 경로는 위 시험이 본다)
     #[test]
     fn ui_object_inside_an_archive() {
         let _com = ComInit::sta();
         let d = std::env::current_dir().unwrap().join("target").join(format!("ui-object-zip-{}", std::process::id()));
-        let src = d.join("원본");
-        std::fs::create_dir_all(src.join("폴더")).unwrap();
-        std::fs::write(src.join("메모.txt"), "제주").unwrap();
-        std::fs::write(src.join("폴더").join("안.txt"), "안쪽").unwrap();
-        let zip = d.join("묶음.zip");
-        let made = std::process::Command::new("tar").args(["-a", "-cf"]).arg(&zip).args(["메모.txt", "폴더"]).current_dir(&src).status().unwrap();
+        let src = d.join("src");
+        std::fs::create_dir_all(src.join("folder")).unwrap();
+        std::fs::write(src.join("memo.txt"), "memo").unwrap();
+        std::fs::write(src.join("folder").join("in.txt"), "inside").unwrap();
+        let zip = d.join("bundle.zip");
+        let made = std::process::Command::new("tar").args(["-a", "-cf"]).arg(&zip).args(["memo.txt", "folder"]).current_dir(&src).status().unwrap();
         assert!(made.success());
         let z = zip.to_string_lossy().into_owned();
-        let inner = vec![format!("{z}\\메모.txt"), format!("{z}\\폴더")];
+        let inner = vec![format!("{z}\\memo.txt"), format!("{z}\\folder")];
         let obj: IDataObject = ui_object(HWND::default(), &inner).unwrap();
         let got = dropped_paths(&obj).unwrap();
         assert!(got.len() == 2 && got.iter().zip(&inner).all(|(a, b)| util::eq_path(a, b)), "{got:?}");
