@@ -171,9 +171,7 @@ final class PreviewPaneView: NSView {
     func pinnedItem() -> FileItem? {
         guard let mark = pinMark else { return nil }
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: mark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
-              !Self.inTrash(url.path), let i = Self.item(at: url.path)
-        else {
+        guard let url = Self.resolve(mark, stale: &stale), let i = Self.item(at: url.path) else {
             pinMark = nil
             return nil
         }
@@ -181,8 +179,20 @@ final class PreviewPaneView: NSView {
         return i
     }
 
-    /// 고정해 둔 파일의 경로 (세션·작업 공간에 저장한다)
-    var pinPath: String? { pinned ? item?.path : nil }
+    /// 고정해 둔 파일의 경로 (세션·작업 공간에 저장한다). 책갈피로 지금 자리를 다시 찾는다: 보이는 동안 Finder에서
+    /// 이름을 바꿨어도(그 폴더를 감시하지 않으면 창이 모른다) 새 이름을 적는다. 찾지 못하면 마지막으로 보인 경로
+    var pinPath: String? {
+        guard let mark = pinMark else { return nil }
+        var stale = false
+        return Self.resolve(mark, stale: &stale)?.path ?? item?.path
+    }
+
+    /// 책갈피가 가리키는 지금 자리 (휴지통 안이면 nil: 지운 것으로 친다)
+    private static func resolve(_ mark: Data, stale: inout Bool) -> URL? {
+        guard let url = try? URL(resolvingBookmarkData: mark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+              !inTrash(url.path) else { return nil }
+        return url
+    }
 
     /// 휴지통 안인지 (맥의 휴지통, 시험의 가짜 휴지통)
     static func inTrash(_ path: String) -> Bool {

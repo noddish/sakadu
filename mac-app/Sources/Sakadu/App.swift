@@ -4115,6 +4115,7 @@ extension SelfTest {
         await wait(0.2)
         check("미리 보기 창: 고정하면 다른 것을 골라도 그 파일", pane.debugName == "가.txt")
         try? fm.moveItem(atPath: demo + "/가.txt", toPath: demo + "/다.txt")
+        check("미리 보기 창: 창이 다시 맞추기 전에 저장해도 고정은 새 이름 (책갈피로 찾는다)", w.panes.screen.preview?.pin == demo + "/다.txt")
         w.panes.updateCard()
         check("미리 보기 창: 고정한 파일의 이름이 바뀌면 따라감", pane.pinned && pane.debugName.precomposedStringWithCanonicalMapping == "다.txt")
         try? fm.removeItem(atPath: demo + "/다.txt")
