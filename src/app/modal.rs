@@ -282,6 +282,8 @@ pub(super) struct MenuState {
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
     top: Option<bool>,
+    /// 고른 항목을 숨기거나 풀 수 있으면: 지금 모두 숨김인지 (App::hide_state, #191. 목록의 속성으로만 정한다)
+    hidden: Option<bool>,
     /// '공유 공간' 하위 메뉴의 줄 (#145). 비었으면 하위 메뉴를 두지 않는다
     spaces: Vec<SpaceLine>,
     /// 고른 것에 공유 파일이 있다: 메뉴의 '삭제'도 사카두가 묻고 지운다 (#145)
@@ -297,6 +299,7 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
         MenuState {
             sort: a.panes.get(pane).map(|p| p.sort),
             top: a.top_state(pane, paths),
+            hidden: a.hide_state(pane, paths),
             spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
             shared: paths.iter().any(|p| a.in_shared_folder(p)),
             link_folder: zones::link_folder_of(paths, here.as_deref(), |d| a.spaces.of_folder(d).is_some()),
@@ -403,6 +406,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
         Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
         None => {}
     }
+    match state.hidden {
+        Some(true) => custom.push(Custom::Item(ID_HIDE_OFF, "숨김 풀기(&I)")),
+        Some(false) => custom.push(Custom::Item(ID_HIDE_ON, "숨기기(&I)")),
+        None => {}
+    }
     if !state.spaces.is_empty() {
         let lines = state
             .spaces
@@ -502,6 +510,10 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     }
     if picked.id == ID_TOP_ON || picked.id == ID_TOP_OFF {
         with_app(|a| a.pin_top(pane, &paths, picked.id == ID_TOP_ON));
+        return;
+    }
+    if picked.id == ID_HIDE_ON || picked.id == ID_HIDE_OFF {
+        with_app(|a| a.set_hidden(pane, paths, picked.id == ID_HIDE_ON));
         return;
     }
     // '정렬 기준'·'분류 방법'의 줄: 그 칸의 정렬을 바꾼다 (열 머리글을 누른 것과 같은 길)
