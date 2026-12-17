@@ -220,11 +220,16 @@ fn hangul_fallback(dwrite: &IDWriteFactory) -> Option<IDWriteFontFallback> {
     sakadu::typo::dwrite::hangul_fallback(dwrite, HANGUL_FAMILY, scale).inspect_err(|e| crate::diag::log(|| format!("font: hangul fallback failed: {e}"))).ok()
 }
 
-/// 설정에서 고른 글꼴이 있으면 그것, 없으면 Windows 11 글꼴(없으면 Windows 10 글꼴)
+/// 기본 글꼴: 맑은 고딕 하나로 한글·영문·숫자를 그린다 (사용자 결정 2026-12-17. 예전 기본은 Segoe UI + 한글만 맑은 고딕)
+const DEFAULT_FAMILY: &str = "Malgun Gothic";
+
+/// 설정에서 고른 글꼴이 있으면 그것, 없으면 맑은 고딕. 맑은 고딕도 없으면 Windows 11 글꼴(없으면 Windows 10 글꼴)
 fn ui_family(dw: &IDWriteFactory, chosen: &str) -> HSTRING {
-    let name = HSTRING::from(chosen);
-    if !chosen.is_empty() && family_exists(dw, PCWSTR(name.as_ptr())) {
-        return name;
+    for name in [chosen, DEFAULT_FAMILY] {
+        let name = HSTRING::from(name);
+        if !name.is_empty() && family_exists(dw, PCWSTR(name.as_ptr())) {
+            return name;
+        }
     }
     if family_exists(dw, w!("Segoe UI Variable Text")) { HSTRING::from("Segoe UI Variable Text") } else { HSTRING::from("Segoe UI") }
 }

@@ -373,7 +373,7 @@ impl App {
                 let accent = ACCENTS.iter().position(|a| a.0 == self.look.accent).unwrap_or(1);
                 let colors = ACCENTS.iter().map(|a| crate::theme::accent_color(a.0, self.theme.dark).unwrap_or(self.theme.accent)).collect();
                 let zoom = ZOOMS.iter().position(|z| *z == self.look.zoom).unwrap_or(1);
-                let font = if self.look.font.is_empty() { "기본 (Segoe UI)".to_string() } else { self.look.font.clone() };
+                let font = if self.look.font.is_empty() { "기본 (맑은 고딕)".to_string() } else { self.look.font.clone() };
                 let dates = opt_index(&DATE_STYLES, &self.look.dates, 0);
                 let ws_view = opt_index(&WS_VIEWS, &self.ws_view(), 0);
                 let rail = opt_index(&RAIL_SIDES, &self.rail_side(), 0);
@@ -1462,11 +1462,12 @@ fn new_tab_menu(hwnd: HWND, pt: POINT) {
 
 /// 자주 쓰는 한글 글꼴 중 설치된 것 + 설치된 글꼴 전체 하위 메뉴
 fn font_menu(hwnd: HWND, pt: POINT) {
-    const COMMON: [&str; 9] = ["맑은 고딕", "Pretendard", "Pretendard Variable", "SUIT", "Noto Sans KR", "나눔고딕", "나눔스퀘어", "Spoqa Han Sans Neo", "IBM Plex Sans KR"];
+    // 맑은 고딕은 기본 줄이 맡는다
+    const COMMON: [&str; 8] = ["Pretendard", "Pretendard Variable", "SUIT", "Noto Sans KR", "나눔고딕", "나눔스퀘어", "Spoqa Han Sans Neo", "IBM Plex Sans KR"];
     let Some((current, all)) = with_app(|a| (a.look.font.clone(), a.gfx.installed_fonts())) else { return };
     let common: Vec<&str> = COMMON.iter().copied().filter(|f| all.iter().any(|a| a == f)).collect();
     use crate::popup::Entry;
-    let mut entries = vec![Entry::check(1, "기본 (Segoe UI)", current.is_empty())];
+    let mut entries = vec![Entry::check(1, "기본 (맑은 고딕)", current.is_empty())];
     entries.extend(common.iter().enumerate().map(|(i, f)| Entry::check(100 + i as u32, f, current == *f)));
     // 설치된 글꼴 전체는 하위 메뉴 (길면 화면 높이에 맞춰 스크롤한다)
     entries.push(Entry::Sep);

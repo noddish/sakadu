@@ -1007,12 +1007,14 @@ unsafe fn create_edit(parent: HWND, id: i32) -> HWND {
     }
 }
 
-/// 입력 상자 글꼴. family가 비어 있으면 Segoe UI
+/// 입력 상자 글꼴. family가 비어 있으면 맑은 고딕
 fn make_edit_font(dpi: f32, family: &str) -> HFONT {
-    let face = HSTRING::from(if family.is_empty() { "Segoe UI" } else { family });
+    // 기본은 화면과 같은 맑은 고딕 (gfx::ui_family)
+    let face = HSTRING::from(if family.is_empty() { "Malgun Gothic" } else { family });
     unsafe {
         CreateFontW(
-            -((13.0 * dpi / 96.0).round() as i32),
+            // 목록의 파일 이름(Name)과 같은 크기
+            -((14.0 * dpi / 96.0).round() as i32),
             0,
             0,
             0,
