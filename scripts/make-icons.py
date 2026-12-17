@@ -1,18 +1,10 @@
-"""앱 로고 도형(src/icons.rs의 LOGO_*)으로 아이콘 파일(assets/*.ico: 앱 아이콘, 알림 영역 아이콘)을 만든다.
+"""앱 왼쪽 위와 같은 SVG 경로(src/icons.rs의 LOGO_PATH)로 Windows 아이콘을 만든다.
 
-    py scripts/make-icons.py                   (저장소 맨 위에서. Pillow·numpy·scipy가 있어야 한다)
-    py scripts/make-icons.py --preview 폴더     (assets는 그대로 두고, 지금 든 아이콘과 새로 그린 것을 늘어놓은 그림만 만든다)
+    py scripts/make-icons.py                  (저장소 맨 위에서. Pillow와 numpy가 있어야 한다)
+    py scripts/make-icons.py --preview 폴더    (assets는 건드리지 않고 바꾸기 전과 뒤를 비교한다)
 
-로고는 앱 안의 왼쪽 위 로고와 같은 도형이다 (docs/design-rules.md 5.3): 채운 폴더(LOGO_FOLDER)에서
-번개 틈의 가운데 길(LOGO_GAP)을 폭 LOGO_GAP_W로 넓힌 띠(뾰족한 이음, 잘린 끝: gfx.rs app_icon의 Widen과 같다)를 뺀다.
-경로 글은 src/icons.rs에서 바로 읽는다: 로고를 고치면 이 스크립트를 다시 돌리면 된다.
-
-.ico는 크기마다 따로 그려서 담는다 (큰 그림을 줄이면 흐려진다). 크기마다
-  - 폴더가 틀을 거의 채우게 놓는다 (사방 여백 INSET. 앱 아이콘은 그 여백에 흰 테두리를 두른다)
-  - 폴더의 가로·세로 변과 틈의 가로 마디를 화소 경계에 맞춘다 (번지지 않게)
-  - 틈은 GAP_MIN_PX 화소보다 좁아지지 않게 한다 (작은 크기에서 뭉개지지 않게)
-앱 아이콘은 검은 로고에 흰 테두리를 두르고 틈도 흰색이다 (어두운 작업 표시줄에서도 보이게).
-알림 영역 아이콘은 검정·흰색 한 색이고 틈은 비어 있다 (src/tray.rs가 작업 표시줄 밝기로 고른다).
+두 윤곽만 한 색으로 채워 번개와 바깥을 투명하게 둔다. 각 크기의 화소 경계에 맞춰
+직접 그린다. 작은 네 크기는 따로 다듬은 경로로 그리고 그 결과를 PNG와 ICO에 같이 쓴다.
 """
 import argparse
 import math
@@ -22,24 +14,43 @@ import sys
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy import ndimage as ndi
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ICONS_RS = os.path.join(ROOT, "src", "icons.rs")
 ASSETS = os.path.join(ROOT, "assets")
-ICON_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
-TRAY_SIZES = [16, 20, 24, 32, 40, 48]
-# 사방 여백 (아이콘 크기에 대한 비율, 적어도 1화소). 앱 아이콘은 이 여백이 흰 테두리다
+
+
+# Windows 기본 크기마다 100, 125, 150, 175, 200%의 실제 화소 수. 256은 ICO의 최대 크기.
+def scaled_sizes(*bases):
+    return sorted({size * step // 4 for size in bases for step in range(4, 9)})
+
+
+ICON_SIZES = scaled_sizes(16, 24, 32, 48, 64, 128)
+TRAY_SIZES = scaled_sizes(16, 24, 32)
 INSET = 0.03
-# 틈의 가장 좁은 폭 (화소). LOGO_GAP_W가 이보다 좁게 그려지는 크기에서만 넓힌다
-GAP_MIN_PX = 2.0
-# 폴더의 가로 변(탭 위, 몸통 위, 바닥) 사이의 가장 좁은 거리 (화소)
-STEP_MIN_PX = 2
-# 원호 하나(90도)를 몇 마디로 펼지
 ARC_STEPS = 32
-# 뾰족한 이음의 한도 (Direct2D 기본값: 이음 길이 ÷ 선 폭의 절반)
-MITER_LIMIT = 10.0
 FONT = r"C:\Windows\Fonts\malgun.ttf"
+
+# 작은 판은 탭과 번개의 가로 마디를 적어도 두 줄에 걸쳐 놓는다. 직선은 화소 경계에,
+# 굽은 모서리와 번개의 꼭짓점은 각 크기의 대각선 기울기와 남는 면적에 맞춰 잡았다.
+SMALL_PATHS = {
+    16: (
+        "M1 4A2 2 0 0 1 3 2H6L8 4H10L5 9H8L3 14A2 2 0 0 1 1 12Z "
+        "M13 4A2 2 0 0 1 15 6V12A2 2 0 0 1 13 14H6L13 7H10Z"
+    ),
+    20: (
+        "M1 5.25A2.25 2.25 0 0 1 3.25 3H7L9 5H12L6.5 11H9.5L4 17H3.25A2.25 2.25 0 0 1 1 14.75Z "
+        "M15 5H16.75A2.25 2.25 0 0 1 19 7.25V14.75A2.25 2.25 0 0 1 16.75 17H7L14.25 9H11.25Z"
+    ),
+    24: (
+        "M1 5.75A2.75 2.75 0 0 1 3.75 3H9L11 5H15L8 13H11.5L4.5 21H3.75A2.75 2.75 0 0 1 1 18.25Z "
+        "M18 5H20.25A2.75 2.75 0 0 1 23 7.75V18.25A2.75 2.75 0 0 1 20.25 21H7.5L16.25 11H12.75Z"
+    ),
+    32: (
+        "M1 7.75A3.75 3.75 0 0 1 4.75 4H11.5L14.5 7H19.5L10 18H14.5L6 28H4.75A3.75 3.75 0 0 1 1 24.25Z "
+        "M23.5 7H27.25A3.75 3.75 0 0 1 31 10.75V24.25A3.75 3.75 0 0 1 27.25 28H10L21 15H16.5Z"
+    ),
+}
 
 
 def rnd(v):
@@ -48,7 +59,7 @@ def rnd(v):
 
 
 def read_logo():
-    """src/icons.rs의 LOGO_VIEW, LOGO_FOLDER, LOGO_GAP, LOGO_GAP_W"""
+    """판 크기와 두 조각으로 된 SVG 경로"""
     with open(ICONS_RS, encoding="utf-8") as f:
         text = f.read()
 
@@ -59,12 +70,16 @@ def read_logo():
         return m.group(1)
 
     num, string = r"f32 = ([0-9.]+)", r'&str = "([^"]*)"'
-    return {
-        "view": float(const("LOGO_VIEW", num)),
-        "folder": const("LOGO_FOLDER", string),
-        "gap": const("LOGO_GAP", string),
-        "gap_w": float(const("LOGO_GAP_W", num)),
-    }
+    return float(const("LOGO_VIEW", num)), const("LOGO_PATH", string)
+
+
+def svg(view, path, color):
+    """글꼴, 선, 마스크가 없는 단색 SVG"""
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{view:g}" height="{view:g}" viewBox="0 0 {view:g} {view:g}">\n'
+        f'  <path fill="{color}" d="{path}"/>\n'
+        '</svg>\n'
+    )
 
 
 TOKEN = re.compile(r"[MmLlHhVvAaZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
@@ -172,99 +187,33 @@ def arc(p1, p2, rx, ry, rot, large, sweep):
     return out
 
 
-def widen(pts, w):
-    """열린 꺾은선을 폭 w로 넓힌 띠의 윤곽 (뾰족한 이음, 잘린 끝: Direct2D의 기본 선)"""
-    p = [np.array(q, float) for q in pts]
-    dirs = [(b - a) / np.hypot(*(b - a)) for a, b in zip(p, p[1:])]
-    norms = [np.array([-d[1], d[0]]) for d in dirs]
-    h = w / 2
-
-    def side(sign):
-        out = [p[0] + sign * h * norms[0]]
-        for i in range(1, len(p) - 1):
-            a, b = dirs[i - 1], dirs[i]
-            pa, pb = p[i] + sign * h * norms[i - 1], p[i] + sign * h * norms[i]
-            cross = a[0] * b[1] - a[1] * b[0]
-            if abs(cross) < 1e-9:
-                out.append(pa)
-                continue
-            t = ((pb - pa)[0] * b[1] - (pb - pa)[1] * b[0]) / cross
-            tip = pa + t * a
-            if np.hypot(*(tip - p[i])) / h > MITER_LIMIT:
-                sys.exit("틈이 너무 뾰족하게 꺾인다: 깎은 이음은 그리지 않는다")
-            out.append(tip)
-        out.append(p[-1] + sign * h * norms[-1])
-        return out
-
-    return [tuple(q) for q in side(1) + side(-1)[::-1]]
+def outlines(path):
+    paths, lines = parse_path(path)
+    if len(paths) != 2 or not all(closed for _, closed in paths):
+        sys.exit("로고는 번개 틈으로 나뉜 두 개의 닫힌 도형이어야 한다")
+    return [np.array(pts) for pts, _ in paths], lines
 
 
-def logo_shape(logo):
-    """경로 글 → 폴더(다각형들, 둘레, 곧은 변)와 틈(꺾은선)"""
-    folder_paths, folder_lines = parse_path(logo["folder"])
-    gap_paths, gap_lines = parse_path(logo["gap"])
-    if not all(closed for _, closed in folder_paths):
-        sys.exit("LOGO_FOLDER가 닫혀 있지 않다")
-    if len(gap_paths) != 1 or gap_paths[0][1] or gap_lines != list(zip(gap_paths[0][0], gap_paths[0][0][1:])):
-        sys.exit("LOGO_GAP은 꺾은선 하나여야 한다")
-    folder = [pts for pts, _ in folder_paths]
-    allpts = np.array([q for pts in folder for q in pts])
-    return {
-        "folder": folder,
-        "bounds": (*allpts.min(0), *allpts.max(0)),
-        # 화소 경계에 맞출 폴더의 세로 변(x)과 가로 변(y)
-        "xs": sorted({a[0] for a, b in folder_lines if a[0] == b[0]}),
-        "ys": sorted({a[1] for a, b in folder_lines if a[1] == b[1]}),
-        "gap": gap_paths[0][0],
-        # 틈의 가로 마디 (y)
-        "gap_ys": sorted({a[1] for a, b in gap_lines if a[1] == b[1]}),
-    }
-
-
-def snap_map(pairs, slope):
-    """판 좌표 → 화소 좌표. pairs(판 좌표, 맞출 화소 좌표) 사이는 곧게 잇고, 밖은 slope로 늘인다"""
-    pairs = sorted(dict(pairs).items())
-    src = np.array([s for s, _ in pairs])
-    dst = np.maximum.accumulate(np.array([t for _, t in pairs], float))
-
-    def f(v):
-        v = np.asarray(v, float)
-        out = np.interp(v, src, dst)
-        out = np.where(v < src[0], dst[0] + (v - src[0]) * slope, out)
-        return np.where(v > src[-1], dst[-1] + (v - src[-1]) * slope, out)
-
-    return f
-
-
-def place(shape, logo, px, gap_min):
-    """px 크기에 놓은 폴더 다각형들과 틈 띠(화소 좌표), 사방 여백(화소)"""
-    x0, y0, x1, y1 = shape["bounds"]
+def place(shape, px):
+    """작은 크기는 전용 윤곽을, 나머지는 판에 맞춘 공통 도형을 쓴다."""
+    if px in SMALL_PATHS:
+        return outlines(SMALL_PATHS[px])[0]
+    polys, lines = shape
+    points = np.vstack(polys)
+    x0, y0 = points.min(0)
+    x1, y1 = points.max(0)
     inset = max(1, rnd(px * INSET))
-    k = min((px - 2 * inset) / (x1 - x0), (px - 2 * inset) / (y1 - y0))
+    k = (px - 2 * inset) / max(x1 - x0, y1 - y0)
     w, h = rnd((x1 - x0) * k), rnd((y1 - y0) * k)
-    # 남는 한 화소는 위로 (탭 쪽이 가벼워 그쪽 여백이 넓어야 가운데로 보인다)
     left, top = (px - w) // 2, (px - h + 1) // 2
-    kx, ky = w / (x1 - x0), h / (y1 - y0)
-    g = max(logo["gap_w"], gap_min / k)
-    xpairs = [(x0, left), (x1, left + w)] + [(v, rnd(left + (v - x0) * kx)) for v in shape["xs"] if x0 < v < x1]
-    ypairs, prev = [(y0, top), (y1, top + h)], top
-    for v in shape["ys"]:
-        if y0 < v < y1:
-            # 폴더의 가로 변끼리는 적어도 STEP_MIN_PX 떨어뜨린다 (작은 크기에서 탭이 한 줄로 얇아지지 않게)
-            prev = max(rnd(top + (v - y0) * ky), prev + STEP_MIN_PX)
-            ypairs.append((v, prev))
-    for c in shape["gap_ys"]:
-        # 틈의 가로 마디는 높이를 먼저 정수로 정하고 위 변을 맞춘다 (두 변을 따로 맞추면 얇아질 수 있다)
-        tall = max(1, rnd(g * ky))
-        t = rnd(top + (c - y0) * ky - tall / 2)
-        ypairs += [(c - g / 2, t), (c + g / 2, t + tall)]
-    fx, fy = snap_map(xpairs, kx), snap_map(ypairs, ky)
 
-    def move(poly):
-        p = np.array(poly, float)
-        return list(zip(fx(p[:, 0]), fy(p[:, 1])))
-
-    return [move(p) for p in shape["folder"]], move(widen(shape["gap"], g)), inset
+    # 폴더와 번개의 가로 변은 두 끝을 같은 화소 경계로 옮긴다. 변 사이는 비례로 늘인다.
+    ys = sorted({y0, y1} | {a[1] for a, b in lines if a[1] == b[1]})
+    rows = [top + rnd((y - y0) * h / (y1 - y0)) for y in ys]
+    return [
+        np.column_stack((left + (p[:, 0] - x0) * w / (x1 - x0), np.interp(p[:, 1], ys, rows)))
+        for p in polys
+    ]
 
 
 def supersample(px):
@@ -296,46 +245,47 @@ def down(mask, px, ss):
     return mask.reshape(px, ss, px, ss).mean(axis=(1, 3))
 
 
-def app_image(shape, logo, px, gap_min=GAP_MIN_PX):
-    """앱 아이콘: 검은 로고에 흰 테두리 (어두운 작업 표시줄에서도 보이게). 틈도 흰색"""
-    folder, gap, inset = place(shape, logo, px, gap_min)
-    ss = supersample(px)
-    solid = inside(folder, px, ss)
-    white = ndi.distance_transform_edt(~solid) <= inset * ss
-    w, b = down(white, px, ss), down(solid & ~inside([gap], px, ss), px, ss)
-    rgb = np.where(w > 0, (w - b) / np.maximum(w, 1e-9), 0) * 255
-    out = np.dstack([rgb, rgb, rgb, w * 255])
-    return Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), "RGBA")
+def render_all():
+    """크기마다 한 번만 그린 알파를 두 색과 모든 파일에 함께 쓴다."""
+    view, path = read_logo()
+    shape = outlines(path)
+    pts = np.vstack(shape[0])
+    if pts.min() < 0 or pts.max() > view:
+        sys.exit("로고가 판 밖이다")
 
+    black, white = {}, {}
+    for px in sorted(set(ICON_SIZES) | set(TRAY_SIZES) | SMALL_PATHS.keys()):
+        ss = supersample(px)
+        coverage = down(inside(place(shape, px), px, ss), px, ss)
+        # 28px 이하에서는 대각선에 아주 옅게 남는 화소가 번개 양쪽을 잇는다.
+        # 양 끝의 9%만 완전히 비우거나 채우고 그 사이는 부드럽게 유지한다.
+        if px <= 28:
+            coverage = np.clip((coverage - 0.09) / 0.82, 0, 1)
+        alpha = Image.fromarray(np.rint(coverage * 255).astype(np.uint8))
+        for images, color in ((black, "black"), (white, "white")):
+            image = Image.new("RGBA", (px, px), color)
+            image.putalpha(alpha)
+            images[px] = image
 
-def tray_image(shape, logo, px, color, gap_min=GAP_MIN_PX):
-    """알림 영역 아이콘: 한 색, 틈은 비어 있다"""
-    folder, gap, _ = place(shape, logo, px, gap_min)
-    ss = supersample(px)
-    a = down(inside(folder, px, ss) & ~inside([gap], px, ss), px, ss)
-    out = Image.new("RGBA", (px, px), color + (0,))
-    out.putalpha(Image.fromarray(np.rint(a * 255).astype(np.uint8), "L"))
-    return out
-
-
-def render_all(gap_min=GAP_MIN_PX):
-    """파일 이름 → 크기마다 그린 그림들"""
-    logo = read_logo()
-    shape = logo_shape(logo)
-    x0, y0, x1, y1 = shape["bounds"]
-    if not (0 <= x0 < x1 <= logo["view"] and 0 <= y0 < y1 <= logo["view"]):
-        sys.exit(f"폴더가 판 밖이다: {shape['bounds']}")
-    return {
-        "sakadu.ico": [app_image(shape, logo, px, gap_min) for px in ICON_SIZES],
-        "tray-black.ico": [tray_image(shape, logo, px, (0, 0, 0), gap_min) for px in TRAY_SIZES],
-        "tray-white.ico": [tray_image(shape, logo, px, (255, 255, 255), gap_min) for px in TRAY_SIZES],
+    icons = {
+        "sakadu.ico": [black[px] for px in ICON_SIZES],
+        "sakadu-dark.ico": [white[px] for px in ICON_SIZES],
+        "tray-black.ico": [black[px] for px in TRAY_SIZES],
+        "tray-white.ico": [white[px] for px in TRAY_SIZES],
     }
+    vectors = {"sakadu.svg": svg(view, path, "#000000"), "sakadu-dark.svg": svg(view, path, "#ffffff")}
+    small = {
+        f"sakadu{suffix}-{px}.png": images[px]
+        for suffix, images in (("", black), ("-dark", white))
+        for px in SMALL_PATHS
+    }
+    return icons, vectors, small
 
 
 def read_ico(path):
     """.ico의 그림들 (크기 순)"""
-    im = Image.open(path)
-    return [im.ico.getimage(s).convert("RGBA") for s in sorted(im.info["sizes"])]
+    with Image.open(path) as im:
+        return [im.ico.getimage(s).convert("RGBA") for s in sorted(im.info["sizes"])]
 
 
 def save_ico(path, images):
@@ -349,10 +299,12 @@ def save_ico(path, images):
 
 
 def font(size):
-    try:
-        return ImageFont.truetype(FONT, size)
-    except OSError:
-        return ImageFont.load_default()
+    for name in (FONT, "NotoSansCJK-Regular.ttc"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
 
 
 # 미리 보기의 바탕: 밝은 작업 표시줄, 어두운 작업 표시줄
@@ -361,10 +313,10 @@ LIGHT, DARK = (243, 243, 243, 255), (32, 32, 32, 255)
 
 def sheet(title, rows, sizes):
     """rows: [(이름, 바탕, 그림들)]. 크기마다 1배와 키운 것(가장 가까운 화소)을 늘어놓는다"""
-    cell, pad, label_w = 136, 12, 210
+    cell, pad, label_w = 136, 12, 148
     f, fs = font(15), font(12)
     width = label_w + len(sizes) * (cell + pad) + pad
-    height = 44 + len(rows) * (cell + 64 + pad)
+    height = 44 + len(rows) * (cell + 76 + pad)
     out = Image.new("RGBA", (width, height), (255, 255, 255, 255))
     d = ImageDraw.Draw(out)
     d.text((pad, 10), title, fill=(0, 0, 0), font=f)
@@ -374,7 +326,7 @@ def sheet(title, rows, sizes):
         by_size = {im.size[0]: im for im in images}
         for j, s in enumerate(sizes):
             x = label_w + j * (cell + pad)
-            d.rectangle([x, y, x + cell - 1, y + cell + 52 - 1], fill=bg)
+            d.rectangle([x, y, x + cell - 1, y + cell + 64 - 1], fill=bg)
             im = by_size.get(s)
             if im is None:
                 continue
@@ -382,22 +334,22 @@ def sheet(title, rows, sizes):
             big = im.resize((s * k, s * k), Image.NEAREST) if k >= 1 else im.resize((cell, cell), Image.LANCZOS)
             out.alpha_composite(big, (x + (cell - big.size[0]) // 2, y + (cell - big.size[1]) // 2))
             if s <= 64:
-                out.alpha_composite(im, (x + (cell - s) // 2, y + cell + (52 - s) // 2))
-            tag = f"{s}px" + (f" ×{k}" if k > 1 else " ½" if k < 1 else "")
+                out.alpha_composite(im, (x + (cell - s) // 2, y + cell + (64 - s) // 2))
+            tag = f"{s}px" + (f" ×{k}" if k > 1 else " 축소" if k < 1 else "")
             d.text((x + 4, y + 2), tag, fill=(128, 128, 128), font=fs)
-        y += cell + 64 + pad
+        y += cell + 76 + pad
     return out
 
 
 def preview(folder):
     """지금 든 아이콘과 새로 그린 아이콘을 늘어놓은 그림 (assets는 그대로)"""
     os.makedirs(folder, exist_ok=True)
-    new = render_all()
-    old = {name: read_ico(os.path.join(ASSETS, name)) for name in new}
+    new, _, _ = render_all()
+    old = {name: read_ico(os.path.join(ASSETS, name)) for name in new if os.path.exists(os.path.join(ASSETS, name))}
     sheet(
         "앱 아이콘 (sakadu.ico): 위는 키운 것, 아래 작은 것은 1배",
         [("지금 · 밝게", LIGHT, old["sakadu.ico"]), ("새로 · 밝게", LIGHT, new["sakadu.ico"]),
-         ("지금 · 어둡게", DARK, old["sakadu.ico"]), ("새로 · 어둡게", DARK, new["sakadu.ico"])],
+         ("지금 · 어둡게", DARK, old.get("sakadu-dark.ico", old["sakadu.ico"])), ("새로 · 어둡게", DARK, new["sakadu-dark.ico"])],
         ICON_SIZES,
     ).save(os.path.join(folder, "app.png"))
     sheet(
@@ -416,7 +368,13 @@ def main():
     if args.preview:
         preview(args.preview)
         return
-    for name, images in render_all().items():
+    icons, vectors, small = render_all()
+    for name, data in vectors.items():
+        with open(os.path.join(ASSETS, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(data)
+    for name, image in small.items():
+        image.save(os.path.join(ASSETS, name))
+    for name, images in icons.items():
         save_ico(os.path.join(ASSETS, name), images)
         print(name, "·".join(str(im.size[0]) for im in sorted(images, key=lambda im: im.size[0])))
 

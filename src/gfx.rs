@@ -784,33 +784,11 @@ impl Gfx {
         }
         let mut cache = self.logo.borrow_mut();
         if cache.is_none() {
-            *cache = self.logo_geometry();
+            *cache = self.path_geometry(sakadu::icons::LOGO_PATH);
         }
         let Some(geo) = cache.as_ref() else { return };
         let brush = self.brush(c);
         self.on_board(r, r.w().min(r.h()), sakadu::icons::LOGO_VIEW, |rt, _| unsafe { rt.FillGeometry(geo, brush, None) });
-    }
-
-    /// 로고 도형(판 좌표): 폴더에서 번개 틈 선을 틈 폭만큼 넓힌 자리를 뺀 것. 만들지 못하면 None
-    fn logo_geometry(&self) -> Option<ID2D1PathGeometry> {
-        use sakadu::icons::{LOGO_FOLDER, LOGO_GAP, LOGO_GAP_W};
-        // 곡선을 펼 때의 허용 오차 (판 단위). 판 1이 화면에서 1~3화소라 기본값(0.25)으로는 폴더 모서리가 각져 보인다
-        const TOLERANCE: f32 = 0.01;
-        let (folder, line) = (self.path_geometry(LOGO_FOLDER)?, self.path_geometry(LOGO_GAP)?);
-        unsafe {
-            let gap = self.factory.CreatePathGeometry().ok()?;
-            let sink = gap.Open().ok()?;
-            // 넓힌 선은 제 자신과 겹칠 수 있어 겹친 곳도 안으로 친다
-            sink.SetFillMode(D2D1_FILL_MODE_WINDING);
-            // 기본 선 모양: 잘린 끝, 뾰족한 이음 (번개의 꺾인 곳이 뾰족하다)
-            line.Widen(LOGO_GAP_W, None::<&ID2D1StrokeStyle>, None, TOLERANCE, &sink).ok()?;
-            sink.Close().ok()?;
-            let out = self.factory.CreatePathGeometry().ok()?;
-            let sink = out.Open().ok()?;
-            folder.CombineWithGeometry(&gap, D2D1_COMBINE_MODE_EXCLUDE, None, TOLERANCE, &sink).ok()?;
-            sink.Close().ok()?;
-            Some(out)
-        }
     }
 
     /// 백그라운드에서 만든 픽셀(미리 곱한 BGRA)을 비트맵으로 올린다. 렌더 타깃이 아직 없으면 false

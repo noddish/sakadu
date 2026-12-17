@@ -3,7 +3,12 @@
 use std::path::Path;
 
 /// (리소스 번호, 파일). 번호는 src/tray.rs의 ICON_* 상수와 맞춘다
-const ICONS: [(u16, &str); 3] = [(1, "assets/sakadu.ico"), (2, "assets/tray-black.ico"), (3, "assets/tray-white.ico")];
+const ICONS: [(u16, &str); 4] = [
+    (1, "assets/sakadu.ico"),
+    (2, "assets/tray-black.ico"),
+    (3, "assets/tray-white.ico"),
+    (4, "assets/sakadu-dark.ico"),
+];
 
 fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();

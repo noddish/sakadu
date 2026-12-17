@@ -599,6 +599,7 @@ pub struct App {
     auto_card: bool,
     /// 미리 보기 처리기(PDF 등)가 그려 넣을 자식 창
     preview_host: HWND,
+    window_icons: crate::tray::WindowIcons,
     /// 트레이 대기 중이면 알림 영역 아이콘. 이때 창을 닫으면 끝내지 않고 숨긴다
     tray: Option<crate::tray::TrayIcon>,
     /// 창을 숨긴 동안 폴더가 바뀐 패널. 다시 보일 때 한 번만 읽는다
@@ -1181,6 +1182,7 @@ impl App {
             press_on_card: false,
             auto_card: session::auto_card_or_first_run(sess.as_ref()),
             preview_host,
+            window_icons: Default::default(),
             tray: None,
             stale: [false; 4],
             side_flow: Default::default(),
