@@ -724,13 +724,12 @@ fn main() -> Result<()> {
         let instance = GetModuleHandleW(None)?;
         // 따로 띄운 시험 창은 다른 이름을 써서, 폴더 열기·이어받기가 서로를 찾지 않게 한다
         let class = if isolated { w!("SakaduIsolatedWindow") } else { w!("SakaduWindow") };
+        // 아이콘은 모니터 배율과 작업 표시줄 색에 맞춰 창을 만든 뒤, 보이기 전에 붙인다.
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            hIcon: tray::load_icon(tray::ICON_APP, true),
-            hIconSm: tray::load_icon(tray::ICON_APP, false),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
             ..Default::default()

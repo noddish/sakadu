@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{LIM_LARGE, LIM_SMALL, LoadIconMetric};
+use windows::Win32::UI::Controls::{LIM_SMALL, LoadIconMetric, LoadIconWithScaleDown};
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
@@ -16,9 +17,10 @@ const RUN_VALUE: &str = "Sakadu";
 /// 창을 띄우지 않고 트레이에서 시작 (로그인할 때 쓰는 명령줄)
 pub const ARG: &str = "--background";
 /// build.rs가 실행 파일에 넣는 아이콘 리소스 번호
-pub const ICON_APP: u16 = 1;
+const ICON_APP: u16 = 1;
 const ICON_BLACK: u16 = 2;
 const ICON_WHITE: u16 = 3;
+const ICON_APP_DARK: u16 = 4;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const MENU_OPEN: usize = 1;
 const MENU_QUIT: usize = 2;
@@ -46,11 +48,55 @@ pub fn disable(run_key: &str) {
     delete_value(run_key, RUN_VALUE);
 }
 
-/// 실행 파일에 든 아이콘을 시스템 DPI에 맞는 큰·작은 아이콘 크기로
-pub fn load_icon(id: u16, large: bool) -> HICON {
+/// 작업 표시줄과 Alt+Tab에 쓰이는 창 아이콘. 트레이 대기를 끈 경우에도 창이 소유한다.
+#[derive(Default)]
+pub struct WindowIcons {
+    current: Option<(u16, u32)>,
+    large: HICON,
+    small: HICON,
+}
+
+impl WindowIcons {
+    pub fn update(&mut self, hwnd: HWND, dpi: u32) {
+        let id = if crate::theme::taskbar_is_dark() { ICON_APP_DARK } else { ICON_APP };
+        if self.current == Some((id, dpi)) {
+            return;
+        }
+        // 두 크기를 다 읽었을 때만 바꾼다. 하나라도 실패하면 기존 아이콘이 남는다.
+        let mut next = Self { current: Some((id, dpi)), ..Default::default() };
+        unsafe {
+            let Ok(module) = GetModuleHandleW(None) else { return };
+            let name = PCWSTR(id as usize as *const u16);
+            for (metric, slot) in [(SM_CXICON, &mut next.large), (SM_CXSMICON, &mut next.small)] {
+                let px = GetSystemMetricsForDpi(metric, dpi);
+                let Ok(icon) = LoadIconWithScaleDown(Some(module.into()), name, px, px) else { return };
+                *slot = icon;
+            }
+            for (kind, icon) in [(ICON_BIG, next.large), (ICON_SMALL, next.small)] {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize)));
+            }
+        }
+        // 창이 두 핸들을 모두 바꾼 뒤에 기존 묶음을 놓는다.
+        *self = next;
+    }
+}
+
+impl Drop for WindowIcons {
+    fn drop(&mut self) {
+        for icon in [self.large, self.small] {
+            if !icon.is_invalid() {
+                let _ = unsafe { DestroyIcon(icon) };
+            }
+        }
+    }
+}
+
+/// 알림 영역은 창이 놓인 모니터와 독립적으로 시스템의 작은 아이콘 크기를 쓴다.
+fn load_tray_icon() -> HICON {
+    let id = if crate::theme::taskbar_is_dark() { ICON_WHITE } else { ICON_BLACK };
     unsafe {
         let Ok(module) = GetModuleHandleW(None) else { return HICON::default() };
-        LoadIconMetric(Some(module.into()), PCWSTR(id as usize as *const u16), if large { LIM_LARGE } else { LIM_SMALL }).unwrap_or_default()
+        LoadIconMetric(Some(module.into()), PCWSTR(id as usize as *const u16), LIM_SMALL).unwrap_or_default()
     }
 }
 
@@ -77,7 +123,10 @@ impl TrayIcon {
 
     /// 작업 표시줄 색(밝게·어둡게)에 맞는 아이콘으로 바꾼다. add는 작업 표시줄이 새로 만들어졌을 때
     pub fn update(&mut self, add: bool, tip: &str) {
-        let icon = load_icon(if crate::theme::taskbar_is_dark() { ICON_WHITE } else { ICON_BLACK }, false);
+        let icon = load_tray_icon();
+        if icon.is_invalid() {
+            return;
+        }
         let mut nid = self.data();
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         nid.uCallbackMessage = crate::WM_APP_TRAY;
@@ -150,6 +199,32 @@ fn show_menu(hwnd: HWND, pt: POINT) -> Option<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 밝기만 바꿔도 같은 크기를 골라야 한다. ICO의 256px은 가로·세로를 0으로 적는다.
+    #[test]
+    fn icon_sizes_cover_100_to_200_percent() {
+        fn check(ico: &[u8], bases: &[u16]) {
+            assert_eq!(&ico[..4], &[0, 0, 1, 0]);
+            let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+            let mut sizes = Vec::new();
+            for e in ico[6..6 + 16 * count].chunks_exact(16) {
+                assert_eq!(e[0], e[1]);
+                sizes.push(if e[0] == 0 { 256 } else { u16::from(e[0]) });
+            }
+            for &base in bases {
+                for step in 4..=8 {
+                    let px = base * step / 4;
+                    assert!(sizes.contains(&px), "{px}px 없음");
+                }
+            }
+        }
+        for ico in [include_bytes!("../assets/sakadu.ico").as_slice(), include_bytes!("../assets/sakadu-dark.ico").as_slice()] {
+            check(ico, &[16, 24, 32, 48, 64, 128]);
+        }
+        for ico in [include_bytes!("../assets/tray-black.ico").as_slice(), include_bytes!("../assets/tray-white.ico").as_slice()] {
+            check(ico, &[16, 24, 32]);
+        }
+    }
 
     /// 실제 시작 프로그램 대신 HKCU\Software\SakaduTest 아래에서 등록·해제를 왕복한다
     #[test]
