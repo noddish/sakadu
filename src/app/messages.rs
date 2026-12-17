@@ -299,6 +299,10 @@ impl App {
                     shell::ack_notify(wp, lp);
                     // 공유 폴더(#145)의 변경도 그 칸을 다시 읽는다: 칸의 목록을 읽으면 구역도 다시 읽는다
                     let p = (m - WM_APP_NOTIFY) as usize % 4;
+                    // 숨기기가 도는 동안 그 폴더를 보이는 칸은 다시 읽지 않는다: 끝나면 한 번 읽는다 (#191, on_file_op)
+                    if self.reload_held(p) {
+                        return Some(LRESULT(0));
+                    }
                     // 이미 걸어 둔 다시 읽기가 있으면 그것이 이 변경까지 읽는다 (타이머를 늦추지 않아 긴 복사 중에도 목록이 따라온다)
                     if !self.notify_pending[p] {
                         self.notify_pending[p] = true;

@@ -905,6 +905,8 @@ pub enum FileOp {
     Copy { paths: Vec<String>, dest: String },
     Move { paths: Vec<String>, dest: String },
     Rename { path: String, name: String },
+    /// 숨기기(hide)·숨김 풀기 (#191): 셸을 거치지 않고 속성만 바꾼다 (crate::hide)
+    Hide { paths: Vec<String>, hide: bool },
     /// Ctrl+Z: 기록해 둔 작업을 반대로 실행
     Undo(Undo),
 }
@@ -922,6 +924,10 @@ pub struct OpReport {
     pub dirs: Vec<String>,
     /// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 되돌리기로 옮긴 것도 넣는다 (맨 위 고정이 따라간다)
     pub moved: Vec<(String, String)>,
+    /// 알림에 덧붙일 말: 바꾸지 못한 항목이 있었다 (숨기기. 셸 작업은 셸이 직접 안내 창을 띄운다)
+    pub note: Option<String>,
+    /// 이 작업이 도는 동안 폴더 변경 알림으로 다시 읽기를 미뤄 둔 폴더 (held_dirs). 창이 이 알림을 받으면 푼다
+    pub held: Vec<String>,
     /// 창이 이 알림을 처리할 때까지 작업 중으로 센다. 그 전에 끝나면 되돌리기 기록·잘라내기 뒤처리를 잃는다
     _running: Option<RunningOp>,
 }
@@ -970,7 +976,17 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         let _com = ComInit::sta();
         let mut report = OpReport { _running: Some(running), ..Default::default() };
         // 취소나 실패는 셸이 직접 안내 창을 띄우므로 여기서는 결과만 모은다
+        report.held = held_dirs(&op);
         let done = match &op {
+            FileOp::Hide { paths, hide } => {
+                let items: Vec<(String, Option<crate::hide::FileId>)> = paths.iter().map(|p| (p.clone(), None)).collect();
+                let t = std::time::Instant::now();
+                let o = crate::hide::apply(&items, *hide, &mut |_| {});
+                crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", items.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
+                report.note = crate::hide::failed_text(&o.failed);
+                report.undo = (!o.changed.is_empty()).then(|| Undo::Hidden { hide: *hide, items: o.changed });
+                Vec::new()
+            }
             FileOp::Undo(u) => {
                 let mut undone = run_undo(owner.get(), u);
                 report.moved = std::mem::take(&mut undone.moved);
@@ -984,7 +1000,8 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         };
         report.dirs = op_dirs(&op, &done);
         report.moved.extend(crate::undo::moves(&done));
-        report.undo = Undo::from_done(&done, crate::undo::stamp);
+        // 숨기기는 기록을 이미 만들었다 (셸이 알려 온 결과가 없다)
+        report.undo = report.undo.take().or_else(|| Undo::from_done(&done, crate::undo::stamp));
         report.cut = cut.map(|(seq, clip, id)| CutLeft { seq, left: crate::undo::not_moved(&clip, &done), clip, id });
         post_box(owner.get(), crate::WM_APP_FILEOP, Box::new(report));
     });
@@ -996,6 +1013,7 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
         FileOp::Delete { paths, .. } => paths.iter().filter_map(|p| util::parent(p)).collect(),
         FileOp::Copy { paths, dest } | FileOp::Move { paths, dest } => paths.iter().filter_map(|p| util::parent(p)).chain([dest.clone()]).collect(),
         FileOp::Rename { path, .. } => util::parent(path).into_iter().collect(),
+        FileOp::Hide { paths, .. } => parent_dirs(paths),
         FileOp::Undo(u) => u.dirs(),
     };
     for d in done {
@@ -1011,6 +1029,27 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
         }
     }
     out
+}
+
+/// 경로들의 폴더 (겹치면 하나만, 처음 나온 차례로)
+pub fn parent_dirs(paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in paths.iter().filter_map(|p| util::parent(p)) {
+        if !out.iter().any(|o| util::eq_path(o, &d)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// 이 작업이 도는 동안 폴더 변경 알림으로 다시 읽지 않을 폴더: 숨기기와 그 되돌리기는 항목마다 변경 알림이 와서,
+/// 그대로 두면 도는 동안 목록을 여러 번 다시 읽는다 (끝나면 창이 그 폴더를 한 번 다시 읽는다: OpReport::dirs)
+pub fn held_dirs(op: &FileOp) -> Vec<String> {
+    match op {
+        FileOp::Hide { paths, .. } => parent_dirs(paths),
+        FileOp::Undo(Undo::Hidden { items, .. }) => parent_dirs(&items.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()),
+        _ => Vec::new(),
+    }
 }
 
 /// 기록을 반대로 실행한다. 작업 직후와 달라진 항목은 건드리지 않고, 처리하지 못한 항목은 다시 시도할 수 있게 돌려준다
@@ -1035,6 +1074,16 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
             let (restored, missing) = restore_from_recycle_bin(owner, items);
             out.changed.extend(missing.iter().map(|(_, was)| was.clone()));
             (restored, missing.into_iter().map(|(bin, _)| bin).collect())
+        }
+        // 숨김: 같은 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다. 바꾸지 못한 것은 다시 시도할 수 있게 남는다
+        Undo::Hidden { hide, items } => {
+            let back: Vec<(String, Option<crate::hide::FileId>)> = items.iter().map(|(p, id)| (p.clone(), Some(*id))).collect();
+            let o = crate::hide::apply(&back, !hide, &mut |_| {});
+            for (p, e) in &o.failed {
+                crate::diag::log(|| format!("undo: could not change hidden on {p}: {e}"));
+            }
+            out.changed.extend(o.changed_since.iter().cloned());
+            (o.changed.into_iter().map(|(p, _)| p).collect(), o.changed_since)
         }
         _ => match run_file_op(owner, &FileOp::Undo(todo.clone())) {
             Ok(done) => (done.iter().map(|d| d.source().to_string()).collect(), Vec::new()),
@@ -1169,6 +1218,11 @@ fn run_file_op(owner: HWND, op: &FileOp) -> Result<Vec<Done>> {
             FileOp::Rename { path, name } => {
                 fo.SetOperationFlags(FOF_ALLOWUNDO)?;
                 fo.RenameItem(&item(path)?, &HSTRING::from(name.as_str()), None)?;
+            }
+            // 숨기기는 셸 파일 작업을 쓰지 않는다 (spawn_op)
+            FileOp::Hide { .. } => {
+                let _ = fo.Unadvise(cookie);
+                return Ok(Vec::new());
             }
             FileOp::Undo(u) => match u {
                 Undo::Rename { now, name, .. } => {
@@ -1833,6 +1887,13 @@ mod tests {
         let mv = FileOp::Move { paths: s(&["C:\\a\\x.txt"]), dest: "C:\\b".into() };
         let done = [Done::Moved { from: "C:\\a\\x.txt".into(), to: "C:\\b\\x (2).txt".into() }];
         assert_eq!(op_dirs(&mv, &done), ["C:\\a", "C:\\b"]);
+        // 숨기기: 고른 항목의 폴더. 도는 동안 그 폴더는 변경 알림으로 다시 읽지 않는다
+        let hide = FileOp::Hide { paths: s(&["C:\\a\\x.txt", "C:\\A\\y.txt", "D:\\b\\z"]), hide: true };
+        assert_eq!(op_dirs(&hide, &[]), ["C:\\a", "D:\\b"]);
+        assert_eq!(held_dirs(&hide), ["C:\\a", "D:\\b"]);
+        let back = FileOp::Undo(Undo::Hidden { hide: true, items: vec![("C:\\a\\x.txt".into(), (1, 2))] });
+        assert_eq!(held_dirs(&back), ["C:\\a"]);
+        assert!(held_dirs(&mv).is_empty(), "shell operations do not hold reloads");
     }
 
     /// 여러 폴더의 파일을 담은 CF_HDROP 내용을 셸이 그대로 읽는지 (클립보드는 건드리지 않는다)

@@ -62,6 +62,18 @@ pub fn apply(items: &[(String, Option<FileId>)], hide: bool, step: &mut dyn FnMu
     out
 }
 
+/// 바꾸지 못한 항목을 알림에 덧붙일 말 (없으면 None). 까닭은 첫 항목의 것 (여럿이 다르면 '등')
+pub fn failed_text(failed: &[(String, Error)]) -> Option<String> {
+    let (path, e) = failed.first()?;
+    let why = sakadu::errtext::win(e);
+    let mixed = failed.iter().any(|(_, x)| x.code() != e.code());
+    Some(match failed.len() {
+        1 => format!("‘{}’ 항목은 바꾸지 못했어요: {why}", crate::util::file_name(path)),
+        n if mixed => format!("{}개는 바꾸지 못했어요: {why} 등", crate::util::grouped(n as u64)),
+        n => format!("{}개는 바꾸지 못했어요: {why}", crate::util::grouped(n as u64)),
+    })
+}
+
 /// 경로가 가리키는 항목이 없다는 오류인가
 fn is_gone(e: &Error) -> bool {
     e.code() == ERROR_FILE_NOT_FOUND.to_hresult() || e.code() == ERROR_PATH_NOT_FOUND.to_hresult()
@@ -215,6 +227,19 @@ mod tests {
         assert_eq!(is_hidden(&p("swapped.txt")), Some(true), "a different file with the same name stays hidden");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 바꾸지 못한 항목의 알림 말: 하나면 이름, 여럿이면 개수. 까닭이 여럿이면 '등'
+    #[test]
+    fn failures_read_as_one_short_note() {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+        let denied = || Error::from(ERROR_ACCESS_DENIED.to_hresult());
+        assert_eq!(failed_text(&[]), None);
+        assert_eq!(failed_text(&[("C:\\a\\x.txt".into(), denied())]).as_deref(), Some("‘x.txt’ 항목은 바꾸지 못했어요: 권한이 없어요"));
+        let two = [("C:\\a\\x.txt".into(), denied()), ("C:\\a\\y.txt".into(), denied())];
+        assert_eq!(failed_text(&two).as_deref(), Some("2개는 바꾸지 못했어요: 권한이 없어요"));
+        let mixed = [("C:\\a\\x.txt".into(), denied()), ("C:\\a\\y.txt".into(), Error::from(ERROR_SHARING_VIOLATION.to_hresult()))];
+        assert_eq!(failed_text(&mixed).as_deref(), Some("2개는 바꾸지 못했어요: 권한이 없어요 등"));
     }
 
     /// 없는 항목은 숨기기에서는 바꾸지 못한 것으로 센다 (그사이 지워진 파일)
