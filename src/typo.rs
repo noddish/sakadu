@@ -34,28 +34,29 @@ pub struct TypeStyle {
 }
 
 pub mod style {
+    //! 2026-12-17: 모두 한 단계 크게 (13 → 14, 12 → 13, 15 → 16). 촘촘한 목록에서 눈이 덜 피곤하게 (사용자 결정)
     use super::{Align, TypeStyle};
 
     /// 그대로: 작업 공간 이름, 설정 쪽 제목
-    pub const TITLE: TypeStyle = TypeStyle { size: 15.0, weight: 600, tnum: false, align: Align::Left };
+    pub const TITLE: TypeStyle = TypeStyle { size: 16.0, weight: 600, tnum: false, align: Align::Left };
     /// 그대로: 파일 이름, 탭, 메뉴, 본문
-    pub const NORMAL: TypeStyle = TypeStyle { size: 13.0, weight: 400, tnum: false, align: Align::Left };
+    pub const NORMAL: TypeStyle = TypeStyle { size: 14.0, weight: 400, tnum: false, align: Align::Left };
     /// 새로: 파일 이름. 모양은 Normal과 같고, 넘치면 middle_ellipsis로 가운데를 줄인다.
     pub const NAME: TypeStyle = NORMAL;
     /// 그대로. 쓰는 곳 추가: 사이드바 그룹 머리('월간', '서비스지원')
-    pub const STRONG: TypeStyle = TypeStyle { size: 13.0, weight: 600, tnum: false, align: Align::Left };
+    pub const STRONG: TypeStyle = TypeStyle { size: 14.0, weight: 600, tnum: false, align: Align::Left };
     /// 새로: 날짜 열. 색은 `dim`. 지금은 Normal을 쓰고 있다.
-    pub const META: TypeStyle = TypeStyle { size: 13.0, weight: 400, tnum: true, align: Align::Left };
+    pub const META: TypeStyle = TypeStyle { size: 14.0, weight: 400, tnum: true, align: Align::Left };
     /// 바뀜: 지금의 `Right`(크기 열)에 고정폭 숫자를 켠 것
     pub const META_RIGHT: TypeStyle = TypeStyle { align: Align::Right, ..META };
     /// 바뀜: 개수('11개'), 진행 수치처럼 숫자가 바뀌는 곳은 고정폭 숫자
-    pub const SMALL: TypeStyle = TypeStyle { size: 12.0, weight: 400, tnum: true, align: Align::Left };
+    pub const SMALL: TypeStyle = TypeStyle { size: 13.0, weight: 400, tnum: true, align: Align::Left };
     /// 그대로: 썸네일 아래 이름
-    pub const CAPTION: TypeStyle = TypeStyle { size: 12.0, weight: 400, tnum: false, align: Align::Center };
+    pub const CAPTION: TypeStyle = TypeStyle { size: 13.0, weight: 400, tnum: false, align: Align::Center };
     /// 바뀜: 11/400 → 12/600. 색은 `faint` 그대로.
     /// 11px 한글은 맑은 고딕으로 대체되며 획이 뭉개지기 쉽고, Windows 지침의 최소 크기(12)보다 작다.
     /// 크기를 키운 대신 굵기로 Small(12/400)과 구분한다.
-    pub const LABEL: TypeStyle = TypeStyle { size: 12.0, weight: 600, tnum: false, align: Align::Left };
+    pub const LABEL: TypeStyle = TypeStyle { size: 13.0, weight: 600, tnum: false, align: Align::Left };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -299,7 +300,7 @@ pub mod dwrite {
     /// Segoe UI Variable에는 한글이 없어서 한글은 늘 대체 글꼴로 그려진다.
     /// 시스템에 맡기지 말고 어떤 글꼴을 쓸지 정해 둔다. 나머지는 시스템 대체 규칙을 그대로 잇는다.
     ///
-    /// - family: "Malgun Gothic"(기본, 설치 필요 없음) 또는 앱에 넣은 "Pretendard" 등
+    /// - family: "Malgun Gothic"(설치 필요 없음) 등
     /// - scale: 한글이 라틴보다 커 보이면 0.96~0.98처럼 살짝 줄인다. 눈으로 맞출 값.
     ///
     /// 맑은 고딕은 굵기가 350·400·700뿐이라 600을 요청하면 700으로 그려진다.

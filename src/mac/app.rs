@@ -7410,7 +7410,7 @@ mod tests {
         assert_eq!(names_of(&a.favorites().groups[0].items), ["예산", "업무"]);
         assert_eq!(saved_favs(&a), a.favorites().clone(), "the favorites file is written");
         // 맨 위(그룹 머리 위)로 끌어내면 그룹 없는 맨 앞
-        drag_side(&mut a, &g, "업무", -60.0);
+        drag_side(&mut a, &g, "업무", -2.0 * SIDE_ROW_H - 4.0);
         assert_eq!(names_of(&a.favorites().items), ["업무"]);
         assert_eq!(names_of(&a.favorites().groups[0].items), ["예산"]);
         // 그룹 머리 '둘째'를 '묶음' 위로: 안의 항목과 함께 옮겨진다

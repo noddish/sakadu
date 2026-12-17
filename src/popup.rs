@@ -5,7 +5,7 @@
 //! (Windows 11의 둥근 모서리, 창 그림자). 메뉴 밖을 누르거나, Esc, 이 앱이 앞에 있다가 다른 앱이 앞으로 오면 닫힌다.
 //! 떠 있는 메뉴 창들은 스레드 하나에 두어, 창 프로시저도 WM_PAINT를 받으면 그린다 (창 그림을 찍을 때처럼 Windows가 바로 그려 달라고 할 때)
 
-use crate::gfx::{Gfx, TextLook};
+use crate::gfx::Gfx;
 use crate::theme::{Theme, colorref};
 use sakadu::draw::R;
 use sakadu::ui::menu::{MENU_COLS_MAX_H, MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_key, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
@@ -112,18 +112,17 @@ pub struct Icon {
     pub pixels: Vec<u8>,
 }
 
-/// 메뉴를 그릴 모양: 테마, 글꼴, 크기, 글자 표시 (본 창의 설정)
+/// 메뉴를 그릴 모양: 테마, 글꼴, 크기 (본 창의 설정)
 #[derive(Clone)]
 pub struct Style {
     pub theme: Theme,
     pub font: String,
     pub zoom: f32,
-    pub text: String,
 }
 
 impl Default for Style {
     fn default() -> Style {
-        Style { theme: Theme::LIGHT, font: String::new(), zoom: 1.0, text: "gray".to_string() }
+        Style { theme: Theme::LIGHT, font: String::new(), zoom: 1.0 }
     }
 }
 
@@ -645,8 +644,7 @@ fn open_level(owner: HWND, entries: &[Entry], path: &[usize], style: &Style, dpi
             _ => None,
         })
         .collect();
-    let mut gfx = Gfx::new(dpi, HIMAGELIST::default(), &style.font).ok()?;
-    gfx.set_text_look(TextLook::from_key(&style.text));
+    let gfx = Gfx::new(dpi, HIMAGELIST::default(), &style.font).ok()?;
     let scale = dpi / 96.0;
     let anchor = match place {
         Place::At(pt, _) => pt,

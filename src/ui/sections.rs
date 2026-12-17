@@ -426,31 +426,34 @@ mod tests {
         assert!(!Sectioned::new(Grid::of(list(), ViewMode::List), &secs(&[3, 4])).grouped());
     }
 
-    /// 자세히 보기: 머리글 32 + 줄 28. 묶음 [2, 3]이면 머리글·줄·줄·머리글·줄·줄·줄
+    /// 자세히 보기: 머리글 32 + 줄 ROW_H. 묶음 [2, 3]이면 머리글·줄·줄·머리글·줄·줄·줄
     #[test]
     fn rows_sit_under_their_headers() {
+        let (head, row) = (GROUP_HEAD_H, crate::ui::ROW_H);
+        assert_eq!(head, 32.0);
         let grid = Grid::of(list(), ViewMode::Details);
         let s = Sectioned::new(grid, &secs(&[2, 3]));
         let top = grid.oy;
         assert_eq!(s.header(0, 0.0).t, top);
-        assert_eq!(s.item(0, 0.0).t, top + 32.0);
-        assert_eq!(s.item(1, 0.0).t, top + 60.0);
-        assert_eq!(s.header(1, 0.0).t, top + 88.0);
-        assert_eq!(s.item(2, 0.0).t, top + 120.0);
-        assert_eq!(s.item(4, 10.0).t, top + 176.0 - 10.0);
-        assert_eq!(s.content(5), 2.0 * 32.0 + 5.0 * 28.0);
+        assert_eq!(s.item(0, 0.0).t, top + head);
+        assert_eq!(s.item(1, 0.0).t, top + head + row);
+        assert_eq!(s.header(1, 0.0).t, top + head + 2.0 * row);
+        assert_eq!(s.item(2, 0.0).t, top + 2.0 * head + 2.0 * row);
+        assert_eq!(s.item(4, 10.0).t, top + 2.0 * head + 4.0 * row - 10.0);
+        assert_eq!(s.content(5), 2.0 * head + 5.0 * row);
         assert_eq!((s.item(0, 0.0).l, s.item(0, 0.0).r), (grid.item(0, 0.0).l, grid.item(0, 0.0).r));
         assert_eq!((s.header(1, 0.0).l, s.header(1, 0.0).r), (grid.item(0, 0.0).l, grid.item(0, 0.0).r));
         assert_eq!(s.items(1), 2..5);
         // 가리킨 곳: 머리글, 그 아래 줄, 목록 끝 아래는 빈 곳
         let x = 100.0;
+        let h1 = head + 2.0 * row;
         assert_eq!(s.spot(x, top + 5.0, 0.0, 5), Some(Spot::Header(0)));
-        assert_eq!(s.spot(x, top + 33.0, 0.0, 5), Some(Spot::Item(0)));
-        assert_eq!(s.spot(x, top + 87.0, 0.0, 5), Some(Spot::Item(1)));
-        assert_eq!(s.spot(x, top + 90.0, 0.0, 5), Some(Spot::Header(1)));
-        assert_eq!(s.spot(x, top + 30.0, 60.0, 5), Some(Spot::Header(1)), "scrolled");
-        assert_eq!(s.at(x, top + 90.0, 0.0, 5), None);
-        assert_eq!(s.at(x, top + 121.0, 0.0, 5), Some(2));
+        assert_eq!(s.spot(x, top + head + 1.0, 0.0, 5), Some(Spot::Item(0)));
+        assert_eq!(s.spot(x, top + h1 - 1.0, 0.0, 5), Some(Spot::Item(1)));
+        assert_eq!(s.spot(x, top + h1 + 2.0, 0.0, 5), Some(Spot::Header(1)));
+        assert_eq!(s.spot(x, top + 30.0, h1 - 28.0, 5), Some(Spot::Header(1)), "scrolled");
+        assert_eq!(s.at(x, top + h1 + 2.0, 0.0, 5), None);
+        assert_eq!(s.at(x, top + h1 + head + 1.0, 0.0, 5), Some(2));
         assert_eq!(s.spot(x, top + 300.0, 0.0, 5), None);
         assert_eq!(s.spot(x, top - 3.0, 0.0, 5), None);
         // 위·아래 키는 묶음을 넘는다
@@ -550,7 +553,7 @@ mod tests {
         assert!(!s.grouped(), "rows keep their places: no sections in the details view");
         assert_eq!(s.frozen_items(), 0..2);
         assert!(s.is_frozen(1) && !s.is_frozen(2));
-        let band = grid.oy + 2.0 * 28.0;
+        let band = grid.oy + 2.0 * crate::ui::ROW_H;
         assert_eq!(s.band(list()), Some(R::new(list().l, list().t, list().r, band)));
         assert_eq!(s.band_h(list()), band - list().t);
         assert_eq!(s.below_band(list()).t, band);
@@ -569,7 +572,7 @@ mod tests {
         assert_eq!(s.item(1, scroll), grid.item(1, 0.0));
         assert_eq!(s.item(10, scroll), grid.item(10, scroll));
         assert_eq!(s.at(100.0, grid.oy + 5.0, scroll, n), Some(0));
-        assert_eq!(s.at(100.0, grid.oy + 30.0, scroll, n), Some(1));
+        assert_eq!(s.at(100.0, grid.oy + crate::ui::ROW_H + 2.0, scroll, n), Some(1));
         // 묶음 바로 아래는 스크롤한 자리의 줄 (묶음 아래에 가려진 줄이 아니다)
         let under = s.at(100.0, band + 1.0, scroll, n).unwrap();
         assert_eq!(under, grid.at(100.0, band + 1.0, scroll, n).unwrap());
@@ -584,7 +587,7 @@ mod tests {
                     assert!(range.contains(&vi), "@{scroll}: {vi} is on screen but not in {range:?}");
                 }
             }
-            assert!(range.len() <= (list().h() / 28.0) as usize + 3, "@{scroll}: {range:?}");
+            assert!(range.len() <= (list().h() / crate::ui::ROW_H) as usize + 3, "@{scroll}: {range:?}");
         }
         // 네모 고르기의 끝점: 묶음 위는 그대로, 아래는 스크롤만큼. 되돌리면 같은 자리
         assert_eq!(s.unscrolled_y(grid.oy + 10.0, scroll), grid.oy + 10.0);
@@ -599,7 +602,7 @@ mod tests {
     #[test]
     fn a_tall_pinned_block_scrolls_with_the_list() {
         let grid = Grid::of(list(), ViewMode::Details);
-        let max_rows = (list().h() * FREEZE_MAX / 28.0).floor() as usize;
+        let max_rows = (list().h() * FREEZE_MAX / crate::ui::ROW_H).floor() as usize;
         assert!(Sectioned::with_pins(grid, &[], max_rows, 100, list()).band(list()).is_some());
         let s = Sectioned::with_pins(grid, &[], max_rows + 1, 100, list());
         assert_eq!(s.band(list()), None);
@@ -666,7 +669,7 @@ mod tests {
         let sections = secs(&[2, 3, 40]);
         let s = Sectioned::with_pins(grid, &sections, 2, 45, list());
         let plain = Sectioned::new(grid, &sections);
-        let band = grid.oy + 32.0 + 2.0 * 28.0;
+        let band = grid.oy + GROUP_HEAD_H + 2.0 * crate::ui::ROW_H;
         assert_eq!(s.band(list()).map(|b| b.b), Some(band));
         // 스크롤하지 않았을 때는 분류만 한 배치와 같다
         for vi in 0..45 {

@@ -37,9 +37,9 @@ pub(super) struct ViewMenu {
 
 
 impl App {
-    /// 사카두 메뉴 창(popup.rs)의 모양: 지금 테마, 글꼴, 크기, 글자 표시
+    /// 사카두 메뉴 창(popup.rs)의 모양: 지금 테마, 글꼴, 크기
     pub(crate) fn menu_style(&self) -> crate::popup::Style {
-        crate::popup::Style { theme: self.theme, font: self.look.font.clone(), zoom: self.zoom(), text: self.look.text.clone() }
+        crate::popup::Style { theme: self.theme, font: self.look.font.clone(), zoom: self.zoom() }
     }
 
     /// 메뉴의 줄: 모양 그림, 이름, 지금 것 체크 (단축키는 보이지 않는다)

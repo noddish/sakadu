@@ -246,6 +246,15 @@ pub enum PreviewMsg {
     PdfPages { seq: u64, pages: Option<Vec<(f32, f32)>> },
     /// 움직이는 gif의 프레임 (gif.rs). 움직이지 않을 gif면 None
     Gif { key: String, frames: Option<crate::thumbs::GifFrames> },
+    /// 바로 가기를 풀었다 (spawn_link). 따라가지 않을 바로 가기면 None
+    Link { seq: u64, target: Option<LinkTarget> },
+}
+
+/// 바로 가기가 가리키는 파일
+pub struct LinkTarget {
+    path: String,
+    /// (크기, 수정 시각). 읽지 못하면 None (바로 가기 자신의 것을 쓴다)
+    meta: Option<(u64, u64)>,
 }
 
 pub struct Found {
@@ -286,6 +295,22 @@ fn spawn_pin_check(hwnd: HWND, round: u64, path: String, id: Option<(u32, u64)>)
             Some(Found { id: crate::undo::file_id(&p), size: md.file_size(), modified: md.last_write_time(), dir: md.is_dir(), path: p })
         });
         Some(PreviewMsg::Pin { round, found })
+    });
+}
+
+/// 바로 가기(.lnk)가 가리키는 파일을 뒤에서 푼다 (링크에 적힌 대상을 읽는다. 대상이 폴더면 따라가지 않는다).
+/// 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
+fn spawn_link(hwnd: HWND, seq: u64, path: String) {
+    shell::spawn_post(hwnd, WM_APP_PREVIEW, true, move || {
+        let target = crate::origin::trusted(&path)
+            .then(|| shell::shortcut_target(&path))
+            .flatten()
+            .filter(|(target, dir)| !dir && crate::origin::on_fixed_disk(target))
+            .map(|(target, _)| {
+                let meta = std::fs::metadata(&target).ok().map(|md| (md.len(), std::os::windows::fs::MetadataExt::last_write_time(&md)));
+                LinkTarget { path: target, meta }
+            });
+        Some(PreviewMsg::Link { seq, target })
     });
 }
 
@@ -706,32 +731,53 @@ impl App {
     pub(super) fn start_preview_at(&mut self, s: Spot) {
         kill_timer(self.hwnd, timer_of(s));
         let hwnd = self.hwnd;
+        let App { preview, quick, .. } = self;
+        let Some(pv) = pick(preview, quick, s) else { return };
+        let Some(t) = pv.target.clone() else { return };
+        pv.source = None;
+        // 바로 가기는 가리키는 파일을 본다. 풀려면 바로 가기와 대상을 디스크에서 읽어야 해서(잠든 외장 하드면 깨어날 때까지 몇 초)
+        // 뒤에서 풀고, 받으면(on_link_read) 이어서 보인다 (#189). 그동안은 '불러오는 중'
+        if t.kind == Kind::File && util::ext_lower(&t.name) == "lnk" {
+            pv.content = Content::Waiting;
+            spawn_link(hwnd, pv.seq, t.path.clone());
+            self.invalidate_at(s);
+            return;
+        }
+        self.show_preview(s, t, None);
+    }
+
+    /// 뒤에서 푼 바로 가기 (spawn_link): 그사이 고른 것이 바뀌지 않았으면 이어서 보인다
+    fn on_link_read(&mut self, seq: u64, link: Option<LinkTarget>) {
+        let Some(s) = self.spot_of_seq(seq) else { return };
+        let Some(t) = self.pv(s).and_then(|pv| pv.target.clone()) else { return };
+        self.show_preview(s, t, link);
+        // 다른 뒤 결과처럼 훑어보기 창은 본 창이 그릴 때를 기다리지 않고 처리기 창 자리를 맞춘다 (on_preview_msg)
+        if s == Spot::Quick {
+            self.sync_quick_host();
+        }
+    }
+
+    /// 무엇으로 보여 줄지 정하고 읽기 시작한다. link: 바로 가기가 가리키는 파일 (따라가지 않으면 None)
+    fn show_preview(&mut self, s: Spot, mut t: Target, link: Option<LinkTarget>) {
+        let hwnd = self.hwnd;
         // html 화면을 이 크기로 이미 찍지 못했는지 보려고 그림 크기를 미리 잰다 (그리기와 같은 키)
         let page_px = self.body_at(s).map(|b| self.px_at(s, b));
         // 옮겨 간 직후 본 창을 내려 훑어보기가 숨었으면, 그사이 늦게 여는 재생기는 멈춘 채로 둔다
         let media = media::Opts { muted: self.quick_muted(), play: self.quick_shown() };
         let App { preview, quick, thumb_failed, .. } = self;
         let Some(pv) = pick(preview, quick, s) else { return };
-        let Some(mut t) = pv.target.clone() else { return };
-        // 바로 가기는 가리키는 파일을 본다 (링크에 적힌 대상만 읽고, 대상에 다시 묻지 않는다).
-        // 받은 바로 가기나 이 PC의 고정 디스크 밖을 가리키는 것은 따라가지 않는다: 고르기만 해도 적힌 서버에 접속하게 된다
-        pv.source = None;
         let mut ext = util::ext_lower(&t.name);
-        if t.kind == Kind::File && ext == "lnk"
-            && crate::origin::trusted(&t.path)
-            && let Some((target, false)) = shell::shortcut_target(&t.path)
-            && crate::origin::on_fixed_disk(&target)
-        {
-            ext = util::ext_lower(util::file_name(&target));
+        if let Some(l) = link {
+            ext = util::ext_lower(util::file_name(&l.path));
             // 그림 키·크기 판단·압축 파일 여부는 가리키는 파일의 것으로 한다 (바로 가기 자신의 시각이면 대상을 고쳐도 옛 그림이 남는다)
             // pv.target(고른 바로 가기 자신)은 그대로 둔다: 고른 것이 바뀌었는지는 그것과 비교한다
-            if let Ok(md) = std::fs::metadata(&target) {
-                t.size = md.len();
-                t.modified = std::os::windows::fs::MetadataExt::last_write_time(&md);
+            if let Some((size, modified)) = l.meta {
+                t.size = size;
+                t.modified = modified;
             }
             pv.source_modified = t.modified;
-            t.name = util::file_name(&target).to_string();
-            pv.source = Some(target);
+            t.name = util::file_name(&l.path).to_string();
+            pv.source = Some(l.path);
         }
         let path = pv.source.clone().unwrap_or_else(|| t.path.clone());
         let e = ext.as_str();
@@ -798,6 +844,7 @@ impl App {
         let seq = match m {
             PreviewMsg::Gif { key, frames } => return self.on_gif_frames(key, frames),
             PreviewMsg::Pin { round, found } => return self.on_pin_checked(round, found),
+            PreviewMsg::Link { seq, target } => return self.on_link_read(seq, target),
             PreviewMsg::Text { seq, .. }
             | PreviewMsg::Dims { seq, .. }
             | PreviewMsg::Zone { seq, .. }

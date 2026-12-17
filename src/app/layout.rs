@@ -104,9 +104,9 @@ impl App {
         if self.filter_shown(p) { filter_chip(g).w() } else { 0.0 }
     }
 
-    /// 날짜 열 내용 폭 (ui::date_col_width). 배율·날짜 꼴·글자 그리기 방식·글꼴이 같으면 기억해 둔 값
+    /// 날짜 열 내용 폭 (ui::date_col_width). 배율·날짜 꼴·글꼴이 같으면 기억해 둔 값
     pub(super) fn date_col_w(&self) -> f32 {
-        let key = (self.gfx.dpi.to_bits(), self.look.dates != "full", self.look.text.clone(), self.look.font.clone());
+        let key = (self.gfx.dpi.to_bits(), self.look.dates != "full", self.look.font.clone());
         if let Some((k, w)) = &*self.date_w.borrow()
             && *k == key
         {
