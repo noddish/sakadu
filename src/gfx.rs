@@ -147,8 +147,7 @@ pub struct Gfx {
     clock: u64,
     imagelist: HIMAGELIST,
     pub dpi: f32,
-    text_look: TextLook,
-    /// GDI ClearType처럼 획을 픽셀에 맞추는 설정
+    /// 글자: GDI ClearType처럼 획을 픽셀에 맞추는 설정 (글자 그리기 방식은 이것 하나. 사용자 결정 2026-12-17)
     sharp_params: Option<IDWriteRenderingParams>,
     /// 시스템 기본(부드럽게). 예전 방식 글자와 아이콘 글리프에 쓴다
     soft_params: Option<IDWriteRenderingParams>,
@@ -156,7 +155,7 @@ pub struct Gfx {
     layer: RefCell<Option<ID2D1Layer>>,
     /// 고정폭 숫자(tnum). 글자 형식에는 붙일 수 없어 그 단계(Font::tabular)의 글자를 배치할 때마다 붙인다
     tabular: Option<IDWriteTypography>,
-    /// 파일 이름 줄임 결과. 글꼴·배율·글자 그리기 방식이 바뀌면 비운다
+    /// 파일 이름 줄임 결과. 글꼴·배율이 바뀌면 비운다
     names: RefCell<sakadu::typo::NameCache>,
     /// 사카두 아이콘(sakadu::icons)의 도형: 번호 → (칠하는 방법, 판 좌표의 도형). 팩토리 자원이라 렌더 타깃을 다시 만들어도 쓴다
     vectors: RefCell<HashMap<u16, Vec<(sakadu::icons::Paint, ID2D1PathGeometry)>>>,
@@ -164,28 +163,6 @@ pub struct Gfx {
     logo: RefCell<Option<ID2D1PathGeometry>>,
     /// 아이콘 선: 둥근 끝, 둥근 이음
     round: Option<ID2D1StrokeStyle>,
-}
-
-/// 글자 그리기 방식 (설정 → 화면 → 글자 표시)
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum TextLook {
-    /// 획을 픽셀에 맞추지 않고 부드럽게 (DirectWrite 기본)
-    Soft,
-    /// GDI ClearType처럼 획을 픽셀에 맞춘다 (Q-Dir 같은 기존 Windows 앱과 같은 방식)
-    Sharp,
-    /// Sharp처럼 맞추되 ClearType 색 번짐 없이 회색조로
-    Gray,
-}
-
-impl TextLook {
-    /// 설정 파일 값. 모르는 값이면 회색조
-    pub fn from_key(key: &str) -> TextLook {
-        match key {
-            "soft" => TextLook::Soft,
-            "sharp" => TextLook::Sharp,
-            _ => TextLook::Gray,
-        }
-    }
 }
 
 /// 시스템 글꼴 모음. 읽지 못하면 None
@@ -290,7 +267,6 @@ impl Gfx {
                 clock: 0,
                 imagelist,
                 dpi,
-                text_look: TextLook::Gray,
                 sharp_params,
                 soft_params,
                 layer: RefCell::new(None),
@@ -469,7 +445,7 @@ impl Gfx {
                 let Ok(brush) = rt.CreateSolidColorBrush(&black, None) else { return false };
                 self.rt = Some(rt);
                 self.brush = Some(brush);
-                self.apply_text_look();
+                self.apply_text_params();
             }
             self.rt.as_ref().unwrap().BeginDraw();
         }
@@ -555,31 +531,20 @@ impl Gfx {
     }
 
     pub fn text_w(&self, s: &[u16], r: R, f: Font, c: Color) {
-        if self.text_look == TextLook::Soft {
-            self.draw(s, r, f, c, DWRITE_MEASURING_MODE_NATURAL);
-            return;
-        }
         // 글자 시작·끝을 픽셀 경계에 맞춰야 GDI식 그리기에서 획이 두 픽셀로 번지지 않는다
         let (l, right) = snap_span(r.l, r.r, self.dpi / 96.0);
         self.draw(s, R::new(l, r.t, right, r.b), f, c, DWRITE_MEASURING_MODE_GDI_CLASSIC);
     }
 
-    /// 글자 그리기 방식을 바꾼다. 렌더 타깃이 있으면 바로 적용
-    pub fn set_text_look(&mut self, look: TextLook) {
-        self.text_look = look;
-        self.names.borrow_mut().clear();
-        self.apply_text_look();
-    }
-
-    fn apply_text_look(&self) {
+    /// 글자 그리기: 획을 픽셀에 맞추고 ClearType으로 (예전 설정의 '선명하게 (컬러)'.
+    /// 회색조·부드럽게보다 획이 굵고 또렷해 눈이 덜 피곤하다. 사용자 결정 2026-12-17)
+    fn apply_text_params(&self) {
         let Some(rt) = &self.rt else { return };
-        let params = if self.text_look == TextLook::Soft { &self.soft_params } else { &self.sharp_params };
-        let aa = if self.text_look == TextLook::Gray { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE } else { D2D1_TEXT_ANTIALIAS_MODE_DEFAULT };
         unsafe {
-            if let Some(p) = params {
+            if let Some(p) = &self.sharp_params {
                 rt.SetTextRenderingParams(p);
             }
-            rt.SetTextAntialiasMode(aa);
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_DEFAULT);
         }
     }
 
@@ -621,7 +586,7 @@ impl Gfx {
             }
         }
         self.draw(&[code], r, f, c, DWRITE_MEASURING_MODE_NATURAL);
-        self.apply_text_look();
+        self.apply_text_params();
     }
 
     /// 사카두 아이콘을 r 가운데에 size × size로 그린다. 표에 없는 번호면 false.
@@ -719,12 +684,8 @@ impl Gfx {
     fn text_layout(&self, s: &[u16], f: Font, w: f32, h: f32) -> Option<IDWriteTextLayout> {
         let format = &self.fonts[f as usize];
         let layout = unsafe {
-            if self.text_look == TextLook::Soft {
-                self.dwrite.CreateTextLayout(s, format, w, h).ok()
-            } else {
-                // GDI식: 글자 간격을 픽셀 단위로
-                self.dwrite.CreateGdiCompatibleTextLayout(s, format, w, h, self.dpi / 96.0, None, false).ok()
-            }
+            // GDI식: 글자 간격을 픽셀 단위로
+            self.dwrite.CreateGdiCompatibleTextLayout(s, format, w, h, self.dpi / 96.0, None, false).ok()
         }?;
         if f.tabular()
             && let Some(t) = &self.tabular
