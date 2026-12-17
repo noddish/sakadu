@@ -24,7 +24,8 @@ pub struct Session {
     pub preview: bool,
     /// 맥 앱의 자동 미리 보기 카드: 끄지 않았으면 켜져 있다 (Windows는 쓰지 않고 auto_card를 쓴다)
     pub auto_preview: bool,
-    /// Windows의 자동 미리 보기 카드: 미리 볼 수 있는 파일을 고르면 저절로 뜬다. 설정에서 켜야 뜬다
+    /// Windows의 자동 미리 보기 카드: 미리 볼 수 있는 파일을 고르면 저절로 뜬다.
+    /// 새로 설치하면 켜져 있고(FIRST_RUN_AUTO_CARD), 이 줄이 없는 예전 파일은 꺼진 채로 연다
     pub auto_card: bool,
     /// 새 탭(Ctrl+T·+)을 열 위치: NEW_TAB_SAME이면 지금 탭과 같은 폴더, 아니면 탭 경로 형식("::start"·"::computer" 또는 폴더)
     pub new_tab: String,
@@ -74,10 +75,10 @@ pub struct Look {
     pub places: Vec<String>,
     /// 좁은 칸의 자세히 보기: 열을 숨기지 않고 옆으로 넘긴다 (ui::details_list). 끄면 유형·크기·날짜 열을 차례로 숨긴다
     pub wide_cols: bool,
-    /// 사이드바에서 '모든 공간'(내 PC와 즐겨찾기)을 위에, 이 공간에 고정한 곳을 아래에 둔다 (#125). 끄면(기본) 고정한 곳이 위.
-    /// 작업 공간마다가 아니라 창 하나의 설정이다
+    /// 사이드바에서 '모든 공간'(내 PC와 즐겨찾기)을 위에, 이 공간에 고정한 곳을 아래에 둔다 (#125). 끄면 고정한 곳이 위
+    /// (예전 파일의 기본. 새로 설치하면 켬, #186). 작업 공간마다가 아니라 창 하나의 설정이다
     pub side_common_first: bool,
-    /// 지금 보는 폴더를 사이드바 폴더 트리(Windows)에서 거기까지 펼쳐 보인다 (#149). 기본은 켬
+    /// 지금 보는 폴더를 사이드바 폴더 트리(Windows)에서 거기까지 펼쳐 보인다 (#149). 예전 파일의 기본은 켬, 새로 설치하면 끔 (#186)
     pub tree_follow: bool,
     /// 최근 위치: 다녀간 폴더를 기록해 시작 화면과 명령 메뉴(Ctrl+K)에 보인다 (#167). 끄면 기록도 멈추고 둘 다에서 숨긴다. 기본은 켬
     pub start_recent: bool,
@@ -102,6 +103,37 @@ impl Default for Look {
             start_recent: true,
         }
     }
+}
+
+impl Look {
+    /// 설정 파일(session.txt)이 아직 없을 때, 곧 새로 설치했을 때의 Windows 화면 설정 (#186).
+    /// 이미 쓰는 사람의 파일은 줄이 빠져도 `Default`(예전 기본값)로 읽어 지금 모습 그대로 연다. 맥 앱은 `Default`를 쓴다
+    pub fn first_run() -> Look {
+        Look {
+            theme: "light".into(),
+            accent: "orange".into(),
+            zoom: 110,
+            dates: "full".into(),
+            spaces: "dropdown".into(),
+            places: vec!["downloads".into()],
+            side_common_first: true,
+            tree_follow: false,
+            ..Look::default()
+        }
+    }
+}
+
+/// 새로 설치했을 때 Windows의 자동 미리 보기 카드: 켬 (#186)
+pub const FIRST_RUN_AUTO_CARD: bool = true;
+
+/// 이번에 쓸 화면 설정: 설정 파일이 있으면 그 값, 없으면 새로 설치한 것으로 보고 `Look::first_run`
+pub fn look_or_first_run(s: Option<&Session>) -> Look {
+    s.map_or_else(Look::first_run, |s| s.look.clone())
+}
+
+/// 이번에 쓸 자동 미리 보기 카드(Windows): 설정 파일이 있으면 그 값, 없으면 `FIRST_RUN_AUTO_CARD`
+pub fn auto_card_or_first_run(s: Option<&Session>) -> bool {
+    s.map_or(FIRST_RUN_AUTO_CARD, |s| s.auto_card)
 }
 
 pub const HEADER: &str = "sakadu-session 1";
@@ -479,5 +511,42 @@ mod tests {
     #[test]
     fn rejects_unknown_header() {
         assert_eq!(parse("something else\nlayout=2"), None);
+    }
+
+    /// 새로 설치했을 때(설정 파일 없음)의 기본값은 #186의 표와 같다
+    #[test]
+    fn first_run_matches_issue_186() {
+        let look = look_or_first_run(None);
+        assert_eq!(look, Look::first_run());
+        // 화면: 테마 밝게, 강조 색 주황, 글꼴 기본(맑은 고딕), 크기 110%, 날짜와 시각, 좁은 칸 가로 스크롤, 드롭박스, Global 먼저
+        assert_eq!((look.theme.as_str(), look.accent.as_str(), look.font.as_str(), look.zoom), ("light", "orange", "", 110));
+        assert_eq!((look.dates.as_str(), look.wide_cols, look.spaces.as_str(), look.side_common_first), ("full", true, "dropdown", true));
+        // 최근 위치 켬, 사이드바: 새 탭에서 켬, 그 탭으로 켬, 열린 폴더까지 펼치기 끔
+        assert!(look.start_recent && look.side_new_tab && look.reuse_tab && !look.tree_follow);
+        // Global에 늘 보일 곳은 다운로드만
+        assert_eq!(look.places, vec!["downloads".to_string()]);
+        // 기본: 자동 미리 보기 카드 켬 (새 탭 위치·숨김 항목·미리 보기 창은 App::new가 세션이 없을 때 시작 화면·끔·끔으로 연다)
+        assert!(auto_card_or_first_run(None));
+    }
+
+    /// 이미 쓰는 사람의 파일은 그대로: v0.22.0이 적은 모양(모든 줄이 예전 기본값)을 읽으면 하나도 바뀌지 않는다 (#186)
+    #[test]
+    fn existing_file_keeps_its_values() {
+        let v022 = "sakadu-session 1\nmaximized=0\nlayout=1\nsplit=0.5000,0.5000\nactive=0\nhidden=0\npreview=0\nautopreview=1\nautocard=0\n\
+                    newtab2=::start\nside=places\nsidew=220\ntheme=system\naccent=blue\nfont=\nzoom=100\ntext=gray\ndates=relative\nrail=left\n\
+                    spaces=rail\nsidenewtab=1\nreusetab=1\nplaces=\nwidecols=1\nsidefirst=pins\ntreefollow=1\nstartrecent=1\n";
+        let s = parse(v022).unwrap();
+        assert_eq!(look_or_first_run(Some(&s)), Look::default());
+        assert!(look_or_first_run(Some(&s)).places.is_empty(), "an empty places= line stays empty");
+        assert!(!auto_card_or_first_run(Some(&s)));
+        // 줄이 빠진 더 예전 파일도 새 기본값이 아니라 예전 기본값으로 연다
+        let old = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert_eq!(look_or_first_run(Some(&old)), Look::default());
+        assert!(!auto_card_or_first_run(Some(&old)));
+        // 사용자가 고른 값은 그대로
+        let picked = parse("sakadu-session 1\ntheme=dark\naccent=green\nzoom=125\nautocard=1\nplaces=desktop").unwrap();
+        let look = look_or_first_run(Some(&picked));
+        assert_eq!((look.theme.as_str(), look.accent.as_str(), look.zoom, look.places.as_slice()), ("dark", "green", 125, ["desktop".to_string()].as_slice()));
+        assert!(auto_card_or_first_run(Some(&picked)));
     }
 }
