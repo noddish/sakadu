@@ -646,8 +646,8 @@ pub fn add_rect(strip: R, tabs: &[R]) -> R {
 
 /// 큰 아이콘 보기의 그림 영역(DIP). 보통·아주 큰 아이콘은 VIEW_THUMBS
 pub const THUMB: f32 = 96.0;
-/// 타일 높이에서 그림을 뺀 나머지: 위 8 + 그림 아래 8 + 이름 두 줄(16×2) + 아래 4
-pub const TILE_EXTRA: f32 = SP_S + SP_S + 32.0 + SP_XS;
+/// 타일 높이에서 그림을 뺀 나머지: 위 8 + 그림 아래 8 + 이름 두 줄(Caption 13px 맑은 고딕 줄 18 × 2) + 아래 4
+pub const TILE_EXTRA: f32 = SP_S + SP_S + 36.0 + SP_XS;
 /// 자세히 보기 줄: 이름 열 왼쪽에서 아이콘(4)·이름(4 + 16 + 8)까지. 줄 바탕(8)에서 보면 아이콘 8, 이름 32
 pub const ROW_ICON_L: f32 = SP_XS;
 pub const ROW_LABEL_L: f32 = SP_XS + ICON + SP_S;
