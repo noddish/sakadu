@@ -118,6 +118,12 @@ const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 /// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
 const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
 const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
+/// 많이 골랐을 때의 가벼운 메뉴(#190) 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기
+const ID_MANY_CUT: u32 = shell::MENU_CUSTOM + 0x40;
+const ID_MANY_COPY: u32 = shell::MENU_CUSTOM + 0x41;
+const ID_MANY_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
+const ID_MANY_PROPERTIES: u32 = shell::MENU_CUSTOM + 0x43;
+const ID_MANY_SHELL: u32 = shell::MENU_CUSTOM + 0x44;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
