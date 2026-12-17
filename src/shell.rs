@@ -100,6 +100,11 @@ fn parse_pidl(path: &str) -> Result<Pidl> {
 
 /// 같은 부모 폴더에 있는 항목들의 셸 UI 객체(IContextMenu, IDataObject, IDropTarget 등)
 pub fn ui_object<T: Interface>(hwnd: HWND, paths: &[String]) -> Result<T> {
+    // 흔한 경우(한 폴더 안의 항목들)는 부모 폴더를 한 번만 열고 그 안에서 이름만 찾는다. 전체 경로를 하나씩 해석하면
+    // 바탕 화면부터 폴더마다 다시 따라가 항목 하나에 4ms 남짓 들었다 (측정: 100개 0.4초, 2000개 8초 동안 창이 멈췄다)
+    if let Some(obj) = ui_object_in_one_folder(hwnd, paths) {
+        return Ok(obj);
+    }
     let pidls = paths.iter().map(|p| parse_pidl(p)).collect::<Result<Vec<_>>>()?;
     let first = pidls.first().ok_or_else(|| Error::from(E_INVALIDARG))?;
     // 부모가 다른 항목을 한꺼번에 고른 경우(내 PC에서 드라이브와 문서 폴더를 함께): 한 부모 폴더에 다른 폴더의 항목 이름을
@@ -117,6 +122,29 @@ pub fn ui_object<T: Interface>(hwnd: HWND, paths: &[String]) -> Result<T> {
         let folder: IShellFolder = SHBindToParent(first.0, None)?;
         let children: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| ILFindLastID(p.0) as *const _).collect();
         folder.GetUIObjectOf(hwnd, &children, None)
+    }
+}
+
+/// 모든 항목이 같은 부모 폴더에 있으면 그 폴더에서 이름으로 찾아 UI 객체를 만든다. 아니거나 실패하면 None (전체 경로로 다시 한다)
+fn ui_object_in_one_folder<T: Interface>(hwnd: HWND, paths: &[String]) -> Option<T> {
+    let dir = util::parent(paths.first()?)?;
+    let names: Vec<&str> = paths.iter().map(|p| util::parent(p).filter(|d| util::eq_path(d, &dir)).map(|_| util::file_name(p))).collect::<Option<_>>()?;
+    unsafe {
+        let parent = parse_pidl(&dir).ok()?;
+        let folder: IShellFolder = SHGetDesktopFolder().ok()?.BindToObject(parent.0, None).ok()?;
+        let mut children = Vec::with_capacity(names.len());
+        for name in names {
+            let mut child = std::ptr::null_mut();
+            folder.ParseDisplayName(hwnd, None, &HSTRING::from(name), None, &mut child, std::ptr::null_mut()).ok()?;
+            children.push(Pidl(child));
+            // 이름이 한 단계보다 깊게 풀리면(이름에 구분자가 있는 등) 부모 폴더 바로 아래 항목이 아니다
+            let cb = (*child).mkid.cb as usize;
+            if cb == 0 || (*((child as *const u8).add(cb) as *const ITEMIDLIST)).mkid.cb != 0 {
+                return None;
+            }
+        }
+        let ids: Vec<*const ITEMIDLIST> = children.iter().map(|p| p.0 as *const _).collect();
+        folder.GetUIObjectOf(hwnd, &ids, None).ok()
     }
 }
 
@@ -1569,6 +1597,52 @@ mod tests {
     use super::*;
     use std::time::Instant;
     use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
+
+    /// 한 폴더 안의 항목들(부모를 한 번만 여는 빠른 길): 데이터 객체가 고른 경로를 그대로 담고, 메뉴도 만들어지고, 없는 파일은 실패한다.
+    /// 다른 폴더의 항목이 섞이면 빠른 길을 쓰지 않는다 (예전 길로 간다)
+    #[test]
+    fn ui_object_holds_the_chosen_paths() {
+        let _com = ComInit::sta();
+        let d = std::env::current_dir().unwrap().join("target").join(format!("ui-object-{}", std::process::id()));
+        let sub = d.join("하위 폴더");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut paths: Vec<String> = ["가.txt", "b c.txt", "점.이.름"].iter().map(|n| { let p = d.join(n); std::fs::write(&p, b"x").unwrap(); p.to_string_lossy().into_owned() }).collect();
+        paths.push(sub.to_string_lossy().into_owned());
+        assert!(ui_object_in_one_folder::<IDataObject>(HWND::default(), &paths).is_some(), "the fast path is taken");
+        let obj: IDataObject = ui_object(HWND::default(), &paths).unwrap();
+        assert_eq!(dropped_paths(&obj).unwrap(), paths, "one folder");
+        let menu: Result<IContextMenu> = ui_object(HWND::default(), &paths[..2]);
+        assert!(menu.is_ok(), "context menu for two files");
+        assert!(ui_object::<IDataObject>(HWND::default(), &[d.join("없는.txt").to_string_lossy().into_owned()]).is_err());
+        let inner = sub.join("안.txt");
+        std::fs::write(&inner, b"x").unwrap();
+        let mixed = vec![paths[0].clone(), inner.to_string_lossy().into_owned()];
+        assert!(ui_object_in_one_folder::<IDataObject>(HWND::default(), &mixed).is_none(), "two folders");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 압축 파일 안의 항목도 같은 결과다 (빠른 길이든 예전 길이든): 데이터 객체가 압축 파일 안의 경로를 담고, 메뉴가 만들어진다.
+    /// 시험 압축 파일은 Windows에 든 tar로 만들고, 꺼내거나 고치지 않는다 (셸 창이 뜰 수 있다)
+    #[test]
+    fn ui_object_inside_an_archive() {
+        let _com = ComInit::sta();
+        let d = std::env::current_dir().unwrap().join("target").join(format!("ui-object-zip-{}", std::process::id()));
+        let src = d.join("원본");
+        std::fs::create_dir_all(src.join("폴더")).unwrap();
+        std::fs::write(src.join("메모.txt"), "제주").unwrap();
+        std::fs::write(src.join("폴더").join("안.txt"), "안쪽").unwrap();
+        let zip = d.join("묶음.zip");
+        let made = std::process::Command::new("tar").args(["-a", "-cf"]).arg(&zip).args(["메모.txt", "폴더"]).current_dir(&src).status().unwrap();
+        assert!(made.success());
+        let z = zip.to_string_lossy().into_owned();
+        let inner = vec![format!("{z}\\메모.txt"), format!("{z}\\폴더")];
+        let obj: IDataObject = ui_object(HWND::default(), &inner).unwrap();
+        let got = dropped_paths(&obj).unwrap();
+        assert!(got.len() == 2 && got.iter().zip(&inner).all(|(a, b)| util::eq_path(a, b)), "{got:?}");
+        assert!(ui_object::<IContextMenu>(HWND::default(), &inner).is_ok(), "context menu inside the archive");
+        drop(obj);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// 압축 파일 안을 읽고, 그 안의 항목을 꺼내 복사한다 (셸 압축 폴더). 시험 압축 파일은 Windows에 든 tar로 만든다.
     /// 셸 복사 창이 잠깐 뜰 수 있어 손으로 돌린다: cargo test archive_round_trip -- --ignored
