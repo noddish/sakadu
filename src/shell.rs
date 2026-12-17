@@ -932,6 +932,35 @@ pub struct OpReport {
     _running: Option<RunningOp>,
 }
 
+/// 오래 걸리는 숨기기(#191)의 진행 (WM_APP_OPSTEP): "숨기는 중 1,200/5,000"
+pub struct OpStep {
+    pub label: &'static str,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// 이만큼 넘게 걸리면 진행을 알리기 시작하고, 그 뒤로는 이 간격마다
+const STEP_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+const STEP_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// 진행을 알릴 때인가: 시작하고 STEP_AFTER가 지났고, 지난번 알림에서 STEP_EVERY가 지났고, 아직 끝나지 않았다
+fn step_due(elapsed: std::time::Duration, since_last: Option<std::time::Duration>, done: usize, total: usize) -> bool {
+    done < total && elapsed >= STEP_AFTER && since_last.is_none_or(|d| d >= STEP_EVERY)
+}
+
+/// 항목 하나를 끝낼 때마다 부를 진행 알리미 (crate::hide::apply의 step). 창에 너무 자주 보내지 않는다 (step_due)
+fn step_poster(owner: HWND, label: &'static str, total: usize) -> impl FnMut(usize) {
+    let owner = SendHwnd(owner);
+    let start = std::time::Instant::now();
+    let mut last: Option<std::time::Instant> = None;
+    move |done| {
+        if step_due(start.elapsed(), last.map(|t| t.elapsed()), done, total) {
+            last = Some(std::time::Instant::now());
+            post_box(owner.get(), crate::WM_APP_OPSTEP, Box::new(OpStep { label, done, total }));
+        }
+    }
+}
+
 /// 잘라낸 파일을 붙여넣은 결과. 클립보드가 그대로일 때만 left로 바꾼다
 pub struct CutLeft {
     /// 붙여넣을 때 클립보드 번호와 목록 (그사이 사용자가 새로 복사했는지 보는 데 씀)
@@ -981,7 +1010,8 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
             FileOp::Hide { paths, hide } => {
                 let items: Vec<(String, Option<crate::hide::FileId>)> = paths.iter().map(|p| (p.clone(), None)).collect();
                 let t = std::time::Instant::now();
-                let o = crate::hide::apply(&items, *hide, &mut |_| {});
+                let label = if *hide { "숨기는 중" } else { "숨김 푸는 중" };
+                let o = crate::hide::apply(&items, *hide, &mut step_poster(owner.get(), label, items.len()));
                 crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", items.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
                 report.note = crate::hide::failed_text(&o.failed);
                 report.undo = (!o.changed.is_empty()).then(|| Undo::Hidden { hide: *hide, items: o.changed });
@@ -1078,7 +1108,7 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
         // 숨김: 같은 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다. 바꾸지 못한 것은 다시 시도할 수 있게 남는다
         Undo::Hidden { hide, items } => {
             let back: Vec<(String, Option<crate::hide::FileId>)> = items.iter().map(|(p, id)| (p.clone(), Some(*id))).collect();
-            let o = crate::hide::apply(&back, !hide, &mut |_| {});
+            let o = crate::hide::apply(&back, !hide, &mut step_poster(owner, "되돌리는 중", back.len()));
             for (p, e) in &o.failed {
                 crate::diag::log(|| format!("undo: could not change hidden on {p}: {e}"));
             }
@@ -1874,6 +1904,17 @@ mod tests {
         let (out, moved) = group_lines(vec![Entry::item(2, "압축")], &[None], tail());
         assert_eq!(labels(&out), "더 보기");
         assert_eq!(moved, [vec![0, 0]]);
+    }
+
+    /// 숨기기의 진행은 0.5초가 지나서부터 0.2초마다, 끝난 뒤에는 알리지 않는다 (마지막 결과는 OpReport가 알린다)
+    #[test]
+    fn progress_is_posted_late_and_sparsely() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!step_due(ms(100), None, 10, 100), "too early");
+        assert!(step_due(ms(500), None, 10, 100));
+        assert!(!step_due(ms(600), Some(ms(100)), 20, 100), "posted just now");
+        assert!(step_due(ms(800), Some(ms(200)), 30, 100));
+        assert!(!step_due(ms(900), None, 100, 100), "finished");
     }
 
     /// 작업이 끝나면 다시 읽을 폴더: 고른 항목의 폴더와 놓은 폴더, 셸이 알려 온 결과의 폴더. 대소문자만 다른 경로는 하나로

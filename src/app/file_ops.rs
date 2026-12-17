@@ -284,6 +284,22 @@ impl App {
         }
     }
 
+    /// 오래 걸리는 숨기기의 진행을 알림 자리에 ("숨기는 중 1,200/5,000"). 끝나면 on_file_op의 알림이 이 글을 바꾼다
+    /// (진행 알림은 작업이 끝났다는 알림보다 먼저 온다: 같은 일꾼이 차례로 보낸다)
+    pub(super) fn on_op_step(&mut self, s: shell::OpStep) {
+        let p = self.active;
+        let text = format!("{} {}/{}", s.label, util::grouped(s.done as u64), util::grouped(s.total as u64));
+        // 글만 바꾼다: flash는 부를 때마다 나타나는 움직임을 다시 시작해 깜박인다
+        let fresh = self.panes[p].tab().message.is_none();
+        self.toast_undo = None;
+        self.panes[p].tab_mut().message = Some(text);
+        if fresh {
+            self.start_anim(|a| &mut a.toast_at);
+        }
+        set_timer(self.hwnd, TIMER_FLASH, FLASH_MS);
+        self.invalidate();
+    }
+
     /// 이 작업이 도는 동안 그 폴더들을 폴더 변경 알림으로 다시 읽지 않는다 (숨기기와 그 되돌리기. on_file_op에서 푼다)
     fn hold_reloads(&mut self, op: &FileOp) {
         self.reload_held.extend(shell::held_dirs(op));
