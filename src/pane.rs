@@ -978,7 +978,7 @@ pub fn child_toward(ancestor: &Location, current: &Location) -> Option<String> {
 /// 1. 맨 위 고정: 고정한 항목이 정렬 기준·방향과 상관없이 위
 /// 2. 분류 묶음: 묶음의 차례 (group::Grouping). 고정한 항목은 묶지 않는다 ('고정됨' 한 묶음)
 /// 3. 폴더 먼저: 정렬 방향과 상관없이 폴더가 위
-/// 4. 정렬 기준과 방향
+/// 4. 정렬 기준과 방향 (유형은 확장자순. 확장자 없는 파일은 방향과 상관없이 맨 뒤)
 /// 5. 이름 (기준 값이 같을 때. 방향을 따른다)
 ///
 /// 고정 묶음 안에서도 3–5를 똑같이 쓴다. 걸러 보기·숨김 파일은 순서가 아니라 무엇을 보일지라서 rebuild_view가 먼저 거른다
@@ -991,6 +991,9 @@ const NO_GROUPING: Grouping = Grouping::none();
 
 fn order_within(a: &Entry, b: &Entry, arrange: Arrange, grouping: &Grouping) -> Ordering {
     b.top.cmp(&a.top).then_with(|| if a.top { Ordering::Equal } else { grouping.cmp(a, b) }).then_with(|| b.is_dir().cmp(&a.is_dir())).then_with(|| {
+        // 엑셀의 빈 칸처럼 뒤집지 않는다 (#187). 폴더도 확장자가 없지만 바로 위의 층에서 이미 갈렸다
+        if arrange.key == OrderKey::Type { no_ext_last(a, b) } else { Ordering::Equal }
+    }).then_with(|| {
         let ord = match arrange.key {
             OrderKey::Name => natural(a, b),
             OrderKey::Modified => a.modified.cmp(&b.modified).then_with(|| natural(a, b)),
@@ -1006,6 +1009,11 @@ fn order_within(a: &Entry, b: &Entry, arrange: Arrange, grouping: &Grouping) -> 
 /// 탐색기와 같은 자연 정렬 ("file2" < "file10")
 fn natural(a: &Entry, b: &Entry) -> Ordering {
     crate::natural::cmp_z(a.name_z(), b.name_z())
+}
+
+/// 확장자 없는 파일(README 등)을 뒤로. 확장자순 정렬과 유형 묶음이 함께 쓰고, 둘 다 방향을 뒤집기 전에 본다 (#187)
+pub(crate) fn no_ext_last(a: &Entry, b: &Entry) -> Ordering {
+    a.ext().is_empty().cmp(&b.ext().is_empty())
 }
 
 pub(crate) fn cmp_ext(a: &[u16], b: &[u16]) -> Ordering {
@@ -1887,6 +1895,29 @@ mod tests {
         t.rebuild_view(Arrange::default(), false);
         assert!(t.sections.is_empty());
         assert_eq!(names(&t), plain);
+    }
+
+    /// 유형(확장자순)에서 확장자 없는 파일은 오름차순·내림차순 모두 파일 가운데 맨 뒤 (엑셀의 빈 칸처럼, #187).
+    /// 유형으로 묶어도 '확장자 없음'이 파일 묶음의 끝이다
+    #[test]
+    fn files_without_extension_come_last_by_type() {
+        let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
+        let mut all = sample();
+        all.extend([item("README", Kind::File, 60, 2), item("z.zip", Kind::File, 70, 3), item("LICENSE", Kind::File, 80, 4)]);
+        t.set_entries(all, Arrange::default(), false);
+        assert_eq!(names(&t), ["사진", "자료", "a.png", "b.txt", "c.txt", "LICENSE", "README", "z.zip"], "by name they mix");
+        t.rebuild_view(Arrange { key: OrderKey::Type, ..Default::default() }, false);
+        assert_eq!(names(&t), ["사진", "자료", "a.png", "b.txt", "c.txt", "z.zip", "LICENSE", "README"]);
+        t.rebuild_view(Arrange { key: OrderKey::Type, desc: true, ..Default::default() }, false);
+        assert_eq!(names(&t), ["자료", "사진", "z.zip", "c.txt", "b.txt", "a.png", "README", "LICENSE"], "still last, names reversed among them");
+        t.rebuild_view(by_type(), false);
+        assert_eq!(
+            groups(&t),
+            [group("폴더", &["사진", "자료"]), group("PNG 파일", &["a.png"]), group("TXT 파일", &["b.txt", "c.txt"]), group("ZIP 파일", &["z.zip"]), group("확장자 없음", &["LICENSE", "README"])]
+        );
+        // 유형으로 정렬하며 묶어 묶음의 차례가 뒤집혀도 파일 묶음의 끝 (폴더 묶음은 전처럼 방향을 따른다)
+        t.rebuild_view(Arrange { key: OrderKey::Type, desc: true, group: GroupKey::Type }, false);
+        assert_eq!(groups(&t).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["ZIP 파일", "TXT 파일", "PNG 파일", "확장자 없음", "폴더"]);
     }
 
     /// 고정한 항목은 묶지 않고 맨 위의 '고정됨' 묶음에 모인다. 고정이 없으면 그 묶음도 없다
