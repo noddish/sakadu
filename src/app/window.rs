@@ -151,9 +151,6 @@ impl App {
             }
             self.apply_edit_font();
         }
-        if changed == LookPart::Text {
-            self.gfx.set_text_look(crate::gfx::TextLook::from_key(&self.look.text));
-        }
         if changed == LookPart::Zoom {
             // 크기가 바뀌면 아이콘·썸네일 비트맵 크기도 달라지므로 다시 만든다 (on_dpi)
             let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32;
@@ -163,7 +160,7 @@ impl App {
                 let _ = GetClientRect(self.hwnd, &mut rc);
             }
             self.on_size(rc.right as u32, rc.bottom as u32);
-        } else if matches!(changed, LookPart::Font | LookPart::Text) {
+        } else if changed == LookPart::Font {
             // 글자 폭이 달라지므로 입력 상자 자리를 다시 잡는다
             self.layout_edits();
         }

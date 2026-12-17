@@ -348,8 +348,6 @@ pub enum LookPart {
     Colors,
     Font,
     Zoom,
-    /// 글자 표시 방식
-    Text,
 }
 
 pub enum Deferred {
@@ -567,8 +565,8 @@ pub struct App {
     hotkey: Option<String>,
     /// 화면 설정 (테마·강조 색·글꼴·크기)
     look: session::Look,
-    /// 날짜 열 내용 폭과 그것을 잴 때의 (배율, 짧은 꼴, 글자 그리기 방식, 글꼴). 같으면 다시 재지 않는다
-    date_w: RefCell<Option<((u32, bool, String, String), f32)>>,
+    /// 날짜 열 내용 폭과 그것을 잴 때의 (배율, 짧은 꼴, 글꼴). 같으면 다시 재지 않는다
+    date_w: RefCell<Option<((u32, bool, String), f32)>>,
     /// 바꿀 수 있는 단축키
     keys: crate::keys::Keymap,
     /// 요청했지만 아직 오지 않은 썸네일 키
@@ -1009,12 +1007,14 @@ unsafe fn create_edit(parent: HWND, id: i32) -> HWND {
     }
 }
 
-/// 입력 상자 글꼴. family가 비어 있으면 Segoe UI
+/// 입력 상자 글꼴. family가 비어 있으면 맑은 고딕
 fn make_edit_font(dpi: f32, family: &str) -> HFONT {
-    let face = HSTRING::from(if family.is_empty() { "Segoe UI" } else { family });
+    // 기본은 화면과 같은 맑은 고딕 (gfx::ui_family)
+    let face = HSTRING::from(if family.is_empty() { "Malgun Gothic" } else { family });
     unsafe {
         CreateFontW(
-            -((13.0 * dpi / 96.0).round() as i32),
+            // 목록의 파일 이름(Name)과 같은 크기
+            -((14.0 * dpi / 96.0).round() as i32),
             0,
             0,
             0,
@@ -1036,8 +1036,7 @@ impl App {
     pub fn new(hwnd: HWND, sess: Option<session::Session>) -> windows::core::Result<App> {
         let look = sess.as_ref().map(|s| s.look.clone()).unwrap_or_default();
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * look.zoom as f32 / 100.0;
-        let mut gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
-        gfx.set_text_look(crate::gfx::TextLook::from_key(&look.text));
+        let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
         let defaults = default_locations();
         let mut panes = Vec::with_capacity(4);

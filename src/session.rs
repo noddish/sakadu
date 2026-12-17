@@ -53,14 +53,13 @@ pub const SIDE_W_DEFAULT: f32 = 220.0;
 pub const SIDE_W_RANGE: (f32, f32) = (210.0, 420.0);
 
 /// 화면 설정: 테마("system"·"light"·"dark"), 강조 색(theme::ACCENTS의 키), 글꼴(빈 문자열이면 기본), 크기(%),
-/// 글자 표시("soft"·"sharp"·"gray", gfx::TextLook), 날짜 꼴, 작업 공간 레일의 자리
+/// 날짜 꼴, 작업 공간 레일의 자리. 글자 그리기 방식은 고르지 않는다 (예전 파일의 `text=`는 읽지 않고 적지 않는다)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Look {
     pub theme: String,
     pub accent: String,
     pub font: String,
     pub zoom: u32,
-    pub text: String,
     /// 목록의 수정한 날짜: "relative"(오늘 10:24·어제·11월 3일) 또는 "full"(2026-11-03 09:12)
     pub dates: String,
     /// 작업 공간 레일을 두는 변: "left"·"right"·"top"·"bottom" (ui::rail::RailSide). 작업 공간마다가 아니라 창 하나의 설정이다
@@ -91,7 +90,6 @@ impl Default for Look {
             accent: "blue".into(),
             font: String::new(),
             zoom: 100,
-            text: "gray".into(),
             dates: "relative".into(),
             rail: "left".into(),
             spaces: "rail".into(),
@@ -167,7 +165,7 @@ pub fn serialize(s: &Session) -> String {
     if !s.folded.is_empty() {
         out.push_str(&format!("fold={}\n", s.folded.join(",")));
     }
-    out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ntext={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.text, s.look.dates));
+    out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.dates));
     out.push_str(&format!("rail={}\n", s.look.rail));
     out.push_str(&format!("spaces={}\n", s.look.spaces));
     out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
@@ -259,7 +257,6 @@ pub fn parse(text: &str) -> Option<Session> {
             "accent" => s.look.accent = value.to_string(),
             "font" => s.look.font = value.to_string(),
             "zoom" => s.look.zoom = value.parse::<u32>().unwrap_or(100).clamp(80, 200),
-            "text" => s.look.text = value.to_string(),
             "dates" => s.look.dates = value.to_string(),
             // 모르는 값은 왼쪽으로
             "rail" => s.look.rail = crate::ui::rail::RailSide::from_key(value.trim()).key().to_string(),
@@ -339,7 +336,6 @@ mod tests {
                 accent: "green".into(),
                 font: "맑은 고딕".into(),
                 zoom: 125,
-                text: "soft".into(),
                 dates: "full".into(),
                 rail: "bottom".into(),
                 spaces: "dropdown".into(),
