@@ -354,7 +354,8 @@ enum Snapshot {
                 w.panes.active.selectFirstRows(1)
                 w.panes.active.renameSelection()
             }
-            if let note = value("--note") { w.panes.active.toast.show(note) }
+            // --note 말 [--undo]: 알림 (--undo면 되돌리기 단추를 붙인 모습)
+            if let note = value("--note") { w.panes.active.toast.show(note, undo: CommandLine.arguments.contains("--undo") ? {} : nil) }
             // --rename-space: 작업 공간 이름을 고치는 모습
             if args.contains("--rename-space") { w.renameWorkspace(nil) }
             // 접어 둔 패널을 잠시 띄운 모습 (세션에 side=none이 적힌 설정으로)
@@ -2575,6 +2576,7 @@ extension SelfTest {
         p.renaming?.end("a/b")
         check("쓸 수 없는 이름은 알리고 그대로 둠", await settle { p.toast.text.contains("/") } && names().contains("앨범"))
         check("하지 못한 알림은 닫을 때까지 남음", p.toast.isSticky && !p.toast.isHidden)
+        check("되돌리기 단추: 이름 바꾸기 알림에는 없음", !p.toast.debugHasUndo)
         _ = p.toast.accessibilityPerformPress()
         await wait(0.4)
         check("알림을 누르면 닫힘", p.toast.isHidden)
@@ -2582,15 +2584,22 @@ extension SelfTest {
         p.copy(nil)
         p.paste(nil)
         check("복사·붙여넣기: 같은 이름에는 번호", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text.contains("1개를 복사했어요"))
+        check("되돌리기 단추: 복사 알림에 붙음 (Windows와 같다)", p.toast.debugHasUndo && p.toast.undoButton.accessibilityRole() == .button)
 
         w.moveToTrash(nil)
         check("휴지통으로 이동 (시험은 가짜 휴지통)", await settle { !names().contains("앨범 2") } && p.toast.text == "1개를 휴지통으로 옮겼어요")
         check("잘된 알림은 저절로 사라지는 것", !p.toast.isSticky)
+        check("되돌리기 단추: 휴지통 알림에 붙음", p.toast.debugHasUndo)
+        let trashRev = FileDesk.shared.rev
         let undoItem = NSMenuItem(title: "실행 취소", action: #selector(PaneViewController.undo(_:)), keyEquivalent: "z")
         check("되돌리기 메뉴가 무엇을 되돌리는지 말함", p.validateMenuItem(undoItem) && undoItem.title == "휴지통으로 이동 실행 취소")
         check("되돌릴 수 있음", FileDesk.shared.canUndo)
         p.undo(nil)
         check("되돌리기: 휴지통에서 다시 꺼냄", await settle { names().contains("앨범 2") })
+        check("되돌리기 단추: 되돌렸다는 알림에는 없음", !p.toast.debugHasUndo)
+        p.undoFromToast(trashRev)
+        await wait(0.3)
+        check("되돌리기 단추: 알린 뒤로 다른 일(되돌리기)을 했으면 눌러도 되돌리지 않음", names().contains("앨범 2") && FileDesk.shared.busy == 0)
         p.undo(nil)
         check("되돌리기: 복사본을 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
 
@@ -2603,7 +2612,9 @@ extension SelfTest {
         if let dupItem { _ = NSApp.sendAction(dupItem.action!, to: w, from: dupItem) }
         check("복제: 같은 폴더에 번호를 붙여 만들고 고름", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text == "1개를 복제했어요")
         check("복제: 되돌리기 메뉴 이름", p.validateMenuItem(undoItem) && undoItem.title == "복제 실행 취소")
-        p.undo(nil)
+        check("되돌리기 단추: 복제 알림에 붙음", p.toast.debugHasUndo)
+        // 이번에는 알림의 되돌리기 단추로 되돌린다 (메뉴의 되돌리기는 위에서 봤다)
+        p.toast.debugPressUndo()
         check("복제 되돌리기: 복제본만 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
         p.select(rows: [])
         check("복제: 고른 것이 없으면 꺼짐", dupItem.map { w.validateMenuItem($0) } == false)

@@ -3165,6 +3165,16 @@ pub unsafe extern "C" fn sakadu_desk_can_undo(d: *const SakaduDesk) -> bool {
     unsafe { d.as_ref() }.is_some_and(|d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).can_undo())
 }
 
+/// 되돌리기 기록의 판: 새 일을 기록하거나 되돌릴 때마다 는다 (알림의 되돌리기 단추가 그 뒤로 다른 일이 없었는지 본다)
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_rev(d: *const SakaduDesk) -> u64 {
+    // SAFETY: 위와 같다
+    unsafe { d.as_ref() }.map_or(0, |d| d.desk.lock().unwrap_or_else(|e| e.into_inner()).rev())
+}
+
 /// 다음에 되돌릴 일의 이름 ("휴지통으로 이동"). 되돌릴 것이 없으면 null. `sakadu_string_free`로 푼다
 ///
 /// # Safety
