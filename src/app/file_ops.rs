@@ -112,38 +112,51 @@ impl App {
         !tab.offline && tab.loc.dir().is_some_and(|d| crate::archive::archive_of(d).is_none())
     }
 
+    /// 새 폴더는 뒤 스레드에서 만든다: 잠든 외장 하드는 깨어날 때까지 몇 초 걸려 그동안 창이 멈춘다 (#189).
+    /// 다 만들면 on_folder_made가 되돌리기 기록과 이름 상자를 맡는다
     pub(super) fn new_folder(&mut self, p: usize) {
         if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
-        let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else { return };
-        let mut name = "새 폴더".to_string();
-        let mut n = 2;
-        while shell::exists(&util::join(&dir, &name)) {
-            name = format!("새 폴더 ({n})");
-            n += 1;
+        let tab = self.panes[p].tab();
+        let Some(dir) = tab.loc.dir().map(String::from) else { return };
+        let id = tab.id;
+        shell::spawn_post(self.hwnd, crate::WM_APP_FOLDER_MADE, false, move || {
+            let result = make_folder(&dir);
+            Some(FolderMade { pane: p, tab: id, dir, result })
+        });
+    }
+
+    pub(super) fn on_folder_made(&mut self, m: FolderMade) {
+        let p = m.pane;
+        if p >= self.panes.len() {
+            return;
         }
-        let path = util::join(&dir, &name);
-        match std::fs::create_dir(&path) {
-            Ok(()) => {
-                // 만든 직후 표식을 남겨, 되돌릴 때 그사이 자료가 들어왔으면 지우지 않게 한다
-                if let Some(s) = crate::undo::stamp(&path, true) {
-                    self.push_undo(crate::undo::Undo::Create(path, s));
-                }
-                // 필터에 걸려 새 폴더가 보이지 않으면 다른 항목에 이름 상자가 열리므로 필터를 먼저 푼다
-                if !self.panes[p].tab().filter.is_empty() {
-                    if p == self.active {
-                        self.clear_filter();
-                    } else {
-                        self.panes[p].tab_mut().filter.clear();
-                    }
-                }
-                let tab = self.panes[p].tab_mut();
-                tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&name) });
-                self.load(p, true);
+        let (name, stamp) = match m.result {
+            Ok(made) => made,
+            Err(e) => return self.flash(p, format!("폴더를 만들 수 없어요: {}", sakadu::errtext::io(&e))),
+        };
+        let path = util::join(&m.dir, &name);
+        // 만든 직후 표식을 남겨, 되돌릴 때 그사이 자료가 들어왔으면 지우지 않게 한다
+        if let Some(s) = stamp {
+            self.push_undo(crate::undo::Undo::Create(path, s));
+        }
+        // 기다리는 동안 그 칸이 다른 탭·폴더로 갔으면 이름 상자를 열지 않고 만든 것만 알린다
+        let tab = self.panes[p].tab();
+        if tab.id != m.tab || !tab.loc.dir().is_some_and(|d| util::eq_path(d, &m.dir)) {
+            return self.flash(p, format!("폴더를 만들었어요: {name}"));
+        }
+        // 필터에 걸려 새 폴더가 보이지 않으면 다른 항목에 이름 상자가 열리므로 필터를 먼저 푼다
+        if !self.panes[p].tab().filter.is_empty() {
+            if p == self.active {
+                self.clear_filter();
+            } else {
+                self.panes[p].tab_mut().filter.clear();
             }
-            Err(e) => self.flash(p, format!("폴더를 만들 수 없어요: {}", sakadu::errtext::io(&e))),
         }
+        let tab = self.panes[p].tab_mut();
+        tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&name) });
+        self.load(p, true);
     }
 
     pub(super) fn push_undo(&mut self, u: crate::undo::Undo) {
@@ -448,4 +461,32 @@ impl App {
         let paths = sakadu::pane::outermost(if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() });
         self.pending.push(Deferred::Menu { pane: p, paths, dir, pt });
     }
+}
+
+/// 뒤 스레드에서 새 폴더를 만든 결과 (WM_APP_FOLDER_MADE)
+pub struct FolderMade {
+    pane: usize,
+    /// 누른 때의 탭. 그사이 칸이 다른 탭으로 바뀌었으면 이름 상자를 열지 않는다
+    tab: u64,
+    dir: String,
+    /// (만든 이름, 되돌리기 표식)
+    result: std::io::Result<(String, Option<crate::undo::Stamp>)>,
+}
+
+/// dir에 "새 폴더", "새 폴더 (2)" … 가운데 비어 있는 첫 이름으로 폴더를 만든다 (디스크를 읽고 쓴다: 뒤 스레드에서)
+fn make_folder(dir: &str) -> std::io::Result<(String, Option<crate::undo::Stamp>)> {
+    for n in 1..10_000 {
+        let name = if n == 1 { "새 폴더".to_string() } else { format!("새 폴더 ({n})") };
+        let path = util::join(dir, &name);
+        if shell::exists(&path) {
+            continue;
+        }
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok((name, crate::undo::stamp(&path, true))),
+            // 그사이 같은 이름이 생겼다 (새 폴더를 빠르게 두 번 눌렀을 때 등): 다음 이름으로
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
