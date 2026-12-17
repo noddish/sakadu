@@ -39,7 +39,14 @@ final class SearchController {
     private(set) var index: SearchIndex?
     private(set) var isOpen = false
     private(set) var result: SearchResult?
-    private(set) var hot = 0
+    private(set) var hot = 0 { didSet { onHot?() } }
+    /// 고른 결과 줄이 바뀌었다 (미리 보기 창이 따라간다)
+    var onHot: (() -> Void)?
+    /// 미리 보기 창에 보일 결과: 찾기가 열려 있고 결과가 있으면 고른 줄 (Windows의 search_preview_pick)
+    var previewHit: SearchHit? {
+        guard isOpen, let r = result, r.hits.indices.contains(hot) else { return nil }
+        return r.hits[hot]
+    }
     /// 고른 줄들 (hot은 늘 든다)과, ⇧로 넓힐 때의 기준 줄
     private(set) var picked: Set<Int> = []
     private var anchor = 0

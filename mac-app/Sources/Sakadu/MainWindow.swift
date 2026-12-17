@@ -117,6 +117,21 @@ final class PanesController: NSViewController, PaneDelegate {
             self.cardLarge.toggle()
             self.updateCard()
         }
+        previewPane.isHidden = true
+        previewPane.onPinChange = { [weak self] in
+            self?.updateCard()
+            self?.onScreenChange?()
+        }
+        previewPane.onOpen = { [weak self] item in
+            guard let self else { return }
+            if item.isFolder {
+                self.active.go(item.path)
+                self.active.focus()
+            } else {
+                PaneViewController.openFiles([item.url])
+            }
+        }
+        root.addSubview(previewPane)
         root.addSubview(card)
         root.addSubview(workbar)
         view = root
@@ -141,6 +156,36 @@ final class PanesController: NSViewController, PaneDelegate {
         workbar.setHidden(showHidden)
     }
 
+    /// 오른쪽 미리 보기 창 (⌥P. Windows Alt+P): 칸들 오른쪽 끝. 열려 있으면 카드는 뜨지 않는다
+    let previewPane = PreviewPaneView()
+    var previewOpen = false {
+        didSet {
+            guard previewOpen != oldValue else { return }
+            previewPane.isHidden = !previewOpen
+            if !previewOpen { previewPane.restorePin(nil); previewPane.show(nil) }
+            placePanes()
+        }
+    }
+    /// 찾기에서 고르고 있는 결과 (찾기가 열려 있으면 칸의 선택보다 먼저)
+    var searchPick: (() -> SearchHit?)?
+
+    /// 미리 보기 창을 지금 선택에 맞춘다: 고정했으면 고정한 파일 (없어졌으면 고정을 풀고 선택으로)
+    func updatePreview() {
+        guard previewOpen, isViewLoaded, panes.indices.contains(activeIndex) else { return }
+        if previewPane.pinned {
+            if let i = previewPane.pinnedItem() {
+                previewPane.show(i)
+                return
+            }
+            onScreenChange?()
+        }
+        if let hit = searchPick?() {
+            previewPane.show(PreviewPaneView.item(at: hit.path))
+        } else {
+            previewPane.show(active.renaming == nil ? active.leadItem : nil)
+        }
+    }
+
     /// 미리 보기 카드를 쓰는지 (설정. 끄면 어떤 파일을 골라도 뜨지 않는다)
     var cardOn = true { didSet { if cardOn != oldValue { updateCard() } } }
 
@@ -153,7 +198,7 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 이름을 고치는 동안과 닫은 파일은 보이지 않는다
     private var cardTarget: (item: FileItem, kind: CardRule.Kind)? {
         let p = active
-        guard cardOn, !p.inArchive, p.renaming == nil else { return nil }
+        guard cardOn, !previewOpen, !p.inArchive, p.renaming == nil else { return nil }
         let chosen = p.selectedItems
         if chosen.count != 1 || chosen[0].path != cardOff { cardOff = nil }
         guard chosen.count == 1, !chosen[0].isDir, chosen[0].path != cardOff, let kind = CardRule.kind(ext: chosen[0].ext) else { return nil }
@@ -164,6 +209,7 @@ final class PanesController: NSViewController, PaneDelegate {
     func updateCard() {
         // 칸을 다시 짜는 도중(화면을 불러올 때)에는 지금 칸의 번호가 아직 맞지 않을 수 있다
         guard isViewLoaded, panes.indices.contains(activeIndex) else { return }
+        updatePreview()
         let shown = Array(panes.prefix(layout.count))
         // 칸의 본문 자리를 이 뷰의 좌표로 (위가 0)
         let rects = shown.map { $0.view.convert($0.bodyRect, to: view) }
@@ -188,7 +234,10 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 저장할 지금 화면 (접어 둔 칸도 든다)
-    var screen: ScreenState { ScreenState(layout: layout, active: activeIndex, showHidden: showHidden, panes: panes.map(\.screen), split: split) }
+    var screen: ScreenState {
+        ScreenState(layout: layout, active: activeIndex, showHidden: showHidden, panes: panes.map(\.screen), split: split,
+                    preview: PreviewSpot(on: previewOpen, pin: previewPane.pinPath))
+    }
 
     /// 그 화면으로 연다 (시작할 때, 작업 공간을 바꿀 때). nil이면 홈 한 칸. 숨김 항목 보기는 keepHidden이면 지금 것을 둔다 (작업 공간과 상관없다)
     func show(_ state: ScreenState?, keepHidden: Bool = false) {
@@ -207,6 +256,11 @@ final class PanesController: NSViewController, PaneDelegate {
         // 적힌 칸이 화면 나누기보다 적으면 첫 칸의 폴더로 채운다
         while panes.count < layout.count { panes.append(makePane(paths: [panes[0].tab.path])) }
         activeIndex = min(max(0, state?.active ?? 0), layout.count - 1)
+        // 미리 보기 창: 그 화면의 켜고 끄기와 고정한 파일 (Windows와 같다. 없어진 파일이면 고정을 푼다)
+        if let p = state?.preview {
+            previewOpen = p.on
+            previewPane.restorePin(p.on ? p.pin : nil)
+        }
         rebuild()
         setActive(activeIndex)
         syncWatch()
@@ -328,8 +382,23 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다.
     /// 레일이 칸 쪽(오른쪽·위·아래)에 있으면 그 띠를 뺀 나머지에서 (Windows의 body)
     var area: CGRect {
+        var a = fullArea
+        if previewOpen { a.size.width = max(0, a.width - PreviewPaneView.width(in: a.width) - Tok.gap) }
+        return a
+    }
+
+    /// 칸들과 미리 보기 창이 함께 쓰는 자리
+    private var fullArea: CGRect {
         let b = rail == nil ? belowBar : Geom.railStrip(belowBar, edge: railEdge, rest: true)
         return CGRect(x: b.minX + Tok.margin, y: b.minY, width: max(0, b.width - Tok.margin * 2), height: max(0, b.height - Tok.margin))
+    }
+
+    /// 미리 보기 창의 자리: 칸 자리의 오른쪽 끝 (Windows preview_rect와 같다)
+    var previewRect: CGRect? {
+        guard previewOpen else { return nil }
+        let a = fullArea
+        let w = PreviewPaneView.width(in: a.width)
+        return CGRect(x: a.maxX - w, y: a.minY, width: w, height: max(100, a.height))
     }
 
     /// 작업 막대 아래 전부 (사이드바가 내용 위에 떠 있으면 그만큼 비운다): 레일 띠와 칸들이 나눠 쓴다
@@ -370,6 +439,7 @@ final class PanesController: NSViewController, PaneDelegate {
         let a = area
         let rects = Geom.paneRects(area: a, split: CGPoint(x: split.x, y: split.y), layout: layout.saved)
         for (p, r) in zip(panes.prefix(layout.count), rects) where p.view.frame != r { p.view.frame = r }
+        if let r = previewRect, previewPane.frame != r { previewPane.frame = r }
         let bar = CGRect(x: 0, y: 0, width: host.bounds.width, height: Tok.bar)
         if workbar.frame != bar { workbar.frame = bar }
         workbar.left = a.minX
@@ -438,6 +508,8 @@ final class PanesController: NSViewController, PaneDelegate {
                 Self.softShadow(p.view.frame, depth: Tok.shadowS.depth, strength: Tok.shadowS.strength, dark: false)
             }
         }
+        // 미리 보기 창: 밝게에서만 옅은 그림자 (Windows paint_preview와 같다)
+        if let r = previewRect, !dark { Self.softShadow(r, depth: 6, strength: 0.06, dark: false) }
     }
 
     /// 아래로 부드럽게 번지는 그림자: 조금씩 내려가며 커지는 옅은 둥근 사각형 8겹 (ui::soft_shadow와 같은 계산. 위가 0인 좌표)
@@ -667,7 +739,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.dropOperation = { [weak self] paths, copyOnly, dest in self?.panes.active.dropOperation(paths: paths, copyOnly: copyOnly, to: dest) ?? [] }
         sidebar.performDrop = { [weak self] paths, copyOnly, dest in self?.panes.active.performDrop(paths: paths, copyOnly: copyOnly, to: dest) ?? false }
         sidebar.setSearchPanel(search.panel)
-        search.onShow = { [weak self] on in self?.showSearch(on) }
+        search.onShow = { [weak self] on in
+            self?.showSearch(on)
+            self?.panes.updatePreview()
+        }
+        search.onHot = { [weak self] in self?.panes.updatePreview() }
+        panes.searchPick = { [weak self] in self?.search.previewHit }
         search.onReveal = { [weak self] hit in self?.reveal(hit) }
         search.onOpenItem = { [weak self] hit in self?.openItem(hit) }
         // 결과 줄의 우클릭 메뉴: 지금 칸이 맡는다 (알림도 그 칸에 뜬다)
@@ -1557,6 +1634,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 세션의 설정이 바뀌었다 (설정 창이 열려 있으면 따라온다)
     var onSideChange: (() -> Void)?
 
+    /// 보기 › 미리 보기 창 ⌥P (Windows Alt+P): 칸들 오른쪽 끝에 고른 것을 크게 본다. 작업 공간마다 기억한다 (Windows와 같다)
+    @objc func togglePreviewPane(_ sender: Any?) {
+        panes.previewOpen.toggle()
+        panes.updateCard()
+        panes.onScreenChange?()
+    }
+
     /// 보기 › 미리 보기 카드: 켜고 끈다 (설정 창의 것과 같은 값)
     @objc func toggleCard(_ sender: Any?) { setSide(.card, !store.side(.card)) }
 
@@ -2095,6 +2179,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             return true
         case #selector(toggleCard(_:)):
             item.state = store.side(.card) ? .on : .off
+            return true
+        case #selector(togglePreviewPane(_:)):
+            item.state = panes.previewOpen ? .on : .off
             return true
         case #selector(toggleTop(_:)):
             item.title = p.topTitle

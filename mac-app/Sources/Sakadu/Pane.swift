@@ -1354,6 +1354,16 @@ final class PaneViewController: NSViewController {
         return selectedRows.filter { $0 < l.count }.map { l[$0] }
     }
 
+    /// 미리 보기 창에 보일 항목: 고른 것이 하나면 그것, 여럿이면 마지막으로 고른 줄 (시작 화면·압축 파일 안은 없다: 디스크의 파일이 아니다)
+    var leadItem: FileItem? {
+        guard !tab.isStart, !inArchive, let l = tab.listing else { return nil }
+        let rows = selectedRows.filter { $0 < l.count }
+        guard !rows.isEmpty else { return nil }
+        if rows.count == 1 { return l[rows[0]] }
+        let lead = tab.stop.isIcons ? rows.last! : (rows.contains(table.selectedRow) ? table.selectedRow : rows.last!)
+        return l[lead]
+    }
+
     func rememberSelection() {
         // 읽는 중이면 보이는 줄이 낡았다: 읽기를 맡길 때 정해 둔 것을 그대로 둔다
         guard let l = tab.listing, !tab.loading else { return }

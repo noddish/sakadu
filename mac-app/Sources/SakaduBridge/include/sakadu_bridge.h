@@ -220,6 +220,8 @@ SakaduScreen *sakadu_screen_new(uint8_t layout, size_t active, bool show_hidden)
 void sakadu_screen_pane(SakaduScreen *s, const char *const *tabs, size_t n, size_t active, uint8_t sort_key, bool sort_desc, uint8_t view);
 // 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 넣지 않으면 있던 자리를 둔다
 void sakadu_screen_split(SakaduScreen *s, float x, float y);
+/// 미리 보기 창(⌥P)이 열려 있는지와 고정한 파일 (pin은 null이면 고정 없음). 넣지 않으면 그 공간에 있던 값을 둔다
+void sakadu_screen_preview(SakaduScreen *s, bool on, const char *pin);
 // 방금 넣은 칸의 열 너비 (날짜, 종류, 크기). 넣지 않은 칸은 있던 너비를 둔다
 void sakadu_screen_cols(SakaduScreen *s, float date, float kind, float size);
 // 그 칸에 적힌 열 너비를 out의 세 자리에 (날짜, 종류, 크기. 날짜의 0은 '알아서'). 고친 적이 없으면 false
@@ -249,6 +251,8 @@ char *sakadu_workspace_builtin_icon(const SakaduWorkspaces *w, size_t i);       
 char *sakadu_workspace_summary(const SakaduWorkspaces *w, size_t i);              // 한 줄 요약 "두 칸 · 리뉴얼" (Windows 목록 메뉴와 같은 말). sakadu_string_free로 푼다
 bool sakadu_workspaces_set_builtin_icon(SakaduWorkspaces *w, size_t i, const char *id);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
+/// i번 공간의 미리 보기 창: 열려 있는지와 고정한 파일 (없으면 NULL. sakadu_string_free로 푼다)
+char *sakadu_workspace_preview(const SakaduWorkspaces *w, size_t i, bool *on);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에,
 // 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기.

@@ -146,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
         add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
+        add(view, "미리 보기 창", #selector(MainWindowController.togglePreviewPane(_:)), "p", [.option])
         add(view, "미리 보기 카드", #selector(MainWindowController.toggleCard(_:)), "", [])
         add(view, "다시 읽기", #selector(MainWindowController.reloadFolder(_:)), "r")
 
@@ -333,6 +334,8 @@ enum Snapshot {
             if !q.isEmpty, let editor = w.search.box.field.currentEditor() { editor.insertText(q) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            // --preview-pane: 오른쪽 미리 보기 창을 연 모습 (⌥P)
+            if args.contains("--preview-pane"), !w.panes.previewOpen { w.togglePreviewPane(nil) }
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
             // --pick 이름: 지금 폴더에서 그 이름 하나를 고른 모습 (미리 보기 카드)
             if let name = value("--pick") { SelfTest.pick(name, in: w.panes.active) }
@@ -699,6 +702,7 @@ enum SelfTest {
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
             await cardChecks(w, check: check, wait: wait)
+            await previewPaneChecks(w, check: check, wait: wait)
             await sessionChecks(w, check: check, wait: wait)
             await splitChecks(w, check: check, wait: wait)
             await spaceSettingsChecks(w, check: check, wait: wait)
@@ -4058,6 +4062,93 @@ extension SelfTest {
     }
 
     /// 미리 보기 카드: 미리 볼 수 있는 파일 하나를 고르면 옆 칸(칸이 하나면 그 칸)의 오른쪽 아래에 뜬다
+    /// 오른쪽 미리 보기 창 ⌥P (Windows Alt+P와 같다): 칸들 오른쪽 끝, 고른 것을 따라감, 고정(이름이 바뀌면 따라가고 없어지면 풂), 열기, 카드는 뜨지 않음, 작업 공간에 저장
+    static func previewPaneChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("pane")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(atPath: demo) }
+        for (name, body) in [("가.txt", "가나다"), ("나.txt", "라마바")] { fm.createFile(atPath: demo + "/" + name, contents: Data(body.utf8)) }
+        try? fm.createDirectory(atPath: demo + "/폴더", withIntermediateDirectories: true)
+        let p = w.panes.active, pane = w.panes.previewPane
+        let before = p.tab.path
+        func settle() async { for _ in 0..<30 where p.tab.loading { await wait(0.1) } }
+        p.go(demo)
+        await settle()
+
+        let item = NSApp.mainMenu?.items.first { $0.title == "보기" }?.submenu?.items.first { $0.action == #selector(MainWindowController.togglePreviewPane(_:)) }
+        check("미리 보기 창: 보기 메뉴의 미리 보기 창 ⌥P", item?.title == "미리 보기 창" && item?.keyEquivalent == "p" && item?.keyEquivalentModifierMask == .option)
+        check("미리 보기 창: 처음에는 닫혀 있음", !w.panes.previewOpen && pane.isHidden)
+        let wide = p.view.frame.width
+        w.togglePreviewPane(nil)
+        await wait(0.2)
+        let r = w.panes.previewRect ?? .zero
+        check("미리 보기 창: ⌥P로 칸들 오른쪽 끝에 열림 (너비 340, 칸은 그만큼 좁아짐)", w.panes.previewOpen && !pane.isHidden && pane.frame == r
+              && r.width == PreviewPaneView.width(in: r.maxX - w.panes.area.minX) && p.view.frame.maxX + Tok.gap <= r.minX + 0.5 && p.view.frame.width < wide)
+        p.select(rows: [])
+        w.panes.updateCard()
+        check("미리 보기 창: 고른 것이 없으면 안내 글", pane.debugEmpty && pane.item == nil)
+        _ = pick("가.txt", in: p)
+        await wait(0.2)
+        check("미리 보기 창: 고른 파일의 이름·종류·크기와 훑어보기", pane.debugName == "가.txt" && pane.debugDetail.hasSuffix("9 B")
+              && pane.debugLooking?.lastPathComponent.precomposedStringWithCanonicalMapping == "가.txt" && !pane.debugEmpty)
+        check("미리 보기 창: 열려 있으면 미리 보기 카드는 뜨지 않음", w.panes.debugCardHost == nil)
+        if let l = p.tab.listing { p.select(rows: IndexSet(0..<l.count)) }
+        w.panes.updateCard()
+        check("미리 보기 창: 여럿 고르면 마지막으로 고른 줄", pane.item != nil)
+
+        // 고정: 다른 것을 골라도 그대로. 이름이 바뀌면 따라가고, 휴지통에 가면 풀린다
+        _ = pick("가.txt", in: p)
+        w.panes.updateCard()
+        pane.debugPressPin()
+        check("미리 보기 창: 핀으로 고정 (단추가 켜짐, 저장할 화면에 적힘)", pane.pinned && pane.debugPinOn
+              && w.panes.screen.preview == PreviewSpot(on: true, pin: demo + "/가.txt"))
+        _ = pick("나.txt", in: p)
+        await wait(0.2)
+        check("미리 보기 창: 고정하면 다른 것을 골라도 그 파일", pane.debugName == "가.txt")
+        try? fm.moveItem(atPath: demo + "/가.txt", toPath: demo + "/다.txt")
+        w.panes.updateCard()
+        check("미리 보기 창: 고정한 파일의 이름이 바뀌면 따라감", pane.pinned && pane.debugName.precomposedStringWithCanonicalMapping == "다.txt")
+        try? fm.removeItem(atPath: demo + "/다.txt")
+        w.panes.updateCard()
+        check("미리 보기 창: 고정한 파일이 없어지면 고정을 풀고 고른 것으로", !pane.pinned && !pane.debugPinOn && pane.debugName == "나.txt")
+        pane.debugPressPin()
+        pane.debugPressPin()
+        check("미리 보기 창: 핀을 다시 누르면 풀림", !pane.pinned && w.panes.screen.preview == PreviewSpot(on: true, pin: nil))
+
+        // 저장: 작업 공간에 열림·고정이 적히고 다시 읽힌다 (세션의 preview·pin. Windows와 같은 자리)
+        pane.debugPressPin()
+        w.store.follow(w.panes.screen)
+        check("미리 보기 창: 작업 공간에 열림과 고정이 적힘", w.store.screen(w.store.current)?.preview == PreviewSpot(on: true, pin: demo + "/나.txt"))
+        pane.debugPressPin()
+
+        // 열기: 파일은 기본 앱(가짜 여는 길), 폴더는 지금 칸에서
+        var opened: [URL] = []
+        let realOpen = PaneViewController.openFiles
+        PaneViewController.openFiles = { opened = $0 }
+        pane.debugPressOpen()
+        PaneViewController.openFiles = realOpen
+        check("미리 보기 창: 열기 단추는 파일을 기본 앱으로", opened.map(\.lastPathComponent) == ["나.txt"])
+        _ = pick("폴더", in: p)
+        w.panes.updateCard()
+        pane.debugPressOpen()
+        await settle()
+        check("미리 보기 창: 폴더는 지금 칸에서 엶", p.tab.path == demo + "/폴더")
+
+        // 시작 화면에서는 보일 것이 없다
+        p.newTab(path: PaneTab.startPath)
+        await wait(0.2)
+        check("미리 보기 창: 시작 화면에서는 안내 글", pane.debugEmpty)
+        p.closeTab()
+        await wait(0.2)
+
+        w.togglePreviewPane(nil)
+        await wait(0.2)
+        check("미리 보기 창: 다시 ⌥P로 닫히고 칸이 제 너비로", !w.panes.previewOpen && pane.isHidden && abs(p.view.frame.width - wide) < 0.5
+              && w.panes.screen.preview == PreviewSpot(on: false, pin: nil))
+        p.go(before)
+        await settle()
+    }
+
     static func cardChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let demo = makeDemoFolder("card")
         let fm = FileManager.default

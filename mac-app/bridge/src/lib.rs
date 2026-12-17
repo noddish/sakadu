@@ -1630,7 +1630,7 @@ pub struct SakaduScreen(workspaces::Screen);
 /// `layout`은 sakadu_workspace_layout과 같은 번호, `active`는 지금 칸
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_screen_new(layout: u8, active: usize, show_hidden: bool) -> *mut SakaduScreen {
-    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, split: None, cols: Vec::new(), panes: Vec::new() })))
+    Box::into_raw(Box::new(SakaduScreen(workspaces::Screen { layout, active, show_hidden, split: None, cols: Vec::new(), preview: None, panes: Vec::new() })))
 }
 
 /// 칸 하나를 넣는다: 탭 경로 `n`개, 지금 탭, 정렬, 보기 (sakadu_workspace_pane과 같은 번호)
@@ -1688,6 +1688,20 @@ pub unsafe extern "C" fn sakadu_screen_split(s: *mut SakaduScreen, x: f32, y: f3
     // SAFETY: 부르는 쪽이 유효한 화면을 넘긴다
     if let Some(s) = unsafe { s.as_mut() } {
         s.0.split = Some((x, y));
+    }
+}
+
+/// 미리 보기 창(⌥P)이 열려 있는지와 고정한 파일(`pin`, null이면 고정 없음)을 넣는다 (세션의 preview·pin. Windows와 같은 자리).
+/// 넣지 않으면 그 공간에 있던 값을 그대로 둔다
+///
+/// # Safety
+/// `s`는 null이거나 풀지 않은 화면, `pin`은 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_screen_preview(s: *mut SakaduScreen, on: bool, pin: *const c_char) {
+    // SAFETY: 부르는 쪽이 유효한 화면과 문자열을 넘긴다
+    let pin = unsafe { str_of(pin) }.map(str::to_string);
+    if let Some(s) = unsafe { s.as_mut() } {
+        s.0.preview = Some((on, pin));
     }
 }
 
@@ -1835,6 +1849,21 @@ pub unsafe extern "C" fn sakadu_workspaces_move(w: *mut SakaduWorkspaces, from: 
     let done = w.list.move_space(from, to);
     w.refresh();
     done
+}
+
+/// i번 작업 공간의 미리 보기 창: 열려 있는지(`on`)와 고정한 파일 (없으면 null. 받은 문자열은 sakadu_string_free로 푼다)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `on`은 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_preview(w: *const SakaduWorkspaces, i: usize, on: *mut bool) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록과 자리를 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    // SAFETY: 위와 같다
+    if let Some(on) = unsafe { on.as_mut() } {
+        *on = ws.state.preview;
+    }
+    ws.state.pin.as_deref().filter(|_| ws.state.preview).map_or(ptr::null_mut(), give_string)
 }
 
 /// i번 작업 공간의 칸 사이 나눔 자리 (sakadu_screen_split과 같은 비율). 없는 번호면 false
@@ -4373,11 +4402,25 @@ mod tests {
             let s = sakadu_screen_new(1, 0, false);
             sakadu_screen_pane(s, right.as_ptr(), 1, 0, 0, false, 0);
             sakadu_screen_split(s, 0.3, 0.99);
+            let pin = CString::new("/x/p.pdf").unwrap();
+            sakadu_screen_preview(s, true, pin.as_ptr());
             sakadu_workspaces_follow(w, s);
             sakadu_screen_free(s);
             let (mut x, mut y) = (0f32, 0f32);
             assert!(sakadu_workspace_split(w, 0, &mut x, &mut y) && !sakadu_workspace_split(w, 9, &mut x, &mut y));
             assert_eq!((x, y), (0.3, 0.85));
+            // 미리 보기 창: 열림과 고정한 파일 (닫으면 고정도 없다)
+            let mut on = false;
+            let got = sakadu_workspace_preview(w, 0, &mut on);
+            assert!(on && CStr::from_ptr(got).to_str().unwrap() == "/x/p.pdf");
+            sakadu_string_free(got);
+            let s = sakadu_screen_new(1, 0, false);
+            sakadu_screen_pane(s, right.as_ptr(), 1, 0, 0, false, 0);
+            sakadu_screen_preview(s, false, pin.as_ptr());
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            assert!(sakadu_workspace_preview(w, 0, &mut on).is_null() && !on);
+            assert!(sakadu_workspace_preview(w, 9, &mut on).is_null());
             // 아이콘: PNG만, 풀리는 것만 넣고 사본의 경로를 준다. 되돌리면 사본도 지운다
             extern "C" fn opens(_: *const c_char) -> bool {
                 true
