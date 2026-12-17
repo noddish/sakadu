@@ -3844,8 +3844,11 @@ mod tests {
             // SAFETY: 시험에서 만든 자리
             unsafe { sakadu_type_style(i, &mut s) }.then_some(s)
         };
-        assert_eq!(style(0), Some(SakaduTypeStyle { size: 15.0, weight: 600, tnum: false, align: 0 }), "제목");
-        assert_eq!(style(6).map(|s| (s.size, s.weight)), Some((12.0, 600)), "구역 이름");
+        let title = sakadu::typo::style::TITLE;
+        assert_eq!(style(0), Some(SakaduTypeStyle { size: title.size, weight: u32::from(title.weight), tnum: false, align: 0 }), "제목");
+        assert!(title.size > sakadu::typo::style::NORMAL.size, "제목은 본문보다 크다");
+        let label = sakadu::typo::style::LABEL;
+        assert_eq!(style(6).map(|s| (s.size, s.weight)), Some((label.size, 600)), "구역 이름");
         assert_eq!(style(3).map(|s| s.tnum), Some(true), "날짜 열은 고정폭 숫자");
         assert_eq!(style(7), None);
 
