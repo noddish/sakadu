@@ -1014,7 +1014,7 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
                 let o = crate::hide::apply(&items, *hide, &mut step_poster(owner.get(), label, items.len()));
                 crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", items.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
                 report.note = crate::hide::failed_text(&o.failed);
-                report.undo = (!o.changed.is_empty()).then(|| Undo::Hidden { hide: *hide, items: o.changed });
+                report.undo = (!o.changed.is_empty()).then_some(Undo::Hidden { hide: *hide, items: o.changed });
                 Vec::new()
             }
             FileOp::Undo(u) => {
