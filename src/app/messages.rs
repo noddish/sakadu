@@ -1238,6 +1238,7 @@ impl App {
             Action::Favorites => self.toggle_fav_focus(),
             Action::AddFavorite => self.add_pin(),
             Action::PinTop => self.toggle_pin_top(p),
+            Action::HideItems => self.toggle_hidden_items(p),
             Action::NewTab => self.new_tab(p, None, true),
             Action::CloseTab => {
                 let t = self.panes[p].active;

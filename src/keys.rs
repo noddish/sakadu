@@ -21,6 +21,8 @@ pub enum Action {
     AddFavorite,
     /// 고른 항목을 이 폴더의 목록 맨 위에 고정하거나 푼다 (#122)
     PinTop,
+    /// 고른 항목을 숨기거나 숨김을 푼다 (#191)
+    HideItems,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -50,12 +52,14 @@ pub enum Action {
 }
 
 /// (동작, 저장 이름, 화면 이름, 기본 키)
-pub const ACTIONS: [(Action, &str, &str, &str); 29] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 30] = [
     (Action::Search, "search", "검색", "Ctrl+F"),
     (Action::Commands, "commands", "명령 메뉴", "Ctrl+K"),
     (Action::Favorites, "favorites", "사이드바 목록으로 이동", "Ctrl+B"),
     (Action::AddFavorite, "add-favorite", "이 Workspace에 고정", "Ctrl+D"),
     (Action::PinTop, "pin-top", "맨 위에 고정·풀기", "Ctrl+P"),
+    // 숨김 항목 보기(Ctrl+H)와 짝
+    (Action::HideItems, "hide-items", "숨기기·숨김 풀기", "Ctrl+Shift+H"),
     (Action::NewTab, "new-tab", "새 탭", "Ctrl+T"),
     (Action::CloseTab, "close-tab", "탭 닫기", "Ctrl+W"),
     (Action::ReopenTab, "reopen-tab", "닫은 탭 다시 열기", "Ctrl+Shift+T"),
@@ -84,12 +88,14 @@ pub const ACTIONS: [(Action, &str, &str, &str); 29] = [
 ];
 
 /// 맥의 기본 키 (ACTIONS와 같은 순서). Finder 관례를 따른다: ⌘로 부르고, 이름 바꾸기는 Return.
-/// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정)
-pub const MAC_DEFAULTS: [&str; 29] = [
+/// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정, 숨기기)
+pub const MAC_DEFAULTS: [&str; 30] = [
     "Cmd+F",
     "Cmd+K",
     "",
     "Ctrl+Cmd+T",
+    "",
+    // 숨기기·숨김 풀기: 맥에는 아직 없다 (#191은 Windows)
     "",
     "Cmd+T",
     "Cmd+W",
@@ -450,6 +456,9 @@ mod tests {
         }
         if !cfg!(target_os = "macos") {
             assert_eq!(Keymap::default().find(Combo::parse("Ctrl+P").unwrap()), Some(Action::PinTop));
+            assert_eq!(Keymap::default().find(Combo::parse("Ctrl+Shift+H").unwrap()), Some(Action::HideItems));
+            // 숨김 항목 보기와 겹치지 않는다
+            assert_eq!(Keymap::default().find(Combo::parse("Ctrl+H").unwrap()), Some(Action::Hidden));
         }
     }
 
