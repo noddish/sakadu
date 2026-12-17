@@ -46,6 +46,9 @@ pub struct Theme {
     pub field: Color,
     pub text: Color,
     pub dim: Color,
+    /// 목록의 날짜·유형·크기 열. dim보다 한 단계 옅어 파일 이름이 먼저 읽힌다 (사용자 결정 2026-12-17).
+    /// 칸 바탕과 가라앉은 칸 위에서만 쓰고, 마우스를 올리거나 고른 줄에서는 dim으로 (그 바탕에서는 4.5:1이 안 된다)
+    pub meta: Color,
     pub faint: Color,
     pub border: Color,
     pub hover: Color,
@@ -79,6 +82,7 @@ impl Theme {
         text: hex(0x1B1C1F),
         // dim과 faint는 체감 대비로 10 이상 떨어뜨린다 (칸 위 Lc 86.4 / 75.8). faint는 진해진 창 바탕 위에서도 4.5:1 이상
         dim: hex(0x50545C),
+        meta: hex(0x6E737C),
         faint: hex(0x686D76),
         border: hex(0xDCDFE4),
         hover: hex(0xF0F1F3),
@@ -105,6 +109,8 @@ impl Theme {
         text: hex(0xE7E8EB),
         // 어두운 바탕의 회색 글자는 같은 WCAG 대비라도 밝은 테마보다 흐리게 읽혀서 체감 대비(APCA)로 맞췄다 (#166)
         dim: hex(0xB8BBC2),
+        // 어둡게는 아직 dim 그대로 (밝게에서 써 보고 정한다)
+        meta: hex(0xB8BBC2),
         faint: hex(0x93969E),
         border: hex(0x2E3036),
         hover: hex(0x27292E),
@@ -133,6 +139,7 @@ impl Theme {
             field: window,
             text,
             dim: text,
+            meta: text,
             faint: gray,
             border: text,
             hover: soft,
@@ -414,6 +421,11 @@ mod tests {
                 assert!(wcag(t.faint, bg) >= 4.5, "dark={} faint on {name}: {:.2}", t.dark, wcag(t.faint, bg));
             }
             assert!(apca(t.dim, t.pane).abs() - apca(t.faint, t.pane).abs() >= 10.0, "dark={} dim and faint are too close", t.dark);
+            // 목록 보조 열: 쓰는 바탕(칸, 가라앉은 칸)에서 4.5:1 이상, dim보다 진하지 않게
+            for (name, bg) in [("pane", t.pane), ("sunk", sunk)] {
+                assert!(wcag(t.meta, bg) >= 4.5, "dark={} meta on {name}: {:.2}", t.dark, wcag(t.meta, bg));
+                assert!(apca(t.meta, bg) <= apca(t.dim, bg), "dark={} meta darker than dim on {name}", t.dark);
+            }
             for (name, bg) in [("pane", t.pane), ("sunk", sunk)] {
                 assert!(apca(t.text, bg) >= 75.0, "dark={} text on {name}: Lc {:.0}", t.dark, apca(t.text, bg));
                 assert!(apca(t.dim, bg) >= 60.0, "dark={} dim on {name}: Lc {:.0}", t.dark, apca(t.dim, bg));

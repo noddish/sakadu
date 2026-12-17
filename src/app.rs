@@ -118,6 +118,12 @@ const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 /// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
 const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
 const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
+/// 많이 골랐을 때의 가벼운 메뉴(#190) 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기
+const ID_MANY_CUT: u32 = shell::MENU_CUSTOM + 0x40;
+const ID_MANY_COPY: u32 = shell::MENU_CUSTOM + 0x41;
+const ID_MANY_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
+const ID_MANY_PROPERTIES: u32 = shell::MENU_CUSTOM + 0x43;
+const ID_MANY_SHELL: u32 = shell::MENU_CUSTOM + 0x44;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -348,8 +354,6 @@ pub enum LookPart {
     Colors,
     Font,
     Zoom,
-    /// 글자 표시 방식
-    Text,
 }
 
 pub enum Deferred {
@@ -567,8 +571,8 @@ pub struct App {
     hotkey: Option<String>,
     /// 화면 설정 (테마·강조 색·글꼴·크기)
     look: session::Look,
-    /// 날짜 열 내용 폭과 그것을 잴 때의 (배율, 짧은 꼴, 글자 그리기 방식, 글꼴). 같으면 다시 재지 않는다
-    date_w: RefCell<Option<((u32, bool, String, String), f32)>>,
+    /// 날짜 열 내용 폭과 그것을 잴 때의 (배율, 짧은 꼴, 글꼴). 같으면 다시 재지 않는다
+    date_w: RefCell<Option<((u32, bool, String), f32)>>,
     /// 바꿀 수 있는 단축키
     keys: crate::keys::Keymap,
     /// 요청했지만 아직 오지 않은 썸네일 키
@@ -1009,12 +1013,14 @@ unsafe fn create_edit(parent: HWND, id: i32) -> HWND {
     }
 }
 
-/// 입력 상자 글꼴. family가 비어 있으면 Segoe UI
+/// 입력 상자 글꼴. family가 비어 있으면 맑은 고딕
 fn make_edit_font(dpi: f32, family: &str) -> HFONT {
-    let face = HSTRING::from(if family.is_empty() { "Segoe UI" } else { family });
+    // 기본은 화면과 같은 맑은 고딕 (gfx::ui_family)
+    let face = HSTRING::from(if family.is_empty() { "Malgun Gothic" } else { family });
     unsafe {
         CreateFontW(
-            -((13.0 * dpi / 96.0).round() as i32),
+            // 목록의 파일 이름(Name)과 같은 크기
+            -((14.0 * dpi / 96.0).round() as i32),
             0,
             0,
             0,
@@ -1034,10 +1040,10 @@ fn make_edit_font(dpi: f32, family: &str) -> HFONT {
 
 impl App {
     pub fn new(hwnd: HWND, sess: Option<session::Session>) -> windows::core::Result<App> {
-        let look = sess.as_ref().map(|s| s.look.clone()).unwrap_or_default();
+        // 설정 파일이 없으면(새로 설치) #186의 기본값으로 연다
+        let look = session::look_or_first_run(sess.as_ref());
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * look.zoom as f32 / 100.0;
-        let mut gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
-        gfx.set_text_look(crate::gfx::TextLook::from_key(&look.text));
+        let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
         let defaults = default_locations();
         let mut panes = Vec::with_capacity(4);
@@ -1168,7 +1174,7 @@ impl App {
             card: preview_card::Card::new(),
             gif: None,
             press_on_card: false,
-            auto_card: sess.as_ref().is_some_and(|s| s.auto_card),
+            auto_card: session::auto_card_or_first_run(sess.as_ref()),
             preview_host,
             tray: None,
             stale: [false; 4],

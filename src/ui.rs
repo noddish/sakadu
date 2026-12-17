@@ -146,7 +146,8 @@ pub const HEAD_H: f32 = 44.0;
 /// 칩 줄 아래 경로 줄 (경로, 책갈피)
 pub const PATH_H: f32 = 28.0;
 pub const HEADER_H: f32 = 28.0;
-pub const ROW_H: f32 = 28.0;
+/// 목록 줄 (2026-12-17: 28 → 32. 글자를 14로 키우며 줄 사이를 넉넉하게)
+pub const ROW_H: f32 = 32.0;
 pub const SCROLL_W: f32 = 10.0;
 /// 칸 카드의 모서리
 pub const RADIUS: f32 = 14.0;
@@ -156,7 +157,7 @@ pub const CRUMB_PAD: f32 = 8.0;
 // 사이드바의 치수
 /// 작업 공간 레일 너비. 패널이나 칸 영역은 그 오른쪽부터
 pub const BAR_W: f32 = 44.0;
-pub const SIDE_ROW_H: f32 = 28.0;
+pub const SIDE_ROW_H: f32 = 32.0;
 /// 사이드바 줄: 줄 왼쪽에서 이름이 시작하는 x (여백 8 + 아이콘 16 + 간격 8)
 pub const SIDE_LABEL_L: f32 = SP_S + ICON + SP_S;
 /// 사이드바 줄의 모서리
@@ -645,8 +646,8 @@ pub fn add_rect(strip: R, tabs: &[R]) -> R {
 
 /// 큰 아이콘 보기의 그림 영역(DIP). 보통·아주 큰 아이콘은 VIEW_THUMBS
 pub const THUMB: f32 = 96.0;
-/// 타일 높이에서 그림을 뺀 나머지: 위 8 + 그림 아래 8 + 이름 두 줄(16×2) + 아래 4
-pub const TILE_EXTRA: f32 = SP_S + SP_S + 32.0 + SP_XS;
+/// 타일 높이에서 그림을 뺀 나머지: 위 8 + 그림 아래 8 + 이름 두 줄(Caption 13px 맑은 고딕 줄 18 × 2) + 아래 4
+pub const TILE_EXTRA: f32 = SP_S + SP_S + 36.0 + SP_XS;
 /// 자세히 보기 줄: 이름 열 왼쪽에서 아이콘(4)·이름(4 + 16 + 8)까지. 줄 바탕(8)에서 보면 아이콘 8, 이름 32
 pub const ROW_ICON_L: f32 = SP_XS;
 pub const ROW_LABEL_L: f32 = SP_XS + ICON + SP_S;

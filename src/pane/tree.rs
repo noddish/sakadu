@@ -226,8 +226,27 @@ pub fn outermost(paths: Vec<String>) -> Vec<String> {
     if paths.len() < 2 {
         return paths;
     }
-    let inside = |p: &str, q: &str| util::rest_under(p, q, util::sep_of(q)).is_some_and(|r| !r.is_empty());
-    paths.iter().filter(|p| !paths.iter().any(|q| inside(p, q))).cloned().collect()
+    // 경로마다 위 폴더들을 따라 올라가며 고른 것 가운데 있는지 본다. 두 경로씩 견주면 2000개에 7초 걸렸다 (#190).
+    // 견주는 꼴은 util::rest_under와 같다: 끝의 구분자를 떼고 eq_path처럼 대소문자를 가리지 않는다 (소문자로).
+    // 자기 자신 안에는 들지 않는다: 'C:\'처럼 끝에 구분자가 있는 경로의 위 폴더는 끝의 구분자만 뗀 자기 자신이다
+    // (예전에는 이것을 안에 든 것으로 보아, 내 PC에서 드라이브를 둘 이상 고르면 모두 빠졌다)
+    let key = |p: &str| p.trim_end_matches(util::sep_of(p)).to_lowercase();
+    let picked: HashSet<String> = paths.iter().map(|p| key(p)).collect();
+    paths
+        .into_iter()
+        .filter(|p| {
+            let me = key(p);
+            let mut up = util::parent(p);
+            while let Some(d) = up {
+                let k = key(&d);
+                if k != me && picked.contains(&k) {
+                    return false;
+                }
+                up = util::parent(&d);
+            }
+            true
+        })
+        .collect()
 }
 
 /// 트리로 늘어놓을 재료: 펼친 폴더마다 보일 하위 항목, 걸러 보기에 맞는 것을 품은 폴더
@@ -494,6 +513,45 @@ mod tests {
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(outermost(v(&["C:\\t\\a", "C:\\t\\a\\x.txt", "C:\\t\\ab.txt", "C:\\T\\A\\s\\deep"])), v(&["C:\\t\\a", "C:\\t\\ab.txt"]));
         assert_eq!(outermost(v(&["C:\\t\\a\\x.txt"])), v(&["C:\\t\\a\\x.txt"]));
+    }
+
+    /// 두 경로씩 rest_under로 견주는 규칙과 결과가 같다: 대소문자·한글·뿌리·네트워크 경로·맥 경로·끝의 구분자, 순서와 겹친 것까지.
+    /// 다만 자기 자신 안에는 들지 않는다 (예전에는 'C:\'가 자기 안에 든 것으로 보아 빠졌다)
+    #[test]
+    fn outermost_matches_the_pairwise_rule() {
+        let pairwise = |paths: &[String]| -> Vec<String> {
+            let trim = |p: &str| p.trim_end_matches(util::sep_of(p)).to_string();
+            let inside = |p: &str, q: &str| util::rest_under(p, q, util::sep_of(q)).is_some_and(|r| !r.is_empty()) && !util::eq_path(&trim(p), &trim(q));
+            paths.iter().filter(|p| !paths.iter().any(|q| inside(p, q))).cloned().collect()
+        };
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cases = [
+            v(&["C:\\사진\\여행", "c:\\사진\\여행\\제주.jpg", "C:\\사진\\여행 2\\a.jpg", "C:\\사진\\여행.txt"]),
+            v(&["C:\\", "C:\\t\\a", "D:\\x"]),
+            v(&["\\\\nas\\공유\\문서", "\\\\NAS\\공유\\문서\\a.txt", "\\\\nas\\공유\\문서함\\b.txt"]),
+            v(&["/Users/me/a", "/Users/me/a/b.txt", "/Users/me/ab", "/"]),
+            v(&["C:\\t\\a\\", "C:\\t\\a\\x.txt", "C:\\t\\b", "C:\\t\\b\\"]),
+            v(&["C:\\t\\a.txt", "C:\\t\\a.txt", "C:\\t\\b.txt"]),
+            v(&["C:\\Ⱥ\\x", "C:\\ⱥ"]),
+        ];
+        for c in cases {
+            assert_eq!(outermost(c.clone()), pairwise(&c), "{c:?}");
+        }
+        // 내 PC에서 드라이브를 둘 고르면 둘 다 남는다
+        assert_eq!(outermost(v(&["C:\\", "D:\\"])), v(&["C:\\", "D:\\"]));
+    }
+
+    /// 많이 골라도 바로 끝난다 (두 경로씩 견주던 때는 2000개에 7초, 디버그 빌드 14초)
+    #[test]
+    fn outermost_handles_many_picks() {
+        let mut paths: Vec<String> = (0..2000).map(|i| format!("E:\\사진\\2026 여행\\파일 {i:04}.jpg")).collect();
+        paths.push("E:\\사진\\2026 여행\\폴더".into());
+        paths.push("E:\\사진\\2026 여행\\폴더\\안.jpg".into());
+        let t = std::time::Instant::now();
+        let out = outermost(paths.clone());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        assert_eq!(out.len(), 2001);
+        assert_eq!(out, paths[..2001]);
     }
 
     #[test]

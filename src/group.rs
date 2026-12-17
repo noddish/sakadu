@@ -151,6 +151,13 @@ impl Grouping {
         if self.key == GroupKey::None {
             return Ordering::Equal;
         }
+        // '확장자 없음'은 묶음의 차례가 뒤집혀도 파일 묶음 가운데 맨 뒤 (정렬과 같은 규칙, #187)
+        if self.key == GroupKey::Type && !a.is_dir() && !b.is_dir() {
+            let last = crate::pane::no_ext_last(a, b);
+            if last != Ordering::Equal {
+                return last;
+            }
+        }
         let mut ord = self.rank(a).cmp(&self.rank(b));
         if self.key == GroupKey::Type && ord == Ordering::Equal && !a.is_dir() {
             ord = crate::pane::cmp_ext(a.ext(), b.ext());
@@ -397,6 +404,26 @@ mod tests {
         assert_eq!(g.cmp(&Entry::from_str("zz", Kind::Dir), &file("a.aaa", 1, 1)), Ordering::Less, "folders first");
         // 폴더 이름의 점 뒤는 확장자가 아니다: 폴더는 모두 한 묶음
         assert_eq!(g.cmp(&Entry::from_str("v1.0", Kind::Dir), &Entry::from_str("v2.5", Kind::Dir)), Ordering::Equal);
+    }
+
+    /// '확장자 없음' 묶음은 차례가 뒤집혀도 파일 묶음 가운데 맨 뒤 (#187). 폴더 묶음은 전처럼 방향을 따른다
+    #[test]
+    fn files_without_extension_group_last_in_both_directions() {
+        let (dir, md, txt, readme, license) = (Entry::from_str("사진", Kind::Dir), file("a.md", 1, 1), file("b.txt", 1, 1), file("README", 1, 1), file("LICENSE", 1, 1));
+        let up = Grouping::new(by(GroupKey::Type), 0, |_| 0);
+        let down = Grouping::new(Arrange { key: OrderKey::Type, desc: true, group: GroupKey::Type }, 0, |_| 0);
+        for (g, what) in [(up, "ascending"), (down, "flipped")] {
+            assert_eq!(g.cmp(&md, &readme), Ordering::Less, "{what}");
+            assert_eq!(g.cmp(&readme, &txt), Ordering::Greater, "{what}");
+            assert_eq!(g.cmp(&readme, &license), Ordering::Equal, "{what}: one group");
+        }
+        let order = |g: Grouping| {
+            let mut v = [&readme, &dir, &txt, &md];
+            v.sort_by(|a, b| g.cmp(a, b));
+            v.map(|e| g.label(e))
+        };
+        assert_eq!(order(up), ["폴더", "MD 파일", "TXT 파일", "확장자 없음"]);
+        assert_eq!(order(down), ["TXT 파일", "MD 파일", "확장자 없음", "폴더"]);
     }
 
     /// 같은 것을 기준으로 정렬하는 동안에는 묶음의 차례도 그 방향을 따른다. 다른 기준이면 본디 차례

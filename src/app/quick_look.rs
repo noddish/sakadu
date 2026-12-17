@@ -48,9 +48,8 @@ pub(super) struct QuickLook {
     size: (i32, i32),
     /// 이번 실행에서 마지막으로 둔 자리 (옮기거나 크기를 바꾼 것)
     placed: Option<RECT>,
-    /// 그리기 판에 맞춰 둔 글꼴·글자 그리기 방식 (본 창의 설정을 따른다)
+    /// 그리기 판에 맞춰 둔 글꼴 (본 창의 설정을 따른다)
     font: String,
-    text_look: String,
     /// 동영상·소리의 음소거 (이번 실행 동안 다음 파일에도)
     muted: bool,
     /// 진행 막대를 누른 채 끌고 있다 (마우스를 잡아 둔다)
@@ -167,7 +166,7 @@ impl App {
             self.quick = self.make_quick();
         }
         let rc = self.quick_place();
-        let (font, text, zoom, dark) = (self.look.font.clone(), self.look.text.clone(), self.zoom(), self.theme.dark);
+        let (font, zoom, dark) = (self.look.font.clone(), self.zoom(), self.theme.dark);
         let Some(q) = self.quick.as_mut() else {
             self.flash(self.active, "훑어보기 창을 열지 못했어요");
             return;
@@ -178,7 +177,7 @@ impl App {
             sakadu::win::dwm_set(q.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
             let _ = SetWindowPos(q.hwnd, None, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
         }
-        // 놓인 모니터의 배율과 본 창의 글꼴·글자 방식을 따른다 (설정은 훑어보기를 닫은 채로만 바뀐다)
+        // 놓인 모니터의 배율과 본 창의 글꼴을 따른다 (설정은 훑어보기를 닫은 채로만 바뀐다)
         let dpi = unsafe { GetDpiForWindow(q.hwnd) }.max(96) as f32 * zoom;
         if (q.gfx.dpi - dpi).abs() > 0.01 {
             q.gfx.set_dpi(dpi);
@@ -188,10 +187,6 @@ impl App {
                 crate::diag::log(|| format!("quick: font {e}"));
             }
             q.font = font;
-        }
-        if q.text_look != text {
-            q.gfx.set_text_look(crate::gfx::TextLook::from_key(&text));
-            q.text_look = text;
         }
         q.pv = Some(Preview::new());
         q.hover = QuickHit::None;
@@ -269,11 +264,10 @@ impl App {
             let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             sakadu::win::round_corners(hwnd);
             let host = sakadu::win::create_host(hwnd);
-            let Ok(mut gfx) = Gfx::new(self.gfx.dpi, shell::system_imagelist(), &self.look.font) else {
+            let Ok(gfx) = Gfx::new(self.gfx.dpi, shell::system_imagelist(), &self.look.font) else {
                 let _ = DestroyWindow(hwnd);
                 return None;
             };
-            gfx.set_text_look(crate::gfx::TextLook::from_key(&self.look.text));
             Some(QuickLook {
                 hwnd,
                 host,
@@ -285,7 +279,6 @@ impl App {
                 size: (0, 0),
                 placed: None,
                 font: self.look.font.clone(),
-                text_look: self.look.text.clone(),
                 muted: false,
                 seeking: false,
             })

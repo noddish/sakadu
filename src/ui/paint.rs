@@ -610,8 +610,15 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         let y = it.t;
         let row = R::new(dl.l + SP_S, y + 1.0, dl.r - LIST_R_INSET, y + ROW_H - 1.0);
         item_bg(gfx, row);
-        // 고대비에서는 선택 바탕(Highlight) 위 글자를 모두 HighlightText로
-        let dim = if e.selected && active && t.high_contrast { t.sel_text } else { t.dim };
+        // 고대비에서는 선택 바탕(Highlight) 위 글자를 모두 HighlightText로.
+        // 날짜·유형·크기는 옅은 meta, 바탕이 칠해지는 줄(고른 것, 마우스를 올린 것)에서는 dim (palette::Theme::meta)
+        let dim = if e.selected && active && t.high_contrast {
+            t.sel_text
+        } else if e.selected || p_hover == PaneHover::Row(vi) {
+            t.dim
+        } else {
+            t.meta
+        };
         // 트리 보기: 가지 선과 ▸, 그만큼 민 아이콘·이름
         if let Some(&tr) = tab.tree_rows.get(vi) {
             let kids = tab.tree_rows.get(vi + 1).is_some_and(|n| n.depth > tr.depth);
