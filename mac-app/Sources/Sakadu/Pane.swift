@@ -309,6 +309,8 @@ final class PaneViewController: NSViewController {
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
         table.allowsColumnReordering = false
+        // 글자를 치면 이름으로 건너뛰지 않고 거른다 (Windows와 같다. onType)
+        table.allowsTypeSelect = false
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.headerH))
         table.focusRingType = .none
@@ -325,6 +327,7 @@ final class PaneViewController: NSViewController {
         table.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
         table.onMiddle = { [weak self] in self?.openInTab(row: $0) }
         table.onRename = { [weak self] in self?.renameSelection() }
+        table.onType = { [weak self] in self?.typeToFilter($0) ?? false }
         table.setAccessibilityLabel("파일 목록")
         // 끌어 놓기: 칸끼리, Finder와 주고받는다
         table.registerForDraggedTypes([.fileURL])
@@ -485,6 +488,7 @@ final class PaneViewController: NSViewController {
         grid.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
         grid.onMiddle = { [weak self] in self?.openInTab(row: $0) }
         grid.onRename = { [weak self] in self?.renameSelection() }
+        grid.onType = { [weak self] in self?.typeToFilter($0) ?? false }
         gridScroll.documentView = grid
         gridScroll.hasVerticalScroller = true
         gridScroll.autohidesScrollers = true
@@ -1097,9 +1101,46 @@ final class PaneViewController: NSViewController {
     /// ⇧⌘F·돋보기: 칩 줄 오른쪽에 거르기 칩을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
     func beginFilter() {
         guard tab.error == nil else { NSSound.beep(); return }
+        typedOpen = false
         endRename()
         strip.filtering = true
         view.window?.makeFirstResponder(strip.filterField)
+    }
+
+    /// 목록에서 글자를 쳐서 연 거르기 칩인가: 글자를 다 지우면 칩을 닫고 목록으로 돌아간다 (Windows와 같다. ⇧⌘F·돋보기로 연 칩은 남는다)
+    private var typedOpen = false
+
+    /// 목록에서 글자를 치면 바로 거르기 (Windows와 같다): 거르기 칩을 열고 그 키를 입력 칸에 그대로 넘긴다.
+    /// 글자로 바꾸는 일은 입력 칸이 한다 (한글 조합이 그 칸에서 이어지게)
+    private func typeToFilter(_ event: NSEvent) -> Bool {
+        guard Self.typesText(event), tab.error == nil else { return false }
+        let opening = !strip.filtering
+        beginFilter()
+        if opening { typedOpen = true }
+        guard let editor = strip.filterField.currentEditor() as? NSTextView else { return false }
+        // 걸러 둔 글자가 있으면 그 뒤에 잇는다 (칸을 받으면 글자가 모두 골라져 덮어쓰이므로)
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.keyDown(with: event)
+        return true
+    }
+
+    /// 입력 칸에서 누른 ↑·↓를 목록에 보낸다: 목록이 제 방식대로 고른 것을 옮기고 보이게 한다 (⇧는 넓혀 고르기)
+    private func moveInList(_ selector: Selector) {
+        let up = selector == #selector(NSResponder.moveUp(_:)) || selector == #selector(NSResponder.moveUpAndModifySelection(_:))
+        let shift = selector == #selector(NSResponder.moveUpAndModifySelection(_:)) || selector == #selector(NSResponder.moveDownAndModifySelection(_:))
+        let chars = String(utf16CodeUnits: [unichar(up ? NSUpArrowFunctionKey : NSDownArrowFunctionKey)], count: 1)
+        let flags: NSEvent.ModifierFlags = shift ? [.shift, .numericPad, .function] : [.numericPad, .function]
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: chars,
+                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: up ? 126 : 125) else { return }
+        (tab.stop.isIcons ? grid as NSView : table).keyDown(with: event)
+    }
+
+    /// 거르기를 여는 글자 키인가: ⌘·⌃·⌥ 없이 글자를 내는 키 (방향·기능 키, 빈칸, 제어 문자는 아니다. 빈칸은 훑어보기)
+    static func typesText(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .capsLock, .numericPad, .function])
+        guard mods.isEmpty, event.specialKey == nil, let text = event.characters, !text.isEmpty else { return false }
+        return text.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
     /// 거를 글자를 바꾼다. 글자를 치는 동안에는 맞는 첫 항목을 골라 Return으로 바로 열 수 있게 한다 (Windows와 같다)
@@ -1120,6 +1161,7 @@ final class PaneViewController: NSViewController {
     func clearFilter() -> Bool {
         guard strip.filtering || !tab.filter.isEmpty else { return false }
         let typing = strip.filterField.currentEditor() != nil
+        typedOpen = false
         setFilter("")
         strip.filterField.stringValue = ""
         strip.filtering = false
@@ -1165,6 +1207,19 @@ final class PaneViewController: NSViewController {
     func debugFilterKey(_ command: Selector) -> Bool {
         control(strip.filterField, textView: NSTextView(), doCommandBy: command)
     }
+    /// 확인용: 지금 보기의 목록(목록·아이콘)에 글자 키를 누른 것처럼. keyCode는 그 글자의 자판 자리 (입력기가 자리로 읽는다)
+    func debugListKey(_ chars: String, keyCode: UInt16) {
+        guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: chars,
+                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode) else { return }
+        debugListView.keyDown(with: e)
+    }
+    var debugListView: NSView { tab.stop.isIcons ? grid : table }
+    /// 확인용: 거르기 입력 칸에 글자를 넣은 것처럼 / 뒤로 지운 것처럼 (입력 칸이 키보드를 가졌을 때)
+    func debugFilterInsert(_ text: String) {
+        (strip.filterField.currentEditor() as? NSTextView)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+    func debugFilterBackspace() { (strip.filterField.currentEditor() as? NSTextView)?.deleteBackward(nil) }
     var debugStatus: String { foot.status }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
@@ -1676,10 +1731,6 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
         sort(by: key)
     }
-
-    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        tableColumn?.identifier.rawValue == "name" ? tab.listing?.name(at: row) : nil
-    }
 }
 
 extension PaneViewController: NSPopoverDelegate {
@@ -1822,6 +1873,13 @@ extension PaneViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ note: Notification) {
         guard (note.object as? NSTextField) === strip.filterField else { return }
         setFilter(strip.filterField.stringValue)
+        // 목록에서 쳐서 연 칩은 글자를 다 지우면 닫고 목록으로 (조합 중인 글자가 남아 있으면 그대로)
+        let composing = (strip.filterField.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+        if typedOpen, tab.filter.isEmpty, !composing {
+            typedOpen = false
+            strip.filtering = false
+            focus()
+        }
     }
 
     /// 입력 칸을 떠났다: 거르는 글자가 없으면 칸을 닫고 경로를 다시 보인다
@@ -1868,7 +1926,16 @@ extension PaneViewController: NSTextFieldDelegate {
             clearFilter()
             focus()
             return true
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
+        case #selector(NSResponder.insertNewline(_:)):
+            // Return: 고른 것(치는 동안은 맞는 첫 항목)을 연다. 걸러 둔 채다 (Windows와 같다)
+            openSelection()
+            return true
+        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
+             #selector(NSResponder.moveUpAndModifySelection(_:)), #selector(NSResponder.moveDownAndModifySelection(_:)):
+            // ↑·↓: 키보드는 입력 칸에 둔 채 목록에서 고른 것을 옮긴다 (Windows와 같다)
+            moveInList(selector)
+            return true
+        case #selector(NSResponder.insertTab(_:)):
             focus()
             return true
         default:

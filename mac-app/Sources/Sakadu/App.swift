@@ -2910,7 +2910,14 @@ extension SelfTest {
         p.debugTypeFilter("없는 이름")
         check("거르기: 맞는 것이 없으면 그렇다고 알림", names().isEmpty && p.debugMessage == "‘없는 이름’에 맞는 것이 없어요")
         p.debugTypeFilter("report")
-        check("거르기: Return은 거른 채로 목록으로", p.debugFilterKey(#selector(NSResponder.insertNewline(_:))) && !p.debugFilter.typing && p.debugFilter.shown
+        // Return은 고른 것을 연다 (Windows와 같다. 전에는 거른 채로 목록으로 갔다: 2026-12-17에 Windows를 따르게 바꿨다)
+        var opened: [URL] = []
+        let keepOpen = PaneViewController.openFiles
+        PaneViewController.openFiles = { opened += $0 }
+        let returned = p.debugFilterKey(#selector(NSResponder.insertNewline(_:)))
+        for _ in 0..<30 where opened.isEmpty { await wait(0.1) }
+        PaneViewController.openFiles = keepOpen
+        check("거르기: Return은 고른 것(맞는 첫 항목)을 열고 거른 채 그대로", returned && opened.map(\.lastPathComponent) == ["Report-1.TXT"] && p.debugFilter.shown
               && p.debugFilter.text == "report" && names().count == 2 && p.debugMessage == nil)
 
         // 거른 채로: 정렬을 바꿔도, 폴더가 바뀌어 다시 읽어도 그대로
@@ -2959,6 +2966,49 @@ extension SelfTest {
         check("거르기: 돋보기를 누르면 거르기 칩이 열리고 키보드를 받음", p.debugFilter.shown && p.debugFilter.typing)
         p.focus()
         await wait(0.1)
+
+        // 목록에서 글자를 치면 바로 거르기 (Windows와 같다. 이름으로 건너뛰지 않는다)
+        let key = { (c: String, m: NSEvent.ModifierFlags) in
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 0)!
+        }
+        let down = String(utf16CodeUnits: [unichar(NSDownArrowFunctionKey)], count: 1)
+        check("글자 거르기: 글자·숫자·⇧ 글자는 거르기를 열고, ⌘·⌃·⌥·빈칸·방향 키·Return은 열지 않음",
+              PaneViewController.typesText(key("r", [])) && PaneViewController.typesText(key("2", [])) && PaneViewController.typesText(key("R", .shift))
+              && ![key("r", .command), key("r", .control), key("r", .option), key(" ", []), key(down, [.function, .numericPad]), key("\r", [])]
+                .contains { PaneViewController.typesText($0) })
+        p.debugListKey("2", keyCode: 19)
+        await wait(0.1)
+        let typed = names()
+        check("글자 거르기: 목록에서 글자를 치면 거르기 칩이 열리고 그 글자로 거름 (맞는 첫 항목을 고름)",
+              p.debugFilter.shown && p.debugFilter.typing && p.debugFilter.text == "2" && typed.count >= 2 && typed.contains("report-2.txt")
+              && typed.allSatisfy { $0.contains("2") } && selected() == [typed[0]])
+        _ = p.debugFilterKey(#selector(NSResponder.moveDown(_:)))
+        let movedDown = typed.count >= 2 && selected() == [typed[1]]
+        _ = p.debugFilterKey(#selector(NSResponder.moveUp(_:)))
+        check("글자 거르기: 입력 칸에서 ↓·↑로 목록에서 고른 것을 옮김 (키보드는 입력 칸에 그대로)", movedDown && selected() == [typed[0]] && p.debugFilter.typing)
+        p.debugFilterBackspace()
+        await wait(0.1)
+        check("글자 거르기: 목록에서 쳐서 연 칩은 글자를 다 지우면 닫히고 목록으로", !p.debugFilter.shown && !p.debugFilter.typing && p.tab.filter.isEmpty
+              && names().count == 7 && p.view.window?.firstResponder === p.debugListView)
+        w.filterHere(nil)
+        await wait(0.1)
+        p.debugFilterInsert("2")
+        p.debugFilterBackspace()
+        await wait(0.1)
+        check("글자 거르기: ⇧⌘F로 연 칩은 글자를 다 지워도 남음", p.debugFilter.shown && p.debugFilter.typing && p.tab.filter.isEmpty)
+        p.focus()
+        await wait(0.1)
+        p.setStop(.iconM)
+        _ = await settle()
+        p.focus()
+        await wait(0.1)
+        p.debugListKey("2", keyCode: 19)
+        await wait(0.1)
+        check("글자 거르기: 아이콘 보기에서도 글자를 치면 거름", p.debugFilter.shown && p.debugFilter.text == "2" && !names().isEmpty && names().allSatisfy { $0.contains("2") })
+        _ = p.debugFilterKey(#selector(NSResponder.cancelOperation(_:)))
+        p.setStop(.list)
+        _ = await settle()
 
         // 다른 폴더로 가면 풀린다 (돌아와도 거르지 않는다)
         w.filterHere(nil)
