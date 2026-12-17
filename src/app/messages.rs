@@ -287,6 +287,7 @@ impl App {
                 WM_APP_ICONS => self.on_icons(*Box::from_raw(lp.0 as *mut IconsReady)),
                 WM_APP_SEARCH => self.on_search_done(*Box::from_raw(lp.0 as *mut SearchDone)),
                 crate::WM_APP_FILEOP => self.on_file_op(*Box::from_raw(lp.0 as *mut shell::OpReport)),
+                crate::WM_APP_OPSTEP => self.on_op_step(*Box::from_raw(lp.0 as *mut shell::OpStep)),
                 crate::WM_APP_THUMB => self.on_thumb(*Box::from_raw(lp.0 as *mut crate::thumbs::Image)),
                 crate::WM_APP_PREVIEW => self.on_preview_msg(*Box::from_raw(lp.0 as *mut PreviewMsg)),
                 // lparam 1: 훑어보기 창이 숨었다
@@ -295,10 +296,15 @@ impl App {
                 crate::WM_APP_REFOCUS => self.focus(),
                 crate::WM_APP_TREE => self.on_tree_read(*Box::from_raw(lp.0 as *mut side_tree::TreeRead)),
                 crate::WM_APP_ZONE => self.on_zone(*Box::from_raw(lp.0 as *mut zones::ZoneRead)),
+                crate::WM_APP_FOLDER_MADE => self.on_folder_made(*Box::from_raw(lp.0 as *mut file_ops::FolderMade)),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + shell::WATCH_SLOTS as u32).contains(&m) => {
                     shell::ack_notify(wp, lp);
                     // 공유 폴더(#145)의 변경도 그 칸을 다시 읽는다: 칸의 목록을 읽으면 구역도 다시 읽는다
                     let p = (m - WM_APP_NOTIFY) as usize % 4;
+                    // 숨기기가 도는 동안 그 폴더를 보이는 칸은 다시 읽지 않는다: 끝나면 한 번 읽는다 (#191, on_file_op)
+                    if self.reload_held(p) {
+                        return Some(LRESULT(0));
+                    }
                     // 이미 걸어 둔 다시 읽기가 있으면 그것이 이 변경까지 읽는다 (타이머를 늦추지 않아 긴 복사 중에도 목록이 따라온다)
                     if !self.notify_pending[p] {
                         self.notify_pending[p] = true;
@@ -1233,6 +1239,7 @@ impl App {
             Action::Favorites => self.toggle_fav_focus(),
             Action::AddFavorite => self.add_pin(),
             Action::PinTop => self.toggle_pin_top(p),
+            Action::HideItems => self.toggle_hidden_items(p),
             Action::NewTab => self.new_tab(p, None, true),
             Action::CloseTab => {
                 let t = self.panes[p].active;

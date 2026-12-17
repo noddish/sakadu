@@ -511,9 +511,9 @@ impl Key {
     }
 }
 
-/// 맥에서 도는 동작 (단축키 표와 메뉴 막대, 설정의 단축키에 보인다). 사이드바 목록으로 이동·맨 위에 고정은 맥에 없다
+/// 맥에서 도는 동작 (단축키 표와 메뉴 막대, 설정의 단축키에 보인다). 사이드바 목록으로 이동·맨 위에 고정·숨기기는 맥에 없다
 pub fn mac_runs(a: Action) -> bool {
-    !matches!(a, Action::Favorites | Action::PinTop)
+    !matches!(a, Action::Favorites | Action::PinTop | Action::HideItems)
 }
 
 /// 바꾸지 않는 기본 조작의 키 (App::key가 단축키 표 다음에 받는 것, 편집 메뉴의 실행 복귀). 단축키로 정하지 않는다:
@@ -5372,7 +5372,7 @@ impl App {
             Action::Refresh => self.refresh(p),
             // 설정 창에 단축키와 도움말이 있다
             Action::Settings | Action::Help => self.open_settings = true,
-            Action::Favorites | Action::PinTop => return false,
+            Action::Favorites | Action::PinTop | Action::HideItems => return false,
         }
         true
     }
@@ -7410,7 +7410,7 @@ mod tests {
         assert_eq!(names_of(&a.favorites().groups[0].items), ["예산", "업무"]);
         assert_eq!(saved_favs(&a), a.favorites().clone(), "the favorites file is written");
         // 맨 위(그룹 머리 위)로 끌어내면 그룹 없는 맨 앞
-        drag_side(&mut a, &g, "업무", -60.0);
+        drag_side(&mut a, &g, "업무", -2.0 * SIDE_ROW_H - 4.0);
         assert_eq!(names_of(&a.favorites().items), ["업무"]);
         assert_eq!(names_of(&a.favorites().groups[0].items), ["예산"]);
         // 그룹 머리 '둘째'를 '묶음' 위로: 안의 항목과 함께 옮겨진다

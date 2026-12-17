@@ -23,10 +23,13 @@ const CTL_H: f32 = 28.0;
 /// 스위치
 const TOGGLE_W: f32 = 36.0;
 const TOGGLE_H: f32 = 20.0;
-const ZOOMS: [u32; 5] = [90, 100, 110, 125, 150];
+/// 화면 크기(%): − + 단추로 5%씩, 세션 파일이 받는 범위 안에서 (session.rs의 zoom)
+const ZOOM_STEP: u32 = 5;
+const ZOOM_RANGE: (u32, u32) = (80, 200);
+/// − 숫자 + 조작: 단추 폭, 숫자 자리 폭
+const STEP_BTN_W: f32 = 32.0;
+const STEP_VALUE_W: f32 = 64.0;
 const THEMES: [(&str, &str); 3] = [("system", "시스템"), ("light", "밝게"), ("dark", "어둡게")];
-/// 글자 표시 (gfx::TextLook의 키)
-const TEXT_LOOKS: [(&str, &str); 3] = [("soft", "부드럽게"), ("sharp", "선명하게 (컬러)"), ("gray", "선명하게 (회색)")];
 const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full", "날짜와 시각")];
 /// 좁은 칸에서 자세히 보기의 열: 가로 스크롤(켜짐) 또는 열 숨기기
 const WIDE_COLS: [(bool, &str); 2] = [(true, "가로 스크롤"), (false, "열 숨기기")];
@@ -100,7 +103,6 @@ pub enum Ctl {
     Accent,
     Font,
     Zoom,
-    Text,
     Dates,
     WideCols,
     WsView,
@@ -176,6 +178,8 @@ enum Item {
     SegFrame(R),
     Swatch { r: R, color: Color, on: bool, hit: SetHit },
     Button { r: R, label: String, chevron: bool, hit: SetHit },
+    /// − 숫자 + 조작의 가운데 숫자 (누를 수 없다)
+    Value(R, String),
     Key { r: R, label: String, capturing: bool, empty: bool, hit: SetHit },
     Note(R, String),
 }
@@ -189,6 +193,8 @@ enum Widget {
     Drop(String, Ctl),
     Button(String, Ctl, usize),
     Key(String, bool, Ctl),
+    /// − 숫자 + : 0번은 줄이기, 1번은 늘리기 (키보드 ←→도 같다)
+    Stepper(String, Ctl),
 }
 
 struct Row {
@@ -375,9 +381,7 @@ impl App {
                 let theme = opt_index(&THEMES, &self.look.theme, 0);
                 let accent = ACCENTS.iter().position(|a| a.0 == self.look.accent).unwrap_or(1);
                 let colors = ACCENTS.iter().map(|a| crate::theme::accent_color(a.0, self.theme.dark).unwrap_or(self.theme.accent)).collect();
-                let zoom = ZOOMS.iter().position(|z| *z == self.look.zoom).unwrap_or(1);
-                let font = if self.look.font.is_empty() { "기본 (Segoe UI)".to_string() } else { self.look.font.clone() };
-                let text = opt_index(&TEXT_LOOKS, &self.look.text, 2);
+                let font = if self.look.font.is_empty() { "기본 (맑은 고딕)".to_string() } else { self.look.font.clone() };
                 let dates = opt_index(&DATE_STYLES, &self.look.dates, 0);
                 let ws_view = opt_index(&WS_VIEWS, &self.ws_view(), 0);
                 let rail = opt_index(&RAIL_SIDES, &self.rail_side(), 0);
@@ -392,8 +396,7 @@ impl App {
                             row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(opt_labels(&THEMES), theme, Ctl::Theme)),
                             row_status("강조 색", ACCENTS[accent].1, "", Widget::Swatches(colors, accent)),
                             row("글꼴", "목록·메뉴·검색 창에 쓰는 글꼴", Widget::Drop(font, Ctl::Font)),
-                            row("글자 표시", "흐리면 선명하게, 색 번짐이 거슬리면 회색", Widget::Seg(opt_labels(&TEXT_LOOKS), text, Ctl::Text)),
-                            row("크기", "화면 전체를 크게 또는 작게", Widget::Seg(ZOOMS.iter().map(|z| format!("{z}%")).collect(), zoom, Ctl::Zoom)),
+                            row("크기", "화면 전체를 크게 또는 작게 (5%씩)", Widget::Stepper(format!("{}%", self.look.zoom), Ctl::Zoom)),
                             row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(opt_labels(&DATE_STYLES), dates, Ctl::Dates)),
                             row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(opt_labels(&WIDE_COLS), wide, Ctl::WideCols)),
                             row("Workspace 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위에서 돌려 보거나 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
@@ -493,10 +496,11 @@ impl App {
                                 tip("걸러 보기", "목록에서 글자를 치면 지금 폴더에서 바로 걸러요 · Esc로 풀기".into()),
                                 tip("여러 개 고르기", "빈 곳이나 날짜 칸에서 끌면 네모 상자로 · Ctrl을 누르면 더하기".into()),
                                 tip("맨 위에 고정", format!("{} · 고른 파일·폴더를 이 폴더의 목록 맨 위에, 다시 누르면 풀기 · 스크롤해도 위에 남아요 · 우클릭 메뉴로도", k(Action::PinTop))),
+                                tip("숨기기", format!("{} · 고른 파일·폴더를 숨겨요, 모두 숨긴 것이면 숨김 풀기 · 폴더는 폴더만 · 숨긴 것은 {}로 보여요 · 우클릭 메뉴로도", k(Action::HideItems), k(Action::Hidden))),
                                 tip("탭 옮기기", "탭을 끌어 순서를 바꾸거나 다른 칸으로 · Ctrl+Tab 다음 탭".into()),
                                 tip("새 탭", format!("{} · 즐겨찾기 폴더·최근 위치·드라이브에서 고르기 · 글자를 치고 Enter로 바로", k(Action::NewTab))),
                                 tip("칸 이동", format!("Tab · Shift+Tab, 칸 나누기는 {}", layout_keys(&self.keys))),
-                                tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
+                                tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제·숨기기를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
                                 tip("Workspace", "왼쪽 아이콘 줄 · Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · +로 새 Workspace, 우클릭으로 이름·색 바꾸기".into()),
                                 tip("Link", "폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 이어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · Link 폴더 하나의 파일이 연결된 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → Link에서 관리".into()),
@@ -628,6 +632,13 @@ impl App {
                         let br = R::new(cr - ww, cy - half, cr, cy + half);
                         wl = br.l;
                         parts.push(Item::Key { r: br, label: shown, capturing, empty: label == "없음", hit: SetHit::Ctl(ctl, 0) });
+                    }
+                    Widget::Stepper(value, ctl) => {
+                        let l = cr - ww;
+                        wl = l;
+                        parts.push(Item::Button { r: R::new(l, cy - half, l + STEP_BTN_W, cy + half), label: "−".into(), chevron: false, hit: SetHit::Ctl(ctl, 0) });
+                        parts.push(Item::Value(R::new(l + STEP_BTN_W, cy - half, cr - STEP_BTN_W, cy + half), value));
+                        parts.push(Item::Button { r: R::new(cr - STEP_BTN_W, cy - half, cr, cy + half), label: "+".into(), chevron: false, hit: SetHit::Ctl(ctl, 1) });
                     }
                 }
                 let tr = if stacked { cr } else { (wl - 16.0).max(tl + 60.0) };
@@ -803,12 +814,15 @@ impl App {
                 self.apply_look(LookPart::Colors);
             }
             Ctl::Zoom => {
-                self.look.zoom = ZOOMS[i.min(ZOOMS.len() - 1)];
-                self.apply_look(LookPart::Zoom);
-            }
-            Ctl::Text => {
-                self.look.text = opt_at(&TEXT_LOOKS, i).to_string();
-                self.apply_look(LookPart::Text);
+                let (lo, hi) = ZOOM_RANGE;
+                // 5%에 맞지 않는 예전 값(예: 112)은 그 방향의 다음 5% 자리로
+                let z = self.look.zoom;
+                let next = if i == 0 { (z - 1) / ZOOM_STEP * ZOOM_STEP } else { (z / ZOOM_STEP + 1) * ZOOM_STEP };
+                let next = next.clamp(lo, hi);
+                if next != z {
+                    self.look.zoom = next;
+                    self.apply_look(LookPart::Zoom);
+                }
             }
             Ctl::Dates => {
                 self.look.dates = opt_at(&DATE_STYLES, i).to_string();
@@ -1041,6 +1055,9 @@ impl App {
             match item {
                 Item::Title(r, text) => g.text(text, *r, Font::Title, t.text),
                 Item::Header(r, text) => g.text(text, *r, Font::Label, t.faint),
+                Item::Value(r, text) => {
+                    g.text(text, *r, Font::Hint, t.text);
+                }
                 Item::Note(r, text) => {
                     g.fill_round(*r, R_CTRL, super::sidebar::well(&t));
                     g.text(text, R::new(r.l + 12.0, r.t, r.r - 12.0, r.b), Font::Normal, t.text);
@@ -1273,18 +1290,23 @@ impl App {
             (VK_UP, Some(i)) => (i > 0 && !in_side(i - 1)).then(|| i - 1).or(Some(i)),
             (VK_DOWN, Some(i)) => Some((i + 1).min(stops.len() - 1)),
             // 묶음 안에서는 옆 칸으로, 내용에서 ←는 분류로, 분류에서 →는 내용으로
-            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Zoom | Ctl::Text | Ctl::Dates | Ctl::WideCols | Ctl::WsView | Ctl::Rail | Ctl::SideOrder, _)) => {
+            // 크기의 − + 에서는 ←→가 바로 줄이고 늘린다 (초점은 그 단추에 남는다)
+            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Zoom, _)) => {
+                let r = stops[i].1;
+                self.settings_ctl(Ctl::Zoom, usize::from(vk == VK_RIGHT), r.cx(), r.b);
+                self.invalidate();
+                return true;
+            }
+            (VK_LEFT | VK_RIGHT, Some(i)) if matches!(stops[i].0, SetHit::Ctl(Ctl::Theme | Ctl::Accent | Ctl::Dates | Ctl::WideCols | Ctl::WsView | Ctl::Rail | Ctl::SideOrder, _)) => {
                 let SetHit::Ctl(ctl, k) = stops[i].0 else { return true };
                 let n = match ctl {
                     Ctl::Theme => THEMES.len(),
                     Ctl::Accent => ACCENTS.len(),
-                    Ctl::Text => TEXT_LOOKS.len(),
                     Ctl::Dates => DATE_STYLES.len(),
                     Ctl::WideCols => WIDE_COLS.len(),
                     Ctl::WsView => WS_VIEWS.len(),
                     Ctl::Rail => RAIL_SIDES.len(),
-                    Ctl::SideOrder => SIDE_ORDERS.len(),
-                    _ => ZOOMS.len(),
+                    _ => SIDE_ORDERS.len(),
                 };
                 let k = if vk == VK_LEFT { k.checked_sub(1) } else { (k + 1 < n).then_some(k + 1) };
                 match k {
@@ -1379,6 +1401,7 @@ fn widget_size(g: &Gfx, w: &Widget) -> (f32, f32) {
             let shown = if *capturing { "키를 누르세요…" } else { label.as_str() };
             ((g.measure(shown, Font::Normal) + 28.0).max(96.0), CTL_H)
         }
+        Widget::Stepper(..) => (2.0 * STEP_BTN_W + STEP_VALUE_W, CTL_H),
     }
 }
 
@@ -1472,11 +1495,12 @@ fn new_tab_menu(hwnd: HWND, pt: POINT) {
 
 /// 자주 쓰는 한글 글꼴 중 설치된 것 + 설치된 글꼴 전체 하위 메뉴
 fn font_menu(hwnd: HWND, pt: POINT) {
-    const COMMON: [&str; 9] = ["맑은 고딕", "Pretendard", "Pretendard Variable", "SUIT", "Noto Sans KR", "나눔고딕", "나눔스퀘어", "Spoqa Han Sans Neo", "IBM Plex Sans KR"];
+    // 맑은 고딕은 기본 줄이 맡는다
+    const COMMON: [&str; 8] = ["Pretendard", "Pretendard Variable", "SUIT", "Noto Sans KR", "나눔고딕", "나눔스퀘어", "Spoqa Han Sans Neo", "IBM Plex Sans KR"];
     let Some((current, all)) = with_app(|a| (a.look.font.clone(), a.gfx.installed_fonts())) else { return };
     let common: Vec<&str> = COMMON.iter().copied().filter(|f| all.iter().any(|a| a == f)).collect();
     use crate::popup::Entry;
-    let mut entries = vec![Entry::check(1, "기본 (Segoe UI)", current.is_empty())];
+    let mut entries = vec![Entry::check(1, "기본 (맑은 고딕)", current.is_empty())];
     entries.extend(common.iter().enumerate().map(|(i, f)| Entry::check(100 + i as u32, f, current == *f)));
     // 설치된 글꼴 전체는 하위 메뉴 (길면 화면 높이에 맞춰 스크롤한다)
     entries.push(Entry::Sep);

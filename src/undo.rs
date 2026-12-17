@@ -201,6 +201,9 @@ pub enum Undo {
     Recycle(Vec<(String, String)>),
     /// 새 폴더 (만든 직후 표식)
     Create(String, Stamp),
+    /// 숨기기(hide)·숨김 풀기 (#191): 실제로 바꾼 항목만 (경로, 파일 번호). 되돌릴 때는 그 번호의 항목이 아직 바꾼 그대로인지
+    /// 바꾸면서 본다 (crate::hide::apply). 일부만 숨긴 것을 숨겼으면 원래 숨어 있던 것은 들어 있지 않아 그대로 남는다
+    Hidden { hide: bool, items: Vec<(String, crate::hide::FileId)> },
 }
 
 /// Ctrl+Z를 실행한 결과
@@ -274,6 +277,8 @@ impl Undo {
             Undo::Copy(v) => format!("복사 {}개 되돌림 (복사본은 휴지통으로)", v.len()),
             Undo::Recycle(v) => format!("삭제 {}개 되돌림 (휴지통에서 복원)", v.len()),
             Undo::Create(p, _) => format!("‘{}’ 만들기 되돌림 (휴지통으로)", util::file_name(p)),
+            Undo::Hidden { hide: true, items } => format!("숨기기 {}개 되돌림", items.len()),
+            Undo::Hidden { hide: false, items } => format!("숨김 풀기 {}개 되돌림", items.len()),
         }
     }
 
@@ -284,6 +289,8 @@ impl Undo {
             Undo::Move(v) => Some(format!("{}개를 옮겼어요", n(v.len()))),
             Undo::Copy(v) => Some(format!("{}개를 복사했어요", n(v.len()))),
             Undo::Recycle(v) => Some(format!("{}개를 휴지통으로 옮겼어요", n(v.len()))),
+            Undo::Hidden { hide: true, items } => Some(format!("{}개를 숨겼어요", n(items.len()))),
+            Undo::Hidden { hide: false, items } => Some(format!("{}개의 숨김을 풀었어요", n(items.len()))),
             Undo::Rename { .. } | Undo::Create(..) => None,
         }
     }
@@ -295,6 +302,7 @@ impl Undo {
             Undo::Move(v) => v.iter().flat_map(|(now, was, _)| [now.as_str(), was.as_str()]).collect(),
             Undo::Copy(v) => v.iter().map(|(p, _)| p.as_str()).collect(),
             Undo::Recycle(v) => v.iter().map(|(_, was)| was.as_str()).collect(),
+            Undo::Hidden { items, .. } => items.iter().map(|(p, _)| p.as_str()).collect(),
         };
         paths.into_iter().filter_map(util::parent).collect()
     }
@@ -305,6 +313,7 @@ impl Undo {
             Undo::Move(v) => v.len(),
             Undo::Copy(v) => v.len(),
             Undo::Recycle(v) => v.len(),
+            Undo::Hidden { items, .. } => items.len(),
         }
     }
 
@@ -331,19 +340,23 @@ impl Undo {
                 (!keep.is_empty()).then_some(Undo::Copy(keep))
             }
             // 휴지통 복원은 아무것도 지우지 않는다. 원래 자리에 같은 이름이 있으면 셸이 물어본다
-            Undo::Recycle(_) => Some(self.clone()),
+            // 숨김은 되돌리면서 항목마다 본다 (같은 번호의 항목이고 숨김이 아직 바꾼 그대로인지: crate::hide::apply)
+            Undo::Recycle(_) | Undo::Hidden { .. } => Some(self.clone()),
         };
         (todo, changed)
     }
 
     /// handled(처리된 항목 경로)에 없는 항목만 남긴 기록
     pub fn left_after(&self, handled: &[String]) -> Option<Undo> {
-        let done = |p: &str| handled.iter().any(|h| util::eq_path(h, p));
+        // 소문자로 맞춘 경로의 모음: util::eq_path와 같은 비교다. 항목마다 모두와 견주면 5,000개 숨기기를 되돌린 뒤 2초가 걸렸다 (#191)
+        let handled: HashSet<String> = handled.iter().map(|h| h.to_lowercase()).collect();
+        let done = |p: &str| handled.contains(&p.to_lowercase());
         let left = match self {
             Undo::Rename { now, .. } | Undo::Create(now, _) => (!done(now)).then(|| self.clone()),
             Undo::Move(v) => Some(Undo::Move(v.iter().filter(|(now, ..)| !done(now)).cloned().collect())),
             Undo::Copy(v) => Some(Undo::Copy(v.iter().filter(|(p, _)| !done(p)).cloned().collect())),
             Undo::Recycle(v) => Some(Undo::Recycle(v.iter().filter(|(bin, _)| !done(bin)).cloned().collect())),
+            Undo::Hidden { hide, items } => Some(Undo::Hidden { hide: *hide, items: items.iter().filter(|(p, _)| !done(p)).cloned().collect() }),
         };
         left.filter(|u| u.len() > 0)
     }
@@ -586,6 +599,23 @@ mod tests {
         assert_eq!(Undo::from_done(&nested, any_stamp), Some(Undo::Copy(vec![("D:\\f".into(), s), ("D:\\g.txt".into(), s)])));
         // 표식을 뜨지 못한 복사본은 기록하지 않는다 (나중에 확인할 수 없음)
         assert_eq!(Undo::from_done(&nested, |_, _| None), None);
+    }
+
+    /// 숨기기 기록: 알림 말, 되돌리면 바뀌는 폴더, 다시 시도할 항목
+    #[test]
+    fn a_hide_record_reads_and_retries() {
+        let u = Undo::Hidden { hide: true, items: vec![("C:\\a\\x.txt".into(), (1, 2)), ("C:\\a\\y.txt".into(), (1, 3)), ("D:\\b\\z".into(), (4, 5))] };
+        assert_eq!(u.len(), 3);
+        assert_eq!(u.done_text().as_deref(), Some("3개를 숨겼어요"));
+        assert_eq!(u.describe(), "숨기기 3개 되돌림");
+        assert_eq!(u.dirs(), ["C:\\a", "C:\\a", "D:\\b"]);
+        assert_eq!(u.verified(|_, _| None), (Some(u.clone()), Vec::new()), "checked item by item while undoing");
+        assert_eq!(u.left_after(&["c:\\A\\x.txt".into(), "D:\\b\\z".into()]), Some(Undo::Hidden { hide: true, items: vec![("C:\\a\\y.txt".into(), (1, 3))] }));
+        assert_eq!(u.left_after(&["C:\\a\\x.txt".into(), "C:\\a\\y.txt".into(), "D:\\b\\z".into()]), None);
+        assert!(u.moves_back(&["C:\\a\\x.txt".into()]).is_empty());
+        let shown = Undo::Hidden { hide: false, items: vec![("C:\\a\\x.txt".into(), (1, 2))] };
+        assert_eq!(shown.done_text().as_deref(), Some("1개의 숨김을 풀었어요"));
+        assert_eq!(shown.describe(), "숨김 풀기 1개 되돌림");
     }
 
     #[test]

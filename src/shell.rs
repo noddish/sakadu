@@ -100,6 +100,11 @@ fn parse_pidl(path: &str) -> Result<Pidl> {
 
 /// 같은 부모 폴더에 있는 항목들의 셸 UI 객체(IContextMenu, IDataObject, IDropTarget 등)
 pub fn ui_object<T: Interface>(hwnd: HWND, paths: &[String]) -> Result<T> {
+    // 흔한 경우(한 폴더 안의 항목들)는 부모 폴더를 한 번만 열고 그 안에서 이름만 찾는다. 전체 경로를 하나씩 해석하면
+    // 바탕 화면부터 폴더마다 다시 따라가 항목 하나에 4ms 남짓 들었다 (측정: 100개 0.4초, 2000개 8초 동안 창이 멈췄다)
+    if let Some(obj) = ui_object_in_one_folder(hwnd, paths) {
+        return Ok(obj);
+    }
     let pidls = paths.iter().map(|p| parse_pidl(p)).collect::<Result<Vec<_>>>()?;
     let first = pidls.first().ok_or_else(|| Error::from(E_INVALIDARG))?;
     // 부모가 다른 항목을 한꺼번에 고른 경우(내 PC에서 드라이브와 문서 폴더를 함께): 한 부모 폴더에 다른 폴더의 항목 이름을
@@ -117,6 +122,29 @@ pub fn ui_object<T: Interface>(hwnd: HWND, paths: &[String]) -> Result<T> {
         let folder: IShellFolder = SHBindToParent(first.0, None)?;
         let children: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| ILFindLastID(p.0) as *const _).collect();
         folder.GetUIObjectOf(hwnd, &children, None)
+    }
+}
+
+/// 모든 항목이 같은 부모 폴더에 있으면 그 폴더에서 이름으로 찾아 UI 객체를 만든다. 아니거나 실패하면 None (전체 경로로 다시 한다)
+fn ui_object_in_one_folder<T: Interface>(hwnd: HWND, paths: &[String]) -> Option<T> {
+    let dir = util::parent(paths.first()?)?;
+    let names: Vec<&str> = paths.iter().map(|p| util::parent(p).filter(|d| util::eq_path(d, &dir)).map(|_| util::file_name(p))).collect::<Option<_>>()?;
+    unsafe {
+        let parent = parse_pidl(&dir).ok()?;
+        let folder: IShellFolder = SHGetDesktopFolder().ok()?.BindToObject(parent.0, None).ok()?;
+        let mut children = Vec::with_capacity(names.len());
+        for name in names {
+            let mut child = std::ptr::null_mut();
+            folder.ParseDisplayName(hwnd, None, &HSTRING::from(name), None, &mut child, std::ptr::null_mut()).ok()?;
+            children.push(Pidl(child));
+            // 이름이 한 단계보다 깊게 풀리면(이름에 구분자가 있는 등) 부모 폴더 바로 아래 항목이 아니다
+            let cb = (*child).mkid.cb as usize;
+            if cb == 0 || (*((child as *const u8).add(cb) as *const ITEMIDLIST)).mkid.cb != 0 {
+                return None;
+            }
+        }
+        let ids: Vec<*const ITEMIDLIST> = children.iter().map(|p| p.0 as *const _).collect();
+        folder.GetUIObjectOf(hwnd, &ids, None).ok()
     }
 }
 
@@ -144,7 +172,7 @@ const MENU_NATIVE: u32 = 0x7F00;
 /// 하위 메뉴를 몇 겹까지 읽을지
 const MENU_DEPTH: u32 = 4;
 const MORE_LABEL: &str = "더 보기";
-/// '더 보기'를 여는 글자. 맨 위에 남기는 탐색기 줄(core_group)의 글자(O·H·W·T·C·P·A·D·M·R), 사카두 줄의 글자(B·F·S·U)와 겹치지 않는 것
+/// '더 보기'를 여는 글자. 맨 위에 남기는 탐색기 줄(core_group)의 글자(O·H·W·T·C·P·A·D·M·R), 사카두 줄의 글자(B·F·S·U·I)와 겹치지 않는 것
 const MORE_KEY: char = 'V';
 /// 맨 위 줄의 묶음: 사카두가 넣은 줄, 새 폴더 (나머지는 core_group)
 const GROUP_CUSTOM: u8 = 0;
@@ -660,14 +688,86 @@ fn invoke(cm: &IContextMenu, hwnd: HWND, verb: Verb, pt: Option<POINT>, dir: Opt
     unsafe { cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) }
 }
 
-/// 셸 확장 DLL을 미리 불러 두어 첫 우클릭 메뉴를 빠르게 한다.
-/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번만 실행
-pub fn warm_up_menus() {
-    std::thread::spawn(|| {
+/// 이번 실행에서 셸 메뉴를 미리 만들어 둘 파일 종류 수 (#188). 셸 메뉴를 만들 때마다 Windows의 Work Folders 확장
+/// (workfoldersshell.dll)이 스레드를 하나 남기므로(우클릭 때도 같다) 끝없이 늘지 않게 묶는다
+pub const MENU_WARM_TYPES: usize = 32;
+/// 인터넷에서 받은 파일이라 건너뛴 경로를 기억할 수 (넘으면 그 종류는 더 해 보지 않는다)
+const MENU_WARM_SKIPPED: usize = 256;
+
+/// 셸 메뉴를 미리 만들 줄 (#188). 줄을 비우는 스레드는 다 비우면 끝난다: 메시지를 돌리지 않는 STA에
+/// 셸 확장이 만든 창·객체를 붙잡아 두지 않게
+struct MenuWarm {
+    /// (종류, 경로)
+    queue: std::collections::VecDeque<(String, String)>,
+    /// 줄을 비우는 스레드가 돌고 있는지
+    running: bool,
+    /// 메뉴를 만들었거나 만들 차례인 종류 (소문자 확장자)
+    types: std::collections::BTreeSet<String>,
+    /// 인터넷에서 받은 파일이라 건너뛴 경로. 그 종류는 다음에 다른 파일로 다시 해 본다
+    skipped: std::collections::BTreeSet<String>,
+}
+
+impl MenuWarm {
+    const fn new() -> MenuWarm {
+        MenuWarm { queue: std::collections::VecDeque::new(), running: false, types: std::collections::BTreeSet::new(), skipped: std::collections::BTreeSet::new() }
+    }
+
+    /// 아직 해 보지 않은 종류만 줄에 넣는다 (MENU_WARM_TYPES까지). 줄을 비우는 스레드를 새로 띄워야 하면 true
+    fn add(&mut self, samples: Vec<(String, String)>) -> bool {
+        for (ext, path) in samples {
+            if self.types.len() >= MENU_WARM_TYPES {
+                break;
+            }
+            if self.types.insert(ext.clone()) {
+                self.queue.push_back((ext, path));
+            }
+        }
+        !self.queue.is_empty() && !std::mem::replace(&mut self.running, true)
+    }
+
+    /// 다음 파일. 줄이 비었으면 None이고, 비우던 스레드는 끝난 것으로 친다 (같은 잠금 안에서)
+    fn next(&mut self) -> Option<(String, String)> {
+        let next = self.queue.pop_front();
+        if next.is_none() {
+            self.running = false;
+        }
+        next
+    }
+
+    /// 인터넷에서 받은 파일이라 건너뛴다: 그 종류는 만든 것으로 치지 않고 다음에 다른 파일로 다시 해 본다.
+    /// 건너뛴 경로가 너무 많으면 그 종류는 그만 해 본다
+    fn skip(&mut self, ext: &str, path: String) {
+        if self.skipped.len() < MENU_WARM_SKIPPED {
+            self.skipped.insert(path);
+            self.types.remove(ext);
+        }
+    }
+}
+
+static MENU_WARM: std::sync::Mutex<MenuWarm> = std::sync::Mutex::new(MenuWarm::new());
+
+fn menu_warm() -> std::sync::MutexGuard<'static, MenuWarm> {
+    MENU_WARM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 메뉴를 미리 만드는 스레드: 낮은 우선순위, 제 STA
+fn menu_warm_thread(work: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         }
         let _com = ComInit::sta();
+        work();
+    });
+}
+
+/// 셸 확장 DLL을 미리 불러 두어 첫 우클릭 메뉴를 빠르게 한다.
+/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번만 실행하고,
+/// 그동안 warm_menu_types로 들어온 파일이 있으면 이어서 만든다
+pub fn warm_up_menus() {
+    // 줄을 비우는 스레드가 이미 돌고 있으면 그 스레드가 줄을 맡는다
+    let drain = !std::mem::replace(&mut menu_warm().running, true);
+    menu_warm_thread(move || {
         let t = std::time::Instant::now();
         // 폴더용·파일용 확장이 다르므로 둘 다 연다
         let mut items = Vec::new();
@@ -691,13 +791,82 @@ pub fn warm_up_menus() {
             m.fill_all();
         }
         crate::diag::log(|| format!("menu: warm-up done in {:?}", t.elapsed()));
+        if drain {
+            warm_queued_menus();
+        }
     });
+}
+
+/// 줄에 든 파일의 셸 메뉴를 하나씩 만든다. 줄이 비면 끝난다 (running을 내리는 것도 같은 잠금 안에서)
+fn warm_queued_menus() {
+    loop {
+        let next = menu_warm().next();
+        let Some((ext, path)) = next else { return };
+        // 인터넷에서 받은 파일은 사용자가 누르기 전에 셸 확장에 건네지 않는다
+        if !crate::origin::trusted(&path) {
+            crate::diag::log(|| format!("menu: warm skipped .{ext} (not trusted)"));
+            menu_warm().skip(&ext, path);
+            continue;
+        }
+        let t = std::time::Instant::now();
+        if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&path))
+            && let Ok(mut m) = ShellMenu::new(cm, false, &[])
+        {
+            m.fill_all();
+        }
+        crate::diag::log(|| format!("menu: warmed .{ext} in {:?}", t.elapsed()));
+    }
+}
+
+/// 셸 메뉴를 미리 만들었거나 만들 차례인 종류와, 받은 파일이라 건너뛴 경로 (새로 고를 때 뺀다)
+pub fn menu_warm_known() -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    let w = menu_warm();
+    (w.types.clone(), w.skipped.clone())
+}
+
+/// 이 파일들((종류, 경로))의 셸 메뉴를 뒤 스레드에서 미리 만든다 (#188). 기다리지 않는다.
+/// 셸 메뉴는 파일 종류마다 처음 만들 때 그 종류의 확장을 불러오느라 수백 ms 더 걸린다: 한 번 만들어 두면 본 창의
+/// 첫 우클릭도 두 번째처럼 빠르다 (측정 2026-12-17: png 첫 우클릭 550~660ms → 335~360ms)
+pub fn warm_menu_types(samples: Vec<(String, String)>) {
+    let start = menu_warm().add(samples);
+    if start {
+        menu_warm_thread(warm_queued_menus);
+    }
 }
 
 /// 항목에 셸 동사(copy, cut, properties 등)를 실행
 pub fn invoke_verb(hwnd: HWND, paths: &[String], verb: &str) -> Result<()> {
     let cm: IContextMenu = ui_object(hwnd, paths)?;
     ShellMenu::new(cm, false, &[])?.invoke_verb(hwnd, verb, None)
+}
+
+/// 속성 창을 여는 길 (#190)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PropsWay {
+    /// 여러 파일 속성 창을 바로 연다 (SHMultiFileProperties)
+    Multi,
+    /// 탐색기 메뉴의 '속성' (그 항목에 맞는 창: 드라이브면 드라이브 속성 창)
+    Verb,
+}
+
+/// 한 폴더 안의 여러 항목이면 여러 파일 속성 창을 바로 연다: 탐색기 메뉴를 만들지 않아 많이 골라도 바로 뜬다
+/// (탐색기 메뉴는 고른 항목마다 일해 2000개에 1~1.6초, 느린 외장 하드에서는 훨씬 오래 걸렸다).
+/// 항목 하나, 드라이브(부모가 없다), 다른 폴더에 흩어진 것, 압축 파일 안(in_archive)은 탐색기 메뉴의 '속성'으로
+pub fn properties_way(paths: &[String], in_archive: impl Fn(&str) -> bool) -> PropsWay {
+    let Some(dir) = paths.first().and_then(|p| util::parent(p)) else { return PropsWay::Verb };
+    let one_folder = paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, &dir)));
+    if paths.len() > 1 && one_folder && !in_archive(&paths[0]) { PropsWay::Multi } else { PropsWay::Verb }
+}
+
+/// 고른 항목의 속성 창을 연다 (properties_way). Ok는 창을 띄우기 시작했다는 뜻이다 (창은 셸이 따로 띄운다)
+pub fn show_properties(hwnd: HWND, paths: &[String]) -> Result<()> {
+    match properties_way(paths, crate::archive::inside) {
+        PropsWay::Multi => {
+            let obj: IDataObject = ui_object(hwnd, paths)?;
+            unsafe { SHMultiFileProperties(&obj, 0) }
+        }
+        PropsWay::Verb => invoke_verb(hwnd, paths, "properties"),
+    }
 }
 
 // ---------- 열기·경로 ----------
@@ -905,6 +1074,8 @@ pub enum FileOp {
     Copy { paths: Vec<String>, dest: String },
     Move { paths: Vec<String>, dest: String },
     Rename { path: String, name: String },
+    /// 숨기기(hide)·숨김 풀기 (#191): 셸을 거치지 않고 속성만 바꾼다 (crate::hide)
+    Hide { paths: Vec<String>, hide: bool },
     /// Ctrl+Z: 기록해 둔 작업을 반대로 실행
     Undo(Undo),
 }
@@ -922,8 +1093,41 @@ pub struct OpReport {
     pub dirs: Vec<String>,
     /// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 되돌리기로 옮긴 것도 넣는다 (맨 위 고정이 따라간다)
     pub moved: Vec<(String, String)>,
+    /// 알림에 덧붙일 말: 바꾸지 못한 항목이 있었다 (숨기기. 셸 작업은 셸이 직접 안내 창을 띄운다)
+    pub note: Option<String>,
+    /// 이 작업이 도는 동안 폴더 변경 알림으로 다시 읽기를 미뤄 둔 폴더 (held_dirs). 창이 이 알림을 받으면 푼다
+    pub held: Vec<String>,
     /// 창이 이 알림을 처리할 때까지 작업 중으로 센다. 그 전에 끝나면 되돌리기 기록·잘라내기 뒤처리를 잃는다
     _running: Option<RunningOp>,
+}
+
+/// 오래 걸리는 숨기기(#191)의 진행 (WM_APP_OPSTEP): "숨기는 중 1,200/5,000"
+pub struct OpStep {
+    pub label: &'static str,
+    pub done: usize,
+    pub total: usize,
+}
+
+/// 이만큼 넘게 걸리면 진행을 알리기 시작하고, 그 뒤로는 이 간격마다
+const STEP_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
+const STEP_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// 진행을 알릴 때인가: 시작하고 STEP_AFTER가 지났고, 지난번 알림에서 STEP_EVERY가 지났고, 아직 끝나지 않았다
+fn step_due(elapsed: std::time::Duration, since_last: Option<std::time::Duration>, done: usize, total: usize) -> bool {
+    done < total && elapsed >= STEP_AFTER && since_last.is_none_or(|d| d >= STEP_EVERY)
+}
+
+/// 항목 하나를 끝낼 때마다 부를 진행 알리미 (crate::hide::apply의 step). 창에 너무 자주 보내지 않는다 (step_due)
+fn step_poster(owner: HWND, label: &'static str, total: usize) -> impl FnMut(usize) {
+    let owner = SendHwnd(owner);
+    let start = std::time::Instant::now();
+    let mut last: Option<std::time::Instant> = None;
+    move |done| {
+        if step_due(start.elapsed(), last.map(|t| t.elapsed()), done, total) {
+            last = Some(std::time::Instant::now());
+            post_box(owner.get(), crate::WM_APP_OPSTEP, Box::new(OpStep { label, done, total }));
+        }
+    }
 }
 
 /// 잘라낸 파일을 붙여넣은 결과. 클립보드가 그대로일 때만 left로 바꾼다
@@ -970,7 +1174,18 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         let _com = ComInit::sta();
         let mut report = OpReport { _running: Some(running), ..Default::default() };
         // 취소나 실패는 셸이 직접 안내 창을 띄우므로 여기서는 결과만 모은다
+        report.held = held_dirs(&op);
         let done = match &op {
+            FileOp::Hide { paths, hide } => {
+                let items: Vec<(String, Option<crate::hide::FileId>)> = paths.iter().map(|p| (p.clone(), None)).collect();
+                let t = std::time::Instant::now();
+                let label = if *hide { "숨기는 중" } else { "숨김 푸는 중" };
+                let o = crate::hide::apply(&items, *hide, &mut step_poster(owner.get(), label, items.len()));
+                crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", items.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
+                report.note = crate::hide::failed_text(&o.failed);
+                report.undo = (!o.changed.is_empty()).then_some(Undo::Hidden { hide: *hide, items: o.changed });
+                Vec::new()
+            }
             FileOp::Undo(u) => {
                 let mut undone = run_undo(owner.get(), u);
                 report.moved = std::mem::take(&mut undone.moved);
@@ -984,7 +1199,8 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         };
         report.dirs = op_dirs(&op, &done);
         report.moved.extend(crate::undo::moves(&done));
-        report.undo = Undo::from_done(&done, crate::undo::stamp);
+        // 숨기기는 기록을 이미 만들었다 (셸이 알려 온 결과가 없다)
+        report.undo = report.undo.take().or_else(|| Undo::from_done(&done, crate::undo::stamp));
         report.cut = cut.map(|(seq, clip, id)| CutLeft { seq, left: crate::undo::not_moved(&clip, &done), clip, id });
         post_box(owner.get(), crate::WM_APP_FILEOP, Box::new(report));
     });
@@ -996,6 +1212,7 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
         FileOp::Delete { paths, .. } => paths.iter().filter_map(|p| util::parent(p)).collect(),
         FileOp::Copy { paths, dest } | FileOp::Move { paths, dest } => paths.iter().filter_map(|p| util::parent(p)).chain([dest.clone()]).collect(),
         FileOp::Rename { path, .. } => util::parent(path).into_iter().collect(),
+        FileOp::Hide { paths, .. } => parent_dirs(paths),
         FileOp::Undo(u) => u.dirs(),
     };
     for d in done {
@@ -1011,6 +1228,27 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
         }
     }
     out
+}
+
+/// 경로들의 폴더 (겹치면 하나만, 처음 나온 차례로)
+pub fn parent_dirs(paths: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in paths.iter().filter_map(|p| util::parent(p)) {
+        if !out.iter().any(|o| util::eq_path(o, &d)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// 이 작업이 도는 동안 폴더 변경 알림으로 다시 읽지 않을 폴더: 숨기기와 그 되돌리기는 항목마다 변경 알림이 와서,
+/// 그대로 두면 도는 동안 목록을 여러 번 다시 읽는다 (끝나면 창이 그 폴더를 한 번 다시 읽는다: OpReport::dirs)
+pub fn held_dirs(op: &FileOp) -> Vec<String> {
+    match op {
+        FileOp::Hide { paths, .. } => parent_dirs(paths),
+        FileOp::Undo(Undo::Hidden { items, .. }) => parent_dirs(&items.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()),
+        _ => Vec::new(),
+    }
 }
 
 /// 기록을 반대로 실행한다. 작업 직후와 달라진 항목은 건드리지 않고, 처리하지 못한 항목은 다시 시도할 수 있게 돌려준다
@@ -1035,6 +1273,16 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
             let (restored, missing) = restore_from_recycle_bin(owner, items);
             out.changed.extend(missing.iter().map(|(_, was)| was.clone()));
             (restored, missing.into_iter().map(|(bin, _)| bin).collect())
+        }
+        // 숨김: 같은 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다. 바꾸지 못한 것은 다시 시도할 수 있게 남는다
+        Undo::Hidden { hide, items } => {
+            let back: Vec<(String, Option<crate::hide::FileId>)> = items.iter().map(|(p, id)| (p.clone(), Some(*id))).collect();
+            let o = crate::hide::apply(&back, !hide, &mut step_poster(owner, "되돌리는 중", back.len()));
+            for (p, e) in &o.failed {
+                crate::diag::log(|| format!("undo: could not change hidden on {p}: {e}"));
+            }
+            out.changed.extend(o.changed_since.iter().cloned());
+            (o.changed.into_iter().map(|(p, _)| p).collect(), o.changed_since)
         }
         _ => match run_file_op(owner, &FileOp::Undo(todo.clone())) {
             Ok(done) => (done.iter().map(|d| d.source().to_string()).collect(), Vec::new()),
@@ -1170,6 +1418,11 @@ fn run_file_op(owner: HWND, op: &FileOp) -> Result<Vec<Done>> {
                 fo.SetOperationFlags(FOF_ALLOWUNDO)?;
                 fo.RenameItem(&item(path)?, &HSTRING::from(name.as_str()), None)?;
             }
+            // 숨기기는 셸 파일 작업을 쓰지 않는다 (spawn_op)
+            FileOp::Hide { .. } => {
+                let _ = fo.Unadvise(cookie);
+                return Ok(Vec::new());
+            }
             FileOp::Undo(u) => match u {
                 Undo::Rename { now, name, .. } => {
                     fo.SetOperationFlags(FOF_ALLOWUNDO)?;
@@ -1192,7 +1445,8 @@ fn run_file_op(owner: HWND, op: &FileOp) -> Result<Vec<Done>> {
                     fo.SetOperationFlags(FILEOPERATION_FLAGS(to_recycle))?;
                     fo.DeleteItem(&item(p)?, None)?;
                 }
-                Undo::Recycle(_) => {}
+                // 휴지통 복원과 숨김 되돌리기는 셸 파일 작업을 쓰지 않는다 (run_undo)
+                Undo::Recycle(_) | Undo::Hidden { .. } => {}
             },
         }
         let r = fo.PerformOperations();
@@ -1570,6 +1824,115 @@ mod tests {
     use std::time::Instant;
     use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 
+    fn sample(ext: &str) -> (String, String) {
+        (ext.to_string(), format!("C:\\d\\a.{ext}"))
+    }
+
+    /// 셸 메뉴 미리 만들기 줄: 같은 종류는 한 번, 스레드는 하나만 띄우고 줄이 비면 끝난다 (#188)
+    #[test]
+    fn menu_warm_queue_takes_each_type_once() {
+        let mut w = MenuWarm::new();
+        assert!(w.add(vec![sample("png"), sample("png"), sample("txt")]), "첫 파일이 오면 스레드를 띄운다");
+        assert_eq!(w.queue.len(), 2);
+        assert!(!w.add(vec![sample("pdf"), sample("txt")]), "도는 스레드가 이어서 맡는다");
+        assert_eq!(w.queue.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>(), ["png", "txt", "pdf"]);
+        for _ in 0..3 {
+            assert!(w.next().is_some());
+        }
+        assert!(w.next().is_none() && !w.running, "줄이 비면 스레드는 끝난다");
+        assert!(!w.add(vec![sample("png")]), "해 본 종류는 다시 넣지 않는다");
+        assert!(w.add(vec![sample("zip")]), "끝난 뒤에 새 종류가 오면 다시 띄운다");
+    }
+
+    /// 인터넷에서 받은 파일이라 건너뛴 종류는 만든 것으로 치지 않는다: 다른 파일로 다시 해 볼 수 있다 (#188)
+    #[test]
+    fn menu_warm_skipped_file_frees_its_type() {
+        let mut w = MenuWarm::new();
+        w.add(vec![sample("pdf")]);
+        let (ext, path) = w.next().unwrap();
+        w.skip(&ext, path.clone());
+        assert!(!w.types.contains("pdf") && w.skipped.contains(&path));
+        w.next();
+        assert!(w.add(vec![("pdf".to_string(), "C:\\d\\b.pdf".to_string())]));
+        // 건너뛴 경로가 가득 차면 그 종류는 그만 해 본다 (든 채로 둔다)
+        let mut full = MenuWarm::new();
+        full.skipped = (0..MENU_WARM_SKIPPED).map(|i| format!("p{i}")).collect();
+        full.add(vec![sample("pdf")]);
+        let (ext, path) = full.next().unwrap();
+        full.skip(&ext, path);
+        assert!(full.types.contains("pdf"));
+    }
+
+    #[test]
+    fn menu_warm_stops_at_the_type_limit() {
+        let mut w = MenuWarm::new();
+        w.add((0..MENU_WARM_TYPES + 5).map(|i| sample(&format!("e{i}"))).collect());
+        assert_eq!(w.types.len(), MENU_WARM_TYPES);
+        assert_eq!(w.queue.len(), MENU_WARM_TYPES);
+    }
+
+    /// 한 폴더 안의 항목들(부모를 한 번만 여는 빠른 길): 데이터 객체가 고른 경로를 그대로 담고, 메뉴도 만들어지고, 없는 파일은 실패한다.
+    /// 다른 폴더의 항목이 섞이면 빠른 길을 쓰지 않는다 (예전 길로 간다)
+    #[test]
+    fn ui_object_holds_the_chosen_paths() {
+        let _com = ComInit::sta();
+        let d = std::env::current_dir().unwrap().join("target").join(format!("ui-object-{}", std::process::id()));
+        let sub = d.join("하위 폴더");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut paths: Vec<String> = ["가.txt", "b c.txt", "점.이.름"].iter().map(|n| { let p = d.join(n); std::fs::write(&p, b"x").unwrap(); p.to_string_lossy().into_owned() }).collect();
+        paths.push(sub.to_string_lossy().into_owned());
+        assert!(ui_object_in_one_folder::<IDataObject>(HWND::default(), &paths).is_some(), "the fast path is taken");
+        let obj: IDataObject = ui_object(HWND::default(), &paths).unwrap();
+        assert_eq!(dropped_paths(&obj).unwrap(), paths, "one folder");
+        let menu: Result<IContextMenu> = ui_object(HWND::default(), &paths[..2]);
+        assert!(menu.is_ok(), "context menu for two files");
+        assert!(ui_object::<IDataObject>(HWND::default(), &[d.join("없는.txt").to_string_lossy().into_owned()]).is_err());
+        let inner = sub.join("안.txt");
+        std::fs::write(&inner, b"x").unwrap();
+        let mixed = vec![paths[0].clone(), inner.to_string_lossy().into_owned()];
+        assert!(ui_object_in_one_folder::<IDataObject>(HWND::default(), &mixed).is_none(), "two folders");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 속성 창의 길: 한 폴더 안의 여럿만 여러 파일 속성 창, 하나·드라이브·흩어진 것·압축 파일 안은 탐색기 메뉴의 '속성'
+    #[test]
+    fn properties_way_picks_the_multi_file_sheet_for_one_folder() {
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let plain = |_: &str| false;
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\하위 폴더"]), plain), PropsWay::Multi);
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "e:\\사진\\B.JPG"]), plain), PropsWay::Multi, "case");
+        assert_eq!(properties_way(&v(&["\\\\nas\\공유\\a.txt", "\\\\nas\\공유\\b.txt"]), plain), PropsWay::Multi, "network");
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg"]), plain), PropsWay::Verb, "one item");
+        assert_eq!(properties_way(&v(&["C:\\", "D:\\"]), plain), PropsWay::Verb, "drives");
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\여행\\b.jpg"]), plain), PropsWay::Verb, "two folders");
+        assert_eq!(properties_way(&v(&["E:\\묶음.zip\\a.txt", "E:\\묶음.zip\\b.txt"]), |p: &str| p.contains(".zip\\")), PropsWay::Verb, "archive");
+        assert_eq!(properties_way(&[], plain), PropsWay::Verb);
+    }
+
+    /// 압축 파일 안의 항목도 같은 결과다 (빠른 길이든 예전 길이든): 데이터 객체가 압축 파일 안의 경로를 담고, 메뉴가 만들어진다.
+    /// 시험 압축 파일은 Windows에 든 tar로 만들고, 꺼내거나 고치지 않는다 (셸 창이 뜰 수 있다).
+    /// 이름은 영문이다: 영문 Windows(CI)의 tar는 인자로 받은 한글 이름을 ??로 바꿔 열지 못한다 (한글 경로는 위 시험이 본다)
+    #[test]
+    fn ui_object_inside_an_archive() {
+        let _com = ComInit::sta();
+        let d = std::env::current_dir().unwrap().join("target").join(format!("ui-object-zip-{}", std::process::id()));
+        let src = d.join("src");
+        std::fs::create_dir_all(src.join("folder")).unwrap();
+        std::fs::write(src.join("memo.txt"), "memo").unwrap();
+        std::fs::write(src.join("folder").join("in.txt"), "inside").unwrap();
+        let zip = d.join("bundle.zip");
+        let made = std::process::Command::new("tar").args(["-a", "-cf"]).arg(&zip).args(["memo.txt", "folder"]).current_dir(&src).status().unwrap();
+        assert!(made.success());
+        let z = zip.to_string_lossy().into_owned();
+        let inner = vec![format!("{z}\\memo.txt"), format!("{z}\\folder")];
+        let obj: IDataObject = ui_object(HWND::default(), &inner).unwrap();
+        let got = dropped_paths(&obj).unwrap();
+        assert!(got.len() == 2 && got.iter().zip(&inner).all(|(a, b)| util::eq_path(a, b)), "{got:?}");
+        assert!(ui_object::<IContextMenu>(HWND::default(), &inner).is_ok(), "context menu inside the archive");
+        drop(obj);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// 압축 파일 안을 읽고, 그 안의 항목을 꺼내 복사한다 (셸 압축 폴더). 시험 압축 파일은 Windows에 든 tar로 만든다.
     /// 셸 복사 창이 잠깐 뜰 수 있어 손으로 돌린다: cargo test archive_round_trip -- --ignored
     #[test]
@@ -1821,6 +2184,17 @@ mod tests {
         assert_eq!(moved, [vec![0, 0]]);
     }
 
+    /// 숨기기의 진행은 0.5초가 지나서부터 0.2초마다, 끝난 뒤에는 알리지 않는다 (마지막 결과는 OpReport가 알린다)
+    #[test]
+    fn progress_is_posted_late_and_sparsely() {
+        let ms = std::time::Duration::from_millis;
+        assert!(!step_due(ms(100), None, 10, 100), "too early");
+        assert!(step_due(ms(500), None, 10, 100));
+        assert!(!step_due(ms(600), Some(ms(100)), 20, 100), "posted just now");
+        assert!(step_due(ms(800), Some(ms(200)), 30, 100));
+        assert!(!step_due(ms(900), None, 100, 100), "finished");
+    }
+
     /// 작업이 끝나면 다시 읽을 폴더: 고른 항목의 폴더와 놓은 폴더, 셸이 알려 온 결과의 폴더. 대소문자만 다른 경로는 하나로
     #[test]
     fn file_ops_name_the_folders_they_changed() {
@@ -1832,6 +2206,13 @@ mod tests {
         let mv = FileOp::Move { paths: s(&["C:\\a\\x.txt"]), dest: "C:\\b".into() };
         let done = [Done::Moved { from: "C:\\a\\x.txt".into(), to: "C:\\b\\x (2).txt".into() }];
         assert_eq!(op_dirs(&mv, &done), ["C:\\a", "C:\\b"]);
+        // 숨기기: 고른 항목의 폴더. 도는 동안 그 폴더는 변경 알림으로 다시 읽지 않는다
+        let hide = FileOp::Hide { paths: s(&["C:\\a\\x.txt", "C:\\A\\y.txt", "D:\\b\\z"]), hide: true };
+        assert_eq!(op_dirs(&hide, &[]), ["C:\\a", "D:\\b"]);
+        assert_eq!(held_dirs(&hide), ["C:\\a", "D:\\b"]);
+        let back = FileOp::Undo(Undo::Hidden { hide: true, items: vec![("C:\\a\\x.txt".into(), (1, 2))] });
+        assert_eq!(held_dirs(&back), ["C:\\a"]);
+        assert!(held_dirs(&mv).is_empty(), "shell operations do not hold reloads");
     }
 
     /// 여러 폴더의 파일을 담은 CF_HDROP 내용을 셸이 그대로 읽는지 (클립보드는 건드리지 않는다)

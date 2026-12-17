@@ -59,6 +59,7 @@ impl App {
     }
 
     pub(super) fn apply_window_theme(&mut self) {
+        self.window_icons.update(self.hwnd, unsafe { GetDpiForWindow(self.hwnd) }.max(96));
         let dark = BOOL::from(self.theme.dark);
         sakadu::win::dwm_set(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
         // 제목 표시줄을 창 바탕색과 맞춰 한 덩어리처럼 보이게 (Windows 11)
@@ -130,6 +131,7 @@ impl App {
 
     /// 창 DPI가 바뀌었을 때(모니터 이동 등). 설정의 크기(%)를 곱해 그린다
     pub fn on_dpi(&mut self, dpi: f32) {
+        self.window_icons.update(self.hwnd, dpi as u32);
         self.gfx.set_dpi(dpi * self.zoom());
         self.apply_edit_font();
         // 작업 공간 아이콘은 새 배율의 픽셀 수로 다시 푼다
@@ -151,9 +153,6 @@ impl App {
             }
             self.apply_edit_font();
         }
-        if changed == LookPart::Text {
-            self.gfx.set_text_look(crate::gfx::TextLook::from_key(&self.look.text));
-        }
         if changed == LookPart::Zoom {
             // 크기가 바뀌면 아이콘·썸네일 비트맵 크기도 달라지므로 다시 만든다 (on_dpi)
             let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32;
@@ -163,7 +162,7 @@ impl App {
                 let _ = GetClientRect(self.hwnd, &mut rc);
             }
             self.on_size(rc.right as u32, rc.bottom as u32);
-        } else if matches!(changed, LookPart::Font | LookPart::Text) {
+        } else if changed == LookPart::Font {
             // 글자 폭이 달라지므로 입력 상자 자리를 다시 잡는다
             self.layout_edits();
         }

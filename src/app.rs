@@ -107,6 +107,9 @@ const ID_SPACE_FROM_MARKS: u32 = shell::MENU_CUSTOM + 8;
 const ID_SHOW_IN_LINK: u32 = shell::MENU_CUSTOM + 9;
 /// 폴더 줄·빈 곳 메뉴의 '이 공간에 고정' (#181, 책갈피 단추 대신)
 const ID_PIN_HERE: u32 = shell::MENU_CUSTOM + 10;
+/// 항목 메뉴의 '숨기기' / '숨김 풀기' (#191)
+const ID_HIDE_ON: u32 = shell::MENU_CUSTOM + 11;
+const ID_HIDE_OFF: u32 = shell::MENU_CUSTOM + 12;
 const ID_SPACE_ADD: u32 = shell::MENU_CUSTOM + 0x100;
 /// '공유 공간' 하위 메뉴에 보일 있는 공간의 수 (넘으면 설정에서 더한다)
 const SPACE_MENU_MAX: usize = 30;
@@ -118,6 +121,12 @@ const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 /// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
 const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
 const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
+/// 많이 골랐을 때의 가벼운 메뉴(#190) 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기
+const ID_MANY_CUT: u32 = shell::MENU_CUSTOM + 0x40;
+const ID_MANY_COPY: u32 = shell::MENU_CUSTOM + 0x41;
+const ID_MANY_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
+const ID_MANY_PROPERTIES: u32 = shell::MENU_CUSTOM + 0x43;
+const ID_MANY_SHELL: u32 = shell::MENU_CUSTOM + 0x44;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -348,8 +357,6 @@ pub enum LookPart {
     Colors,
     Font,
     Zoom,
-    /// 글자 표시 방식
-    Text,
 }
 
 pub enum Deferred {
@@ -567,8 +574,8 @@ pub struct App {
     hotkey: Option<String>,
     /// 화면 설정 (테마·강조 색·글꼴·크기)
     look: session::Look,
-    /// 날짜 열 내용 폭과 그것을 잴 때의 (배율, 짧은 꼴, 글자 그리기 방식, 글꼴). 같으면 다시 재지 않는다
-    date_w: RefCell<Option<((u32, bool, String, String), f32)>>,
+    /// 날짜 열 내용 폭과 그것을 잴 때의 (배율, 짧은 꼴, 글꼴). 같으면 다시 재지 않는다
+    date_w: RefCell<Option<((u32, bool, String), f32)>>,
     /// 바꿀 수 있는 단축키
     keys: crate::keys::Keymap,
     /// 요청했지만 아직 오지 않은 썸네일 키
@@ -592,6 +599,7 @@ pub struct App {
     auto_card: bool,
     /// 미리 보기 처리기(PDF 등)가 그려 넣을 자식 창
     preview_host: HWND,
+    window_icons: crate::tray::WindowIcons,
     /// 트레이 대기 중이면 알림 영역 아이콘. 이때 창을 닫으면 끝내지 않고 숨긴다
     tray: Option<crate::tray::TrayIcon>,
     /// 창을 숨긴 동안 폴더가 바뀐 패널. 다시 보일 때 한 번만 읽는다
@@ -606,6 +614,8 @@ pub struct App {
     /// 폴더 변경 알림으로 다시 읽기를 걸어 둔 칸, 마지막으로 알림 때문에 다시 읽은 때 (첫 알림은 바로, 이어지는 알림은 묶는다)
     notify_pending: [bool; 4],
     notify_read: [Option<std::time::Instant>; 4],
+    /// 숨기기(#191)가 도는 동안 폴더 변경 알림으로 다시 읽지 않는 폴더 (작업마다 shell::held_dirs를 더하고, 끝나면 뺀다)
+    reload_held: Vec<String>,
     /// 네모 상자로 고르기 시작할 때의 선택 (보이는 순서)
     marquee_base: Vec<bool>,
     /// 네모 고르기를 시작한 곳 (0 = 그 폴더 자신, n = 공유 구역 n, #145): 그 안의 항목만 고른다
@@ -1009,12 +1019,14 @@ unsafe fn create_edit(parent: HWND, id: i32) -> HWND {
     }
 }
 
-/// 입력 상자 글꼴. family가 비어 있으면 Segoe UI
+/// 입력 상자 글꼴. family가 비어 있으면 맑은 고딕
 fn make_edit_font(dpi: f32, family: &str) -> HFONT {
-    let face = HSTRING::from(if family.is_empty() { "Segoe UI" } else { family });
+    // 기본은 화면과 같은 맑은 고딕 (gfx::ui_family)
+    let face = HSTRING::from(if family.is_empty() { "Malgun Gothic" } else { family });
     unsafe {
         CreateFontW(
-            -((13.0 * dpi / 96.0).round() as i32),
+            // 목록의 파일 이름(Name)과 같은 크기
+            -((14.0 * dpi / 96.0).round() as i32),
             0,
             0,
             0,
@@ -1034,10 +1046,10 @@ fn make_edit_font(dpi: f32, family: &str) -> HFONT {
 
 impl App {
     pub fn new(hwnd: HWND, sess: Option<session::Session>) -> windows::core::Result<App> {
-        let look = sess.as_ref().map(|s| s.look.clone()).unwrap_or_default();
+        // 설정 파일이 없으면(새로 설치) #186의 기본값으로 연다
+        let look = session::look_or_first_run(sess.as_ref());
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * look.zoom as f32 / 100.0;
-        let mut gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
-        gfx.set_text_look(crate::gfx::TextLook::from_key(&look.text));
+        let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
         let defaults = default_locations();
         let mut panes = Vec::with_capacity(4);
@@ -1168,8 +1180,9 @@ impl App {
             card: preview_card::Card::new(),
             gif: None,
             press_on_card: false,
-            auto_card: sess.as_ref().is_some_and(|s| s.auto_card),
+            auto_card: session::auto_card_or_first_run(sess.as_ref()),
             preview_host,
+            window_icons: Default::default(),
             tray: None,
             stale: [false; 4],
             side_flow: Default::default(),
@@ -1178,6 +1191,7 @@ impl App {
             ws_panes: HashMap::new(),
             notify_pending: [false; 4],
             notify_read: [None; 4],
+            reload_held: Vec::new(),
             marquee_base: Vec::new(),
             marquee_area: 0,
             new_tab_home: sess.as_ref().map_or_else(|| session::NEW_TAB_START.to_string(), |s| s.new_tab.clone()),

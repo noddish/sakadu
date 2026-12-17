@@ -73,7 +73,15 @@ impl App {
         if self.hover == Hit::SettingsButton {
             self.gfx.fill_round(self.settings_button(), R_CTRL, sidebar::hover_fill(&t));
         }
-        self.gfx.app_icon(r, t.text);
+        // 고대비 모드에서는 사용자가 고른 시스템 글자색을 지킨다.
+        let color = if t.high_contrast {
+            t.text
+        } else if t.dark {
+            Color::WHITE
+        } else {
+            Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+        };
+        self.gfx.app_icon(r, color);
     }
 
     fn caption_rect(&self, b: CaptionButton) -> R {

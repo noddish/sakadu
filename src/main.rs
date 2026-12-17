@@ -7,6 +7,7 @@ mod defaultfm;
 mod droptarget;
 mod folders;
 mod gfx;
+mod hide;
 mod office;
 mod origin;
 mod page;
@@ -64,6 +65,10 @@ pub const WM_APP_CHILDREN: u32 = WM_APP + 14;
 pub const WM_APP_TREE: u32 = WM_APP + 15;
 /// 패널별 폴더 변경 알림 (WM_APP_NOTIFY + 감시 자리: shell::WATCH_SLOTS)
 pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
+/// 뒤에서 새 폴더를 만든 결과 (app::file_ops::FolderMade). 변경 알림 자리(0x10~0x1F) 뒤
+pub const WM_APP_FOLDER_MADE: u32 = WM_APP + 0x20;
+/// 오래 걸리는 숨기기의 진행 (shell::OpStep, #191)
+pub const WM_APP_OPSTEP: u32 = WM_APP + 0x21;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };
@@ -719,13 +724,12 @@ fn main() -> Result<()> {
         let instance = GetModuleHandleW(None)?;
         // 따로 띄운 시험 창은 다른 이름을 써서, 폴더 열기·이어받기가 서로를 찾지 않게 한다
         let class = if isolated { w!("SakaduIsolatedWindow") } else { w!("SakaduWindow") };
+        // 아이콘은 모니터 배율과 작업 표시줄 색에 맞춰 창을 만든 뒤, 보이기 전에 붙인다.
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            hIcon: tray::load_icon(tray::ICON_APP, true),
-            hIconSm: tray::load_icon(tray::ICON_APP, false),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
             ..Default::default()

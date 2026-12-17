@@ -112,38 +112,58 @@ impl App {
         !tab.offline && tab.loc.dir().is_some_and(|d| crate::archive::archive_of(d).is_none())
     }
 
+    /// 새 폴더는 뒤 스레드에서 만든다: 잠든 외장 하드는 깨어날 때까지 몇 초 걸려 그동안 창이 멈춘다 (#189).
+    /// 다 만들면 on_folder_made가 되돌리기 기록과 이름 상자를 맡는다
     pub(super) fn new_folder(&mut self, p: usize) {
         if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
-        let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else { return };
-        let mut name = "새 폴더".to_string();
-        let mut n = 2;
-        while shell::exists(&util::join(&dir, &name)) {
-            name = format!("새 폴더 ({n})");
-            n += 1;
+        let tab = self.panes[p].tab();
+        let Some(dir) = tab.loc.dir().map(String::from) else { return };
+        let (id, sel) = (tab.id, tab.sel_rev);
+        let seq = self.probe_seq[p.min(3)];
+        shell::spawn_post(self.hwnd, crate::WM_APP_FOLDER_MADE, false, move || {
+            let result = make_folder(&dir);
+            Some(FolderMade { pane: p, tab: id, sel, seq, dir, result })
+        });
+    }
+
+    pub(super) fn on_folder_made(&mut self, m: FolderMade) {
+        let p = m.pane;
+        // 그사이 칸을 줄여 그 칸이 안 보이면 알림은 지금 칸에
+        let shown = p < self.layout.count();
+        let at = if shown { p } else { self.active };
+        let (name, stamp) = match m.result {
+            Ok(made) => made,
+            Err(e) => return self.flash(at, format!("폴더를 만들 수 없어요: {}", sakadu::errtext::io(&e))),
+        };
+        let path = util::join(&m.dir, &name);
+        // 만든 직후 표식을 남겨, 되돌릴 때 그사이 자료가 들어왔으면 지우지 않게 한다
+        if let Some(s) = stamp {
+            self.push_undo(crate::undo::Undo::Create(path, s));
         }
-        let path = util::join(&dir, &name);
-        match std::fs::create_dir(&path) {
-            Ok(()) => {
-                // 만든 직후 표식을 남겨, 되돌릴 때 그사이 자료가 들어왔으면 지우지 않게 한다
-                if let Some(s) = crate::undo::stamp(&path, true) {
-                    self.push_undo(crate::undo::Undo::Create(path, s));
-                }
-                // 필터에 걸려 새 폴더가 보이지 않으면 다른 항목에 이름 상자가 열리므로 필터를 먼저 푼다
-                if !self.panes[p].tab().filter.is_empty() {
-                    if p == self.active {
-                        self.clear_filter();
-                    } else {
-                        self.panes[p].tab_mut().filter.clear();
-                    }
-                }
-                let tab = self.panes[p].tab_mut();
-                tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&name) });
-                self.load(p, true);
-            }
-            Err(e) => self.flash(p, format!("폴더를 만들 수 없어요: {}", sakadu::errtext::io(&e))),
+        // 이름 상자는 누른 그대로일 때만 연다: 그 칸이 보이는 지금 칸이고, 같은 탭·폴더이고, 그사이 고른 것을 바꾸거나
+        // 이름 바꾸기·경로 입력을 시작하지 않았다. 디스크가 깨어나는 동안 다른 일을 시작했으면 그것을 건드리지 않고
+        // (고른 것·스크롤은 지킨 채) 목록만 새로 읽고 만든 것을 알린다
+        let tab = self.panes[at].tab();
+        let still = shown
+            && p == self.active
+            && self.edit_mode == EditMode::None
+            && tab.id == m.tab
+            && tab.loc.dir().is_some_and(|d| util::eq_path(d, &m.dir))
+            && tab.sel_rev == m.sel
+            && self.probe_seq[p.min(3)] == m.seq;
+        if !still {
+            self.reload_dirs(std::slice::from_ref(&m.dir));
+            return self.flash(at, format!("폴더를 만들었어요: {name}"));
         }
+        // 필터에 걸려 새 폴더가 보이지 않으면 다른 항목에 이름 상자가 열리므로 필터를 먼저 푼다
+        if !self.panes[p].tab().filter.is_empty() {
+            self.clear_filter();
+        }
+        let tab = self.panes[p].tab_mut();
+        tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&name) });
+        self.load(p, true);
     }
 
     pub(super) fn push_undo(&mut self, u: crate::undo::Undo) {
@@ -167,29 +187,46 @@ impl App {
             Some(u) => {
                 self.undo_rev += 1;
                 self.flash(p, u.describe());
-                shell::spawn_file_op(self.hwnd, FileOp::Undo(u));
+                let op = FileOp::Undo(u);
+                self.hold_reloads(&op);
+                shell::spawn_file_op(self.hwnd, op);
             }
             None => self.flash(p, "되돌릴 작업이 없어요"),
         }
     }
 
-    pub(super) fn on_file_op(&mut self, r: shell::OpReport) {
+    pub(super) fn on_file_op(&mut self, mut r: shell::OpReport) {
         let _stage = crate::stall::stage("파일 작업 뒤처리");
         // 맨 위 고정이 이름 바꾸기·폴더 옮기기(되돌리기도)를 따라간다. 다시 읽기 전에: 새 목록이 새 이름으로 고정된다
         self.tops_follow(&r.moved);
         self.spaces_follow(&r.moved);
+        // 이 작업 동안 미뤄 둔 다시 읽기를 푼다 (바로 아래에서 그 폴더를 다시 읽는다)
+        for d in &r.held {
+            if let Some(i) = self.reload_held.iter().position(|x| x == d) {
+                self.reload_held.remove(i);
+            }
+        }
         // 바뀐 폴더를 보이는 칸은 셸 변경 알림을 기다리지 않고 바로 다시 읽는다 (선택·스크롤은 지킨다)
         self.reload_dirs(&r.dirs);
+        let note = r.note.take();
         if let Some(u) = r.undo {
-            // 옮기기·복사·휴지통: 무엇을 했는지와 되돌리기 단추를 알림으로 (Ctrl+Z와 같은 기록을 쓴다)
-            let text = u.done_text();
+            // 옮기기·복사·휴지통·숨기기: 무엇을 했는지와 되돌리기 단추를 알림으로 (Ctrl+Z와 같은 기록을 쓴다)
+            let text = self.done_text(&u, note.as_deref());
+            let hid = matches!(u, crate::undo::Undo::Hidden { .. });
             self.push_undo(u);
             if let Some(text) = text {
+                // 숨김 항목 보기가 켜져 있으면 목록이 그대로라 화면 읽기 프로그램은 바뀐 것을 모른다 (맨 위 고정과 같다)
+                if hid {
+                    a11y::say(&text);
+                }
                 let p = self.active;
                 self.flash(p, text);
                 self.toast_undo = Some((p, self.undo_rev));
                 set_timer(self.hwnd, TIMER_FLASH, UNDO_TOAST_MS);
             }
+        } else if let Some(note) = note {
+            a11y::say(&note);
+            self.flash(self.active, note);
         }
         if let Some(o) = r.undone {
             self.on_undone(o);
@@ -201,6 +238,97 @@ impl App {
         self.refresh_places();
         // 고정한 미리 보기 파일의 이름이 바뀌었거나 옮겨졌거나 지워졌을 수 있다
         self.preview_pin_check();
+    }
+
+    /// 작업이 끝났을 때 알림에 쓸 말 (되돌리기 단추와 함께). 숨겼는데 숨김 항목 보기가 꺼져 있으면 다시 보는 키를 알려 준다.
+    /// note: 바꾸지 못한 항목이 있었다는 말 (덧붙인다)
+    fn done_text(&self, u: &crate::undo::Undo, note: Option<&str>) -> Option<String> {
+        let mut text = u.done_text();
+        if matches!(u, crate::undo::Undo::Hidden { hide: true, .. })
+            && !self.show_hidden
+            && note.is_none()
+            && let Some(key) = self.keys.get(crate::keys::Action::Hidden)
+        {
+            text = text.map(|t| format!("{t} · {}로 보기", key.label()));
+        }
+        match (text, note) {
+            (Some(t), Some(n)) => Some(format!("{t} · {n}")),
+            (t, n) => t.or_else(|| n.map(String::from)),
+        }
+    }
+
+    // ---------- 숨기기·숨김 풀기 (#191, crate::hide) ----------
+
+    /// 칸 p에서 paths를 숨기거나 풀 수 있으면 지금 상태: Some(true)면 모두 숨김이다 (메뉴가 '숨김 풀기'를 보인다).
+    /// 폴더가 아닌 곳(내 PC·시작 화면)·압축 파일 안·끊긴 목록이거나, 그 칸에서 고른 항목이 아닌 것이 섞였으면 None.
+    /// 디스크를 읽지 않고 목록에 적힌 속성으로 정한다: 메뉴를 만들 때마다 부르므로 느려지면 안 된다 (바꿀 때 다시 읽는다)
+    pub(super) fn hide_state(&self, p: usize, paths: &[String]) -> Option<bool> {
+        let tab = self.panes.get(p)?.tab();
+        if paths.is_empty() || tab.loc.dir().is_none() || tab.in_archive || tab.offline {
+            return None;
+        }
+        let want: HashSet<String> = paths.iter().map(|x| x.to_lowercase()).collect();
+        let (mut found, mut all) = (0, true);
+        for e in tab.view.iter().map(|&i| &tab.entries[i as usize]).filter(|e| e.selected) {
+            if tab.path_of(e).is_some_and(|path| want.contains(&path.to_lowercase())) {
+                found += 1;
+                all &= e.is_hidden();
+            }
+        }
+        (found == want.len()).then_some(all)
+    }
+
+    /// 칸 p에서 paths를 숨기거나(hide) 숨김을 푼다. 뒷줄에서 바꾸고, 끝나면 그 폴더를 한 번 다시 읽고 되돌리기 알림을 띄운다 (on_file_op)
+    pub(super) fn set_hidden(&mut self, p: usize, paths: Vec<String>, hide: bool) {
+        if self.hide_state(p, &paths).is_none() {
+            return;
+        }
+        let op = FileOp::Hide { paths, hide };
+        self.hold_reloads(&op);
+        shell::spawn_file_op(self.hwnd, op);
+    }
+
+    /// 단축키(Ctrl+Shift+H): 고른 항목을 숨긴다. 모두 숨김이면 푼다 (우클릭 메뉴와 같은 규칙: 일부만 숨겼으면 숨기기)
+    pub(super) fn toggle_hidden_items(&mut self, p: usize) {
+        if self.archive_read_only(p) || self.offline_blocked(p) {
+            return;
+        }
+        // 커서만 남은 항목으로 대신하지 않는다 (지우기와 같다): 방금 풀어 둔 항목이 숨지 않게.
+        // 고른 폴더 안의 것을 빼지(outermost) 않는다: 폴더와 그 안의 것을 함께 숨겨도 탈이 없다
+        let paths = self.panes[p].tab().marked_paths();
+        if paths.is_empty() {
+            return self.flash(p, "숨길 항목을 먼저 고르세요");
+        }
+        match self.hide_state(p, &paths) {
+            Some(all) => self.set_hidden(p, paths, !all),
+            None => self.flash(p, "여기서는 숨길 수 없어요"),
+        }
+    }
+
+    /// 오래 걸리는 숨기기의 진행을 알림 자리에 ("숨기는 중 1,200/5,000"). 끝나면 on_file_op의 알림이 이 글을 바꾼다
+    /// (진행 알림은 작업이 끝났다는 알림보다 먼저 온다: 같은 일꾼이 차례로 보낸다)
+    pub(super) fn on_op_step(&mut self, s: shell::OpStep) {
+        let p = self.active;
+        let text = format!("{} {}/{}", s.label, util::grouped(s.done as u64), util::grouped(s.total as u64));
+        // 글만 바꾼다: flash는 부를 때마다 나타나는 움직임을 다시 시작해 깜박인다
+        let fresh = self.panes[p].tab().message.is_none();
+        self.toast_undo = None;
+        self.panes[p].tab_mut().message = Some(text);
+        if fresh {
+            self.start_anim(|a| &mut a.toast_at);
+        }
+        set_timer(self.hwnd, TIMER_FLASH, FLASH_MS);
+        self.invalidate();
+    }
+
+    /// 이 작업이 도는 동안 그 폴더들을 폴더 변경 알림으로 다시 읽지 않는다 (숨기기와 그 되돌리기. on_file_op에서 푼다)
+    fn hold_reloads(&mut self, op: &FileOp) {
+        self.reload_held.extend(shell::held_dirs(op));
+    }
+
+    /// 칸 p가 다시 읽기를 미뤄 둔 폴더를 보이고 있는가
+    pub(super) fn reload_held(&self, p: usize) -> bool {
+        !self.reload_held.is_empty() && self.shows_dir(p, &self.reload_held)
     }
 
     // ---------- 맨 위에 고정 (#122, sakadu::tops) ----------
@@ -337,11 +465,7 @@ impl App {
     pub(super) fn reload_dirs(&mut self, dirs: &[String]) {
         let visible = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
         for p in 0..self.layout.count() {
-            // 그 칸의 폴더이거나, 읽어 보이는 공유 구역의 폴더면 (구역은 칸마다 셋까지만 감시한다: 넷째부터는 이것으로만 새로 읽는다)
-            let tab = self.panes[p].tab();
-            let shows = tab.loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)))
-                || tab.zones.iter().any(|z| z.state == ZoneState::Ready && !z.collapsed && dirs.iter().any(|x| sakadu::spaces::same_dir(x, &z.folder)));
-            if !shows {
+            if !self.shows_dir(p, dirs) {
                 continue;
             }
             if visible {
@@ -353,6 +477,16 @@ impl App {
         if !dirs.is_empty() {
             self.pal_requery();
         }
+    }
+
+    /// 칸 p가 dirs 가운데 하나를 보이고 있는가: 그 칸의 폴더이거나, 읽어 보이는 공유 구역의 폴더이거나,
+    /// 트리 보기에서 펼쳐 둔 폴더면 (구역은 칸마다 셋까지만 감시하고, 펼친 폴더는 감시가 닿지 않을 수 있다:
+    /// 드라이브 맨 위는 그 안까지 보지 않는다. 그런 곳은 reload_dirs로만 새로 읽는다. 다시 읽으면 펼친 폴더도 다시 읽는다)
+    fn shows_dir(&self, p: usize, dirs: &[String]) -> bool {
+        let tab = self.panes[p].tab();
+        tab.loc.dir().is_some_and(|d| dirs.iter().any(|x| util::eq_path(x, d)))
+            || tab.zones.iter().any(|z| z.state == ZoneState::Ready && !z.collapsed && dirs.iter().any(|x| sakadu::spaces::same_dir(x, &z.folder)))
+            || (tab.tree_on() && dirs.iter().any(|x| tab.is_expanded(x)))
     }
 
     /// 되돌리기가 일부만 됐으면 알리고, 실패한 항목은 기록으로 되돌려 놓아 다시 시도할 수 있게 한다
@@ -448,4 +582,35 @@ impl App {
         let paths = sakadu::pane::outermost(if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() });
         self.pending.push(Deferred::Menu { pane: p, paths, dir, pt });
     }
+}
+
+/// 뒤 스레드에서 새 폴더를 만든 결과 (WM_APP_FOLDER_MADE)
+pub struct FolderMade {
+    pane: usize,
+    /// 누른 때의 탭. 그사이 칸이 다른 탭으로 바뀌었으면 이름 상자를 열지 않는다
+    tab: u64,
+    /// 누른 때의 고르기 번호(Tab::sel_rev)와 칸의 요청 번호(App::probe_seq). 그사이 바뀌었으면 사용자가 다른 일을 시작한 것
+    sel: u64,
+    seq: u64,
+    dir: String,
+    /// (만든 이름, 되돌리기 표식)
+    result: std::io::Result<(String, Option<crate::undo::Stamp>)>,
+}
+
+/// dir에 "새 폴더", "새 폴더 (2)" … 가운데 비어 있는 첫 이름으로 폴더를 만든다 (디스크를 읽고 쓴다: 뒤 스레드에서)
+fn make_folder(dir: &str) -> std::io::Result<(String, Option<crate::undo::Stamp>)> {
+    for n in 1..10_000 {
+        let name = if n == 1 { "새 폴더".to_string() } else { format!("새 폴더 ({n})") };
+        let path = util::join(dir, &name);
+        if shell::exists(&path) {
+            continue;
+        }
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok((name, crate::undo::stamp(&path, true))),
+            // 그사이 같은 이름이 생겼다 (새 폴더를 빠르게 두 번 눌렀을 때 등): 다음 이름으로
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
