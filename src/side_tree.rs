@@ -60,16 +60,28 @@ pub const FAILED: &str = "열 수 없어요";
 /// 펼친 상태와 읽은 하위 폴더
 #[derive(Default)]
 pub struct Tree {
-    /// 펼친 것: "뿌리|경로" (소문자)
+    /// 펼친 것: "뿌리|경로" (key)
     open: HashSet<String>,
-    /// 경로(소문자)마다 읽은 하위 폴더
+    /// 경로(key)마다 읽은 하위 폴더
     kids: HashMap<String, Kids>,
-    /// 뒤에서 읽는 중인 경로 (소문자)
+    /// 뒤에서 읽는 중인 경로 (key)
     reading: HashSet<String>,
 }
 
+/// 경로의 열쇠: Windows 경로는 대소문자를 가리지 않아 소문자로, 맥·리눅스 경로('/')는 그대로.
+/// 맥에는 대소문자를 가리는 디스크가 있어 `A`와 `a`가 다른 폴더일 수 있다 (합치면 한쪽의 하위 폴더가 다른 쪽에 보인다).
+/// 가리지 않는 기본 디스크에서도 맥이 주는 경로는 늘 같은 꼴이라 그대로 맞는다
 fn key(path: &str) -> String {
-    path.to_lowercase()
+    if case_sensitive(path) { path.to_string() } else { path.to_lowercase() }
+}
+
+fn case_sensitive(path: &str) -> bool {
+    util::sep_of(path) == '/'
+}
+
+/// 같은 경로인가: key와 같은 규칙
+fn same_path(a: &str, b: &str) -> bool {
+    if case_sensitive(a) || case_sensitive(b) { a == b } else { util::eq_path(a, b) }
 }
 
 fn open_key(root: &str, path: &str) -> String {
@@ -277,7 +289,7 @@ pub fn chain(root_path: &str, path: &str) -> Option<Vec<String>> {
         loop {
             let p = cur?;
             let sep = util::sep_of(&p);
-            let done = util::eq_path(&p, root_path) || util::eq_path(p.trim_end_matches(sep), root_path.trim_end_matches(sep));
+            let done = same_path(&p, root_path) || same_path(p.trim_end_matches(sep), root_path.trim_end_matches(sep));
             cur = util::parent(&p);
             up.push(p);
             if done {
@@ -298,7 +310,7 @@ pub fn chain_in_disks(disks: &[String], path: &str) -> Option<Vec<String>> {
     if util::rest_under(path, disk, sep).is_some_and(|r| !r.trim_matches(sep).is_empty()) {
         let mut cur = util::parent(path);
         while let Some(p) = cur {
-            let done = util::eq_path(p.trim_end_matches(sep), disk.trim_end_matches(sep));
+            let done = same_path(p.trim_end_matches(sep), disk.trim_end_matches(sep));
             cur = util::parent(&p);
             up.push(p);
             if done {
@@ -314,7 +326,7 @@ pub fn chain_in_disks(disks: &[String], path: &str) -> Option<Vec<String>> {
 /// 지금 폴더 dir까지 트리를 펼칠 곳: (뿌리 경로, 펼칠 것들). dir을 담은 늘 보이는 곳 가운데 가장 깊은 것 아래에서, 없으면 내 PC 아래에서.
 /// disks: 맥은 내 PC 아래의 디스크 경로들(chain_in_disks), Windows는 None(드라이브 문자). 펼칠 곳이 없으면 None
 pub fn follow_plan(places: &[String], disks: Option<&[String]>, dir: &str) -> Option<(String, Vec<String>)> {
-    let inside = places.iter().filter(|p| util::eq_path(p, dir) || chain(p, dir).is_some()).max_by_key(|p| p.len());
+    let inside = places.iter().filter(|p| same_path(p, dir) || chain(p, dir).is_some()).max_by_key(|p| p.len());
     match inside {
         Some(p) => Some((p.clone(), chain(p, dir).unwrap_or_default())),
         None => {
@@ -343,7 +355,7 @@ fn read_kids_skipping(path: &str, skip: &[String]) -> Kids {
         (e.name_z().to_vec(), Kid { path: util::join(path, &name), name, hidden: e.is_hidden(), sub: None })
     }));
     if !is_remote(path) {
-        for k in kids.iter_mut().take(PEEK_MAX).filter(|k| !skip.iter().any(|s| util::eq_path(s, &k.path))) {
+        for k in kids.iter_mut().take(PEEK_MAX).filter(|k| !skip.iter().any(|s| same_path(s, &k.path))) {
             k.sub = peek_sub(&k.path);
         }
     }
@@ -558,6 +570,31 @@ mod tests {
     }
 
     /// 맥·리눅스 경로 ('/'): 늘 보이는 곳 아래, 붙은 디스크 아래 (가장 깊은 디스크), 숨긴 폴더로 가는 길
+    /// 맥의 대소문자를 가리는 디스크: `A`와 `a`는 다른 폴더다 (펼침도 읽은 하위 폴더도 따로)
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_paths_keep_case() {
+        let mut t = Tree::default();
+        let disk = "/Volumes/Data";
+        let kid = |p: &str, n: &str| Kid { name: n.into(), path: format!("{p}/{n}"), hidden: false, sub: Some((false, false)) };
+        assert!(t.set_open(&root_key_of(disk), disk, true));
+        t.finish_read(disk, Kids::Ready(vec![kid(disk, "A"), kid(disk, "a")]));
+        let (big, small) = ("/Volumes/Data/A", "/Volumes/Data/a");
+        assert!(t.set_open(&root_key_of(disk), big, true));
+        t.finish_read(big, Kids::Ready(vec![kid(big, "큰")]));
+        assert!(t.set_open(&root_key_of(disk), small, true));
+        t.finish_read(small, Kids::Ready(vec![kid(small, "작은")]));
+        let mut out = Vec::new();
+        t.grow(disk, &[], false, None, &mut out);
+        let paths: Vec<_> = out.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, [big, "/Volumes/Data/A/큰", small, "/Volumes/Data/a/작은"]);
+        // 하나를 접어도 다른 하나는 펼친 채
+        t.set_open(&root_key_of(disk), small, false);
+        assert!(t.is_open(&root_key_of(disk), big) && !t.is_open(&root_key_of(disk), small));
+        // 따라가기도 대소문자를 가린다: a 아래의 폴더는 A가 아니라 a를 펼친다
+        assert_eq!(chain_in_disks(&[disk.to_string()], "/Volumes/Data/a/작은"), Some(vec![COMPUTER.to_string(), disk.to_string(), small.to_string()]));
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn unix_paths_follow_the_deepest_disk() {
@@ -579,7 +616,7 @@ mod tests {
         let read = t.open_along(COMPUTER, &chain_in_disks(&disks, "/Users/me/.h").unwrap());
         assert_eq!(read, ["/", "/Users", "/Users/me"], "내 PC 자신은 읽지 않는다");
         assert!(t.open_along(COMPUTER, &["/".to_string()]).is_empty(), "펼친 것은 다시 읽지 않는다");
-        assert!(t.is_reading("/users"));
+        assert!(t.is_reading("/Users") && !t.is_reading("/users"), "맥·리눅스 경로는 대소문자를 가린다");
         t.finish_read("/", Kids::Ready(vec![kid("/", "Users", false, None)]));
         t.finish_read("/Users", Kids::Ready(vec![kid("/Users", "me", false, None)]));
         t.finish_read("/Users/me", Kids::Ready(vec![kid("/Users/me", ".h", true, Some((true, true))), kid("/Users/me", "문서", false, Some((false, false)))]));
@@ -616,7 +653,7 @@ mod tests {
         assert_eq!(got, want);
         assert_eq!(kids[1].path, format!("{path}/b2"));
         // 미리 보지 않을 폴더(접근을 묻는 폴더, 다른 디스크)는 모른다로 둔다
-        let Kids::Ready(kids) = read_kids_skipping(&path, &[format!("{path}/B2")]) else { panic!("읽지 못함") };
+        let Kids::Ready(kids) = read_kids_skipping(&path, &[format!("{path}/b2")]) else { panic!("읽지 못함") };
         assert_eq!(kids.iter().map(|k| k.sub).collect::<Vec<_>>()[..3], [Some((true, true)), None, Some((false, false))]);
         assert!(matches!(read_kids(&format!("{path}/없음")), Kids::Failed));
         std::fs::remove_dir_all(&root).unwrap();
