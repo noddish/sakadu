@@ -363,7 +363,9 @@ pub(super) fn space_lines(targets: &[String], siblings: bool, marks: &sakadu::sp
 
 pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extended: bool, state: &MenuState) -> Option<(shell::ShellMenu, bool)> {
     use shell::Custom;
+    let t = std::time::Instant::now();
     let cm = if paths.is_empty() { shell::background_menu(hwnd, dir?) } else { shell::ui_object(hwnd, paths) }.ok()?;
+    let object = t.elapsed();
     // 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다
     let in_archive = match (dir, paths.first()) {
         (Some(d), _) => crate::archive::archive_of(d).is_some(),
@@ -415,12 +417,16 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
             .collect();
         custom.push(Custom::Sub(ID_SPACE_MENU, "Link(&L)", lines));
     }
+    let query = std::time::Instant::now();
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;
+    let query = query.elapsed();
     // 압축 파일 안은 읽기만 한다: 압축 파일을 고치는 줄을 뺀다 (꺼내기는 복사·압축 풀기로)
     if in_archive {
         menu.hide_verbs(&["cut", "delete", "rename", "paste", "pastelink", "link"]);
     }
     menu.read_lines();
+    // 어디서 오래 걸렸는지 (#188): 셸 객체 만들기, 셸 메뉴 만들기(셸 확장들의 QueryContextMenu), 전체
+    crate::diag::log(|| format!("menu: built for {} items: shell object {object:?}, shell menu {query:?}, total {:?}", paths.len(), t.elapsed()));
     Some((menu, single_dir))
 }
 
@@ -445,9 +451,16 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     }
     let extended = key_down(VK_SHIFT);
     let state = menu_state(req.pane, &req.paths);
-    let prepared = PREPARED_MENU
-        .with(|m| m.borrow_mut().take())
-        .filter(|p| p.paths == req.paths && p.dir == req.dir && p.extended == extended && p.state == state);
+    let prepared = PREPARED_MENU.with(|m| m.borrow_mut().take());
+    // 미리 만든 메뉴를 쓰지 못하면 그 까닭 (기록용: 다시 만드느라 수백 ms 더 걸린다)
+    let miss = match &prepared {
+        None => "none",
+        Some(p) if p.paths != req.paths || p.dir != req.dir => "items",
+        Some(p) if p.extended != extended => "shift",
+        Some(p) if p.state != state => "state",
+        Some(_) => "",
+    };
+    let prepared = prepared.filter(|_| miss.is_empty());
     let reused = prepared.is_some();
     let (mut menu, single_dir) = match prepared {
         Some(p) => (p.menu, p.single_dir),
@@ -456,7 +469,7 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
             None => return,
         },
     };
-    crate::diag::log(|| format!("menu: show (prepared={reused})"));
+    crate::diag::log(|| if reused { "menu: show (prepared=true)".to_string() } else { format!("menu: show (prepared=false, {miss})") });
     let MenuRequest { pane, paths, dir, pt } = req;
     let Some(picked) = menu.track(hwnd, pt) else { return };
     if picked.id == ID_SHOW_IN_LINK {
