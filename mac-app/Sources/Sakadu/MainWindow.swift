@@ -1230,7 +1230,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             side.canCollapse = inset == 0
             side.minimumThickness = shown ? Tok.sidebarRange.0 + inset : inset
             side.maximumThickness = shown ? Tok.sidebarRange.1 + inset : inset
-            if ready { split.splitView.setPosition(shown ? sideWidth + inset : inset, ofDividerAt: 0) }
+            if ready { placeDivider(width: shown ? sideWidth + inset : inset) }
         } else if !side.isCollapsed {
             side.canCollapse = true
             side.isCollapsed = true
@@ -1599,11 +1599,17 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         screenChanged()
     }
 
-    /// 확인용: 사이드바가 지금 화면에서 차지하는 너비
+    /// 저장 값은 패널의 너비이고 분할선은 분할 창 안의 좌표다. 떠 있는 사이드바 왼쪽 여백은 저장하지 않는다.
+    private func placeDivider(width: CGFloat) {
+        split.splitView.layoutSubtreeIfNeeded()
+        let left = sidebar.view.convert(sidebar.view.bounds, to: split.splitView).minX
+        split.splitView.setPosition(left + width, ofDividerAt: 0)
+    }
+
     /// 확인용: 사이드바 패널이 지금 화면에서 차지하는 너비 (안에 둔 레일은 뺀다)
     var debugSidebarWidth: CGFloat { (split.splitViewItems.first?.viewController.view.frame.width ?? 0) - sidebar.railInset }
     /// 확인용: 사이드바를 그 패널 너비로 끈 것처럼 (안에 둔 레일 폭을 더해 나눔 줄을 옮긴다)
-    func debugDragSidebar(to width: CGFloat) { split.splitView.setPosition(width + sidebar.railInset, ofDividerAt: 0) }
+    func debugDragSidebar(to width: CGFloat) { placeDivider(width: width + sidebar.railInset) }
 
     // ── 화면 맞추기 ──
 

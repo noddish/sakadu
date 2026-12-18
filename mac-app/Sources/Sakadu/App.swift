@@ -1895,7 +1895,9 @@ extension SelfTest {
         check("접기: 지금 공간 아이콘을 누르면 레일만 남음", !w.panelShown && !side.isCollapsed && abs(thickness() - Tok.barW) < 1 && !w.sidebar.panelInWindow && rail.superview === w.sidebar.view)
         check("접기: 공간은 그대로", w.currentWorkspaceIndex == current)
         check("접기: 세션에 Windows와 같은 말로 바로 저장", sessionText().contains("\nside=none\n") && !w.debugSavePending)
-        check("접기: 칸이 레일 바로 옆까지 넓어짐", abs(w.panes.view.convert(w.panes.view.bounds, to: nil).minX - Tok.barW) < 1)
+        let railEnd = rail.convert(rail.bounds, to: nil).maxX
+        let paneStart = w.panes.view.convert(w.panes.view.bounds, to: nil).minX
+        check("접기: 칸이 레일 바로 옆까지 넓어짐 (\(railEnd), \(paneStart))", abs(paneStart - railEnd) < 1)
         check("접기: 레일 보기에서는 지금 공간 단추가 없음", w.panes.workbar.compact.isHidden)
         let menu = NSMenuItem(title: "", action: #selector(MainWindowController.togglePanel(_:)), keyEquivalent: "")
         _ = w.validateMenuItem(menu)
@@ -3616,9 +3618,9 @@ extension SelfTest {
                 let mods = item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]).union(upper ? .shift : [])
                 let k = item.keyEquivalent.lowercased() + "|\(mods.rawValue)"
                 if let other = keys[k] {
-                    // AppKit이 같은 시스템 명령(받아쓰기 등)을 여러 메뉴에 넣기도 한다.
-                    if other.action == item.action && other.target === item.target && other.tag == item.tag && other.title == item.title { continue }
-                    clash.append("\(other.title) · \(item.title) (\(String(describing: other.action)), \(String(describing: item.action)))")
+                    // AppKit이 같은 받아쓰기 명령을 여러 메뉴에 넣기도 한다. 앱이 정한 키와 겹치면 여전히 실패한다.
+                    if other.action == Selector(("startDictation:")) && other.action == item.action && other.title == item.title { continue }
+                    clash.append("\(other.title) · \(item.title)")
                 } else { keys[k] = item }
             }
         }
