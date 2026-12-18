@@ -4,6 +4,7 @@
 //! 운영 체제 API 없이 Windows와 맥이 같이 쓴다. 망가진 파일에서도 패닉하지 않는다: 길이는 모두 파일 크기와 견주고,
 //! 큰 수의 셈은 checked로 한다. 형식은 Adobe "Photoshop File Formats Specification"을 따랐고, 수는 모두 빅 엔디언이다
 
+use crate::bytes::{be16, be32};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -147,14 +148,6 @@ impl<R: Read + Seek> Src<R> {
     fn skip(&mut self, n: u64) -> Option<()> {
         self.go(self.pos.checked_add(n)?)
     }
-}
-
-fn be16(b: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes([b[at], b[at + 1]])
-}
-
-fn be32(b: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
 /// 26바이트 머리. 포토샵 파일이 아니거나 크기·채널 수가 한도 밖이면 None
@@ -864,13 +857,7 @@ mod tests {
         gray.compression = 1;
         let mut indexed = doc(INDEXED, 8, 9, 3, vec![(0..27).map(|i| (i * 40) as u8).collect()]);
         indexed.color = (0..768).map(|i| i as u8).collect();
-        let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        let mut rand = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
+        let mut damage = crate::bytes::Damage::new();
         for d in [rgb, psb, gray, indexed] {
             let file = build(&d);
             assert!(matches!(open(&file, 100), Some(Picture::Pixels { .. })), "the undamaged file decodes");
@@ -878,15 +865,8 @@ mod tests {
                 let _ = open(&file[..cut], 100);
             }
             for round in 0..2000 {
-                let mut f = file.clone();
-                for _ in 0..1 + rand() % 8 {
-                    let at = rand() as usize % f.len();
-                    f[at] = rand() as u8;
-                }
-                if round % 5 == 0 {
-                    f.truncate(rand() as usize % f.len());
-                }
-                let _ = open(&f, 1 + (rand() % 40) as u32);
+                let f = damage.copy(&file, round);
+                let _ = open(&f, 1 + (damage.rand() % 40) as u32);
             }
         }
     }
