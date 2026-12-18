@@ -796,17 +796,25 @@ pub fn invoke_verb(hwnd: HWND, paths: &[String], verb: &str) -> Result<()> {
 pub enum PropsWay {
     /// 여러 파일 속성 창을 바로 연다 (SHMultiFileProperties)
     Multi,
+    /// 항목 하나의 속성 창을 경로로 바로 연다 (SHObjectProperties. #179, #188)
+    One,
     /// 탐색기 메뉴의 '속성' (그 항목에 맞는 창: 드라이브면 드라이브 속성 창)
     Verb,
 }
 
-/// 한 폴더 안의 여러 항목이면 여러 파일 속성 창을 바로 연다: 탐색기 메뉴를 만들지 않아 많이 골라도 바로 뜬다
-/// (탐색기 메뉴는 고른 항목마다 일해 2000개에 1~1.6초, 느린 외장 하드에서는 훨씬 오래 걸렸다).
-/// 항목 하나, 드라이브(부모가 없다), 다른 폴더에 흩어진 것, 압축 파일 안(in_archive)은 탐색기 메뉴의 '속성'으로
+/// 탐색기 메뉴를 만들지 않고 속성 창을 바로 연다: 한 폴더 안의 여러 항목은 여러 파일 속성 창, 항목 하나는 그 경로의 속성 창.
+/// 탐색기 메뉴는 다른 프로그램의 셸 확장까지 불러 하나에도 수백 ms가 걸렸고, 고른 항목마다 일해 2000개에 1~1.6초,
+/// 느린 외장 하드에서는 훨씬 오래 걸렸다.
+/// 드라이브(부모가 없다), 다른 폴더에 흩어진 것, 압축 파일 안(in_archive)은 탐색기 메뉴의 '속성'으로
 pub fn properties_way(paths: &[String], in_archive: impl Fn(&str) -> bool) -> PropsWay {
     let Some(dir) = paths.first().and_then(|p| util::parent(p)) else { return PropsWay::Verb };
     let one_folder = paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, &dir)));
-    if paths.len() > 1 && one_folder && !in_archive(&paths[0]) { PropsWay::Multi } else { PropsWay::Verb }
+    match paths.len() {
+        _ if in_archive(&paths[0]) => PropsWay::Verb,
+        1 => PropsWay::One,
+        _ if one_folder => PropsWay::Multi,
+        _ => PropsWay::Verb,
+    }
 }
 
 /// 고른 항목의 속성 창을 연다 (properties_way). Ok는 창을 띄우기 시작했다는 뜻이다 (창은 셸이 따로 띄운다)
@@ -816,8 +824,83 @@ pub fn show_properties(hwnd: HWND, paths: &[String]) -> Result<()> {
             let obj: IDataObject = ui_object(hwnd, paths)?;
             unsafe { SHMultiFileProperties(&obj, 0) }
         }
+        PropsWay::One => {
+            if unsafe { SHObjectProperties(Some(hwnd), SHOP_FILEPATH, &HSTRING::from(paths[0].as_str()), PCWSTR::null()) }.as_bool() {
+                Ok(())
+            } else {
+                crate::diag::log(|| "properties: by path failed, using the menu verb".to_string());
+                invoke_verb(hwnd, paths, "properties")
+            }
+        }
         PropsWay::Verb => invoke_verb(hwnd, paths, "properties"),
     }
+}
+
+// ---------- 연결 프로그램 (#179) ----------
+
+/// '연결 프로그램'에 보일 앱 수 (그 밖은 '다른 앱 선택'에서 고른다)
+pub const OPEN_WITH_MAX: usize = 24;
+
+/// 이 파일을 열 수 있다고 Windows가 권하는 앱들: 탐색기 메뉴의 '연결 프로그램'과 같은 목록이다.
+/// 등록된 연결만 읽는다 (다른 프로그램의 셸 확장을 부르지 않는다)
+pub struct OpenWith {
+    handlers: Vec<IAssocHandler>,
+}
+
+impl OpenWith {
+    /// 확장자가 없으면 목록이 비어 있다 ('다른 앱 선택'만)
+    pub fn for_file(path: &str) -> OpenWith {
+        let mut handlers = Vec::new();
+        let ext = std::path::Path::new(path).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        if !ext.is_empty()
+            && let Ok(list) = unsafe { SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_RECOMMENDED) }
+        {
+            while handlers.len() < OPEN_WITH_MAX {
+                let mut one = [None];
+                let mut got = 0u32;
+                if unsafe { list.Next(&mut one, Some(&mut got)) }.is_err() || got == 0 {
+                    break;
+                }
+                handlers.extend(one[0].take());
+            }
+        }
+        OpenWith { handlers }
+    }
+
+    /// 앱 이름들 (목록 차례)
+    pub fn names(&self) -> Vec<String> {
+        self.handlers
+            .iter()
+            .map(|h| unsafe {
+                match h.GetUIName() {
+                    Ok(p) => {
+                        let name = p.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(p.0 as *const c_void));
+                        name
+                    }
+                    Err(_) => String::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// k번째 앱으로 연다
+    pub fn invoke(&self, hwnd: HWND, k: usize, path: &str) -> Result<()> {
+        let handler = self.handlers.get(k).ok_or_else(|| Error::from(E_FAIL))?;
+        let obj: IDataObject = ui_object(hwnd, &[path.to_string()])?;
+        unsafe { handler.Invoke(&obj) }
+    }
+}
+
+/// Windows의 '다른 앱 선택' 창 (탐색기 메뉴의 연결 프로그램 > 다른 앱 선택과 같다: 늘 이 앱으로 열기를 고를 수 있다)
+pub fn open_with_dialog(hwnd: HWND, path: &str) -> Result<()> {
+    let file = HSTRING::from(path);
+    let info = OPENASINFO {
+        pcszFile: PCWSTR(file.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OPEN_AS_INFO_FLAGS(OAIF_ALLOW_REGISTRATION.0 | OAIF_REGISTER_EXT.0 | OAIF_EXEC.0),
+    };
+    unsafe { SHOpenWithDialog(Some(hwnd), &info) }
 }
 
 // ---------- 열기·경로 ----------
@@ -1848,7 +1931,10 @@ mod tests {
         assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\하위 폴더"]), plain), PropsWay::Multi);
         assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "e:\\사진\\B.JPG"]), plain), PropsWay::Multi, "case");
         assert_eq!(properties_way(&v(&["\\\\nas\\공유\\a.txt", "\\\\nas\\공유\\b.txt"]), plain), PropsWay::Multi, "network");
-        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg"]), plain), PropsWay::Verb, "one item");
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg"]), plain), PropsWay::One, "one item: by its path, without the menu");
+        assert_eq!(properties_way(&v(&["E:\\사진"]), plain), PropsWay::One, "one folder");
+        assert_eq!(properties_way(&v(&["C:\\"]), plain), PropsWay::Verb, "one drive");
+        assert_eq!(properties_way(&v(&["E:\\묶음.zip\\a.txt"]), |p: &str| p.contains(".zip\\")), PropsWay::Verb, "one item in an archive");
         assert_eq!(properties_way(&v(&["C:\\", "D:\\"]), plain), PropsWay::Verb, "drives");
         assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\여행\\b.jpg"]), plain), PropsWay::Verb, "two folders");
         assert_eq!(properties_way(&v(&["E:\\묶음.zip\\a.txt", "E:\\묶음.zip\\b.txt"]), |p: &str| p.contains(".zip\\")), PropsWay::Verb, "archive");
@@ -2468,6 +2554,19 @@ mod tests {
         println!("old order: effect passed to Drop = {before_old}, file arrived = {moved_old}");
         println!("fixed order: effect passed to Drop = {before_new}, file arrived = {moved_new}");
         assert!(moved_new);
+    }
+
+    /// '연결 프로그램' 앱 목록을 읽는 시간과 그 이름 (#179. 이 PC에 깔린 앱에 따라 다르다)
+    #[test]
+    #[ignore]
+    fn bench_open_with() {
+        unsafe { OleInitialize(None).unwrap() };
+        for file in ["a.txt", "a.png", "a.pdf", "a.zip", "a.mp4", "a"] {
+            let t = Instant::now();
+            let apps = OpenWith::for_file(file);
+            let names = apps.names();
+            println!("{file}: {} apps in {:?}: {names:?}", names.len(), t.elapsed());
+        }
     }
 
     /// 우클릭 메뉴를 만드는 단계별 시간 (처음 / 두 번째 이후)

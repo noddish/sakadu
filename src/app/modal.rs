@@ -265,6 +265,8 @@ fn picked_group(sort: Arrange, id: u32) -> Option<Arrange> {
 pub(super) struct MenuState {
     /// 고른 것이 폴더 하나다 (칸이 읽은 목록으로 본다: 디스크에 묻지 않는다. 잠든 외장 하드가 깨어나기를 기다리지 않게)
     single_dir: bool,
+    /// 고른 것이 파일 하나다 ('연결 프로그램'. 칸이 읽은 목록으로 본다)
+    single_file: bool,
     /// 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬)
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
@@ -283,8 +285,10 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
     with_app(|a| {
         let targets = a.space_targets(pane, paths);
         let here = a.panes.get(pane).and_then(|p| p.tab().loc.dir());
+        let single = a.panes.get(pane).and_then(|p| listed_single(p.tab(), paths));
         MenuState {
-            single_dir: a.panes.get(pane).is_some_and(|p| listed_single_dir(p.tab(), paths)),
+            single_dir: single == Some(true),
+            single_file: single == Some(false),
             sort: a.panes.get(pane).map(|p| p.sort),
             top: a.top_state(pane, paths),
             hidden: a.hide_state(pane, paths),
@@ -296,12 +300,12 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
     .unwrap_or_default()
 }
 
-/// 고른 것이 폴더 하나인지, 칸이 읽은 목록으로 본다 (오른쪽 단추로 누른 줄은 커서 줄이다)
-fn listed_single_dir(tab: &sakadu::pane::Tab, paths: &[String]) -> bool {
-    let [path] = paths else { return false };
+/// 고른 것이 하나면 그것이 폴더인지, 칸이 읽은 목록으로 본다 (오른쪽 단추로 누른 줄은 커서 줄이다). 하나가 아니거나 목록에 없으면 None
+fn listed_single(tab: &sakadu::pane::Tab, paths: &[String]) -> Option<bool> {
+    let [path] = paths else { return None };
     let is = |e: &&sakadu::listing::Entry| tab.path_of(e).is_some_and(|p| util::eq_path(&p, path));
     let entry = tab.cursor_entry().filter(|e| is(e)).or_else(|| tab.view_index_of(path).and_then(|i| tab.entry_at(i)));
-    entry.is_some_and(|e| e.is_dir())
+    entry.map(|e| e.is_dir())
 }
 
 /// '공유 공간' 하위 메뉴의 줄 (글을 지닌다: 메뉴를 만들 때 빌려 준다)
@@ -404,6 +408,8 @@ struct ItemMenu {
     in_archive: bool,
     /// 클립보드에 붙여 넣을 파일이 있다 (고른 폴더에 붙여넣기)
     can_paste: bool,
+    /// '연결 프로그램' 하위 메뉴를 둔다 (파일 하나, 압축 파일 밖). 안의 줄은 열 때 채운다 (open_with_lines)
+    open_with: bool,
 }
 
 /// 탐색기 메뉴를 만들지 않고 사카두 메뉴부터 띄울 수 있는 곳인가 (#179, #188). 아니면 탐색기 메뉴를 바로 띄운다:
@@ -545,6 +551,9 @@ fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
     }
     if few {
         out.push(Entry::item(ID_ITEM_OPEN, "열기(&O)"));
+        if m.open_with {
+            out.push(Entry::sub("연결 프로그램(&H)", Vec::new()));
+        }
         out.push(Entry::Sep);
     }
     if !m.in_archive {
@@ -571,24 +580,64 @@ fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
     out
 }
 
+/// '연결 프로그램' 하위 메뉴의 줄 (#179): Windows가 권하는 앱들 | 다른 앱 선택. 앱 이름의 &는 글자 그대로 보인다
+fn open_with_lines(names: &[String]) -> Vec<crate::popup::Entry> {
+    use crate::popup::Entry;
+    let mut out: Vec<Entry> = names.iter().enumerate().filter(|(_, n)| !n.is_empty()).map(|(k, n)| Entry::item(ID_ITEM_OPEN_WITH_APP + k as u32, &menu_text(n))).collect();
+    if !out.is_empty() {
+        out.push(Entry::Sep);
+    }
+    out.push(Entry::item(ID_ITEM_OPEN_WITH_OTHER, "다른 앱 선택(&C)"));
+    out
+}
+
 /// 사카두 항목 메뉴를 띄우고 고른 줄을 한다 (#179, #188, #190). 줄마다 단축키와 같은 길이다: 열기 Enter, 잘라내기·복사 Ctrl+X·Ctrl+C,
 /// 경로 복사 Ctrl+Shift+C, 삭제 Delete, 이름 바꾸기 F2, 속성 Alt+Enter (공유 파일을 묻는 것, 압축 파일 안을 막는 것까지).
 /// '탐색기 메뉴 불러오기'를 골랐으면 true: 부르는 쪽이 탐색기 메뉴를 만들어 띄운다
 fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
     let t = std::time::Instant::now();
+    let in_archive = menu_in_archive(req.dir.as_deref(), &req.paths);
     let m = ItemMenu {
         count: req.paths.len(),
         single_dir: state.single_dir,
-        in_archive: menu_in_archive(req.dir.as_deref(), &req.paths),
+        in_archive,
         can_paste: state.single_dir && shell::clipboard_has_files(),
+        open_with: state.single_file && !in_archive,
     };
-    let lines = item_lines(state, &m);
+    let mut lines = item_lines(state, &m);
     crate::diag::log(|| format!("menu: Sakadu menu for {} items in {:?} (no shell menu)", req.paths.len(), t.elapsed()));
-    let id = crate::popup::show(hwnd, req.pt, &lines, false);
+    // '연결 프로그램'의 앱 목록은 그 하위 메뉴를 열 때 읽는다 (하위 메뉴는 그것 하나만 비어 있다)
+    let mut open_with: Option<shell::OpenWith> = None;
+    let id = {
+        let file = req.paths.first().map(String::as_str).unwrap_or_default();
+        let mut fill = |_: &[usize], _: u32| {
+            let t = std::time::Instant::now();
+            let apps = shell::OpenWith::for_file(file);
+            let names = apps.names();
+            let lines = open_with_lines(&names);
+            crate::diag::log(|| format!("menu: open with lists {} apps in {:?}", names.len(), t.elapsed()));
+            open_with = Some(apps);
+            Some((lines, Vec::new()))
+        };
+        crate::popup::show_filling(hwnd, req.pt, &mut lines, false, &mut Vec::new(), &mut fill)
+    };
     let pane = req.pane;
     match id {
         0 => {}
         ID_ITEM_SHELL => return true,
+        _ if (ID_ITEM_OPEN_WITH_APP..ID_ITEM_OPEN_WITH_APP + shell::OPEN_WITH_MAX as u32).contains(&id) => {
+            let k = (id - ID_ITEM_OPEN_WITH_APP) as usize;
+            let r = open_with.as_ref().map(|apps| apps.invoke(hwnd, k, &req.paths[0]));
+            crate::diag::log(|| format!("menu: open with app {k} -> {r:?}"));
+            if !matches!(r, Some(Ok(()))) {
+                with_app(|a| a.flash(pane.min(a.panes.len() - 1), "그 앱으로 열지 못했어요"));
+            }
+        }
+        // 고르다 그만두면 Windows가 '취소'를 돌려준다: 알리지 않는다
+        ID_ITEM_OPEN_WITH_OTHER => {
+            let r = shell::open_with_dialog(hwnd, &req.paths[0]);
+            crate::diag::log(|| format!("menu: choose another app -> {r:?}"));
+        }
         ID_ITEM_OPEN => {
             with_app(|a| a.open_items(pane, false));
         }
@@ -857,12 +906,14 @@ mod item_menu_tests {
 
     /// 많이 골랐을 때(#190)의 줄
     fn many_lines(state: &MenuState, in_archive: bool) -> Vec<Entry> {
-        item_lines(state, &ItemMenu { count: MANY_ITEMS + 1, single_dir: false, in_archive, can_paste: true })
+        item_lines(state, &ItemMenu { count: MANY_ITEMS + 1, single_dir: false, in_archive, can_paste: true, open_with: false })
     }
 
-    /// 사카두 항목 메뉴의 줄: count개, 폴더 하나인지, 압축 파일 안인지, 붙여 넣을 파일이 있는지
+    /// 사카두 항목 메뉴의 줄: count개, 폴더 하나인지, 압축 파일 안인지, 붙여 넣을 파일이 있는지.
+    /// '연결 프로그램'은 show_item_menu와 같이 파일 하나이고 압축 파일 밖일 때
     fn few_lines(state: &MenuState, count: usize, single_dir: bool, in_archive: bool, can_paste: bool) -> Vec<String> {
-        shown(&item_lines(state, &ItemMenu { count, single_dir, in_archive, can_paste }))
+        let open_with = count == 1 && !single_dir && !in_archive;
+        shown(&item_lines(state, &ItemMenu { count, single_dir, in_archive, can_paste, open_with }))
     }
 
     /// 줄을 "번호 글 (글자)"로. 체크는 [v], 흐린 줄은 (off), 하위 메뉴는 > 뒤에 안의 줄
@@ -886,7 +937,7 @@ mod item_menu_tests {
         let lines = many_lines(&MenuState::default(), false);
         assert_eq!(shown(&lines), ["64 잘라내기(T)", "65 복사(C)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
         // 번호가 다른 사카두 줄·정렬 줄과 겹치지 않는다 (run_sakadu_line이 가로채지 않는다)
-        let ids = [ID_ITEM_CUT, ID_ITEM_COPY, ID_ITEM_DELETE, ID_ITEM_PROPERTIES, ID_ITEM_SHELL, ID_ITEM_OPEN, ID_ITEM_PASTE, ID_ITEM_COPY_PATH, ID_ITEM_RENAME];
+        let ids = [ID_ITEM_CUT, ID_ITEM_COPY, ID_ITEM_DELETE, ID_ITEM_PROPERTIES, ID_ITEM_SHELL, ID_ITEM_OPEN, ID_ITEM_PASTE, ID_ITEM_COPY_PATH, ID_ITEM_RENAME, ID_ITEM_REFRESH, ID_ITEM_NEW_FOLDER, ID_ITEM_OPEN_WITH_OTHER, ID_ITEM_OPEN_WITH_APP];
         for id in ids {
             assert!(!(ID_SORT_KEY..=ID_SORT_DESC).contains(&id) && !(ID_GROUP_KEY..ID_GROUP_KEY + 16).contains(&id) && id < ID_SPACE_ADD);
             assert!(![ID_OPEN_TAB, ID_ADD_FAV, ID_TOP_ON, ID_TOP_OFF, ID_SHOW_IN_LINK, ID_PIN_HERE, ID_HIDE_ON, ID_HIDE_OFF].contains(&id));
@@ -897,15 +948,42 @@ mod item_menu_tests {
         assert_eq!(sorted.len(), ids.len());
     }
 
-    /// 파일 하나: 사카두 줄 | 열기 | 잘라내기·복사·경로 복사 | 삭제·이름 바꾸기 | 속성 | 탐색기 메뉴 불러오기 (#179, #188).
-    /// 줄 글과 고르는 글자는 탐색기 메뉴와 같다
+    /// 파일 하나: 사카두 줄 | 열기·연결 프로그램 | 잘라내기·복사·경로 복사 | 삭제·이름 바꾸기 | 속성 | 탐색기 메뉴 불러오기 (#179, #188).
+    /// 줄 글과 고르는 글자는 탐색기 메뉴와 같다. '연결 프로그램'은 열 때 채운다 (비어 있다)
     #[test]
     fn item_menu_for_one_file() {
         let lines = few_lines(&MenuState::default(), 1, false, false, true);
         assert_eq!(
             lines,
-            ["1 Global에 추가(F)", "-", "69 열기(O)", "-", "64 잘라내기(T)", "65 복사(C)", "71 경로 복사(A)", "-", "66 삭제(D)", "72 이름 바꾸기(M)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]
+            [
+                "1 Global에 추가(F)",
+                "-",
+                "69 열기(O)",
+                "연결 프로그램 > ",
+                "-",
+                "64 잘라내기(T)",
+                "65 복사(C)",
+                "71 경로 복사(A)",
+                "-",
+                "66 삭제(D)",
+                "72 이름 바꾸기(M)",
+                "-",
+                "67 속성(R)",
+                "-",
+                "68 탐색기 메뉴 불러오기(X)"
+            ]
         );
+        let line = item_lines(&MenuState::default(), &ItemMenu { count: 1, single_dir: false, in_archive: false, can_paste: true, open_with: true });
+        assert!(matches!(&line[3], Entry::Sub(l, items) if l.key == Some('H') && items.is_empty()));
+    }
+
+    /// '연결 프로그램' 안: 앱들 | 다른 앱 선택. 이름이 없는 앱은 빼되 번호는 목록 차례 그대로, 이름의 &는 글자 그대로
+    #[test]
+    fn open_with_lines_list_the_apps_then_the_chooser() {
+        let names = ["사진".to_string(), String::new(), "R&D 뷰어".to_string()];
+        assert_eq!(shown(&open_with_lines(&names)), ["128 사진( )", "130 R&D 뷰어( )", "-", "75 다른 앱 선택(C)"]);
+        assert_eq!(shown(&open_with_lines(&[])), ["75 다른 앱 선택(C)"]);
+        assert!(ID_ITEM_OPEN_WITH_APP + shell::OPEN_WITH_MAX as u32 <= ID_SPACE_ADD, "the app lines do not reach the Link lines");
     }
 
     /// 폴더 하나: 새 탭에서 열기·이 공간에 고정이 더 있고, 그 폴더 안에 붙여넣기. 붙여 넣을 파일이 없으면 흐리게
@@ -939,7 +1017,7 @@ mod item_menu_tests {
     #[test]
     fn item_menu_keys_do_not_clash() {
         let state = MenuState { top: Some(false), hidden: Some(false), link_folder: Some("D:\\Link".into()), ..MenuState::default() };
-        let lines = item_lines(&state, &ItemMenu { count: 1, single_dir: true, in_archive: false, can_paste: true });
+        let lines = item_lines(&state, &ItemMenu { count: 1, single_dir: true, in_archive: false, can_paste: true, open_with: false });
         let mut keys: Vec<char> = lines.iter().filter_map(|e| if let Entry::Item(_, l) = e { Some(l.key.expect(&l.label)) } else { None }).collect();
         keys.sort();
         let n = keys.len();

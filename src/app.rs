@@ -134,6 +134,9 @@ const ID_ITEM_COPY_PATH: u32 = shell::MENU_CUSTOM + 0x47;
 const ID_ITEM_RENAME: u32 = shell::MENU_CUSTOM + 0x48;
 const ID_ITEM_REFRESH: u32 = shell::MENU_CUSTOM + 0x49;
 const ID_ITEM_NEW_FOLDER: u32 = shell::MENU_CUSTOM + 0x4A;
+/// '연결 프로그램' 하위 메뉴의 줄: 다른 앱 선택, 앱들(ID_ITEM_OPEN_WITH_APP + 목록 차례, shell::OPEN_WITH_MAX개까지)
+const ID_ITEM_OPEN_WITH_OTHER: u32 = shell::MENU_CUSTOM + 0x4B;
+const ID_ITEM_OPEN_WITH_APP: u32 = shell::MENU_CUSTOM + 0x80;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
