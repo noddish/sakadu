@@ -109,9 +109,10 @@ final class LinkShelf: NSView {
         display(nil)
         pane?.syncLinkWatch()
         guard let link = current, link.available else { return }
-        let request = generation, show = hiddenFiles, order = sort
+        let request = generation, show = hiddenFiles, order = sort, watch = pane?.watch
         Task { [weak self] in
             let result = await Task.detached { () -> Listing? in
+                watch?.wait(link.path)
                 guard link.valid() else { return nil }
                 return try? Listing.load(path: link.path, showHidden: show, sort: order).get()
             }.value
