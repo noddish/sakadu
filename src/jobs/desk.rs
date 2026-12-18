@@ -107,6 +107,8 @@ pub struct Desk {
     /// 되돌린 일들: 다시 실행할 수 있다 (가장 나중에 되돌린 것부터). 새 일을 하면 비운다
     redos: Vec<Redo>,
     progress: Arc<Progress>,
+    /// 되돌리기 기록이 바뀔 때마다 하나씩 는다 (새 일, 되돌리기). 알림의 되돌리기 단추가 그 뒤로 다른 일이 없었는지 본다 (Windows의 undo_rev)
+    rev: u64,
 }
 
 /// 되돌리기 기록 하나: 되돌릴 것, 메뉴에 붙일 그 일의 이름 ("복제 실행 취소"), 되돌린 뒤 다시 하는 법
@@ -175,6 +177,11 @@ impl Desk {
         self.undos.back().map(|r| r.name)
     }
 
+    /// 되돌리기 기록의 판: 새 일을 기록하거나 되돌릴 때마다 는다. 어떤 일 뒤에 판이 그대로면 그 일이 기록 맨 위에 있다
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
     /// 다시 실행할 것이 있는지 (되돌린 바로 뒤에만 있다)
     pub fn can_redo(&self) -> bool {
         !self.redos.is_empty()
@@ -188,6 +195,7 @@ impl Desk {
     /// 한 일을 되돌리기 기록에 남긴다 (넘치면 가장 오래된 것부터 잊는다). 새 일을 했으니 다시 실행할 것은 비운다
     fn remember(&mut self, undo: Undo, name: &'static str, again: Again) {
         self.redos.clear();
+        self.rev += 1;
         self.undos.push_back(Record { undo, name, again });
         if self.undos.len() > UNDO_MAX {
             self.undos.pop_front();
@@ -407,6 +415,7 @@ impl Desk {
     /// 가장 나중에 한 작업을 되돌린다. 되돌리지 못한 것은 그 까닭을 알린다
     pub fn undo(&mut self) -> Outcome {
         let Some(Record { undo, name, again }) = self.undos.pop_back() else { return Outcome::note("되돌릴 작업이 없어요") };
+        self.rev += 1;
         let mut failed = true;
         let mut back = Vec::new();
         let note = match super::run_undo(&undo) {
@@ -548,8 +557,14 @@ mod tests {
         assert_eq!(d.trash(&dir, vec![("a.txt".to_string(), id(&a))]).note.as_deref(), Some("1개를 휴지통으로 옮겼어요"));
         assert!(!exists(&a));
         assert_eq!(d.undo_name(), Some("휴지통으로 이동"));
+        let sent = d.rev();
+        assert!(sent > 0, "기록하면 판이 는다");
         let back = d.undo();
         assert_eq!((back.note.as_deref(), back.failed), (Some("1개를 휴지통에서 되돌려 놓았어요"), false));
+        assert!(d.rev() > sent, "되돌려도 판이 는다 (알림의 되돌리기 단추가 쓸모없어진다)");
+        let after = d.rev();
+        assert!(d.trash(&dir, Vec::new()).note.is_none());
+        assert_eq!(d.rev(), after, "아무것도 하지 않으면 그대로");
         assert_eq!(std::fs::read(&a).unwrap(), b"a");
         std::fs::remove_dir_all(&dir).unwrap();
     }

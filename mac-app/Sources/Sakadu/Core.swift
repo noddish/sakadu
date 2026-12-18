@@ -299,6 +299,14 @@ struct ScreenState: Equatable {
     var panes: [PaneScreen]
     /// 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 세 칸은 오른쪽 위아래를 나누는 줄). nil이면 있던 자리를 둔다
     var split: SplitSpot? = nil
+    /// 미리 보기 창 (⌥P): 열려 있는지와 고정한 파일. nil이면 있던 값을 둔다
+    var preview: PreviewSpot? = nil
+}
+
+/// 미리 보기 창의 저장 값 (세션의 preview·pin과 같다. Windows와 같은 자리)
+struct PreviewSpot: Equatable {
+    var on: Bool
+    var pin: String?
 }
 
 /// 칸 사이 나눔 자리 (세션 형식의 split과 같은 두 비율)
@@ -362,8 +370,10 @@ final class WorkspaceStore {
         guard !panes.isEmpty else { return nil }
         var x: Float = 0.5, y: Float = 0.5
         let split = sakadu_workspace_split(raw, i, &x, &y) ? SplitSpot(x: CGFloat(x), y: CGFloat(y)) : nil
+        var on = false
+        let pin = sakadu_workspace_preview(raw, i, &on).map { c in defer { sakadu_string_free(c) }; return String(cString: c) }
         return ScreenState(layout: PaneLayout(saved: sakadu_workspace_layout(raw, i)), active: sakadu_workspace_active_pane(raw, i),
-                           showHidden: sakadu_workspace_hidden(raw, i), panes: panes, split: split)
+                           showHidden: sakadu_workspace_hidden(raw, i), panes: panes, split: split, preview: PreviewSpot(on: on, pin: pin))
     }
 
     /// 지금 공간에 지금 화면을 적는다 (파일에는 쓰지 않는다). 공간이 하나도 없으면 '기본'이 생긴다
@@ -379,6 +389,7 @@ final class WorkspaceStore {
             if let c = p.cols { sakadu_screen_cols(screen, Float(c.date.rounded() == 140 ? 139 : c.date), Float(c.kind), Float(c.size)) }
         }
         if let split = s.split { sakadu_screen_split(screen, Float(split.x), Float(split.y)) }
+        if let p = s.preview { sakadu_screen_preview(screen, p.on, p.pin) }
         sakadu_workspaces_follow(raw, screen)
     }
 
@@ -467,6 +478,8 @@ final class WorkspaceStore {
         case commonFirst = 2
         /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다 (세션의 autopreview)
         case card = 3
+        /// 새 탭 시작 화면에 최근 위치를 보이고 다녀간 폴더를 적는다 (세션의 startrecent. Windows #167)
+        case startRecent = 4
     }
     /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
     enum Look: UInt32 {
@@ -530,6 +543,13 @@ final class WorkspaceStore {
     @discardableResult
     func noteRecent(_ path: String) -> Bool { sakadu_workspaces_note_recent(raw, path) }
     func forgetRecent(_ path: String) { sakadu_workspaces_forget_recent(raw, path) }
+    /// 새 탭(⌘T·+)을 열 곳 (세션의 newtab2, Windows와 같은 값): "::start" 시작 화면, "::same" 같은 폴더, 또는 폴더
+    var newTabPlace: String {
+        guard let s = sakadu_workspaces_new_tab(raw) else { return PaneTab.startPath }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
+    }
+
     /// 최근 위치들 (최근 것이 앞)
     var recent: [String] {
         guard let r = sakadu_workspaces_recent(raw) else { return [] }

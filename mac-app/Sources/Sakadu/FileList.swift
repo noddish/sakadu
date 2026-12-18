@@ -8,6 +8,7 @@ protocol FileItemView: AnyObject {
     var onFocus: (() -> Void)? { get set }
     var onOpen: (() -> Void)? { get set }
     var onRename: (() -> Void)? { get set }
+    var onType: ((NSEvent) -> Bool)? { get set }
     var onOpenTabs: (() -> Void)? { get set }
     var onMiddle: ((Int) -> Void)? { get set }
     var onMenu: ((Int?) -> NSMenu?)? { get set }
@@ -40,7 +41,7 @@ extension FileItemView {
             onRename?()
             return true
         }
-        return false
+        return onType?(event) == true
     }
 }
 
@@ -53,6 +54,8 @@ final class FileTableView: NSTableView, FileItemView {
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
     var onRename: (() -> Void)?
+    /// 글자 키: 받아 썼으면 true (목록에서 글자를 치면 바로 거르기)
+    var onType: ((NSEvent) -> Bool)?
     /// ⌘Return: 고른 폴더를 새 탭에서 연다
     var onOpenTabs: (() -> Void)?
     /// 가운데 단추로 누른 줄 (그 폴더를 새 탭에서 연다)

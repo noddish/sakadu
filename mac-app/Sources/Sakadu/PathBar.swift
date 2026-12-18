@@ -38,7 +38,7 @@ final class PathBar: NSView {
 
     private func showFields() {
         addressField.isHidden = !addressing
-        copyButton.isHidden = addressing || !nearPath
+        copyButton.isHidden = addressing || !nearPath || crumbs.isEmpty  // 시작 화면에는 복사할 경로가 없다
     }
 
     /// 이동 단추: 단추 판 없이 그림만 (올리면 옅은 바탕, 쓸 수 없으면 흐리게). 새로 고침은 늘 쓸 수 있다

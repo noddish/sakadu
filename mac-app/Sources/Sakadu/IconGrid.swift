@@ -11,6 +11,8 @@ final class IconGrid: NSCollectionView, FileItemView {
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
     var onRename: (() -> Void)?
+    /// 글자 키: 받아 썼으면 true (목록에서 글자를 치면 바로 거르기)
+    var onType: ((NSEvent) -> Bool)?
     var iconSize: CGFloat = 80 { didSet { relayout() } }
 
     let flow = IconFlow()
