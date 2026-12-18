@@ -913,8 +913,9 @@ extension PaneViewController {
         func volume(_ p: String) -> NSObject? {
             (try? URL(fileURLWithPath: p).resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
         }
+        if copyOnly { return (paths, false) }
         let sameDisk = volume(paths[0]).map { $0.isEqual(volume(dest)) } ?? false
-        let move = !copyOnly && sameDisk
+        let move = sameDisk
         if move {
             // 이미 그 폴더에 있는 것은 옮길 것이 없다
             let rest = paths.filter { ($0 as NSString).deletingLastPathComponent != dest }
@@ -1025,6 +1026,7 @@ extension PaneViewController {
             // 맨 위에 고정: 이 폴더의 목록에서 (폴더에 붙는다). 아래의 고정하기는 사이드바의 고정한 곳이다
             if topState != nil { add(topTitle, #selector(menuTop(_:))) }
             addPin()
+            addLinkMenu(to: menu)
             menu.addItem(.separator())
             add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
         } else {

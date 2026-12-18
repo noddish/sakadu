@@ -1,0 +1,287 @@
+//! 맥 Link. 연결과 저장 형식은 공용 Spaces가 맡고 여기서는 폴더를 확인하고 만든다.
+
+use super::{c_string, give_string, str_of, texts};
+use sakadu::spaces::{FolderId, MAX_MEMBERS, Space, Spaces};
+use sakadu::{errtext, util};
+use std::ffi::{CString, c_char};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::ptr;
+use std::sync::Mutex;
+
+// 두 창이 동시에 읽고 덮어써서 한쪽의 연결이 사라지지 않게 한다.
+static EDIT: Mutex<()> = Mutex::new(());
+
+fn folder_id(path: &str) -> FolderId {
+    if !path.starts_with('/') {
+        return None;
+    }
+    let m = fs::symlink_metadata(path).ok()?;
+    m.is_dir().then(|| (m.dev() as u32, m.ino()))
+}
+
+// 메뉴를 띄운 사이 앞의 Link가 지워져도 다른 연결을 끊지 않도록 줄 번호를 쓰지 않는다.
+fn key(s: &Space) -> String {
+    format!("{:?}:{}", s.folder_id, s.folder)
+}
+
+fn available(s: &Space) -> bool {
+    s.folder_id.is_some() && s.folder_id == folder_id(&s.folder)
+}
+
+// 실제 상위 폴더를 기준으로 중첩을 검사한다. 파일 형식에서 원래 이름이 사라지는 경로는 받지 않는다.
+fn directory(path: &str) -> Result<String, String> {
+    if folder_id(path).is_none() {
+        return Err("실제 폴더를 골라 주세요".into());
+    }
+    let path = fs::canonicalize(path).map_err(|e| errtext::io(&e))?;
+    let path = path.to_str().filter(|p| !p.chars().any(char::is_control) && util::normalize(p) == *p);
+    path.map(String::from).ok_or_else(|| "Link에 기록할 수 없는 폴더 이름이에요".into())
+}
+
+fn create(mut spaces: Spaces, name: &str, parent: &str, members: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
+    let parent = directory(parent)?;
+    let dirs = members.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
+    if dirs.iter().any(|p| p == "/") {
+        return Err("디스크 전체는 연결할 수 없어요".into());
+    }
+    let plan = spaces.plan_new(&dirs, name, Some(&parent), &[], |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
+    if plan.members.len() != dirs.len() {
+        return Err("같은 이름으로 인식되는 폴더가 있어요".into());
+    }
+    let folder = plan.folder.clone();
+    fs::create_dir(&folder).map_err(|e| format!("Link 폴더를 만들지 못했어요: {}", errtext::io(&e)))?;
+    let id = folder_id(&folder).ok_or("새 Link 폴더를 확인하지 못했어요")?;
+    spaces.add(plan, Some(id));
+    if let Err(e) = save(&spaces) {
+        // 방금 만든 폴더가 그대로 있고 비어 있을 때만 되돌린다.
+        if folder_id(&folder) == Some(id) {
+            let _ = fs::remove_dir(&folder);
+        }
+        return Err(format!("Link를 저장하지 못했어요: {}", errtext::io(&e)));
+    }
+    Ok(folder)
+}
+
+fn remove(spaces: &mut Spaces, id: &str) -> Result<(), String> {
+    let i = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    spaces.remove(i);
+    Ok(())
+}
+
+#[repr(C)]
+pub struct SakaduLink {
+    pub name: *const c_char,
+    pub path: *const c_char,
+    pub id: *const c_char,
+    pub members: *const *const c_char,
+    pub count: usize,
+    pub available: bool,
+}
+
+#[derive(Default)]
+pub struct SakaduLinks {
+    strings: Vec<CString>,
+    members: Vec<Vec<*const c_char>>,
+    rows: Vec<SakaduLink>,
+}
+
+impl SakaduLinks {
+    fn keep(&mut self, s: &str) -> *const c_char {
+        let s = c_string(s);
+        let p = s.as_ptr();
+        self.strings.push(s);
+        p
+    }
+
+    fn read(spaces: &Spaces, member: Option<&str>) -> Self {
+        let mut links = Self::default();
+        if spaces.is_empty() {
+            return links;
+        }
+        let dir = match member.map(directory).transpose() {
+            Ok(d) => d,
+            Err(_) => return links,
+        };
+        for s in spaces.list() {
+            // 대소문자를 가리는 디스크에서는 /A와 /a가 서로 다른 폴더다.
+            if dir.as_ref().is_some_and(|d| !s.members.contains(d)) {
+                continue;
+            }
+            let members: Vec<_> = s.members.iter().map(|m| links.keep(m)).collect();
+            let row = SakaduLink {
+                name: links.keep(&s.name),
+                path: links.keep(&s.folder),
+                id: links.keep(&key(s)),
+                members: members.as_ptr(),
+                count: members.len(),
+                available: available(s),
+            };
+            links.members.push(members);
+            links.rows.push(row);
+        }
+        links
+    }
+}
+
+/// # Safety
+/// member는 null(모두)이거나 NUL로 끝나는 구성 폴더 경로.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_links(member: *const c_char) -> *mut SakaduLinks {
+    let dir = if member.is_null() { None } else { Some(unsafe { str_of(member) }.unwrap_or("")) };
+    Box::into_raw(Box::new(SakaduLinks::read(&Spaces::load(), dir)))
+}
+
+/// # Safety
+/// links는 null이거나 아직 풀지 않은 묶음.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_links_count(links: *const SakaduLinks) -> usize {
+    unsafe { links.as_ref() }.map_or(0, |l| l.rows.len())
+}
+
+/// # Safety
+/// links는 null이거나 아직 풀지 않은 묶음. 돌려준 줄은 묶음과 수명이 같다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_at(links: *const SakaduLinks, i: usize) -> *const SakaduLink {
+    unsafe { links.as_ref() }.and_then(|l| l.rows.get(i)).map_or(ptr::null(), ptr::from_ref)
+}
+
+/// # Safety
+/// links는 null이거나 sakadu_links의 결과를 한 번만 넘긴다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_links_free(links: *mut SakaduLinks) {
+    if !links.is_null() {
+        drop(unsafe { Box::from_raw(links) });
+    }
+}
+
+/// # Safety
+/// id는 null이거나 NUL로 끝나는 글자.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_valid(id: *const c_char) -> bool {
+    let Some(id) = (unsafe { str_of(id) }) else { return false };
+    Spaces::load().list().iter().any(|s| key(s) == id && available(s))
+}
+
+/// # Safety
+/// 글자는 NUL로 끝나며 members에는 count개가 있다. error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_create(name: *const c_char, parent: *const c_char, members: *const *const c_char, count: usize, error: *mut *mut c_char) -> *mut c_char {
+    let result = if count > MAX_MEMBERS {
+        Err(sakadu::spaces::Problem::TooMany.text())
+    } else {
+        let (name, parent, dirs) = unsafe { (str_of(name), str_of(parent), texts(members, count)) };
+        match (name, parent) {
+            (Some(n), Some(p)) if dirs.len() == count => {
+                let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+                create(Spaces::load(), n, p, &dirs, Spaces::save)
+            }
+            _ => Err("폴더 이름이나 경로를 확인해 주세요".into()),
+        }
+    };
+    if let Some(e) = unsafe { error.as_mut() } {
+        *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
+    }
+    result.map_or(ptr::null_mut(), |s| give_string(&s))
+}
+
+/// # Safety
+/// id는 NUL로 끝나는 글자. error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_remove(id: *const c_char, error: *mut *mut c_char) -> bool {
+    let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut spaces = Spaces::load();
+    let result = remove(&mut spaces, unsafe { str_of(id) }.unwrap_or(""))
+        .and_then(|_| spaces.save().map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e))));
+    if let Some(e) = unsafe { error.as_mut() } {
+        *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
+    }
+    result.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+    use std::os::unix::fs::symlink;
+
+    fn with_dirs(label: &str, test: impl FnOnce(&str, &[String])) {
+        let dir = std::env::temp_dir().join(format!("sakadu-links-{}-{label}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let parent = directory(dir.to_str().unwrap()).unwrap();
+        let members = ["A", "B"].map(|n| util::join(&parent, n));
+        for p in &members {
+            fs::create_dir(p).unwrap();
+        }
+        test(&parent, &members);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn members_see_the_same_folder_and_unlink_keeps_files() {
+        with_dirs("create", |parent, members| {
+            let mut spaces = Spaces::default();
+            let path = create(Spaces::default(), "봄", parent, members, |s| {
+                spaces = Spaces::parse(&s.serialize()).unwrap();
+                Ok(())
+            }).unwrap();
+            assert_eq!(path, util::join(parent, "Link - 봄"));
+            let id = key(&spaces.list()[0]);
+            assert!(SakaduLinks::read(&spaces, Some(parent)).rows.is_empty());
+            for member in members {
+                let links = SakaduLinks::read(&spaces, Some(member));
+                assert_eq!(links.rows.len(), 1);
+                let row = &links.rows[0];
+                assert!(row.available);
+                assert_eq!(row.count, 2);
+                // SAFETY: 줄과 글자를 가진 links가 아직 살아 있다.
+                unsafe {
+                    assert_eq!(CStr::from_ptr(row.id).to_str().unwrap(), id);
+                    assert_eq!(CStr::from_ptr(row.path).to_str().unwrap(), path);
+                    assert_eq!(CStr::from_ptr(*row.members.add(1)).to_str().unwrap(), members[1]);
+                }
+            }
+            let file = util::join(&path, "공유.txt");
+            fs::write(&file, b"ok").unwrap();
+            assert!(remove(&mut spaces, "stale").is_err());
+            remove(&mut spaces, &id).unwrap();
+            assert!(spaces.is_empty());
+            assert_eq!(fs::read(file).unwrap(), b"ok");
+        });
+    }
+
+    #[test]
+    fn replaced_folder_or_symlink_is_unavailable() {
+        with_dirs("replace", |parent, members| {
+            let mut spaces = Spaces::default();
+            let path = create(Spaces::default(), "X", parent, members, |s| {
+                spaces = s.clone();
+                Ok(())
+            }).unwrap();
+            let old = util::join(parent, "moved");
+            fs::rename(&path, &old).unwrap();
+            assert!(!available(&spaces.list()[0]));
+            symlink(&old, &path).unwrap();
+            assert!(!available(&spaces.list()[0]));
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert!(!available(&spaces.list()[0]));
+        });
+    }
+
+    #[test]
+    fn invalid_requests_and_failed_save_leave_no_link() {
+        with_dirs("invalid", |parent, members| {
+            let nested = util::join(&members[0], "nested");
+            fs::create_dir(&nested).unwrap();
+            let alias = util::join(parent, "alias");
+            symlink(&members[0], &alias).unwrap();
+            for bad in [nested, alias, members[0].clone(), util::join(parent, "missing")] {
+                assert!(create(Spaces::default(), "X", parent, &[members[0].clone(), bad], |_| panic!()).is_err());
+            }
+            assert!(create(Spaces::default(), "X", &members[0], members, |_| panic!()).is_err());
+            assert!(create(Spaces::default(), "X", parent, members, |_| Err(std::io::Error::other("fail"))).is_err());
+            assert!(!std::path::Path::new(&util::join(parent, "Link - X")).exists());
+        });
+    }
+}

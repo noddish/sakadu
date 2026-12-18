@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "sakadu_links.h"
 
 #ifdef __cplusplus
 extern "C" {

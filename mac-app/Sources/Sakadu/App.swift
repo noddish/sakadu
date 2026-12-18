@@ -701,6 +701,7 @@ enum SelfTest {
             await iconPinChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
             await listTreeChecks(w, check: check, wait: wait)
+            await linkChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
@@ -729,6 +730,37 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    static func linkChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let root = makeDemoFolder("link"), p = w.panes.active
+        let fm = FileManager.default
+        let members = [root + "/문서", root + "/사진"]
+        p.newTab(path: root)
+        defer { p.closeTab(); try? fm.removeItem(atPath: root) }
+        for _ in 0..<60 where p.tab.loading { await wait(0.05) }
+        if let l = p.tab.listing, let a = l.index(of: "문서"), let b = l.index(of: "사진") {
+            p.select(rows: [a, b])
+            check("Link: 폴더 둘에서 만들기", p.contextMenu(row: a)?.item(withTitle: "새 Link 만들기…") != nil)
+            p.select(rows: [a])
+            check("Link: 폴더 하나에서 관리", p.contextMenu(row: a)?.item(withTitle: "Link 관리…") != nil)
+        } else { check("Link: 시험 폴더를 읽음", false) }
+        guard case .success(let path) = FolderLink.create(name: "함께", parent: root, members: members),
+              let link = FolderLink.list(member: members[0]).first else {
+            check("Link: 새 공유 폴더 만들기", false)
+            return
+        }
+        let shared = path + "/공유.txt"
+        fm.createFile(atPath: shared, contents: Data("shared".utf8))
+        check("Link: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)
+        p.go(members[0])
+        for _ in 0..<60 where p.tab.loading || p.linkShelf.count != 1 { await wait(0.05) }
+        check("Link: 칸 아래에 공유 파일이 보임", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1)
+        check("Link: 일반 목록과 선택을 분리", p.tab.listing?.index(of: "공유.txt") == nil)
+        guard case .success = link.remove() else { check("Link: 연결 끊기", false); return }
+        NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
+        for _ in 0..<60 where !p.linkShelf.isHidden { await wait(0.05) }
+        check("Link: 연결만 끊고 실제 파일은 남김", p.linkShelf.isHidden && !link.valid() && fm.fileExists(atPath: shared))
+    }
+
     static func listTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let root = makeDemoFolder("list-tree"), p = w.panes.active
         let fm = FileManager.default

@@ -189,6 +189,7 @@ final class PaneViewController: NSViewController {
     private let strip = FolderTabStrip()
     /// 오래 걸리는 파일 작업의 진행 보기 (하나만. FileOps.swift의 watch가 쓴다)
     var progressWatch: ProgressWatch?
+    let linkShelf = LinkShelf()
     let table = FileTableView()
     private let tableScroll = NSScrollView()
     /// 스크롤해도 목록 위에 남는 고정한 줄 (목록 보기. 목록을 내렸을 때만 보인다)
@@ -249,6 +250,7 @@ final class PaneViewController: NSViewController {
         wireDrops(strip.drops)
         wireDrops(pathBar.drops)
 
+        linkShelf.pane = self
         setUpTable()
         setUpGrid()
         setUpStart()
@@ -285,7 +287,7 @@ final class PaneViewController: NSViewController {
 
         toast.translatesAutoresizingMaskIntoConstraints = false
         // 위에서부터 칩 줄, 경로 줄, (열 머리와) 목록, 목록 아래 8, 아래쪽 줄 (Windows의 칸 안 짜임 ui::geom_with)
-        for v in [strip, pathBar, tableScroll, gridScroll, startScroll, message, foot, toast] as [NSView] { root.addSubview(v) }
+        for v in [strip, pathBar, tableScroll, gridScroll, startScroll, message, linkShelf, foot, toast] as [NSView] { root.addSubview(v) }
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -295,6 +297,9 @@ final class PaneViewController: NSViewController {
             pathBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             pathBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             pathBar.heightAnchor.constraint(equalToConstant: Tok.pathH),
+            linkShelf.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            linkShelf.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            linkShelf.bottomAnchor.constraint(equalTo: foot.topAnchor),
             foot.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             foot.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             foot.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -312,7 +317,7 @@ final class PaneViewController: NSViewController {
                 s.topAnchor.constraint(equalTo: pathBar.bottomAnchor),
                 s.leadingAnchor.constraint(equalTo: root.leadingAnchor),
                 s.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-                s.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -Tok.spS),
+                s.bottomAnchor.constraint(equalTo: linkShelf.topAnchor, constant: -Tok.spS),
             ])
         }
         showActive()
@@ -947,6 +952,7 @@ final class PaneViewController: NSViewController {
         let gen = t.gen
         t.loading = true
         let path = t.path, hidden = showHidden, sort = t.sort
+        if t.listing?.path != path { linkShelf.load(member: nil, showHidden: hidden, order: sort) }
         let branches: Set<String> = t.treeActive ? t.expanded : []
         refreshChrome()
         delegate?.paneWillLoad(self)
@@ -993,7 +999,12 @@ final class PaneViewController: NSViewController {
 
     // ── 보이기 ──
 
+    func refreshLinks() {
+        linkShelf.load(member: canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort)
+    }
+
     private func showBody() {
+        refreshLinks()
         let t = tab
         startScroll.isHidden = !t.isStart
         if t.isStart {

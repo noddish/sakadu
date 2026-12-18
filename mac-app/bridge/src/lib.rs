@@ -8,6 +8,8 @@
 //!
 //! 머리 파일: `mac-app/Sources/SakaduBridge/include/sakadu_bridge.h` (함수를 더하거나 바꾸면 함께 고친다)
 
+mod links;
+
 use sakadu::favorites::{self, Favorite, Row};
 use sakadu::listing::Entry;
 use sakadu::palette;

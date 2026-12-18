@@ -1102,3 +1102,47 @@ nonisolated final class FolderWatch: @unchecked Sendable {
     /// 폴더의 감시가 걸릴 때까지 기다린다 (길어도 ms). 뒷줄에서, 폴더를 읽기 전에 부른다
     func wait(_ dir: String, ms: UInt64 = 2000) { sakadu_watch_wait(raw, dir, ms) }
 }
+
+/// Link 목록은 Rust의 문자열을 복사해 둔다. 디스크 확인과 설정 파일 읽기는 모두 뒷줄에서 한다.
+nonisolated struct FolderLink: Sendable {
+    let name: String
+    let path: String
+    let id: String
+    let members: [String]
+    let available: Bool
+
+    static func list(member: String?) -> [FolderLink] {
+        let links = sakadu_links(member)
+        defer { sakadu_links_free(links) }
+        return (0..<sakadu_links_count(links)).compactMap { i in
+            guard let row = sakadu_link_at(links, i)?.pointee else { return nil }
+            let dirs = (0..<row.count).map { String(cString: row.members[$0]!) }
+            return FolderLink(name: String(cString: row.name), path: String(cString: row.path), id: String(cString: row.id),
+                              members: dirs, available: row.available)
+        }
+    }
+
+    static func create(name: String, parent: String, members: [String]) -> Result<String, CoreError> {
+        let copies = members.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        let paths: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        var error: UnsafeMutablePointer<CChar>?
+        defer { sakadu_string_free(error) }
+        guard let result = sakadu_link_create(name, parent, paths, paths.count, &error) else {
+            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "Link를 만들 수 없어요"))
+        }
+        defer { sakadu_string_free(result) }
+        return .success(String(cString: result))
+    }
+
+    func valid() -> Bool { sakadu_link_valid(id) }
+
+    func remove() -> Result<Void, CoreError> {
+        var error: UnsafeMutablePointer<CChar>?
+        defer { sakadu_string_free(error) }
+        guard sakadu_link_remove(id, &error) else {
+            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "연결을 끊을 수 없어요"))
+        }
+        return .success(())
+    }
+}
