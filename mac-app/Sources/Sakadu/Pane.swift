@@ -963,7 +963,7 @@ final class PaneViewController: NSViewController {
                 // 감시가 먼저 걸려야 읽는 사이의 변화도 알림으로 온다
                 watch?.wait(path)
                 let result = Listing.load(path: path, showHidden: hidden, sort: sort)
-                if case .success(let l) = result { l.loadBranches(branches, showHidden: hidden, sort: sort) }
+                if case .success(let l) = result { l.loadBranches(branches, showHidden: hidden, sort: sort, watch: watch) }
                 return result
             }.value
             self?.apply(result, to: t, gen: gen, sort: sort)
