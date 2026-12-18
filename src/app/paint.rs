@@ -350,7 +350,7 @@ impl App {
         });
         // 시작 화면이면 머리글·목록 대신 그릴 카드와 줄
         let start = self.start_view(p);
-        let folder_icon = if start.is_some() { self.type_icon("", true) } else { -1 };
+        let folder_icon = if start.is_some() { self.types.folder().1 } else { -1 };
         let start_focus = (keyboard_here && self.start_keys).then(|| self.panes[p].tab().cursor);
         let start_hover = match self.hover {
             Hit::Start(hp, i) if hp == p => Some(i),
@@ -482,15 +482,14 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
 
 /// 칸 그리기의 Windows 갈고리: 시스템 아이콘·유형 이름, 썸네일 (아직 없는 썸네일은 missing에 모아 나중에 만든다)
 struct WinArt<'a> {
-    types: &'a mut HashMap<String, (String, i32)>,
+    types: &'a mut FileTypes,
     thumb_failed: &'a HashSet<String>,
     missing: &'a mut Vec<crate::thumbs::Request>,
 }
 
 impl EntryArt<Gfx> for WinArt<'_> {
     fn icon(&mut self, g: &mut Gfx, _: &Tab, e: &Entry, r: R) {
-        let (_, type_icon) = type_info(self.types, e);
-        g.icon(if e.icon >= 0 { e.icon } else { type_icon }, r);
+        g.icon(if e.icon >= 0 { e.icon } else { self.types.for_entry(e).1 }, r);
     }
 
     fn thumbnail(&mut self, g: &mut Gfx, tab: &Tab, e: &Entry, bx: R, size: f32, opacity: f32) -> bool {
@@ -509,6 +508,6 @@ impl EntryArt<Gfx> for WinArt<'_> {
     }
 
     fn type_name(&mut self, _: &Tab, e: &Entry) -> String {
-        type_info(self.types, e).0
+        self.types.for_entry(e).0.clone()
     }
 }

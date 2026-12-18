@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// 도우미가 읽는 형식 (Office Open XML 문서·서식·매크로 문서. 매크로는 읽기만 하고 돌리지 않는다)
-const EXTS: &[&str] = &["docx", "docm", "dotx", "dotm", "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "xlsx", "xlsm", "xltx", "xltm"];
+const WORD_EXTS: &[&str] = &["docx", "docm", "dotx", "dotm"];
 /// 슬라이드 문서 (훑어보기 머리에 'N장'으로 적는다)
 const SLIDE_EXTS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm"];
 /// 엑셀 통합 문서 (쪽은 도우미가 나눈 것이라 머리에 쪽 수를 적지 않는다)
@@ -37,7 +37,7 @@ const SHEET_SIZE_MAX: u64 = 20 << 20;
 const MAX_PX: u32 = 8192;
 
 pub fn is_office_ext(ext: &str) -> bool {
-    EXTS.contains(&ext)
+    WORD_EXTS.contains(&ext) || is_slide_ext(ext) || is_sheet_ext(ext)
 }
 
 pub fn is_slide_ext(ext: &str) -> bool {
@@ -55,7 +55,6 @@ pub fn handles(ext: &str, size: u64) -> bool {
 
 /// Office 문서의 겉모양인지: zip(Office Open XML) 또는 OLE 복합 파일(암호를 건 문서)로 시작한다
 pub fn looks_like_office(path: &str) -> bool {
-    use std::io::Read;
     let mut head = [0u8; 8];
     let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     head[..n].starts_with(b"PK\x03\x04") || head[..n].starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
@@ -162,9 +161,8 @@ fn kill_running() {
         return;
     }
     unsafe {
-        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
-            let _ = TerminateProcess(h, 1);
-            let _ = windows::Win32::Foundation::CloseHandle(h);
+        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid).map(sakadu::win::OwnedHandle) {
+            let _ = TerminateProcess(h.0, 1);
         }
     }
 }
@@ -272,18 +270,8 @@ struct Host {
 
 impl Host {
     fn start() -> Option<Host> {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         let t = std::time::Instant::now();
-        let mut child = Command::new(helper()?)
-            .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let job = crate::thumbs::KillJob::around(&child);
+        let (mut child, job) = crate::thumbs::spawn_helper(Command::new(helper()?).stdin(Stdio::piped()).stdout(Stdio::piped()))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             let _ = child.wait();
@@ -338,14 +326,7 @@ fn parse_info(line: &str) -> Option<Info> {
 
 /// `가로 세로;가로 세로;…` (DIP). 숫자가 아니거나 0 이하인 것이 하나라도 있으면 빈 목록 (쪽 번호가 어긋나지 않게)
 fn parse_sizes(s: &str) -> Vec<(f32, f32)> {
-    let sizes: Option<Vec<(f32, f32)>> = s
-        .split(';')
-        .map(|p| {
-            let (w, h) = p.split_once(' ')?;
-            let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
-            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
-        })
-        .collect();
+    let sizes: Option<Vec<_>> = s.split(';').map(crate::thumbs::parse_page_size).collect();
     sizes.unwrap_or_default()
 }
 
@@ -365,6 +346,7 @@ mod tests {
         assert_eq!(parse_sizes("793.7 1122.5;1280 720"), vec![(793.7, 1122.5), (1280.0, 720.0)]);
         assert!(parse_sizes("793 1122;0 720").is_empty());
         assert!(parse_sizes("793 1122;abc").is_empty());
+        assert!(parse_sizes("793 1122;NaN 720;765 450").is_empty());
         assert!(parse_sizes("").is_empty());
     }
 

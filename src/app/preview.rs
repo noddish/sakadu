@@ -27,19 +27,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{GUID, Interface, PWSTR};
 
-pub(super) const PREVIEW_W: f32 = 340.0;
+use sakadu::ui::preview_pane::{G_OPEN, HEAD_H, INFO_IMG, PANE_LINES, SNIFF_MAX, body as pane_body, head_buttons, head_text, width as pane_width};
 pub(super) const TIMER_PREVIEW: usize = 30;
-/// 머리: 아이콘, 이름과 그 아래 종류·크기, 오른쪽에 고정·열기 단추 (자동 미리 보기 카드의 아래 줄과 같은 구성).
-/// 그림 크기·수정한 날짜·위치는 이름에 마우스를 올리면 말풍선으로 보인다
-const HEAD_H: f32 = 56.0;
-const BTN: f32 = 28.0;
-const G_OPEN: u16 = 0xE8A7;
-/// 정보 카드의 그림 크기(DIP)
-const INFO_IMG: f32 = 128.0;
-/// 이 크기 이하면 확장자를 몰라도 텍스트인지 열어 본다
-const SNIFF_MAX: u64 = 2 * 1024 * 1024;
 const TEXT_READ: u64 = 64 * 1024;
-const TEXT_LINES: usize = 600;
 
 pub(super) use sakadu::ui::preview_card::{IMAGE_EXTS, TEXT_EXTS};
 
@@ -353,21 +343,6 @@ fn spawn_office_pages(hwnd: HWND, seq: u64, path: String, clsid: Option<GUID>) {
     });
 }
 
-/// 머리의 단추: (고정, 기본 앱으로 열기)
-fn head_buttons(pr: R) -> (R, R) {
-    let t = pr.t + (HEAD_H - BTN) / 2.0;
-    let open = R::new(pr.r - 12.0 - BTN, t, pr.r - 12.0, t + BTN);
-    let pin = R::new(open.l - 4.0 - BTN, open.t, open.l - 4.0, open.b);
-    (pin, open)
-}
-
-/// 머리의 글자 자리: (이름, 그 아래 종류·크기)
-fn head_text(pr: R) -> (R, R) {
-    let (pin, _) = head_buttons(pr);
-    let (l, r) = (pr.l + 40.0, pin.l - 8.0);
-    (R::new(l, pr.t + 10.0, r, pr.t + 30.0), R::new(l, pr.t + 30.0, r, pr.t + 46.0))
-}
-
 /// 그림 파일 확장자인지 (즐겨찾기 카드의 작은 그림)
 pub(super) fn is_image_ext(ext: &str) -> bool {
     IMAGE_EXTS.contains(&ext)
@@ -429,7 +404,7 @@ pub fn decode_text(b: &[u8]) -> Option<String> {
 /// 줄 길이를 묶지 않으면 줄바꿈 없는 긴 글(수백만 자)을 그리느라 창이 멈췄다
 fn tidy_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(48 * 1024));
-    for line in s.lines().take(TEXT_LINES) {
+    for line in s.lines().take(PANE_LINES) {
         let line: String = line.chars().take(TEXT_LINE_CHARS).collect();
         out.push_str(&line.replace('\t', "    "));
         out.push('\n');
@@ -581,7 +556,7 @@ impl App {
         self.pv(s).is_some_and(|pv| matches!(pv.content, Content::Handler(_)))
     }
     pub(super) fn preview_w(&self) -> f32 {
-        PREVIEW_W.min(self.w * 0.4)
+        pane_width(self.w)
     }
 
     pub(super) fn preview_rect(&self) -> Option<R> {
@@ -593,10 +568,7 @@ impl App {
 
     /// 머리(아이콘·이름·종류) 아래 전부
     fn preview_body(&self) -> Option<R> {
-        self.preview_rect().map(|pr| {
-            let t = pr.t + HEAD_H;
-            R::new(pr.l + 16.0, t, pr.r - 16.0, (pr.b - 16.0).max(t + 40.0))
-        })
+        self.preview_rect().map(pane_body)
     }
 
     pub(super) fn toggle_preview(&mut self) {
@@ -645,7 +617,7 @@ impl App {
         });
         from_search.or_else(|| {
             tab.entry_at(tab.cursor).filter(|e| e.selected).and_then(|e| {
-                let (type_name, icon) = type_info(types, e);
+                let (type_name, icon) = types.for_entry(e).clone();
                 Some(Target {
                     path: tab.path_of(e)?,
                     name: e.name_string(),
@@ -950,9 +922,7 @@ impl App {
         let name = util::file_name(path).to_string();
         // 드라이브 뿌리는 이름이 바뀌거나 옮겨지지 않으니 확인 없이 바로 보인다
         let drive = util::parent(path).is_none();
-        let ext = if drive { String::new() } else { util::ext_lower(&name) };
-        let key = if drive { "\\dir".to_string() } else { ext.clone() };
-        let (type_name, icon) = self.types.entry(key).or_insert_with(|| shell::type_info(&ext, drive)).clone();
+        let (type_name, icon) = self.types.for_path(&name, drive).clone();
         let (kind, type_name) = if drive {
             (Kind::Drive, drive_type_label(unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(path)) }).to_string())
         } else {
@@ -1007,20 +977,18 @@ impl App {
         let became_dir = f.dir && t.kind == Kind::File;
         if became_dir {
             t.kind = Kind::Dir;
-            let (type_name, icon) = self.types.entry("\\dir".to_string()).or_insert_with(|| shell::type_info("", true)).clone();
-            t.type_name = type_name;
-            t.icon = icon;
+            (t.type_name, t.icon) = self.types.folder().clone();
         }
         let changed = became_dir || (t.kind == Kind::File && (t.size != f.size || t.modified != f.modified));
         if moved || changed {
             if moved {
                 let name = util::file_name(&f.path).to_string();
                 // 확장자가 바뀌었을 때만 종류·아이콘을 다시 정한다
-                if !f.dir && util::ext_lower(&name) != util::ext_lower(&t.name) {
+                if !f.dir {
                     let ext = util::ext_lower(&name);
-                    let (type_name, icon) = self.types.entry(ext.clone()).or_insert_with(|| shell::type_info(&ext, false)).clone();
-                    t.type_name = type_name;
-                    t.icon = icon;
+                    if ext != util::ext_lower(&t.name) {
+                        (t.type_name, t.icon) = self.types.file(ext).clone();
+                    }
                 }
                 t.name = name;
             }

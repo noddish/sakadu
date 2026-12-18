@@ -127,6 +127,18 @@ pub struct Places {
     pub(super) known: Vec<(&'static str, Drive)>,
 }
 
+impl Places {
+    fn visible(&self, selected: &[String]) -> Vec<&Drive> {
+        let on = |key: &str| selected.iter().any(|k| k.eq_ignore_ascii_case(key));
+        let known = self.known.iter().filter(|(k, _)| on(k)).map(|(_, d)| d);
+        known.chain(self.drives.iter().filter(|d| on(&d.path))).collect()
+    }
+}
+
+fn current_pins(workspaces: &crate::workspaces::Workspaces) -> &[crate::favorites::Favorite] {
+    workspaces.current().map_or(&[], |w| w.pins.as_slice())
+}
+
 impl Default for Places {
     fn default() -> Places {
         Places { computer_icon: -1, drives: Vec::new(), known: Vec::new() }
@@ -243,7 +255,7 @@ impl App {
 
     /// 지금 작업 공간에 고정한 것
     pub(super) fn pins(&self) -> &[crate::favorites::Favorite] {
-        self.workspaces.current().map_or(&[], |w| w.pins.as_slice())
+        current_pins(&self.workspaces)
     }
 
     /// 패널 자리 (떠 있을 때도 같은 자리에 칸 위로 뜬다): 레일을 뺀 나머지의 왼쪽 끝, 레일이 오른쪽이면 오른쪽 끝
@@ -632,9 +644,7 @@ impl App {
 
     /// '모든 공간'에서 내 PC 아래에 늘 보일 곳: 설정에서 고른 사용자 폴더, 그다음 드라이브 (지금 없는 드라이브는 빠진다) (#96)
     pub(super) fn side_places(&self) -> Vec<&Drive> {
-        let on = |key: &str| self.look.places.iter().any(|k| k.eq_ignore_ascii_case(key));
-        let known = self.places.known.iter().filter(|(k, _)| on(k)).map(|(_, d)| d);
-        known.chain(self.places.drives.iter().filter(|d| on(&d.path))).collect()
+        self.places.visible(&self.look.places)
     }
 
     /// 내 PC·늘 보이는 곳 줄의 위치
@@ -789,18 +799,15 @@ impl App {
         if !self.tip_shown || self.menu_open || !matches!(self.drag, Drag::None) || self.edit_mode != EditMode::None {
             return;
         }
-        let Some(f) = self.favs.item(group, index).cloned() else { return };
+        let Some(f) = self.favs.item(group, index) else { return };
         let Some(row) = self.side_item_rect(s) else { return };
         let list = self.side_list();
         if row.b <= list.t || row.t >= list.b {
             return;
         }
         let ext = if f.is_dir { String::new() } else { util::ext_lower(&f.path) };
-        let (kind, icon) = self.type_of(&ext, f.is_dir);
         // 공유 폴더·네트워크 드라이브의 사진은 그림을 건너뛴다 (꺼져 있거나 잠든 NAS면 썸네일 작업이 오래 붙잡힌다)
-        let root = &f.path[..util::root_len(&f.path)];
-        let remote = f.path.starts_with("\\\\") || unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(root)) } == 4;
-        let image = !f.is_dir && !remote && preview::is_image_ext(&ext);
+        let image = !f.is_dir && preview::is_image_ext(&ext) && !side_tree::is_remote(&f.path);
         let t = self.theme;
         let w = 300.0;
         let h = if image { 80.0 + 152.0 } else { 80.0 };
@@ -810,16 +817,13 @@ impl App {
         let r = R::new(l, top, l + w, top + h);
         let scale = self.scale();
         let fade = super::anim_progress(self.tip_at, super::TIP_FADE_MS);
+        let (kind, icon) = if f.is_dir { self.types.folder() } else { self.types.file(ext) };
         let App { gfx: g, thumb_failed, .. } = self;
         let pushed = fade.is_some_and(|f| g.push_fade(f, -(1.0 - f) * 6.0, 0.0));
-        if !t.high_contrast {
-            super::soft_shadow(g, r, 10.0, 14.0, 0.14, t.dark);
-        }
-        g.fill_round(r, 10.0, t.pane);
-        g.stroke_round(r.inset(0.5, 0.5), 10.0, t.border, 1.0);
-        g.icon(icon, R::new(l + 16.0, top + 16.0, l + 32.0, top + 32.0));
+        floating_card(g, &t, r, 10.0, (14.0, 0.14), Some(t.border));
+        g.icon(*icon, R::new(l + 16.0, top + 16.0, l + 32.0, top + 32.0));
         g.text(&f.name, R::new(l + 44.0, top + 12.0, r.r - 16.0, top + 34.0), Font::Strong, t.text);
-        g.text(&kind, R::new(l + 44.0, top + 34.0, r.r - 16.0, top + 52.0), Font::Small, t.dim);
+        g.text(kind, R::new(l + 44.0, top + 34.0, r.r - 16.0, top + 52.0), Font::Small, t.dim);
         g.text(&f.path, R::new(l + 16.0, top + 54.0, r.r - 16.0, top + 74.0), Font::Path, t.faint);
         if image {
             let ir = R::new(l + 16.0, top + 80.0, r.r - 16.0, r.b - 16.0);
@@ -874,17 +878,6 @@ impl App {
 
     // ---------- 그리기 ----------
 
-    /// 확장자·폴더별 아이콘 (형식 캐시)
-    pub(super) fn type_icon(&mut self, ext: &str, dir: bool) -> i32 {
-        self.type_of(ext, dir).1
-    }
-
-    /// 확장자(폴더면 dir)의 종류 이름과 아이콘. 한 번 물은 것은 기억해 둔다
-    pub(super) fn type_of(&mut self, ext: &str, dir: bool) -> (String, i32) {
-        let key = if dir { "\\dir".to_string() } else { ext.to_string() };
-        self.types.entry(key).or_insert_with(|| shell::type_info(ext, dir)).clone()
-    }
-
     /// 작업 공간 표시 (패널 밖에 그리는 것): 레일, 드롭박스형은 접힌 단추
     pub(super) fn paint_bar(&mut self) {
         match self.ws_view() {
@@ -923,15 +916,10 @@ impl App {
         let (slots, _) = self.side_slots();
         let (dx, dy) = self.side_offset();
         let rr = self.side_w_shown() - 8.0;
-        let cur_dir = self.panes[self.active].tab().loc.dir().map(str::to_string);
-        let at_computer = self.panes[self.active].tab().loc == Location::Computer;
-        let side_places: Vec<Drive> = self.side_places().into_iter().cloned().collect();
-        let is_current = |path: &str| cur_dir.as_deref().is_some_and(|d| util::eq_path(d, path));
         let hover = self.hover;
-        let fav_rows = self.favs.rows();
         // 키보드 포커스: 위쪽 줄(고정한 곳·내 PC)에 있으면 그 줄, 아니면 즐겨찾기 줄
         let sel_top = self.fav_focus.then(|| self.top_sel_now()).flatten();
-        let sel_row = (self.fav_focus && sel_top.is_none()).then(|| fav_rows.get(self.fav_sel).copied()).flatten();
+        let sel_row = (self.fav_focus && sel_top.is_none()).then(|| self.favs.rows().get(self.fav_sel).copied()).flatten();
         let flash_row = self.fav_flash;
         let editing = match self.edit_mode {
             EditMode::FavRename(r) => Some(r),
@@ -964,40 +952,24 @@ impl App {
             },
         };
         let dragging = plan.as_ref().map(|p| (p.dragged, p.card_t, p.card_h, p.gap_t));
-        // 아이콘은 형식 캐시에서 (가변 빌림이 필요해 먼저 모아 둔다)
-        let kinds: Vec<(bool, String)> = fav_rows
-            .iter()
-            .filter_map(|r| match r {
-                Row::Item { group, index } => self.favs.item(*group, *index).map(|f| (f.is_dir, util::ext_lower(&f.path))),
-                Row::Group(_) => None,
-            })
-            .collect();
-        let fav_icon_vec: Vec<i32> = kinds.iter().map(|(d, e)| self.type_icon(e, *d)).collect();
-        let mut fav_icons = fav_icon_vec.clone().into_iter();
-        let pins = self.pins().to_vec();
-        let pin_icons: Vec<i32> = pins.iter().map(|f| self.type_icon(&util::ext_lower(&f.path), f.is_dir)).collect();
-        // 끄는 줄의 카드: 아이콘과 이름 (그룹이면 안의 항목 수도)
-        let (card_icon, card_name) = match dragging.map(|d| d.0) {
-            Some(Side::Pin(i)) => (pin_icons.get(i).copied(), pins.get(i).map(|f| f.name.clone()).unwrap_or_default()),
-            Some(Side::Fav(row @ Row::Item { .. })) => (
-                fav_rows.iter().filter(|r| matches!(r, Row::Item { .. })).position(|r| *r == row).and_then(|p| fav_icon_vec.get(p).copied()),
-                self.favs.row_name(row).unwrap_or_default().to_string(),
-            ),
-            Some(Side::Fav(Row::Group(gi))) => (None, self.favs.groups.get(gi).map(|g| format!("{} · {}", g.name, g.items.len())).unwrap_or_default()),
-            _ => (None, String::new()),
-        };
         let pin = self.side_pin_rect();
         let title = self.side_title_rect();
         // 드롭박스형이면 이름 자리에 작업 공간 단추가, 회전판형이면 머리 전체에 회전판이 온다 (목록을 그린 뒤 맨 끝에 그린다: ws_drop.rs, ws_carousel.rs)
         let switch = self.drop_switch();
         let carousel = self.carousel_area().is_some();
         let space_rename_box = self.workspace_rename_rect();
-        let name = self.workspaces.current_name().unwrap_or_default().to_string();
-        // 폴더 트리 (#149): 뿌리 줄의 접기 표시, 폴더 아이콘
         let computer_tw = self.side_twisty(Side::Computer);
-        let place_tw: Vec<Twisty> = (0..side_places.len()).map(|i| self.side_twisty(Side::Place(i))).collect();
-        let folder_icon = self.type_icon("", true);
-        let App { gfx: g, favs, places, tree_rows, .. } = self;
+        let tab = self.panes[self.active].tab();
+        let cur_dir = tab.loc.dir();
+        let at_computer = tab.loc == Location::Computer;
+        let is_current = |path: &str| cur_dir.is_some_and(|d| util::eq_path(d, path));
+        let App { gfx: g, favs, places, tree_rows, workspaces, types, .. } = self;
+        let name = workspaces.current_name().unwrap_or_default();
+        let pins = current_pins(workspaces);
+        let side_places = places.visible(&self.look.places);
+        // 화면에 보이거나 끄는 줄만, 해당 항목에서 직접 아이콘을 구한다
+        let folder_icon = types.folder().1;
+        let mut icon = |f: &crate::favorites::Favorite| types.for_path(&f.path, f.is_dir).1;
         // 접기 표시 (› 접힘, ⌄ 펼침)
         let twisty = |g: &Gfx, r: R, tw: Twisty| match tw {
             Twisty::None => {}
@@ -1011,11 +983,7 @@ impl App {
             let card = if on_right { R::new(pr.l, pr.t, pr.r + SP_M, pr.b) } else { R::new(pr.l - SP_M, pr.t, pr.r, pr.b) };
             let top = if body.t > WORKBAR_H { body.t } else { pr.t - 40.0 };
             g.clip(R::new((pr.l - 40.0).max(body.l), top, (pr.r + 40.0).min(body.r), (pr.b + 40.0).min(body.b)));
-            if !t.high_contrast {
-                super::soft_shadow(g, card, RADIUS, SHADOW_M.0, SHADOW_M.1, t.dark);
-            }
-            g.fill_round(card, RADIUS, t.pane);
-            g.stroke_round(card.inset(0.5, 0.5), RADIUS, t.border, 1.0);
+            floating_card(g, &t, card, RADIUS, SHADOW_M, Some(t.border));
             g.unclip();
         }
         // 머리 줄: 작업 공간 이름 (고치는 중이면 입력 상자 테두리만), 핀
@@ -1024,7 +992,7 @@ impl App {
                 let er = space_rename_box;
                 edit_frame(g, &t, er);
             } else if switch.is_none() && !carousel {
-                g.text(&name, tr, Font::Title, t.text);
+                g.text(name, tr, Font::Title, t.text);
             }
         }
         let mini_btn = |g: &Gfx, r: R, glyph: u16, hovered: bool| {
@@ -1051,18 +1019,10 @@ impl App {
             }
         }
         for (k, (r, slot)) in slots.iter().enumerate() {
-            // 끄는 줄은 카드로 따로 그린다 (아이콘 차례는 그대로 넘긴다)
-            let Some(vy) = shown_y[k] else {
-                if let Slot::Item(Side::Fav(Row::Item { .. })) = slot {
-                    fav_icons.next();
-                }
-                continue;
-            };
+            // 끄는 줄은 카드로 따로 그린다
+            let Some(vy) = shown_y[k] else { continue };
             let r = R::new(r.l + dx, vy + dy, r.r + dx, vy + r.h() + dy);
             if r.b < list.t || r.t > list.b {
-                if let Slot::Item(Side::Fav(Row::Item { .. })) = slot {
-                    fav_icons.next();
-                }
                 continue;
             }
             let Slot::Item(s) = *slot;
@@ -1070,7 +1030,7 @@ impl App {
                 Side::Pin(i) => {
                     let Some(f) = pins.get(i) else { continue };
                     side_row_bg(g, &t, r, f.is_dir && is_current(&f.path), hover == Hit::Side(s));
-                    g.icon(pin_icons[i], icon_at(r, r.l + ROW_PAD));
+                    g.icon(icon(f), icon_at(r, r.l + ROW_PAD));
                     if editing_pin == Some(i) {
                         // 이름을 바꾸는 중: 입력 상자 테두리만 (글자는 입력 상자가 그린다)
                         let er = rename_box(r, r.l + LABEL_L);
@@ -1111,7 +1071,6 @@ impl App {
                             }
                         }
                         Row::Item { group, index } => {
-                            let icon = fav_icons.next().unwrap_or(-1);
                             let Some(f) = favs.item(group, index) else { continue };
                             side_row_bg(g, &t, r, f.is_dir && is_current(&f.path), hover == Hit::Side(s));
                             // 이미 있는 것을 다시 넣으려 했을 때: 그 줄을 잠깐 강조
@@ -1119,7 +1078,7 @@ impl App {
                                 g.fill_round(r, R_ROW, t.accent_soft);
                                 accent_ring(g, &t, r);
                             }
-                            g.icon(icon, icon_at(r, lx - SP_S - ICON));
+                            g.icon(icon(f), icon_at(r, lx - SP_S - ICON));
                             if editing != Some(row) {
                                 g.text(&f.name, R::new(lx, r.t, r.r - SP_S, r.b), Font::Normal, fg);
                             }
@@ -1153,7 +1112,7 @@ impl App {
                     side_row_bg(g, &t, r, is_current(&d.path), hover == Hit::Side(s));
                     g.icon(d.icon, icon_at(r, r.l + ROW_PAD));
                     // 펼칠 수 있으면 오른쪽 끝에 접기 표시 (#149)
-                    let tw = place_tw.get(i).copied().unwrap_or(Twisty::None);
+                    let tw = self.tree.root_twisty(&d.path, self.show_hidden, cur_dir);
                     let mut name_r = r.r - SP_S;
                     if tw != Twisty::None {
                         let tr = root_twisty_rect(r);
@@ -1209,13 +1168,23 @@ impl App {
         if let Some((s, card_t, card_h, _)) = dragging {
             let cr = R::new(dx + ROW_L, card_t + dy, dx + rr, card_t + card_h + dy);
             paint_drag_card(g, &t, cr);
-            if let Side::Fav(Row::Group(_)) = s {
+            let text_r = R::new(cr.l + LABEL_L, cr.t, cr.r - SP_S, cr.b);
+            if let Side::Fav(Row::Group(gi)) = s {
                 g.glyph(G_TWIST_CLOSED, R::new(cr.l + ROW_PAD, cr.t, cr.l + ROW_PAD + ICON, cr.b), true, t.faint);
-            } else if let Some(ic) = card_icon {
-                g.icon(ic, icon_at(cr, cr.l + ROW_PAD));
+                if let Some(group) = favs.groups.get(gi) {
+                    g.text(&format!("{} · {}", group.name, group.items.len()), text_r, Font::Strong, t.text);
+                }
+            } else {
+                let item = match s {
+                    Side::Pin(i) => pins.get(i),
+                    Side::Fav(Row::Item { group, index }) => favs.item(group, index),
+                    _ => None,
+                };
+                if let Some(f) = item {
+                    g.icon(icon(f), icon_at(cr, cr.l + ROW_PAD));
+                    g.text(&f.name, text_r, Font::Normal, t.text);
+                }
             }
-            let card_font = if matches!(s, Side::Fav(Row::Group(_))) { Font::Strong } else { Font::Normal };
-            g.text(&card_name, R::new(cr.l + LABEL_L, cr.t, cr.r - SP_S, cr.b), card_font, t.text);
         }
         g.unclip();
         if let Some(m) = switch {

@@ -22,6 +22,25 @@ pub(super) struct Kid {
     pub(super) sub: Option<(bool, bool)>,
 }
 
+impl Kid {
+    fn from_entry(dir: &str, e: &Entry) -> Kid {
+        let name = e.name_string();
+        Kid { path: util::join(dir, &name), name, hidden: e.is_hidden(), sub: None }
+    }
+
+    fn matches(&self, e: &Entry) -> bool {
+        // name_string과 같은 변환. 바뀌지 않은 폴더마다 이름 문자열을 새로 만들지 않는다
+        self.hidden == e.is_hidden() && char::decode_utf16(e.name().iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).eq(self.name.chars())
+    }
+}
+
+/// 정렬할 때 폴더 이름은 항목에서 빌린다. 처음 펼칠 때와 칸이 새로 읽었을 때의 순서가 같다
+fn sorted_dirs(entries: &[Entry]) -> Vec<&Entry> {
+    let mut dirs: Vec<_> = entries.iter().filter(|e| e.is_dir()).collect();
+    dirs.sort_by(|a, b| sakadu::natural::cmp_z(a.name_z(), b.name_z()));
+    dirs
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Kids {
     Ready(Vec<Kid>),
@@ -127,25 +146,22 @@ impl Tree {
 
     /// 칸이 폴더 dir을 읽었다: 트리가 dir의 하위 폴더를 읽어 두었으면 그 목록으로 바꾼다 (디스크를 다시 읽지 않는다).
     /// 미리 본 것(sub)은 같은 이름이면 그대로 두고, 새 폴더는 모른다(펼쳐 봐야 안다). 바뀐 것이 있으면 true
-    pub(super) fn observe(&mut self, dir: &str, entries: &[crate::listing::Entry]) -> bool {
-        let Some(Kids::Ready(old)) = self.kids.get(&key(dir)) else { return false };
-        // 이름 → 미리 본 것: 하위 폴더가 수만 개여도 한 번씩만 찾는다 (화면 스레드에서 돈다)
-        let subs: HashMap<&str, Option<(bool, bool)>> = old.iter().map(|k| (k.name.as_str(), k.sub)).collect();
-        let mut dirs: Vec<(Vec<u16>, Kid)> = entries
-            .iter()
-            .filter(|e| e.is_dir())
-            .map(|e| {
-                let name = e.name_string();
-                let sub = subs.get(name.as_str()).copied().flatten();
-                (e.name_z().to_vec(), Kid { path: util::join(dir, &name), name, hidden: e.is_hidden(), sub })
-            })
-            .collect();
-        dirs.sort_by(|a, b| sakadu::natural::cmp_z(&a.0, &b.0));
-        let same = dirs.len() == old.len() && dirs.iter().zip(old).all(|((_, a), b)| a.name == b.name && a.hidden == b.hidden);
-        if same {
+    pub(super) fn observe(&mut self, dir: &str, entries: &[Entry]) -> bool {
+        let Some(Kids::Ready(old)) = self.kids.get_mut(&key(dir)) else { return false };
+        let dirs = sorted_dirs(entries);
+        if dirs.len() == old.len() && dirs.iter().zip(old.iter()).all(|(e, k)| k.matches(e)) {
             return false;
         }
-        self.kids.insert(key(dir), Kids::Ready(dirs.into_iter().map(|(_, k)| k).collect()));
+        // 달라졌을 때만 미리 본 것과 경로를 다시 모은다
+        let subs: HashMap<_, _> = old.iter().map(|k| (k.name.as_str(), k.sub)).collect();
+        *old = dirs
+            .into_iter()
+            .map(|e| {
+                let mut k = Kid::from_entry(dir, e);
+                k.sub = subs.get(k.name.as_str()).copied().flatten();
+                k
+            })
+            .collect();
         true
     }
 
@@ -267,25 +283,17 @@ pub(super) fn chain(root_path: &str, path: &str) -> Option<Vec<String>> {
 /// 폴더 path의 하위 폴더를 읽는다 (뒤 스레드에서). 네트워크 드라이브·공유 폴더는 손자를 미리 보지 않는다
 fn read_kids(path: &str) -> Kids {
     let Ok(entries) = crate::listing::list_dir(path) else { return Kids::Failed };
-    let mut dirs: Vec<(Vec<u16>, Kid)> = entries
-        .iter()
-        .filter(|e| e.is_dir())
-        .map(|e| {
-            let name = e.name_string();
-            (e.name_z().to_vec(), Kid { path: util::join(path, &name), name, hidden: e.is_hidden(), sub: None })
-        })
-        .collect();
-    dirs.sort_by(|a, b| sakadu::natural::cmp_z(&a.0, &b.0));
+    let mut dirs: Vec<_> = sorted_dirs(&entries).into_iter().map(|e| Kid::from_entry(path, e)).collect();
     if !is_remote(path) {
-        for (_, k) in dirs.iter_mut().take(PEEK_MAX) {
+        for k in dirs.iter_mut().take(PEEK_MAX) {
             k.sub = peek_sub(&k.path);
         }
     }
-    Kids::Ready(dirs.into_iter().map(|(_, k)| k).collect())
+    Kids::Ready(dirs)
 }
 
 /// 네트워크 드라이브나 공유 폴더인가 (느릴 수 있어 손자를 미리 보지 않는다)
-fn is_remote(path: &str) -> bool {
+pub(super) fn is_remote(path: &str) -> bool {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     const DRIVE_REMOTE: u32 = 4;
     path.starts_with("\\\\") || unsafe { GetDriveTypeW(&HSTRING::from(&path[..util::root_len(path)])) } == DRIVE_REMOTE
@@ -641,6 +649,29 @@ mod tests {
         t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "a", false, Some((true, true)))]));
         assert!(t.kids("C:\\a").is_none());
         assert_eq!(rows(&t)[1].twisty, Twisty::Closed);
+    }
+
+    #[test]
+    fn observed_directories_preserve_order_and_peeks() {
+        let mut t = Tree::default();
+        let dir = "C:\\";
+        let sub = Some((true, true));
+        t.finish_read(dir, Kids::Ready(vec![kid(dir, "사진10", false, sub)]));
+        let mut entries = [Entry::from_str("사진10", Kind::Dir), Entry::from_str("사진1", Kind::File), Entry::from_str("사진2", Kind::Dir)];
+        assert!(t.observe(dir, &entries));
+        assert!(!t.observe(dir, &entries));
+        entries[0].attrs |= crate::listing::ATTR_HIDDEN;
+        assert!(t.observe(dir, &entries));
+        let Some(Kids::Ready(v)) = t.kids(dir) else { panic!() };
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].path, "C:\\사진2");
+        assert_eq!(v[0].sub, None);
+        assert_eq!((v[1].name.as_str(), v[1].hidden, v[1].sub), ("사진10", true, sub));
+
+        // UTF-16에 짝 없는 조각이 있어도 화면의 이름이 같으면 갱신하지 않는다
+        let invalid = [Entry::new(&[0xD800], Kind::Dir)];
+        assert!(t.observe(dir, &invalid));
+        assert!(!t.observe(dir, &invalid));
     }
 
     /// 숨긴 하위 폴더만 있어도 지금 보는 폴더로 가는 길이면 접기 표시가 있다 (펼친 줄을 접을 수 있게)

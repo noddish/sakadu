@@ -462,10 +462,9 @@ impl App {
         let path = util::normalize(path);
         let is_dir = shell::is_dir(&path);
         let Some(ws) = self.workspaces.current_mut() else { return };
-        if ws.pin_index(&path).is_some() {
+        let Some(i) = ws.pin_new(&path, is_dir) else {
             return self.flash(p, "이미 이 Workspace에 고정돼 있어요");
-        }
-        let i = ws.pin(&path, is_dir);
+        };
         if let Some(name) = name {
             ws.pins[i].name = name;
         }
@@ -480,8 +479,7 @@ impl App {
         for path in paths {
             let path = util::normalize(path);
             let is_dir = shell::is_dir(&path);
-            if let Some(ws) = self.workspaces.current_mut().filter(|ws| ws.pin_index(&path).is_none()) {
-                ws.pin(&path, is_dir);
+            if self.workspaces.current_mut().and_then(|ws| ws.pin_new(&path, is_dir)).is_some() {
                 added += 1;
             }
         }
@@ -492,25 +490,21 @@ impl App {
         self.flash(p, format!("이 Workspace에 {added}개를 고정했어요"));
     }
 
-    /// 고정한 줄의 표시 이름을 그 자리에서 고친다 (즐겨찾기 줄과 같다. 폴더·파일의 이름은 바뀌지 않는다)
-    pub(super) fn begin_pin_rename(&mut self, i: usize) {
-        let Some(name) = self.pins().get(i).map(|f| f.name.clone()) else { return };
+    /// 고정한 줄·즐겨찾기 줄의 표시 이름을 고칠 때는 검색을 닫고 작업 공간 패널을 고정한다
+    fn prepare_row_rename(&mut self) {
         if self.edit_mode != EditMode::None {
             self.cancel_edit();
         }
         self.close_palette();
-        // 입력 상자는 작업 공간 패널이 고정돼 있어야 자리가 있다 (떠 있는 패널은 마우스가 떠나면 닫힌다)
-        if self.side_panel() != Some(Panel::Main) || self.side_floating() {
-            self.show_side(Panel::Main, true);
-            self.side_anim = None;
-        }
+        self.show_rename_panel();
+    }
+
+    /// 고정한 줄의 표시 이름을 그 자리에서 고친다 (폴더·파일의 이름은 바뀌지 않는다)
+    pub(super) fn begin_pin_rename(&mut self, i: usize) {
+        let Some(name) = self.pins().get(i).map(|f| f.name.clone()) else { return };
+        self.prepare_row_rename();
         self.set_top(TopSel::Pin(i));
-        self.edit_mode = EditMode::PinRename(i);
-        set_edit_text(self.rename_edit, &name);
-        set_edit_sel(self.rename_edit, 0, -1);
-        self.layout_edits();
-        self.focus();
-        self.invalidate();
+        self.edit_label(EditMode::PinRename(i), &name);
     }
 
     pub(super) fn commit_pin_rename(&mut self, i: usize) {
@@ -682,23 +676,9 @@ impl App {
 
     pub(super) fn begin_fav_rename(&mut self, row: Row) {
         let Some(name) = self.favs.row_name(row).map(str::to_string) else { return };
-        if self.edit_mode != EditMode::None {
-            self.cancel_edit();
-        }
-        self.close_palette();
-        // 입력 상자는 작업 공간 패널이 고정돼 있어야 자리가 있다 (떠 있는 패널은 마우스가 떠나면 닫힌다)
-        if self.side_panel() != Some(Panel::Main) || self.side_floating() {
-            self.show_side(Panel::Main, true);
-            // 입력 상자는 곧바로 제자리에 놓이니 패널은 펼치지 않고 바로 연다
-            self.side_anim = None;
-        }
+        self.prepare_row_rename();
         self.fav_select(row);
-        self.edit_mode = EditMode::FavRename(row);
-        set_edit_text(self.rename_edit, &name);
-        set_edit_sel(self.rename_edit, 0, -1);
-        self.layout_edits();
-        self.focus();
-        self.invalidate();
+        self.edit_label(EditMode::FavRename(row), &name);
     }
 
     pub(super) fn commit_fav_rename(&mut self, row: Row) {

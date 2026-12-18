@@ -516,12 +516,7 @@ impl App {
                 self.ensure_visible(p);
             }
         }
-        self.edit_mode = EditMode::SpaceName(p, space);
-        set_edit_text(self.rename_edit, &name);
-        set_edit_sel(self.rename_edit, 0, -1);
-        self.layout_edits();
-        self.focus();
-        self.invalidate();
+        self.edit_label(EditMode::SpaceName(p, space), &name);
     }
 
     /// 공유 공간 이름 상자 자리: 구역 머리글의 이름 자리, 구역이 없으면 공유 폴더 줄(커서 줄)의 이름 자리
