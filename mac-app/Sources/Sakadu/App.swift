@@ -3502,6 +3502,28 @@ extension SelfTest {
         let settingsH = app.settings.debugWindow?.frame.height ?? 0
         check("설정 창: 화면의 쓸 수 있는 높이를 넘지 않음 (넘치면 안에서 스크롤)", settingsH > 100 && settingsH <= (NSScreen.main?.visibleFrame.height ?? 0))
         func sessionText() -> String { (try? String(contentsOfFile: configFolder + "/session.txt", encoding: .utf8)) ?? "" }
+        let previousTab = model.newTabPlace, previousPreview = model.showPreview
+        let previousFollow = model.treeFollow, previousRecent = model.startRecent
+        model.newTabPlace = "::same"
+        check("설정: 새 탭은 지금 폴더", w.newTabPlace() == nil && sessionText().contains("newtab2=::same\n"))
+        model.newTabPlace = previousTab
+        model.startRecent = false
+        check("설정: 시작 화면 최근 위치 끄기", !w.store.side(.startRecent) && sessionText().contains("startrecent=0\n"))
+        model.startRecent = previousRecent
+        model.treeFollow = false
+        check("설정: 폴더 따라가기 끄기", !side.treeFollow && sessionText().contains("treefollow=0\n"))
+        let restored = MainWindowController(persists: false)
+        check("설정: 따라가기를 끄고 창을 다시 열면 트리를 읽지 않음",
+              restored.sidebar.currentPath == home && !restored.sidebar.treeFollow && restored.sidebar.treeReads == 0)
+        restored.window?.close()
+        model.treeFollow = previousFollow
+        let hadMusic = model.hasPlace("music")
+        model.setPlace("music", !hadMusic)
+        check("설정: 늘 보일 곳 바꾸기", model.hasPlace("music") != hadMusic && model.placeKeys == w.store.places)
+        model.setPlace("music", hadMusic)
+        model.showPreview = !previousPreview
+        check("설정: 지금 Workspace 미리 보기 창", w.panes.previewOpen == !previousPreview)
+        model.showPreview = previousPreview
         model.sideNewTab = false
         check("설정의 사이드바: 끄면 세션 파일에 적힘", !w.store.side(.newTab) && sessionText().contains("sidenewtab=0\nreusetab=1\n"))
         side.debugClick(path: apps)

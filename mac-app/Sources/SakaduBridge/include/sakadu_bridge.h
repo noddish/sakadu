@@ -262,7 +262,7 @@ bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float
 char *sakadu_workspace_preview(const SakaduWorkspaces *w, size_t i, bool *on);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에,
-// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기.
+// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기, 5 폴더 따라가기.
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
@@ -272,6 +272,8 @@ bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
 char *sakadu_workspaces_accent(const SakaduWorkspaces *w);  // 설정의 강조 색 키 (세션의 accent, 없으면 "blue"). sakadu_string_free로 푼다
+bool sakadu_workspaces_set_places(SakaduWorkspaces *w, const char *const *keys, size_t count);
+bool sakadu_workspaces_set_new_tab(SakaduWorkspaces *w, const char *path);
 char *sakadu_workspaces_places(const SakaduWorkspaces *w);  // 세션의 늘 보일 곳 (places), 한 줄에 하나. sakadu_string_free로 푼다
 // 사이드바 너비 (세션의 sidew, Windows와 같은 범위 210~420). 고친 적이 없으면(세션이 없거나 Windows의 기본 220 그대로면) 0.
 // set은 범위로 묶어 넣고(숫자가 아니면 그대로) 바뀌었으면 true. 저장할 때 세션 파일에 적힌다

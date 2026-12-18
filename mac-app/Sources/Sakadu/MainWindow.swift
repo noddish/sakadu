@@ -842,6 +842,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
         _ = panes.view
         _ = sidebar.view
+        // 첫 칸을 복원하면 바로 syncChrome이 지금 폴더를 알린다. 트리를 읽기 전에 설정부터 맞춘다.
+        applySidebarSettings()
         panelOpen = store.panelOpen
         applySpaceView()
         panes.cardOn = store.side(.card)
@@ -866,6 +868,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 작업 공간 목록이 바뀌었다 (메뉴 막대의 작업 공간 메뉴를 다시 채운다)
     var onWorkspacesChange: (() -> Void)?
 
+    private func applySidebarSettings() {
+        sidebar.commonFirst = store.side(.commonFirst)
+        sidebar.placeKeys = store.places
+        sidebar.treeFollow = store.side(.treeFollow)
+    }
+
     /// 작업 공간 목록이 바뀌었다: 사이드바의 작업 공간 메뉴와 고정한 곳을 맞춘다
     private func syncWorkspaces() {
         workspaces = store.list
@@ -874,8 +882,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         rail.spaces = workspaces
         rail.current = currentWorkspace
         if workspaces.indices.contains(currentWorkspace) { panes.workbar.compact.space = workspaces[currentWorkspace] }
-        sidebar.commonFirst = store.side(.commonFirst)
-        sidebar.placeKeys = store.places
+        applySidebarSettings()
         // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸 테두리도 그 색
         let space = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : ""
         if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }
@@ -1132,7 +1139,24 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 설정 창이 사이드바 설정을 읽고 고치는 길
     var sideDesk: SideDesk {
         SideDesk(get: { [weak self] in self?.store.side($0) ?? false }, set: { [weak self] in self?.setSide($0, $1) },
-                 look: { [weak self] in self?.store.look($0) ?? 0 }, setLook: { [weak self] in self?.setLook($0, $1) })
+                 look: { [weak self] in self?.store.look($0) ?? 0 }, setLook: { [weak self] in self?.setLook($0, $1) },
+                 newTabPlace: { [weak self] in self?.store.newTabPlace ?? PaneTab.startPath },
+                 setNewTabPlace: { [weak self] value in
+                     guard let self, store.setNewTabPlace(value) else { return }
+                     saveNow()
+                 },
+                 places: { [weak self] in self?.store.places ?? [] },
+                 setPlaces: { [weak self] keys in
+                     guard let self, store.setPlaces(keys) else { return }
+                     syncWorkspaces()
+                     saveNow()
+                 },
+                 previewOpen: { [weak self] in self?.panes.previewOpen ?? false },
+                 setPreviewOpen: { [weak self] open in
+                     guard let self, panes.previewOpen != open else { return }
+                     togglePreviewPane(nil)
+                     saveNow()
+                 })
     }
 
     /// 설정 창이 작업 공간을 읽고 고치는 길
@@ -1615,7 +1639,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 사이드바 설정을 바꾸고 바로 저장한다 (설정 창이 부른다). 구역 순서가 바뀌면 사이드바를 다시 그린다
     func setSide(_ which: WorkspaceStore.Side, _ on: Bool) {
         guard store.setSide(which, on) else { return }
-        if which == .commonFirst { syncWorkspaces() }
+        if which == .commonFirst || which == .treeFollow { syncWorkspaces() }
+        if which == .startRecent { panes.refreshStart() }
         if which == .card { panes.cardOn = on }
         saveNow()
         onSideChange?()
@@ -1658,6 +1683,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 보기 › 미리 보기 창 ⌥P (Windows Alt+P): 칸들 오른쪽 끝에 고른 것을 크게 본다. 작업 공간마다 기억한다 (Windows와 같다)
     @objc func togglePreviewPane(_ sender: Any?) {
         panes.previewOpen.toggle()
+        onSideChange?()
         panes.updateCard()
         panes.onScreenChange?()
     }
@@ -1727,6 +1753,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     private func openCurrentWorkspace() {
         panes.onScreenChange = nil
         panes.show(store.screen(store.current), keepHidden: true)
+        onSideChange?()
         panes.onScreenChange = { [weak self] in self?.screenChanged() }
         syncWorkspaces()
         syncChrome()
@@ -1773,7 +1800,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         let favs = Core.favorites()?.filter { !$0.isGroup }
             ?? SidebarViewController.defaultFavorites().map { SideItem(name: $0.title, path: $0.path, isDir: true, isGroup: false, collapsed: false) }
         all += favs.map { place(.favorite, $0) }
-        let recent = store.recent
+        let recent = store.side(.startRecent) ? store.recent : []
         for path in text.isEmpty ? Array(recent.prefix(CommandList.recentShown)) : recent {
             all.append(CommandItem(group: .recent, icon: "", label: Fmt.displayName(path),
                                    sub: Fmt.displayPath((path as NSString).deletingLastPathComponent), kind: .recent(path), alias: (path as NSString).lastPathComponent,

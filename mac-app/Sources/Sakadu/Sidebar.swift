@@ -91,6 +91,12 @@ final class SidebarViewController: NSViewController {
     var commonFirst = false
     /// 늘 보일 곳 (세션의 places, Windows와 같은 값. 다음 reload부터 따른다)
     var placeKeys: [String] = []
+    var treeFollow = true {
+        didSet {
+            guard oldValue != treeFollow else { return }
+            if treeFollow { followTree() } else { treeReveal = nil; treeChanged() }
+        }
+    }
     /// 폴더 트리 (공용 규칙 sakadu::side_tree. Windows와 같다): 이 Mac › 디스크 › 폴더, 늘 보일 곳 › 폴더.
     /// 펼침과 읽은 하위 폴더는 앱이 켜 있는 동안만 둔다 (저장하지 않는다: 꺼진 NAS를 시작할 때 읽지 않게)
     private nonisolated(unsafe) let tree: OpaquePointer = sakadu_tree_new()!
@@ -665,10 +671,10 @@ final class SidebarViewController: NSViewController {
         if listing.observe(tree) { treeChanged() }
     }
 
-    /// 지금 칸의 폴더가 바뀌었다: 트리를 거기까지 펼친다 (Windows의 '지금 폴더 따라가기'. 끄는 설정은 아직 없다: 늘 따라간다).
+    /// 지금 칸의 폴더가 바뀌었다: 트리를 거기까지 펼친다 (Windows의 '지금 폴더 따라가기').
     /// 늘 보일 곳 가운데 그 폴더를 담은 가장 깊은 것 아래에서, 없으면 이 Mac › 디스크 아래에서. 접은 것을 다시 접지는 않는다
     private func followTree() {
-        guard let dir = treeKeep else { return treeChanged() }
+        guard treeFollow, let dir = treeKeep else { return treeChanged() }
         let places = placeRows().map(\.path)
         let disks = Self.disks().map(\.path)
         var root: Int32 = -1

@@ -33,6 +33,13 @@ struct SideDesk {
     /// 고르는 화면 설정: 테마, 날짜 꼴 (번호는 WorkspaceStore.Look)
     var look: (WorkspaceStore.Look) -> Int = { _ in 0 }
     var setLook: (WorkspaceStore.Look, Int) -> Void = { _, _ in }
+    var newTabPlace: () -> String = { PaneTab.startPath }
+    var setNewTabPlace: (String) -> Void = { _ in }
+    var places: () -> [String] = { [] }
+    var setPlaces: ([String]) -> Void = { _ in }
+    /// 미리 보기 창은 지금 Workspace에만 적용한다
+    var previewOpen: () -> Bool = { false }
+    var setPreviewOpen: (Bool) -> Void = { _ in }
 }
 
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
@@ -121,7 +128,43 @@ struct WorkspaceDesk {
     /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다
     @Published var sideCommonFirst = false { didSet { if sideCommonFirst != oldValue { side?.set(.commonFirst, sideCommonFirst) } } }
     /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다
-    @Published var showCard = true { didSet { if showCard != oldValue { side?.set(.card, showCard) } } }
+    @Published var showCard = true { didSet { if !refreshingSide && showCard != oldValue { side?.set(.card, showCard) } } }
+    @Published var showPreview = false { didSet { if !refreshingSide && showPreview != oldValue { side?.setPreviewOpen(showPreview) } } }
+    @Published var startRecent = true { didSet { if !refreshingSide && startRecent != oldValue { side?.set(.startRecent, startRecent) } } }
+    @Published var treeFollow = true { didSet { if !refreshingSide && treeFollow != oldValue { side?.set(.treeFollow, treeFollow) } } }
+    @Published var newTabPlace = PaneTab.startPath { didSet { if !refreshingSide && newTabPlace != oldValue { side?.setNewTabPlace(newTabPlace) } } }
+    @Published private(set) var placeKeys: [String] = []
+    private var refreshingSide = false
+
+    /// 늘 보일 곳은 세션에 적힌 순서 그대로 둔다. 알려진 폴더 이름만 대소문자를 가리지 않는다
+    static let userPlaces: [(key: String, name: String)] = [
+        ("desktop", "데스크탑"), ("downloads", "다운로드"), ("documents", "문서"),
+        ("pictures", "그림"), ("music", "음악"), ("videos", "동영상"),
+    ]
+
+    static func placeID(_ key: String) -> String {
+        userPlaces.first { $0.key == key.lowercased() }?.key ?? key
+    }
+
+    func hasPlace(_ key: String) -> Bool {
+        let id = Self.placeID(key)
+        return placeKeys.contains { Self.placeID($0) == id }
+    }
+
+    /// 세션의 places=는 쉼표로 나눈 한 줄이다. 다시 읽을 때 다른 경로가 될 값은 더할 수 없다
+    static func canAddPlace(_ key: String) -> Bool {
+        !key.isEmpty && !key.contains(",") && !key.contains(where: \.isNewline)
+            && key == key.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func setPlace(_ key: String, _ on: Bool) {
+        guard let side, hasPlace(key) != on else { return }
+        let id = Self.placeID(key)
+        if on && !Self.canAddPlace(id) { return }
+        let next = on ? placeKeys + [id] : placeKeys.filter { Self.placeID($0) != id }
+        side.setPlaces(next)
+        placeKeys = side.places()
+    }
 
     /// 테마: 0 맥 설정을 따름, 1 밝게, 2 어둡게
     @Published var theme = 0 { didSet { if theme != oldValue { side?.setLook(.theme, theme) } } }
@@ -132,10 +175,17 @@ struct WorkspaceDesk {
     /// 레일을 둘 변: 0 왼쪽, 1 오른쪽, 2 위, 3 아래 (RailEdge)
     @Published var rail = 0 { didSet { if rail != oldValue { side?.setLook(.rail, rail) } } }
 
-    /// 창 쪽에서 바뀐 값을 다시 읽는다 (보기 메뉴에서 카드를 켜고 껐을 때)
+    /// 보기 메뉴나 Workspace 전환으로 바뀐 값을 읽는다. 읽은 값을 다시 저장하지 않는다
     func refreshSide() {
         guard let side else { return }
+        refreshingSide = true
+        defer { refreshingSide = false }
         showCard = side.get(.card)
+        showPreview = side.previewOpen()
+        startRecent = side.get(.startRecent)
+        treeFollow = side.get(.treeFollow)
+        newTabPlace = side.newTabPlace()
+        placeKeys = side.places()
     }
 
     /// 작업 공간들 (순서대로)과 지금 공간
@@ -201,7 +251,6 @@ struct WorkspaceDesk {
             sideNewTab = side.get(.newTab)
             sideReuseTab = side.get(.reuseTab)
             sideCommonFirst = side.get(.commonFirst)
-            showCard = side.get(.card)
             theme = side.look(.theme)
             dates = side.look(.dates)
             spaceView = side.look(.spaces)
@@ -214,6 +263,7 @@ struct WorkspaceDesk {
         self.onPlaces = onPlaces
         icloud = places.icloud()
         folders = places.folders()
+        refreshSide()
         refreshSpaces()
     }
 
@@ -254,18 +304,44 @@ private struct SettingsHeightKey: PreferenceKey {
 /// 설정 화면 (SwiftUI: 단순한 화면이라 맥의 설정 꼴을 그대로 쓴다)
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
+    private enum Page: String {
+        case general = "일반", sidebar = "사이드바", workspace = "Workspace", search = "찾기"
+    }
+    @State private var selected: Page = .general
+    @State private var disks: [String] = []
+
+    private var pages: [Page] {
+        var result: [Page] = model.side == nil ? [] : [.general, .sidebar]
+        if model.side != nil || !model.spaces.isEmpty { result.append(.workspace) }
+        return result + [.search]
+    }
+
+    private var page: Page { pages.contains(selected) ? selected : (pages.first ?? .search) }
 
     /// 창이 쓸 수 있는 가장 큰 높이: 화면의 쓸 수 있는 높이에서 제목 줄과 여백을 뺀다 (작은 화면에서 아래쪽이 화면 밖으로 나가지 않게)
     static var heightCap: CGFloat { max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 60) }
 
     /// 내용이 화면에 다 들어가면 내용 높이만큼, 넘치면 화면 높이까지만 쓰고 안에서 스크롤한다
     var body: some View {
-        ScrollView(.vertical) {
-            form.fixedSize(horizontal: false, vertical: true)
-                .background(GeometryReader { g in Color.clear.preference(key: SettingsHeightKey.self, value: g.size.height) })
+        VStack(spacing: 0) {
+            if pages.count > 1 {
+                Picker("설정 구역", selection: Binding(get: { page }, set: { selected = $0 })) {
+                    ForEach(pages, id: \.self) { p in Text(p.rawValue).tag(p) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+            }
+            ScrollView(.vertical) {
+                form.fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { g in Color.clear.preference(key: SettingsHeightKey.self, value: g.size.height) })
+            }
+            .id(page)  // 구역을 바꾸면 맨 위부터 보인다
+            .onPreferenceChange(SettingsHeightKey.self) { h in if h > 0 { contentHeight = h } }
+            .frame(height: min(contentHeight, Self.heightCap - (pages.count > 1 ? 48 : 0)))
         }
-        .onPreferenceChange(SettingsHeightKey.self) { h in if h > 0 { contentHeight = h } }
-        .frame(width: 460, height: min(contentHeight, Self.heightCap))
+        .frame(width: 460)
     }
 
     /// 내용의 높이 (잰 값. 재기 전에는 넉넉히 둔다)
@@ -273,10 +349,26 @@ struct SettingsView: View {
 
     private var form: some View {
         Form {
-            if !model.spaces.isEmpty { spacesSection }
-            if model.side != nil { lookSection }
-            if model.side != nil { sideSection }
-            if model.side != nil { cardSection }
+            switch page {
+            case .general:
+                startSection
+                cardSection
+                lookSection
+            case .sidebar:
+                sideSection
+                placesSection
+            case .workspace:
+                if model.side != nil { workspaceLookSection }
+                if !model.spaces.isEmpty { spacesSection }
+            case .search:
+                searchSections
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var searchSections: some View {
+        Group {
             Section {
                 Toggle("앱을 켤 때 파일 이름 모아 두기", isOn: $model.indexAtStartup)
             } header: {
@@ -332,19 +424,38 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .formStyle(.grouped)
     }
 }
 
 extension SettingsView {
-    /// 미리 보기 카드: 켜고 끄기 (세션 파일의 autopreview)
+    var startSection: some View {
+        Section {
+            Picker("새 탭에서 열 곳", selection: $model.newTabPlace) {
+                Text("시작 화면").tag(PaneTab.startPath)
+                Text("지금 폴더").tag("::same")
+                Text("홈 폴더").tag(NSHomeDirectory())
+                // 다른 폴더나 다른 운영 체제에서 적은 값도 바꾸기 전까지는 그대로 둔다
+                if ![PaneTab.startPath, "::same", NSHomeDirectory()].contains(model.newTabPlace) {
+                    Text(verbatim: model.newTabPlace).tag(model.newTabPlace)
+                }
+            }
+            Toggle("최근 위치 기록하고 보이기", isOn: $model.startRecent)
+        } header: {
+            Text("새 탭")
+        } footer: {
+            Text("끄면 방문 기록을 더 남기지 않고 시작 화면과 명령 메뉴(⌘K)에서 최근 위치를 숨겨요.")
+        }
+    }
+
+    /// 미리 보기 창은 작업 공간별로, 카드는 모든 공간에 적용한다
     var cardSection: some View {
         Section {
+            Toggle("지금 Workspace에 미리 보기 창 열기", isOn: $model.showPreview)
             Toggle("미리 보기 카드 보이기", isOn: $model.showCard)
         } header: {
             Text("미리 보기")
         } footer: {
-            Text("그림·PDF·글 파일 하나를 고르면 옆 칸에 작은 미리 보기가 떠요. 꺼도 Space로 훑어볼 수 있어요.")
+            Text("오른쪽 미리 보기 창(⌥P)이 열려 있으면 카드는 뜨지 않아요. 둘 다 꺼도 Space로 훑어볼 수 있어요.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -363,6 +474,13 @@ extension SettingsView {
                 Text("오늘 오후 2:32").tag(0)
                 Text("2026-11-03 09:12").tag(1)
             }
+        } header: {
+            Text("화면")
+        }
+    }
+
+    var workspaceLookSection: some View {
+        Section {
             // Windows와 같은 차례: 아이콘 나열, 회전판, 목록
             Picker(selection: $model.spaceView) {
                 Text("아이콘 나열").tag(SpaceView.rail.rawValue)
@@ -383,7 +501,7 @@ extension SettingsView {
                 }
             }
         } header: {
-            Text("화면")
+            Text("표시 방식")
         }
     }
 
@@ -392,6 +510,7 @@ extension SettingsView {
         Section {
             Toggle("폴더를 새 탭에서 열기", isOn: $model.sideNewTab)
             Toggle("열려 있는 폴더는 그 탭으로", isOn: $model.sideReuseTab)
+            Toggle("지금 폴더까지 트리 펼치기", isOn: $model.treeFollow)
             Picker("위에 둘 구역", selection: $model.sideCommonFirst) {
                 Text("Pinned 먼저").tag(false)
                 Text("Global 먼저").tag(true)
@@ -399,14 +518,48 @@ extension SettingsView {
         } header: {
             Text("사이드바")
         } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("사이드바의 폴더를 누르면 새 탭으로 열어요. ⌘를 누른 채 누르면 반대로 열어요.")
-                Text("이미 탭에 열린 폴더면 새로 열지 않고 그 탭으로 가요.")
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("⌘를 누른 채 폴더를 누르면 새 탭에서 열기 설정과 반대로 열어요.")
         }
+    }
+
+    /// 연결이 끊긴 디스크도 목록에 남겨, 사용자가 그 줄을 직접 끌 때만 뺀다
+    private var diskKeys: [String] {
+        var keys = disks
+        for key in model.placeKeys where !SettingsModel.userPlaces.contains(where: { $0.key == key.lowercased() }) && !keys.contains(key) {
+            keys.append(key)
+        }
+        return keys
+    }
+
+    private func readDisks() {
+        disks = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes)?.map(\.path) ?? []
+    }
+
+    private func placeToggle(_ key: String, _ title: String) -> some View {
+        let available = SettingsModel.canAddPlace(key) || model.hasPlace(key)
+        return Toggle(isOn: Binding(get: { model.hasPlace(key) }, set: { model.setPlace(key, $0) })) {
+            Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+            if !available { Text("이 경로는 설정 파일에 저장할 수 없어요.") }
+        }
+        .disabled(!available)
+    }
+
+    var placesSection: some View {
+        Section {
+            ForEach(SettingsModel.userPlaces, id: \.key) { place in
+                placeToggle(place.key, place.name)
+            }
+            ForEach(diskKeys, id: \.self) { path in
+                placeToggle(path, path == "/" ? "시동 디스크 (/)" : path)
+            }
+        } header: {
+            Text("늘 보일 곳")
+        } footer: {
+            Text("고른 순서대로 ‘이 Mac’ 아래에 보여요. 디스크는 연결돼 있을 때만 보여요.")
+        }
+        .onAppear { readDisks() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in readDisks() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in readDisks() }
     }
 
     /// 작업 공간: 줄을 끌어 순서를 바꾸고, 색 점을 눌러 색을 고른다
