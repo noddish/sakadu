@@ -72,14 +72,13 @@ impl NameTree {
     /// 그 칸을 돌려준다: 이 칸부터 sync_dir로 채워 훑는다. 이미 있으면 그 칸을 훑는 범위로 바꾼다
     pub fn add_root(&mut self, path: &str) -> u32 {
         let path = hangul::compose(path);
-        let parts: Vec<&str> = components(&path).collect();
         let mut cur = ROOT_RECORD;
-        for (k, part) in parts.iter().enumerate() {
+        for part in components(&path) {
             cur = match self.child_exact(cur, part) {
                 Some(c) => c,
                 None => {
-                    let kind = if k + 1 == parts.len() { Kind::Dir } else { Kind::Closed };
-                    let s = self.insert(cur, part, kind);
+                    // 맨 끝 폴더만 아래에서 연다. 닫힌 폴더도 색인에는 폴더로 들어간다
+                    let s = self.insert(cur, part, Kind::Closed);
                     self.next_sibling[s as usize] = self.first_child[cur as usize];
                     self.first_child[cur as usize] = s;
                     s
@@ -96,6 +95,12 @@ impl NameTree {
     /// 폴더 dir을 다시 읽은 항목으로 맞춘다: 같은 이름·꼴은 그대로 두고(그 아래도 그대로), 없어진 것은 그 아래까지 빼고, 새것은 넣는다.
     /// 새로 들어온 훑을 폴더(Kind::Dir)의 칸을 돌려준다: 그 폴더를 읽어 다시 이것으로 채운다
     pub fn sync_dir(&mut self, dir: u32, items: &[Item]) -> Vec<u32> {
+        self.sync_dir_with_names(dir, items, false).into_iter().map(|(slot, _)| slot).collect()
+    }
+
+    /// 다음에 읽을 폴더의 칸과 디스크에 적힌 원래 이름을 함께 돌려준다. deep이면 기존 폴더도 다시 읽는다.
+    /// 색인에 넣을 때 이미 한글을 합치므로, 실제 이름을 찾으려고 모든 항목을 다시 합쳐 볼 필요가 없다
+    pub(crate) fn sync_dir_with_names<'a>(&mut self, dir: u32, items: &'a [Item], deep: bool) -> Vec<(u32, &'a str)> {
         let mut old: HashMap<String, u32> = HashMap::new();
         for c in self.children(dir) {
             if let Some(name) = self.vol.name(c) {
@@ -103,38 +108,34 @@ impl NameTree {
             }
         }
         let mut chain = Vec::with_capacity(items.len());
-        let mut fresh = Vec::new();
+        let mut dirs = Vec::new();
         for it in items {
             let name = hangul::compose(&it.name);
-            if let Some(c) = old.remove(name.as_ref()) {
-                match (self.kind(c), it.kind) {
-                    (was, now) if was == now => {
-                        chain.push(c);
-                        continue;
-                    }
-                    // 훑지 않던 폴더를 이제 훑는다 (그 아래에 다른 훑는 범위가 있으면 그대로 남는다)
-                    (Kind::Closed, Kind::Dir) => {
-                        self.closed[c as usize] = false;
-                        fresh.push(c);
-                        chain.push(c);
-                        continue;
-                    }
-                    // 훑던 폴더를 이제 훑지 않는다
-                    (Kind::Dir, Kind::Closed) => {
-                        self.drop_children(c);
-                        self.closed[c as usize] = true;
-                        chain.push(c);
-                        continue;
-                    }
-                    // 파일과 폴더가 바뀌었다: 새 항목으로 넣는다
-                    _ => self.drop_subtree(c),
+            let previous = old.remove(name.as_ref()).map(|c| (c, self.kind(c)));
+            let slot = match previous {
+                Some((c, was)) if was == it.kind => c,
+                // 훑지 않던 폴더를 이제 훑는다 (그 아래에 다른 훑는 범위가 있으면 그대로 남는다)
+                Some((c, Kind::Closed)) if it.kind == Kind::Dir => {
+                    self.closed[c as usize] = false;
+                    c
                 }
+                Some((c, Kind::Dir)) if it.kind == Kind::Closed => {
+                    self.drop_children(c);
+                    self.closed[c as usize] = true;
+                    c
+                }
+                // 파일과 폴더가 바뀌었거나 처음 보는 이름이다
+                _ => {
+                    if let Some((c, _)) = previous {
+                        self.drop_subtree(c);
+                    }
+                    self.insert(dir, &name, it.kind)
+                }
+            };
+            if it.kind == Kind::Dir && (deep || !matches!(previous, Some((_, Kind::Dir)))) {
+                dirs.push((slot, it.name.as_str()));
             }
-            let s = self.insert(dir, &name, it.kind);
-            if it.kind == Kind::Dir {
-                fresh.push(s);
-            }
-            chain.push(s);
+            chain.push(slot);
         }
         for c in old.into_values() {
             self.drop_subtree(c);
@@ -145,7 +146,7 @@ impl NameTree {
             next = c;
         }
         self.first_child[dir as usize] = next;
-        fresh
+        dirs
     }
 
     /// 변경 알림이 온 경로("/Users/hong/문서")를 어떻게 다룰지. 끝의 '/', 한글의 나뉜 꼴, 대소문자만 다른 경로도 받는다
@@ -169,7 +170,7 @@ impl NameTree {
 
     /// 폴더 dir 바로 아래의 훑는 폴더들 (그 아래까지 다시 훑을 때 차례로 읽는다)
     pub fn child_dirs(&self, dir: u32) -> Vec<u32> {
-        self.children(dir).into_iter().filter(|&c| self.kind(c) == Kind::Dir).collect()
+        self.children(dir).filter(|&c| self.kind(c) == Kind::Dir).collect()
     }
 
     /// 칸의 전체 경로 ("/Users/hong/문서")
@@ -253,18 +254,13 @@ impl NameTree {
         }
     }
 
-    fn children(&self, dir: u32) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut c = self.first_child[dir as usize];
-        while c != NONE {
-            out.push(c);
-            c = self.next_sibling[c as usize];
-        }
-        out
+    fn children(&self, dir: u32) -> impl Iterator<Item = u32> + '_ {
+        let slot = |c| (c != NONE).then_some(c);
+        std::iter::successors(slot(self.first_child[dir as usize]), move |&c| slot(self.next_sibling[c as usize]))
     }
 
     fn child_exact(&self, dir: u32, name: &str) -> Option<u32> {
-        self.children(dir).into_iter().find(|&c| self.vol.name(c) == Some(name))
+        self.children(dir).find(|&c| self.vol.name(c) == Some(name))
     }
 
     /// 이름이 같은 자식. 없으면 대소문자만 다른 자식이 하나뿐일 때 그것 (알림의 경로와 디스크의 대소문자가 다를 때)
@@ -273,7 +269,7 @@ impl NameTree {
             return Some(c);
         }
         let lower = name.to_lowercase();
-        let mut same = self.children(dir).into_iter().filter(|&c| self.vol.name(c).is_some_and(|n| n.to_lowercase() == lower));
+        let mut same = self.children(dir).filter(|&c| self.vol.name(c).is_some_and(|n| n.to_lowercase() == lower));
         match (same.next(), same.next()) {
             (Some(c), None) => Some(c),
             _ => None,
@@ -299,7 +295,8 @@ impl NameTree {
     }
 
     fn drop_children(&mut self, dir: u32) {
-        for c in self.children(dir) {
+        // 지우면서 형제 링크도 끊어진다. 이때만 자식 목록을 미리 모아 둔다
+        for c in self.children(dir).collect::<Vec<_>>() {
             self.drop_subtree(c);
         }
         self.first_child[dir as usize] = NONE;
@@ -437,6 +434,26 @@ mod tests {
         assert_eq!(fresh.len(), 1);
         assert_eq!(t.path(fresh[0]).as_deref(), Some("/Users/hong/사진"));
         assert_eq!(found(&t, "최종").1, 1, "문서 kept its contents");
+    }
+
+    #[test]
+    fn rescan_keeps_disk_spelling_and_skips_unchanged_dirs_unless_deep() {
+        let mut t = NameTree::new();
+        let home = t.add_root("/home");
+        let list = items(&[(WEEKLY_NFD, Kind::Dir), ("notes", Kind::File), ("Library", Kind::Closed)]);
+        let dirs = t.sync_dir_with_names(home, &list, false);
+        assert_eq!(dirs.len(), 1);
+        let slot = dirs[0].0;
+        assert_eq!(dirs[0].1, WEEKLY_NFD);
+        assert_eq!(t.name(slot), Some("주간보고"));
+        assert!(t.sync_dir_with_names(home, &list, false).is_empty());
+        assert_eq!(t.sync_dir_with_names(home, &list, true), dirs);
+        t.sync_dir(slot, &items(&[("nested", Kind::Dir), ("file", Kind::File)]));
+        let closed = items(&[("주간보고", Kind::Closed)]);
+        assert!(t.sync_dir_with_names(home, &closed, true).is_empty());
+        assert_eq!(t.len(), 2);
+        assert_eq!(t.sync_dir_with_names(home, &list, false), dirs);
+        assert!(t.child_dirs(slot).is_empty());
     }
 
     #[test]

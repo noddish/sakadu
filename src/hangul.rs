@@ -57,7 +57,12 @@ fn join(a: char, b: char) -> Option<char> {
 
 /// 맞춰 볼 꼴: 소문자로, 자모로 나뉜 한글은 합친 꼴로 (맥에서 온 이름과 친 글자를 같은 꼴로 맞춘다)
 pub fn fold(s: &str) -> String {
-    compose(&s.to_lowercase()).into_owned()
+    let lower = s.to_lowercase();
+    // 합칠 자모가 없으면 소문자로 바꿔 둔 문자열을 그대로 쓴다
+    match compose(&lower) {
+        Cow::Borrowed(_) => lower,
+        Cow::Owned(joined) => joined,
+    }
 }
 
 /// 완성된 한글 음절(U+AC00~U+D7A3)의 첫소리 번호 (ㄱ 0 … ㅎ 18)
@@ -106,6 +111,13 @@ mod tests {
             assert!(matches!(compose(s), Cow::Borrowed(_)), "{s} should not be copied");
             assert_eq!(compose(s), s);
         }
+    }
+
+    #[test]
+    fn fold_lowercases_and_joins_both_forms() {
+        let name = "한글 İSTANBUL.TXT";
+        assert_eq!(fold(name), name.to_lowercase());
+        assert_eq!(fold(&decompose(name)), fold(name));
     }
 
     #[test]
