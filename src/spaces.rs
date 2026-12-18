@@ -483,11 +483,16 @@ impl Spaces {
         }
         let from_key = dir_key(from);
         let to_dir = util::normalize(to);
+        self.moved_with(|path| carry(path, &from_key, &to_dir))
+    }
+
+    /// 공유 폴더와 구성 폴더가 이동을 따라간다. 맥은 대소문자를 가리고 실제 경로를 확인한다.
+    pub fn moved_with(&mut self, mut update: impl FnMut(&mut String) -> bool) -> bool {
         let mut changed = false;
         for s in &mut self.list {
-            changed |= carry(&mut s.folder, &from_key, &to_dir);
+            changed |= update(&mut s.folder);
             for m in &mut s.members {
-                changed |= carry(m, &from_key, &to_dir);
+                changed |= update(m);
             }
             // 옮긴 결과 같은 폴더가 둘이 되면 하나만 남긴다
             let mut seen: Vec<String> = Vec::new();

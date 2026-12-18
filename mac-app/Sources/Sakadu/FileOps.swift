@@ -79,6 +79,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
             out.select = (0..<sakadu_outcome_select_count(o)).compactMap { sakadu_outcome_select(o, $0).map { String(cString: $0) } }
             out.rename = sakadu_outcome_rename(o).map { String(cString: $0) }
             out.failed = sakadu_outcome_failed(o)
+            let linksChanged = sakadu_outcome_links_changed(o)
             let can = sakadu_desk_can_undo(raw)
             if offersUndo, rev != before, can { out.undoRev = rev }
             let namePtr = sakadu_desk_undo_name(raw)
@@ -95,6 +96,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
                     self.rev = rev
                     self.undoName = name
                     self.redoName = redo
+                    if linksChanged { NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil) }
                     done(out)
                     if self.busy == 0 {
                         let waiting = self.idleWaiters
@@ -915,8 +917,9 @@ extension PaneViewController {
         func volume(_ p: String) -> NSObject? {
             (try? URL(fileURLWithPath: p).resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
         }
+        if copyOnly { return (paths, false) }
         let sameDisk = volume(paths[0]).map { $0.isEqual(volume(dest)) } ?? false
-        let move = !copyOnly && sameDisk
+        let move = sameDisk
         if move {
             // 이미 그 폴더에 있는 것은 옮길 것이 없다
             let rest = paths.filter { ($0 as NSString).deletingLastPathComponent != dest }
@@ -1027,6 +1030,7 @@ extension PaneViewController {
             // 맨 위에 고정: 이 폴더의 목록에서 (폴더에 붙는다). 아래의 고정하기는 사이드바의 고정한 곳이다
             if topState != nil { add(topTitle, #selector(menuTop(_:))) }
             addPin()
+            addLinkMenu(to: menu)
             menu.addItem(.separator())
             add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
         } else {
