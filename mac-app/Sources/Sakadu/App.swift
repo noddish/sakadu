@@ -472,7 +472,9 @@ enum SelfTest {
                       && Fmt.displayPath("/Applications") == Fmt.displayName("/") + " › " + Fmt.displayName("/Applications"))
             let gaps = w.sidebar.debugRowGaps
             check("사이드바: 구역 사이에 시안에 없는 틈이 없음", gaps.contains { $0.header } && gaps.allSatisfy { $0.gap == 0 })
-            check("사이드바: Workspace 메뉴가 신호등 바로 아래", abs(w.sidebar.debugSwitcherTop - 48) < 1)
+            w.window?.contentView?.layoutSubtreeIfNeeded()
+            let top = w.sidebar.debugSwitcherTop
+            check("사이드바: Workspace 메뉴가 신호등 바로 아래 (창 위에서 \(top)pt)", abs(top - 48) < 1)
 
             p.go("/Applications")
             await wait()
@@ -1841,7 +1843,11 @@ extension SelfTest {
         check("회전판: ‹ 두 번이면 이전 공간 (처음에서 끝으로 돈다)", w.currentWorkspaceIndex == (start - 1 + w.store.count) % w.store.count)
         wheel.debugNoMotion = false
         wheel.debugPress(.next)
-        check("회전판: 미끄러지는 중", wheel.debugSliding && wheel.shift != 0)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            check("회전판: 동작 줄이기에서는 바로 멈춤", !wheel.debugSliding && wheel.shift == 0)
+        } else {
+            check("회전판: 미끄러지는 중", wheel.debugSliding && wheel.shift != 0)
+        }
         await wait(0.4)
         check("회전판: 220ms 뒤에 멈춤", !wheel.debugSliding && wheel.shift == 0 && w.currentWorkspaceIndex == start)
 
@@ -2021,11 +2027,12 @@ extension SelfTest {
     static func sidebarWidthChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let config = SelfTest.configFolder
         func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
-        check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음 (\(w.debugSidebarWidth)pt)", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
         // 끈 것처럼: 나눔 줄을 옮긴다
         w.debugDragSidebar(to: 300)
         await wait(0.1)
-        check("사이드바 너비: 끌어 바꾸면 기억하고 저장을 기다림", w.sideWidth == 300 && w.store.sideWidth == 300 && w.debugSavePending)
+        check("사이드바 너비: 끌어 바꾸면 기억하고 저장을 기다림 (\(w.debugSidebarWidth)pt, 저장 값 \(w.sideWidth))", w.sideWidth == 300 && w.store.sideWidth == 300 && w.debugSavePending)
         w.saveNow()
         check("사이드바 너비: 세션 파일에 Windows와 같은 자리로 적힘", sessionText().contains("\nsidew=300\n"))
         let again = MainWindowController(persists: false)
@@ -3577,7 +3584,7 @@ extension SelfTest {
         check("맨 위에 고정: 우클릭 메뉴와 파일 메뉴에 있음", rowMenu.contains("맨 위에 고정") && fileItem.map { w.validateMenuItem($0) && $0.title == "맨 위에 고정" } == true)
         check("맨 위에 고정: 메뉴 막대에 ⌃⌘P", fileItem?.keyEquivalent == "p" && fileItem?.keyEquivalentModifierMask == [.control, .command])
         // 메뉴 막대 전체에서 같은 키·같은 보조 키를 가진 항목이 둘이면 한쪽은 눌리지 않는다
-        var keys: [String: String] = [:], clash: [String] = []
+        var keys: [String: NSMenuItem] = [:], clash: [String] = []
         func walk(_ m: NSMenu) {
             for item in m.items {
                 if let sub = item.submenu { walk(sub) }
@@ -3586,7 +3593,11 @@ extension SelfTest {
                 let upper = item.keyEquivalent != item.keyEquivalent.lowercased()
                 let mods = item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]).union(upper ? .shift : [])
                 let k = item.keyEquivalent.lowercased() + "|\(mods.rawValue)"
-                if let other = keys[k] { clash.append("\(other) · \(item.title)") } else { keys[k] = item.title }
+                if let other = keys[k] {
+                    // AppKit이 같은 시스템 명령(받아쓰기 등)을 여러 메뉴에 넣기도 한다.
+                    if other.action == item.action && other.target === item.target && other.tag == item.tag && other.title == item.title { continue }
+                    clash.append("\(other.title) · \(item.title) (\(String(describing: other.action)), \(String(describing: item.action)))")
+                } else { keys[k] = item }
             }
         }
         if let bar = NSApp.mainMenu { walk(bar) }
