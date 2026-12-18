@@ -110,6 +110,8 @@ pub struct Screen {
     pub split: Option<(f32, f32)>,
     /// 칸마다의 열 너비 (세션의 cols와 같은 차례: 날짜, 유형, 크기). 그 칸의 것이 없거나 None이면 있던 값을 그대로 둔다
     pub cols: Vec<Option<[f32; 3]>>,
+    /// 미리 보기 창 (Alt+P·⌥P): 열려 있는지와 고정한 파일 (세션의 preview·pin과 같다). None이면 있던 값을 그대로 둔다
+    pub preview: Option<(bool, Option<String>)>,
     pub panes: Vec<PaneState>,
 }
 
@@ -202,6 +204,15 @@ impl Workspaces {
             s.split = (x.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1), y.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1));
         }
         s.panes = panes;
+        if let Some((on, pin)) = &screen.preview {
+            // 고정은 열려 있을 때만 (Windows와 같다). 다른 파일이면 파일 번호(Windows의 것)는 버린다
+            let pin = pin.clone().filter(|p| *on && !p.is_empty());
+            if pin != s.pin {
+                s.pin_id = None;
+            }
+            s.preview = *on;
+            s.pin = pin;
+        }
     }
 
     /// 공간 i의 색을 고른다 (COLORS 가운데 하나, 빈 글자면 설정의 강조 색을 따른다). 바꿨으면 true
@@ -519,7 +530,7 @@ mod tests {
     #[test]
     fn the_current_space_follows_the_screen() {
         let mut w = Workspaces::default();
-        let screen = Screen { layout: 2, active: 1, show_hidden: true, split: None, cols: Vec::new(), panes: vec![pane(&["/a", "/b"], 1, (1, true), 5), pane(&["/c"], 0, (0, false), 4)] };
+        let screen = Screen { layout: 2, active: 1, show_hidden: true, split: None, cols: Vec::new(), preview: None, panes: vec![pane(&["/a", "/b"], 1, (1, true), 5), pane(&["/c"], 0, (0, false), 4)] };
         w.follow(&screen);
         assert_eq!((w.list.len(), w.current_name()), (1, Some("기본")));
         let s = &w.list[0].state;
@@ -531,29 +542,51 @@ mod tests {
         w.list[0].state.split = (0.3, 0.6);
         w.list[0].pin("/x/자료", true);
         let home = w.list[1].clone();
-        w.follow(&Screen { layout: 9, active: 7, show_hidden: false, split: None, cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        w.follow(&Screen { layout: 9, active: 7, show_hidden: false, split: None, cols: Vec::new(), preview: None, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
         let s = &w.list[0].state;
         assert_eq!((s.layout, s.active), (4, 0), "범위를 벗어난 값은 맞춘다");
         assert_eq!((s.panes[0].tabs.as_slice(), s.panes[0].cols, s.panes[0].sort_key, s.panes[0].view), (["/z".to_string()].as_slice(), [111.0, 122.0, 133.0], 3, 1));
         assert_eq!((s.split, s.preview, s.pin.as_deref(), w.list[0].pins.len()), ((0.3, 0.6), true, Some("/x/p.pdf"), 1));
         assert_eq!(w.list[1], home);
         // 나눔 자리를 넘기면 그것을 적는다 (끝에 너무 붙은 값은 묶는다)
-        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((0.02, 0.7)), cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((0.02, 0.7)), cols: Vec::new(), preview: None, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
         assert_eq!(w.list[0].state.split, (0.15, 0.7));
-        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((f32::NAN, 0.5)), cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: Some((f32::NAN, 0.5)), cols: Vec::new(), preview: None, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
         assert_eq!(w.list[0].state.split, (0.15, 0.7), "숫자가 아닌 값은 받지 않는다");
         // 열 너비를 넘기면 그 칸의 것을 적는다 (벗어난 값은 묶고, 넘기지 않은 칸과 숫자가 아닌 값은 있던 그대로)
         let two = vec![pane(&["/z"], 0, (3, false), 1), pane(&["/y"], 0, (0, false), 0)];
-        w.follow(&Screen { layout: 1, active: 0, show_hidden: false, split: None, cols: vec![None, Some([100.0, 5.0, 9000.0])], panes: two.clone() });
+        w.follow(&Screen { layout: 1, active: 0, show_hidden: false, split: None, cols: vec![None, Some([100.0, 5.0, 9000.0])], preview: None, panes: two.clone() });
         assert_eq!((w.list[0].state.panes[0].cols, w.list[0].state.panes[1].cols), ([111.0, 122.0, 133.0], [100.0, COL_RANGE.0, COL_RANGE.1]));
-        w.follow(&Screen { layout: 1, active: 0, show_hidden: false, split: None, cols: vec![Some([90.0, 91.0, 92.0]), Some([f32::NAN, 50.0, 50.0])], panes: two });
+        w.follow(&Screen { layout: 1, active: 0, show_hidden: false, split: None, cols: vec![Some([90.0, 91.0, 92.0]), Some([f32::NAN, 50.0, 50.0])], preview: None, panes: two });
         assert_eq!((w.list[0].state.panes[0].cols, w.list[0].state.panes[1].cols), ([90.0, 91.0, 92.0], [100.0, COL_RANGE.0, COL_RANGE.1]));
         assert_eq!(parse(&serialize(&w)).unwrap(), w, "열 너비도 저장한 것을 읽으면 같다");
-        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: None, cols: Vec::new(), panes: vec![pane(&["/z"], 0, (3, false), 1)] });
+        w.follow(&Screen { layout: 4, active: 0, show_hidden: false, split: None, cols: Vec::new(), preview: None, panes: vec![pane(&["/z"], 0, (3, false), 1)] });
         // 색: 정해 둔 색과 빈 글자(강조 색을 따른다)만 받는다
         assert!(w.set_color(1, "green") && !w.set_color(1, "green") && !w.set_color(1, "red") && !w.set_color(9, "blue"));
         assert_eq!(w.list[1].color, "green");
         assert!(w.set_color(1, "") && w.list[1].color.is_empty());
+    }
+
+    /// 미리 보기 창: 넘기면 열림과 고정한 파일을 적는다 (닫혀 있으면 고정도 없다. 다른 파일이면 Windows의 파일 번호를 버린다)
+    #[test]
+    fn the_preview_pane_follows_the_screen_when_given() {
+        let mut w = Workspaces { list: vec![Workspace::new("일".into(), state(1, &["/x"], "main", "", Some("/x/p.pdf")))], current: Some(0) };
+        w.list[0].state.pin_id = Some((7, 9));
+        let at = |preview| Screen { layout: 0, active: 0, show_hidden: false, split: None, cols: Vec::new(), preview, panes: vec![pane(&["/x"], 0, (0, false), 0)] };
+        w.follow(&at(Some((true, Some("/x/p.pdf".into())))));
+        let s = &w.list[0].state;
+        assert_eq!((s.preview, s.pin.as_deref(), s.pin_id), (true, Some("/x/p.pdf"), Some((7, 9))), "같은 파일이면 번호를 둔다");
+        w.follow(&at(Some((true, Some("/x/q.png".into())))));
+        let s = &w.list[0].state;
+        assert_eq!((s.preview, s.pin.as_deref(), s.pin_id), (true, Some("/x/q.png"), None));
+        w.follow(&at(Some((false, Some("/x/q.png".into())))));
+        let s = &w.list[0].state;
+        assert_eq!((s.preview, s.pin.as_deref()), (false, None), "닫혀 있으면 고정도 없다");
+        w.follow(&at(Some((true, Some(String::new())))));
+        assert_eq!((w.list[0].state.preview, w.list[0].state.pin.as_deref()), (true, None));
+        w.follow(&at(None));
+        assert_eq!((w.list[0].state.preview, w.list[0].state.pin.as_deref()), (true, None), "넘기지 않으면 그대로");
+        assert_eq!(parse(&serialize(&w)).unwrap(), w);
     }
 
     /// 고정 켜고 끄기: 하나라도 고정하지 않은 것이 있으면 고정하고(이미 있는 것은 그대로), 모두 고정돼 있으면 푼다

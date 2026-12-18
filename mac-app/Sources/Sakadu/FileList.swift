@@ -9,6 +9,8 @@ final class FileTableView: NSTableView {
     var onFocus: (() -> Void)?
     var onOpen: (() -> Void)?
     var onRename: (() -> Void)?
+    /// 글자 키: 받아 썼으면 true (목록에서 글자를 치면 바로 거르기)
+    var onType: ((NSEvent) -> Bool)?
     /// ⌘Return: 고른 폴더를 새 탭에서 연다
     var onOpenTabs: (() -> Void)?
     /// 가운데 단추로 누른 줄 (그 폴더를 새 탭에서 연다)
@@ -119,6 +121,7 @@ final class FileTableView: NSTableView {
             onRename?()
             return
         }
+        if onType?(event) == true { return }
         super.keyDown(with: event)
     }
 

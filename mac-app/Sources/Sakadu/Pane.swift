@@ -78,7 +78,12 @@ final class PaneTab {
         self.path = path
     }
 
-    var title: String { Fmt.displayName(path) }
+    /// 새 탭 시작 화면의 경로 (세션 파일에 Windows와 같은 말로 적힌다)
+    static let startPath = "::start"
+    /// 시작 화면을 보이는 탭인가 (폴더가 아니다: 읽지 않고, 파일 작업을 하지 않는다)
+    var isStart: Bool { path == Self.startPath }
+
+    var title: String { isStart ? "새 탭" : Fmt.displayName(path) }
 }
 
 @MainActor protocol PaneDelegate: AnyObject {
@@ -151,6 +156,8 @@ final class PaneViewController: NSViewController {
         tableScroll.backgroundColor = fill
         grid.backgroundColors = [fill]
         gridScroll.backgroundColor = fill
+        startView.fill = fill
+        startScroll.backgroundColor = fill
     }
 
     /// 확인용: 그 줄 선택 바탕의 둥근 끝 (위, 아래)
@@ -188,6 +195,15 @@ final class PaneViewController: NSViewController {
     let grid = IconGrid()
     private let gridScroll = NSScrollView()
     private let message = NSTextField(labelWithString: "")
+    /// 새 탭 시작 화면 (탭이 시작 화면일 때 목록 대신)
+    let startView = StartScreenView()
+    private let startScroll = NSScrollView()
+    /// 시작 화면에 보일 것 (메인 창이 모은다)
+    var startData: () -> StartData = { StartData() }
+    /// ⌘T·+로 여는 새 탭의 자리 (세션의 newtab2): 시작 화면, nil이면 지금 탭과 같은 폴더, 또는 그 폴더
+    var newTabPlace: () -> String? = { PaneTab.startPath }
+    /// 시작 화면의 최근 위치에서 뺐다 (메인 창이 기록에서 빼고 모든 시작 화면을 고친다)
+    var onForgetRecent: ((String) -> Void)?
     private let pathBar = PathBar()
     private let foot = FootBar()
     private var columns: [NSUserInterfaceItemIdentifier: NSTableColumn] = [:]
@@ -223,7 +239,7 @@ final class PaneViewController: NSViewController {
         strip.translatesAutoresizingMaskIntoConstraints = false
         strip.onSelect = { [weak self] in self?.selectTab($0) }
         strip.onClose = { [weak self] in self?.closeTab($0) }
-        strip.onAdd = { [weak self] in self?.newTab() }
+        strip.onAdd = { [weak self] in self?.addTab() }
         strip.onWheel = { [weak self] in self?.cycleTab($0) }
         strip.menuFor = { [weak self] in self?.tabMenu($0) }
         strip.onDrag = { [weak self] phase, at in self.map { $0.delegate?.paneTabDrag($0, phase, at: at) } }
@@ -232,6 +248,7 @@ final class PaneViewController: NSViewController {
 
         setUpTable()
         setUpGrid()
+        setUpStart()
 
         message.translatesAutoresizingMaskIntoConstraints = false
         message.alignment = .center
@@ -265,7 +282,7 @@ final class PaneViewController: NSViewController {
 
         toast.translatesAutoresizingMaskIntoConstraints = false
         // 위에서부터 칩 줄, 경로 줄, (열 머리와) 목록, 목록 아래 8, 아래쪽 줄 (Windows의 칸 안 짜임 ui::geom_with)
-        for v in [strip, pathBar, tableScroll, gridScroll, message, foot, toast] as [NSView] { root.addSubview(v) }
+        for v in [strip, pathBar, tableScroll, gridScroll, startScroll, message, foot, toast] as [NSView] { root.addSubview(v) }
         NSLayoutConstraint.activate([
             strip.topAnchor.constraint(equalTo: root.topAnchor),
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -286,7 +303,7 @@ final class PaneViewController: NSViewController {
             toast.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -Tok.spS),
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: Tok.spM),
         ])
-        for s in [tableScroll, gridScroll] {
+        for s in [tableScroll, gridScroll, startScroll] {
             s.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 s.topAnchor.constraint(equalTo: pathBar.bottomAnchor),
@@ -309,6 +326,8 @@ final class PaneViewController: NSViewController {
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
         table.allowsColumnReordering = false
+        // 글자를 치면 이름으로 건너뛰지 않고 거른다 (Windows와 같다. onType)
+        table.allowsTypeSelect = false
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.headerView = FileHeaderView(frame: NSRect(x: 0, y: 0, width: 200, height: Tok.headerH))
         table.focusRingType = .none
@@ -325,6 +344,7 @@ final class PaneViewController: NSViewController {
         table.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
         table.onMiddle = { [weak self] in self?.openInTab(row: $0) }
         table.onRename = { [weak self] in self?.renameSelection() }
+        table.onType = { [weak self] in self?.typeToFilter($0) ?? false }
         table.setAccessibilityLabel("파일 목록")
         // 끌어 놓기: 칸끼리, Finder와 주고받는다
         table.registerForDraggedTypes([.fileURL])
@@ -485,6 +505,7 @@ final class PaneViewController: NSViewController {
         grid.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
         grid.onMiddle = { [weak self] in self?.openInTab(row: $0) }
         grid.onRename = { [weak self] in self?.renameSelection() }
+        grid.onType = { [weak self] in self?.typeToFilter($0) ?? false }
         gridScroll.documentView = grid
         gridScroll.hasVerticalScroller = true
         gridScroll.autohidesScrollers = true
@@ -492,6 +513,40 @@ final class PaneViewController: NSViewController {
         gridScroll.backgroundColor = Pal.pane
         gridScroll.borderType = .noBorder
         gridScroll.isHidden = true
+    }
+
+    /// 시작 화면: 스크롤 뷰 안에 둔다 (넘치면 스크롤). 여는 일은 이 칸이 한다
+    private func setUpStart() {
+        startScroll.documentView = startView
+        startScroll.hasVerticalScroller = true
+        startScroll.autohidesScrollers = true
+        startScroll.drawsBackground = true
+        startScroll.backgroundColor = Pal.pane
+        startScroll.borderType = .noBorder
+        startScroll.isHidden = true
+        startView.onOpen = { [weak self] path, newTab in self?.openFromStart(path, newTab: newTab) }
+        startView.onForget = { [weak self] in self?.onForgetRecent?($0) }
+        startView.onActivate = { [weak self] in self?.becameActive() }
+        startView.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
+        startView.onType = { [weak self] in self?.typeToFilter($0) ?? false }
+    }
+
+    /// 시작 화면에서 고른 곳을 연다: 이 탭에서(시작 화면을 그 폴더로 채운다), 또는 새 탭에서. 없어진 곳이면 알리고 최근 위치에서 뺀다
+    func openFromStart(_ path: String, newTab: Bool) {
+        var dir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &dir), dir.boolValue else {
+            toast.show("‘\(Fmt.displayName(path))’ 폴더를 찾을 수 없어요")
+            onForgetRecent?(path)
+            return
+        }
+        if newTab { self.newTab(path: path) } else { go(path); focus() }
+    }
+
+    /// 시작 화면에 보일 것이 바뀌었다 (고정·Global·최근 위치·디스크): 지금 탭이 시작 화면이면 다시 그린다
+    func refreshStart() {
+        guard tab.isStart else { return }
+        startView.data = startData()
+        updateStatus()
     }
 
     override func viewDidLayout() {
@@ -565,6 +620,9 @@ final class PaneViewController: NSViewController {
         selectTab((current + step + tabs.count) % tabs.count)
         focus()
     }
+
+    /// ⌘T·탭 줄의 +: 설정의 새 탭 자리로 (기본은 시작 화면. Windows와 같다)
+    func addTab() { newTab(path: newTabPlace()) }
 
     func newTab(path: String? = nil) {
         rememberSelection()
@@ -694,10 +752,14 @@ final class PaneViewController: NSViewController {
             add("다른 탭 모두 닫기", #selector(tabMenuCloseOthers(_:)))
         }
         if t + 1 < n { add("오른쪽 탭 닫기", #selector(tabMenuCloseRight(_:))) }
+        // 모두 닫으면 칸을 비울 수 없으니 시작 화면 탭 하나를 남긴다 (Windows와 같다)
+        if !(n == 1 && target.isStart) { add("모두 닫기", #selector(tabMenuCloseAll(_:))) }
         if canReopenTab {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             add("닫은 탭 다시 열기", #selector(tabMenuReopen(_:)), key: "t", mods: [.command, .shift])
         }
+        // 시작 화면 탭에는 경로가 없다
+        guard !target.isStart else { return menu.items.isEmpty ? nil : menu }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         add("경로 복사", #selector(tabMenuCopyPath(_:)))
         // 책갈피 단추 대신 (Windows #181). 압축 파일 안은 고정하지 않는다
@@ -724,6 +786,17 @@ final class PaneViewController: NSViewController {
     @objc private func tabMenuClose(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTab(t) } }
     @objc private func tabMenuCloseOthers(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: false) } }
     @objc private func tabMenuCloseRight(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: true) } }
+    @objc private func tabMenuCloseAll(_ sender: NSMenuItem) { closeAllTabs() }
+
+    /// 탭 메뉴의 모두 닫기: 시작 화면 탭 하나를 남기고 모두 닫는다 (Windows close_tabs의 All. 닫은 탭은 하나씩 ⇧⌘T로)
+    func closeAllTabs() {
+        guard !(tabs.count == 1 && tab.isStart) else { return }
+        let fresh = PaneTab(path: PaneTab.startPath)
+        fresh.sort = tab.sort
+        fresh.stop = tab.stop
+        tabs.append(fresh)
+        closeTabs(keeping: tabs.count - 1, rightOnly: false)
+    }
     @objc private func tabMenuReopen(_ sender: NSMenuItem) { reopenClosedTab() }
     @objc private func tabMenuCopyPath(_ sender: NSMenuItem) { if let t = menuTab(sender) { copyFolderPath(of: tabs[t]) } }
     @objc private func tabMenuPin(_ sender: NSMenuItem) {
@@ -754,7 +827,7 @@ final class PaneViewController: NSViewController {
 
     var canGoBack: Bool { !tab.back.isEmpty }
     var canGoForward: Bool { !tab.forward.isEmpty }
-    var canGoUp: Bool { tab.path != "/" }
+    var canGoUp: Bool { tab.path != "/" && !tab.isStart }
 
     func go(_ path: String, select: String? = nil) {
         let t = tab
@@ -855,6 +928,17 @@ final class PaneViewController: NSViewController {
 
     func loadCurrent() {
         let t = tab
+        if t.isStart {
+            // 시작 화면은 읽을 것이 없다: 보일 것(디스크 남은 자리 포함)을 새로 모아 그린다
+            t.gen += 1
+            t.loading = false
+            t.listing = nil
+            t.error = nil
+            refreshChrome()
+            delegate?.paneWillLoad(self)
+            showBody()
+            return
+        }
         t.gen += 1
         let gen = t.gen
         t.loading = true
@@ -900,6 +984,18 @@ final class PaneViewController: NSViewController {
 
     private func showBody() {
         let t = tab
+        startScroll.isHidden = !t.isStart
+        if t.isStart {
+            tableScroll.isHidden = true
+            gridScroll.isHidden = true
+            pinBand.isHidden = true
+            message.isHidden = true
+            startView.filter = t.filter
+            startView.data = startData()
+            updateStatus()
+            delegate?.paneDidSelect(self)
+            return
+        }
         let icons = t.stop.isIcons
         tableScroll.isHidden = icons
         gridScroll.isHidden = !icons
@@ -945,11 +1041,13 @@ final class PaneViewController: NSViewController {
     private func refreshChrome() {
         strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
         strip.current = current
-        pathBar.crumbs = Self.crumbs(for: tab.path)
+        pathBar.crumbs = tab.isStart ? [] : Self.crumbs(for: tab.path)
         pathBar.backButton.isEnabled = canGoBack
         pathBar.forwardButton.isEnabled = canGoForward
         pathBar.upButton.isEnabled = canGoUp
         foot.setView(tab.stop)
+        // 시작 화면에는 보기 방식이 없다 (Windows와 같다)
+        foot.viewButton.isHidden = tab.isStart
         syncAddressField()
         syncFilterField()
         updateStatus()
@@ -965,6 +1063,11 @@ final class PaneViewController: NSViewController {
     }
 
     private func updateStatus() {
+        if tab.isStart {
+            foot.status = ""
+            strip.filterCount = "\(startView.items.count)개"
+            return
+        }
         guard let l = tab.listing else { foot.status = tab.loading ? "읽는 중…" : ""; strip.filterCount = ""; return }
         // 탭을 바꾸거나 닫은 직후에는 표가 아직 앞 탭의 선택을 지닌다: 이 목록에 없는 줄은 뺀다 (선택 항목 읽기와 같게)
         let rows = selectedRows.filter { $0 < l.count }
@@ -988,7 +1091,8 @@ final class PaneViewController: NSViewController {
         endRename()
         addressTab = tab
         addressPath = tab.path
-        pathBar.addressField.stringValue = tab.path
+        // 시작 화면에는 경로가 없다: 빈 칸으로 연다
+        pathBar.addressField.stringValue = tab.isStart ? "" : tab.path
         pathBar.addressing = true
         view.window?.makeFirstResponder(pathBar.addressField)
         pathBar.addressField.currentEditor()?.selectAll(nil)
@@ -1017,7 +1121,7 @@ final class PaneViewController: NSViewController {
             return
         }
         var path = (text as NSString).expandingTildeInPath
-        if !path.hasPrefix("/") { path = (tab.path as NSString).appendingPathComponent(path) }
+        if !path.hasPrefix("/") { path = ((tab.isStart ? NSHomeDirectory() : tab.path) as NSString).appendingPathComponent(path) }
         // . 과 .. 만 정리한다 (standardizingPath는 /private도 떼어 /private/var/… 가 다른 경로로 보인다)
         path = URL(fileURLWithPath: path).standardized.path
         var dir: ObjCBool = false
@@ -1097,15 +1201,61 @@ final class PaneViewController: NSViewController {
     /// ⇧⌘F·돋보기: 칩 줄 오른쪽에 거르기 칩을 열고 키보드를 준다. 친 글자가 이름에 든 것만 남는다 (하위 폴더는 보지 않는다: 그것은 ⌥⌘F 찾기)
     func beginFilter() {
         guard tab.error == nil else { NSSound.beep(); return }
+        typedOpen = false
         endRename()
         strip.filtering = true
         view.window?.makeFirstResponder(strip.filterField)
+    }
+
+    /// 목록에서 글자를 쳐서 연 거르기 칩인가: 글자를 다 지우면 칩을 닫고 목록으로 돌아간다 (Windows와 같다. ⇧⌘F·돋보기로 연 칩은 남는다)
+    private var typedOpen = false
+
+    /// 목록에서 글자를 치면 바로 거르기 (Windows와 같다): 거르기 칩을 열고 그 키를 입력 칸에 그대로 넘긴다.
+    /// 글자로 바꾸는 일은 입력 칸이 한다 (한글 조합이 그 칸에서 이어지게)
+    func typeToFilter(_ event: NSEvent) -> Bool {
+        guard Self.typesText(event), tab.error == nil else { return false }
+        let opening = !strip.filtering
+        beginFilter()
+        if opening { typedOpen = true }
+        guard let editor = strip.filterField.currentEditor() as? NSTextView else { return false }
+        // 걸러 둔 글자가 있으면 그 뒤에 잇는다 (칸을 받으면 글자가 모두 골라져 덮어쓰이므로)
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.keyDown(with: event)
+        return true
+    }
+
+    /// 입력 칸에서 누른 ↑·↓를 목록에 보낸다: 목록이 제 방식대로 고른 것을 옮기고 보이게 한다 (⇧는 넓혀 고르기)
+    private func moveInList(_ selector: Selector) {
+        let up = selector == #selector(NSResponder.moveUp(_:)) || selector == #selector(NSResponder.moveUpAndModifySelection(_:))
+        let shift = selector == #selector(NSResponder.moveUpAndModifySelection(_:)) || selector == #selector(NSResponder.moveDownAndModifySelection(_:))
+        let chars = String(utf16CodeUnits: [unichar(up ? NSUpArrowFunctionKey : NSDownArrowFunctionKey)], count: 1)
+        let flags: NSEvent.ModifierFlags = shift ? [.shift, .numericPad, .function] : [.numericPad, .function]
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: chars,
+                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: up ? 126 : 125) else { return }
+        if tab.isStart { startView.move(up ? 2 : 3); return }
+        (tab.stop.isIcons ? grid as NSView : table).keyDown(with: event)
+    }
+
+    /// 거르기를 여는 글자 키인가: ⌘·⌃·⌥ 없이 글자를 내는 키 (방향·기능 키, 빈칸, 제어 문자는 아니다. 빈칸은 훑어보기)
+    static func typesText(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .capsLock, .numericPad, .function])
+        guard mods.isEmpty, event.specialKey == nil, let text = event.characters, !text.isEmpty else { return false }
+        return text.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
     /// 거를 글자를 바꾼다. 글자를 치는 동안에는 맞는 첫 항목을 골라 Return으로 바로 열 수 있게 한다 (Windows와 같다)
     func setFilter(_ text: String) {
         let t = tab
         guard t.filter != text else { return }
+        // 시작 화면: 이름에 그 글자가 든 곳만 남기고 맞는 첫 것에 둔다 (Windows와 같다)
+        if t.isStart {
+            t.filter = text
+            startView.filter = text
+            startView.filtered()
+            updateStatus()
+            return
+        }
         // 읽는 중이면 글자만 적어 둔다: 읽은 뒤에 거른다
         guard let l = t.listing, !t.loading else { t.filter = text; return }
         rememberSelection()
@@ -1120,6 +1270,7 @@ final class PaneViewController: NSViewController {
     func clearFilter() -> Bool {
         guard strip.filtering || !tab.filter.isEmpty else { return false }
         let typing = strip.filterField.currentEditor() != nil
+        typedOpen = false
         setFilter("")
         strip.filterField.stringValue = ""
         strip.filtering = false
@@ -1165,6 +1316,19 @@ final class PaneViewController: NSViewController {
     func debugFilterKey(_ command: Selector) -> Bool {
         control(strip.filterField, textView: NSTextView(), doCommandBy: command)
     }
+    /// 확인용: 지금 보기의 목록(목록·아이콘)에 글자 키를 누른 것처럼. keyCode는 그 글자의 자판 자리 (입력기가 자리로 읽는다)
+    func debugListKey(_ chars: String, keyCode: UInt16) {
+        guard let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: view.window?.windowNumber ?? 0, context: nil, characters: chars,
+                                       charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode) else { return }
+        debugListView.keyDown(with: e)
+    }
+    var debugListView: NSView { tab.stop.isIcons ? grid : table }
+    /// 확인용: 거르기 입력 칸에 글자를 넣은 것처럼 / 뒤로 지운 것처럼 (입력 칸이 키보드를 가졌을 때)
+    func debugFilterInsert(_ text: String) {
+        (strip.filterField.currentEditor() as? NSTextView)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+    func debugFilterBackspace() { (strip.filterField.currentEditor() as? NSTextView)?.deleteBackward(nil) }
     var debugStatus: String { foot.status }
 
     static func crumbs(for path: String) -> [PathBar.Crumb] {
@@ -1189,6 +1353,16 @@ final class PaneViewController: NSViewController {
     var selectedItems: [FileItem] {
         guard let l = tab.listing else { return [] }
         return selectedRows.filter { $0 < l.count }.map { l[$0] }
+    }
+
+    /// 미리 보기 창에 보일 항목: 고른 것이 하나면 그것, 여럿이면 마지막으로 고른 줄 (시작 화면·압축 파일 안은 없다: 디스크의 파일이 아니다)
+    var leadItem: FileItem? {
+        guard !tab.isStart, !inArchive, let l = tab.listing else { return nil }
+        let rows = selectedRows.filter { $0 < l.count }
+        guard !rows.isEmpty else { return nil }
+        if rows.count == 1 { return l[rows[0]] }
+        let lead = tab.stop.isIcons ? rows.last! : (rows.contains(table.selectedRow) ? table.selectedRow : rows.last!)
+        return l[lead]
     }
 
     func rememberSelection() {
@@ -1488,7 +1662,7 @@ final class PaneViewController: NSViewController {
     // ── 지금 칸 ──
 
     func focus() {
-        view.window?.makeFirstResponder(tab.stop.isIcons ? grid as NSView : table)
+        view.window?.makeFirstResponder(tab.isStart ? startView : tab.stop.isIcons ? grid as NSView : table)
     }
 
     private func becameActive() {
@@ -1676,10 +1850,6 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
         sort(by: key)
     }
-
-    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        tableColumn?.identifier.rawValue == "name" ? tab.listing?.name(at: row) : nil
-    }
 }
 
 extension PaneViewController: NSPopoverDelegate {
@@ -1822,6 +1992,13 @@ extension PaneViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ note: Notification) {
         guard (note.object as? NSTextField) === strip.filterField else { return }
         setFilter(strip.filterField.stringValue)
+        // 목록에서 쳐서 연 칩은 글자를 다 지우면 닫고 목록으로 (조합 중인 글자가 남아 있으면 그대로)
+        let composing = (strip.filterField.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+        if typedOpen, tab.filter.isEmpty, !composing {
+            typedOpen = false
+            strip.filtering = false
+            focus()
+        }
     }
 
     /// 입력 칸을 떠났다: 거르는 글자가 없으면 칸을 닫고 경로를 다시 보인다
@@ -1851,7 +2028,7 @@ extension PaneViewController: NSTextFieldDelegate {
                 return true
             case #selector(NSResponder.insertTab(_:)):
                 // Tab: 치던 폴더 이름을 채운다 (맞는 것이 없거나 더 채울 것이 없으면 소리만)
-                if let done = AddressComplete.complete(pathBar.addressField.stringValue, base: tab.path) {
+                if let done = AddressComplete.complete(pathBar.addressField.stringValue, base: tab.isStart ? NSHomeDirectory() : tab.path) {
                     pathBar.addressField.stringValue = done
                     pathBar.addressField.currentEditor()?.selectedRange = NSRange(location: (done as NSString).length, length: 0)
                 } else {
@@ -1868,7 +2045,16 @@ extension PaneViewController: NSTextFieldDelegate {
             clearFilter()
             focus()
             return true
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
+        case #selector(NSResponder.insertNewline(_:)):
+            // Return: 고른 것(치는 동안은 맞는 첫 항목)을 연다. 걸러 둔 채다 (Windows와 같다)
+            if tab.isStart { startView.openCursor(newTab: NSApp.currentEvent?.modifierFlags.contains(.command) == true) } else { openSelection() }
+            return true
+        case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
+             #selector(NSResponder.moveUpAndModifySelection(_:)), #selector(NSResponder.moveDownAndModifySelection(_:)):
+            // ↑·↓: 키보드는 입력 칸에 둔 채 목록에서 고른 것을 옮긴다 (Windows와 같다)
+            moveInList(selector)
+            return true
+        case #selector(NSResponder.insertTab(_:)):
             focus()
             return true
         default:

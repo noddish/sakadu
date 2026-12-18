@@ -220,6 +220,8 @@ SakaduScreen *sakadu_screen_new(uint8_t layout, size_t active, bool show_hidden)
 void sakadu_screen_pane(SakaduScreen *s, const char *const *tabs, size_t n, size_t active, uint8_t sort_key, bool sort_desc, uint8_t view);
 // 칸 사이 나눔 자리 (0~1의 비율: x는 세로 줄, y는 가로 줄. 나란히 세 칸이면 y가 둘째 세로 줄). 넣지 않으면 있던 자리를 둔다
 void sakadu_screen_split(SakaduScreen *s, float x, float y);
+/// 미리 보기 창(⌥P)이 열려 있는지와 고정한 파일 (pin은 null이면 고정 없음). 넣지 않으면 그 공간에 있던 값을 둔다
+void sakadu_screen_preview(SakaduScreen *s, bool on, const char *pin);
 // 방금 넣은 칸의 열 너비 (날짜, 종류, 크기). 넣지 않은 칸은 있던 너비를 둔다
 void sakadu_screen_cols(SakaduScreen *s, float date, float kind, float size);
 // 그 칸에 적힌 열 너비를 out의 세 자리에 (날짜, 종류, 크기. 날짜의 0은 '알아서'). 고친 적이 없으면 false
@@ -249,8 +251,11 @@ char *sakadu_workspace_builtin_icon(const SakaduWorkspaces *w, size_t i);       
 char *sakadu_workspace_summary(const SakaduWorkspaces *w, size_t i);              // 한 줄 요약 "두 칸 · 리뉴얼" (Windows 목록 메뉴와 같은 말). sakadu_string_free로 푼다
 bool sakadu_workspaces_set_builtin_icon(SakaduWorkspaces *w, size_t i, const char *id);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
+/// i번 공간의 미리 보기 창: 열려 있는지와 고정한 파일 (없으면 NULL. sakadu_string_free로 푼다)
+char *sakadu_workspace_preview(const SakaduWorkspaces *w, size_t i, bool *on);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
-// 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에.
+// 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에,
+// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기.
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
@@ -271,6 +276,7 @@ bool sakadu_workspaces_set_side_width(SakaduWorkspaces *w, float width);
 bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
 void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);
 SakaduRows *sakadu_workspaces_recent(const SakaduWorkspaces *w);  // 최근 것이 앞. sakadu_rows_free로 푼다
+char *sakadu_workspaces_new_tab(const SakaduWorkspaces *w);  // 새 탭을 열 곳: "::start" 시작 화면, "::same" 같은 폴더, 또는 폴더. sakadu_string_free로 푼다
 bool sakadu_workspaces_save(const SakaduWorkspaces *w, char **error);            // workspaces.txt + session.txt
 
 // 확인용: 설정 폴더를 임시 폴더로 돌린다 (null이면 원래대로)
@@ -343,6 +349,27 @@ int32_t sakadu_card_kind(const char *ext);  // 점 없는 확장자: 1 그림, 2
 // large면 크게 보기 (놓인 칸을 채운다)
 intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool large, float *out);
 
+// ── 새 탭 시작 화면 (Windows와 같은 자리 계산: ui::start. 그리기는 앱이) ──
+
+typedef struct { const char *name; const char *path; bool is_dir; } SakaduPlace;          // 고정한 것·Global 하나
+typedef struct { const char *name; uint64_t free; uint64_t total; } SakaduStartDrive;     // 위치(디스크). 모르면 total 0
+// kind 0 고정한 폴더(Pinned·Global), 1 최근 위치, 3 위치(drive번 디스크). name·path는 시작 화면을 풀 때까지 빌려준다
+typedef struct { uint32_t kind; size_t drive; SakaduRect rect; const char *name; const char *path; } SakaduStartItem;
+typedef struct { const char *text; SakaduRect rect; } SakaduStartText;
+typedef struct SakaduStart SakaduStart;
+// area는 칸 안의 시작 화면 자리(위가 0), filter는 거르는 글자, scroll은 내린 만큼. sakadu_start_free로 푼다
+SakaduStart *sakadu_start_layout(SakaduRect area, const char *filter, float scroll,
+                                 const SakaduPlace *pins, size_t n_pins, const SakaduPlace *favs, size_t n_favs,
+                                 const char *const *recent, size_t n_recent, const SakaduStartDrive *drives, size_t n_drives);
+size_t sakadu_start_count(const SakaduStart *s);
+bool sakadu_start_item(const SakaduStart *s, size_t i, SakaduStartItem *out);
+bool sakadu_start_text(const SakaduStart *s, uint32_t which, size_t i, SakaduStartText *out);  // which 0 구역 이름, 1 안내
+float sakadu_start_frame(const SakaduStart *s, SakaduRect *title);  // 내용 전체 높이. title 높이 0이면 제목 없음
+void sakadu_start_free(SakaduStart *s);
+// 화살표 방향의 다음 항목: nav 0 ← 1 → 2 ↑ 3 ↓ 4 Home 5 End
+size_t sakadu_start_neighbor(const SakaduRect *rects, size_t n, size_t from, uint32_t nav);
+float sakadu_drive_used(uint64_t free, uint64_t total);  // 쓴 비율 0~1, 모르면 -1. 0.9를 넘으면 빨갛게
+
 // ── 작업 공간 레일·회전판 (Windows와 같은 계산: ui::rail, ui::ws_carousel) ──
 // 레일 띠: bounds의 그 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래)에 붙은 두께 BAR_W의 띠. rest면 띠를 뺀 나머지
 SakaduRect sakadu_rail_strip(SakaduRect bounds, uint8_t side, bool rest);
@@ -398,6 +425,7 @@ void sakadu_desk_free(SakaduDesk *d);
 bool sakadu_desk_progress(const SakaduDesk *d, size_t *done, size_t *total);
 void sakadu_desk_cancel(const SakaduDesk *d);  // 지금 하는 일을 그만둔다 (하던 하나까지만 한다)
 bool sakadu_desk_can_undo(const SakaduDesk *d);
+uint64_t sakadu_desk_rev(const SakaduDesk *d);  // 되돌리기 기록의 판: 새 일을 기록하거나 되돌릴 때마다 는다
 char *sakadu_desk_undo_name(const SakaduDesk *d);  // 다음에 되돌릴 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
 SakaduOutcome *sakadu_desk_new_folder(const SakaduDesk *d, const char *dir);
 SakaduOutcome *sakadu_desk_rename(const SakaduDesk *d, const char *dir, const char *from, const char *to, uint64_t file_id, bool show_hidden);

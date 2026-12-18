@@ -11,6 +11,8 @@ nonisolated struct JobOutcome: Sendable {
     var rename: String?
     /// 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
     var failed = false
+    /// 되돌릴 수 있는 일(옮기기·복사·휴지통·복제)을 기록했으면 그때의 기록 판: 알림에 되돌리기 단추를 붙인다
+    var undoRev: UInt64?
 }
 
 /// 파일 작업 창구 (Rust: sakadu::jobs::desk). 덮어쓰지 않고, 지우기는 휴지통으로만 보낸다. 되돌리기 기록을 지닌다.
@@ -23,6 +25,8 @@ nonisolated final class FileDesk: @unchecked Sendable {
     /// 아직 끝나지 않은 작업 수와 되돌릴 것이 있는지 (메인 줄에서만 읽고 쓴다)
     @MainActor private(set) var busy = 0
     @MainActor private(set) var canUndo = false
+    /// 되돌리기 기록의 판 (새 일을 기록하거나 되돌릴 때마다 는다. sakadu_desk_rev)
+    @MainActor private(set) var rev: UInt64 = 0
     /// 다음에 되돌릴 일의 이름 (되돌리기 메뉴: "휴지통으로 이동 실행 취소")
     @MainActor private(set) var undoName: String?
     /// 다음에 다시 실행할 일의 이름 (되돌린 바로 뒤에만 있다. 없으면 다시 실행할 것이 없다)
@@ -57,22 +61,26 @@ nonisolated final class FileDesk: @unchecked Sendable {
     /// 지금 하는 일을 그만둔다: 하던 하나까지만 하고 남은 것은 하지 않는다
     func cancel() { sakadu_desk_cancel(raw) }
 
-    /// 맡긴 작업의 번호를 돌려준다 (running과 견준다)
+    /// 맡긴 작업의 번호를 돌려준다 (running과 견준다). offersUndo: 그 일이 기록을 남기면 알림에 되돌리기 단추를 붙인다
+    /// (옮기기·복사·휴지통·복제. Windows와 같다: 이름 바꾸기·새 폴더는 결과가 바로 보여 알리지 않는다)
     @MainActor @discardableResult
-    private func run(_ work: @escaping @Sendable (OpaquePointer) -> OpaquePointer?, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
+    private func run(offersUndo: Bool = false, _ work: @escaping @Sendable (OpaquePointer) -> OpaquePointer?, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         busy += 1
         lastID += 1
         let id = lastID
         queue.async {
             let raw = self.raw
             DispatchQueue.main.async { MainActor.assumeIsolated { self.running = id } }
+            let before = sakadu_desk_rev(raw)
             let o = work(raw)
+            let rev = sakadu_desk_rev(raw)
             defer { sakadu_outcome_free(o) }
             var out = JobOutcome(note: sakadu_outcome_note(o).map { String(cString: $0) })
             out.select = (0..<sakadu_outcome_select_count(o)).compactMap { sakadu_outcome_select(o, $0).map { String(cString: $0) } }
             out.rename = sakadu_outcome_rename(o).map { String(cString: $0) }
             out.failed = sakadu_outcome_failed(o)
             let can = sakadu_desk_can_undo(raw)
+            if offersUndo, rev != before, can { out.undoRev = rev }
             let namePtr = sakadu_desk_undo_name(raw)
             let name = namePtr.map { String(cString: $0) }
             sakadu_string_free(namePtr)
@@ -84,6 +92,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
                     self.busy -= 1
                     if self.running == id { self.running = nil }
                     self.canUndo = can
+                    self.rev = rev
                     self.undoName = name
                     self.redoName = redo
                     done(out)
@@ -108,27 +117,27 @@ nonisolated final class FileDesk: @unchecked Sendable {
 
     @MainActor func trash(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) {
         let names = items.map(\.name), ids = items.map(\.id)
-        run({ d in Self.withCStrings(names) { sakadu_desk_trash(d, dir, $0, ids, names.count) } }, done: done)
+        run(offersUndo: true, { d in Self.withCStrings(names) { sakadu_desk_trash(d, dir, $0, ids, names.count) } }, done: done)
     }
 
     /// paths(전체 경로)를 dir로 복사하거나 (move면) 옮긴다. ids는 목록에서 본 번호 (모르면 0)
     @MainActor @discardableResult
     func paste(into dir: String, paths: [String], ids: [UInt64], move: Bool, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
-        run({ d in Self.withCStrings(paths) { sakadu_desk_paste(d, dir, $0, ids, paths.count, move) } }, done: done)
+        run(offersUndo: true, { d in Self.withCStrings(paths) { sakadu_desk_paste(d, dir, $0, ids, paths.count, move) } }, done: done)
     }
 
     /// 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다)
     @MainActor @discardableResult
     func drop(into dir: String, paths: [String], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         let ids = paths.map { _ in UInt64(0) }
-        return run({ d in Self.withCStrings(paths) { sakadu_desk_drop(d, dir, $0, ids, paths.count) } }, done: done)
+        return run(offersUndo: true, { d in Self.withCStrings(paths) { sakadu_desk_drop(d, dir, $0, ids, paths.count) } }, done: done)
     }
 
     /// dir 안의 항목들을 그 폴더에 복제한다 (번호를 붙인 이름으로)
     @MainActor @discardableResult
     func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         let names = items.map(\.name), ids = items.map(\.id)
-        return run({ d in Self.withCStrings(names) { sakadu_desk_duplicate(d, dir, $0, ids, names.count) } }, done: done)
+        return run(offersUndo: true, { d in Self.withCStrings(names) { sakadu_desk_duplicate(d, dir, $0, ids, names.count) } }, done: done)
     }
 
     @MainActor func undo(done: @escaping @MainActor (JobOutcome) -> Void) {
@@ -181,8 +190,10 @@ enum FileClipboard {
 final class ToastView: NSView {
     private let label = NSTextField(labelWithString: "")
     private let closeMark = NSImageView()
-    private var trailingPlain: NSLayoutConstraint!
-    private var trailingSticky: NSLayoutConstraint!
+    /// 되돌리기 단추: 되돌릴 수 있는 일을 알릴 때만 (Windows와 같다)
+    let undoButton = ToastUndoButton()
+    /// 글자·단추·× 자리 (알림마다 있는 것에 맞춰 바꾼다)
+    private var trailing: [NSLayoutConstraint] = []
     private var timer: Timer?
     /// 닫을 때까지 남는 알림인지 (시험)
     private(set) var isSticky = false
@@ -203,11 +214,17 @@ final class ToastView: NSView {
         closeMark.contentTintColor = NSColor.white.withAlphaComponent(0.7)
         closeMark.isHidden = true
         addSubview(closeMark)
-        trailingPlain = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spM)
-        trailingSticky = label.trailingAnchor.constraint(equalTo: closeMark.leadingAnchor, constant: -Tok.spS)
+        undoButton.translatesAutoresizingMaskIntoConstraints = false
+        undoButton.isHidden = true
+        undoButton.onPress = { [weak self] in self?.pressUndo() }
+        addSubview(undoButton)
+        NSLayoutConstraint.activate([
+            undoButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            undoButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+        ])
+        placeTrailing(undo: false, sticky: false)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spM),
-            trailingPlain,
             label.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS + 2),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -(Tok.spXS + 2)),
             closeMark.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spM),
@@ -220,6 +237,32 @@ final class ToastView: NSView {
     /// 진행을 보이는 중인지 (오래 걸리는 복사: "복사하는 중 3/12"). 이때 누르면 닫는 대신 그만둔다
     private(set) var isProgress = false
     private var onStop: (() -> Void)?
+
+    /// 글자 뒤에 되돌리기 단추, 그 뒤에 × (있는 것만)
+    private func placeTrailing(undo: Bool, sticky: Bool) {
+        NSLayoutConstraint.deactivate(trailing)
+        let end = sticky ? closeMark.leadingAnchor : trailingAnchor
+        let gap = sticky ? -Tok.spS : -Tok.spM
+        if undo {
+            trailing = [undoButton.trailingAnchor.constraint(equalTo: end, constant: sticky ? -Tok.spS : -6),
+                        label.trailingAnchor.constraint(equalTo: undoButton.leadingAnchor, constant: -Tok.spS)]
+        } else {
+            trailing = [label.trailingAnchor.constraint(equalTo: end, constant: gap)]
+        }
+        NSLayoutConstraint.activate(trailing)
+    }
+
+    private var onUndo: (() -> Void)?
+
+    private func pressUndo() {
+        let f = onUndo
+        hide()
+        f?()
+    }
+
+    /// 확인용: 되돌리기 단추가 보이는지 / 누른 것처럼
+    var debugHasUndo: Bool { !isHidden && !undoButton.isHidden }
+    func debugPressUndo() { undoButton.onPress?() }
 
     /// 누르면 닫는다 (남는 알림을 닫는 길). 진행 알림이면 그 일을 그만둔다
     private func press() {
@@ -262,7 +305,8 @@ final class ToastView: NSView {
         layer?.backgroundColor = Pal.tip.resolved(in: effectiveAppearance).cgColor
     }
 
-    func show(_ note: String, sticky: Bool = false) {
+    /// undo가 있으면 되돌리기 단추를 붙이고 조금 더 오래 둔다 (Windows와 같다: 7초)
+    func show(_ note: String, sticky: Bool = false, undo: (() -> Void)? = nil) {
         if isProgress {
             isProgress = false
             onStop = nil
@@ -272,8 +316,9 @@ final class ToastView: NSView {
         text = note
         isSticky = sticky
         closeMark.isHidden = !sticky
-        trailingPlain.isActive = !sticky
-        trailingSticky.isActive = sticky
+        onUndo = undo
+        undoButton.isHidden = undo == nil
+        placeTrailing(undo: undo != nil, sticky: sticky)
         label.attributedStringValue = NSAttributedString(string: note, attributes: TypeStyle.small.attrs(.white, align: .center, truncate: .byTruncatingMiddle))
         setAccessibilityLabel(note)
         isHidden = false
@@ -283,8 +328,9 @@ final class ToastView: NSView {
         timer = nil
         // 하지 못했다는 알림은 읽기 전에 사라지지 않게 남긴다
         if sticky { return }
-        // 긴 말은 조금 더 오래 둔다
-        timer = Timer.scheduledTimer(withTimeInterval: note.count > 40 ? 6 : 4, repeats: false) { [weak self] _ in
+        // 긴 말과 되돌리기 단추가 있는 알림은 조금 더 오래 둔다
+        let time: TimeInterval = undo != nil ? 7 : note.count > 40 ? 6 : 4
+        timer = Timer.scheduledTimer(withTimeInterval: time, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.hide() }
         }
     }
@@ -294,6 +340,7 @@ final class ToastView: NSView {
         timer = nil
         isProgress = false
         onStop = nil
+        onUndo = nil
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; animator().alphaValue = 0 }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.alphaValue == 0 else { return }
@@ -301,6 +348,54 @@ final class ToastView: NSView {
                 self.text = ""
             }
         })
+    }
+}
+
+/// 알림 안의 되돌리기 단추: 알림 바탕 위의 옅은 알약 (마우스를 올리면 조금 진하게. Windows와 같은 모양)
+final class ToastUndoButton: NSView {
+    var onPress: (() -> Void)?
+    private var hot = false { didSet { needsDisplay = true } }
+    private let title = "되돌리기"
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var attrs: [NSAttributedString.Key: Any] { TypeStyle.small.attrs(.white) }
+
+    override var intrinsicContentSize: NSSize {
+        let w = (title as NSString).size(withAttributes: attrs).width
+        return NSSize(width: ceil(w) + 24, height: 24)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds
+        NSColor.white.withAlphaComponent(hot ? 0.26 : 0.14).setFill()
+        NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2).fill()
+        let size = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2), withAttributes: attrs)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { hot = true }
+    override func mouseExited(with event: NSEvent) { hot = false }
+    override func mouseDown(with event: NSEvent) { onPress?() }
+    override func isAccessibilityEnabled() -> Bool { true }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return true
     }
 }
 
@@ -557,6 +652,7 @@ extension PaneViewController {
 
     /// 고른 것의 경로를 글자로 담는다 (한 줄에 하나, 따옴표 없이). 고른 것이 없으면 지금 폴더. 규칙과 말은 Windows와 같다
     func copyPaths() {
+        guard !tab.isStart else { NSSound.beep(); return }
         var paths = selectedItems.map(\.path)
         if paths.isEmpty { paths = [tab.path] }
         FileClipboard.writeText(paths.joined(separator: "\n"))
@@ -566,6 +662,7 @@ extension PaneViewController {
     /// 지금 탭(또는 그 탭)의 폴더 경로를 글자로 담는다 (경로 줄의 경로 복사 단추, 탭 메뉴. 말은 Windows와 같다)
     func copyFolderPath(of t: PaneTab? = nil) {
         let path = (t ?? tab).path
+        guard path.hasPrefix("/") else { NSSound.beep(); return }
         FileClipboard.writeText(path)
         toast.show("경로를 복사했어요: \(path)")
     }
@@ -585,6 +682,20 @@ extension PaneViewController {
         FileDesk.shared.undo { [weak self] o in self?.apply(o, in: dir) }
     }
 
+    /// 작업 결과 알림: 되돌릴 수 있는 일이면 되돌리기 단추를 붙인다 (Windows와 같다)
+    func notify(_ o: JobOutcome) {
+        guard let note = o.note else { return }
+        toast.show(note, sticky: o.failed, undo: o.undoRev.map { rev in { [weak self] in self?.undoFromToast(rev) } })
+    }
+
+    /// 알림의 되돌리기: 알린 뒤로 다른 일·되돌리기가 없었을 때만 되돌린다 (그 일이 기록 맨 위에 있다. Windows와 같다).
+    /// 다른 일이 아직 도는 중이어도 하지 않는다 (그 일이 끝난 뒤에 되돌리면 그 일을 되돌린다)
+    func undoFromToast(_ rev: UInt64) {
+        let desk = FileDesk.shared
+        guard desk.rev == rev, desk.busy == 0, desk.canUndo else { return }
+        undoFileOp()
+    }
+
     func redoFileOp() {
         endRename()
         let dir = tab.path
@@ -593,7 +704,7 @@ extension PaneViewController {
 
     /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
     func apply(_ o: JobOutcome, in dir: String) {
-        if let note = o.note { toast.show(note, sticky: o.failed) }
+        notify(o)
         guard tab.path == dir else { return }
         if !o.select.isEmpty { tab.selection = o.select }
         // 새로 만든 것이 걸러 보기에 걸려 안 보이면 이름 칸을 열 수 없다: 먼저 푼다 (Windows와 같다)
@@ -772,11 +883,12 @@ extension PaneViewController {
     /// 탭·경로 조각처럼 폴더를 뜻하는 자리에 놓기: 디스크의 폴더일 때만 (압축 파일과 그 안은 읽기만 한다)
     func wireDrops(_ zone: FolderDropZone) {
         zone.operation = { [weak self] paths, copyOnly, dest in
-            guard let self, Archive.of(dest) == nil else { return [] }
+            // 시작 화면 탭은 폴더가 아니라 놓을 곳이 없다
+            guard let self, dest.hasPrefix("/"), Archive.of(dest) == nil else { return [] }
             return self.dropOperation(paths: paths, copyOnly: copyOnly, to: dest)
         }
         zone.perform = { [weak self] paths, copyOnly, dest in
-            guard let self, Archive.of(dest) == nil else { return false }
+            guard let self, dest.hasPrefix("/"), Archive.of(dest) == nil else { return false }
             return self.performDrop(paths: paths, copyOnly: copyOnly, to: dest)
         }
     }
@@ -792,7 +904,7 @@ extension PaneViewController {
             if dest == self.tab.path {
                 self.apply(o, in: dest)
             } else {
-                if let note = o.note { self.toast.show(note, sticky: o.failed) }
+                self.notify(o)
                 self.reload()
             }
         }

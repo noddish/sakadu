@@ -146,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
         add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
+        add(view, "미리 보기 창", #selector(MainWindowController.togglePreviewPane(_:)), "p", [.option])
         add(view, "미리 보기 카드", #selector(MainWindowController.toggleCard(_:)), "", [])
         add(view, "다시 읽기", #selector(MainWindowController.reloadFolder(_:)), "r")
 
@@ -333,6 +334,8 @@ enum Snapshot {
             if !q.isEmpty, let editor = w.search.box.field.currentEditor() { editor.insertText(q) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            // --preview-pane: 오른쪽 미리 보기 창을 연 모습 (⌥P)
+            if args.contains("--preview-pane"), !w.panes.previewOpen { w.togglePreviewPane(nil) }
             if args.contains("--select") { w.panes.active.selectFirstRows(3) }
             // --pick 이름: 지금 폴더에서 그 이름 하나를 고른 모습 (미리 보기 카드)
             if let name = value("--pick") { SelfTest.pick(name, in: w.panes.active) }
@@ -347,6 +350,11 @@ enum Snapshot {
                 w.panes.active.select(rows: [])
                 w.panes.active.toast.hide()
             }
+            // --start-keys 수: 시작 화면(--open ::start)에서 ↓를 그만큼 누른 모습 (키보드 테두리)
+            if let n = value("--start-keys").flatMap(Int.init) {
+                w.panes.active.focus()
+                for _ in 0...n { w.panes.active.startView.debugKey("down") }
+            }
             // --scroll-end: 목록을 끝까지 내린 모습 (고정한 줄이 위에 남는지)
             if args.contains("--scroll-end") { w.panes.active.debugScrollToEnd() }
             // --rename: 첫 줄의 이름 고치기 칸, --note 말: 알림
@@ -354,7 +362,8 @@ enum Snapshot {
                 w.panes.active.selectFirstRows(1)
                 w.panes.active.renameSelection()
             }
-            if let note = value("--note") { w.panes.active.toast.show(note) }
+            // --note 말 [--undo]: 알림 (--undo면 되돌리기 단추를 붙인 모습)
+            if let note = value("--note") { w.panes.active.toast.show(note, undo: CommandLine.arguments.contains("--undo") ? {} : nil) }
             // --rename-space: 작업 공간 이름을 고치는 모습
             if args.contains("--rename-space") { w.renameWorkspace(nil) }
             // 접어 둔 패널을 잠시 띄운 모습 (세션에 side=none이 적힌 설정으로)
@@ -683,6 +692,8 @@ enum SelfTest {
             await externalOpenChecks(w, check: check, wait: wait)
             await filterChecks(w, check: check, wait: wait)
             await tabMenuChecks(w, check: check, wait: wait)
+            await startChecks(w, check: check, wait: wait)
+            await startPaneChecks(w, check: check, wait: wait)
             await emptyNoticeChecks(w, check: check, wait: wait)
             await topChecks(w, check: check, wait: wait)
             await pinBandChecks(w, check: check, wait: wait)
@@ -692,6 +703,7 @@ enum SelfTest {
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
             await cardChecks(w, check: check, wait: wait)
+            await previewPaneChecks(w, check: check, wait: wait)
             await sessionChecks(w, check: check, wait: wait)
             await splitChecks(w, check: check, wait: wait)
             await spaceSettingsChecks(w, check: check, wait: wait)
@@ -2575,6 +2587,7 @@ extension SelfTest {
         p.renaming?.end("a/b")
         check("쓸 수 없는 이름은 알리고 그대로 둠", await settle { p.toast.text.contains("/") } && names().contains("앨범"))
         check("하지 못한 알림은 닫을 때까지 남음", p.toast.isSticky && !p.toast.isHidden)
+        check("되돌리기 단추: 이름 바꾸기 알림에는 없음", !p.toast.debugHasUndo)
         _ = p.toast.accessibilityPerformPress()
         await wait(0.4)
         check("알림을 누르면 닫힘", p.toast.isHidden)
@@ -2582,15 +2595,22 @@ extension SelfTest {
         p.copy(nil)
         p.paste(nil)
         check("복사·붙여넣기: 같은 이름에는 번호", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text.contains("1개를 복사했어요"))
+        check("되돌리기 단추: 복사 알림에 붙음 (Windows와 같다)", p.toast.debugHasUndo && p.toast.undoButton.accessibilityRole() == .button)
 
         w.moveToTrash(nil)
         check("휴지통으로 이동 (시험은 가짜 휴지통)", await settle { !names().contains("앨범 2") } && p.toast.text == "1개를 휴지통으로 옮겼어요")
         check("잘된 알림은 저절로 사라지는 것", !p.toast.isSticky)
+        check("되돌리기 단추: 휴지통 알림에 붙음", p.toast.debugHasUndo)
+        let trashRev = FileDesk.shared.rev
         let undoItem = NSMenuItem(title: "실행 취소", action: #selector(PaneViewController.undo(_:)), keyEquivalent: "z")
         check("되돌리기 메뉴가 무엇을 되돌리는지 말함", p.validateMenuItem(undoItem) && undoItem.title == "휴지통으로 이동 실행 취소")
         check("되돌릴 수 있음", FileDesk.shared.canUndo)
         p.undo(nil)
         check("되돌리기: 휴지통에서 다시 꺼냄", await settle { names().contains("앨범 2") })
+        check("되돌리기 단추: 되돌렸다는 알림에는 없음", !p.toast.debugHasUndo)
+        p.undoFromToast(trashRev)
+        await wait(0.3)
+        check("되돌리기 단추: 알린 뒤로 다른 일(되돌리기)을 했으면 눌러도 되돌리지 않음", names().contains("앨범 2") && FileDesk.shared.busy == 0)
         p.undo(nil)
         check("되돌리기: 복사본을 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
 
@@ -2603,7 +2623,9 @@ extension SelfTest {
         if let dupItem { _ = NSApp.sendAction(dupItem.action!, to: w, from: dupItem) }
         check("복제: 같은 폴더에 번호를 붙여 만들고 고름", await settle { names().contains("앨범 2") } && selected() == ["앨범 2"] && p.toast.text == "1개를 복제했어요")
         check("복제: 되돌리기 메뉴 이름", p.validateMenuItem(undoItem) && undoItem.title == "복제 실행 취소")
-        p.undo(nil)
+        check("되돌리기 단추: 복제 알림에 붙음", p.toast.debugHasUndo)
+        // 이번에는 알림의 되돌리기 단추로 되돌린다 (메뉴의 되돌리기는 위에서 봤다)
+        p.toast.debugPressUndo()
         check("복제 되돌리기: 복제본만 휴지통으로", await settle { !names().contains("앨범 2") } && names().contains("앨범"))
         p.select(rows: [])
         check("복제: 고른 것이 없으면 꺼짐", dupItem.map { w.validateMenuItem($0) } == false)
@@ -2774,8 +2796,8 @@ extension SelfTest {
         check("탭 메뉴: 준비 (탭 넷, 지금 탭은 셋째)", n == 4 && p.current == 2 && p.tab.path == "/Library")
         let mid = p.tabMenu(1)
         let reopenLine = p.canReopenTab ? ["-", "닫은 탭 다시 열기"] : []
-        check("탭 메뉴: 닫기·다른 탭 모두 닫기·오른쪽 탭 닫기 | 경로 복사·이 공간에 고정",
-              titles(mid) == ["닫기", "다른 탭 모두 닫기", "오른쪽 탭 닫기"] + reopenLine + ["-", "경로 복사", "이 공간에 고정"])
+        check("탭 메뉴: 닫기·다른 탭 모두 닫기·오른쪽 탭 닫기·모두 닫기 | 경로 복사·이 공간에 고정",
+              titles(mid) == ["닫기", "다른 탭 모두 닫기", "오른쪽 탭 닫기", "모두 닫기"] + reopenLine + ["-", "경로 복사", "이 공간에 고정"])
         check("탭 메뉴: 닫기에 ⌘W", mid?.items.first?.keyEquivalent == "w" && mid?.items.first?.keyEquivalentModifierMask == .command)
         check("탭 메뉴: 마지막 탭에는 오른쪽 탭 닫기가 없음", !titles(p.tabMenu(3)).contains("오른쪽 탭 닫기"))
         check("탭 메뉴: 메뉴를 열어도 지금 탭은 그대로", p.current == 2)
@@ -2804,7 +2826,9 @@ extension SelfTest {
         await wait(0.2)
         check("탭 메뉴: 다른 탭 모두 닫기 (누른 탭만 남아 지금 탭)", p.tabs.map(\.path) == ["/Library"] && p.current == 0)
         let one = titles(p.tabMenu(0))
-        check("탭 메뉴: 탭이 하나면 닫는 줄이 없음", !one.contains("닫기") && !one.contains("다른 탭 모두 닫기") && one.first == "닫은 탭 다시 열기")
+        // 모두 닫기는 남는다: 시작 화면 탭 하나로 바꾼다 (Windows와 같다)
+        check("탭 메뉴: 탭이 하나면 닫는 줄은 모두 닫기만", !one.contains("닫기") && !one.contains("다른 탭 모두 닫기") && one.first == "모두 닫기"
+              && one.dropFirst().first == "-" && one.contains("닫은 탭 다시 열기"))
 
         // 이 공간에 고정: 고정만 하고, 이미 있으면 알린다 (임시 설정 폴더에만 쓴다)
         let pinnedBefore = w.store.isPinned("/Library")
@@ -2818,6 +2842,172 @@ extension SelfTest {
         // 처음처럼: 시작 폴더 탭 하나
         p.go(start)
         await wait(0.3)
+        p.toast.hide()
+    }
+
+    /// 새 탭 시작 화면 (Windows와 같다): ⌘T가 여는 곳, 고정한 폴더·최근 위치·위치 칸, 키·거르기·열기, 모두 닫기, 사이드바에서 채우기
+    /// 칸이 둘일 때의 시작 화면: 키보드를 받으면 그 칸이 지금 칸이 되고, Tab·⇧Tab은 칸을 옮긴다 (목록과 같다)
+    static func startPaneChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        func key(_ chars: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: w.window?.windowNumber ?? 0,
+                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        }
+        w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.twoH.rawValue; return i }())
+        await wait(0.3)
+        let panes = w.panes.shown
+        guard panes.count == 2 else { return check("시작 화면 두 칸: 칸이 둘", false) }
+        panes[0].focus()
+        await wait(0.1)
+        let second = panes[1]
+        second.addTab()
+        await wait(0.2)
+        check("시작 화면 두 칸: 다른 칸의 +로 연 시작 화면이 키보드를 받으면 그 칸이 지금 칸 (⌘W·⌘T가 그 칸에 간다)",
+              second.tab.isStart && w.window?.firstResponder === second.startView && w.panes.activeIndex == 1)
+        second.startView.keyDown(with: key("\t", 48, []))
+        check("시작 화면 두 칸: Tab은 다음 칸 (목록과 같다)", w.panes.activeIndex == 0)
+        w.panes.active.table.keyDown(with: key("\t", 48, []))
+        await wait(0.1)
+        second.startView.keyDown(with: key("\u{19}", 48, [.shift]))
+        check("시작 화면 두 칸: ⇧Tab은 이전 칸", w.panes.activeIndex == 0)
+        second.closeTab()
+        await wait(0.2)
+        w.setLayout({ let i = NSMenuItem(); i.tag = PaneLayout.one.rawValue; return i }())
+        await wait(0.3)
+    }
+
+    static func startChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let p = w.panes.active
+        let orig = p.tab.path
+        let demo = makeDemoFolder("start")
+        defer { try? FileManager.default.removeItem(atPath: demo) }
+        let sv = p.startView
+        func titles(_ m: NSMenu?) -> [String] { m?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? [] }
+        func run(_ m: NSMenu?, _ title: String) {
+            guard let m, let i = m.items.firstIndex(where: { $0.title == title }) else { return }
+            m.performActionForItem(at: i)
+        }
+        func settle() async { for _ in 0..<30 where p.tab.loading { await wait(0.1) } }
+
+        check("시작 화면: 새 탭을 여는 곳의 기본은 시작 화면 (세션 newtab2, Windows와 같다)", w.store.newTabPlace == PaneTab.startPath)
+        // 설정이 '지금 폴더'(::same)면 새 탭은 지금 폴더 (nil을 시작 화면으로 바꾸지 않는다)
+        let place = w.panes.newTabPlace
+        w.panes.newTabPlace = { nil }
+        p.addTab()
+        await wait(0.2)
+        check("시작 화면: 새 탭 설정이 지금 폴더면 ⌘T·+는 지금 폴더를 엶", p.tab.path == orig && !p.tab.isStart)
+        p.closeTab()
+        await wait(0.2)
+        w.panes.newTabPlace = place
+        let before = p.tabs.count
+        w.newTab(nil)
+        await wait(0.2)
+        check("시작 화면: ⌘T가 시작 화면 탭을 엶 (이름 '새 탭')", p.tabs.count == before + 1 && p.tab.isStart && p.tab.title == "새 탭"
+              && p.debugTabStrip.items[p.current].title == "새 탭")
+        check("시작 화면: 목록 대신 보이고 경로 조각·개수·보기 단추가 없음, 위로 갈 수 없음",
+              !sv.isHiddenOrHasHiddenAncestor && p.table.isHiddenOrHasHiddenAncestor && p.debugPathBar.crumbs.isEmpty && p.debugStatus.isEmpty && !p.canGoUp)
+        check("시작 화면: 키보드를 받음", p.view.window?.firstResponder === sv)
+        check("시작 화면: 찾기는 폴더로 보지 않음 (좁혀 찾기의 안내는 새 탭)", w.search.currentFolder?() == nil && w.search.onStart()
+              && SearchController.outsideText(nil, start: true).hasPrefix("새 탭은"))
+        let home = NSHomeDirectory()
+        check("시작 화면: Pinned 카드 (Global이 없으면 맥의 기본 폴더들)", sv.items.contains { $0.kind == .place && $0.path == home })
+        check("시작 화면: 위치 칸에 디스크와 남은 자리", sv.items.contains { $0.kind == .disk && $0.path == "/" && ($0.disk?.total ?? 0) > 0 })
+        check("시작 화면: 파일 작업은 쓸 수 없음 (새 폴더·붙여넣기)", !p.canChangeFiles && !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.newFolder(_:)), keyEquivalent: "")))
+        let pinsBefore = w.store.list[w.store.current].pins.count
+        check("시작 화면: 고정하기 ⌃⌘T·Global에 추가는 쓸 수 없음 (::start를 폴더로 넣지 않는다)",
+              !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.togglePin(_:)), keyEquivalent: ""))
+              && !w.validateMenuItem(NSMenuItem(title: "", action: #selector(MainWindowController.addFavorite(_:)), keyEquivalent: "")))
+        w.togglePin(nil)
+        w.addFavorite(nil)
+        check("시작 화면: 그래도 불리면 아무것도 넣지 않음", w.store.list[w.store.current].pins.count == pinsBefore && !w.store.isPinned(PaneTab.startPath)
+              && !((try? String(contentsOfFile: SelfTest.configFolder + "/favorites.txt", encoding: .utf8)) ?? "").contains(PaneTab.startPath))
+        check("시작 화면: 감시할 폴더에 넣지 않음, 최근 위치에 적지 않음", !w.store.recent.contains(PaneTab.startPath))
+
+        // 최근 위치: 다녀간 폴더가 보이고, 메뉴로 뺄 수 있다
+        p.go(demo)
+        await settle()
+        p.goBack()
+        await wait(0.2)
+        check("시작 화면: 뒤로 가면 다시 시작 화면", p.tab.isStart)
+        let recentRow = sv.items.firstIndex { $0.kind == .recent && $0.path == demo }
+        check("시작 화면: 다녀간 폴더가 최근 위치 줄에 보임", recentRow != nil)
+        if let r = recentRow {
+            check("시작 화면: 최근 위치의 우클릭 메뉴 (열기·새 탭에서 열기 | 최근 위치에서 빼기)", titles(sv.menu(for: r)) == ["열기", "새 탭에서 열기", "-", "최근 위치에서 빼기"])
+            run(sv.menu(for: r), "최근 위치에서 빼기")
+            check("시작 화면: 최근 위치에서 빼면 기록과 화면에서 없어짐", !w.store.recent.contains(demo) && !sv.items.contains { $0.path == demo })
+        }
+        if let place = sv.items.firstIndex(where: { $0.kind == .place }) {
+            check("시작 화면: 고정한 폴더 카드의 메뉴에는 빼기가 없음", titles(sv.menu(for: place)) == ["열기", "새 탭에서 열기"])
+        }
+        w.store.setSide(.startRecent, false)
+        p.go(demo)
+        await settle()
+        p.goBack()
+        await wait(0.2)
+        check("시작 화면: 설정에서 최근 위치를 끄면 보이지 않고 적지 않음", !sv.items.contains { $0.kind == .recent } && !w.store.recent.contains(demo))
+        w.store.setSide(.startRecent, true)
+        p.refreshStart()
+
+        // 키: 처음 누른 ↓는 테두리만, 다음부터 옮긴다. Return으로 이 탭에서 연다
+        p.focus()
+        sv.debugKey("home")
+        check("시작 화면: 처음 누른 키는 테두리만 (자리는 그대로)", sv.debugState.cursor == 0 && sv.debugState.keys)
+        sv.debugKey("right")
+        check("시작 화면: →로 옆 카드", sv.debugState.cursor == 1)
+        sv.debugKey("end")
+        check("시작 화면: End로 마지막 (위치 칸)", sv.debugState.cursor == sv.items.count - 1 && sv.items.last?.kind == .disk)
+        sv.debugKey("home")
+        let first = sv.items.first?.path
+        let tabsNow = p.tabs.count
+        sv.debugKey("return")
+        await settle()
+        check("시작 화면: Return은 이 탭을 그 곳으로 채움 (탭이 늘지 않음, 뒤로 가면 시작 화면)", p.tab.path == first && p.tabs.count == tabsNow && p.tab.back.last == PaneTab.startPath)
+        p.goBack()
+        await wait(0.2)
+
+        // 거르기: 글자를 치면 이름에 그 글자가 든 곳만 남고 맞는 첫 것에 테두리. Return은 그것을 연다
+        w.filterHere(nil)
+        p.debugTypeFilter("응용")
+        check("시작 화면: 거르기는 이름으로 (응용 프로그램), 칩 안의 개수", !sv.items.isEmpty && sv.items.allSatisfy { $0.name.contains("응용") }
+              && sv.debugState.cursor == 0 && sv.debugState.keys && p.debugTabStrip.filterCount == "\(sv.items.count)개")
+        p.debugTypeFilter("없는 이름 ㅁㄴㅇ")
+        check("시작 화면: 맞는 곳이 없으면 안내", sv.items.isEmpty)
+        p.debugTypeFilter("응용")
+        _ = p.debugFilterKey(#selector(NSResponder.insertNewline(_:)))
+        await settle()
+        check("시작 화면: 거르기 칸의 Return으로 맞는 첫 곳을 엶", p.tab.path == "/Applications" && !p.tab.isStart)
+        p.goBack()
+        await wait(0.2)
+        check("시작 화면: 다른 곳에 갔다 오면 거른 글자는 풀림", p.tab.isStart && p.tab.filter.isEmpty && sv.items.count > 1)
+
+        // ⌘+누르기·⌘Return·메뉴의 새 탭에서 열기: 시작 화면은 남고 새 탭에서
+        let n = p.tabs.count
+        sv.open(0, newTab: true)
+        await settle()
+        check("시작 화면: 새 탭에서 열기 (시작 화면 탭은 남음)", p.tabs.count == n + 1 && p.tab.path == first && p.tabs[p.current - 1].isStart)
+        p.closeTab()
+        await wait(0.2)
+        sv.onOpen?(demo + "/없는 폴더", false)
+        check("시작 화면: 없어진 곳은 열지 않고 알림", p.tab.isStart && p.toast.text.contains("찾을 수 없어요"))
+
+        // 모두 닫기: 시작 화면 탭 하나만 남는다. 그 탭 하나면 모두 닫기가 없다. 닫은 탭은 다시 연다
+        p.newTab(path: "/Library")
+        await settle()
+        run(p.tabMenu(0), "모두 닫기")
+        await wait(0.2)
+        check("시작 화면: 탭 메뉴의 모두 닫기는 시작 화면 탭 하나를 남김", p.tabs.count == 1 && p.tab.isStart)
+        check("시작 화면: 시작 화면 탭 하나면 모두 닫기·경로 복사·고정이 없음", !titles(p.tabMenu(0)).contains("모두 닫기")
+              && !titles(p.tabMenu(0)).contains("경로 복사") && !titles(p.tabMenu(0)).contains("이 공간에 고정"))
+        check("시작 화면: 세션에 ::start로 적고 다시 열면 시작 화면 (Windows와 같은 말)", p.screen.tabs == [PaneTab.startPath]
+              && PanesController.usable([PaneTab.startPath, "/없는/폴더"], active: 0).paths == [PaneTab.startPath])
+
+        // 사이드바에서 고르면 빈 시작 화면 탭을 채운다 (새 탭에서 열기 설정이어도. Windows와 같다)
+        w.sidebar.debugClick(path: "/Applications")
+        await settle()
+        check("시작 화면: 사이드바에서 고르면 그 탭을 채움 (새 탭을 더 열지 않음)", p.tabs.count == 1 && p.tab.path == "/Applications")
+
+        // 처음처럼
+        p.go(orig)
+        await settle()
         p.toast.hide()
     }
 
@@ -2910,7 +3100,14 @@ extension SelfTest {
         p.debugTypeFilter("없는 이름")
         check("거르기: 맞는 것이 없으면 그렇다고 알림", names().isEmpty && p.debugMessage == "‘없는 이름’에 맞는 것이 없어요")
         p.debugTypeFilter("report")
-        check("거르기: Return은 거른 채로 목록으로", p.debugFilterKey(#selector(NSResponder.insertNewline(_:))) && !p.debugFilter.typing && p.debugFilter.shown
+        // Return은 고른 것을 연다 (Windows와 같다. 전에는 거른 채로 목록으로 갔다: 2026-12-17에 Windows를 따르게 바꿨다)
+        var opened: [URL] = []
+        let keepOpen = PaneViewController.openFiles
+        PaneViewController.openFiles = { opened += $0 }
+        let returned = p.debugFilterKey(#selector(NSResponder.insertNewline(_:)))
+        for _ in 0..<30 where opened.isEmpty { await wait(0.1) }
+        PaneViewController.openFiles = keepOpen
+        check("거르기: Return은 고른 것(맞는 첫 항목)을 열고 거른 채 그대로", returned && opened.map(\.lastPathComponent) == ["Report-1.TXT"] && p.debugFilter.shown
               && p.debugFilter.text == "report" && names().count == 2 && p.debugMessage == nil)
 
         // 거른 채로: 정렬을 바꿔도, 폴더가 바뀌어 다시 읽어도 그대로
@@ -2959,6 +3156,49 @@ extension SelfTest {
         check("거르기: 돋보기를 누르면 거르기 칩이 열리고 키보드를 받음", p.debugFilter.shown && p.debugFilter.typing)
         p.focus()
         await wait(0.1)
+
+        // 목록에서 글자를 치면 바로 거르기 (Windows와 같다. 이름으로 건너뛰지 않는다)
+        let key = { (c: String, m: NSEvent.ModifierFlags) in
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: m, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 0)!
+        }
+        let down = String(utf16CodeUnits: [unichar(NSDownArrowFunctionKey)], count: 1)
+        check("글자 거르기: 글자·숫자·⇧ 글자는 거르기를 열고, ⌘·⌃·⌥·빈칸·방향 키·Return은 열지 않음",
+              PaneViewController.typesText(key("r", [])) && PaneViewController.typesText(key("2", [])) && PaneViewController.typesText(key("R", .shift))
+              && ![key("r", .command), key("r", .control), key("r", .option), key(" ", []), key(down, [.function, .numericPad]), key("\r", [])]
+                .contains { PaneViewController.typesText($0) })
+        p.debugListKey("2", keyCode: 19)
+        await wait(0.1)
+        let typed = names()
+        check("글자 거르기: 목록에서 글자를 치면 거르기 칩이 열리고 그 글자로 거름 (맞는 첫 항목을 고름)",
+              p.debugFilter.shown && p.debugFilter.typing && p.debugFilter.text == "2" && typed.count >= 2 && typed.contains("report-2.txt")
+              && typed.allSatisfy { $0.contains("2") } && selected() == [typed[0]])
+        _ = p.debugFilterKey(#selector(NSResponder.moveDown(_:)))
+        let movedDown = typed.count >= 2 && selected() == [typed[1]]
+        _ = p.debugFilterKey(#selector(NSResponder.moveUp(_:)))
+        check("글자 거르기: 입력 칸에서 ↓·↑로 목록에서 고른 것을 옮김 (키보드는 입력 칸에 그대로)", movedDown && selected() == [typed[0]] && p.debugFilter.typing)
+        p.debugFilterBackspace()
+        await wait(0.1)
+        check("글자 거르기: 목록에서 쳐서 연 칩은 글자를 다 지우면 닫히고 목록으로", !p.debugFilter.shown && !p.debugFilter.typing && p.tab.filter.isEmpty
+              && names().count == 7 && p.view.window?.firstResponder === p.debugListView)
+        w.filterHere(nil)
+        await wait(0.1)
+        p.debugFilterInsert("2")
+        p.debugFilterBackspace()
+        await wait(0.1)
+        check("글자 거르기: ⇧⌘F로 연 칩은 글자를 다 지워도 남음", p.debugFilter.shown && p.debugFilter.typing && p.tab.filter.isEmpty)
+        p.focus()
+        await wait(0.1)
+        p.setStop(.iconM)
+        _ = await settle()
+        p.focus()
+        await wait(0.1)
+        p.debugListKey("2", keyCode: 19)
+        await wait(0.1)
+        check("글자 거르기: 아이콘 보기에서도 글자를 치면 거름", p.debugFilter.shown && p.debugFilter.text == "2" && !names().isEmpty && names().allSatisfy { $0.contains("2") })
+        _ = p.debugFilterKey(#selector(NSResponder.cancelOperation(_:)))
+        p.setStop(.list)
+        _ = await settle()
 
         // 다른 폴더로 가면 풀린다 (돌아와도 거르지 않는다)
         w.filterHere(nil)
@@ -3869,6 +4109,94 @@ extension SelfTest {
     }
 
     /// 미리 보기 카드: 미리 볼 수 있는 파일 하나를 고르면 옆 칸(칸이 하나면 그 칸)의 오른쪽 아래에 뜬다
+    /// 오른쪽 미리 보기 창 ⌥P (Windows Alt+P와 같다): 칸들 오른쪽 끝, 고른 것을 따라감, 고정(이름이 바뀌면 따라가고 없어지면 풂), 열기, 카드는 뜨지 않음, 작업 공간에 저장
+    static func previewPaneChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let demo = makeDemoFolder("pane")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(atPath: demo) }
+        for (name, body) in [("가.txt", "가나다"), ("나.txt", "라마바")] { fm.createFile(atPath: demo + "/" + name, contents: Data(body.utf8)) }
+        try? fm.createDirectory(atPath: demo + "/폴더", withIntermediateDirectories: true)
+        let p = w.panes.active, pane = w.panes.previewPane
+        let before = p.tab.path
+        func settle() async { for _ in 0..<30 where p.tab.loading { await wait(0.1) } }
+        p.go(demo)
+        await settle()
+
+        let item = NSApp.mainMenu?.items.first { $0.title == "보기" }?.submenu?.items.first { $0.action == #selector(MainWindowController.togglePreviewPane(_:)) }
+        check("미리 보기 창: 보기 메뉴의 미리 보기 창 ⌥P", item?.title == "미리 보기 창" && item?.keyEquivalent == "p" && item?.keyEquivalentModifierMask == .option)
+        check("미리 보기 창: 처음에는 닫혀 있음", !w.panes.previewOpen && pane.isHidden)
+        let wide = p.view.frame.width
+        w.togglePreviewPane(nil)
+        await wait(0.2)
+        let r = w.panes.previewRect ?? .zero
+        check("미리 보기 창: ⌥P로 칸들 오른쪽 끝에 열림 (너비 340, 칸은 그만큼 좁아짐)", w.panes.previewOpen && !pane.isHidden && pane.frame == r
+              && r.width == PreviewPaneView.width(in: r.maxX - w.panes.area.minX) && p.view.frame.maxX + Tok.gap <= r.minX + 0.5 && p.view.frame.width < wide)
+        p.select(rows: [])
+        w.panes.updateCard()
+        check("미리 보기 창: 고른 것이 없으면 안내 글", pane.debugEmpty && pane.item == nil)
+        _ = pick("가.txt", in: p)
+        await wait(0.2)
+        check("미리 보기 창: 고른 파일의 이름·종류·크기와 훑어보기", pane.debugName == "가.txt" && pane.debugDetail.hasSuffix("9 B")
+              && pane.debugLooking?.lastPathComponent.precomposedStringWithCanonicalMapping == "가.txt" && !pane.debugEmpty)
+        check("미리 보기 창: 열려 있으면 미리 보기 카드는 뜨지 않음", w.panes.debugCardHost == nil)
+        if let l = p.tab.listing { p.select(rows: IndexSet(0..<l.count)) }
+        w.panes.updateCard()
+        check("미리 보기 창: 여럿 고르면 마지막으로 고른 줄", pane.item != nil)
+
+        // 고정: 다른 것을 골라도 그대로. 이름이 바뀌면 따라가고, 휴지통에 가면 풀린다
+        _ = pick("가.txt", in: p)
+        w.panes.updateCard()
+        pane.debugPressPin()
+        check("미리 보기 창: 핀으로 고정 (단추가 켜짐, 저장할 화면에 적힘)", pane.pinned && pane.debugPinOn
+              && w.panes.screen.preview == PreviewSpot(on: true, pin: demo + "/가.txt"))
+        _ = pick("나.txt", in: p)
+        await wait(0.2)
+        check("미리 보기 창: 고정하면 다른 것을 골라도 그 파일", pane.debugName == "가.txt")
+        try? fm.moveItem(atPath: demo + "/가.txt", toPath: demo + "/다.txt")
+        check("미리 보기 창: 창이 다시 맞추기 전에 저장해도 고정은 새 이름 (책갈피로 찾는다)", w.panes.screen.preview?.pin == demo + "/다.txt")
+        w.panes.updateCard()
+        check("미리 보기 창: 고정한 파일의 이름이 바뀌면 따라감", pane.pinned && pane.debugName.precomposedStringWithCanonicalMapping == "다.txt")
+        try? fm.removeItem(atPath: demo + "/다.txt")
+        w.panes.updateCard()
+        check("미리 보기 창: 고정한 파일이 없어지면 고정을 풀고 고른 것으로", !pane.pinned && !pane.debugPinOn && pane.debugName == "나.txt")
+        pane.debugPressPin()
+        pane.debugPressPin()
+        check("미리 보기 창: 핀을 다시 누르면 풀림", !pane.pinned && w.panes.screen.preview == PreviewSpot(on: true, pin: nil))
+
+        // 저장: 작업 공간에 열림·고정이 적히고 다시 읽힌다 (세션의 preview·pin. Windows와 같은 자리)
+        pane.debugPressPin()
+        w.store.follow(w.panes.screen)
+        check("미리 보기 창: 작업 공간에 열림과 고정이 적힘", w.store.screen(w.store.current)?.preview == PreviewSpot(on: true, pin: demo + "/나.txt"))
+        pane.debugPressPin()
+
+        // 열기: 파일은 기본 앱(가짜 여는 길), 폴더는 지금 칸에서
+        var opened: [URL] = []
+        let realOpen = PaneViewController.openFiles
+        PaneViewController.openFiles = { opened = $0 }
+        pane.debugPressOpen()
+        PaneViewController.openFiles = realOpen
+        check("미리 보기 창: 열기 단추는 파일을 기본 앱으로", opened.map(\.lastPathComponent) == ["나.txt"])
+        _ = pick("폴더", in: p)
+        w.panes.updateCard()
+        pane.debugPressOpen()
+        await settle()
+        check("미리 보기 창: 폴더는 지금 칸에서 엶", p.tab.path == demo + "/폴더")
+
+        // 시작 화면에서는 보일 것이 없다
+        p.newTab(path: PaneTab.startPath)
+        await wait(0.2)
+        check("미리 보기 창: 시작 화면에서는 안내 글", pane.debugEmpty)
+        p.closeTab()
+        await wait(0.2)
+
+        w.togglePreviewPane(nil)
+        await wait(0.2)
+        check("미리 보기 창: 다시 ⌥P로 닫히고 칸이 제 너비로", !w.panes.previewOpen && pane.isHidden && abs(p.view.frame.width - wide) < 0.5
+              && w.panes.screen.preview == PreviewSpot(on: false, pin: nil))
+        p.go(before)
+        await settle()
+    }
+
     static func cardChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let demo = makeDemoFolder("card")
         let fm = FileManager.default
@@ -4422,6 +4750,11 @@ extension SelfTest {
         w.find(nil)
         await wait(0.3)
         check("결과 우클릭 뒤에도 결과가 남음", s.panel.debugNames == ["버릴것.txt"] && s.box.isEditing)
+        check("미리 보기 창: 찾기 입력 칸에 키보드가 있으면 고른 결과를 봄", s.previewHit?.name == "버릴것.txt")
+        w.panes.active.focus()
+        check("미리 보기 창: 칸으로 돌아가면 찾기 결과를 보지 않음 (Windows pal_focus와 같다)", s.previewHit == nil && !s.box.isEditing)
+        w.window?.makeFirstResponder(s.box.field)
+        check("미리 보기 창: 다시 찾기 입력 칸으로 오면 결과를 봄", s.box.isEditing && s.previewHit != nil)
         check("결과 줄을 끌면 그 파일이 실림", s.panel.debugDragURL(0)?.path == junk && s.panel.debugDragURL(9) == nil)
         _ = p.performDrop(paths: [junk], copyOnly: true, to: demo + "/문서")
         for _ in 0..<30 where !FileManager.default.fileExists(atPath: demo + "/문서/버릴것.txt") { await wait(0.2) }

@@ -29,6 +29,8 @@ final class SearchController {
     static let privacyURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
     /// 지금 칸의 폴더 (창이 준다). 압축 파일 안처럼 디스크의 폴더가 아니면 nil
     var currentFolder: (() -> String?)?
+    /// 지금 칸이 새 탭 시작 화면을 보이는지 (그때 currentFolder는 nil: 폴더가 아니다)
+    var onStart: () -> Bool = { false }
     /// 지금 폴더 아래에서만 찾는다 (⌥⌘F, 머리 줄의 찾는 곳을 눌러 바꾼다). 닫으면 풀린다
     private(set) var narrowed = false
     /// 종류·수정한 날짜로 거르기 (머리 줄의 거르기 단추). 닫으면 풀린다
@@ -37,7 +39,15 @@ final class SearchController {
     private(set) var index: SearchIndex?
     private(set) var isOpen = false
     private(set) var result: SearchResult?
-    private(set) var hot = 0
+    private(set) var hot = 0 { didSet { onHot?() } }
+    /// 고른 결과 줄이 바뀌었다 (미리 보기 창이 따라간다)
+    var onHot: (() -> Void)?
+    /// 미리 보기 창에 보일 결과: 찾기 입력 칸에 키보드가 있고 결과가 있으면 고른 줄 (Windows의 search_preview_pick: pal_focus일 때만).
+    /// 칸으로 돌아가면 칸에서 고른 것이 먼저다
+    var previewHit: SearchHit? {
+        guard isOpen, box.isEditing, let r = result, r.hits.indices.contains(hot) else { return nil }
+        return r.hits[hot]
+    }
     /// 고른 줄들 (hot은 늘 든다)과, ⇧로 넓힐 때의 기준 줄
     private(set) var picked: Set<Int> = []
     private var anchor = 0
@@ -52,7 +62,11 @@ final class SearchController {
         box.onEscape = { [weak self] in self?.escape() }
         box.onEndEmpty = { [weak self] in self?.close() }
         box.onClose = { [weak self] in self?.close() }
-        box.onEditing = { [weak self] _ in self?.panel.restyleRows() }
+        box.onEditing = { [weak self] _ in
+            self?.panel.restyleRows()
+            // 키보드가 찾기와 칸 사이를 오가면 미리 보기 창이 따라간다
+            self?.onHot?()
+        }
         panel.onClose = { [weak self] in self?.close() }
         panel.onScope = { [weak self] in self?.toggleNarrow() }
         panel.onFilter = { [weak self] f in self?.setFilter(f) }
@@ -178,14 +192,15 @@ final class SearchController {
     private func refreshScope() {
         panel.narrowed = narrowed
         if narrowed {
-            panel.scope = "찾는 곳: " + (currentFolder?().map { Fmt.displayName($0) } ?? "압축 파일 안")
+            panel.scope = "찾는 곳: " + (currentFolder?().map { Fmt.displayName($0) } ?? (onStart() ? "새 탭" : "압축 파일 안"))
         } else {
             panel.scope = Self.scopeText(index?.roots ?? [])
         }
     }
 
     /// 좁힌 폴더가 찾는 곳 밖일 때의 말 (홈의 라이브러리, 다른 디스크, 압축 파일 안)
-    static func outsideText(_ folder: String?) -> String {
+    static func outsideText(_ folder: String?, start: Bool = false) -> String {
+        if folder == nil && start { return "새 탭은 폴더가 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
         guard let folder else { return "압축 파일 안은 찾는 곳이 아니에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요." }
         return "이 폴더(\(Fmt.displayName(folder)))는 찾는 곳 밖이에요. 위의 ‘찾는 곳’을 누르면 전체에서 찾아요. 아래를 누르면 이 폴더도 찾을 곳에 더해요."
     }
@@ -239,7 +254,7 @@ final class SearchController {
         var scope: String?
         var note: String?
         if narrowed, let idx = index {
-            if let f = currentFolder?(), idx.covers(f) { scope = f } else { note = Self.outsideText(currentFolder?()) }
+            if let f = currentFolder?(), idx.covers(f) { scope = f } else { note = Self.outsideText(currentFolder?(), start: onStart()) }
         }
         panel.offer = outsideFolder
         guard let idx = index, note == nil, !q.trimmingCharacters(in: .whitespaces).isEmpty else {
