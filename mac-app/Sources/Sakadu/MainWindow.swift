@@ -842,6 +842,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
         _ = panes.view
         _ = sidebar.view
+        // 첫 칸을 복원하면 바로 syncChrome이 지금 폴더를 알린다. 트리를 읽기 전에 설정부터 맞춘다.
+        applySidebarSettings()
         panelOpen = store.panelOpen
         applySpaceView()
         panes.cardOn = store.side(.card)
@@ -866,6 +868,12 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 작업 공간 목록이 바뀌었다 (메뉴 막대의 작업 공간 메뉴를 다시 채운다)
     var onWorkspacesChange: (() -> Void)?
 
+    private func applySidebarSettings() {
+        sidebar.commonFirst = store.side(.commonFirst)
+        sidebar.placeKeys = store.places
+        sidebar.treeFollow = store.side(.treeFollow)
+    }
+
     /// 작업 공간 목록이 바뀌었다: 사이드바의 작업 공간 메뉴와 고정한 곳을 맞춘다
     private func syncWorkspaces() {
         workspaces = store.list
@@ -874,9 +882,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         rail.spaces = workspaces
         rail.current = currentWorkspace
         if workspaces.indices.contains(currentWorkspace) { panes.workbar.compact.space = workspaces[currentWorkspace] }
-        sidebar.commonFirst = store.side(.commonFirst)
-        sidebar.placeKeys = store.places
-        sidebar.treeFollow = store.side(.treeFollow)
+        applySidebarSettings()
         // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸 테두리도 그 색
         let space = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : ""
         if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }

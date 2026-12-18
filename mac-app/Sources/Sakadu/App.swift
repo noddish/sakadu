@@ -3503,6 +3503,10 @@ extension SelfTest {
         model.startRecent = previousRecent
         model.treeFollow = false
         check("설정: 폴더 따라가기 끄기", !side.treeFollow && sessionText().contains("treefollow=0\n"))
+        let restored = MainWindowController(persists: false)
+        check("설정: 따라가기를 끄고 창을 다시 열면 트리를 읽지 않음",
+              restored.sidebar.currentPath == home && !restored.sidebar.treeFollow && restored.sidebar.treeReads == 0)
+        restored.window?.close()
         model.treeFollow = previousFollow
         let hadMusic = model.hasPlace("music")
         model.setPlace("music", !hadMusic)
