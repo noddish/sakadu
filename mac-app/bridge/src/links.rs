@@ -12,6 +12,19 @@ use std::sync::Mutex;
 // 두 창이 동시에 읽고 덮어써서 한쪽의 연결이 사라지지 않게 한다.
 static EDIT: Mutex<()> = Mutex::new(());
 
+// spaces.prev.txt는 저장할 때마다 바뀐다. 맥 앱이 처음 고치기 전의 파일은 따로 남긴다.
+fn save(spaces: &Spaces) -> std::io::Result<()> {
+    let path = util::config_file("spaces.txt").ok_or_else(|| std::io::Error::other("설정 폴더를 찾지 못했어요"))?;
+    after_backup(&path, || spaces.save())
+}
+
+fn after_backup(path: &std::path::Path, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    if !util::keep_first(path, "before-mac-app") {
+        return Err(std::io::Error::other("전에 쓰던 Link 파일의 사본을 남기지 못했어요"));
+    }
+    write()
+}
+
 fn folder_id(path: &str) -> FolderId {
     if !path.starts_with('/') {
         return None;
@@ -174,7 +187,7 @@ pub unsafe extern "C" fn sakadu_link_create(name: *const c_char, parent: *const 
         match (name, parent) {
             (Some(n), Some(p)) if dirs.len() == count => {
                 let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
-                create(Spaces::load(), n, p, &dirs, Spaces::save)
+                create(Spaces::load(), n, p, &dirs, save)
             }
             _ => Err("폴더 이름이나 경로를 확인해 주세요".into()),
         }
@@ -192,7 +205,7 @@ pub unsafe extern "C" fn sakadu_link_remove(id: *const c_char, error: *mut *mut 
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut spaces = Spaces::load();
     let result = remove(&mut spaces, unsafe { str_of(id) }.unwrap_or(""))
-        .and_then(|_| spaces.save().map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e))));
+        .and_then(|_| save(&spaces).map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e))));
     if let Some(e) = unsafe { error.as_mut() } {
         *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
     }
@@ -215,6 +228,25 @@ mod tests {
         }
         test(&parent, &members);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn first_backup_survives_later_edits_and_failure_blocks_writes() {
+        with_dirs("backup", |parent, _| {
+            let path = std::path::Path::new(parent).join("spaces.txt");
+            let backup = path.with_file_name("spaces.before-mac-app.txt");
+            fs::create_dir(&path).unwrap();
+            assert!(after_backup(&path, || panic!("must not write without a backup")).is_err());
+            fs::remove_dir(&path).unwrap();
+            for text in ["original", "created", "removed"] {
+                after_backup(&path, || fs::write(&path, text)).unwrap();
+                if text == "original" {
+                    assert!(!backup.exists());
+                }
+            }
+            assert_eq!(fs::read_to_string(path).unwrap(), "removed");
+            assert_eq!(fs::read_to_string(backup).unwrap(), "original");
+        });
     }
 
     #[test]
