@@ -602,22 +602,20 @@ fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
         single_dir: state.single_dir,
         in_archive,
         can_paste: state.single_dir && shell::clipboard_has_files(),
-        open_with: state.single_file && !in_archive,
+        open_with: state.single_file && !in_archive && shell::offers_open_with(&req.paths[0]),
     };
     let mut lines = item_lines(state, &m);
     crate::diag::log(|| format!("menu: Sakadu menu for {} items in {:?} (no shell menu)", req.paths.len(), t.elapsed()));
-    // '연결 프로그램'의 앱 목록은 그 하위 메뉴를 열 때 읽는다 (하위 메뉴는 그것 하나만 비어 있다)
-    let mut open_with: Option<shell::OpenWith> = None;
+    // '연결 프로그램'의 앱 목록은 메뉴를 띄우며 뒷줄에서 읽고, 그 하위 메뉴(그것 하나만 비어 있다)를 열 때 받는다
+    let mut soon = m.open_with.then(|| shell::OpenWithList::start(&req.paths[0]));
+    let mut apps: Vec<shell::OpenWithApp> = Vec::new();
     let id = {
-        let file = req.paths.first().map(String::as_str).unwrap_or_default();
         let mut fill = |_: &[usize], _: u32| {
             let t = std::time::Instant::now();
-            let apps = shell::OpenWith::for_file(file);
-            let names = apps.names();
-            let lines = open_with_lines(&names);
-            crate::diag::log(|| format!("menu: open with lists {} apps in {:?}", names.len(), t.elapsed()));
-            open_with = Some(apps);
-            Some((lines, Vec::new()))
+            apps = soon.take().map(shell::OpenWithList::wait).unwrap_or_default();
+            let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
+            crate::diag::log(|| format!("menu: open with lists {} apps, waited {:?}", names.len(), t.elapsed()));
+            Some((open_with_lines(&names), Vec::new()))
         };
         crate::popup::show_filling(hwnd, req.pt, &mut lines, false, &mut Vec::new(), &mut fill)
     };
@@ -627,7 +625,7 @@ fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
         ID_ITEM_SHELL => return true,
         _ if (ID_ITEM_OPEN_WITH_APP..ID_ITEM_OPEN_WITH_APP + shell::OPEN_WITH_MAX as u32).contains(&id) => {
             let k = (id - ID_ITEM_OPEN_WITH_APP) as usize;
-            let r = open_with.as_ref().map(|apps| apps.invoke(hwnd, k, &req.paths[0]));
+            let r = apps.get(k).map(|app| shell::open_with_app(hwnd, &req.paths[0], app));
             crate::diag::log(|| format!("menu: open with app {k} -> {r:?}"));
             if !matches!(r, Some(Ok(()))) {
                 with_app(|a| a.flash(pane.min(a.panes.len() - 1), "그 앱으로 열지 못했어요"));

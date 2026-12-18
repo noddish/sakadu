@@ -841,55 +841,109 @@ pub fn show_properties(hwnd: HWND, paths: &[String]) -> Result<()> {
 /// '연결 프로그램'에 보일 앱 수 (그 밖은 '다른 앱 선택'에서 고른다)
 pub const OPEN_WITH_MAX: usize = 24;
 
-/// 이 파일을 열 수 있다고 Windows가 권하는 앱들: 탐색기 메뉴의 '연결 프로그램'과 같은 목록이다.
-/// 등록된 연결만 읽는다 (다른 프로그램의 셸 확장을 부르지 않는다)
-pub struct OpenWith {
-    handlers: Vec<IAssocHandler>,
+/// 탐색기 메뉴에 '연결 프로그램'이 없는 실행 파일 종류 (이 PC의 탐색기 메뉴로 확인했다. .pif는 바로 가기로도 걸린다)
+const RUNS_ITSELF: [&str; 7] = ["exe", "com", "bat", "cmd", "scr", "scf", "pif"];
+
+/// 탐색기 메뉴처럼 '연결 프로그램'을 두는 파일인가: 실행 파일과 바로 가기(.lnk, .url …)에는 두지 않는다.
+/// 그 종류를 다른 앱에 연결하면 프로그램과 바로 가기가 더는 열리지 않는다 ('다른 앱 선택'은 늘 그 앱으로 열기를 고를 수 있다)
+pub fn offers_open_with(path: &str) -> bool {
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    !runs_itself(&ext) && !(!ext.is_empty() && is_shortcut_type(&ext))
 }
 
-impl OpenWith {
-    /// 확장자가 없으면 목록이 비어 있다 ('다른 앱 선택'만)
-    pub fn for_file(path: &str) -> OpenWith {
-        let mut handlers = Vec::new();
-        let ext = std::path::Path::new(path).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        if !ext.is_empty()
-            && let Ok(list) = unsafe { SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_RECOMMENDED) }
-        {
-            while handlers.len() < OPEN_WITH_MAX {
-                let mut one = [None];
-                let mut got = 0u32;
-                if unsafe { list.Next(&mut one, Some(&mut got)) }.is_err() || got == 0 {
-                    break;
-                }
-                handlers.extend(one[0].take());
+fn runs_itself(ext: &str) -> bool {
+    RUNS_ITSELF.contains(&ext)
+}
+
+/// 그 확장자에 연결된 종류가 바로 가기인가 (그 종류의 레지스트리 키에 IsShortcut이 있다: .lnk, .url, .appref-ms, .website …).
+/// 사용자가 고른 연결(UserChoice)이 있으면 그 종류를 본다
+fn is_shortcut_type(ext: &str) -> bool {
+    use windows::Win32::System::Registry::{RegCloseKey, RegQueryValueExW};
+    let Ok(key) = (unsafe { AssocQueryKeyW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCKEY_CLASS, &HSTRING::from(format!(".{ext}")), PCWSTR::null()) }) else {
+        return false;
+    };
+    let found = unsafe { RegQueryValueExW(key, w!("IsShortcut"), None, None, None, None) } == ERROR_SUCCESS;
+    let _ = unsafe { RegCloseKey(key) };
+    found
+}
+
+/// '연결 프로그램'의 앱 하나: 보일 이름, 고른 뒤 다시 찾을 이름(실행 파일 경로나 앱 ID)과 목록에서의 자리.
+/// 찾을 이름은 겹칠 수 있다 (LibreOffice가 .txt에 두 번)
+#[derive(Debug, Clone)]
+pub struct OpenWithApp {
+    pub name: String,
+    id: String,
+    index: usize,
+}
+
+/// 이 파일을 열 수 있다고 Windows가 권하는 앱들: 탐색기 메뉴의 '연결 프로그램'과 같은 목록이다.
+/// 등록된 연결만 읽는다 (다른 프로그램의 셸 확장을 부르지 않는다). 읽는 데 이 PC에서 70~100 ms가 걸려 (읽을 때마다)
+/// 메뉴를 띄울 때 뒷줄에서 읽기 시작한다: 하위 메뉴는 줄을 가리키자마자 열리므로, 지나가기만 해도 메뉴가 멈칫하지 않게
+pub struct OpenWithList(std::sync::mpsc::Receiver<Vec<OpenWithApp>>);
+
+impl OpenWithList {
+    pub fn start(path: &str) -> OpenWithList {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = path.to_string();
+        let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
+            let _com = ComInit::sta();
+            let apps = assoc_handlers(&path)
+                .iter()
+                .enumerate()
+                .map(|(index, h)| OpenWithApp { name: handler_text(h, true), id: handler_text(h, false), index })
+                .collect();
+            let _ = tx.send(apps);
+        });
+        OpenWithList(rx)
+    }
+
+    /// 다 읽을 때까지 기다린다 (보통 이미 다 읽었다). 2초 안에 못 읽으면 빈 목록 ('다른 앱 선택'만 남는다)
+    pub fn wait(self) -> Vec<OpenWithApp> {
+        self.0.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default()
+    }
+}
+
+/// 확장자에 등록된 권하는 앱들 (OPEN_WITH_MAX개까지). 확장자가 없으면 빈 목록
+fn assoc_handlers(path: &str) -> Vec<IAssocHandler> {
+    let mut handlers = Vec::new();
+    let ext = std::path::Path::new(path).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    if !ext.is_empty()
+        && let Ok(list) = unsafe { SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_RECOMMENDED) }
+    {
+        while handlers.len() < OPEN_WITH_MAX {
+            let mut one = [None];
+            let mut got = 0u32;
+            if unsafe { list.Next(&mut one, Some(&mut got)) }.is_err() || got == 0 {
+                break;
             }
+            handlers.extend(one[0].take());
         }
-        OpenWith { handlers }
     }
+    handlers
+}
 
-    /// 앱 이름들 (목록 차례)
-    pub fn names(&self) -> Vec<String> {
-        self.handlers
-            .iter()
-            .map(|h| unsafe {
-                match h.GetUIName() {
-                    Ok(p) => {
-                        let name = p.to_string().unwrap_or_default();
-                        CoTaskMemFree(Some(p.0 as *const c_void));
-                        name
-                    }
-                    Err(_) => String::new(),
-                }
-            })
-            .collect()
+/// 앱의 보일 이름(ui) 또는 찾을 이름. 읽지 못하면 빈 글
+fn handler_text(h: &IAssocHandler, ui: bool) -> String {
+    let got = unsafe { if ui { h.GetUIName() } else { h.GetName() } };
+    match got {
+        Ok(p) => {
+            let text = unsafe { p.to_string() }.unwrap_or_default();
+            unsafe { CoTaskMemFree(Some(p.0 as *const c_void)) };
+            text
+        }
+        Err(_) => String::new(),
     }
+}
 
-    /// k번째 앱으로 연다
-    pub fn invoke(&self, hwnd: HWND, k: usize, path: &str) -> Result<()> {
-        let handler = self.handlers.get(k).ok_or_else(|| Error::from(E_FAIL))?;
-        let obj: IDataObject = ui_object(hwnd, &[path.to_string()])?;
-        unsafe { handler.Invoke(&obj) }
-    }
+/// 고른 앱으로 연다. 앱 객체는 읽은 줄 밖에서 쓰지 않으므로 목록을 다시 읽어 같은 앱을 찾는다:
+/// 같은 자리의 앱이 이름까지 같으면 그것, 아니면(그사이 목록이 바뀌었다) 이름이 같은 첫 앱
+pub fn open_with_app(hwnd: HWND, path: &str, app: &OpenWithApp) -> Result<()> {
+    let same = |h: &IAssocHandler| !app.id.is_empty() && handler_text(h, false) == app.id && handler_text(h, true) == app.name;
+    let mut handlers = assoc_handlers(path);
+    let k = if handlers.get(app.index).is_some_and(same) { Some(app.index) } else { handlers.iter().position(same) };
+    let handler = k.map(|k| handlers.swap_remove(k)).ok_or_else(|| Error::from(E_FAIL))?;
+    let obj: IDataObject = ui_object(hwnd, &[path.to_string()])?;
+    unsafe { handler.Invoke(&obj) }
 }
 
 /// Windows의 '다른 앱 선택' 창 (탐색기 메뉴의 연결 프로그램 > 다른 앱 선택과 같다: 늘 이 앱으로 열기를 고를 수 있다)
@@ -2556,17 +2610,71 @@ mod tests {
         assert!(moved_new);
     }
 
+    /// 실행 파일과 바로 가기에는 '연결 프로그램'을 두지 않는다 (탐색기 메뉴와 같다: explorer_open_with_by_type).
+    /// 바로 가기 종류는 레지스트리에서 읽는다 (.lnk, .url은 Windows가 늘 등록해 둔다)
+    #[test]
+    fn open_with_is_left_out_for_programs_and_shortcuts() {
+        for path in ["C:\\a\\설치.exe", "C:\\a\\B.BAT", "C:\\a\\run.cmd", "C:\\a\\x.com", "C:\\a\\s.scr", "C:\\a\\d.scf", "C:\\a\\p.pif", "C:\\a\\링크.lnk", "C:\\a\\사이트.url"] {
+            assert!(!offers_open_with(path), "{path}");
+        }
+        for path in ["C:\\a\\메모.txt", "C:\\a\\사진.PNG", "C:\\a\\setup.msi", "C:\\a\\script.ps1", "C:\\a\\README", "C:\\a\\이름.exe.txt"] {
+            assert!(offers_open_with(path), "{path}");
+        }
+    }
+
     /// '연결 프로그램' 앱 목록을 읽는 시간과 그 이름 (#179. 이 PC에 깔린 앱에 따라 다르다)
     #[test]
     #[ignore]
     fn bench_open_with() {
         unsafe { OleInitialize(None).unwrap() };
-        for file in ["a.txt", "a.png", "a.pdf", "a.zip", "a.mp4", "a"] {
+        for file in ["a.lnk", "a.exe", "a.txt"] {
             let t = Instant::now();
-            let apps = OpenWith::for_file(file);
-            let names = apps.names();
-            println!("{file}: {} apps in {:?}: {names:?}", names.len(), t.elapsed());
+            let offered = offers_open_with(file);
+            println!("{file}: offered {offered} in {:?}", t.elapsed());
         }
+        for round in 1..=3 {
+            let t = Instant::now();
+            let list = OpenWithList::start("b.png");
+            let started = t.elapsed();
+            let apps = list.wait();
+            println!("round {round} png: start {started:?}, ready after {:?} ({} apps)", t.elapsed(), apps.len());
+        }
+        for file in ["a.txt", "a.png", "a.pdf", "a.zip", "a.mp4", "a"] {
+            let apps = OpenWithList::start(file).wait();
+            let ids: std::collections::HashSet<&str> = apps.iter().map(|a| a.id.as_str()).collect();
+            println!("{file}: {} apps, {} distinct ids: {apps:?}", apps.len(), ids.len());
+        }
+    }
+
+    /// 탐색기 메뉴가 종류마다 '연결 프로그램'을 두는지 (사카두 메뉴의 '연결 프로그램'을 같은 종류에만 두려고 본다)
+    #[test]
+    #[ignore]
+    fn explorer_open_with_by_type() {
+        unsafe { OleInitialize(None).unwrap() };
+        let dir = std::env::temp_dir().join(format!("qp-openwith-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["a.cpl", "a.pif", "a.scf", "a.msc", "a.js", "a.application", "a.website", "a.jar", "a.search-ms", "a.hta", "a.wsf", "a.theme", "a.settingcontent-ms", "a.diagcab", "a.msp", "a.inf"] {
+            let file = dir.join(name);
+            std::fs::write(&file, b"").unwrap();
+            let path = file.to_string_lossy().into_owned();
+            let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&path)) else {
+                println!("{name}: no menu");
+                continue;
+            };
+            let mut menu = ShellMenu::new(cm, false, &[]).unwrap();
+            menu.read_lines();
+            let labels: Vec<String> = menu
+                .entries
+                .iter()
+                .filter_map(|e| match e {
+                    crate::popup::Entry::Item(_, l) => Some(l.label.clone()),
+                    crate::popup::Entry::Sub(l, _) => Some(format!("{} >", l.label)),
+                    crate::popup::Entry::Sep => None,
+                })
+                .collect();
+            println!("{name}: {labels:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 우클릭 메뉴를 만드는 단계별 시간 (처음 / 두 번째 이후)
