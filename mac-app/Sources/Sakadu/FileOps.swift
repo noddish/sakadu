@@ -163,10 +163,14 @@ nonisolated final class FileDesk: @unchecked Sendable {
 /// 파일 복사·붙여넣기에 쓰는 클립보드 (시험은 따로 둔 것을 써서 사용자의 클립보드를 건드리지 않는다)
 enum FileClipboard {
     nonisolated(unsafe) static var board = NSPasteboard.general
+    /// 서로 다른 폴더에서 함께 고른 것은 복사만 한다. 다른 곳에서 클립보드를 바꿨으면 적용하지 않는다
+    private static var copyOnlyAt: Int?
+    static var copyOnly: Bool { copyOnlyAt == board.changeCount }
 
-    static func write(_ urls: [URL]) {
+    static func write(_ urls: [URL], copyOnly: Bool = false) {
         board.clearContents()
         board.writeObjects(urls as [NSURL])
+        copyOnlyAt = copyOnly ? board.changeCount : nil
     }
 
     /// 글자를 담는다 (경로 복사)
@@ -520,6 +524,21 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
 
 /// 끌어 온 것에서 읽는 것
 enum FileDrag {
+    /// 맥이 고른 줄마다 따로 물어본다. 같은 끌기에서 같은 목록의 선택은 한 번만 검사한다
+    private static weak var event: NSEvent?
+    private static weak var listing: Listing?
+    private static var rows = IndexSet()
+    private static var accepted = false
+
+    static func canStart(_ selected: IndexSet, in list: Listing, check: () -> Bool) -> Bool {
+        if let current = NSApp.currentEvent, current === event, listing === list, rows == selected { return accepted }
+        event = NSApp.currentEvent
+        listing = list
+        rows = selected
+        accepted = check()
+        return accepted
+    }
+
     static func paths(_ info: NSDraggingInfo) -> [String] {
         let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         return urls.map(\.path)
@@ -560,7 +579,7 @@ enum FileDrag {
 
 extension PaneViewController {
     /// 파일을 바꿀 수 있는 폴더를 보고 있다 (읽지 못한 폴더도, 압축 파일 안도 아니다)
-    var canChangeFiles: Bool { tab.listing != nil && tab.error == nil && !inArchive }
+    var canChangeFiles: Bool { tab.listing?.path == tab.path && tab.error == nil && !inArchive }
 
     /// 압축 파일 안을 보고 있다: 안은 읽기만 한다
     var inArchive: Bool { tab.listing?.archive != nil }
@@ -601,24 +620,37 @@ extension PaneViewController {
         FileDesk.shared.newFolder(in: dir) { [weak self] o in self?.apply(o, in: dir) }
     }
 
-    /// 이름 편집을 마치기 전에 고른 항목을 기억하고 파일 번호와 함께 넘긴다
-    private func changeTargets() -> (String, [(name: String, id: UInt64)])? {
+    /// 창구에는 한 폴더와 그 안의 이름들만 넘긴다. 펼친 폴더와 그 안의 항목을 함께 고른 경우도 여기서 막는다.
+    private func selectedDirectory(_ items: [FileItem], warn: Bool = true) -> String? {
+        guard let first = items.first else { return nil }
+        if items.allSatisfy({ $0.depth == 0 }) { return tab.path }
+        let dir = (first.path as NSString).deletingLastPathComponent
+        guard items.dropFirst().allSatisfy({ ($0.path as NSString).deletingLastPathComponent.utf8.elementsEqual(dir.utf8) }) else {
+            if warn { toast.show("같은 폴더 안의 항목만 함께 골라 주세요") }
+            return nil
+        }
+        return dir
+    }
+
+    /// 이름 편집을 마치기 전에 보고 있는 폴더와 실제 작업할 폴더, 고른 항목과 파일 번호를 기억한다
+    private func changeTargets() -> (root: String, dir: String, items: [(name: String, id: UInt64)])? {
         let items = selectedItems
         guard !items.isEmpty else { NSSound.beep(); return nil }
-        if refuseChange() { return nil }
+        guard !refuseChange(), let dir = selectedDirectory(items) else { return nil }
+        let root = tab.path
         endRename()
-        return (tab.path, items.map { ($0.name, $0.fileID) })
+        return (root, dir, items.map { ($0.name, $0.fileID) })
     }
 
     func trashSelection() {
-        guard let (dir, items) = changeTargets() else { return }
-        FileDesk.shared.trash(in: dir, items: items) { [weak self] o in self?.apply(o, in: dir) }
+        guard let (root, dir, items) = changeTargets() else { return }
+        FileDesk.shared.trash(in: dir, items: items) { [weak self] o in self?.apply(o, in: root) }
     }
 
     /// 고른 것을 같은 폴더에 복제한다 (⌘D). 만든 것을 고른다
     func duplicateSelection() {
-        guard let (dir, items) = changeTargets() else { return }
-        watch("복제하는 중") { FileDesk.shared.duplicate(in: dir, items: items, done: $0) } then: { [weak self] o in self?.apply(o, in: dir) }
+        guard let (root, dir, items) = changeTargets() else { return }
+        watch("복제하는 중") { FileDesk.shared.duplicate(in: dir, items: items, done: $0) } then: { [weak self] o in self?.apply(o, in: root, parent: dir) }
     }
 
     /// 여러 개를 하는 일을 맡기고, 오래 걸리면 진행을 보인다 (doing: "복사하는 중"). 끝나면 진행을 내리고 then
@@ -648,7 +680,17 @@ extension PaneViewController {
             extractThen(archive, items.map(\.path)) { FileClipboard.write($0.map { URL(fileURLWithPath: $0) }) }
             return
         }
-        FileClipboard.write(items.map(\.url))
+        // 폴더를 복사하면 그 안의 항목도 따라간다. 함께 고른 자식은 따로 한 번 더 복사하지 않는다.
+        let folders = Set(items.filter(\.expanded).map(\.path))
+        let urls = items.compactMap { item -> URL? in
+            var path = item.path
+            for _ in 0..<item.depth {
+                path = (path as NSString).deletingLastPathComponent
+                if folders.contains(path) { return nil }
+            }
+            return item.url
+        }
+        FileClipboard.write(urls, copyOnly: selectedDirectory(items, warn: false) == nil)
     }
 
     /// 고른 것의 경로를 글자로 담는다 (한 줄에 하나, 따옴표 없이). 고른 것이 없으면 지금 폴더. 규칙과 말은 Windows와 같다
@@ -671,6 +713,10 @@ extension PaneViewController {
     /// 클립보드의 파일을 이 폴더로 복사하거나 (move면) 옮긴다
     func pasteFiles(move: Bool) {
         if refuseChange() { return }
+        if move && FileClipboard.copyOnly {
+            toast.show("서로 다른 폴더의 항목은 복사만 할 수 있어요. 옮기려면 한 폴더씩 골라 주세요")
+            return
+        }
         endRename()
         let dir = tab.path
         let paths = FileClipboard.read()
@@ -680,7 +726,7 @@ extension PaneViewController {
     func undoFileOp() {
         endRename()
         let dir = tab.path
-        FileDesk.shared.undo { [weak self] o in self?.apply(o, in: dir) }
+        FileDesk.shared.undo { [weak self] o in self?.applyHistory(o, in: dir) }
     }
 
     /// 작업 결과 알림: 되돌릴 수 있는 일이면 되돌리기 단추를 붙인다 (Windows와 같다)
@@ -693,21 +739,35 @@ extension PaneViewController {
     /// 다른 일이 아직 도는 중이어도 하지 않는다 (그 일이 끝난 뒤에 되돌리면 그 일을 되돌린다)
     func undoFromToast(_ rev: UInt64) {
         let desk = FileDesk.shared
-        guard desk.rev == rev, desk.busy == 0, desk.canUndo else { return }
+        // 고치는 중이면 undoFileOp의 endRename이 새 작업을 맡겨 엉뚱한 일을 되돌릴 수 있다
+        guard renaming == nil, desk.rev == rev, desk.busy == 0, desk.canUndo else { return }
         undoFileOp()
     }
 
     func redoFileOp() {
         endRename()
         let dir = tab.path
-        watch("다시 하는 중") { FileDesk.shared.redo(done: $0) } then: { [weak self] o in self?.apply(o, in: dir) }
+        watch("다시 하는 중") { FileDesk.shared.redo(done: $0) } then: { [weak self] o in self?.applyHistory(o, in: dir) }
+    }
+
+    /// 되돌리기·다시 실행 결과에는 이름만 온다. 펼친 폴더가 있으면 같은 이름의 다른 줄을 고르지 않도록 원래 선택을 따른다
+    private func applyHistory(_ outcome: JobOutcome, in dir: String) {
+        var o = outcome
+        if !tab.expanded.isEmpty { o.select = [] }
+        apply(o, in: dir)
     }
 
     /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
-    func apply(_ o: JobOutcome, in dir: String) {
+    func apply(_ o: JobOutcome, in dir: String, parent: String? = nil) {
         notify(o)
         guard tab.path == dir else { return }
-        if !o.select.isEmpty { tab.selection = o.select }
+        if !o.select.isEmpty {
+            if let parent, parent != dir {
+                tab.selection = o.select.map { (parent as NSString).appendingPathComponent($0) }
+            } else {
+                tab.selection = o.select
+            }
+        }
         // 새로 만든 것이 걸러 보기에 걸려 안 보이면 이름 칸을 열 수 없다: 먼저 푼다 (Windows와 같다)
         if o.rename != nil { clearFilter() }
         pendingRename = o.rename.map { (tab, dir, $0) }
@@ -798,8 +858,9 @@ extension PaneViewController {
         }
         let rename = { [weak self] in
             guard let self else { return }
-            FileDesk.shared.rename(in: ed.dir, from: ed.item.name, to: name, fileID: ed.item.fileID, showHidden: self.showHidden) { [weak self] o in
-                self?.apply(o, in: ed.dir)
+            let parent = ed.item.depth == 0 ? ed.dir : (ed.item.path as NSString).deletingLastPathComponent
+            FileDesk.shared.rename(in: parent, from: ed.item.name, to: name, fileID: ed.item.fileID, showHidden: self.showHidden) { [weak self] o in
+                self?.apply(o, in: ed.dir, parent: parent)
             }
         }
         // 파일의 확장자를 바꾸거나 지우면 한 번 묻는다 (Windows와 같다). 아니요면 친 이름 그대로 이름 칸을 다시 연다.
@@ -809,7 +870,7 @@ extension PaneViewController {
         DispatchQueue.main.async { [weak self] in
             if Self.confirmExtension(ed.item.name, name) { return rename() }
             guard let self, self.tab.path == ed.dir, self.renaming == nil else { return }
-            self.beginRename(named: ed.item.name)
+            self.beginRename(named: ed.item.selectionKey)
             self.renaming?.field.stringValue = name
             if deferred { self.reloadAfterRename = true }
         }
@@ -830,7 +891,11 @@ extension PaneViewController {
 
     /// 끌기 시작할 때 실을 것: 그 줄의 파일 (압축 파일 안의 항목은 디스크에 없어 끌 수 없다)
     func dragItem(row: Int) -> NSPasteboardWriting? {
-        guard let l = tab.listing, row < l.count, !inArchive, tab.error == nil else { return nil }
+        guard let l = tab.listing, row >= 0, row < l.count, canChangeFiles else { return nil }
+        // 다른 앱에 놓으면 그쪽에서 원본을 옮길 수도 있다. 여러 폴더에 걸친 선택은 끌기 전에 막는다.
+        if !l.opened.isEmpty, table.numberOfSelectedRows > 1, table.isRowSelected(row) {
+            guard FileDrag.canStart(table.selectedRowIndexes, in: l, check: { selectedDirectory(selectedItems) != nil }) else { return nil }
+        }
         return NSURL(fileURLWithPath: l[row].path)
     }
 

@@ -56,6 +56,8 @@ final class FileTableView: NSTableView, FileItemView {
     var onRename: (() -> Void)?
     /// 글자 키: 받아 썼으면 true (목록에서 글자를 치면 바로 거르기)
     var onType: ((NSEvent) -> Bool)?
+    /// 트리 보기의 →(true)·←(false). 처리하지 않은 키는 목록에 맡긴다
+    var onTreeKey: ((Bool) -> Bool)?
     /// ⌘Return: 고른 폴더를 새 탭에서 연다
     var onOpenTabs: (() -> Void)?
     /// 가운데 단추로 누른 줄 (그 폴더를 새 탭에서 연다)
@@ -141,6 +143,12 @@ final class FileTableView: NSTableView, FileItemView {
     func scrollToTop() { scrollTop(to: 0) }
 
     override func keyDown(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.specialKey == .rightArrow || event.specialKey == .leftArrow,
+           mods.subtracting([.function, .numericPad, .capsLock]).isEmpty,
+           onTreeKey?(event.specialKey == .rightArrow) == true {
+            return
+        }
         if !handleFileKey(event) { super.keyDown(with: event) }
     }
 
@@ -248,6 +256,10 @@ final class FileCell: NSTableCellView {
     let role: Role
     private let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
+    private var iconLeading: NSLayoutConstraint?
+    private(set) var treeDepth: Int?
+    private(set) var disclosure: IconButton?
+    private var onToggle: (() -> Void)?
     /// 맨 위에 고정한 항목의 표시: 이름 바로 뒤의 작은 핀 (이름 칸에만)
     private let pin = NSImageView()
     private var pinWidth: NSLayoutConstraint?
@@ -268,8 +280,13 @@ final class FileCell: NSTableCellView {
             icon.imageScaling = .scaleProportionallyUpOrDown
             addSubview(icon)
             imageView = icon
+            // 깊이 들어가도 이름과 핀이 보이게 들여쓰기만 줄인다. 이름 열의 최소 너비는 120이다
+            let leading = icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL)
+            leading.priority = .defaultHigh
+            iconLeading = leading
             NSLayoutConstraint.activate([
-                icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
+                leading,
+                icon.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -64),
                 icon.centerYAnchor.constraint(equalTo: centerYAnchor),
                 icon.widthAnchor.constraint(equalToConstant: Tok.icon),
                 icon.heightAnchor.constraint(equalToConstant: Tok.icon),
@@ -305,14 +322,52 @@ final class FileCell: NSTableCellView {
     private(set) var text = ""
     private(set) var pinned = false
 
-    func set(text: String, image: NSImage? = nil, pinned: Bool = false) {
+    func set(text: String, image: NSImage? = nil, pinned: Bool = false,
+             treeDepth: Int? = nil, expanded: Bool? = nil, onToggle: (() -> Void)? = nil) {
         self.text = text
         self.pinned = pinned
         icon.image = image
         pin.isHidden = !pinned
         pinWidth?.constant = pinned ? Self.pinSize : 0
+        if role == .name { setTree(depth: treeDepth, expanded: expanded, onToggle: onToggle) }
         restyle()
     }
+
+    /// 트리 보기에서는 파일도 꺾쇠 자리를 비워 같은 깊이의 아이콘을 맞춘다.
+    /// 목록과 위에 고정한 띠 모두 칸 안의 단추가 눌러서 펴고 접는 일을 맡는다
+    private func setTree(depth: Int?, expanded: Bool?, onToggle: (() -> Void)?) {
+        treeDepth = depth
+        iconLeading?.constant = Tok.spL + (depth.map { Tok.icon + CGFloat(max(0, $0)) * Tok.indent } ?? 0)
+        guard depth != nil, let expanded else {
+            disclosure?.isHidden = true
+            self.onToggle = nil
+            return
+        }
+        self.onToggle = onToggle
+        let tip = "\(text) \(expanded ? "접기" : "펼치기")"
+        let art = expanded ? "chevron-down" : "chevron-right"
+        if disclosure == nil {
+            let button = IconButton(icon: art, tip: tip, size: NSSize(width: Tok.icon, height: Tok.mini), iconSize: Tok.spM)
+            button.setAccessibilityRole(.disclosureTriangle)
+            button.target = self
+            button.action = #selector(toggleFolder)
+            addSubview(button)
+            NSLayoutConstraint.activate([
+                button.trailingAnchor.constraint(equalTo: icon.leadingAnchor),
+                button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            disclosure = button
+        } else {
+            disclosure?.image = Icons.image(art, size: Tok.spM, label: tip)
+        }
+        disclosure?.tipName = tip
+        disclosure?.setAccessibilityLabel(tip)
+        disclosure?.setAccessibilityExpanded(expanded)
+        disclosure?.isEnabled = onToggle != nil
+        disclosure?.isHidden = false
+    }
+
+    @objc private func toggleFolder() { onToggle?() }
 
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet { restyle() }
@@ -320,6 +375,7 @@ final class FileCell: NSTableCellView {
 
     private func restyle() {
         let selected = backgroundStyle == .emphasized
+        disclosure?.contentTintColor = selected ? Pal.selText : Pal.dim
         let style: TypeStyle = role == .name ? .body : .small
         let color: NSColor = role == .name ? (selected ? Pal.selText : Pal.text) : Pal.dim
         var a = style.attrs(color, align: role == .size ? .right : .natural, truncate: role == .name ? .byTruncatingMiddle : .byTruncatingTail)

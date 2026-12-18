@@ -144,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "명령 메뉴", #selector(MainWindowController.showCommands(_:)), "k")
         view.addItem(.separator())
+        add(view, "트리 보기", #selector(MainWindowController.toggleListTree(_:)), "", [])
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
         add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
         add(view, "미리 보기 창", #selector(MainWindowController.togglePreviewPane(_:)), "p", [.option])
@@ -471,7 +472,9 @@ enum SelfTest {
                       && Fmt.displayPath("/Applications") == Fmt.displayName("/") + " › " + Fmt.displayName("/Applications"))
             let gaps = w.sidebar.debugRowGaps
             check("사이드바: 구역 사이에 시안에 없는 틈이 없음", gaps.contains { $0.header } && gaps.allSatisfy { $0.gap == 0 })
-            check("사이드바: Workspace 메뉴가 신호등 바로 아래", abs(w.sidebar.debugSwitcherTop - 48) < 1)
+            w.window?.contentView?.layoutSubtreeIfNeeded()
+            let top = w.sidebar.debugSwitcherTop
+            check("사이드바: Workspace 메뉴가 신호등 바로 아래 (창 위에서 \(top)pt)", abs(top - 48) < 1)
 
             p.go("/Applications")
             await wait()
@@ -699,6 +702,7 @@ enum SelfTest {
             await pinBandChecks(w, check: check, wait: wait)
             await iconPinChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
+            await listTreeChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
@@ -727,6 +731,56 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    static func listTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let root = makeDemoFolder("list-tree"), p = w.panes.active
+        let fm = FileManager.default
+        fm.createFile(atPath: root + "/회의록.md", contents: Data("root".utf8))
+        p.newTab(path: root)
+        defer { p.closeTab(); try? fm.removeItem(atPath: root) }
+        func settle() async {
+            for _ in 0..<60 {
+                if !p.tab.loading { return }
+                await wait(0.05)
+            }
+        }
+        await settle()
+        p.setStop(.list)
+        p.setGroup(.none)
+        p.toggleTree()
+        await settle()
+        guard let folder = p.tab.listing?.index(of: "문서") else { check("트리 보기: 문서 폴더", false); return }
+        p.select(rows: [folder])
+        check("트리 보기: 오른쪽 키로 펼치기", p.treeKey(right: true))
+        await settle()
+        let path = root + "/문서/회의록.md"
+        guard let l = p.tab.listing, let child = l.index(of: path), let top = l.index(of: "회의록.md") else {
+            check("트리 보기: 하위 항목과 같은 이름의 루트 항목", false)
+            return
+        }
+        check("트리 보기: 펼침과 깊이", l[folder].expanded && l[child].depth == 1 && l[top].depth == 0)
+        p.select(rows: [child])
+        p.reload()
+        await settle()
+        check("트리 보기: 다시 읽어도 하위 파일을 고름", p.selectedItems.map(\.path) == [path] && p.topState == nil)
+        p.copySelection()
+        check("트리 보기: 복사는 하위 파일의 실제 경로", FileClipboard.read() == [path])
+        if let list = p.tab.listing, let rootRow = list.index(of: "회의록.md"), let childRow = list.index(of: path) {
+            p.select(rows: [rootRow, childRow])
+            p.copySelection()
+            check("트리 보기: 다른 폴더끼리는 복사만", FileClipboard.copyOnly && FileClipboard.read().count == 2)
+            p.select(rows: [childRow])
+        }
+        check("트리 보기: 파일에서 왼쪽 키는 부모로", p.treeKey(right: false) && p.selectedItems.first?.name == "문서")
+        p.setFilter("회의록")
+        check("트리 보기: 부모와 이름이 같은 두 파일을 남김", p.tab.listing?.count == 3)
+        p.setFilter("")
+        guard let parent = p.tab.listing?.index(of: "문서") else { check("트리 보기: 거르기 풀기", false); return }
+        p.select(rows: [parent])
+        check("트리 보기: 왼쪽 키로 접기", p.treeKey(right: false))
+        await settle()
+        check("트리 보기: 접으면 루트 파일만 남음", p.tab.listing?.index(of: path) == nil && p.tab.listing?.index(of: "회의록.md") != nil)
+    }
+
     /// 사이드바 폴더 트리 (공용 규칙 sakadu::side_tree. Windows와 같다): 지금 폴더 따라 펼치기, 접기 표시, 키보드 → ←,
     /// 숨김 폴더, 패키지 빼기, 읽는 중·열 수 없음 안내 줄, 칸이 읽은 목록으로 고치기
     static func sidebarTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
@@ -1757,7 +1811,11 @@ extension SelfTest {
         check("회전판: ‹ 두 번이면 이전 공간 (처음에서 끝으로 돈다)", w.currentWorkspaceIndex == (start - 1 + w.store.count) % w.store.count)
         wheel.debugNoMotion = false
         wheel.debugPress(.next)
-        check("회전판: 미끄러지는 중", wheel.debugSliding && wheel.shift != 0)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            check("회전판: 동작 줄이기에서는 바로 멈춤", !wheel.debugSliding && wheel.shift == 0)
+        } else {
+            check("회전판: 미끄러지는 중", wheel.debugSliding && wheel.shift != 0)
+        }
         await wait(0.4)
         check("회전판: 220ms 뒤에 멈춤", !wheel.debugSliding && wheel.shift == 0 && w.currentWorkspaceIndex == start)
 
@@ -1805,7 +1863,9 @@ extension SelfTest {
         check("접기: 지금 공간 아이콘을 누르면 레일만 남음", !w.panelShown && !side.isCollapsed && abs(thickness() - Tok.barW) < 1 && !w.sidebar.panelInWindow && rail.superview === w.sidebar.view)
         check("접기: 공간은 그대로", w.currentWorkspaceIndex == current)
         check("접기: 세션에 Windows와 같은 말로 바로 저장", sessionText().contains("\nside=none\n") && !w.debugSavePending)
-        check("접기: 칸이 레일 바로 옆까지 넓어짐", abs(w.panes.view.convert(w.panes.view.bounds, to: nil).minX - Tok.barW) < 1)
+        let railEnd = rail.convert(rail.bounds, to: nil).maxX
+        let paneStart = w.panes.view.convert(w.panes.view.bounds, to: nil).minX
+        check("접기: 칸이 레일 바로 옆까지 넓어짐 (\(railEnd), \(paneStart))", abs(paneStart - railEnd) < 1)
         check("접기: 레일 보기에서는 지금 공간 단추가 없음", w.panes.workbar.compact.isHidden)
         let menu = NSMenuItem(title: "", action: #selector(MainWindowController.togglePanel(_:)), keyEquivalent: "")
         _ = w.validateMenuItem(menu)
@@ -1937,11 +1997,12 @@ extension SelfTest {
     static func sidebarWidthChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let config = SelfTest.configFolder
         func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
-        check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
+        w.window?.contentView?.layoutSubtreeIfNeeded()
+        check("사이드바 너비: 고친 적이 없으면 기본 너비이고 적지 않음 (\(w.debugSidebarWidth)pt)", w.store.sideWidth == nil && abs(w.debugSidebarWidth - Tok.sidebarWidth) < 1)
         // 끈 것처럼: 나눔 줄을 옮긴다
         w.debugDragSidebar(to: 300)
         await wait(0.1)
-        check("사이드바 너비: 끌어 바꾸면 기억하고 저장을 기다림", w.sideWidth == 300 && w.store.sideWidth == 300 && w.debugSavePending)
+        check("사이드바 너비: 끌어 바꾸면 기억하고 저장을 기다림 (\(w.debugSidebarWidth)pt, 저장 값 \(w.sideWidth))", w.sideWidth == 300 && w.store.sideWidth == 300 && w.debugSavePending)
         w.saveNow()
         check("사이드바 너비: 세션 파일에 Windows와 같은 자리로 적힘", sessionText().contains("\nsidew=300\n"))
         let again = MainWindowController(persists: false)
@@ -3493,7 +3554,7 @@ extension SelfTest {
         check("맨 위에 고정: 우클릭 메뉴와 파일 메뉴에 있음", rowMenu.contains("맨 위에 고정") && fileItem.map { w.validateMenuItem($0) && $0.title == "맨 위에 고정" } == true)
         check("맨 위에 고정: 메뉴 막대에 ⌃⌘P", fileItem?.keyEquivalent == "p" && fileItem?.keyEquivalentModifierMask == [.control, .command])
         // 메뉴 막대 전체에서 같은 키·같은 보조 키를 가진 항목이 둘이면 한쪽은 눌리지 않는다
-        var keys: [String: String] = [:], clash: [String] = []
+        var keys: [String: NSMenuItem] = [:], clash: [String] = []
         func walk(_ m: NSMenu) {
             for item in m.items {
                 if let sub = item.submenu { walk(sub) }
@@ -3502,7 +3563,11 @@ extension SelfTest {
                 let upper = item.keyEquivalent != item.keyEquivalent.lowercased()
                 let mods = item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift]).union(upper ? .shift : [])
                 let k = item.keyEquivalent.lowercased() + "|\(mods.rawValue)"
-                if let other = keys[k] { clash.append("\(other) · \(item.title)") } else { keys[k] = item.title }
+                if let other = keys[k] {
+                    // AppKit이 같은 받아쓰기 명령을 여러 메뉴에 넣기도 한다. 앱이 정한 키와 겹치면 여전히 실패한다.
+                    if other.action == Selector(("startDictation:")) && other.action == item.action && other.title == item.title { continue }
+                    clash.append("\(other.title) · \(item.title)")
+                } else { keys[k] = item }
             }
         }
         if let bar = NSApp.mainMenu { walk(bar) }
@@ -4322,6 +4387,8 @@ extension SelfTest {
         PreviewCardView.testVolume = nil
         // UTF-8이 아닌 글: 표식이 있는 UTF-16, 옛 한글(CP949). 이진 파일은 글로 보이지 않는다 (Windows판과 같은 규칙)
         let utf16 = Data([0xFF, 0xFE]) + ("한글 메모".data(using: .utf16LittleEndian) ?? Data())
+        let big = Data([0xFE, 0xFF]) + ("한글🙂".data(using: .utf16BigEndian) ?? Data()) + Data([0x61])
+        check("카드 글: UTF-16 큰 쪽부터 읽고 끝의 짝 없는 바이트는 버림", CardText.decode(big) == "한글🙂")
         check("카드 글: UTF-16(표식)과 옛 한글(CP949)도 읽음", CardText.decode(utf16) == "한글 메모" && CardText.decode(Data([0xC7, 0xD1, 0xB1, 0xDB, 0x0A, 0x61])) == "한글\na"
               && CardText.decode(Data([0xEF, 0xBB, 0xBF]) + Data("가".utf8)) == "가")
         check("카드 글: 이진 파일은 글이 아님, 잘린 글자는 그 앞까지", CardText.decode(Data([0x50, 0x4B, 0x00, 0x03])) == nil && CardText.decode(Data("가나".utf8).dropLast()) == "가"

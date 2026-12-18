@@ -593,16 +593,20 @@ impl Tab {
         // 접어 둔 공유 구역(#145)의 항목은 보이지 않는다
         let zones = &self.zones;
         let folded = |z: u8| z > 0 && zones.get(z as usize - 1).is_none_or(|z| z.collapsed);
-        let mut view: Vec<u32> = (0..entries.len() as u32)
-            .filter(|&i| {
-                let e = &entries[i as usize];
-                e.depth == 0
-                    && shows(e)
-                    && !folded(e.zone)
-                    && (e.matches_filter(&needle)
-                        || plan.as_ref().is_some_and(|p| e.is_dir() && self.path_of(e).is_some_and(|path| p.holds_match(&path))))
-            })
-            .collect();
+        // 거르는 글자를 칠 때마다 줄 번호 배열을 새로 만들지 않는다. 훨씬 작은 폴더로 옮기면 큰 배열은 놓는다.
+        let mut view = std::mem::take(&mut self.view);
+        view.clear();
+        if view.capacity() > entries.len().saturating_mul(2).max(1024) {
+            view = Vec::new();
+        }
+        view.extend((0..entries.len() as u32).filter(|&i| {
+            let e = &entries[i as usize];
+            e.depth == 0
+                && shows(e)
+                && !folded(e.zone)
+                && (e.matches_filter(&needle)
+                    || plan.as_ref().is_some_and(|p| e.is_dir() && self.path_of(e).is_some_and(|path| p.holds_match(&path))))
+        }));
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다 (묶지도 않는다)
         let grouping = if self.loc == Location::Computer { Grouping::none() } else { Grouping::now(arrange) };
         if self.loc != Location::Computer {

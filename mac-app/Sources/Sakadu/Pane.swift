@@ -60,7 +60,10 @@ enum ViewStop: Int, CaseIterable {
 /// 탭 하나: 지금 폴더, 방문 기록, 정렬, 보기 단계, 읽은 목록
 final class PaneTab {
     /// 다른 폴더로 가면 걸러 보기는 풀린다 (Windows와 같다)
-    var path: String { didSet { if path != oldValue { filter = "" } } }
+    var path: String { didSet { if path != oldValue { filter = ""; expanded.removeAll() } } }
+    var tree = false
+    var expanded: Set<String> = []
+    var treeActive: Bool { tree && !stop.isIcons && !isStart && listing?.archive == nil }
     /// 걸러 보기에 친 글자 (이 폴더에서 거르기). 비어 있으면 거르지 않는다. 저장하지 않는다
     var filter = ""
     var back: [String] = []
@@ -348,6 +351,7 @@ final class PaneViewController: NSViewController {
         table.target = self
         table.doubleAction = #selector(openClicked)
         bindFileActions(table)
+        table.onTreeKey = { [weak self] right in self?.treeKey(right: right) ?? false }
         table.band = { [weak self] row in self?.bands[row] == nil ? 0 : FileRowView.bandHeight }
         table.setAccessibilityLabel("파일 목록")
         // 끌어 놓기: 칸끼리, Finder와 주고받는다
@@ -883,7 +887,7 @@ final class PaneViewController: NSViewController {
 
     /// 폴더 dir이 바뀌었다 (폴더 감시): 그 폴더를 연 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
     func folderChanged(_ dir: String) {
-        for (i, t) in tabs.enumerated() where t.path == dir {
+        for (i, t) in tabs.enumerated() where t.path == dir || (t.treeActive && t.expanded.contains(dir)) {
             if i == current && renaming != nil {
                 reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
             } else if i == current {
@@ -937,6 +941,7 @@ final class PaneViewController: NSViewController {
         let gen = t.gen
         t.loading = true
         let path = t.path, hidden = showHidden, sort = t.sort
+        let branches: Set<String> = t.treeActive ? t.expanded : []
         refreshChrome()
         delegate?.paneWillLoad(self)
         let watch = watch
@@ -944,7 +949,9 @@ final class PaneViewController: NSViewController {
             let result = await Task.detached(priority: .userInitiated) {
                 // 감시가 먼저 걸려야 읽는 사이의 변화도 알림으로 온다
                 watch?.wait(path)
-                return Listing.load(path: path, showHidden: hidden, sort: sort)
+                let result = Listing.load(path: path, showHidden: hidden, sort: sort)
+                if case .success(let l) = result { l.loadBranches(branches, showHidden: hidden, sort: sort, watch: watch) }
+                return result
             }.value
             self?.apply(result, to: t, gen: gen, sort: sort)
         }
@@ -959,6 +966,10 @@ final class PaneViewController: NSViewController {
             // 걸러 보는 중이면 새로 읽은 목록도 거른다 (다시 늘어놓기까지 함께 한다)
             if !t.filter.isEmpty { l.filter(t.filter, t.sort) } else if t.sort != sort { l.resort(t.sort) }
             t.listing = l
+            if t.treeActive {
+                t.expanded = l.opened
+                if t === tab, let error = l.treeError { toast.show(error) }
+            }
             t.error = nil
             delegate?.paneDidRead(self, listing: l)
         case .failure(let e):
@@ -1255,7 +1266,7 @@ final class PaneViewController: NSViewController {
         rememberSelection()
         t.filter = text
         l.filter(text, t.sort)
-        if !text.isEmpty { t.selection = l.count > 0 ? [l.name(at: 0)] : [] }
+        if !text.isEmpty { t.selection = l.count > 0 ? [l.key(at: 0)] : [] }
         showBody()
     }
 
@@ -1362,12 +1373,13 @@ final class PaneViewController: NSViewController {
     func rememberSelection() {
         // 읽는 중이면 보이는 줄이 낡았다: 읽기를 맡길 때 정해 둔 것을 그대로 둔다
         guard let l = tab.listing, !tab.loading else { return }
-        tab.selection = selectedRows.filter { $0 < l.count }.map { l.name(at: $0) }
+        tab.selection = selectedRows.filter { $0 < l.count }.map { l.key(at: $0) }
     }
 
     private func restoreSelection() {
         guard let l = tab.listing else { return }
-        let idx = IndexSet(tab.selection.compactMap { l.index(of: $0) })
+        let keys = Set(tab.selection)
+        let idx = keys.isEmpty ? IndexSet() : IndexSet((0..<l.count).filter { keys.contains(l.key(at: $0)) })
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
             // 맨 앞이 고정한 항목이면 맨 위로 (따라오는 항목으로 가라고 하면 스크롤하지 않는다)
@@ -1493,10 +1505,55 @@ final class PaneViewController: NSViewController {
 
     // ── 보기 단계 ──
 
+    /// 목록과 간단히 보기에서만 트리를 그린다. 아이콘으로 잠시 바꿔도 펼친 경로는 탭이 기억한다.
+    func toggleTree() {
+        guard !tab.isStart, !inArchive, !tab.stop.isIcons, renaming == nil else { return }
+        tab.tree.toggle()
+        reload()
+    }
+
+    func toggleBranch(_ item: FileItem) {
+        guard tab.treeActive, !tab.loading, renaming == nil, item.isFolder,
+              let l = tab.listing, let i = l.index(of: item.selectionKey), l[i].path == item.path else { return }
+        guard item.depth < 32 else { toast.show("이 폴더는 열어서 확인해 주세요"); return }
+        becameActive()
+        focus()
+        if tab.expanded.contains(item.path) {
+            tab.expanded = tab.expanded.filter { $0 != item.path && !$0.hasPrefix(item.path + "/") }
+        } else {
+            tab.expanded.insert(item.path)
+        }
+        tab.selection = [item.selectionKey]
+        loadCurrent()
+    }
+
+    func treeKey(right: Bool) -> Bool {
+        guard tab.treeActive, !tab.loading, let l = tab.listing, selectedRows.count == 1,
+              let row = selectedRows.first, row < l.count else { return false }
+        let item = l[row]
+        if item.isFolder && right != item.expanded {
+            toggleBranch(item)
+        } else if right {
+            if row + 1 < l.count, l[row + 1].depth > item.depth {
+                select(rows: [row + 1])
+                table.scrollRowToVisible(row + 1)
+            }
+        } else if item.depth > 0, let parent = (0..<row).last(where: { l[$0].depth < item.depth }) {
+            select(rows: [parent])
+            table.scrollRowToVisible(parent)
+        }
+        return true
+    }
+
     func setStop(_ s: ViewStop) {
         guard s != tab.stop else { return }
         rememberSelection()
+        let wasTree = tab.treeActive
         tab.stop = s
+        if wasTree != tab.treeActive && !tab.expanded.isEmpty {
+            tab.listing = nil
+            loadCurrent()
+        }
         refreshChrome()
         showBody()
         if popover == nil { focus() }
@@ -1596,7 +1653,7 @@ final class PaneViewController: NSViewController {
     /// 고른 것이 없거나, 압축 파일 안이거나, 읽지 못한 폴더면 nil
     var topState: Bool? {
         let items = selectedItems
-        guard !items.isEmpty, tab.error == nil, tab.listing?.archive == nil else { return nil }
+        guard !items.isEmpty, items.allSatisfy({ $0.depth == 0 }), tab.error == nil, tab.listing?.archive == nil else { return nil }
         return items.allSatisfy(\.isTop)
     }
     var topTitle: String { topState == true ? "맨 위 고정 풀기" : "맨 위에 고정" }
@@ -1776,7 +1833,10 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
         }()
         let item = l[row]
         switch role {
-        case .name: cell.set(text: item.name, image: Kinds.icon(item), pinned: item.isTop)
+        case .name:
+            cell.set(text: item.name, image: Kinds.icon(item), pinned: item.isTop,
+                     treeDepth: tab.treeActive ? item.depth : nil, expanded: item.isFolder ? item.expanded : nil,
+                     onToggle: { [weak self] in self?.toggleBranch(item) })
         case .date: cell.set(text: Fmt.date(tab.sort.key == .created ? item.created : item.modified))
         case .size: cell.set(text: item.isFolder ? "" : Fmt.bytes(item.size))
         case .kind: cell.set(text: Kinds.kind(item))
@@ -1874,7 +1934,7 @@ extension PaneViewController: @preconcurrency QLPreviewPanelDataSource, @preconc
 
     func previewPanel(_ panel: QLPreviewPanel!, sourceFrameOnScreenFor item: (any QLPreviewItem)!) -> NSRect {
         guard let url = item as? URL, let l = tab.listing, let win = view.window,
-              let row = l.index(of: url.lastPathComponent), !tab.stop.isIcons else { return .zero }
+              let row = l.index(of: url.path) ?? l.index(of: url.lastPathComponent), l[row].path == url.path, !tab.stop.isIcons else { return .zero }
         let r = table.frameOfCell(atColumn: 0, row: row)
         let icon = NSRect(x: r.minX + Tok.spL, y: r.midY - Tok.icon / 2, width: Tok.icon, height: Tok.icon)
         // 따라오는 고정한 줄이면 띠에 보이는 자리에서

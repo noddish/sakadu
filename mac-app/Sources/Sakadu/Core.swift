@@ -64,6 +64,9 @@ nonisolated struct FileItem {
     let isHidden: Bool
     /// 파일 번호 (inode). 파일 작업이 실행 직전에 그 항목인지 다시 본다. 모르면 0
     let fileID: UInt64
+    var depth = 0
+    var expanded = false
+    var selectionKey: String { depth == 0 ? name : path }
 
     var ext: String { (name as NSString).pathExtension.lowercased() }
     /// 폴더처럼 생겼지만 파일 하나로 다루는 것 (.app 등). 확장자로만 판단한다 (디스크에 묻지 않는다)
@@ -120,6 +123,35 @@ nonisolated final class Listing: @unchecked Sendable {
         return .success(Listing(raw: raw, path: path, archive: Archive.of(path)))
     }
 
+    /// 펼친 곳만 부모부터 읽는다. 새 목록에서 사라졌거나 패키지가 된 폴더는 따라가지 않는다.
+    /// 읽는 줄에서만 실행하고, 끝난 묶음 하나를 화면에 넘긴다.
+    private(set) var opened: Set<String> = []
+    private(set) var treeError: String?
+
+    func loadBranches(_ paths: Set<String>, showHidden: Bool, sort: SortOrder, watch: FolderWatch?) {
+        guard archive == nil, !paths.isEmpty else { return }
+        var pending = [self]
+        while let parent = pending.popLast() {
+            let folders = (0..<parent.count).compactMap { i -> FileItem? in
+                guard let base = parent.base, base[i].flags & SAKADU_ENTRY_DIR != 0 else { return nil }
+                let item = parent[i]
+                return paths.contains(item.path) && item.isFolder ? item : nil
+            }
+            for item in folders where !opened.contains(item.path) {
+                watch?.wait(item.path)
+                switch Listing.load(path: item.path, showHidden: showHidden, sort: sort) {
+                case .success(let children):
+                    guard children.archive == nil, sakadu_listing_expand(raw, item.path, children.raw, sort.code, sort.desc) else { continue }
+                    borrow()
+                    opened.insert(item.path)
+                    pending.append(children)
+                case .failure(let error):
+                    treeError = "\(item.name) · \(error.message)"
+                }
+            }
+        }
+    }
+
     func resort(_ sort: SortOrder) {
         sakadu_listing_sort(raw, sort.code, sort.desc)
         borrow()
@@ -168,7 +200,7 @@ nonisolated final class Listing: @unchecked Sendable {
     var leadingTops: Int {
         guard let base else { return 0 }
         var n = 0
-        while n < count, base[n].flags & SAKADU_ENTRY_TOP != 0 { n += 1 }
+        while n < count, base[n].flags & SAKADU_ENTRY_TOP != 0 || base[n].depth > 0 { n += 1 }
         return n
     }
 
@@ -183,20 +215,25 @@ nonisolated final class Listing: @unchecked Sendable {
         let dir = e.flags & SAKADU_ENTRY_DIR != 0
         return FileItem(
             name: name,
-            path: (path as NSString).appendingPathComponent(name),
+            path: e.target.map { String(cString: $0) } ?? (path as NSString).appendingPathComponent(name),
             size: e.size,
             modified: e.modified == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.modified)),
             created: e.created == 0 ? nil : Date(timeIntervalSince1970: TimeInterval(e.created)),
             isTop: e.flags & SAKADU_ENTRY_TOP != 0,
             isDir: dir,
             isHidden: e.flags & SAKADU_ENTRY_HIDDEN != 0,
-            fileID: e.file_id
+            fileID: e.file_id, depth: Int(e.depth), expanded: e.expanded
         )
     }
 
-    /// 이름으로 줄 번호 찾기 (선택 되살리기)
+    /// 루트는 이름, 하위 항목은 전체 경로로 고른다. 서로 다른 폴더의 같은 이름이 섞이지 않는다.
+    func key(at i: Int) -> String {
+        if let base, i >= 0, i < count, let target = base[i].target { return String(cString: target) }
+        return name(at: i)
+    }
+
     func index(of name: String) -> Int? {
-        (0..<count).first { self.name(at: $0) == name }
+        (0..<count).first { key(at: $0) == name }
     }
 }
 
