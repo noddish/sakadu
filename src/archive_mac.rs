@@ -278,15 +278,20 @@ pub fn enterable(path: &str) -> bool {
 }
 
 /// 압축 파일 안의 모든 항목 (적힌 차례대로). 밖을 가리키는 이름과 이름을 읽지 못한 항목은 뺀다
-fn items(archive: &str) -> Result<Vec<Item>, String> {
+fn visit_items(archive: &str, mut visit: impl FnMut(Item)) -> Result<(), String> {
     let mut r = Reader::open(archive)?;
-    let mut out = Vec::new();
     while let Some(h) = r.next()? {
         let Some(path) = h.name.as_deref().and_then(archive_path::entry_path) else { continue };
         let dir = h.kind == AE_IFDIR;
-        out.push(Item { path, dir, size: if dir { 0 } else { h.size }, modified: h.modified() });
+        visit(Item { path, dir, size: if dir { 0 } else { h.size }, modified: h.modified() });
         r.skip();
     }
+    Ok(())
+}
+
+fn items(archive: &str) -> Result<Vec<Item>, String> {
+    let mut out = Vec::new();
+    visit_items(archive, |item| out.push(item))?;
     Ok(out)
 }
 
@@ -425,15 +430,17 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path) -> Resul
 /// 폴더로 보이는 것과 같다
 fn folder_paths(archive: &str) -> Result<std::collections::HashSet<String>, String> {
     let mut out = std::collections::HashSet::new();
-    for it in items(archive)? {
-        let path = hangul::compose(&it.path).into_owned();
+    // 꺼내기 전에는 폴더만 필요하다. 전체 파일 목록을 따로 쌓지 않고 읽는 대로 위 폴더를 모은다.
+    visit_items(archive, |it| {
+        let path = hangul::compose(&it.path);
         // 폴더 항목은 그 자신부터, 아니면 위 폴더부터
-        let mut p = if it.dir { path.as_str() } else { path.rfind('/').map_or("", |i| &path[..i]) };
+        let mut p = if it.dir { path.as_ref() } else { path.rfind('/').map_or("", |i| &path[..i]) };
         // 이미 넣은 경로면 그 위 폴더들도 이미 들어 있다
-        while !p.is_empty() && out.insert(p.to_string()) {
+        while !p.is_empty() && !out.contains(p) {
+            out.insert(p.to_string());
             p = p.rfind('/').map_or("", |i| &p[..i]);
         }
-    }
+    })?;
     Ok(out)
 }
 
@@ -768,6 +775,7 @@ pub(crate) mod tests {
         tar.resize(tar.len() + 1024, 0);
         let path = util::join(&dir, "섞임.tar");
         std::fs::write(&path, tar).unwrap();
+        assert_eq!(folder_paths(&path).unwrap(), std::collections::HashSet::from(["폴더", "폴더/foo", "폴더/baz"].map(str::to_string)));
         let top = util::join(&path, "폴더");
         assert_eq!(names(&list(&top, &path).unwrap()), [("baz".to_string(), true), ("foo".to_string(), true)]);
         let got = extract(&path, std::slice::from_ref(&top)).unwrap();
