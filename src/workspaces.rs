@@ -10,6 +10,7 @@ use crate::favorites::{self, Favorite};
 use crate::pane::Location;
 use crate::session::{self, PaneState, Session};
 use crate::util;
+use std::fmt::Write;
 use std::path::PathBuf;
 
 const HEADER: &str = "sakadu-workspaces 1";
@@ -47,16 +48,23 @@ impl Workspace {
 
     /// 그 경로를 고정한다 (이미 있으면 그대로). 그 줄의 번호
     pub fn pin(&mut self, path: &str, is_dir: bool) -> usize {
-        self.pin_index(path).unwrap_or_else(|| {
-            self.pins.push(Favorite { name: favorites::default_name(path), path: path.to_string(), is_dir });
-            self.pins.len() - 1
-        })
+        self.pin_index(path).unwrap_or_else(|| self.append_pin(path, is_dir))
+    }
+
+    /// 새로 고정한 줄의 번호. 이미 고정돼 있으면 이름과 순서를 그대로 두고 None
+    pub fn pin_new(&mut self, path: &str, is_dir: bool) -> Option<usize> {
+        self.pin_index(path).is_none().then(|| self.append_pin(path, is_dir))
+    }
+
+    fn append_pin(&mut self, path: &str, is_dir: bool) -> usize {
+        self.pins.push(Favorite::new(path, is_dir));
+        self.pins.len() - 1
     }
 
     /// 고정한 줄에 이름을 붙인다 (맥 앱). 빈 이름이면 경로의 끝 이름으로 돌아간다 (즐겨찾기의 name_item과 같다). 바뀌었으면 true
     pub fn name_pin(&mut self, path: &str, name: &str) -> bool {
         let Some(i) = self.pin_index(path) else { return false };
-        let name = Some(favorites::clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| favorites::default_name(path));
+        let name = favorites::display_name(path, name);
         if self.pins[i].name == name {
             return false;
         }
@@ -118,7 +126,7 @@ pub const COL_RANGE: (f32, f32) = (40.0, 800.0);
 
 /// 아무것도 열지 않은 화면 (세션 형식의 기본값)
 fn blank() -> Session {
-    session::parse(session::HEADER).expect("세션 머리 줄만 있는 글은 늘 읽힌다")
+    session::parse_body([])
 }
 
 impl Workspaces {
@@ -362,42 +370,48 @@ pub fn save_with_session(w: &Workspaces, base: Option<&Session>) -> std::io::Res
 pub fn serialize(w: &Workspaces) -> String {
     let mut out = format!("{HEADER}\n");
     if let Some(c) = w.current {
-        out.push_str(&format!("current={c}\n"));
+        writeln!(out, "current={c}").unwrap();
     }
     for ws in &w.list {
-        out.push_str(&format!("workspace={}\n", clean_name(&ws.name)));
+        writeln!(out, "workspace={}", clean_name(&ws.name)).unwrap();
         if COLORS.contains(&ws.color.as_str()) {
-            out.push_str(&format!("wscolor={}\n", ws.color));
+            writeln!(out, "wscolor={}", ws.color).unwrap();
         }
         if crate::ws_icon::valid_id(&ws.icon) {
-            out.push_str(&format!("wsicon={}\n", ws.icon));
+            writeln!(out, "wsicon={}", ws.icon).unwrap();
         }
         // 경로를 맨 뒤에 둔다 (경로에 탭이 있어도 되게). 이름의 탭·줄바꿈은 공백으로
         for f in &ws.pins {
-            out.push_str(&format!("wspin={}\t{}\t{}\n", if f.is_dir { "dir" } else { "file" }, favorites::clean_name(&f.name), f.path));
+            writeln!(out, "wspin={}\t{}\t{}", if f.is_dir { "dir" } else { "file" }, favorites::clean_name(&f.name), f.path).unwrap();
         }
-        // 세션 형식에서 머리 줄만 뺀다
-        let body = session::serialize(&ws.state);
-        out.push_str(body.split_once('\n').map_or("", |(_, rest)| rest));
+        session::write_body(&mut out, &ws.state);
     }
     out
 }
 
 pub fn parse(text: &str) -> Option<Workspaces> {
-    let lines = crate::util::config_lines(text, HEADER)?;
+    let mut lines = crate::util::config_lines(text, HEADER)?.peekable();
     let mut current = None;
-    // (이름·색·아이콘·고정한 것을 채워 가는 공간, 세션 줄). 화면(state)은 줄을 다 모은 뒤에 읽는다
-    let mut blocks: Vec<(Workspace, Vec<&str>)> = Vec::new();
-    let blank = session::parse(session::HEADER)?;
-    for line in lines {
-        if let Some(name) = line.strip_prefix("workspace=") {
-            blocks.push((Workspace::new(name.to_string(), blank.clone()), Vec::new()));
-        } else if let Some((Workspace { color, icon, pins, .. }, body)) = blocks.last_mut() {
+    let mut list = Vec::new();
+    let mut body = Vec::new();
+    // current는 첫 번째 workspace 앞에서만 읽는다
+    while let Some(line) = lines.next_if(|l| !l.starts_with("workspace=")) {
+        if let Some(v) = line.strip_prefix("current=") {
+            current = v.trim().parse::<usize>().ok();
+        }
+    }
+    while let Some(line) = lines.next() {
+        let name = clean_name(line.strip_prefix("workspace=")?);
+        let mut color = String::new();
+        let mut icon = String::new();
+        let mut pins = Vec::new();
+        body.clear();
+        while let Some(line) = lines.next_if(|l| !l.starts_with("workspace=")) {
             if let Some(c) = line.strip_prefix("wscolor=") {
-                *color = if COLORS.contains(&c.trim()) { c.trim().to_string() } else { String::new() };
+                color = if COLORS.contains(&c.trim()) { c.trim().to_string() } else { String::new() };
             } else if let Some(v) = line.strip_prefix("wsicon=") {
                 // 식별자로 쓸 수 없는 값은 버린다 (기본 그림으로 보인다)
-                *icon = if crate::ws_icon::valid_id(v.trim()) { v.trim().to_string() } else { String::new() };
+                icon = if crate::ws_icon::valid_id(v.trim()) { v.trim().to_string() } else { String::new() };
             } else if let Some(p) = line.strip_prefix("wspin=") {
                 let mut parts = p.splitn(3, '\t');
                 if let (Some(kind), Some(name), Some(path)) = (parts.next(), parts.next(), parts.next()) {
@@ -410,18 +424,11 @@ pub fn parse(text: &str) -> Option<Workspaces> {
             } else {
                 body.push(line);
             }
-        } else if let Some(v) = line.strip_prefix("current=") {
-            current = v.trim().parse::<usize>().ok();
+        }
+        if !name.is_empty() {
+            list.push(Workspace { name, color, icon, pins, state: session::parse_body(body.iter().copied()) });
         }
     }
-    let list: Vec<Workspace> = blocks
-        .into_iter()
-        .filter_map(|(w, body)| {
-            let state = session::parse(&format!("{}\n{}", session::HEADER, body.join("\n")))?;
-            let name = clean_name(&w.name);
-            (!name.is_empty()).then_some(Workspace { name, state, ..w })
-        })
-        .collect();
     let current = if list.is_empty() { None } else { Some(current.filter(|c| *c < list.len()).unwrap_or(0)) };
     Some(Workspaces { list, current })
 }
@@ -493,6 +500,31 @@ mod tests {
     }
 
     /// 고정한 줄의 이름과 순서 (맥 앱의 사이드바)
+    #[test]
+    fn pin_new_preserves_an_existing_label() {
+        let mut w = Workspace::new("일".into(), blank());
+        assert_eq!(w.pin_new("C:\\Docs", true), Some(0));
+        assert!(w.name_pin("C:\\Docs", " 자료 "));
+        assert_eq!(w.pin_new("c:\\docs", false), None);
+        assert_eq!(w.pins.len(), 1);
+        assert!(w.pins[0].is_dir);
+        assert_eq!(w.pins[0].name, "자료");
+    }
+
+    #[test]
+    fn workspace_bodies_are_read_independently() {
+        let text = format!("{HEADER}\r\ncurrent=1\r\nworkspace=A\r\npane=cols:90,88,60;sort:3,1\r\ntab=a=b\r\nworkspace=B\r\ncurrent=0\r\npane=cols:4,5,6,7;sort:1,2,3\r\ntab=가,나");
+        let w = parse(&text).unwrap();
+        assert_eq!(w.current, Some(1));
+        let a = &w.list[0].state.panes[0];
+        let b = &w.list[1].state.panes[0];
+        assert_eq!((a.cols, a.sort_key, a.sort_desc), ([90.0, 88.0, 60.0], 3, true));
+        assert_eq!((b.cols, b.sort_key, b.sort_desc), (crate::pane::DEFAULT_COLS, 0, false));
+        assert_eq!(a.tabs, ["a=b"]);
+        assert_eq!(b.tabs, ["가,나"]);
+        assert_eq!(parse(&serialize(&w)), Some(w));
+    }
+
     #[test]
     fn pins_take_names_and_move() {
         let os = crate::util::test_path;

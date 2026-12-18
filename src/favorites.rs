@@ -13,6 +13,18 @@ pub struct Favorite {
     pub is_dir: bool,
 }
 
+impl Favorite {
+    pub(crate) fn new(path: &str, is_dir: bool) -> Self {
+        Self { name: default_name(path), path: path.to_string(), is_dir }
+    }
+}
+
+/// 즐겨찾기와 작업 공간의 고정 항목은 표시 이름을 비우면 경로 끝의 이름으로 돌아간다
+pub(crate) fn display_name(path: &str, name: &str) -> String {
+    let name = clean_name(name);
+    if name.is_empty() { default_name(path) } else { name }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub name: String,
@@ -50,14 +62,20 @@ const HEADER: &str = "sakadu-favorites 2";
 impl Favorites {
     /// 사이드바 목록의 줄: 그룹 없는 항목, 그다음 그룹마다 머리 줄과 (펼친 그룹이면) 그 안 항목
     pub fn rows(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = (0..self.items.len()).map(|index| Row::Item { group: None, index }).collect();
-        for (g, group) in self.groups.iter().enumerate() {
-            rows.push(Row::Group(g));
-            if !group.collapsed {
-                rows.extend((0..group.items.len()).map(|index| Row::Item { group: Some(g), index }));
-            }
-        }
-        rows
+        self.iter_rows(false).collect()
+    }
+
+    /// 모든 줄 (접힌 그룹 안의 항목도)
+    pub fn all_rows(&self) -> Vec<Row> {
+        self.iter_rows(true).collect()
+    }
+
+    fn iter_rows(&self, include_collapsed: bool) -> impl Iterator<Item = Row> + '_ {
+        let items = (0..self.items.len()).map(|index| Row::Item { group: None, index });
+        items.chain(self.groups.iter().enumerate().flat_map(move |(g, group)| {
+            let count = if group.collapsed && !include_collapsed { 0 } else { group.items.len() };
+            std::iter::once(Row::Group(g)).chain((0..count).map(move |index| Row::Item { group: Some(g), index }))
+        }))
     }
 
     /// 그룹을 접거나 펼친다. 바뀌었으면 true
@@ -121,7 +139,7 @@ impl Favorites {
 
     /// 보이는 줄 가운데 이 항목·그룹의 번호
     pub fn row_index(&self, row: Row) -> Option<usize> {
-        self.rows().iter().position(|r| *r == row)
+        self.iter_rows(false).position(|r| r == row)
     }
 
     /// 그 섹션 끝에 넣고 위치를 돌려준다. 접힌 그룹이면 펼친다
@@ -140,14 +158,14 @@ impl Favorites {
         if path.trim().is_empty() || self.find(path).is_some() {
             return false;
         }
-        self.push(None, Favorite { name: default_name(path), path: path.to_string(), is_dir });
+        self.push(None, Favorite::new(path, is_dir));
         true
     }
 
     /// 그 경로의 항목에 표시 이름을 붙인다 (맥 앱). 빈 이름이면 경로의 끝 이름으로 되돌린다. 바뀌었으면 true
     pub fn name_item(&mut self, path: &str, name: &str) -> bool {
         let Some((group, index)) = self.find(path) else { return false };
-        let name = Some(clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| default_name(path));
+        let name = display_name(path, name);
         self.set_row_name(Row::Item { group, index }, name)
     }
 
@@ -161,18 +179,19 @@ impl Favorites {
     /// 들어갈 곳은 item_gap_target이 정한다. 자리가 바뀌었으면 true
     pub fn drop_item(&mut self, path: &str, gap: usize) -> bool {
         let Some(from) = self.find(path) else { return false };
-        let rows = self.rows();
-        let dragged = rows.iter().position(|r| *r == Row::Item { group: from.0, index: from.1 });
-        let remaining: Vec<Row> = rows.iter().copied().filter(|r| *r != Row::Item { group: from.0, index: from.1 }).collect();
-        // 끄는 줄보다 아래의 틈은 그 줄을 빼면 하나 당겨진다. 빼낸 뒤의 번호로 고쳐 세어야 그룹 안의 자리가 맞다
-        let gap = if dragged.is_some_and(|d| gap > d) { gap - 1 } else { gap };
-        let renumbered: Vec<Row> = remaining
-            .iter()
-            .map(|r| match *r {
-                Row::Item { group, index } if group == from.0 && index > from.1 => Row::Item { group, index: index - 1 },
-                other => other,
-            })
-            .collect();
+        let dragged = Row::Item { group: from.0, index: from.1 };
+        let mut gap = gap;
+        // 끄는 줄을 빼고 나면 아래의 틈과 같은 그룹의 뒤쪽 항목 번호가 하나씩 당겨진다
+        let renumbered: Vec<Row> = self.iter_rows(false).enumerate().filter_map(|(i, row)| match row {
+            r if r == dragged => {
+                if i < gap {
+                    gap -= 1;
+                }
+                None
+            }
+            Row::Item { group, index } if group == from.0 && index > from.1 => Some(Row::Item { group, index: index - 1 }),
+            other => Some(other),
+        }).collect();
         let (group, index) = self.item_gap_target(&renumbered, gap);
         self.move_item_to(from, group, index).is_some_and(|to| to != from)
     }
@@ -183,22 +202,12 @@ impl Favorites {
         if g >= self.groups.len() {
             return false;
         }
-        let rows = self.rows();
+        let mut rows = self.rows();
         let mine = |r: &Row| matches!(r, Row::Group(x) if *x == g) || matches!(r, Row::Item { group: Some(x), .. } if *x == g);
         let before = rows.iter().take(gap.min(rows.len())).filter(|r| mine(r)).count();
-        let remaining: Vec<Row> = rows.iter().copied().filter(|r| !mine(r)).collect();
-        let to = Self::group_gap_target(&remaining, gap.saturating_sub(before));
+        rows.retain(|r| !mine(r));
+        let to = Self::group_gap_target(&rows, gap.saturating_sub(before));
         self.move_group(g, to).is_some_and(|at| at != g)
-    }
-
-    /// 모든 줄 (접힌 그룹 안의 항목도): 그룹 없는 항목, 그다음 그룹마다 머리 줄과 그 안 항목
-    pub fn all_rows(&self) -> Vec<Row> {
-        let mut rows: Vec<Row> = (0..self.items.len()).map(|index| Row::Item { group: None, index }).collect();
-        for (g, group) in self.groups.iter().enumerate() {
-            rows.push(Row::Group(g));
-            rows.extend((0..group.items.len()).map(|index| Row::Item { group: Some(g), index }));
-        }
-        rows
     }
 
     /// 그 경로를 즐겨찾기에서 뺀다 (그룹 안에 있어도). 뺐으면 true
