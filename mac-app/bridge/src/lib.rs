@@ -2079,7 +2079,7 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
 }
 
 /// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
-/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent).
+/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent), 5 폴더 따라가기(treefollow).
 /// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬)
 fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     match which {
@@ -2087,6 +2087,7 @@ fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
         1 => Some(&mut look.reuse_tab),
         2 => Some(&mut look.side_common_first),
         4 => Some(&mut look.start_recent),
+        5 => Some(&mut look.tree_follow),
         _ => None,
     }
 }
@@ -2209,6 +2210,46 @@ pub unsafe extern "C" fn sakadu_workspaces_places(w: *const SakaduWorkspaces) ->
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let places = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.places.join("\n")).unwrap_or_default();
     give_string(&places)
+}
+
+/// # Safety
+/// w는 유효한 작업 공간, keys는 count개의 NUL로 끝나는 문자열 배열이다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_places(w: *mut SakaduWorkspaces, keys: *const *const c_char, count: usize) -> bool {
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let places = unsafe { texts(keys, count) };
+    // places=는 쉼표로 나누고 양끝 공백을 뺀다. 읽었을 때 달라지는 값은 적지 않는다.
+    if places.len() != count || places.iter().any(|p| p.is_empty() || p.trim() != p || p.contains(',') || p.chars().any(char::is_control)) {
+        return false;
+    }
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(base) = w.base.as_mut() else { return false };
+    if base.look.places == places {
+        return false;
+    }
+    base.look.places = places;
+    true
+}
+
+/// # Safety
+/// w는 유효한 작업 공간, path는 NUL로 끝나는 새 탭 위치다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_new_tab(w: *mut SakaduWorkspaces, path: *const c_char) -> bool {
+    let (Some(w), Some(path)) = (unsafe { w.as_mut() }, unsafe { str_of(path) }) else { return false };
+    if !(matches!(path, session::NEW_TAB_START | session::NEW_TAB_SAME) || path.starts_with('/')) || path.chars().any(char::is_control) {
+        return false;
+    }
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(base) = w.base.as_mut() else { return false };
+    if base.new_tab == path {
+        return false;
+    }
+    base.new_tab = path.to_string();
+    true
 }
 
 /// 사이드바 패널을 열어 두었는가 (세션의 side: Windows와 같은 값. `session::side_open`). 세션 파일이 없으면 연다
@@ -4397,6 +4438,12 @@ mod tests {
             assert_eq!(CStr::from_ptr(places).to_str(), Ok(""));
             sakadu_string_free(places);
             assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
+            assert!(sakadu_workspaces_set_new_tab(w, c"::same".as_ptr()));
+            assert!(!sakadu_workspaces_set_new_tab(w, c"/bad\nside=none".as_ptr()));
+            assert!(sakadu_workspaces_set_side(w, 5, false));
+            let keys = [c"documents".as_ptr(), c"/Volumes/Disk".as_ptr()];
+            assert!(sakadu_workspaces_set_places(w, keys.as_ptr(), keys.len()));
+            assert!(!sakadu_workspaces_set_places(w, [c"bad,key".as_ptr()].as_ptr(), 1));
             // 사이드바 너비: Windows의 기본 너비는 '고친 적 없음'(0), 범위 밖은 묶고, 숫자가 아니면 받지 않는다
             assert_eq!(sakadu_workspaces_side_width(w), 0.0);
             assert!(!sakadu_workspaces_set_side_width(w, session::SIDE_W_DEFAULT) && sakadu_workspaces_side_width(w) == 0.0);
@@ -4420,7 +4467,14 @@ mod tests {
             assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
             assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
-            assert!(text.contains("sidew=300\n") && text.contains("places=\n"), "{text}");
+            assert!(text.contains("sidew=300\n") && text.contains("places=documents,/Volumes/Disk\n"), "{text}");
+            assert!(!sakadu_workspaces_side(w, 5));
+            let new_tab = sakadu_workspaces_new_tab(w);
+            assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));
+            sakadu_string_free(new_tab);
+            assert!(sakadu_workspaces_set_places(w, ptr::null(), 0));
+            assert!(sakadu_workspaces_set_new_tab(w, c"::start".as_ptr()));
+            assert!(sakadu_workspaces_set_side(w, 5, true));
             assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
             assert!(text.contains("side=none\n") && !sakadu_workspaces_panel_open(w), "접은 사이드바도 남는다");
             assert!(sakadu_workspaces_set_panel_open(w, true) && sakadu_workspaces_panel_open(w));
