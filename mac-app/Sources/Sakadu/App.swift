@@ -4374,6 +4374,8 @@ extension SelfTest {
         PreviewCardView.testVolume = nil
         // UTF-8이 아닌 글: 표식이 있는 UTF-16, 옛 한글(CP949). 이진 파일은 글로 보이지 않는다 (Windows판과 같은 규칙)
         let utf16 = Data([0xFF, 0xFE]) + ("한글 메모".data(using: .utf16LittleEndian) ?? Data())
+        let big = Data([0xFE, 0xFF]) + ("한글🙂".data(using: .utf16BigEndian) ?? Data()) + Data([0x61])
+        check("카드 글: UTF-16 큰 쪽부터 읽고 끝의 짝 없는 바이트는 버림", CardText.decode(big) == "한글🙂")
         check("카드 글: UTF-16(표식)과 옛 한글(CP949)도 읽음", CardText.decode(utf16) == "한글 메모" && CardText.decode(Data([0xC7, 0xD1, 0xB1, 0xDB, 0x0A, 0x61])) == "한글\na"
               && CardText.decode(Data([0xEF, 0xBB, 0xBF]) + Data("가".utf8)) == "가")
         check("카드 글: 이진 파일은 글이 아님, 잘린 글자는 그 앞까지", CardText.decode(Data([0x50, 0x4B, 0x00, 0x03])) == nil && CardText.decode(Data("가나".utf8).dropLast()) == "가"
