@@ -79,6 +79,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
             out.select = (0..<sakadu_outcome_select_count(o)).compactMap { sakadu_outcome_select(o, $0).map { String(cString: $0) } }
             out.rename = sakadu_outcome_rename(o).map { String(cString: $0) }
             out.failed = sakadu_outcome_failed(o)
+            let linksChanged = sakadu_outcome_links_changed(o)
             let can = sakadu_desk_can_undo(raw)
             if offersUndo, rev != before, can { out.undoRev = rev }
             let namePtr = sakadu_desk_undo_name(raw)
@@ -95,6 +96,7 @@ nonisolated final class FileDesk: @unchecked Sendable {
                     self.rev = rev
                     self.undoName = name
                     self.redoName = redo
+                    if linksChanged { NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil) }
                     done(out)
                     if self.busy == 0 {
                         let waiting = self.idleWaiters
