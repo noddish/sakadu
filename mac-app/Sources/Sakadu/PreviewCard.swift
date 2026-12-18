@@ -333,7 +333,11 @@ nonisolated enum CardText {
 
     private static func utf16(_ b: ArraySlice<UInt8>, bigEndian: Bool) -> String {
         let a = Array(b)
-        let units = stride(from: 0, to: a.count - 1, by: 2).map { i in bigEndian ? UInt16(a[i]) << 8 | UInt16(a[i + 1]) : UInt16(a[i + 1]) << 8 | UInt16(a[i]) }
+        let units = stride(from: 0, to: a.count - 1, by: 2).map { i -> UInt16 in
+            let high = UInt16(a[bigEndian ? i : i + 1])
+            let low = UInt16(a[bigEndian ? i + 1 : i])
+            return (high << 8) | low
+        }
         return String(decoding: units, as: UTF16.self)
     }
 
