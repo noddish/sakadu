@@ -2653,7 +2653,13 @@ mod tests {
         unsafe { OleInitialize(None).unwrap() };
         let dir = std::env::temp_dir().join(format!("qp-openwith-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["a.cpl", "a.pif", "a.scf", "a.msc", "a.js", "a.application", "a.website", "a.jar", "a.search-ms", "a.hta", "a.wsf", "a.theme", "a.settingcontent-ms", "a.diagcab", "a.msp", "a.inf"] {
+        // 2026-12-18 이 PC: '연결 프로그램'이 없는 것은 exe com bat cmd scr scf pif lnk url appref-ms website
+        let names = [
+            "a.txt", "a.exe", "a.lnk", "a.bat", "a.cmd", "a.url", "a.msi", "a.ps1", "a.reg", "a.scr", "a.com", "a.vbs", "a.appref-ms", "a.library-ms", "a",
+            "a.cpl", "a.pif", "a.scf", "a.msc", "a.js", "a.application", "a.website", "a.jar", "a.search-ms", "a.hta", "a.wsf", "a.theme",
+            "a.settingcontent-ms", "a.diagcab", "a.msp", "a.inf",
+        ];
+        for name in names {
             let file = dir.join(name);
             std::fs::write(&file, b"").unwrap();
             let path = file.to_string_lossy().into_owned();
