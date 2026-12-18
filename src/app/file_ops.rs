@@ -580,7 +580,8 @@ impl App {
         // 고른 것이 없으면 빈 곳 메뉴 (커서만 남은 항목의 메뉴를 띄우지 않는다). 빈 곳 메뉴가 없는 내 PC는 커서 항목
         let dir = tab.loc.dir().map(String::from);
         let paths = sakadu::pane::outermost(if dir.is_none() { tab.selected_paths() } else { tab.marked_paths() });
-        self.pending.push(Deferred::Menu { pane: p, paths, dir, pt });
+        // 키보드 메뉴는 Shift+F10으로도 연다: Shift를 탐색기 메뉴로 읽지 않는다
+        self.pending.push(Deferred::Menu { pane: p, paths, dir, pt, shift: false });
     }
 }
 

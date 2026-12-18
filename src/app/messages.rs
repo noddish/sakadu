@@ -858,10 +858,8 @@ impl App {
             Hit::ListEmpty(p) => self.panes[p].tab_mut().clear_selection(),
             _ => {}
         }
-        // 셸 메뉴는 확장을 불러오느라 수십~수백 ms가 걸리므로 버튼을 누르는 순간 만들기 시작한다
-        if let Some((pane, paths, dir)) = self.menu_target(x, y) {
-            self.pending.push(Deferred::PrepareMenu { pane, paths, dir });
-        }
+        // 메뉴는 단추를 뗄 때 띄운다 (on_rbutton_up). 누를 때 탐색기 메뉴를 미리 만들지 않는다 (#188): 셸 확장이 느리면
+        // 그동안 창이 멈췄고, 사카두 메뉴는 탐색기 메뉴 없이 바로 뜬다
         self.invalidate();
     }
 
@@ -963,7 +961,7 @@ impl App {
             return false;
         };
         let pt = self.to_screen(x, y);
-        self.pending.push(Deferred::Menu { pane, paths, dir, pt });
+        self.pending.push(Deferred::Menu { pane, paths, dir, pt, shift: key_down(VK_SHIFT) });
         true
     }
 
