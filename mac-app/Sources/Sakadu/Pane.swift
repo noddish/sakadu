@@ -898,6 +898,7 @@ final class PaneViewController: NSViewController {
 
     /// 폴더 dir이 바뀌었다 (폴더 감시): 그 폴더를 연 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
     func folderChanged(_ dir: String) {
+        if linkShelf.current?.path == dir { refreshLinks(force: true) }
         for (i, t) in tabs.enumerated() where t.path == dir || (t.treeActive && t.expanded.contains(dir)) {
             if i == current && renaming != nil {
                 reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
@@ -999,8 +1000,10 @@ final class PaneViewController: NSViewController {
 
     // ── 보이기 ──
 
-    func refreshLinks() {
-        linkShelf.load(member: canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort)
+    func syncLinkWatch() { delegate?.paneWillLoad(self) }
+
+    func refreshLinks(force: Bool = false) {
+        linkShelf.load(member: canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
     }
 
     private func showBody() {

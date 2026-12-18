@@ -638,6 +638,7 @@ final class PanesController: NSViewController, PaneDelegate {
     private func syncWatch() {
         var dirs: [String] = []
         for p in panes {
+            if let link = p.linkShelf.current, link.available, !dirs.contains(link.path) { dirs.append(link.path) }
             for t in p.tabs where !t.isStart && Archive.of(t.path) == nil {
                 if !dirs.contains(t.path) { dirs.append(t.path) }
                 if t.treeActive { dirs.append(contentsOf: t.expanded.filter { !dirs.contains($0) }) }

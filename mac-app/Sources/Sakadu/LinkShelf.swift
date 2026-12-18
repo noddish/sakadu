@@ -10,6 +10,7 @@ final class LinkShelf: NSView {
     private var links: [FolderLink] = []
     private var listing: Listing?
     private var generation = 0
+    private weak var source: Listing?
     private var member = ""
     private var hiddenFiles = false
     private var sort = SortOrder()
@@ -70,9 +71,11 @@ final class LinkShelf: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func changed() { pane?.refreshLinks() }
+    @objc private func changed() { pane?.refreshLinks(force: true) }
 
-    func load(member path: String?, showHidden: Bool, order: SortOrder) {
+    func load(member path: String?, showHidden: Bool, order: SortOrder, force: Bool = false) {
+        if !force, let path, path == member, let source, pane?.tab.listing === source, order == sort, hiddenFiles == showHidden { return }
+        source = pane?.tab.listing
         generation += 1
         let request = generation
         let previous = current?.id
@@ -104,6 +107,7 @@ final class LinkShelf: NSView {
     @objc private func choose() {
         generation += 1
         display(nil)
+        pane?.syncLinkWatch()
         guard let link = current, link.available else { return }
         let request = generation, show = hiddenFiles, order = sort
         Task { [weak self] in

@@ -98,6 +98,7 @@ extension PaneViewController {
 
     /// 경로만 같고 다른 폴더로 바뀌어 있을 수 있다. 열기 직전에 기록과 파일 번호를 다시 확인한다.
     func openLink(_ link: FolderLink, selecting name: String? = nil) {
+        focus()
         let source = tab, dir = tab.path
         Task { [weak self] in
             let valid = await Task.detached(priority: .userInitiated) { link.available && link.valid() }.value
@@ -107,6 +108,7 @@ extension PaneViewController {
                 return
             }
             self.go(link.path, select: name)
+            self.focus()
         }
     }
 
