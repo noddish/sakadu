@@ -451,6 +451,7 @@ char *sakadu_desk_redo_name(const SakaduDesk *d);  // 다음에 다시 실행할
 SakaduOutcome *sakadu_desk_redo(const SakaduDesk *d);  // 가장 나중에 되돌린 작업을 다시 한다
 const char *sakadu_outcome_note(const SakaduOutcome *o);  // 알릴 말 (없으면 NULL)
 bool sakadu_outcome_failed(const SakaduOutcome *o);  // 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
+bool sakadu_outcome_links_changed(const SakaduOutcome *o);  // Link의 경로가 바뀌어 다른 칸도 갱신한다
 size_t sakadu_outcome_select_count(const SakaduOutcome *o);
 const char *sakadu_outcome_select(const SakaduOutcome *o, size_t i);  // 다시 읽은 뒤 고를 이름
 const char *sakadu_outcome_rename(const SakaduOutcome *o);  // 다시 읽은 뒤 이름 고치기를 시작할 이름 (없으면 NULL)

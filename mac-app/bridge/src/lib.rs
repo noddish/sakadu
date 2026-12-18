@@ -3329,14 +3329,29 @@ pub struct SakaduOutcome {
     select: Vec<CString>,
     rename: Option<CString>,
     failed: bool,
+    links_changed: bool,
 }
 
-fn give_outcome(o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
+fn give_outcome(mut o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
+    tops_follow(&o.moved);
+    let links_changed = match links::follow(&o.moved) {
+        Ok(changed) => changed,
+        Err(e) => {
+            let warning = format!("Link의 새 위치를 저장하지 못했어요. {}", sakadu::errtext::io(&e));
+            o.note = Some(match o.note {
+                Some(note) => format!("{note}\n{warning}"),
+                None => warning,
+            });
+            o.failed = true;
+            false
+        }
+    };
     Box::into_raw(Box::new(SakaduOutcome {
         note: o.note.as_deref().map(c_string),
         select: o.select.iter().map(|n| c_string(n)).collect(),
         rename: o.rename.as_deref().map(c_string),
         failed: o.failed,
+        links_changed,
     }))
 }
 
@@ -3348,11 +3363,7 @@ unsafe fn with_desk(d: *const SakaduDesk, f: impl FnOnce(&mut sakadu::jobs::desk
     // SAFETY: 위와 같다
     let Some(d) = (unsafe { d.as_ref() }) else { return ptr::null_mut() };
     let mut desk = d.desk.lock().unwrap_or_else(|e| e.into_inner());
-    let out = f(&mut desk);
-    if let Some(out) = &out {
-        tops_follow(&out.moved);
-    }
-    out.map_or(ptr::null_mut(), give_outcome)
+    f(&mut desk).map_or(ptr::null_mut(), give_outcome)
 }
 
 /// '맨 위에 고정' 파일을 읽어 고치고 쓰는 동안 잡는 자물쇠: 화면 줄의 고정·풀기와 파일 작업 줄의 따라가기가
@@ -3608,6 +3619,14 @@ pub unsafe extern "C" fn sakadu_outcome_note(o: *const SakaduOutcome) -> *const 
 pub unsafe extern "C" fn sakadu_outcome_failed(o: *const SakaduOutcome) -> bool {
     // SAFETY: 위와 같다
     unsafe { o.as_ref() }.is_some_and(|o| o.failed)
+}
+
+/// # Safety
+/// `o`는 null이거나 아직 풀지 않은 결과
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_outcome_links_changed(o: *const SakaduOutcome) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { o.as_ref() }.is_some_and(|o| o.links_changed)
 }
 
 /// 고를 이름 수
@@ -4353,6 +4372,44 @@ mod tests {
 
     /// 설정 폴더를 바꾸거나 읽는 시험은 하나씩 돈다 (설정 폴더는 프로세스에 하나다)
     static CONFIG: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn file_operations_update_link_members_and_notify_on_undo() {
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-link-desk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for member in ["first", "second"] {
+            std::fs::create_dir_all(dir.join(member)).unwrap();
+        }
+        let dir = dir.canonicalize().unwrap();
+        let path = |name: &str| c_string(dir.join(name).to_str().unwrap());
+        let root = c_string(dir.to_str().unwrap());
+        let (first, second, renamed) = (path("first"), path("second"), path("renamed"));
+        let id = sakadu::fileops::inode(first.to_str().unwrap()).unwrap();
+        // SAFETY: 시험용 폴더의 유효한 경로와 창구만 쓰고 결과는 읽은 뒤 한 번씩 푼다.
+        unsafe {
+            sakadu_config_dir_testing(root.as_ptr());
+            let folder = links::sakadu_link_create(c"demo".as_ptr(), root.as_ptr(), [first.as_ptr(), second.as_ptr()].as_ptr(), 2, ptr::null_mut());
+            assert!(!folder.is_null());
+            sakadu_string_free(folder);
+            let desk = sakadu_desk_new();
+            let changed = sakadu_desk_rename(desk, root.as_ptr(), c"first".as_ptr(), c"renamed".as_ptr(), id, false);
+            assert!(sakadu_outcome_links_changed(changed) && !sakadu_outcome_failed(changed));
+            sakadu_outcome_free(changed);
+            let list = links::sakadu_links(renamed.as_ptr());
+            assert_eq!(links::sakadu_links_count(list), 1);
+            links::sakadu_links_free(list);
+            let undone = sakadu_desk_undo(desk);
+            assert!(sakadu_outcome_links_changed(undone) && !sakadu_outcome_failed(undone));
+            sakadu_outcome_free(undone);
+            let list = links::sakadu_links(first.as_ptr());
+            assert_eq!(links::sakadu_links_count(list), 1);
+            links::sakadu_links_free(list);
+            sakadu_desk_free(desk);
+            sakadu_config_dir_testing(ptr::null());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// 화면을 적어 저장하고 다시 읽으면 같다. 설정 폴더는 임시 폴더로 돌린다 (사용자의 파일을 건드리지 않는다)
     #[test]

@@ -52,6 +52,68 @@ fn directory(path: &str) -> Result<String, String> {
     path.map(String::from).ok_or_else(|| "Link에 기록할 수 없는 폴더 이름이에요".into())
 }
 
+/// 파일 작업이 끝난 뒤에는 원래 폴더가 없다. 그 위까지만 실제 경로로 풀고 마지막 이름은 그대로 둔다.
+fn follow_one(spaces: &mut Spaces, from: &str, to: &str) -> bool {
+    let (Some(parent), Ok(to)) = (util::parent(from), directory(to)) else { return false };
+    let Ok(parent) = fs::canonicalize(parent) else { return false };
+    let Some(parent) = parent.to_str() else { return false };
+    let source = util::join(parent, util::file_name(from));
+    let old: Vec<_> = spaces.list().iter().map(|s| s.folder.clone()).collect();
+    let changed = spaces.moved_with(|path| {
+        // 같은 이름이나 그 아래만 바꾼다. /A, /a, /Ab는 서로 다른 폴더일 수 있다.
+        // 한글 자모는 견줄 때만 합치고 하위 폴더의 실제 이름은 그대로 둔다.
+        let mut parts = path.split('/');
+        if !source.split('/').all(|s| parts.next().is_some_and(|p| p == s || sakadu::hangul::compose(p) == sakadu::hangul::compose(s))) {
+            return false;
+        }
+        let target = parts.fold(to.clone(), |dir, name| util::join(&dir, name));
+        let Ok(next) = directory(&target) else { return false };
+        if *path == next || sakadu::hangul::compose(&next) != sakadu::hangul::compose(&target) {
+            return false;
+        }
+        *path = next;
+        true
+    });
+    for (i, before) in old.iter().enumerate() {
+        let s = &spaces.list()[i];
+        if s.folder == *before {
+            continue;
+        }
+        // 같은 디스크에서 이름만 바꾸면 파일 번호가 같다. 다른 디스크로 실제 옮겼을 때만 새 번호를 믿는다.
+        if let (Some((device, _)), Some(now)) = (s.folder_id, folder_id(&s.folder))
+            && device != now.0
+            && folder_id(parent).is_some_and(|id| id.0 == device)
+            && folder_id(&to).is_some_and(|id| id.0 == now.0)
+        {
+            spaces.set_folder_id(i, Some(now));
+        }
+    }
+    changed
+}
+
+pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
+    if moved.is_empty() {
+        return Ok(false);
+    }
+    let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut spaces = Spaces::load();
+    if spaces.is_empty() {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for (from, to) in moved {
+        changed |= follow_one(&mut spaces, from, to);
+    }
+    if changed {
+        // 옮긴 곳이 다른 Link나 구성 폴더와 겹치면 다시 읽을 때 기록이 빠질 수 있다.
+        if Spaces::parse(&spaces.serialize()).as_ref() != Some(&spaces) {
+            return Err(std::io::Error::other("옮긴 곳이 다른 Link나 연결된 폴더와 겹쳐요"));
+        }
+        save(&spaces)?;
+    }
+    Ok(changed)
+}
+
 fn create(mut spaces: Spaces, name: &str, parent: &str, members: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
     let parent = directory(parent)?;
     let dirs = members.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
@@ -279,6 +341,42 @@ mod tests {
             remove(&mut spaces, &id).unwrap();
             assert!(spaces.is_empty());
             assert_eq!(fs::read(file).unwrap(), b"ok");
+        });
+    }
+
+    #[test]
+    fn followed_paths_keep_identity_and_only_match_whole_components() {
+        with_dirs("follow", |parent, members| {
+            let mut spaces = Spaces::default();
+            let path = create(Spaces::default(), "가", parent, members, |s| {
+                spaces = s.clone();
+                Ok(())
+            }).unwrap();
+            let next = util::join(parent, "new");
+            fs::rename(&members[0], &next).unwrap();
+            for other in ["a", "Ab"] {
+                assert!(!follow_one(&mut spaces, &util::join(parent, other), &next));
+            }
+            assert!(follow_one(&mut spaces, &members[0], &next));
+            assert_eq!(SakaduLinks::read(&spaces, Some(&next)).rows.len(), 1);
+            let outer = util::join(parent, "outer");
+            let renamed = util::join(parent, "renamed");
+            fs::create_dir(&outer).unwrap();
+            let moved = util::join(&outer, "nested");
+            fs::rename(&path, &moved).unwrap();
+            assert!(follow_one(&mut spaces, &util::join(parent, "Link - 가"), &moved));
+            assert!(available(&spaces.list()[0]));
+            fs::rename(&outer, &renamed).unwrap();
+            assert!(follow_one(&mut spaces, &outer, &renamed));
+            fs::rename(&next, &members[0]).unwrap();
+            assert!(follow_one(&mut spaces, &next, &members[0]));
+            assert_eq!(spaces.list()[0].members, members);
+            assert_eq!(Spaces::parse(&spaces.serialize()), Some(spaces.clone()));
+            assert!(available(&spaces.list()[0]));
+            fs::create_dir(&path).unwrap();
+            // 같은 디스크에서 다른 폴더로 바뀌었다. 경로가 따라가도 번호를 새로 믿지 않는다.
+            assert!(follow_one(&mut spaces, &util::join(&renamed, "nested"), &path));
+            assert!(!available(&spaces.list()[0]));
         });
     }
 
