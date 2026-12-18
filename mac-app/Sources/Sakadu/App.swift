@@ -144,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "명령 메뉴", #selector(MainWindowController.showCommands(_:)), "k")
         view.addItem(.separator())
+        add(view, "트리 보기", #selector(MainWindowController.toggleListTree(_:)), "", [])
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
         add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
         add(view, "미리 보기 창", #selector(MainWindowController.togglePreviewPane(_:)), "p", [.option])
@@ -699,6 +700,7 @@ enum SelfTest {
             await pinBandChecks(w, check: check, wait: wait)
             await iconPinChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
+            await listTreeChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
             await commandChecks(w, check: check, wait: wait)
@@ -727,6 +729,56 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    static func listTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let root = makeDemoFolder("list-tree"), p = w.panes.active
+        let fm = FileManager.default
+        fm.createFile(atPath: root + "/회의록.md", contents: Data("root".utf8))
+        p.newTab(path: root)
+        defer { p.closeTab(); try? fm.removeItem(atPath: root) }
+        func settle() async {
+            for _ in 0..<60 {
+                if !p.tab.loading { return }
+                await wait(0.05)
+            }
+        }
+        await settle()
+        p.setStop(.list)
+        p.setGroup(.none)
+        p.toggleTree()
+        await settle()
+        guard let folder = p.tab.listing?.index(of: "문서") else { check("트리 보기: 문서 폴더", false); return }
+        p.select(rows: [folder])
+        check("트리 보기: 오른쪽 키로 펼치기", p.treeKey(right: true))
+        await settle()
+        let path = root + "/문서/회의록.md"
+        guard let l = p.tab.listing, let child = l.index(of: path), let top = l.index(of: "회의록.md") else {
+            check("트리 보기: 하위 항목과 같은 이름의 루트 항목", false)
+            return
+        }
+        check("트리 보기: 펼침과 깊이", l[folder].expanded && l[child].depth == 1 && l[top].depth == 0)
+        p.select(rows: [child])
+        p.reload()
+        await settle()
+        check("트리 보기: 다시 읽어도 하위 파일을 고름", p.selectedItems.map(\.path) == [path] && p.topState == nil)
+        p.copySelection()
+        check("트리 보기: 복사는 하위 파일의 실제 경로", FileClipboard.read() == [path])
+        if let list = p.tab.listing, let rootRow = list.index(of: "회의록.md"), let childRow = list.index(of: path) {
+            p.select(rows: [rootRow, childRow])
+            p.copySelection()
+            check("트리 보기: 다른 폴더끼리는 복사만", FileClipboard.copyOnly && FileClipboard.read().count == 2)
+            p.select(rows: [childRow])
+        }
+        check("트리 보기: 파일에서 왼쪽 키는 부모로", p.treeKey(right: false) && p.selectedItems.first?.name == "문서")
+        p.setFilter("회의록")
+        check("트리 보기: 부모와 이름이 같은 두 파일을 남김", p.tab.listing?.count == 3)
+        p.setFilter("")
+        guard let parent = p.tab.listing?.index(of: "문서") else { check("트리 보기: 거르기 풀기", false); return }
+        p.select(rows: [parent])
+        check("트리 보기: 왼쪽 키로 접기", p.treeKey(right: false))
+        await settle()
+        check("트리 보기: 접으면 루트 파일만 남음", p.tab.listing?.index(of: path) == nil && p.tab.listing?.index(of: "회의록.md") != nil)
+    }
+
     /// 사이드바 폴더 트리 (공용 규칙 sakadu::side_tree. Windows와 같다): 지금 폴더 따라 펼치기, 접기 표시, 키보드 → ←,
     /// 숨김 폴더, 패키지 빼기, 읽는 중·열 수 없음 안내 줄, 칸이 읽은 목록으로 고치기
     static func sidebarTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {

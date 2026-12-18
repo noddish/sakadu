@@ -42,79 +42,80 @@ pub struct SakaduEntry {
     pub file_id: u64,
     /// SAKADU_ENTRY_* 비트
     pub flags: u32,
+    /// 트리에서 펼친 하위 항목의 전체 경로. 보는 폴더의 항목이면 null
+    pub target: *const c_char,
+    pub depth: u8,
+    pub expanded: bool,
 }
 
-/// 한 폴더를 읽은 결과. 순서는 Rust 규칙(pane::order: 맨 위 고정, 분류 묶음, 폴더 먼저, 정렬 기준, 이름)을 그대로 쓴다
+/// 한 폴더와 펼친 하위 폴더들. 고정·분류·정렬·거르기와 트리 순서는 Windows와 같은 Tab이 정한다
 pub struct SakaduListing {
-    entries: Vec<Entry>,
-    /// entries와 같은 차례의 이름 (C 문자열)
-    names: Vec<CString>,
-    /// 늘어놓은 차례 (entries의 번호)
-    order: Vec<u32>,
+    tab: pane::Tab,
+    /// tab.entries와 같은 차례의 이름과 하위 항목의 경로. 하위 목록을 이어 붙일 때만 늘어난다
+    strings: Vec<(CString, Option<CString>)>,
     view: Vec<SakaduEntry>,
     /// 분류 묶음: view에서 시작하는 자리, 개수, 머리글 (분류를 끄면 비어 있다)
     sections: Vec<(usize, usize, CString)>,
-    /// 읽은 폴더. 압축 파일 안이면 None (고정이 없다)
-    dir: Option<String>,
     /// 숨김이라 목록에서 뺀 항목들의 이름 (pane::top_key 꼴): 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다
     hidden: Vec<String>,
     /// 숨김이라 목록에서 뺀 폴더들: 사이드바 폴더 트리가 이 폴더의 하위 폴더를 고칠 때(sakadu_tree_observe) 함께 본다
     hidden_dirs: Vec<Entry>,
-    /// 걸러 보기에 친 글자 (pane::filter_needle 꼴). 비어 있으면 거르지 않는다. 폴더를 다시 읽으면 화면이 다시 넣는다
-    filter: String,
 }
 
 impl SakaduListing {
     /// path를 읽은 항목들로 만든다. 숨김을 보이지 않으면 숨김 항목을 뺀다. 그 폴더의 고정을 읽어 표시한다
     fn new(path: &str, items: Vec<Entry>, show_hidden: bool) -> SakaduListing {
         let (items, gone): (Vec<Entry>, Vec<Entry>) = items.into_iter().partition(|e| show_hidden || !e.is_hidden());
+        let mut tab = pane::Tab::new(0, pane::Location::Dir(path.to_owned()));
+        tab.in_archive = sakadu::archive_path::archive_of(path).is_some();
+        tab.entries = items;
         let mut l = SakaduListing {
-            names: items.iter().map(|e| c_string(&e.name_string())).collect(),
-            entries: items,
-            order: Vec::new(),
+            tab,
+            strings: Vec::new(),
             view: Vec::new(),
             sections: Vec::new(),
-            // 압축 파일 안에는 고정이 없다 (디스크의 폴더가 아니다)
-            dir: sakadu::archive_path::archive_of(path).is_none().then(|| path.to_string()),
             hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
             hidden_dirs: gone.iter().filter(|e| e.is_dir()).cloned().collect(),
-            filter: String::new(),
         };
         l.read_tops();
         l
     }
 
+    /// 압축 파일 안의 가상 폴더는 고정하거나 트리에 넣지 않는다
+    fn dir(&self) -> Option<&str> {
+        if self.tab.in_archive { None } else { self.tab.loc.dir() }
+    }
+
     /// 이 폴더의 고정을 파일에서 읽어 표시한다. 다시 늘어놓아야 차례에 보인다
     fn read_tops(&mut self) {
-        let tops = self.dir.as_deref().map(|d| sakadu::tops::Tops::load().keys(d)).unwrap_or_default();
-        self.set_tops(&tops);
+        let tops = self.dir().map(|d| sakadu::tops::Tops::load().keys(d)).unwrap_or_default();
+        self.tab.set_tops(tops);
     }
 
     /// 지금 이 폴더에 있는 이름들 (숨김이라 뺀 것도): 고정을 손댈 때 없어진 이름을 치우는 데 쓴다
     fn present(&self) -> std::collections::HashSet<String> {
-        self.entries.iter().map(|e| pane::top_key(&e.name_string())).chain(self.hidden.iter().cloned()).collect()
-    }
-
-    /// 고정한 이름들(pane::top_key 꼴)에 맞춰 항목의 고정 표시를 적는다. 다시 늘어놓아야 차례에 보인다
-    fn set_tops(&mut self, tops: &std::collections::HashSet<String>) {
-        for e in &mut self.entries {
-            e.top = !tops.is_empty() && tops.contains(&pane::top_key(&e.name_string()));
-        }
+        self.tab.entries.iter().filter(|e| e.depth == 0 && e.zone == 0).map(|e| pane::top_key(&e.name_string())).chain(self.hidden.iter().cloned()).collect()
     }
 
     fn sort(&mut self, arrange: Arrange) {
-        let grouping = sakadu::group::Grouping::now(arrange);
-        let entries = &self.entries;
-        // 거르기가 먼저다: 고정·분류는 남은 것끼리 (Windows의 pane::Tab::rebuild_view와 같은 차례, 같은 규칙)
-        let mut order: Vec<u32> = (0..entries.len() as u32).filter(|&i| pane::filter_matches(&entries[i as usize].name_string(), &self.filter)).collect();
-        order.sort_by(|&a, &b| pane::order(&entries[a as usize], &entries[b as usize], arrange, &grouping));
-        self.view = order.iter().map(|&i| c_entry(&entries[i as usize], &self.names[i as usize])).collect();
-        self.sections = sakadu::group::sections(entries, &order, &grouping).into_iter().map(|s| (s.start, s.len, c_string(&s.label))).collect();
-        self.order = order;
+        // 숨긴 항목은 폴더를 읽을 때 이미 뺐다
+        self.tab.rebuild_view(arrange, true);
+        self.sync_view();
+    }
+
+    fn sync_view(&mut self) {
+        let tab = &self.tab;
+        self.strings.extend(tab.entries[self.strings.len()..].iter().map(|e| (c_string(&e.name_string()), e.target.as_deref().map(c_string))));
+        self.view = tab.view.iter().enumerate().map(|(row, &i)| {
+            let (name, target) = &self.strings[i as usize];
+            let expanded = tab.tree_rows.get(row).is_some_and(|r| r.open);
+            c_entry(&tab.entries[i as usize], name, target.as_ref(), expanded)
+        }).collect();
+        self.sections = tab.sections.iter().map(|s| (s.start, s.len, c_string(&s.label))).collect();
     }
 }
 
-fn c_entry(e: &Entry, name: &CString) -> SakaduEntry {
+fn c_entry(e: &Entry, name: &CString, target: Option<&CString>, expanded: bool) -> SakaduEntry {
     let mut flags = 0;
     if e.is_dir() {
         flags |= SAKADU_ENTRY_DIR;
@@ -125,7 +126,10 @@ fn c_entry(e: &Entry, name: &CString) -> SakaduEntry {
     if e.top {
         flags |= SAKADU_ENTRY_TOP;
     }
-    SakaduEntry { name: name.as_ptr(), size: e.size, modified: unix_secs(e.modified), created: unix_secs(e.created), file_id: e.file_id, flags }
+    SakaduEntry {
+        name: name.as_ptr(), size: e.size, modified: unix_secs(e.modified), created: unix_secs(e.created), file_id: e.file_id, flags,
+        target: target.map_or(ptr::null(), |s| s.as_ptr()), depth: e.depth, expanded,
+    }
 }
 
 /// FILETIME(1601년부터 100ns) → 유닉스 초
@@ -928,6 +932,31 @@ pub unsafe extern "C" fn sakadu_list_dir(path: *const c_char, show_hidden: bool,
     }
 }
 
+/// 트리 보기에서 폴더 dir을 펴고 이미 읽은 하위 목록을 복사한다. 디스크를 다시 읽지 않는다.
+/// 압축 파일 안이거나, 경로가 다르거나, 펼칠 폴더가 없거나 이미 펼쳤거나, 32단계를 넘으면 false.
+/// 성공하면 앞서 빌린 항목 배열과 묶음 머리글을 다시 받는다.
+///
+/// # Safety
+/// `l`과 `children`은 null이거나 풀지 않은 묶음, `dir`은 null이거나 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_expand(l: *mut SakaduListing, dir: *const c_char, children: *const SakaduListing, sort: u8, desc: bool) -> bool {
+    if ptr::eq(l, children) {
+        return false;
+    }
+    // SAFETY: 두 묶음은 서로 다르다. dir이 l에서 빌린 경로여도 비교를 마친 뒤에는 children의 경로만 쓴다
+    let Some(children) = (unsafe { children.as_ref() }) else { return false };
+    let Some(path) = children.dir() else { return false };
+    if unsafe { str_of(dir) } != Some(path) {
+        return false;
+    }
+    let Some(l) = (unsafe { l.as_mut() }) else { return false };
+    if !l.tab.expand_loaded(path, &children.tab.entries, sort_of(sort, desc)) {
+        return false;
+    }
+    l.sync_view();
+    true
+}
+
 /// 묶음을 다시 정렬한다. 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다 (sakadu_listing_entries로 다시 받는다)
 ///
 /// # Safety
@@ -950,7 +979,7 @@ pub unsafe extern "C" fn sakadu_listing_sort(l: *mut SakaduListing, sort_key: u8
 pub unsafe extern "C" fn sakadu_listing_filter(l: *mut SakaduListing, text: *const c_char, sort_key: u8, sort_desc: bool) {
     // SAFETY: 부르는 쪽이 유효한 묶음과 글자를 넘긴다
     if let Some(l) = unsafe { l.as_mut() } {
-        l.filter = pane::filter_needle(unsafe { str_of(text) }.unwrap_or(""));
+        l.tab.filter = unsafe { str_of(text) }.unwrap_or("").to_string();
         l.sort(sort_of(sort_key, sort_desc));
     }
 }
@@ -962,7 +991,7 @@ pub unsafe extern "C" fn sakadu_listing_filter(l: *mut SakaduListing, text: *con
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sakadu_listing_total(l: *const SakaduListing) -> usize {
     // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
-    unsafe { l.as_ref() }.map_or(0, |l| l.entries.len())
+    unsafe { l.as_ref() }.map_or(0, |l| l.tab.entries.len())
 }
 
 /// 숨김이라 목록에서 뺀 항목 수 (숨김 항목 보기를 켜고 읽었으면 0). 숨김 항목만 든 폴더를 알리는 데 쓴다
@@ -1020,12 +1049,16 @@ pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, names: *con
     tell(None, false);
     // SAFETY: 부르는 쪽이 유효한 묶음과 n개의 글자를 넘긴다
     let Some(l) = (unsafe { l.as_ref() }) else { return false };
-    let Some(dir) = l.dir.as_deref() else { return false };
+    let Some(dir) = l.dir() else { return false };
     // SAFETY: 위와 같다
-    let names: Vec<String> = unsafe { pairs(names, ptr::null(), n) }.into_iter().map(|(name, _)| name).collect();
+    let present = l.present();
+    let names: Vec<String> = unsafe { texts(names, n) }.into_iter().filter(|name| present.contains(&pane::top_key(name))).collect();
+    if names.is_empty() {
+        return false;
+    }
     let _one = tops_lock();
     let mut all = tops::Tops::load();
-    match all.change(dir, &names, on, Some(&l.present())) {
+    match all.change(dir, &names, on, Some(&present)) {
         Err(tops::Refused::Full) => tell(Some(tops::full_note()), true),
         Ok(false) => {}
         Ok(true) => match all.save() {
@@ -3797,8 +3830,12 @@ pub unsafe extern "C" fn sakadu_tree_finish(t: *mut SakaduTree, path: *const c_c
 pub unsafe extern "C" fn sakadu_tree_observe(t: *mut SakaduTree, l: *const SakaduListing) -> bool {
     // SAFETY: 부르는 쪽이 유효한 트리와 목록을 넘긴다
     let (Some(t), Some(l)) = (unsafe { t.as_mut() }, unsafe { l.as_ref() }) else { return false };
-    let Some(dir) = l.dir.as_deref() else { return false };
-    let all: Vec<Entry> = l.entries.iter().chain(&l.hidden_dirs).cloned().collect();
+    let Some(dir) = l.dir() else { return false };
+    if !matches!(t.tree.kids(dir), Some(sakadu::side_tree::Kids::Ready(_))) {
+        return false;
+    }
+    // 하위 폴더를 펼친 줄은 이 폴더에 직접 속하지 않는다
+    let all: Vec<Entry> = l.tab.entries.iter().filter(|e| e.is_dir() && e.depth == 0 && e.zone == 0).chain(&l.hidden_dirs).cloned().collect();
     t.tree.observe(dir, &all)
 }
 
@@ -3837,6 +3874,44 @@ pub unsafe extern "C" fn sakadu_tree_follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 트리에서 같은 이름의 파일은 전체 경로로 구별한다. 하위 목록을 풀어도 경로와 이름을 빌릴 수 있다.
+    #[test]
+    fn listing_tree_owns_nested_rows_and_groups_them_under_the_root() {
+        use sakadu::listing::{ATTR_HIDDEN, Kind};
+        let dir = |s| Entry::from_str(s, Kind::Dir);
+        let file = |s| Entry::from_str(s, Kind::File);
+        let mut root = SakaduListing::new("/test", vec![dir("z"), dir("a"), file("same.txt")], false);
+        root.tab.set_tops([pane::top_key("z")].into_iter().collect());
+        root.sort(Arrange::default());
+        let mut hidden = file(".hide");
+        hidden.attrs = ATTR_HIDDEN;
+        let mut child = SakaduListing::new("/test/z", vec![file("same.txt"), dir("b"), hidden], false);
+        child.tab.set_tops([pane::top_key("same.txt")].into_iter().collect());
+        let grand = SakaduListing::new("/test/z/b", vec![file("2.txt"), file("10.txt")], false);
+        // SAFETY: 시험에서 만든 두 묶음의 수명 안에서만 넘기고 다시 늘어놓은 뒤에는 배열을 새로 받는다
+        unsafe {
+            assert!(!sakadu_listing_expand(&mut root, c"/test/a".as_ptr(), &child, 0, false));
+            assert!(sakadu_listing_expand(&mut root, c"/test/z".as_ptr(), &child, 0, false));
+            drop(child);
+            let b = root.view[1].target;
+            assert!(sakadu_listing_expand(&mut root, b, &grand, 0x30, true));
+            drop(grand);
+            assert_eq!(sakadu_listing_total(&root), 7);
+            assert_eq!(root.sections[0].1, 5);
+            assert!(root.view[0].target.is_null() && root.view[0].expanded && root.view[1].expanded);
+            assert_eq!(root.view[4].flags & SAKADU_ENTRY_TOP, 0);
+            assert_eq!(CStr::from_ptr(root.view[4].target), c"/test/z/same.txt");
+            assert_eq!(CStr::from_ptr(root.view[2].name), c"10.txt");
+            assert!(!root.present().contains(&pane::top_key("b")));
+            sakadu_listing_filter(&mut root, c"2.txt".as_ptr(), 0, false);
+            assert_eq!(root.view.iter().map(|e| e.depth).collect::<Vec<_>>(), [0, 1, 2]);
+            assert_eq!(CStr::from_ptr(root.view[2].target), c"/test/z/b/2.txt");
+            sakadu_listing_filter(&mut root, c"same".as_ptr(), 0, false);
+            assert_eq!(root.view.iter().map(|e| e.depth).collect::<Vec<_>>(), [0, 1, 0]);
+            assert!(root.view[2].target.is_null());
+        }
+    }
 
     /// 자리 계산은 공용 코드(Windows) 그대로 나온다: 칸 배치·틈, 칸 안 짜임, 탭 칩, 작업 막대
 

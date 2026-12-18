@@ -626,7 +626,7 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
-    func paneDidRead(_ pane: PaneViewController, listing: Listing) { onListingRead?(listing) }
+    func paneDidRead(_ pane: PaneViewController, listing: Listing) { syncWatch(); onListingRead?(listing) }
     /// 칸이 폴더를 읽었다 (사이드바 폴더 트리가 고친다)
     var onListingRead: ((Listing) -> Void)?
 
@@ -637,7 +637,12 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 감시할 폴더를 탭들이 연 폴더로 맞춘다. 압축 파일 안은 디스크의 폴더가 아니라 뺀다 (예전 시제품·Windows와 같다)
     private func syncWatch() {
         var dirs: [String] = []
-        for p in panes { for t in p.tabs where !t.isStart && !dirs.contains(t.path) && Archive.of(t.path) == nil { dirs.append(t.path) } }
+        for p in panes {
+            for t in p.tabs where !t.isStart && Archive.of(t.path) == nil {
+                if !dirs.contains(t.path) { dirs.append(t.path) }
+                if t.treeActive { dirs.append(contentsOf: t.expanded.filter { !dirs.contains($0) }) }
+            }
+        }
         watch?.set(dirs)
     }
 
@@ -2116,6 +2121,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     @objc func zoomIn(_ sender: Any?) { panes.active.stepStop(1) }
     @objc func zoomOut(_ sender: Any?) { panes.active.stepStop(-1) }
 
+    @objc func toggleListTree(_ sender: Any?) { panes.active.toggleTree() }
     @objc func toggleHidden(_ sender: Any?) { panes.setShowHidden(!showHidden) }
 
     @objc func pickWorkspace(_ sender: NSMenuItem) { switchWorkspace(sender.tag) }
@@ -2158,6 +2164,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         case #selector(viewIcons(_:)):
             item.state = p.tab.stop.isIcons ? .on : .off
             return true
+        case #selector(toggleListTree(_:)):
+            item.state = p.tab.treeActive ? .on : .off
+            return !p.tab.stop.isIcons && !p.tab.isStart && !p.inArchive && p.renaming == nil
         case #selector(toggleHidden(_:)):
             item.state = showHidden ? .on : .off
             return true

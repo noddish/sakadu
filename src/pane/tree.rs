@@ -28,9 +28,9 @@ pub struct TreeRow {
     pub open: bool,
 }
 
-/// 경로를 견줄 꼴 (대소문자를 가리지 않는다: util::eq_path와 같은 규칙)
+/// Windows는 대소문자를 가리지 않는다. 맥·리눅스의 같은 폴더 안에는 A와 a가 함께 있을 수 있다.
 pub fn key(path: &str) -> String {
-    path.to_lowercase()
+    if util::sep_of(path) == '/' { path.to_string() } else { path.to_lowercase() }
 }
 
 impl Tab {
@@ -73,7 +73,10 @@ impl Tab {
         if self.expanded.remove(&k).is_none() {
             return false;
         }
-        let under = |p: &str| util::rest_under(p, path, util::sep_of(path)).is_some_and(|r| !r.is_empty());
+        let under = |p: &str| match util::sep_of(path) {
+            '/' => p.strip_prefix(path.trim_end_matches('/')).is_some_and(|r| r.starts_with('/')),
+            sep => util::rest_under(p, path, sep).is_some_and(|r| !r.is_empty()),
+        };
         self.expanded.retain(|_, p| !under(p));
         self.tree_loaded.retain(|l| l != &k && !under(l));
         let keep_cursor = self.cursor_path();
@@ -92,6 +95,40 @@ impl Tab {
         true
     }
 
+    /// 폴더의 바로 아래 항목들이 놓일 단계. 다른 곳에서 가져온 Link 구역은 펼치지 않는다.
+    fn child_depth(&self, k: &str) -> Option<u8> {
+        self.entries.iter().find(|e| e.zone == 0 && e.is_dir() && self.tree_path(e).is_some_and(|p| key(&p) == k)).map(|e| e.depth.saturating_add(1))
+    }
+
+    fn append_children(&mut self, dir: &str, depth: u8, kids: impl Iterator<Item = Entry>, picked: &HashSet<String>) {
+        for mut e in kids {
+            let path = util::join(dir, &e.name_string());
+            e.selected = !picked.is_empty() && picked.contains(&key(&path));
+            e.target = Some(path.into());
+            e.depth = depth;
+            e.top = false;
+            self.entries.push(e);
+        }
+        self.rev += 1;
+        self.tree_loaded.insert(key(dir));
+    }
+
+    /// 맥은 목록을 새로 만들 때 이미 읽은 폴더를 부모부터 차례로 넣는다. 한 번에 펴고 채워 다시 정렬은 한 번만 한다.
+    /// 접거나 새로 고치면 뿌리부터 다시 만들므로 이미 펼친 곳은 건드리지 않는다.
+    pub fn expand_loaded(&mut self, dir: &str, children: &[Entry], arrange: super::Arrange) -> bool {
+        if self.in_archive || self.loc.dir().is_none() || self.is_expanded(dir) {
+            return false;
+        }
+        let k = key(dir);
+        let Some(depth @ 1..=32) = self.child_depth(&k) else { return false };
+        self.tree = true;
+        self.expanded.insert(k, dir.to_string());
+        let kids = children.iter().filter(|e| e.depth == 0 && e.zone == 0).cloned();
+        self.append_children(dir, depth, kids, &HashSet::new());
+        self.rebuild_view(arrange, self.shown_hidden);
+        true
+    }
+
     /// 펼친 폴더 dir을 읽은 하위 항목으로 채운다 (예전 하위 항목은 바꾼다). 그사이 접었거나 폴더가 목록에 없으면 버리고 false.
     /// 같은 이름의 하위 항목은 고른 것을 그대로 둔다 (폴더 감시로 다시 읽어도 고른 것이 풀리지 않게)
     pub fn set_children(&mut self, dir: &str, kids: Vec<Entry>) -> bool {
@@ -99,7 +136,7 @@ impl Tab {
         if !self.expanded.contains_key(&k) {
             return false;
         }
-        let Some(depth) = self.entries.iter().find(|e| e.is_dir() && self.tree_path(e).is_some_and(|p| key(&p) == k)).map(|e| e.depth.saturating_add(1)) else {
+        let Some(depth) = self.child_depth(&k) else {
             return false;
         };
         let cursor = self.cursor_path();
@@ -107,16 +144,7 @@ impl Tab {
         let is_kid = |e: &Entry| e.depth > 0 && e.target.as_deref().and_then(util::parent).is_some_and(|p| key(&p) == k);
         let picked: HashSet<String> = self.entries.iter().filter(|e| is_kid(e) && e.selected).filter_map(|e| e.target.as_deref().map(key)).collect();
         self.entries.retain(|e| !is_kid(e));
-        for mut e in kids {
-            let path = util::join(dir, &e.name_string());
-            e.selected = picked.contains(&key(&path));
-            e.target = Some(path.into());
-            e.depth = depth;
-            e.top = false;
-            self.entries.push(e);
-        }
-        self.rev += 1;
-        self.tree_loaded.insert(k);
+        self.append_children(dir, depth, kids.into_iter(), &picked);
         self.prune();
         self.relayout();
         if let Some(vi) = cursor.and_then(|c| self.view_of_path(&c)) {
@@ -227,10 +255,10 @@ pub fn outermost(paths: Vec<String>) -> Vec<String> {
         return paths;
     }
     // 경로마다 위 폴더들을 따라 올라가며 고른 것 가운데 있는지 본다. 두 경로씩 견주면 2000개에 7초 걸렸다 (#190).
-    // 견주는 꼴은 util::rest_under와 같다: 끝의 구분자를 떼고 eq_path처럼 대소문자를 가리지 않는다 (소문자로).
+    // 트리와 같은 규칙으로 견주되 끝의 구분자는 뗀다.
     // 자기 자신 안에는 들지 않는다: 'C:\'처럼 끝에 구분자가 있는 경로의 위 폴더는 끝의 구분자만 뗀 자기 자신이다
     // (예전에는 이것을 안에 든 것으로 보아, 내 PC에서 드라이브를 둘 이상 고르면 모두 빠졌다)
-    let key = |p: &str| p.trim_end_matches(util::sep_of(p)).to_lowercase();
+    let key = |p: &str| key(p.trim_end_matches(util::sep_of(p)));
     let picked: HashSet<String> = paths.iter().map(|p| key(p)).collect();
     paths
         .into_iter()
@@ -345,6 +373,52 @@ mod tests {
             .zip(&t.tree_rows)
             .map(|(&i, r)| format!("{}{}", "  ".repeat(r.depth as usize), t.entries[i as usize].name_string()))
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loaded_subtrees_keep_their_own_paths_through_filter_and_collapse() {
+        let mut t = Tab::new(1, Location::Dir("/test".into()));
+        let a = Arrange::default();
+        t.set_entries(vec![kid("A", Kind::Dir), kid("a", Kind::Dir), kid("same", Kind::File)], a, true);
+        for dir in ["/test/A", "/test/a"] {
+            assert!(t.expand_loaded(dir, &[kid("sub", Kind::Dir), kid("same", Kind::File)], a));
+            assert!(t.expand_loaded(&format!("{dir}/sub"), &[kid("deep", Kind::File)], a));
+        }
+        assert_ne!(t.row_of_path("/test/a/same"), t.row_of_path("/test/A/same"));
+        assert!(t.row_of_path("/test/same").is_some());
+        assert_eq!(t.view.len(), 9);
+        t.filter = "deep".into();
+        t.rebuild_view(a, true);
+        assert_eq!(t.view.len(), 6);
+        assert!(t.collapse("/test/A"));
+        assert_eq!(lines(&t), ["a", "  sub", "    deep"]);
+        assert_eq!(t.row_of_path("/test/a/sub/deep"), Some(2));
+        assert!(!t.is_expanded("/test/A/sub") && t.is_expanded("/test/a/sub"));
+        assert_eq!(outermost(vec!["/test/A".into(), "/test/A/same".into(), "/test/a/same".into()]), ["/test/A", "/test/a/same"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loaded_children_need_a_real_parent_and_stop_at_depth_32() {
+        let mut t = Tab::new(1, Location::Dir("/test".into()));
+        let a = Arrange::default();
+        t.set_entries(vec![kid("d", Kind::Dir), kid("f", Kind::File)], a, true);
+        for path in ["/test/f", "/test/D", "/test/d/d"] {
+            assert!(!t.expand_loaded(path, &[], a));
+        }
+        t.in_archive = true;
+        assert!(!t.expand_loaded("/test/d", &[], a));
+        t.in_archive = false;
+        let mut path = String::from("/test/d");
+        for _ in 0..32 {
+            assert!(t.expand_loaded(&path, &[kid("d", Kind::Dir)], a));
+            assert!(!t.expand_loaded(&path, &[], a));
+            path.push_str("/d");
+        }
+        assert!(!t.expand_loaded(&path, &[], a));
+        assert_eq!(t.tree_rows[32].depth, 32);
+        assert!(!t.tree_rows[32].open);
     }
 
     #[test]

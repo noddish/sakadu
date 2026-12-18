@@ -126,12 +126,18 @@ typedef struct SakaduEntry {
     int64_t created;    // 만든 때, 유닉스 초 (모르면 0: 압축 파일 안)
     uint64_t file_id;   // inode (모르면 0)
     uint32_t flags;     // SAKADU_ENTRY_*
+    const char *target; // 펼친 하위 항목의 전체 경로 (보는 폴더의 항목이면 NULL)
+    uint8_t depth;      // 보는 폴더의 항목은 0, 그 아래는 1~32
+    bool expanded;      // 펼쳐 둔 폴더
 } SakaduEntry;
 
 typedef struct SakaduListing SakaduListing;
 
 // 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다. 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다. 실패하면 NULL, error에 까닭 (sakadu_string_free)
 SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
+// 트리 보기에서 dir을 펴고 이미 읽은 children의 바로 아래 항목을 복사한다. 부모부터 차례로 부른다.
+// 성공하면 앞서 빌린 배열·경로·머리글을 다시 받는다. 압축 파일 안과 이미 펼친 폴더는 받지 않는다.
+bool sakadu_listing_expand(SakaduListing *listing, const char *dir, const SakaduListing *children, uint8_t sort, bool desc);
 void sakadu_listing_sort(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 size_t sakadu_listing_count(const SakaduListing *l);
 // 걸러 보기 (이 폴더에서 거르기): 이름에 text가 든 것만 남기고 다시 늘어놓는다. 빈 글자나 NULL이면 푼다.
