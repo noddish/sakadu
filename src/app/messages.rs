@@ -42,7 +42,8 @@ impl App {
                 }
                 WM_RBUTTONUP => {
                     let (x, y) = self.dip(lp);
-                    if !self.on_rbutton_up(x, y) {
+                    // Shift는 메시지에 실려 온 것을 읽는다 (MK_SHIFT): 단추를 뗀 그때의 상태다
+                    if !self.on_rbutton_up(x, y, loword(wp.0) & 0x0004 != 0) {
                         return None;
                     }
                 }
@@ -858,10 +859,8 @@ impl App {
             Hit::ListEmpty(p) => self.panes[p].tab_mut().clear_selection(),
             _ => {}
         }
-        // 셸 메뉴는 확장을 불러오느라 수십~수백 ms가 걸리므로 버튼을 누르는 순간 만들기 시작한다
-        if let Some((pane, paths, dir)) = self.menu_target(x, y) {
-            self.pending.push(Deferred::PrepareMenu { pane, paths, dir });
-        }
+        // 메뉴는 단추를 뗄 때 띄운다 (on_rbutton_up). 누를 때 탐색기 메뉴를 미리 만들지 않는다 (#188): 셸 확장이 느리면
+        // 그동안 창이 멈췄고, 사카두 메뉴는 탐색기 메뉴 없이 바로 뜬다
         self.invalidate();
     }
 
@@ -881,7 +880,8 @@ impl App {
         Some((p, paths, tab.loc.dir().map(String::from)))
     }
 
-    pub(super) fn on_rbutton_up(&mut self, x: f32, y: f32) -> bool {
+    /// shift: Shift를 누른 채 뗐다 (항목·빈 곳 메뉴는 탐색기 메뉴를 바로 띄운다)
+    pub(super) fn on_rbutton_up(&mut self, x: f32, y: f32, shift: bool) -> bool {
         // 앱 아이콘을 오른쪽 단추로: 창 메뉴 (설정 창이 열려 있어도)
         if self.hit(x, y) == Hit::SettingsButton {
             self.open_window_menu();
@@ -963,7 +963,7 @@ impl App {
             return false;
         };
         let pt = self.to_screen(x, y);
-        self.pending.push(Deferred::Menu { pane, paths, dir, pt });
+        self.pending.push(Deferred::Menu { pane, paths, dir, pt, shift });
         true
     }
 

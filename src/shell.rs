@@ -15,7 +15,6 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::*;
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::Win32::UI::Controls::HIMAGELIST;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -367,7 +366,8 @@ impl ShellMenu {
         Some(Picked { id: cmd, verb, label })
     }
 
-    /// 아직 채우지 않은 하위 메뉴를 모두 채운다 (예열: 하위 메뉴의 셸 확장까지 미리 불러 둔다)
+    /// 아직 채우지 않은 하위 메뉴를 모두 채운다 (시험에서 하위 메뉴의 줄을 본다)
+    #[cfg(test)]
     pub fn fill_all(&mut self) {
         self.read_lines();
         while let Some(path) = self.subs.first().map(|s| s.0.clone()) {
@@ -639,152 +639,6 @@ fn invoke(cm: &IContextMenu, hwnd: HWND, verb: Verb, pt: Option<POINT>, dir: Opt
     unsafe { cm.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) }
 }
 
-/// 이번 실행에서 셸 메뉴를 미리 만들어 둘 파일 종류 수 (#188). 셸 메뉴를 만들 때마다 Windows의 Work Folders 확장
-/// (workfoldersshell.dll)이 스레드를 하나 남기므로(우클릭 때도 같다) 끝없이 늘지 않게 묶는다
-pub const MENU_WARM_TYPES: usize = 32;
-/// 인터넷에서 받은 파일이라 건너뛴 경로를 기억할 수 (넘으면 그 종류는 더 해 보지 않는다)
-const MENU_WARM_SKIPPED: usize = 256;
-
-/// 셸 메뉴를 미리 만들 줄 (#188). 줄을 비우는 스레드는 다 비우면 끝난다: 메시지를 돌리지 않는 STA에
-/// 셸 확장이 만든 창·객체를 붙잡아 두지 않게
-struct MenuWarm {
-    /// (종류, 경로)
-    queue: std::collections::VecDeque<(String, String)>,
-    /// 줄을 비우는 스레드가 돌고 있는지
-    running: bool,
-    /// 메뉴를 만들었거나 만들 차례인 종류 (소문자 확장자)
-    types: std::collections::BTreeSet<String>,
-    /// 인터넷에서 받은 파일이라 건너뛴 경로. 그 종류는 다음에 다른 파일로 다시 해 본다
-    skipped: std::collections::BTreeSet<String>,
-}
-
-impl MenuWarm {
-    const fn new() -> MenuWarm {
-        MenuWarm { queue: std::collections::VecDeque::new(), running: false, types: std::collections::BTreeSet::new(), skipped: std::collections::BTreeSet::new() }
-    }
-
-    /// 아직 해 보지 않은 종류만 줄에 넣는다 (MENU_WARM_TYPES까지). 줄을 비우는 스레드를 새로 띄워야 하면 true
-    fn add(&mut self, samples: Vec<(String, String)>) -> bool {
-        for (ext, path) in samples {
-            if self.types.len() >= MENU_WARM_TYPES {
-                break;
-            }
-            if self.types.insert(ext.clone()) {
-                self.queue.push_back((ext, path));
-            }
-        }
-        !self.queue.is_empty() && !std::mem::replace(&mut self.running, true)
-    }
-
-    /// 다음 파일. 줄이 비었으면 None이고, 비우던 스레드는 끝난 것으로 친다 (같은 잠금 안에서)
-    fn next(&mut self) -> Option<(String, String)> {
-        let next = self.queue.pop_front();
-        if next.is_none() {
-            self.running = false;
-        }
-        next
-    }
-
-    /// 인터넷에서 받은 파일이라 건너뛴다: 그 종류는 만든 것으로 치지 않고 다음에 다른 파일로 다시 해 본다.
-    /// 건너뛴 경로가 너무 많으면 그 종류는 그만 해 본다
-    fn skip(&mut self, ext: &str, path: String) {
-        if self.skipped.len() < MENU_WARM_SKIPPED {
-            self.skipped.insert(path);
-            self.types.remove(ext);
-        }
-    }
-}
-
-static MENU_WARM: std::sync::Mutex<MenuWarm> = std::sync::Mutex::new(MenuWarm::new());
-
-fn menu_warm() -> std::sync::MutexGuard<'static, MenuWarm> {
-    MENU_WARM.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// 메뉴를 미리 만드는 스레드: 낮은 우선순위, 제 STA
-fn menu_warm_thread(work: impl FnOnce() + Send + 'static) {
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        }
-        let _com = ComInit::sta();
-        work();
-    });
-}
-
-/// 셸 확장 DLL을 미리 불러 두어 첫 우클릭 메뉴를 빠르게 한다.
-/// 측정상 첫 메뉴 400~500ms → 예열 후 약 150ms. 낮은 우선순위 스레드에서 한 번만 실행하고,
-/// 그동안 warm_menu_types로 들어온 파일이 있으면 이어서 만든다
-pub fn warm_up_menus() {
-    // 줄을 비우는 스레드가 이미 돌고 있으면 그 스레드가 줄을 맡는다
-    let drain = !std::mem::replace(&mut menu_warm().running, true);
-    menu_warm_thread(move || {
-        let t = std::time::Instant::now();
-        // 폴더용·파일용 확장이 다르므로 둘 다 연다
-        let mut items = Vec::new();
-        items.extend(known_folder(&FOLDERID_Documents));
-        if let Some(w) = std::env::var_os("WINDIR") {
-            items.push(format!("{}\\win.ini", w.to_string_lossy()));
-        }
-        for _ in 0..2 {
-            for p in &items {
-                if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(p))
-                    && let Ok(mut m) = ShellMenu::new(cm, false, &[])
-                {
-                    m.fill_all();
-                }
-            }
-        }
-        if let Some(parent) = items.first().and_then(|d| util::parent(d))
-            && let Ok(cm) = background_menu(HWND::default(), &parent)
-            && let Ok(mut m) = ShellMenu::new(cm, false, &[])
-        {
-            m.fill_all();
-        }
-        crate::diag::log(|| format!("menu: warm-up done in {:?}", t.elapsed()));
-        if drain {
-            warm_queued_menus();
-        }
-    });
-}
-
-/// 줄에 든 파일의 셸 메뉴를 하나씩 만든다. 줄이 비면 끝난다 (running을 내리는 것도 같은 잠금 안에서)
-fn warm_queued_menus() {
-    loop {
-        let next = menu_warm().next();
-        let Some((ext, path)) = next else { return };
-        // 인터넷에서 받은 파일은 사용자가 누르기 전에 셸 확장에 건네지 않는다
-        if !crate::origin::trusted(&path) {
-            crate::diag::log(|| format!("menu: warm skipped .{ext} (not trusted)"));
-            menu_warm().skip(&ext, path);
-            continue;
-        }
-        let t = std::time::Instant::now();
-        if let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&path))
-            && let Ok(mut m) = ShellMenu::new(cm, false, &[])
-        {
-            m.fill_all();
-        }
-        crate::diag::log(|| format!("menu: warmed .{ext} in {:?}", t.elapsed()));
-    }
-}
-
-/// 셸 메뉴를 미리 만들었거나 만들 차례인 종류와, 받은 파일이라 건너뛴 경로 (새로 고를 때 뺀다)
-pub fn menu_warm_known() -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
-    let w = menu_warm();
-    (w.types.clone(), w.skipped.clone())
-}
-
-/// 이 파일들((종류, 경로))의 셸 메뉴를 뒤 스레드에서 미리 만든다 (#188). 기다리지 않는다.
-/// 셸 메뉴는 파일 종류마다 처음 만들 때 그 종류의 확장을 불러오느라 수백 ms 더 걸린다: 한 번 만들어 두면 본 창의
-/// 첫 우클릭도 두 번째처럼 빠르다 (측정 2026-12-17: png 첫 우클릭 550~660ms → 335~360ms)
-pub fn warm_menu_types(samples: Vec<(String, String)>) {
-    let start = menu_warm().add(samples);
-    if start {
-        menu_warm_thread(warm_queued_menus);
-    }
-}
-
 /// 항목에 셸 동사(copy, cut, properties 등)를 실행
 pub fn invoke_verb(hwnd: HWND, paths: &[String], verb: &str) -> Result<()> {
     let cm: IContextMenu = ui_object(hwnd, paths)?;
@@ -796,17 +650,25 @@ pub fn invoke_verb(hwnd: HWND, paths: &[String], verb: &str) -> Result<()> {
 pub enum PropsWay {
     /// 여러 파일 속성 창을 바로 연다 (SHMultiFileProperties)
     Multi,
+    /// 항목 하나의 속성 창을 경로로 바로 연다 (SHObjectProperties. #179, #188)
+    One,
     /// 탐색기 메뉴의 '속성' (그 항목에 맞는 창: 드라이브면 드라이브 속성 창)
     Verb,
 }
 
-/// 한 폴더 안의 여러 항목이면 여러 파일 속성 창을 바로 연다: 탐색기 메뉴를 만들지 않아 많이 골라도 바로 뜬다
-/// (탐색기 메뉴는 고른 항목마다 일해 2000개에 1~1.6초, 느린 외장 하드에서는 훨씬 오래 걸렸다).
-/// 항목 하나, 드라이브(부모가 없다), 다른 폴더에 흩어진 것, 압축 파일 안(in_archive)은 탐색기 메뉴의 '속성'으로
+/// 탐색기 메뉴를 만들지 않고 속성 창을 바로 연다: 한 폴더 안의 여러 항목은 여러 파일 속성 창, 항목 하나는 그 경로의 속성 창.
+/// 탐색기 메뉴는 다른 프로그램의 셸 확장까지 불러 하나에도 수백 ms가 걸렸고, 고른 항목마다 일해 2000개에 1~1.6초,
+/// 느린 외장 하드에서는 훨씬 오래 걸렸다.
+/// 드라이브(부모가 없다), 다른 폴더에 흩어진 것, 압축 파일 안(in_archive)은 탐색기 메뉴의 '속성'으로
 pub fn properties_way(paths: &[String], in_archive: impl Fn(&str) -> bool) -> PropsWay {
     let Some(dir) = paths.first().and_then(|p| util::parent(p)) else { return PropsWay::Verb };
     let one_folder = paths.iter().all(|p| util::parent(p).is_some_and(|d| util::eq_path(&d, &dir)));
-    if paths.len() > 1 && one_folder && !in_archive(&paths[0]) { PropsWay::Multi } else { PropsWay::Verb }
+    match paths.len() {
+        _ if in_archive(&paths[0]) => PropsWay::Verb,
+        1 => PropsWay::One,
+        _ if one_folder => PropsWay::Multi,
+        _ => PropsWay::Verb,
+    }
 }
 
 /// 고른 항목의 속성 창을 연다 (properties_way). Ok는 창을 띄우기 시작했다는 뜻이다 (창은 셸이 따로 띄운다)
@@ -816,8 +678,137 @@ pub fn show_properties(hwnd: HWND, paths: &[String]) -> Result<()> {
             let obj: IDataObject = ui_object(hwnd, paths)?;
             unsafe { SHMultiFileProperties(&obj, 0) }
         }
+        PropsWay::One => {
+            if unsafe { SHObjectProperties(Some(hwnd), SHOP_FILEPATH, &HSTRING::from(paths[0].as_str()), PCWSTR::null()) }.as_bool() {
+                Ok(())
+            } else {
+                crate::diag::log(|| "properties: by path failed, using the menu verb".to_string());
+                invoke_verb(hwnd, paths, "properties")
+            }
+        }
         PropsWay::Verb => invoke_verb(hwnd, paths, "properties"),
     }
+}
+
+// ---------- 연결 프로그램 (#179) ----------
+
+/// '연결 프로그램'에 보일 앱 수 (그 밖은 '다른 앱 선택'에서 고른다)
+pub const OPEN_WITH_MAX: usize = 24;
+
+/// 탐색기 메뉴에 '연결 프로그램'이 없는 실행 파일 종류 (이 PC의 탐색기 메뉴로 확인했다. .pif는 바로 가기로도 걸린다)
+const RUNS_ITSELF: [&str; 7] = ["exe", "com", "bat", "cmd", "scr", "scf", "pif"];
+
+/// 탐색기 메뉴처럼 '연결 프로그램'을 두는 파일인가: 실행 파일과 바로 가기(.lnk, .url …)에는 두지 않는다.
+/// 그 종류를 다른 앱에 연결하면 프로그램과 바로 가기가 더는 열리지 않는다 ('다른 앱 선택'은 늘 그 앱으로 열기를 고를 수 있다)
+pub fn offers_open_with(path: &str) -> bool {
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    !runs_itself(&ext) && !(!ext.is_empty() && is_shortcut_type(&ext))
+}
+
+fn runs_itself(ext: &str) -> bool {
+    RUNS_ITSELF.contains(&ext)
+}
+
+/// 그 확장자에 연결된 종류가 바로 가기인가 (그 종류의 레지스트리 키에 IsShortcut이 있다: .lnk, .url, .appref-ms, .website …).
+/// 사용자가 고른 연결(UserChoice)이 있으면 그 종류를 본다
+fn is_shortcut_type(ext: &str) -> bool {
+    use windows::Win32::System::Registry::{RegCloseKey, RegQueryValueExW};
+    let Ok(key) = (unsafe { AssocQueryKeyW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCKEY_CLASS, &HSTRING::from(format!(".{ext}")), PCWSTR::null()) }) else {
+        return false;
+    };
+    let found = unsafe { RegQueryValueExW(key, w!("IsShortcut"), None, None, None, None) } == ERROR_SUCCESS;
+    let _ = unsafe { RegCloseKey(key) };
+    found
+}
+
+/// '연결 프로그램'의 앱 하나: 보일 이름, 고른 뒤 다시 찾을 이름(실행 파일 경로나 앱 ID)과 목록에서의 자리.
+/// 찾을 이름은 겹칠 수 있다 (LibreOffice가 .txt에 두 번)
+#[derive(Debug, Clone)]
+pub struct OpenWithApp {
+    pub name: String,
+    id: String,
+    index: usize,
+}
+
+/// 이 파일을 열 수 있다고 Windows가 권하는 앱들: 탐색기 메뉴의 '연결 프로그램'과 같은 목록이다.
+/// 등록된 연결만 읽는다 (다른 프로그램의 셸 확장을 부르지 않는다). 읽는 데 이 PC에서 70~100 ms가 걸려 (읽을 때마다)
+/// 메뉴를 띄울 때 뒷줄에서 읽기 시작한다: 하위 메뉴는 줄을 가리키자마자 열리므로, 지나가기만 해도 메뉴가 멈칫하지 않게
+pub struct OpenWithList(std::sync::mpsc::Receiver<Vec<OpenWithApp>>);
+
+impl OpenWithList {
+    pub fn start(path: &str) -> OpenWithList {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = path.to_string();
+        let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
+            let _com = ComInit::sta();
+            let apps = assoc_handlers(&path)
+                .iter()
+                .enumerate()
+                .map(|(index, h)| OpenWithApp { name: handler_text(h, true), id: handler_text(h, false), index })
+                .collect();
+            let _ = tx.send(apps);
+        });
+        OpenWithList(rx)
+    }
+
+    /// 다 읽을 때까지 기다린다 (보통 이미 다 읽었다). 2초 안에 못 읽으면 빈 목록 ('다른 앱 선택'만 남는다)
+    pub fn wait(self) -> Vec<OpenWithApp> {
+        self.0.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default()
+    }
+}
+
+/// 확장자에 등록된 권하는 앱들 (OPEN_WITH_MAX개까지). 확장자가 없으면 빈 목록
+fn assoc_handlers(path: &str) -> Vec<IAssocHandler> {
+    let mut handlers = Vec::new();
+    let ext = std::path::Path::new(path).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    if !ext.is_empty()
+        && let Ok(list) = unsafe { SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_RECOMMENDED) }
+    {
+        while handlers.len() < OPEN_WITH_MAX {
+            let mut one = [None];
+            let mut got = 0u32;
+            if unsafe { list.Next(&mut one, Some(&mut got)) }.is_err() || got == 0 {
+                break;
+            }
+            handlers.extend(one[0].take());
+        }
+    }
+    handlers
+}
+
+/// 앱의 보일 이름(ui) 또는 찾을 이름. 읽지 못하면 빈 글
+fn handler_text(h: &IAssocHandler, ui: bool) -> String {
+    let got = unsafe { if ui { h.GetUIName() } else { h.GetName() } };
+    match got {
+        Ok(p) => {
+            let text = unsafe { p.to_string() }.unwrap_or_default();
+            unsafe { CoTaskMemFree(Some(p.0 as *const c_void)) };
+            text
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// 고른 앱으로 연다. 앱 객체는 읽은 줄 밖에서 쓰지 않으므로 목록을 다시 읽어 같은 앱을 찾는다:
+/// 같은 자리의 앱이 이름까지 같으면 그것, 아니면(그사이 목록이 바뀌었다) 이름이 같은 첫 앱
+pub fn open_with_app(hwnd: HWND, path: &str, app: &OpenWithApp) -> Result<()> {
+    let same = |h: &IAssocHandler| !app.id.is_empty() && handler_text(h, false) == app.id && handler_text(h, true) == app.name;
+    let mut handlers = assoc_handlers(path);
+    let k = if handlers.get(app.index).is_some_and(same) { Some(app.index) } else { handlers.iter().position(same) };
+    let handler = k.map(|k| handlers.swap_remove(k)).ok_or_else(|| Error::from(E_FAIL))?;
+    let obj: IDataObject = ui_object(hwnd, &[path.to_string()])?;
+    unsafe { handler.Invoke(&obj) }
+}
+
+/// Windows의 '다른 앱 선택' 창 (탐색기 메뉴의 연결 프로그램 > 다른 앱 선택과 같다: 늘 이 앱으로 열기를 고를 수 있다)
+pub fn open_with_dialog(hwnd: HWND, path: &str) -> Result<()> {
+    let file = HSTRING::from(path);
+    let info = OPENASINFO {
+        pcszFile: PCWSTR(file.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OPEN_AS_INFO_FLAGS(OAIF_ALLOW_REGISTRATION.0 | OAIF_REGISTER_EXT.0 | OAIF_EXEC.0),
+    };
+    unsafe { SHOpenWithDialog(Some(hwnd), &info) }
 }
 
 // ---------- 열기·경로 ----------
@@ -1770,53 +1761,6 @@ mod tests {
     use std::time::Instant;
     use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
 
-    fn sample(ext: &str) -> (String, String) {
-        (ext.to_string(), format!("C:\\d\\a.{ext}"))
-    }
-
-    /// 셸 메뉴 미리 만들기 줄: 같은 종류는 한 번, 스레드는 하나만 띄우고 줄이 비면 끝난다 (#188)
-    #[test]
-    fn menu_warm_queue_takes_each_type_once() {
-        let mut w = MenuWarm::new();
-        assert!(w.add(vec![sample("png"), sample("png"), sample("txt")]), "첫 파일이 오면 스레드를 띄운다");
-        assert_eq!(w.queue.len(), 2);
-        assert!(!w.add(vec![sample("pdf"), sample("txt")]), "도는 스레드가 이어서 맡는다");
-        assert_eq!(w.queue.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>(), ["png", "txt", "pdf"]);
-        for _ in 0..3 {
-            assert!(w.next().is_some());
-        }
-        assert!(w.next().is_none() && !w.running, "줄이 비면 스레드는 끝난다");
-        assert!(!w.add(vec![sample("png")]), "해 본 종류는 다시 넣지 않는다");
-        assert!(w.add(vec![sample("zip")]), "끝난 뒤에 새 종류가 오면 다시 띄운다");
-    }
-
-    /// 인터넷에서 받은 파일이라 건너뛴 종류는 만든 것으로 치지 않는다: 다른 파일로 다시 해 볼 수 있다 (#188)
-    #[test]
-    fn menu_warm_skipped_file_frees_its_type() {
-        let mut w = MenuWarm::new();
-        w.add(vec![sample("pdf")]);
-        let (ext, path) = w.next().unwrap();
-        w.skip(&ext, path.clone());
-        assert!(!w.types.contains("pdf") && w.skipped.contains(&path));
-        w.next();
-        assert!(w.add(vec![("pdf".to_string(), "C:\\d\\b.pdf".to_string())]));
-        // 건너뛴 경로가 가득 차면 그 종류는 그만 해 본다 (든 채로 둔다)
-        let mut full = MenuWarm::new();
-        full.skipped = (0..MENU_WARM_SKIPPED).map(|i| format!("p{i}")).collect();
-        full.add(vec![sample("pdf")]);
-        let (ext, path) = full.next().unwrap();
-        full.skip(&ext, path);
-        assert!(full.types.contains("pdf"));
-    }
-
-    #[test]
-    fn menu_warm_stops_at_the_type_limit() {
-        let mut w = MenuWarm::new();
-        w.add((0..MENU_WARM_TYPES + 5).map(|i| sample(&format!("e{i}"))).collect());
-        assert_eq!(w.types.len(), MENU_WARM_TYPES);
-        assert_eq!(w.queue.len(), MENU_WARM_TYPES);
-    }
-
     /// 한 폴더 안의 항목들(부모를 한 번만 여는 빠른 길): 데이터 객체가 고른 경로를 그대로 담고, 메뉴도 만들어지고, 없는 파일은 실패한다.
     /// 다른 폴더의 항목이 섞이면 빠른 길을 쓰지 않는다 (예전 길로 간다)
     #[test]
@@ -1848,7 +1792,10 @@ mod tests {
         assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\하위 폴더"]), plain), PropsWay::Multi);
         assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "e:\\사진\\B.JPG"]), plain), PropsWay::Multi, "case");
         assert_eq!(properties_way(&v(&["\\\\nas\\공유\\a.txt", "\\\\nas\\공유\\b.txt"]), plain), PropsWay::Multi, "network");
-        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg"]), plain), PropsWay::Verb, "one item");
+        assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg"]), plain), PropsWay::One, "one item: by its path, without the menu");
+        assert_eq!(properties_way(&v(&["E:\\사진"]), plain), PropsWay::One, "one folder");
+        assert_eq!(properties_way(&v(&["C:\\"]), plain), PropsWay::Verb, "one drive");
+        assert_eq!(properties_way(&v(&["E:\\묶음.zip\\a.txt"]), |p: &str| p.contains(".zip\\")), PropsWay::Verb, "one item in an archive");
         assert_eq!(properties_way(&v(&["C:\\", "D:\\"]), plain), PropsWay::Verb, "drives");
         assert_eq!(properties_way(&v(&["E:\\사진\\a.jpg", "E:\\사진\\여행\\b.jpg"]), plain), PropsWay::Verb, "two folders");
         assert_eq!(properties_way(&v(&["E:\\묶음.zip\\a.txt", "E:\\묶음.zip\\b.txt"]), |p: &str| p.contains(".zip\\")), PropsWay::Verb, "archive");
@@ -2468,6 +2415,79 @@ mod tests {
         println!("old order: effect passed to Drop = {before_old}, file arrived = {moved_old}");
         println!("fixed order: effect passed to Drop = {before_new}, file arrived = {moved_new}");
         assert!(moved_new);
+    }
+
+    /// 실행 파일과 바로 가기에는 '연결 프로그램'을 두지 않는다 (탐색기 메뉴와 같다: explorer_open_with_by_type).
+    /// 바로 가기 종류는 레지스트리에서 읽는다 (.lnk, .url은 Windows가 늘 등록해 둔다)
+    #[test]
+    fn open_with_is_left_out_for_programs_and_shortcuts() {
+        for path in ["C:\\a\\설치.exe", "C:\\a\\B.BAT", "C:\\a\\run.cmd", "C:\\a\\x.com", "C:\\a\\s.scr", "C:\\a\\d.scf", "C:\\a\\p.pif", "C:\\a\\링크.lnk", "C:\\a\\사이트.url"] {
+            assert!(!offers_open_with(path), "{path}");
+        }
+        for path in ["C:\\a\\메모.txt", "C:\\a\\사진.PNG", "C:\\a\\setup.msi", "C:\\a\\script.ps1", "C:\\a\\README", "C:\\a\\이름.exe.txt"] {
+            assert!(offers_open_with(path), "{path}");
+        }
+    }
+
+    /// '연결 프로그램' 앱 목록을 읽는 시간과 그 이름 (#179. 이 PC에 깔린 앱에 따라 다르다)
+    #[test]
+    #[ignore]
+    fn bench_open_with() {
+        unsafe { OleInitialize(None).unwrap() };
+        for file in ["a.lnk", "a.exe", "a.txt"] {
+            let t = Instant::now();
+            let offered = offers_open_with(file);
+            println!("{file}: offered {offered} in {:?}", t.elapsed());
+        }
+        for round in 1..=3 {
+            let t = Instant::now();
+            let list = OpenWithList::start("b.png");
+            let started = t.elapsed();
+            let apps = list.wait();
+            println!("round {round} png: start {started:?}, ready after {:?} ({} apps)", t.elapsed(), apps.len());
+        }
+        for file in ["a.txt", "a.png", "a.pdf", "a.zip", "a.mp4", "a"] {
+            let apps = OpenWithList::start(file).wait();
+            let ids: std::collections::HashSet<&str> = apps.iter().map(|a| a.id.as_str()).collect();
+            println!("{file}: {} apps, {} distinct ids: {apps:?}", apps.len(), ids.len());
+        }
+    }
+
+    /// 탐색기 메뉴가 종류마다 '연결 프로그램'을 두는지 (사카두 메뉴의 '연결 프로그램'을 같은 종류에만 두려고 본다)
+    #[test]
+    #[ignore]
+    fn explorer_open_with_by_type() {
+        unsafe { OleInitialize(None).unwrap() };
+        let dir = std::env::temp_dir().join(format!("qp-openwith-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 2026-12-18 이 PC: '연결 프로그램'이 없는 것은 exe com bat cmd scr scf pif lnk url appref-ms website
+        let names = [
+            "a.txt", "a.exe", "a.lnk", "a.bat", "a.cmd", "a.url", "a.msi", "a.ps1", "a.reg", "a.scr", "a.com", "a.vbs", "a.appref-ms", "a.library-ms", "a",
+            "a.cpl", "a.pif", "a.scf", "a.msc", "a.js", "a.application", "a.website", "a.jar", "a.search-ms", "a.hta", "a.wsf", "a.theme",
+            "a.settingcontent-ms", "a.diagcab", "a.msp", "a.inf",
+        ];
+        for name in names {
+            let file = dir.join(name);
+            std::fs::write(&file, b"").unwrap();
+            let path = file.to_string_lossy().into_owned();
+            let Ok(cm) = ui_object::<IContextMenu>(HWND::default(), std::slice::from_ref(&path)) else {
+                println!("{name}: no menu");
+                continue;
+            };
+            let mut menu = ShellMenu::new(cm, false, &[]).unwrap();
+            menu.read_lines();
+            let labels: Vec<String> = menu
+                .entries
+                .iter()
+                .filter_map(|e| match e {
+                    crate::popup::Entry::Item(_, l) => Some(l.label.clone()),
+                    crate::popup::Entry::Sub(l, _) => Some(format!("{} >", l.label)),
+                    crate::popup::Entry::Sep => None,
+                })
+                .collect();
+            println!("{name}: {labels:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 우클릭 메뉴를 만드는 단계별 시간 (처음 / 두 번째 이후)
