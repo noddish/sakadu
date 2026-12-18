@@ -32,7 +32,7 @@ final class PathBar: NSView {
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
     }
-    let addressField = FilterField()
+    let addressField = SingleLineField()
     /// 경로 조각이 없는 빈 곳을 눌렀다 (경로 입력을 연다)
     var onEmptyClick: (() -> Void)?
 
@@ -70,7 +70,6 @@ final class PathBar: NSView {
             addSubview(b)
         }
         copyButton.isHidden = true
-        addressField.font = TypeStyle.body.font
         addressField.setAccessibilityLabel("경로 입력")
         addressField.toolTip = "경로 입력  ⌘L"
         addressField.isHidden = true
@@ -356,31 +355,4 @@ final class FootBar: NSView {
     }
 
     override func accessibilityChildren() -> [Any]? { [viewButton] }
-}
-
-/// 걸러 보기의 입력 칸: 테두리·바탕·안내 글자 없이 경로 막대에 놓인다. 키보드를 받으면 알린다 (그 칸이 지금 칸이 된다)
-final class FilterField: NSTextField {
-    var onFocus: (() -> Void)?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        isBordered = false
-        drawsBackground = false
-        focusRingType = .none
-        font = TypeStyle.body.font
-        textColor = Pal.text
-        lineBreakMode = .byTruncatingTail
-        usesSingleLineMode = true
-        cell?.isScrollable = true
-        setAccessibilityLabel("이 폴더에서 거르기")
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { onFocus?() }
-        return ok
-    }
 }

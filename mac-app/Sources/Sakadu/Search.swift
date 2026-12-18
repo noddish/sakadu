@@ -629,32 +629,9 @@ final class SearchBox: NSView, NSTextFieldDelegate {
 }
 
 /// 찾기 입력 칸: 테두리 없는 글자 칸 (상자는 SearchBox가 Windows처럼 그린다). ⌘C를 메뉴(글자 복사)보다 먼저 받아 본다
-final class SearchField: NSTextField {
+final class SearchField: SingleLineField {
     /// 치는 중의 ⌘C. 받아서 처리했으면 true (아니면 글자 복사로 넘어간다)
     var onCopyKey: (() -> Bool)?
-    /// 키보드를 받았다 (상자의 테두리를 다시 그린다)
-    var onFocus: (() -> Void)?
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        isBordered = false
-        drawsBackground = false
-        focusRingType = .none
-        font = TypeStyle.body.font
-        textColor = Pal.text
-        lineBreakMode = .byTruncatingTail
-        usesSingleLineMode = true
-        cell?.isScrollable = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder()
-        if ok { onFocus?() }
-        return ok
-    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -739,20 +716,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         filterButton.action = #selector(filterClicked)
         filterButton.setAccessibilityLabel("거르기")
 
-        let col = NSTableColumn(identifier: .init("hit"))
-        col.resizingMask = .autoresizingMask
-        table.addTableColumn(col)
-        table.headerView = nil
-        table.style = .plain
-        table.rowHeight = Self.rowH
-        table.intercellSpacing = .zero
-        table.backgroundColor = .clear
-        table.selectionHighlightStyle = .none
-        table.refusesFirstResponder = true
-        table.focusRingType = .none
-        table.dataSource = self
-        table.delegate = self
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.configureResults(.init("hit"), owner: self, height: Self.rowH)
         table.onClick = { [weak self] row, twice in self?.onClick?(row, twice) }
         table.onPick = { [weak self] row, range in self?.onPick?(row, range) }
         table.inMany = { [weak self] row in self.map { $0.picked.count > 1 && $0.picked.contains(row) } ?? false }
@@ -769,12 +733,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
             return URL(fileURLWithPath: hits[row].path)
         }
         table.setAccessibilityLabel("찾은 결과 목록")
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tok.spS, right: 0)
+        scroll.showResults(table)
 
         help.isSelectable = false
 
