@@ -1,8 +1,53 @@
 import AppKit
 
+/// 목록과 아이콘 보기에서 같은 키와 마우스 동작을 같은 칸에 보낸다.
+@MainActor
+protocol FileItemView: AnyObject {
+    var onSpace: (() -> Void)? { get set }
+    var onTab: ((Int) -> Bool)? { get set }
+    var onFocus: (() -> Void)? { get set }
+    var onOpen: (() -> Void)? { get set }
+    var onRename: (() -> Void)? { get set }
+    var onType: ((NSEvent) -> Bool)? { get set }
+    var onOpenTabs: (() -> Void)? { get set }
+    var onMiddle: ((Int) -> Void)? { get set }
+    var onMenu: ((Int?) -> NSMenu?)? { get set }
+}
+
+extension FileItemView {
+    func handleFileKey(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.charactersIgnoringModifiers == " ", mods.subtracting([.function, .numericPad]).isEmpty {
+            onSpace?()
+            return true
+        }
+        if mods.contains(.command), event.specialKey == .downArrow {
+            onOpen?()
+            return true
+        }
+        // ⌘Return: 고른 폴더를 새 탭에서
+        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]) == .command {
+            onOpenTabs?()
+            return true
+        }
+        // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (시안). 하나면 시스템 키보드 탐색에 맡긴다
+        if event.specialKey == .tab || event.specialKey == .backTab,
+           mods.subtracting([.function, .numericPad, .shift]).isEmpty,
+           onTab?(event.specialKey == .backTab || mods.contains(.shift) ? -1 : 1) == true {
+            return true
+        }
+        // Return: 이름 고치기 (Finder와 같다)
+        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]).isEmpty {
+            onRename?()
+            return true
+        }
+        return onType?(event) == true
+    }
+}
+
 /// 파일 목록 (목록·간단히 보기). 줄 높이 24 (ROW_H_MAC), 선택은 진한 파랑 + 흰 글자, 다른 칸이면 회색.
 /// 맥 목록의 선택 모양은 '지금 키를 받는 목록인지'로 정해져, 지금 칸만 파랗고 다른 칸은 저절로 회색이 된다.
-final class FileTableView: NSTableView {
+final class FileTableView: NSTableView, FileItemView {
     var onSpace: (() -> Void)?
     /// Tab 키 (1: 다음, -1: 이전). 처리했으면 true
     var onTab: ((Int) -> Bool)?
@@ -99,37 +144,12 @@ final class FileTableView: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.charactersIgnoringModifiers == " ", mods.subtracting([.function, .numericPad]).isEmpty {
-            onSpace?()
-            return
-        }
-        if mods.contains(.command), event.specialKey == .downArrow {
-            onOpen?()
-            return
-        }
         if event.specialKey == .rightArrow || event.specialKey == .leftArrow,
            mods.subtracting([.function, .numericPad, .capsLock]).isEmpty,
            onTreeKey?(event.specialKey == .rightArrow) == true {
             return
         }
-        // ⌘Return: 고른 폴더를 새 탭에서
-        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]) == .command {
-            onOpenTabs?()
-            return
-        }
-        // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (시안). 하나면 시스템 키보드 탐색에 맡긴다
-        if event.specialKey == .tab || event.specialKey == .backTab,
-           mods.subtracting([.function, .numericPad, .shift]).isEmpty,
-           onTab?(event.specialKey == .backTab || mods.contains(.shift) ? -1 : 1) == true {
-            return
-        }
-        // Return: 이름 고치기 (Finder와 같다)
-        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]).isEmpty {
-            onRename?()
-            return
-        }
-        if onType?(event) == true { return }
-        super.keyDown(with: event)
+        if !handleFileKey(event) { super.keyDown(with: event) }
     }
 
     override func mouseDown(with event: NSEvent) {

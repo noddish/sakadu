@@ -262,7 +262,7 @@ impl App {
                 if let Some(path) = self.rename.as_ref().filter(|c| c.tab == l.tab).map(|c| c.path.clone()) {
                     let tab = self.panes[p].tab_mut();
                     // 경로로 찾는다: 트리 보기의 펼친 폴더나 공유 구역(#145)에 같은 이름이 있을 수 있다
-                    match tab.row_of_path(&path) {
+                    match tab.view_index_of(&path) {
                         Some(vi) => {
                             tab.cursor = vi;
                             tab.anchor = vi;

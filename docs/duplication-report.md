@@ -1,5 +1,7 @@
 # 사카두 Windows 코드 중복 조사 보고서
 
+> [v0.25.1 중복 코드와 성능 점검](duplication-report-v0.25.1.md)에서 아래 40개 항목의 후속 결과와 Mac·Office 조사 내용을 볼 수 있다.
+
 - 기준: `main` v0.19.0 (커밋 `402e2de`), 2026-12-12 조사
 - 대상: `src/app/`, `src/ui/`, `src/app.rs`, `src/ui.rs`, `src/main.rs`, 최상위 `src/*.rs` (약 46,000줄, 85개 파일)
 - 제외: `src/mac/`, `office/`

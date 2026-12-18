@@ -11,19 +11,8 @@
 
 use super::*;
 
-/// 창의 폭 (창이 좁으면 창 폭의 40%까지. Windows와 같다)
-const PANE_W: f32 = 340.0;
-/// 머리: 아이콘, 이름과 그 아래 종류·크기, 오른쪽에 고정·열기 단추 (Windows preview.rs와 같은 치수)
-const HEAD_H: f32 = 56.0;
-const BTN: f32 = 28.0;
-/// 기본 앱으로 열기 단추 (Windows와 같은 글자 번호. 맥은 SF Symbols로 바꿔 그린다)
-const G_OPEN: u16 = 0xE8A7;
-/// 정보(폴더, 미리 보지 않는 파일)의 아이콘 크기
-const INFO_IMG: f32 = 128.0;
-/// 창에 보이는 글의 줄 수 (카드보다 많이. 읽는 양은 카드와 같은 64KB)
-pub(super) const PANE_LINES: usize = 600;
-/// 확장자 없는 파일은 이 크기까지만 글인지 읽어 본다 (Windows와 같다)
-const SNIFF_MAX: u64 = 2 * 1024 * 1024;
+use sakadu::ui::preview_pane::{G_OPEN, HEAD_H, INFO_IMG, SNIFF_MAX, body as pane_body, head_buttons, head_text, width as pane_width};
+pub(super) use sakadu::ui::preview_pane::PANE_LINES;
 
 /// 창이 보이는 항목
 #[derive(Clone, PartialEq, Debug)]
@@ -183,21 +172,6 @@ fn plan(t: &Target, look: bool) -> Plan {
     }
 }
 
-/// 머리의 단추: (고정, 기본 앱으로 열기)
-fn head_buttons(pr: R) -> (R, R) {
-    let t = pr.t + (HEAD_H - BTN) / 2.0;
-    let open = R::new(pr.r - 12.0 - BTN, t, pr.r - 12.0, t + BTN);
-    let pin = R::new(open.l - 4.0 - BTN, open.t, open.l - 4.0, open.b);
-    (pin, open)
-}
-
-/// 머리의 글자 자리: (이름, 그 아래 종류·크기)
-fn head_text(pr: R) -> (R, R) {
-    let (pin, _) = head_buttons(pr);
-    let (l, r) = (pr.l + 40.0, pin.l - 8.0);
-    (R::new(l, pr.t + 10.0, r, pr.t + 30.0), R::new(l, pr.t + 30.0, r, pr.t + 46.0))
-}
-
 /// 그림을 읽을 픽셀 수: 본문의 긴 쪽 × 화면 배율을 256 단위로 올린 값 (Windows image_px와 같은 단계, 맥 카드의 큰 그림까지)
 fn image_px(longest: f32, scale: f32) -> u32 {
     (((longest * scale) / 256.0).ceil() as u32 * 256).clamp(256, PX_LARGE)
@@ -210,7 +184,7 @@ fn text_max_scroll(s: &str, body: R) -> f32 {
 
 impl App {
     fn preview_w(&self) -> f32 {
-        PANE_W.min(self.w * 0.4)
+        pane_width(self.w)
     }
 
     /// 창의 자리 (닫혀 있으면 None): 칸 영역의 오른쪽 끝에 붙는다
@@ -222,10 +196,7 @@ impl App {
 
     /// 머리 아래 본문
     pub(super) fn preview_body(&self) -> Option<R> {
-        self.preview_rect().map(|pr| {
-            let t = pr.t + HEAD_H;
-            R::new(pr.l + 16.0, t, pr.r - 16.0, (pr.b - 16.0).max(t + 40.0))
-        })
+        self.preview_rect().map(pane_body)
     }
 
     /// ⌥⌘P: 창을 열고 닫는다. 열면 지금 고른 항목을 보인다 (다음 맞추기에서). 닫으면 고정도 풀린다

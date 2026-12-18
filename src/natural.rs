@@ -18,50 +18,65 @@ pub fn cmp_z(a: &[u16], b: &[u16]) -> Ordering {
     }
     #[cfg(not(windows))]
     {
-        portable(until_nul(a), until_nul(b))
+        portable_utf16(a, b)
     }
 }
 
 /// 문자열끼리 자연 정렬 ("2.주간" < "10.월간"). 탐색기와 같은 순서
 pub fn cmp_str(a: &str, b: &str) -> Ordering {
-    cmp_z(&crate::util::wide(a), &crate::util::wide(b))
+    #[cfg(windows)]
+    {
+        cmp_z(&crate::util::wide(a), &crate::util::wide(b))
+    }
+    #[cfg(not(windows))]
+    {
+        portable(a.chars(), b.chars())
+    }
 }
 
-#[cfg_attr(windows, allow(dead_code))]
-fn until_nul(w: &[u16]) -> &[u16] {
-    &w[..w.iter().position(|&c| c == 0).unwrap_or(w.len())]
+#[cfg(any(not(windows), test))]
+fn portable_utf16(a: &[u16], b: &[u16]) -> Ordering {
+    fn chars(w: &[u16]) -> impl Iterator<Item = char> + '_ {
+        char::decode_utf16(w.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+    }
+    portable(chars(a), chars(b))
 }
 
 /// StrCmpLogicalW의 큰 규칙만 따른다: 이어진 숫자는 값으로(앞의 0은 무시), 나머지 글자는 대소문자 없이 하나씩.
-/// 기호의 순서처럼 Windows 언어별 비교에 맡기던 세세한 부분은 다를 수 있다
-#[cfg_attr(windows, allow(dead_code))]
-fn portable(a: &[u16], b: &[u16]) -> Ordering {
-    let chars = |w: &[u16]| char::decode_utf16(w.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<Vec<_>>();
-    let (a, b) = (chars(a), chars(b));
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        let ord = if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
-            let (si, sj) = (i, j);
-            while i < a.len() && a[i].is_ascii_digit() {
-                i += 1;
-            }
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            let trim = |d: &[char]| -> Vec<char> { d.iter().copied().skip_while(|&c| c == '0').collect() };
-            let (na, nb) = (trim(&a[si..i]), trim(&b[sj..j]));
-            na.len().cmp(&nb.len()).then_with(|| na.cmp(&nb))
+/// 정렬 중 이름 둘을 비교할 때마다 글자·숫자 배열을 만들지 않고 순서가 갈리는 곳까지만 읽는다
+#[cfg(any(not(windows), test))]
+fn portable<I: Iterator<Item = char>>(a: I, b: I) -> Ordering {
+    let until_nul = |s: I| s.take_while(|&c| c != '\0').peekable();
+    let (mut a, mut b) = (until_nul(a), until_nul(b));
+    while let (Some(&x), Some(&y)) = (a.peek(), b.peek()) {
+        let ord = if x.is_ascii_digit() && y.is_ascii_digit() {
+            compare_numbers(&mut a, &mut b)
         } else {
-            let ord = a[i].to_lowercase().cmp(b[j].to_lowercase());
-            i += 1;
-            j += 1;
-            ord
+            a.next();
+            b.next();
+            x.to_lowercase().cmp(y.to_lowercase())
         };
         if ord != Ordering::Equal {
             return ord;
         }
     }
-    (a.len() - i).cmp(&(b.len() - j))
+    a.peek().is_some().cmp(&b.peek().is_some())
+}
+
+/// 앞의 0을 뺀 자릿수가 먼저다. 자릿수가 같을 때만 처음 달랐던 숫자로 정한다
+#[cfg(any(not(windows), test))]
+fn compare_numbers<I: Iterator<Item = char>>(a: &mut std::iter::Peekable<I>, b: &mut std::iter::Peekable<I>) -> Ordering {
+    while a.next_if_eq(&'0').is_some() {}
+    while b.next_if_eq(&'0').is_some() {}
+    let mut order = Ordering::Equal;
+    loop {
+        match (a.next_if(char::is_ascii_digit), b.next_if(char::is_ascii_digit)) {
+            (Some(x), Some(y)) => order = order.then(x.cmp(&y)),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (None, None) => return order,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -101,6 +116,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn portable_compares_digits_and_utf16_without_losing_boundaries() {
+        for (a, b, expected) in [
+            ("사진000", "사진0", Ordering::Equal),
+            ("v01.0009", "V1.10", Ordering::Less),
+            ("900000000000000000000", "1100000000000000000000", Ordering::Less),
+            ("112", "101", Ordering::Greater),
+            ("🙂0a", "🙂00B", Ordering::Less),
+            ("a\0b", "A", Ordering::Equal),
+        ] {
+            assert_eq!(portable(a.chars(), b.chars()), expected);
+            assert_eq!(portable_utf16(&wide(a), &wide(b)), expected);
+        }
+        assert_eq!(portable_utf16(&[0xd800, 0], &wide("�")), Ordering::Equal);
+    }
+
     /// 다른 OS에서 쓰는 직접 구현이 탐색기 순서(StrCmpLogicalW)와 같은지
     #[cfg(windows)]
     #[test]
@@ -108,7 +139,7 @@ mod tests {
         for a in SAMPLE {
             for b in SAMPLE {
                 let (wa, wb) = (wide(a), wide(b));
-                assert_eq!(portable(until_nul(&wa), until_nul(&wb)), cmp_z(&wa, &wb), "{a} vs {b}");
+                assert_eq!(portable_utf16(&wa, &wb), cmp_z(&wa, &wb), "{a} vs {b}");
             }
         }
     }

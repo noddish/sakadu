@@ -128,12 +128,13 @@ impl App {
         }
         let name = e.name_string();
         let path = tab.path_of(e)?;
-        let mut kind = card_kind(&util::ext_lower(&name))?;
+        let ext = util::ext_lower(&name);
+        let mut kind = card_kind(&ext)?;
         // 찍지 못한 html(인터넷에서 받은 파일, 실패, 시간 초과)은 지금처럼 코드를 보인다
         if kind == CardKind::Page && px.is_some_and(|px| thumb_failed.contains(&thumb_key(&path, e.modified, px, true))) {
             kind = CardKind::Text;
         }
-        let (type_name, _) = type_info(types, e);
+        let type_name = types.file(ext).0.clone();
         Some(Target { path, name, size: e.size, modified: e.modified, type_name, kind })
     }
 

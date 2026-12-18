@@ -166,7 +166,6 @@ pub enum Undo {
 }
 
 impl Undo {
-    /// 무엇을 되돌리는지 (알림에 쓴다)
     /// 무엇을 한 기록인지: 되돌리기 메뉴에 붙일 짧은 이름 ("휴지통으로 이동 실행 취소")
     pub fn action(&self) -> &'static str {
         match self {
@@ -178,6 +177,19 @@ impl Undo {
         }
     }
 
+    /// 맥 앱과 시제품이 함께 쓰는 되돌리기 결과. 실패 항목 중 첫 번째의 이름과 까닭을 보여 준다
+    pub fn result_note(&self, left: &[(String, String)]) -> String {
+        match (self, left) {
+            (_, []) => self.label(),
+            (Undo::Copy { .. }, [(name, why), ..]) => format!("복사본 {}개는 그대로 뒀어요: {name} · {why}", left.len()),
+            (Undo::Move { .. }, [(path, why), ..]) => format!("{}개는 옮긴 자리에 그대로 있어요: {} · {why}", left.len(), util::file_name(path)),
+            (Undo::Across { .. } | Undo::Group(_), [(name, why), ..]) => format!("{}개는 되돌리지 못했어요: {} · {why}", left.len(), util::file_name(name)),
+            (_, [(name, why)]) => format!("‘{name}’은(는) 휴지통에 그대로 있어요: {why}"),
+            (_, [(_, why), ..]) => format!("{}개는 휴지통에 그대로 있어요: {why}", left.len()),
+        }
+    }
+
+    /// 무엇을 되돌리는지 (알림에 쓴다)
     pub fn label(&self) -> String {
         match self {
             Undo::Rename { from, .. } => format!("이름을 ‘{from}’(으)로 되돌렸어요"),
@@ -347,7 +359,7 @@ mod tests {
         util::normalize(&std::fs::canonicalize(&dir).unwrap().to_string_lossy().replace("\\\\?\\", ""))
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn names(dir: &str) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         v.sort();
@@ -432,6 +444,15 @@ mod tests {
         assert_eq!(reason(&io::Error::other("disk exploded")), "문제가 생겼어요");
     }
 
+    #[test]
+    fn undo_notes_distinguish_a_complete_and_partial_restore() {
+        let moved = Undo::Move { to: util::test_path("/t"), items: vec![(util::test_path("/s/a"), "a".into(), 1)] };
+        let left = [(util::test_path("/s/a"), "같은 이름".into())];
+        assert_eq!(moved.result_note(&[]), moved.label());
+        assert_eq!(moved.result_note(&left), "1개는 옮긴 자리에 그대로 있어요: a · 같은 이름");
+        assert_eq!(Undo::Group(vec![moved]).result_note(&left), "1개는 되돌리지 못했어요: a · 같은 이름");
+    }
+
     /// 되돌리기 기록: 나중 것부터 나오고, 100개를 넘으면 가장 오래된 것을 잊는다
     #[test]
     fn undo_stack_is_last_in_first_out_and_bounded() {
@@ -477,12 +498,14 @@ mod tests {
         std::fs::write(util::join(&dir, "a.txt"), b"a").unwrap();
         assert!(!is_mount_point(&dir) && !is_mount_point(&util::join(&dir, "a.txt")));
         assert!(is_mount_point("/"));
-        // 다른 볼륨(/dev)을 가리키는 링크로 연 폴더: 그 안의 항목은 마운트 지점이 아니고, /dev 자체는 맞다.
-        // 링크 자체는 놓여 있는 폴더와 같은 볼륨의 항목이다 (휴지통으로 보내면 링크만 간다)
-        if std::fs::metadata("/dev/null").is_ok() && is_mount_point("/dev") {
-            std::os::unix::fs::symlink("/dev", util::join(&dir, "다른 볼륨")).unwrap();
-            assert!(!is_mount_point(&util::join(&util::join(&dir, "다른 볼륨"), "null")));
-            assert!(!is_mount_point(&util::join(&dir, "다른 볼륨")));
+        // 다른 볼륨을 가리키는 링크로 연 폴더에서 보통 파일과 링크 자체는 모두 마운트 지점이 아니다.
+        // Linux 컨테이너에서는 /dev/null 자체가 별도 마운트일 수 있어 /proc 안의 파일을 쓴다.
+        let (volume, file) = if cfg!(target_os = "linux") { ("/proc", "version") } else { ("/dev", "null") };
+        if std::fs::metadata(util::join(volume, file)).is_ok() && is_mount_point(volume) {
+            let link = util::join(&dir, "다른 볼륨");
+            std::os::unix::fs::symlink(volume, &link).unwrap();
+            assert!(!is_mount_point(&util::join(&link, file)));
+            assert!(!is_mount_point(&link));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

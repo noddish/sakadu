@@ -9,7 +9,7 @@
 //! 입력이 닫히면 끝낸다 (sakadu.exe가 끝났거나 놓았다). 읽은 문서 하나는 다음 요청을 위해 쥐고 있다.
 #![windows_subsystem = "windows"]
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::Path;
 
 mod sheet;
@@ -52,22 +52,23 @@ impl Doc {
         }
     }
 
-    /// 쪽마다의 크기 (포인트)
-    fn sizes(&self) -> Vec<(f32, f32)> {
+    /// 한 쪽의 크기 (포인트). 스크롤하면서 그릴 때마다 모든 쪽의 크기를 모으지 않는다
+    fn page_size(&self, index: usize) -> Option<(f32, f32)> {
         match self {
-            Doc::Word { pages, .. } => pages.iter().map(|p| (p.w, p.h)).collect(),
-            Doc::Deck(p) => {
-                let s = (p.slide_size.width as f32, p.slide_size.height as f32);
-                vec![s; p.slides.len()]
-            }
+            Doc::Word { pages, .. } => pages.get(index).map(|p| (p.w, p.h)),
+            Doc::Deck(p) => p.slides.get(index).map(|_| (p.slide_size.width as f32, p.slide_size.height as f32)),
             // 시트는 픽셀(DIP)로 잰다
-            Doc::Sheet(b) => b.sizes().into_iter().map(|(w, h)| (w / PT_TO_DIP, h / PT_TO_DIP)).collect(),
+            Doc::Sheet(b) => b.page_size(index).map(|(w, h)| (w / PT_TO_DIP, h / PT_TO_DIP)),
         }
+    }
+
+    fn sizes(&self) -> impl Iterator<Item = (f32, f32)> {
+        (0..).map_while(|index| self.page_size(index))
     }
 
     /// 한 쪽을 긴 변 px로 그린다: (가로, 세로, 미리 곱한 RGBA)
     fn render(&self, index: usize, px: u32) -> Option<(u32, u32, Vec<u8>)> {
-        let (w, h) = *self.sizes().get(index)?;
+        let (w, h) = self.page_size(index)?;
         let longest = w.max(h);
         if !(longest.is_finite() && longest > 0.0) {
             return None;
@@ -137,7 +138,7 @@ fn reply(out: &mut impl Write, cache: &mut Cache, line: &str) -> std::io::Result
     match f.as_slice() {
         ["info", path] => match cache.get(path) {
             Ok(doc) => {
-                let sizes: Vec<String> = doc.sizes().iter().map(|(w, h)| format!("{} {}", w * PT_TO_DIP, h * PT_TO_DIP)).collect();
+                let sizes: Vec<String> = doc.sizes().map(|(w, h)| format!("{} {}", w * PT_TO_DIP, h * PT_TO_DIP)).collect();
                 let drawings = if matches!(doc, Doc::Sheet(b) if b.drawings) { "\tdrawings" } else { "" };
                 writeln!(out, "ok\t{}{drawings}", sizes.join(";"))
             }
@@ -169,7 +170,9 @@ fn one_line(s: &str) -> String {
     s.replace(['\r', '\n', '\t'], " ")
 }
 
+#[cfg(windows)]
 fn main() {
+    use std::io::BufRead;
     let out = protocol_out();
     // 시스템 글꼴 목록을 뒤에서 미리 읽는다: 첫 문서를 그릴 때 기다리지 않게 (Word·PowerPoint 쪽이 따로 가진다)
     wordcraft_fonts::FontDb::global().scan_in_background();
@@ -188,6 +191,7 @@ fn main() {
 
 /// 응답은 받은 표준 출력으로만 쓴다. 표준 출력 자리는 표준 오류로 돌려,
 /// 문서 라이브러리 안에서 어쩌다 찍는 글이 응답 사이에 끼지 않게 한다
+#[cfg(windows)]
 fn protocol_out() -> std::fs::File {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
@@ -207,6 +211,17 @@ fn protocol_out() -> std::fs::File {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_request_uses_the_same_size_as_the_info_list() {
+        let mut deck = deckcraft_model::defaults::blank_presentation(deckcraft_model::Size::new(960.0, 540.0), Default::default(), true);
+        deck.slides.push(deck.slides[0].clone());
+        let doc = Doc::Deck(Box::new(deck));
+        assert_eq!(doc.sizes().collect::<Vec<_>>(), [(960.0, 540.0); 2]);
+        assert_eq!(doc.page_size(1), Some((960.0, 540.0)));
+        assert_eq!(doc.page_size(2), None);
+        assert!(doc.render(usize::MAX, 256).is_none());
+    }
 
     #[test]
     fn premultiplied_rgba_lands_on_white_as_bgra() {

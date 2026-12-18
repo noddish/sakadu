@@ -221,3 +221,60 @@ nonisolated final class PressElement: NSAccessibilityElement {
         return true
     }
 }
+
+/// 경로 입력, 폴더 안 거르기, 전체 찾기가 공유하는 한 줄 입력 칸. 접근성 이름은 쓰는 쪽에서 정한다.
+class SingleLineField: NSTextField {
+    var onFocus: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        drawsBackground = false
+        focusRingType = .none
+        font = TypeStyle.body.font
+        textColor = Pal.text
+        lineBreakMode = .byTruncatingTail
+        usesSingleLineMode = true
+        cell?.isScrollable = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
+    }
+}
+
+/// 명령 메뉴와 찾기 결과는 입력 칸에 키보드를 두고 선택한 줄을 직접 그린다.
+extension NSTableView {
+    func configureResults(_ identifier: NSUserInterfaceItemIdentifier, owner: NSTableViewDataSource & NSTableViewDelegate, height: CGFloat? = nil) {
+        let col = NSTableColumn(identifier: identifier)
+        col.resizingMask = .autoresizingMask
+        addTableColumn(col)
+        headerView = nil
+        style = .plain
+        if let height { rowHeight = height }
+        intercellSpacing = .zero
+        backgroundColor = .clear
+        selectionHighlightStyle = .none
+        refusesFirstResponder = true
+        focusRingType = .none
+        dataSource = owner
+        delegate = owner
+        columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+    }
+}
+
+extension NSScrollView {
+    func showResults(_ table: NSTableView) {
+        documentView = table
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        automaticallyAdjustsContentInsets = false
+        contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tok.spS, right: 0)
+    }
+}
