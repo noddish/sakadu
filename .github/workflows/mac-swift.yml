@@ -35,6 +35,6 @@ jobs:
         run: |
           for log in "$RUNNER_TEMP"/{build,bridge,app}.log; do
             if [[ -f "$log" ]]; then
-              awk '/error:|^실패 |FAILED|panicked at|SDK 판이 다르|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$log"
+              LC_ALL=C awk '/error:|^실패 |FAILED|panicked at|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$log"
             fi
           done

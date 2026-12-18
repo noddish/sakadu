@@ -543,6 +543,12 @@ final class SidebarViewController: NSViewController {
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        // 떠 있는 유리 사이드바에서는 AppKit이 이미 위 여백을 둔다. 창 위 끝에서 잰 위치는 그대로 둔다.
+        if panelBox.superview === view, let content = view.window?.contentView, let headerTop {
+            let inset = content.convert(content.bounds, to: nil).maxY - view.convert(view.bounds, to: nil).maxY
+            let top = max(0, Self.headerTopInSidebar - inset)
+            if abs(headerTop.constant - top) >= 0.5 { headerTop.constant = top }
+        }
         placeLowerBlock()
     }
 
