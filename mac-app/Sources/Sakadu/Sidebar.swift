@@ -941,13 +941,9 @@ final class SidebarViewController: NSViewController {
         }
     }
 
-    /// r번째 줄의 이름 자리에 입력 칸을 띄운다. Return이나 다른 곳을 누르면 (이름이 바뀌었을 때만) commit을 부르고, Esc면 그만둔다
-    private func beginRowRename(row r: Int, commit: @escaping (String) -> Void) {
-        guard let box = outline.item(atRow: r) as? RowBox else { return }
-        let row = box.section.rows[box.index]
-        outline.scrollRowToVisible(r)
-        let f = NSTextField(string: row.title)
-        f.font = TypeStyle.body.font
+    private func renameField(_ name: String, font: NSFont) -> NSTextField {
+        let f = NSTextField(string: name)
+        f.font = font
         f.isBordered = false
         f.drawsBackground = true
         f.backgroundColor = .textBackgroundColor
@@ -955,6 +951,15 @@ final class SidebarViewController: NSViewController {
         f.usesSingleLineMode = true
         f.lineBreakMode = .byTruncatingTail
         f.delegate = self
+        return f
+    }
+
+    /// r번째 줄의 이름 자리에 입력 칸을 띄운다. Return이나 다른 곳을 누르면 (이름이 바뀌었을 때만) commit을 부르고, Esc면 그만둔다
+    private func beginRowRename(row r: Int, commit: @escaping (String) -> Void) {
+        guard let box = outline.item(atRow: r) as? RowBox else { return }
+        let row = box.section.rows[box.index]
+        outline.scrollRowToVisible(r)
+        let f = renameField(row.title, font: TypeStyle.body.font)
         f.setAccessibilityLabel(box.section.key == "pinned" ? "Pinned 이름" : row.groupHead == nil ? "Global 이름" : "그룹 이름")
         let line = outline.rect(ofRow: r)
         let x = SidebarRowView.labelX(row)
@@ -1362,15 +1367,7 @@ final class SidebarViewController: NSViewController {
     /// 작업 공간 이름 자리에 입력 칸을 띄운다. Return이나 다른 곳을 누르면 그 이름으로 commit을 부르고, Esc면 그만둔다
     func beginWorkspaceRename(commit: @escaping (String) -> Void) {
         endWorkspaceRename(commit: false)
-        let f = NSTextField(string: switcher.name)
-        f.font = spaceView == .carousel ? TypeStyle.strong.font : TypeStyle.title.font
-        f.isBordered = false
-        f.drawsBackground = true
-        f.backgroundColor = .textBackgroundColor
-        f.focusRingType = .exterior
-        f.usesSingleLineMode = true
-        f.lineBreakMode = .byTruncatingTail
-        f.delegate = self
+        let f = renameField(switcher.name, font: spaceView == .carousel ? TypeStyle.strong.font : TypeStyle.title.font)
         f.setAccessibilityLabel("Workspace 이름")
         f.frame = (spaceView == .carousel ? carousel.convert(carousel.nameRect, to: panelBox) : switcher.convert(switcher.nameRect, to: panelBox)).insetBy(dx: -2, dy: -2)
         panelBox.addSubview(f)

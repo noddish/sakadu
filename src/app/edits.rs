@@ -280,6 +280,24 @@ impl App {
         self.invalidate();
     }
 
+    /// 작업 공간·고정·즐겨찾기 이름 상자는 패널이 고정돼 있어야 자리가 있다. 움직임 없이 곧바로 연다
+    pub(super) fn show_rename_panel(&mut self) {
+        if self.side_panel() != Some(Panel::Main) || self.side_floating() {
+            self.show_side(Panel::Main, true);
+            self.side_anim = None;
+        }
+    }
+
+    /// 줄의 표시 이름을 통째로 고른다. 파일 이름은 확장자 앞까지만 고르므로 begin_rename에서 따로 다룬다
+    pub(super) fn edit_label(&mut self, mode: EditMode, name: &str) {
+        self.edit_mode = mode;
+        set_edit_text(self.rename_edit, name);
+        set_edit_sel(self.rename_edit, 0, -1);
+        self.layout_edits();
+        self.focus();
+        self.invalidate();
+    }
+
     pub fn begin_rename(&mut self, p: usize) {
         // 열려 있는 다른 입력을 먼저 끝낸다 (이름은 확정, 경로는 취소). 칸을 바꾸기 전에 해야 앞 이름이 새 항목에 붙지 않는다
         self.end_edits_for_click();
@@ -447,7 +465,7 @@ impl App {
         }
         // 이름이 아니라 경로로 찾는다: 트리 보기의 펼친 폴더나 공유 구역(#145)에 같은 이름이 있을 수 있다
         let tab = self.panes[p].tab_mut();
-        let Some(vi) = tab.row_of_path(path) else { return };
+        let Some(vi) = tab.view_index_of(path) else { return };
         tab.select_only(vi);
         self.begin_rename(p);
         if self.edit_mode == EditMode::Rename(p) {

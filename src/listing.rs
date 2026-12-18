@@ -62,8 +62,16 @@ impl Entry {
         let mut v = Vec::with_capacity(name.len() + 1);
         v.extend_from_slice(name);
         v.push(0);
+        Self::with_name_z(v, kind)
+    }
+
+    pub fn from_str(name: &str, kind: Kind) -> Entry {
+        Self::with_name_z(crate::util::wide(name), kind)
+    }
+
+    fn with_name_z(name: Vec<u16>, kind: Kind) -> Entry {
         Entry {
-            name: v.into_boxed_slice(),
+            name: name.into_boxed_slice(),
             attrs: 0,
             size: 0,
             modified: 0,
@@ -79,10 +87,6 @@ impl Entry {
             zone: 0,
             depth: 0,
         }
-    }
-
-    pub fn from_str(name: &str, kind: Kind) -> Entry {
-        Entry::new(&name.encode_utf16().collect::<Vec<_>>(), kind)
     }
 
     pub fn name(&self) -> &[u16] {

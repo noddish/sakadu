@@ -373,8 +373,14 @@ impl App {
         self.pal_focus_input();
     }
 
+    /// 결과가 바뀔 때 한 번만 같은 이름을 찾는다. 스크롤·마우스 이동에 다시 세지 않는다
+    fn set_pal_results(&mut self, results: Vec<(bool, String)>) {
+        self.pal_repeated = repeated_names(&results);
+        self.pal_results = results;
+    }
+
     fn pal_reset(&mut self) {
-        self.pal_results.clear();
+        self.set_pal_results(Vec::new());
         self.pal_gate = PalGate::default();
         self.pal_picked.clear();
         self.pal_sel = 0;
@@ -527,7 +533,7 @@ impl App {
         let key = pal_key(&q, scope.as_deref());
         self.pal_gate.asked(&key);
         if q.trim().is_empty() {
-            self.pal_results.clear();
+            self.set_pal_results(Vec::new());
             self.pal_gate.arrived(&key, &key, 0);
             // 서비스 상태(미설치·인덱싱 중)는 그대로 보여 준다
             if matches!(self.pal_status, PalStatus::Searching | PalStatus::Done { .. }) {
@@ -583,13 +589,13 @@ impl App {
             }
             SearchReply::Results(Ok(r)) => {
                 // 훑는 중 다시 찾아 결과가 늘어날 때도 골라 둔 항목은 경로로 이어 간다
-                let kept: HashSet<String> = self.pal_picked_paths().into_iter().map(|(_, p)| p.to_lowercase()).collect();
-                self.pal_picked = r.hits.iter().map(|(_, p)| kept.contains(&p.to_lowercase())).collect();
+                let kept: HashSet<String> = self.pal_picked_paths().map(|(_, p)| p.to_lowercase()).collect();
+                self.pal_picked = r.hits.iter().map(|(_, p)| !kept.is_empty() && kept.contains(&p.to_lowercase())).collect();
                 let key = pal_key(done.query.as_deref().unwrap_or_default(), done.scope.as_deref());
                 let enter = self.pal_gate.arrived(&key, &self.pal_key_now(), r.hits.len());
                 // 다시 찾은 결과(파일 작업 뒤 등)에 지금 줄이 남아 있으면 그 줄과 스크롤을 지킨다
                 let sel_path = self.pal_results.get(self.pal_sel).map(|(_, p)| p.to_lowercase());
-                self.pal_results = r.hits;
+                self.set_pal_results(r.hits);
                 // 결과가 새로 오면(다시 찾기·파일 작업 뒤) 보이는 줄의 날짜·크기를 다시 읽는다
                 self.pal_meta_fresh.clear();
                 // 앞서 보낸 읽기(느린 공유 폴더)를 기다리지 않고 새 결과의 줄을 바로 읽는다. 늦게 온 답은 버린다
@@ -612,7 +618,7 @@ impl App {
             }
             SearchReply::Status(Err(SearchError::NotRunning)) | SearchReply::Results(Err(SearchError::NotRunning)) => {
                 self.pal_gate.cancel();
-                self.pal_results.clear();
+                self.set_pal_results(Vec::new());
                 self.pal_status = PalStatus::NotInstalled;
             }
             SearchReply::Status(Err(SearchError::Other(e))) | SearchReply::Results(Err(SearchError::Other(e))) => {
@@ -658,8 +664,8 @@ impl App {
     // ---------- 여러 결과 고르기 ----------
 
     /// 골라 둔 결과 (결과 순서)
-    fn pal_picked_paths(&self) -> Vec<(bool, String)> {
-        self.pal_results.iter().zip(&self.pal_picked).filter(|(_, picked)| **picked).map(|(r, _)| r.clone()).collect()
+    fn pal_picked_paths(&self) -> impl Iterator<Item = &(bool, String)> {
+        self.pal_results.iter().zip(&self.pal_picked).filter(|(_, picked)| **picked).map(|(r, _)| r)
     }
 
     /// 다룰 결과: 골라 둔 것이 있으면 그것들, 없으면 지금 줄 하나.
@@ -668,7 +674,7 @@ impl App {
         if !self.pal_current() {
             return Vec::new();
         }
-        let picked = self.pal_picked_paths();
+        let picked: Vec<_> = self.pal_picked_paths().cloned().collect();
         if !picked.is_empty() {
             return picked;
         }
@@ -958,8 +964,7 @@ impl App {
             }
         }
         let (short_dates, now) = (self.look.dates != "full", crate::listing::now_filetime());
-        let repeated = repeated_names(&self.pal_results);
-        let App { gfx, pal_results, pal_picked, types, pal_meta, .. } = self;
+        let App { gfx, pal_results, pal_repeated, pal_picked, types, pal_meta, .. } = self;
 
         // 범위 고르기: PC 전체 · 지금 폴더의 이름 (칸에 폴더가 없으면 '지금 폴더'를 흐리게, 전체로 찾는다)
         gfx.fill_round(track, R_CTRL, sidebar::seg_track(&t));
@@ -1052,15 +1057,13 @@ impl App {
                 gfx.glyph(G_CHECK, R::new(row.r - 22.0, y, row.r - 8.0, y + PAL_ROW_H), true, t.text);
             }
             let name = util::file_name(path);
-            let ext = if *is_dir { String::new() } else { util::ext_lower(name) };
-            let key = if *is_dir { "\\dir".to_string() } else { ext.clone() };
-            let icon = types.entry(key).or_insert_with(|| shell::type_info(&ext, *is_dir)).1;
+            let icon = types.for_path(name, *is_dir).1;
             // 한 줄: 아이콘과 이름. 위치와 날짜는 지금 줄 것만 패널 아래에 보인다.
             // 같은 이름이 결과에 또 있으면 이름 옆에 상위 폴더 이름을 흐리게 붙인다 (줄을 하나씩 골라 보지 않아도 구분되게)
             gfx.icon(icon, R::new(row.l + 8.0, y + 6.0, row.l + 24.0, y + 22.0));
             let fg = if current && !t.high_contrast { t.sel_text } else { t.text };
             let name_l = row.l + 32.0;
-            let folder = repeated.get(i).copied().unwrap_or(false).then(|| util::parent(path)).flatten();
+            let folder = pal_repeated[i].then(|| util::parent(path)).flatten();
             let Some(folder) = folder else {
                 gfx.text(name, R::new(name_l, y, text_r, y + PAL_ROW_H), Font::Normal, fg);
                 continue;
@@ -1126,12 +1129,15 @@ impl App {
 
 /// 결과 줄마다, 같은 이름(대소문자 무시)이 결과에 또 있는지: 이름만으로는 어느 것인지 알 수 없는 줄
 fn repeated_names(results: &[(bool, String)]) -> Vec<bool> {
-    let names: Vec<String> = results.iter().map(|(_, p)| util::file_name(p).to_lowercase()).collect();
-    let mut count = std::collections::HashMap::new();
-    for n in &names {
-        *count.entry(n.as_str()).or_insert(0u32) += 1;
+    let mut repeated = vec![false; results.len()];
+    let mut seen = HashMap::with_capacity(results.len());
+    for (i, (_, path)) in results.iter().enumerate() {
+        if let Some(prev) = seen.insert(util::file_name(path).to_lowercase(), i) {
+            repeated[prev] = true;
+            repeated[i] = true;
+        }
     }
-    names.iter().map(|n| count[n.as_str()] > 1).collect()
+    repeated
 }
 
 /// 이름이 겹치는 줄에서 이름과 상위 폴더 이름이 차지할 폭 (avail 안에서, 사이 틈은 빼고). 이름이 먼저 자리를 갖되
@@ -1196,8 +1202,7 @@ impl App {
         let (is_dir, path) = self.pal_results.get(self.pal_sel)?.clone();
         let (modified, size) = (*self.pal_meta.get(&path)?)?;
         let name = util::file_name(&path).to_string();
-        let ext = if is_dir { String::new() } else { util::ext_lower(&name) };
-        let (type_name, icon) = self.type_of(&ext, is_dir);
+        let (type_name, icon) = self.types.for_path(&name, is_dir).clone();
         Some((path, name, is_dir, size, modified, type_name, icon))
     }
 }

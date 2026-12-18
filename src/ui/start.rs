@@ -55,6 +55,40 @@ pub struct StartView {
     pub area: R,
 }
 
+impl StartView {
+    pub fn max_scroll(&self) -> f32 {
+        (self.height - self.area.h()).max(0.0)
+    }
+
+    /// Page Up·Down은 카드 한 줄을 남기고 넘긴다
+    pub fn page(&self) -> f32 {
+        (self.area.h() - CARD_H).max(CARD_H)
+    }
+
+    /// 스크롤로 화면 밖에 가려진 부분은 누를 수 없다
+    pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        if !self.area.contains(x, y) {
+            return None;
+        }
+        self.items.iter().position(|(_, r)| r.contains(x, y))
+    }
+
+    /// 키보드로 고른 항목에 위아래 8씩 여백을 둔다. 첫 항목이면 제목까지 보인다.
+    /// 목록이 줄어 배치만 끝에 맞춘 경우에도 탭에 저장된 scroll에서 옮기고, 앱에서 마지막에 범위를 맞춘다
+    pub fn reveal(&self, cur: usize, scroll: f32) -> Option<f32> {
+        let (_, r) = self.items.get(cur)?;
+        Some(if cur == 0 {
+            0.0
+        } else if r.t - 8.0 < self.area.t {
+            scroll - (self.area.t - (r.t - 8.0))
+        } else if r.b + 8.0 > self.area.b {
+            scroll + (r.b + 8.0 - self.area.b)
+        } else {
+            scroll
+        })
+    }
+}
+
 /// 드라이브(맥은 위치) 칸 하나: 이름과 남은·전체 바이트 (모르면 total 0: 막대 없이)
 pub struct StartDrive<'a> {
     pub name: &'a str,
@@ -117,7 +151,7 @@ pub fn note_recent(list: &mut Vec<String>, loc: &Location) -> bool {
 
 fn note_recent_in(fold_case: bool, list: &mut Vec<String>, loc: &Location) -> bool {
     let Location::Dir(d) = loc else { return false };
-    list.retain(|r| !same_dir(fold_case, r, d));
+    forget_recent_in(fold_case, list, d);
     list.insert(0, d.clone());
     list.truncate(RECENT_KEEP);
     true
@@ -195,12 +229,11 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
     let mut notes = Vec::new();
     // 이 공간에 고정한 폴더가 먼저, 그 뒤에 '모든 공간'(즐겨찾기)의 폴더. 둘 다에 있으면 한 번만
     let pins = d.pins;
-    let fav_dirs = || {
-        let common = d.favs.items.iter().chain(d.favs.groups.iter().flat_map(|g| g.items.iter())).filter(|f| !pins.iter().any(|p| same_dir(FOLD_CASE, &p.path, &f.path)));
-        pins.iter().chain(common).filter(|f| f.is_dir)
-    };
-
-    let favs: Vec<StartItem> = fav_dirs().filter(|f| fits(&f.name)).map(|f| StartItem::Fav { name: f.name.clone(), path: f.path.clone() }).collect();
+    let common = d.favs.items.iter().chain(d.favs.groups.iter().flat_map(|g| &g.items))
+        .filter(|f| f.is_dir && !pins.iter().any(|p| same_dir(FOLD_CASE, &p.path, &f.path)));
+    // 최근 위치마다 고정 목록과 즐겨찾기를 다시 대조하지 않도록, 이름으로 거르기 전의 폴더를 한 번 모은다
+    let fav_dirs: Vec<_> = pins.iter().filter(|f| f.is_dir).chain(common).collect();
+    let favs: Vec<StartItem> = fav_dirs.iter().filter(|f| fits(&f.name)).map(|f| StartItem::Fav { name: f.name.clone(), path: f.path.clone() }).collect();
     if !favs.is_empty() || needle.is_empty() {
         heads.push(("Pinned", R::new(x0, y, x0 + w, y + SECTION_H)));
         y += SECTION_H + 4.0;
@@ -218,7 +251,7 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
     let recent: Vec<StartItem> = d
         .recent
         .iter()
-        .filter(|r| !fav_dirs().any(|f| same_dir(FOLD_CASE, &f.path, r)))
+        .filter(|r| !fav_dirs.iter().any(|f| same_dir(FOLD_CASE, &f.path, r)))
         .filter(|r| fits(recent_label(r)))
         .take(RECENT_SHOWN)
         .map(|r| StartItem::Recent(r.clone()))
@@ -363,6 +396,26 @@ mod tests {
     }
 
     #[test]
+    fn start_hits_and_keyboard_scroll_follow_the_visible_area() {
+        let v = StartView {
+            title: R::default(), heads: Vec::new(), notes: Vec::new(),
+            items: sample().into_iter().map(|r| (StartItem::Computer, r)).collect(),
+            height: 240.0, scroll: 80.0, area: R::new(0.0, 40.0, 320.0, 170.0),
+        };
+        assert_eq!((v.max_scroll(), v.page()), (110.0, 90.0));
+        assert_eq!(v.hit(120.0, 39.0), None);
+        assert_eq!(v.hit(120.0, 40.0), Some(1));
+        assert_eq!(v.hit(105.0, 45.0), None);
+        assert_eq!(v.hit(30.0, 169.0), Some(4));
+        assert_eq!(v.hit(30.0, 170.0), None);
+        assert_eq!(v.reveal(0, v.scroll), Some(0.0));
+        assert_eq!(v.reveal(1, v.scroll), Some(32.0));
+        assert_eq!(v.reveal(3, v.scroll), Some(80.0));
+        assert_eq!(v.reveal(4, v.scroll), Some(100.0));
+        assert_eq!(v.reveal(6, v.scroll), None);
+    }
+
+    #[test]
     fn arrows_move_between_cards_and_rows() {
         let r = sample();
         assert_eq!(neighbor(&r, 1, Nav::Right), 2);
@@ -467,6 +520,15 @@ mod tests {
         let a = start_layout(area, "", 0.0, &d);
         let b = start_layout(area, "", 30.0, &d);
         assert_eq!(a.items[2].1.t - 30.0, b.items[2].1.t);
+    }
+
+    #[test]
+    fn filtering_out_a_pinned_alias_does_not_restore_it_in_recent() {
+        let path = if cfg!(windows) { "C:\\work" } else { "/work" };
+        let pins = [Favorite { name: "업무".into(), path: path.into(), is_dir: true }];
+        let d = StartData { pins: &pins, favs: &Favorites::default(), recent: &[path.into()], computer: false, drives: &[], drives_label: "위치", foot_row: false };
+        let v = start_layout(R::new(0.0, 0.0, 700.0, 600.0), "work", 0.0, &d);
+        assert!(v.items.is_empty());
     }
 
     /// 고정한 폴더가 없을 때의 안내는 짜임을 따른다: 아래쪽 줄이 있는 짜임(Windows, 새 맥 앱)에는 책갈피 단추가 없다

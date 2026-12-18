@@ -195,12 +195,7 @@ impl App {
         if self.edit_mode != EditMode::None {
             self.cancel_edit();
         }
-        // 이름은 패널 머리에 있다: 패널이 닫혀 있거나 떠 있거나 검색 패널이면 작업 공간 패널을 고정해 연다
-        if self.side_panel() != Some(Panel::Main) || self.side_floating() {
-            self.show_side(Panel::Main, true);
-            // 입력 상자는 곧바로 제자리에 놓이니 패널은 펼치지 않고 바로 연다
-            self.side_anim = None;
-        }
+        self.show_rename_panel();
         self.edit_mode = EditMode::WorkspaceRename;
         // 자리에 먼저 놓고 글자를 넣는다 (좁은 상자에서 통째로 고르면 앞부분이 밀린 채 남는다)
         self.layout_edits();
@@ -397,33 +392,10 @@ impl App {
         self.drag = Drag::None;
         self.start_keys = false;
         crate::stall::step("작업 공간 바꾸기: 칸·탭 바꾸기");
-        let left: Vec<Pane> = self
-            .panes
-            .iter_mut()
-            .map(|p| Pane { tabs: std::mem::take(&mut p.tabs), active: p.active, sort: p.sort, cols: p.cols, view: p.view })
-            .collect();
         let kept = kept.filter(|k| k.len() == self.panes.len() && k.iter().all(|p| !p.tabs.is_empty()));
         let restored = kept.is_some();
-        if let Some(k) = kept {
-            self.panes = k;
-        }
-        // 칸·탭 (App::new와 같은 규칙: 저장된 칸이 없으면 기본 위치)
-        for (i, default) in default_locations().into_iter().enumerate().filter(|_| !restored) {
-            let ps = s.panes.get(i);
-            let locs: Vec<Location> = ps.map(|p| p.tabs.iter().map(|t| Location::from_session(t)).collect()).unwrap_or_else(|| vec![default]);
-            let mut tabs: Vec<Tab> = locs.into_iter().map(|loc| Tab::new(self.next_tab_id(), loc)).collect();
-            if tabs.is_empty() {
-                tabs.push(Tab::new(self.next_tab_id(), Location::Start));
-            }
-            let pane = &mut self.panes[i];
-            pane.active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
-            pane.tabs = tabs;
-            if let Some(p) = ps {
-                pane.sort = Arrange::from_code(p.sort_key, p.sort_desc);
-                pane.cols = p.cols.map(|c| c.clamp(60.0, 400.0));
-                pane.view = ViewMode::from_code(p.view);
-            }
-        }
+        let left = std::mem::take(&mut self.panes);
+        self.panes = kept.unwrap_or_else(|| restore_panes(&s.panes, &left, || self.next_tab_id()));
         self.layout = Layout::ALL[(s.layout as usize).min(4)];
         self.split = (s.split.0.clamp(0.15, 0.85), s.split.1.clamp(0.15, 0.85));
         self.active = s.active.min(self.layout.count() - 1);

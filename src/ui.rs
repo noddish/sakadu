@@ -10,6 +10,7 @@ pub mod commands;
 pub mod menu;
 pub mod paint;
 pub mod preview_card;
+pub mod preview_pane;
 pub mod rail;
 pub mod sections;
 pub mod side_flow;
@@ -472,9 +473,9 @@ pub fn columns(list: R, w: [f32; 3]) -> Cols {
             break;
         }
         let k = room / want;
-        let shrunk: Vec<f32> = (0..3).map(|i| (w[i] * k).max(COL_FIT_MIN.min(w[i]))).collect();
+        let shrunk = w.map(|width| (width * k).max(COL_FIT_MIN.min(width)));
         if (0..3).filter(|&i| on[i]).map(|i| shrunk[i]).sum::<f32>() <= room + 0.01 {
-            fit = [shrunk[0], shrunk[1], shrunk[2]];
+            fit = shrunk;
             break;
         }
     }
@@ -558,8 +559,7 @@ pub fn hbar(list: R, w: [f32; 3], wide: bool, hscroll: f32) -> Option<(R, R)> {
     if track.w() <= 0.0 {
         return None;
     }
-    let tw = (list.w() / cw * track.w()).max(24.0).min(track.w());
-    let x = track.l + (track.w() - tw) * (hscroll / (cw - list.w())).clamp(0.0, 1.0);
+    let (x, tw) = thumb_span(track.l, track.w(), list.w(), cw, hscroll);
     Some((track, R::new(x, track.t, x + tw, track.b)))
 }
 
@@ -629,11 +629,14 @@ pub fn tab_rects(strip: R, natural: &[f32], active: usize) -> Vec<R> {
 /// 탭 줄의 x에 놓았을 때 들어갈 자리. 보이는 탭만 보고 정한다:
 /// 가려진 탭(폭 0)까지 세면 마지막으로 보이는 탭 바로 뒤에 놓아도 맨 끝으로 가 버린다
 pub fn drop_index(trs: &[R], x: f32) -> usize {
-    let visible: Vec<usize> = (0..trs.len()).filter(|&i| trs[i].w() > 0.0).collect();
-    match visible.iter().rev().find(|&&i| (trs[i].l + trs[i].r) / 2.0 < x) {
-        Some(&i) => i + 1,
-        None => visible.first().copied().unwrap_or(0),
+    let mut first = 0;
+    for (i, r) in trs.iter().enumerate().rev().filter(|(_, r)| r.w() > 0.0) {
+        if r.cx() < x {
+            return i + 1;
+        }
+        first = i;
     }
+    first
 }
 
 /// 탭 칩의 이름에 맞춘 폭: 글자 + 양쪽 안쪽 여백 12 (+ 탭이 여럿이면 닫기 단추 자리 20). 그리기(paint_pane_head)의 글자 자리와 같다.
@@ -791,8 +794,7 @@ impl Grid {
             return None;
         }
         let track = R::new(list.l + 2.0, list.b - SCROLL_W - 2.0, list.r - 2.0, list.b - 2.0);
-        let tw = (view / content * track.w()).max(24.0).min(track.w());
-        let x = track.l + (track.w() - tw) * (scroll / (content - view)).clamp(0.0, 1.0);
+        let (x, tw) = thumb_span(track.l, track.w(), view, content, scroll);
         Some((track, R::new(x, track.t + 2.0, x + tw, track.b - 2.0)))
     }
 
@@ -936,6 +938,13 @@ pub fn widen_name_edit(slot: R, list: R, view: ViewMode, need: f32) -> R {
     }
 }
 
+/// 가로·세로 스크롤 손잡이의 시작과 길이. 목록이 넘칠 때만 계산하며 손잡이는 트랙 안에서 24 이상을 지킨다
+fn thumb_span(start: f32, track: f32, view: f32, content: f32, scroll: f32) -> (f32, f32) {
+    let len = (view / content * track).max(24.0).min(track);
+    let pos = start + (track - len) * (scroll / (content - view)).clamp(0.0, 1.0);
+    (pos, len)
+}
+
 /// 목록이 넘칠 때 (트랙, 손잡이). content는 전체 내용 높이
 pub fn scroll_metrics(list: R, content: f32, scroll: f32) -> Option<(R, R)> {
     let view = list.h();
@@ -943,8 +952,7 @@ pub fn scroll_metrics(list: R, content: f32, scroll: f32) -> Option<(R, R)> {
         return None;
     }
     let track = R::new(list.r - SCROLL_W - 2.0, list.t + 2.0, list.r - 2.0, list.b - 2.0);
-    let th = (view / content * track.h()).max(24.0).min(track.h());
-    let y = track.t + (track.h() - th) * (scroll / (content - view)).clamp(0.0, 1.0);
+    let (y, th) = thumb_span(track.t, track.h(), view, content, scroll);
     Some((track, R::new(track.l + 2.0, y, track.r - 2.0, y + th)))
 }
 
@@ -1035,12 +1043,12 @@ pub fn crumb_layout(widths: &[f32], area: R) -> CrumbLayout {
     CrumbLayout { first: start, ellipsis: start > 0, spans }
 }
 
-/// 키보드 초점 테두리: r 안쪽에 FOCUS_W 굵기로
 /// 얇은 구분선 색: 고대비면 테두리 색, 아니면 글자색을 8%만
 pub fn divider(t: &Theme) -> Color {
     if t.high_contrast { t.border } else { alpha(t.text, 0.08) }
 }
 
+/// 키보드 초점 테두리: r 안쪽에 FOCUS_W 굵기로
 pub fn focus_ring(g: &impl Canvas, t: &Theme, r: R, radius: f32) {
     g.stroke_round(r.inset(FOCUS_W / 2.0, FOCUS_W / 2.0), radius, t.focus, FOCUS_W);
 }
@@ -1054,6 +1062,17 @@ pub fn accent_ring(g: &impl Canvas, t: &Theme, r: R) {
 pub fn edit_frame(g: &impl Canvas, t: &Theme, r: R) {
     g.fill_round(r, R_ROW, t.pane);
     accent_ring(g, t, r);
+}
+
+/// 떠 있는 카드의 바탕. 고대비에서는 그림자를 빼고, 테두리 유무와 색은 카드마다 정한다
+pub fn floating_card(g: &impl Canvas, t: &Theme, r: R, radius: f32, shadow: (f32, f32), border: Option<Color>) {
+    if !t.high_contrast {
+        soft_shadow(g, r, radius, shadow.0, shadow.1, t.dark);
+    }
+    g.fill_round(r, radius, t.pane);
+    if let Some(color) = border {
+        g.stroke_round(r.inset(0.5, 0.5), radius, color, 1.0);
+    }
 }
 
 /// 아래로 부드럽게 번지는 그림자. 흐림 효과 대신 조금씩 내려가며 커지는 아주 옅은 둥근 사각형을 겹쳐,
@@ -1156,6 +1175,37 @@ pub fn draw_pin(g: &impl Canvas, r: R, pinned: bool, c: Color) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_cards_keep_their_border_and_skip_shadows_in_high_contrast() {
+        let r = R::new(20.0, 40.0, 420.0, 240.0);
+        let hc = Theme { high_contrast: true, ..Theme::DARK };
+        for t in [Theme::LIGHT, Theme::DARK, hc] {
+            let g = test_canvas::Rec::default();
+            let border = (t.dark || t.high_contrast).then_some(t.pane_border);
+            floating_card(&g, &t, r, RADIUS, SHADOW_M, border);
+            let fills = g.rounds.borrow();
+            assert_eq!(fills.last(), Some(&(r, t.pane)));
+            assert_eq!(fills.len() == 1, t.high_contrast);
+            assert_eq!(g.strokes.borrow().as_slice(), border.map(|_| r.inset(0.5, 0.5)).as_slice());
+        }
+    }
+
+    #[test]
+    fn scroll_thumbs_stop_at_the_track_ends_and_fit_short_tracks() {
+        for view in [ViewMode::List, ViewMode::Details] {
+            for size in [20.0, 300.0] {
+                let list = R::new(10.0, 20.0, 10.0 + size, 20.0 + size);
+                let grid = Grid::of(list, view);
+                let (track, start) = grid.bar(list, 10000, -20.0).unwrap();
+                let (_, end) = grid.bar(list, 10000, f32::MAX).unwrap();
+                let (x, w, t, len) = grid.bar_span(track, start);
+                assert_eq!(x, t);
+                assert_eq!(w, len.min(24.0));
+                assert_eq!(grid.bar_span(track, end).0 + w, t + len);
+            }
+        }
+    }
 
     /// 경로 조각: 다 들어가면 모두, 모자라면 뒤에서부터 들어가는 만큼과 맨 앞 "…", 아주 좁으면 지금 폴더만
     #[test]

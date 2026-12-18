@@ -6,7 +6,7 @@
 
 use super::*;
 // 규칙(펼침·줄 모으기·접기 표시·펼칠 길)은 공용 코드에 있다 (맥 앱과 함께 쓴다). 여기는 디스크 읽기와 화면
-pub(super) use sakadu::side_tree::{COMPUTER, Kid, Kids, PEEK_MAX, Tree, TreeRow, Twisty, root_key_of};
+pub(super) use sakadu::side_tree::{COMPUTER, Kids, PEEK_MAX, Tree, TreeRow, Twisty, root_key_of};
 
 /// 뒤에서 읽어 온 하위 폴더
 pub(crate) struct TreeRead {
@@ -17,25 +17,17 @@ pub(crate) struct TreeRead {
 /// 폴더 path의 하위 폴더를 읽는다 (뒤 스레드에서). 네트워크 드라이브·공유 폴더는 손자를 미리 보지 않는다
 fn read_kids(path: &str) -> Kids {
     let Ok(entries) = crate::listing::list_dir(path) else { return Kids::Failed };
-    let mut dirs: Vec<(Vec<u16>, Kid)> = entries
-        .iter()
-        .filter(|e| e.is_dir())
-        .map(|e| {
-            let name = e.name_string();
-            (e.name_z().to_vec(), Kid { path: util::join(path, &name), name, hidden: e.is_hidden(), sub: None })
-        })
-        .collect();
-    dirs.sort_by(|a, b| sakadu::natural::cmp_z(&a.0, &b.0));
+    let mut dirs = sakadu::side_tree::kids_from_entries(path, &entries);
     if !is_remote(path) {
-        for (_, k) in dirs.iter_mut().take(PEEK_MAX) {
+        for k in dirs.iter_mut().take(PEEK_MAX) {
             k.sub = peek_sub(&k.path);
         }
     }
-    Kids::Ready(dirs.into_iter().map(|(_, k)| k).collect())
+    Kids::Ready(dirs)
 }
 
 /// 네트워크 드라이브나 공유 폴더인가 (느릴 수 있어 손자를 미리 보지 않는다)
-fn is_remote(path: &str) -> bool {
+pub(super) fn is_remote(path: &str) -> bool {
     use windows::Win32::Storage::FileSystem::GetDriveTypeW;
     const DRIVE_REMOTE: u32 = 4;
     path.starts_with("\\\\") || unsafe { GetDriveTypeW(&HSTRING::from(&path[..util::root_len(path)])) } == DRIVE_REMOTE
@@ -269,4 +261,3 @@ impl App {
         self.invalidate();
     }
 }
-

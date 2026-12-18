@@ -484,7 +484,7 @@ pub struct App {
     /// 끌어 온 파일을 놓을 공유 구역(#145): 칸, 구역 번호. 이때는 drop_hover 대신 그 구역 머리글을 강조한다
     drop_zone: Option<(usize, u8)>,
     next_id: u64,
-    types: HashMap<String, (String, i32)>,
+    types: FileTypes,
     favs: crate::favorites::Favorites,
     /// 열린 보기 방식 메뉴
     view_menu: Option<view_menu::ViewMenu>,
@@ -548,6 +548,8 @@ pub struct App {
     /// 검색 패널을 열기 전에 고정해 두었던 패널 (검색을 닫으면 돌아간다)
     side_before_search: Option<Panel>,
     pal_results: Vec<(bool, String)>,
+    /// 같은 이름이 있어 상위 폴더를 함께 보여 줄 줄 (결과와 같은 순서)
+    pal_repeated: Vec<bool>,
     pal_sel: usize,
     /// 검색 결과 중 골라 둔 것 (Ctrl·Shift+클릭, Shift+↑↓). 결과와 같은 순서
     pal_picked: Vec<bool>,
@@ -696,11 +698,29 @@ fn split_tip_key(text: &str) -> (&str, Option<&str>) {
     if key.contains('+') || f_key || matches!(key, "Del" | "Esc" | "Enter") { (&text[..i], Some(key)) } else { (text, None) }
 }
 
+/// 폴더·파일 형식마다 한 번만 Windows에 이름과 아이콘을 묻는다. 아이콘만 그릴 때는 이름을 복사하지 않는다
+#[derive(Default)]
+struct FileTypes {
+    folder: Option<(String, i32)>,
+    files: HashMap<String, (String, i32)>,
+}
 
+impl FileTypes {
+    fn folder(&mut self) -> &(String, i32) {
+        self.folder.get_or_insert_with(|| shell::type_info("", true))
+    }
 
-fn type_info(types: &mut HashMap<String, (String, i32)>, e: &Entry) -> (String, i32) {
-    let key = if e.is_dir() { "\\dir".to_string() } else { e.ext_lower() };
-    types.entry(key).or_insert_with_key(|k| shell::type_info(k, e.is_dir())).clone()
+    fn file(&mut self, ext: String) -> &(String, i32) {
+        self.files.entry(ext).or_insert_with_key(|k| shell::type_info(k, false))
+    }
+
+    fn for_entry(&mut self, e: &Entry) -> &(String, i32) {
+        if e.is_dir() { self.folder() } else { self.file(e.ext_lower()) }
+    }
+
+    fn for_path(&mut self, path: &str, dir: bool) -> &(String, i32) {
+        if dir { self.folder() } else { self.file(util::ext_lower(path)) }
+    }
 }
 
 fn loword(v: usize) -> u16 {
@@ -893,9 +913,37 @@ fn anim_progress(at: Option<std::time::Instant>, ms: f32) -> Option<f32> {
     (p < 1.0).then(|| 1.0 - (1.0 - p).powi(3))
 }
 
-fn default_locations() -> [Location; 4] {
-    let known = |id| shell::known_folder(id).map(Location::Dir).unwrap_or(Location::Computer);
-    [known(&FOLDERID_Profile), Location::Computer, known(&FOLDERID_Downloads), known(&FOLDERID_Documents)]
+/// 앱 시작과 작업 공간 전환에서 같은 형식의 칸을 복원한다. 저장하지 않은 칸만 Windows에 기본 위치를 묻는다.
+/// 작업 공간을 바꿀 때는 저장하지 않은 칸의 정렬·열 너비·보기를 이어받고, 빈 탭 목록은 시작 화면으로 연다
+fn restore_panes(saved: &[session::PaneState], previous: &[Pane], mut next_id: impl FnMut() -> u64) -> Vec<Pane> {
+    let defaults = [Some(&FOLDERID_Profile), None, Some(&FOLDERID_Downloads), Some(&FOLDERID_Documents)];
+    let mut panes = Vec::with_capacity(defaults.len());
+    for (i, folder) in defaults.into_iter().enumerate() {
+        let old = previous.get(i);
+        let Some(p) = saved.get(i) else {
+            let loc = folder.and_then(shell::known_folder).map(Location::Dir).unwrap_or(Location::Computer);
+            panes.push(Pane {
+                tabs: vec![Tab::new(next_id(), loc)],
+                active: 0,
+                sort: old.map(|p| p.sort).unwrap_or_default(),
+                cols: old.map_or(DEFAULT_COLS, |p| p.cols),
+                view: old.map(|p| p.view).unwrap_or_default(),
+            });
+            continue;
+        };
+        let mut tabs: Vec<_> = p.tabs.iter().map(|t| Tab::new(next_id(), Location::from_session(t))).collect();
+        if tabs.is_empty() {
+            tabs.push(Tab::new(next_id(), if old.is_some() { Location::Start } else { Location::Computer }));
+        }
+        panes.push(Pane {
+            active: p.active.min(tabs.len() - 1),
+            tabs,
+            sort: Arrange::from_code(p.sort_key, p.sort_desc),
+            cols: p.cols.map(|c| c.clamp(COL_MIN, COL_MAX)),
+            view: ViewMode::from_code(p.view),
+        });
+    }
+    panes
 }
 
 /// 파일마다 아이콘이 다른 형식. 나머지는 확장자별 아이콘을 쓴다
@@ -984,16 +1032,14 @@ fn spawn_listing(hwnd: HWND, tab: u64, generation: u64, loc: Location) {
 
 /// 트리 보기에서 펼친 폴더 dir을 뒤에서 읽는다 (#150). 실행 파일·바로 가기처럼 제 아이콘이 있는 항목은 여기서 아이콘까지 구한다
 fn spawn_child_listing(hwnd: HWND, tab: u64, dir: String) {
-    let owner = shell::SendHwnd(hwnd);
-    std::thread::spawn(move || {
-        let _com = shell::ComInit::sta();
+    shell::spawn_post(hwnd, crate::WM_APP_CHILDREN, true, move || {
         let result = list_dir(&dir).map(|mut entries| {
             for e in entries.iter_mut().filter(|e| needs_own_icon(e)) {
                 e.icon = shell::icon_for_path(&util::join(&dir, &e.name_string()));
             }
             entries
         });
-        shell::post_box(owner.get(), crate::WM_APP_CHILDREN, Box::new(ChildListed { tab, dir, result }));
+        Some(ChildListed { tab, dir, result })
     });
 }
 
@@ -1051,25 +1097,12 @@ impl App {
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 * look.zoom as f32 / 100.0;
         let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
-        let defaults = default_locations();
-        let mut panes = Vec::with_capacity(4);
-        for (i, default) in defaults.into_iter().enumerate() {
-            let ps = sess.as_ref().and_then(|s| s.panes.get(i));
-            let mut tabs: Vec<Tab> = Vec::new();
-            for loc in ps.map(|p| p.tabs.iter().map(|t| Location::from_session(t)).collect()).unwrap_or_else(|| vec![default]) {
-                tabs.push(Tab::new(next_id, loc));
-                next_id += 1;
-            }
-            if tabs.is_empty() {
-                tabs.push(Tab::new(next_id, Location::Computer));
-                next_id += 1;
-            }
-            let active = ps.map(|p| p.active.min(tabs.len() - 1)).unwrap_or(0);
-            let sort = ps.map(|p| Arrange::from_code(p.sort_key, p.sort_desc)).unwrap_or_default();
-            let cols = ps.map(|p| p.cols.map(|c| c.clamp(60.0, 400.0))).unwrap_or(DEFAULT_COLS);
-            let view = ps.map(|p| ViewMode::from_code(p.view)).unwrap_or_default();
-            panes.push(Pane { tabs, active, sort, cols, view });
-        }
+        let saved = sess.as_ref().map_or(&[][..], |s| s.panes.as_slice());
+        let panes = restore_panes(saved, &[], || {
+            let id = next_id;
+            next_id += 1;
+            id
+        });
         let layout = sess.as_ref().map(|s| Layout::ALL[(s.layout as usize).min(4)]).unwrap_or(Layout::TwoV);
         // 처음 쓰면(세션 없음) 작업 공간 패널을 고정해 둔다. 예전 세션의 바로가기·즐겨찾기 패널도 이 패널로 연다
         let (side_pinned, side_w) = match &sess {
@@ -1118,7 +1151,7 @@ impl App {
             drop_hover: None,
             drop_zone: None,
             next_id,
-            types: HashMap::new(),
+            types: FileTypes::default(),
             favs: crate::favorites::load(),
             view_menu: None,
             fav_focus: false,
@@ -1154,6 +1187,7 @@ impl App {
             pal_here: false,
             side_before_search: None,
             pal_results: Vec::new(),
+            pal_repeated: Vec::new(),
             pal_sel: 0,
             pal_picked: Vec::new(),
             pal_anchor: 0,
@@ -1420,6 +1454,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_keeps_the_empty_tab_defaults_and_clamps_saved_values() {
+        let mut saved = vec![session::PaneState { tabs: vec![], active: 9, cols: [1.0, 200.0, 900.0], sort_key: 0, sort_desc: false, view: 0 }; 4];
+        saved[2].tabs = vec!["::computer".into(), "::start".into()];
+        let mut ids = 1..;
+        let start = restore_panes(&saved, &[], || ids.next().unwrap());
+        assert_eq!(start[0].tab().loc, Location::Computer);
+        assert_eq!(start[2].active, 1);
+        assert_eq!(start[2].tab().id, 4);
+        assert_eq!(start[2].cols, [60.0, 200.0, 400.0]);
+        let switched = restore_panes(&saved, &start, || ids.next().unwrap());
+        assert_eq!(switched[0].tab().loc, Location::Start);
+        assert_eq!(switched[0].tab().id, 6);
+    }
+
+    #[test]
+    fn icons_use_the_same_type_for_entries_and_paths() {
+        let mut types = FileTypes {
+            folder: Some(("폴더".into(), 1)),
+            files: HashMap::from([("".into(), ("파일".into(), 2)), ("jpg".into(), ("사진".into(), 3))]),
+        };
+        for (name, kind, icon) in [("a.jpg", Kind::Dir, 1), ("a", Kind::File, 2), ("a.JPG", Kind::File, 3)] {
+            let e = Entry::from_str(name, kind);
+            assert_eq!(types.for_entry(&e).1, icon);
+            assert_eq!(types.for_path(&format!("C:\\a.b\\{name}"), e.is_dir()).1, icon);
+        }
+    }
 
     /// 말풍선은 "이름 (단축키)"의 단축키만 키캡으로 떼고, 폴더 이름의 괄호나 경로는 그대로 둔다
     #[test]

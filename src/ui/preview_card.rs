@@ -54,13 +54,16 @@ pub struct CardGeom {
 /// 놓을 만한 칸이 없으면(좁거나 낮으면) None
 pub fn card_geom(panes: &[(usize, R)], active: usize, large: bool) -> Option<CardGeom> {
     // 칸 아래쪽 줄(개수·보기 단추)은 가리지 않는다: 그 위까지를 칸으로 본다 (아래쪽 줄이 없는 짜임이면 칸 그대로)
-    let panes: Vec<(usize, R)> = panes.iter().map(|&(i, r)| (i, R::new(r.l, r.t, r.r, geom(r).foot.t))).collect();
+    let panes = panes.iter().map(|&(i, r)| (i, R { b: geom(r).foot.t, ..r }));
     let small_h = BODY_H + FOOT_H;
     let fits = |r: &R, own: bool| r.w() >= MIN_W + 2.0 * CARD_MARGIN + if own { NAME_ROOM } else { 0.0 } && r.h() >= small_h + 2.0 * CARD_MARGIN;
     // 다른 칸 가운데 창의 오른쪽 아래에 가장 가까운 칸: 아래쪽이 먼저, 그다음 오른쪽
-    let mut others: Vec<&(usize, R)> = panes.iter().filter(|(i, r)| *i != active && fits(r, false)).collect();
-    others.sort_by(|a, b| (b.1.b, b.1.r).partial_cmp(&(a.1.b, a.1.r)).unwrap_or(std::cmp::Ordering::Equal));
-    let (host, r) = *others.first().copied().or_else(|| panes.iter().find(|(i, r)| *i == active && fits(r, true)))?;
+    let (host, r) = panes
+        .filter(|(i, r)| fits(r, *i == active))
+        .min_by(|(i, a), (j, b)| {
+            (i == &active).cmp(&(j == &active))
+                .then_with(|| (b.b, b.r).partial_cmp(&(a.b, a.r)).unwrap_or(std::cmp::Ordering::Equal))
+        })?;
     // 지금 칸에 놓을 때는 왼쪽의 이름 자리를 늘 남긴다: 작은 카드는 그만큼 좁아지고, 큰 카드도 이름 자리 오른쪽만 채운다
     // (고른 파일의 이름이 보이고, 이름을 눌러 다른 파일로 옮겨 갈 수 있게)
     let left = r.l + CARD_MARGIN + if host == active { NAME_ROOM } else { 0.0 };
@@ -118,13 +121,7 @@ pub trait CardArt<G: Canvas> {
 pub fn paint_preview_card<G: Canvas>(g: &mut G, art: &mut impl CardArt<G>, t: &Theme, s: &CardScene) {
     let t = *t;
     let m = s.geom;
-    if !t.high_contrast {
-        soft_shadow(g, m.card, RADIUS, 20.0, 0.22, t.dark);
-    }
-    g.fill_round(m.card, RADIUS, t.pane);
-    if t.high_contrast || t.dark {
-        g.stroke_round(m.card.inset(0.5, 0.5), RADIUS, t.pane_border, 1.0);
-    }
+    floating_card(g, &t, m.card, RADIUS, (20.0, 0.22), (t.high_contrast || t.dark).then_some(t.pane_border));
     // 그림·글 자리: 카드 가장자리에서 12만큼 안쪽
     let inner = R::new(m.body.l + 12.0, m.body.t + 12.0, m.body.r - 12.0, m.body.b - 8.0);
     match s.body {

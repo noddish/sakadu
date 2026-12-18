@@ -3,6 +3,7 @@
 //! 같은 폴더를 내 PC 아래와 늘 보이는 곳 아래에서 따로 펼칠 수 있게, 펼침은 (뿌리, 경로)로 기억한다. 읽은 하위 폴더는 경로마다 하나다.
 //! 하위 폴더를 읽는 일(디스크)은 화면이 뒷줄에서 한다: Windows는 `src/app/side_tree.rs`, 맥·리눅스는 여기의 `read_kids`.
 
+use crate::listing::Entry;
 use crate::util;
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +20,18 @@ pub struct Kid {
     pub hidden: bool,
     /// 하위 폴더가 있는가: (숨기지 않은 것이 있는가, 숨긴 것까지 치면 있는가). 미리 보지 않았으면(네트워크·너무 많음) None
     pub sub: Option<(bool, bool)>,
+}
+
+impl Kid {
+    fn from_entry(dir: &str, e: &Entry) -> Kid {
+        let name = e.name_string();
+        Kid { path: util::join(dir, &name), name, hidden: e.is_hidden(), sub: None }
+    }
+
+    fn matches(&self, e: &Entry) -> bool {
+        // name_string과 같은 변환. 바뀌지 않은 폴더마다 이름 문자열을 새로 만들지 않는다
+        self.hidden == e.is_hidden() && char::decode_utf16(e.name().iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).eq(self.name.chars())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -141,20 +154,22 @@ impl Tree {
 
     /// 칸이 폴더 dir을 읽었다: 트리가 dir의 하위 폴더를 읽어 두었으면 그 목록으로 바꾼다 (디스크를 다시 읽지 않는다).
     /// 미리 본 것(sub)은 같은 이름이면 그대로 두고, 새 폴더는 모른다(펼쳐 봐야 안다). 바뀐 것이 있으면 true
-    pub fn observe(&mut self, dir: &str, entries: &[crate::listing::Entry]) -> bool {
-        let Some(Kids::Ready(old)) = self.kids.get(&key(dir)) else { return false };
-        // 이름 → 미리 본 것: 하위 폴더가 수만 개여도 한 번씩만 찾는다 (화면 스레드에서 돈다)
-        let subs: HashMap<&str, Option<(bool, bool)>> = old.iter().map(|k| (k.name.as_str(), k.sub)).collect();
-        let dirs = sorted(entries.iter().filter(|e| e.is_dir() && !is_package_dir(&e.name_string())).map(|e| {
-            let name = e.name_string();
-            let sub = subs.get(name.as_str()).copied().flatten();
-            (e.name_z().to_vec(), Kid { path: util::join(dir, &name), name, hidden: e.is_hidden(), sub })
-        }));
-        let same = dirs.len() == old.len() && dirs.iter().zip(old).all(|(a, b)| a.name == b.name && a.hidden == b.hidden);
-        if same {
+    pub fn observe(&mut self, dir: &str, entries: &[Entry]) -> bool {
+        let Some(Kids::Ready(old)) = self.kids.get_mut(&key(dir)) else { return false };
+        let dirs = sorted_dirs(entries);
+        if dirs.len() == old.len() && dirs.iter().zip(old.iter()).all(|(e, k)| k.matches(e)) {
             return false;
         }
-        self.kids.insert(key(dir), Kids::Ready(dirs));
+        // 달라졌을 때만 미리 본 것과 경로를 다시 모은다
+        let subs: HashMap<_, _> = old.iter().map(|k| (k.name.as_str(), k.sub)).collect();
+        *old = dirs
+            .into_iter()
+            .map(|e| {
+                let mut k = Kid::from_entry(dir, e);
+                k.sub = subs.get(k.name.as_str()).copied().flatten();
+                k
+            })
+            .collect();
         true
     }
 
@@ -258,14 +273,23 @@ impl Visible<'_> {
     }
 }
 
-/// 하위 폴더를 이름 차례로 (탐색기처럼 숫자는 수로)
-fn sorted(dirs: impl Iterator<Item = (Vec<u16>, Kid)>) -> Vec<Kid> {
-    let mut dirs: Vec<(Vec<u16>, Kid)> = dirs.collect();
-    dirs.sort_by(|a, b| crate::natural::cmp_z(&a.0, &b.0));
-    dirs.into_iter().map(|(_, k)| k).collect()
+/// 정렬할 때 폴더 이름은 항목에서 빌린다. 처음 펼칠 때와 칸이 새로 읽었을 때의 순서가 같다
+fn sorted_dirs(entries: &[Entry]) -> Vec<&Entry> {
+    let mut dirs: Vec<_> = entries.iter().filter(|e| e.is_dir()).collect();
+    // 맥 패키지는 확장자로 판정하므로 점이 있는 이름만 문자열로 바꿔 본다
+    #[cfg(target_os = "macos")]
+    dirs.retain(|e| !e.name().contains(&(b'.' as u16)) || !is_package_dir(&e.name_string()));
+    dirs.sort_by(|a, b| crate::natural::cmp_z(a.name_z(), b.name_z()));
+    dirs
+}
+
+/// 각 운영 체제가 하위 폴더 유무를 미리 확인하기 전의 목록
+pub fn kids_from_entries(path: &str, entries: &[Entry]) -> Vec<Kid> {
+    sorted_dirs(entries).into_iter().map(|e| Kid::from_entry(path, e)).collect()
 }
 
 /// 트리에 폴더로 넣지 않는 것: 맥의 앱 같은 패키지 (Finder처럼 파일로 본다). Windows에는 없다
+#[cfg(not(windows))]
 fn is_package_dir(name: &str) -> bool {
     cfg!(target_os = "macos") && crate::nametree::is_package(name)
 }
@@ -350,10 +374,7 @@ pub fn read_kids(path: &str) -> Kids {
 #[cfg(not(windows))]
 fn read_kids_skipping(path: &str, skip: &[String]) -> Kids {
     let Ok(entries) = crate::listing::list_dir(path) else { return Kids::Failed };
-    let mut kids = sorted(entries.iter().filter(|e| e.is_dir() && !is_package_dir(&e.name_string())).map(|e| {
-        let name = e.name_string();
-        (e.name_z().to_vec(), Kid { path: util::join(path, &name), name, hidden: e.is_hidden(), sub: None })
-    }));
+    let mut kids = kids_from_entries(path, &entries);
     if !is_remote(path) {
         for k in kids.iter_mut().take(PEEK_MAX).filter(|k| !skip.iter().any(|s| same_path(s, &k.path))) {
             k.sub = peek_sub(&k.path);
@@ -523,6 +544,36 @@ mod tests {
         t.finish_read("C:\\", Kids::Ready(vec![kid("C:\\", "a", false, Some((true, true)))]));
         assert!(t.kids("C:\\a").is_none());
         assert_eq!(rows(&t)[1].twisty, Twisty::Closed);
+    }
+
+    #[test]
+    fn observed_directories_preserve_order_and_peeks() {
+        use crate::listing::Kind;
+        let mut t = Tree::default();
+        let dir = "C:\\";
+        let sub = Some((true, true));
+        t.finish_read(dir, Kids::Ready(vec![kid(dir, "사진10", false, sub)]));
+        let mut entries = [Entry::from_str("사진10", Kind::Dir), Entry::from_str("사진1", Kind::File), Entry::from_str("사진2", Kind::Dir)];
+        assert!(t.observe(dir, &entries));
+        assert!(!t.observe(dir, &entries));
+        entries[0].attrs |= crate::listing::ATTR_HIDDEN;
+        assert!(t.observe(dir, &entries));
+        let Some(Kids::Ready(v)) = t.kids(dir) else { panic!() };
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].path, "C:\\사진2");
+        assert_eq!(v[0].sub, None);
+        assert_eq!((v[1].name.as_str(), v[1].hidden, v[1].sub), ("사진10", true, sub));
+
+        // UTF-16에 짝 없는 조각이 있어도 화면의 이름이 같으면 갱신하지 않는다
+        let invalid = [Entry::new(&[0xD800], Kind::Dir)];
+        assert!(t.observe(dir, &invalid));
+        assert!(!t.observe(dir, &invalid));
+
+        let package = [Entry::from_str("Sakadu.app", Kind::Dir)];
+        let kids = kids_from_entries(dir, &package);
+        assert_eq!(kids.is_empty(), cfg!(target_os = "macos"));
+        t.finish_read(dir, Kids::Ready(kids));
+        assert!(!t.observe(dir, &package));
     }
 
     /// 숨긴 하위 폴더만 있어도 지금 보는 폴더로 가는 길이면 접기 표시가 있다 (펼친 줄을 접을 수 있게)

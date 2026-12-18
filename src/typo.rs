@@ -142,14 +142,14 @@ pub fn fit_name(name: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> (Strin
 }
 
 /// 끝까지 남길 꼬리가 시작하는 글자 덩어리 번호
-fn tail_start(name: &str, g: &[(usize, &str)]) -> usize {
-    let n = g.len();
+fn tail_start(name: &str, offsets: &[usize]) -> usize {
+    let n = offsets.len();
     if let Some(dot) = name.rfind('.') {
         let ext = &name[dot + 1..];
-        let ext_len = ext.graphemes(true).count();
+        let ext_len = ext.graphemes(true).take(MAX_EXT + 1).count();
         // dot > 0: '.gitignore' 같은 숨김 파일은 확장자로 보지 않는다
         if dot > 0 && (1..=MAX_EXT).contains(&ext_len) && !ext.contains(' ') {
-            let dot_g = g.iter().position(|&(i, _)| i == dot).unwrap_or(n);
+            let dot_g = offsets.binary_search(&dot).unwrap_or(n);
             return dot_g.saturating_sub(KEEP_BEFORE_EXT);
         }
     }
@@ -168,31 +168,33 @@ pub fn middle_ellipsis<'a>(name: &'a str, max_w: f32, measure: impl Fn(&str) -> 
     if measure(name) <= max_w {
         return Cow::Borrowed(name);
     }
-    let g: Vec<(usize, &str)> = name.grapheme_indices(true).collect();
-    let n = g.len();
-    let byte = |k: usize| if k >= n { name.len() } else { g[k].0 };
-    let ts = tail_start(name, &g);
+    let offsets: Vec<usize> = name.grapheme_indices(true).map(|(i, _)| i).collect();
+    let byte = |k: usize| offsets.get(k).copied().unwrap_or(name.len());
+    let ts = tail_start(name, &offsets);
     let tail = &name[byte(ts)..];
-    let with_tail = |k: usize| format!("{}{}{}", name[..byte(k)].trim_end(), ELLIPSIS, tail);
-
-    if ts >= MIN_HEAD && measure(&with_tail(MIN_HEAD)) <= max_w {
-        // lo는 들어가는 것이 확인된 앞부분 길이
-        let lo = last_fitting(MIN_HEAD, ts, |k| measure(&with_tail(k)) <= max_w);
-        return Cow::Owned(with_tail(lo));
-    }
-    Cow::Owned(end_ellipsis(name, &g, max_w, &measure))
-}
-
-/// 꼬리를 지킬 자리조차 없을 때 쓰는 끝 줄임
-fn end_ellipsis(name: &str, g: &[(usize, &str)], max_w: f32, measure: &impl Fn(&str) -> f32) -> String {
-    let n = g.len();
-    let byte = |k: usize| if k >= n { name.len() } else { g[k].0 };
-    let cand = |k: usize| format!("{}{}", name[..byte(k)].trim_end(), ELLIPSIS);
-    cand(last_fitting(0, n, |k| measure(&cand(k)) <= max_w))
+    // 가운데 줄임과 끝 줄임 모두 같은 문자열에 앞부분 길이만 바꿔 가며 잰다
+    let candidate = |out: &mut String, k: usize, suffix: &str| {
+        out.clear();
+        out.push_str(name[..byte(k)].trim_end());
+        out.push_str(ELLIPSIS);
+        out.push_str(suffix);
+    };
+    let mut out = String::with_capacity(name.len() + ELLIPSIS.len());
+    let mut fits = |k, suffix: &str| {
+        candidate(&mut out, k, suffix);
+        measure(&out) <= max_w
+    };
+    let (keep, suffix) = if ts >= MIN_HEAD && fits(MIN_HEAD, tail) {
+        (last_fitting(MIN_HEAD, ts, |k| fits(k, tail)), tail)
+    } else {
+        (last_fitting(0, offsets.len(), |k| fits(k, "")), "")
+    };
+    candidate(&mut out, keep, suffix);
+    Cow::Owned(out)
 }
 
 /// lo..=hi에서 fits가 참인 가장 큰 값, 하나도 없으면 lo (커질수록 참에서 거짓으로만 바뀐다고 본다)
-fn last_fitting(mut lo: usize, mut hi: usize, fits: impl Fn(usize) -> bool) -> usize {
+fn last_fitting(mut lo: usize, mut hi: usize, mut fits: impl FnMut(usize) -> bool) -> usize {
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
         if fits(mid) {
@@ -227,25 +229,22 @@ pub struct DateParts {
 /// 열이 좁아도 날짜를 '…'로 자르지 않고 더 짧은 꼴로 바꾼다.
 /// 2026-11-03 15:18 → 26-11-03 15:18 → 오늘 15:18 또는 26-11-03 → 11-03
 pub fn fit_date(dt: DateParts, today: (i32, u32, u32), avail: f32, measure: impl Fn(&str) -> f32) -> String {
-    let is_today = (dt.y, dt.mo, dt.d) == today;
-    let yy = dt.y.rem_euclid(100);
-    let mut cands = vec![
-        format!("{:04}-{:02}-{:02} {:02}:{:02}", dt.y, dt.mo, dt.d, dt.h, dt.mi),
-        format!("{:02}-{:02}-{:02} {:02}:{:02}", yy, dt.mo, dt.d, dt.h, dt.mi),
-    ];
-    if is_today {
-        cands.push(format!("오늘 {:02}:{:02}", dt.h, dt.mi));
+    let DateParts { y, mo, d, h, mi } = dt;
+    let full = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}");
+    if measure(&full) <= avail {
+        return full;
+    }
+    let yy = y.rem_euclid(100);
+    let short = format!("{yy:02}-{mo:02}-{d:02} {h:02}:{mi:02}");
+    if measure(&short) <= avail {
+        return short;
+    }
+    let compact = if (y, mo, d) == today {
+        format!("오늘 {h:02}:{mi:02}")
     } else {
-        cands.push(format!("{:02}-{:02}-{:02}", yy, dt.mo, dt.d));
-    }
-    cands.push(format!("{:02}-{:02}", dt.mo, dt.d));
-    let last = cands.len() - 1;
-    for (i, c) in cands.iter().enumerate() {
-        if i == last || measure(c) <= avail {
-            return c.clone();
-        }
-    }
-    unreachable!()
+        format!("{yy:02}-{mo:02}-{d:02}")
+    };
+    if measure(&compact) <= avail { compact } else { format!("{mo:02}-{d:02}") }
 }
 
 // ─────────────────────────────────────────────────────────────

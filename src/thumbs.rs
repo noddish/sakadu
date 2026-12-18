@@ -313,15 +313,16 @@ pub fn pdf_pages(path: &str) -> Option<Vec<(f32, f32)>> {
     r.filter(|p| !p.is_empty())
 }
 
+/// PDF·Office 도우미가 보낸 한 쪽의 "가로 세로" (DIP)
+pub(crate) fn parse_page_size(s: &str) -> Option<(f32, f32)> {
+    let (w, h) = s.split_once(' ')?;
+    let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+}
+
 /// --pdf-info가 쓴 "가로 세로" 줄들. 숫자가 아니거나 0 이하인 줄은 건너뛴다
 fn parse_pdf_pages(s: &str) -> Vec<(f32, f32)> {
-    s.lines()
-        .filter_map(|l| {
-            let (w, h) = l.split_once(' ')?;
-            let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
-            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
-        })
-        .collect()
+    s.lines().filter_map(parse_page_size).collect()
 }
 
 /// PDF 프로세스가 결과를 쓸 임시 파일 (이 프로세스 안에서 겹치지 않게 번호를 붙인다)
@@ -436,19 +437,20 @@ pub(crate) fn image_file(path: &str, px: u32) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-/// 창 없이 낮은 우선순위로 실행하고 끝나기를 기다린다. 제때 끝나지 않으면 끝낸다. 잘 끝났으면 true
-pub(crate) fn run_hidden(cmd: &mut std::process::Command, timeout: std::time::Duration) -> bool {
+/// PDF·Edge·Office 도우미를 창 없이 낮은 우선순위로 띄운다. 표준 입출력은 부른 쪽에서 정한다
+pub(crate) fn spawn_helper(cmd: &mut std::process::Command) -> Option<(std::process::Child, Option<KillJob>)> {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let Ok(mut child) = cmd.spawn() else { return false };
-    // 자식과 그 자식들(Edge가 띄우는 프로세스)을 작업 개체로 묶는다: 시간을 넘기거나, 다 찍은 뒤나, 사카두가 끝나면
-    // (개체 핸들이 닫히면) 함께 끝난다. 예전에는 직접 띄운 프로세스만 끝내서 사카두를 닫는 중이면 남을 수 있었다
+    use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+    let child = cmd.creation_flags((CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS).0).stderr(std::process::Stdio::null()).spawn().ok()?;
+    // Edge가 띄운 자식도 작업 개체로 묶어, 시간을 넘기거나 사카두가 끝나 핸들이 닫힐 때 함께 끝낸다
     let job = KillJob::around(&child);
+    Some((child, job))
+}
+
+/// 도우미가 끝나기를 기다린다. 제때 끝나지 않으면 끝낸다. 잘 끝났으면 true
+pub(crate) fn run_hidden(cmd: &mut std::process::Command, timeout: std::time::Duration) -> bool {
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    let Some((mut child, job)) = spawn_helper(cmd) else { return false };
     let start = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -468,7 +470,7 @@ pub(crate) fn run_hidden(cmd: &mut std::process::Command, timeout: std::time::Du
 pub(crate) struct KillJob(sakadu::win::OwnedHandle);
 
 impl KillJob {
-    pub(crate) fn around(child: &std::process::Child) -> Option<KillJob> {
+    fn around(child: &std::process::Child) -> Option<KillJob> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
         unsafe {

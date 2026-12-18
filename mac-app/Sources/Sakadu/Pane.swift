@@ -317,6 +317,18 @@ final class PaneViewController: NSViewController {
         loadCurrent()
     }
 
+    private func bindFileActions(_ view: any FileItemView) {
+        view.onSpace = { [weak self] in self?.toggleQuickLook() }
+        view.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        view.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
+        view.onFocus = { [weak self] in self?.becameActive() }
+        view.onOpen = { [weak self] in self?.openSelection() }
+        view.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
+        view.onMiddle = { [weak self] in self?.openInTab(row: $0) }
+        view.onRename = { [weak self] in self?.renameSelection() }
+        view.onType = { [weak self] in self?.typeToFilter($0) ?? false }
+    }
+
     private func setUpTable() {
         table.style = .plain
         table.rowHeight = Tok.row
@@ -335,16 +347,8 @@ final class PaneViewController: NSViewController {
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(openClicked)
-        table.onSpace = { [weak self] in self?.toggleQuickLook() }
-        table.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        bindFileActions(table)
         table.band = { [weak self] row in self?.bands[row] == nil ? 0 : FileRowView.bandHeight }
-        table.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
-        table.onFocus = { [weak self] in self?.becameActive() }
-        table.onOpen = { [weak self] in self?.openSelection() }
-        table.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
-        table.onMiddle = { [weak self] in self?.openInTab(row: $0) }
-        table.onRename = { [weak self] in self?.renameSelection() }
-        table.onType = { [weak self] in self?.typeToFilter($0) ?? false }
         table.setAccessibilityLabel("파일 목록")
         // 끌어 놓기: 칸끼리, Finder와 주고받는다
         table.registerForDraggedTypes([.fileURL])
@@ -497,15 +501,7 @@ final class PaneViewController: NSViewController {
 
     private func setUpGrid() {
         grid.pane = self
-        grid.onSpace = { [weak self] in self?.toggleQuickLook() }
-        grid.onMenu = { [weak self] in self?.contextMenu(row: $0) }
-        grid.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
-        grid.onFocus = { [weak self] in self?.becameActive() }
-        grid.onOpen = { [weak self] in self?.openSelection() }
-        grid.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
-        grid.onMiddle = { [weak self] in self?.openInTab(row: $0) }
-        grid.onRename = { [weak self] in self?.renameSelection() }
-        grid.onType = { [weak self] in self?.typeToFilter($0) ?? false }
+        bindFileActions(grid)
         gridScroll.documentView = grid
         gridScroll.hasVerticalScroller = true
         gridScroll.autohidesScrollers = true
@@ -689,22 +685,30 @@ final class PaneViewController: NSViewController {
         delegate?.paneDidNavigate(self)
     }
 
-    func closeTab(_ i: Int? = nil) {
-        let i = i ?? current
-        guard tabs.count > 1, tabs.indices.contains(i) else { NSSound.beep(); return }
-        if i == current { rememberSelection() }
+    private func rememberClosedTab(at i: Int) {
         let gone = tabs.remove(at: i)
         // 다시 열 수 있게 둔다 (방문 기록·정렬·보기는 그대로, 읽은 목록은 버린다)
         gone.listing = nil
         gone.loading = false
         gone.gen += 1
         closed.append((gone, i))
-        if closed.count > Self.closedKeep { closed.removeFirst() }
-        if current >= tabs.count || i < current { current = max(0, current - 1) }
+    }
+
+    private func finishClosingTabs() {
+        if closed.count > Self.closedKeep { closed.removeFirst(closed.count - Self.closedKeep) }
         refreshChrome()
         showBody()
         if tab.listing == nil && !tab.loading { loadCurrent() }
         delegate?.paneDidNavigate(self)
+    }
+
+    func closeTab(_ i: Int? = nil) {
+        let i = i ?? current
+        guard tabs.count > 1, tabs.indices.contains(i) else { NSSound.beep(); return }
+        if i == current { rememberSelection() }
+        rememberClosedTab(at: i)
+        if current >= tabs.count || i < current { current = max(0, current - 1) }
+        finishClosingTabs()
     }
 
     /// 다른 탭 모두 닫기·오른쪽 탭 닫기 (Windows close_tabs): 누른 탭은 남는다. 지금 탭이 닫히면 누른 탭이 지금 탭이 된다.
@@ -716,19 +720,9 @@ final class PaneViewController: NSViewController {
         let kept = tabs[keep], was = tab
         if targets.contains(current) { rememberSelection() }
         // 뒤에서부터 빼야 앞의 번호가 그대로다
-        for i in targets.reversed() {
-            let gone = tabs.remove(at: i)
-            gone.listing = nil
-            gone.loading = false
-            gone.gen += 1
-            closed.append((gone, i))
-        }
-        if closed.count > Self.closedKeep { closed.removeFirst(closed.count - Self.closedKeep) }
+        for i in targets.reversed() { rememberClosedTab(at: i) }
         current = tabs.firstIndex { $0 === was } ?? tabs.firstIndex { $0 === kept } ?? 0
-        refreshChrome()
-        showBody()
-        if tab.listing == nil && !tab.loading { loadCurrent() }
-        delegate?.paneDidNavigate(self)
+        finishClosingTabs()
     }
 
     /// 탭의 우클릭 메뉴 (Windows #164와 같은 줄). 누른 탭으로 바꾸지는 않는다 (브라우저와 같다). 쓸 수 없는 줄은 뺀다.

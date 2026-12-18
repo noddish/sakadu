@@ -2,10 +2,10 @@
 //! 기록해 두고 반대로 실행한다. 탐색기의 되돌리기 기록은 탐색기 프로세스 안에만 있어 쓸 수 없다.
 
 use crate::util;
+use sakadu::win::{FileId, OwnedHandle, entry_info, id_of, open_entry};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::*;
 use crate::shell::display_name as name_of;
 use windows::Win32::UI::Shell::*;
@@ -50,69 +50,48 @@ impl Done {
 /// tree는 내용(폴더면 안에 든 모든 항목의 이름·크기·시각)이라 새 자료가 들어오면 달라진다
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Stamp {
-    id: (u32, u64),
+    id: FileId,
     tree: u64,
 }
 
 /// 파일·폴더를 열지 않고(속성만) 볼륨·파일 번호와 크기·시각을 읽는다. 연결(정션 등)은 따라가지 않는다
 fn file_info(path: &str) -> Option<BY_HANDLE_FILE_INFORMATION> {
-    unsafe {
-        let h = CreateFileW(
-            &HSTRING::from(path),
-            FILE_READ_ATTRIBUTES.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )
-        .ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let r = GetFileInformationByHandle(h, &mut info);
-        let _ = CloseHandle(h);
-        r.ok()?;
-        Some(info)
-    }
-}
-
-fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> (u32, u64) {
-    (info.dwVolumeSerialNumber, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64)
+    entry_info(&open_entry(path, FILE_READ_ATTRIBUTES).ok()?).ok()
 }
 
 /// 속성(FILE_ATTRIBUTE_*)과 (볼륨 번호, 파일 번호). 연결(정션 등)은 따라가지 않고 연결 자신의 것을 읽는다
-pub fn attrs_and_id(path: &str) -> Option<(u32, (u32, u64))> {
+pub fn attrs_and_id(path: &str) -> Option<(u32, FileId)> {
     file_info(path).map(|i| (i.dwFileAttributes, id_of(&i)))
 }
 
 /// (볼륨 번호, 파일 번호). 같은 볼륨 안에서는 이름을 바꾸거나 다른 폴더로 옮겨도 그대로다
-pub fn file_id(path: &str) -> Option<(u32, u64)> {
+pub fn file_id(path: &str) -> Option<FileId> {
     file_info(path).map(|i| id_of(&i))
 }
 
 /// 파일 번호로 그 파일의 지금 경로를 찾는다 (NTFS·ReFS처럼 번호로 열 수 있는 볼륨만). hint는 그 볼륨에 있던 경로.
 /// 지워졌거나 번호로 열 수 없는 볼륨(공유 폴더 등)이면 None
-pub fn path_of_file_id(hint: &str, id: (u32, u64)) -> Option<String> {
+pub fn path_of_file_id(hint: &str, id: FileId) -> Option<String> {
     let root = &hint[..util::root_len(hint)];
     if root.is_empty() {
         return None;
     }
     unsafe {
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        let volume = CreateFileW(&HSTRING::from(root), FILE_READ_ATTRIBUTES.0, share, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None).ok()?;
+        let volume = OwnedHandle(CreateFileW(&HSTRING::from(root), FILE_READ_ATTRIBUTES.0, share, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None).ok()?);
         let desc = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id.1 as i64 } };
-        let h = OpenFileById(volume, &desc, FILE_READ_ATTRIBUTES.0, share, None, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-        let _ = CloseHandle(volume);
-        let h = h.ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        let same_volume = GetFileInformationByHandle(h, &mut info).is_ok() && id_of(&info) == id;
+        let h = OwnedHandle(OpenFileById(volume.0, &desc, FILE_READ_ATTRIBUTES.0, share, None, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).ok()?);
+        drop(volume);
+        if id_of(&entry_info(&h).ok()?) != id {
+            return None;
+        }
         let mut buf = vec![0u16; 1024];
-        let mut n = GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) as usize;
+        let mut n = GetFinalPathNameByHandleW(h.0, &mut buf, FILE_NAME_NORMALIZED) as usize;
         if n > buf.len() {
             buf = vec![0u16; n + 1];
-            n = GetFinalPathNameByHandleW(h, &mut buf, FILE_NAME_NORMALIZED) as usize;
+            n = GetFinalPathNameByHandleW(h.0, &mut buf, FILE_NAME_NORMALIZED) as usize;
         }
-        let _ = CloseHandle(h);
-        if !same_volume || n == 0 || n > buf.len() {
+        if n == 0 || n > buf.len() {
             return None;
         }
         let full = String::from_utf16_lossy(&buf[..n]);
@@ -149,12 +128,13 @@ fn tree_hash(root: &std::path::Path) -> Option<u64> {
     let mut h = DefaultHasher::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let mut items: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir).ok()?.collect::<std::io::Result<_>>().ok()?;
-        items.sort_by_key(|e| e.file_name());
-        for e in items {
-            let path = e.path();
+        // 목록에서는 이름만 남겨 정렬·경로 조립·해시에 함께 쓴다. 속성은 아래에서 새로 읽는다
+        let mut names: Vec<_> = std::fs::read_dir(&dir).ok()?.map(|entry| entry.map(|e| e.file_name())).collect::<std::io::Result<_>>().ok()?;
+        names.sort();
+        for name in names {
+            let path = dir.join(&name);
             let info = file_info(&path.to_string_lossy())?;
-            e.file_name().hash(&mut h);
+            name.hash(&mut h);
             ((info.nFileSizeHigh as u64) << 32 | info.nFileSizeLow as u64).hash(&mut h);
             (info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime).hash(&mut h);
             (info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime).hash(&mut h);
@@ -202,8 +182,8 @@ pub enum Undo {
     /// 새 폴더 (만든 직후 표식)
     Create(String, Stamp),
     /// 숨기기(hide)·숨김 풀기 (#191): 실제로 바꾼 항목만 (경로, 파일 번호). 되돌릴 때는 그 번호의 항목이 아직 바꾼 그대로인지
-    /// 바꾸면서 본다 (crate::hide::apply). 일부만 숨긴 것을 숨겼으면 원래 숨어 있던 것은 들어 있지 않아 그대로 남는다
-    Hidden { hide: bool, items: Vec<(String, crate::hide::FileId)> },
+    /// 바꾸면서 본다 (crate::hide::undo). 일부만 숨긴 것을 숨겼으면 원래 숨어 있던 것은 들어 있지 않아 그대로 남는다
+    Hidden { hide: bool, items: Vec<(String, FileId)> },
 }
 
 /// Ctrl+Z를 실행한 결과
@@ -218,24 +198,39 @@ pub struct Undone {
     pub retry: Option<Undo>,
 }
 
+impl Undone {
+    /// 되돌린 항목을 한 번만 모아 고정이 따라갈 경로와 다시 시도할 기록에 함께 쓴다.
+    /// 없어진 항목은 다시 시도하지 않지만, 되돌린 수와 옮긴 경로에도 넣지 않는다
+    pub fn finish(&mut self, todo: &Undo, handled: &[String], gone: &[String]) {
+        self.done = handled.len();
+        let mut paths: HashSet<_> = handled.iter().map(|p| p.to_lowercase()).collect();
+        self.moved = todo.moves_back(&paths);
+        paths.extend(gone.iter().map(|p| p.to_lowercase()));
+        self.retry = todo.left_after(&paths);
+    }
+}
+
 /// 옮기거나 이름을 바꾼 항목의 (원래 경로, 새 경로). 폴더 안 항목까지 하나씩 알려 오면 맨 위 항목만.
 /// 맨 위 고정(tops)이 따라가는 데 쓴다.
 /// 같은 이름 폴더에 합쳐진 폴더는 넣지 않는다 (그 안에 새로 들어간 항목만): 되돌리기는 그 항목들만 돌려놓으므로,
 /// 폴더의 고정을 통째로 옮기면 돌아오지 못하고 받은 폴더에 원래 있던 고정과 섞인다. 고정은 원래 폴더에 남아 되돌리면 그대로 살아난다
-pub fn moves(done: &[Done]) -> Vec<(String, String)> {
-    top_level(done)
-        .into_iter()
+/// 되돌리기용 표식을 얻지 못한 항목도 고정은 따라간다. 두 기록에 쓸 맨 위 항목을 한 번만 가린다
+pub fn history(done: &[Done], stamp: impl Fn(&str, bool) -> Option<Stamp>) -> (Vec<(String, String)>, Option<Undo>) {
+    let top = top_level(done);
+    let moved = top
+        .iter()
         .filter_map(|d| match d {
             Done::Renamed { from, to } | Done::Moved { from, to } => Some((from.clone(), to.clone())),
             _ => None,
         })
-        .collect()
+        .collect();
+    (moved, Undo::from_top(top, stamp))
 }
 
 impl Undo {
     /// 이 기록을 되돌리면 옮겨지는 항목의 (지금 경로, 되돌린 뒤의 경로). handled는 실제로 되돌린 항목(지금 경로)
-    pub fn moves_back(&self, handled: &[String]) -> Vec<(String, String)> {
-        let did = |now: &str| handled.iter().any(|h| util::eq_path(h, now));
+    fn moves_back(&self, handled: &HashSet<String>) -> Vec<(String, String)> {
+        let did = |now: &str| handled.contains(&now.to_lowercase());
         match self {
             Undo::Rename { now, name, .. } if did(now) => util::parent(now).map(|d| (now.clone(), util::join(&d, name))).into_iter().collect(),
             Undo::Move(moves) => moves.iter().filter(|(now, ..)| did(now)).map(|(now, was, _)| (now.clone(), was.clone())).collect(),
@@ -244,11 +239,11 @@ impl Undo {
     }
 
     /// 셸이 알려 준 결과로 되돌리기 기록을 만든다. 작업 직후 표식을 뜨지 못한 항목은 되돌릴 때 확인할 수 없으므로 빼 둔다
-    pub fn from_done(done: &[Done], stamp: impl Fn(&str, bool) -> Option<Stamp>) -> Option<Undo> {
+    fn from_top(top: Vec<&Done>, stamp: impl Fn(&str, bool) -> Option<Stamp>) -> Option<Undo> {
         let mut moves = Vec::new();
         let mut copies = Vec::new();
         let mut recycled = Vec::new();
-        for d in top_level(done) {
+        for d in top {
             match d {
                 Done::Renamed { from, to } => {
                     return stamp(to, false).map(|s| Undo::Rename { now: to.clone(), name: util::file_name(from).to_string(), stamp: s });
@@ -268,6 +263,11 @@ impl Undo {
         } else {
             None
         }
+    }
+
+    #[cfg(test)]
+    pub fn from_done(done: &[Done], stamp: impl Fn(&str, bool) -> Option<Stamp>) -> Option<Undo> {
+        history(done, stamp).1
     }
 
     pub fn describe(&self) -> String {
@@ -340,16 +340,14 @@ impl Undo {
                 (!keep.is_empty()).then_some(Undo::Copy(keep))
             }
             // 휴지통 복원은 아무것도 지우지 않는다. 원래 자리에 같은 이름이 있으면 셸이 물어본다
-            // 숨김은 되돌리면서 항목마다 본다 (같은 번호의 항목이고 숨김이 아직 바꾼 그대로인지: crate::hide::apply)
+            // 숨김은 되돌리면서 항목마다 본다 (같은 번호의 항목이고 숨김이 아직 바꾼 그대로인지: crate::hide::undo)
             Undo::Recycle(_) | Undo::Hidden { .. } => Some(self.clone()),
         };
         (todo, changed)
     }
 
     /// handled(처리된 항목 경로)에 없는 항목만 남긴 기록
-    pub fn left_after(&self, handled: &[String]) -> Option<Undo> {
-        // 소문자로 맞춘 경로의 모음: util::eq_path와 같은 비교다. 항목마다 모두와 견주면 5,000개 숨기기를 되돌린 뒤 2초가 걸렸다 (#191)
-        let handled: HashSet<String> = handled.iter().map(|h| h.to_lowercase()).collect();
+    fn left_after(&self, handled: &HashSet<String>) -> Option<Undo> {
         let done = |p: &str| handled.contains(&p.to_lowercase());
         let left = match self {
             Undo::Rename { now, .. } | Undo::Create(now, _) => (!done(now)).then(|| self.clone()),
@@ -508,6 +506,12 @@ mod tests {
         assert!(!made(HRESULT(0x8007_0005_u32 as i32)));
     }
 
+    fn finished(todo: &Undo, handled: &[String]) -> Undone {
+        let mut out = Undone::default();
+        out.finish(todo, handled, &[]);
+        out
+    }
+
     /// 맨 위 고정이 따라갈 경로: 이름 바꾸기·옮기기의 맨 위 항목. 복사·휴지통·합쳐진 폴더는 아니다.
     /// 되돌리기는 실제로 되돌린 항목만 반대 방향으로
     #[test]
@@ -523,15 +527,17 @@ mod tests {
             Done::Merged { from: None, to: "D:\\b\\복사 합침".into() },
             Done::Moved { from: "C:\\a\\합침\\새.txt".into(), to: "D:\\b\\합침\\새.txt".into() },
         ];
-        assert_eq!(moves(&done), [pair("C:\\a\\초안.txt", "C:\\a\\최종.txt"), pair("C:\\a\\폴더", "D:\\b\\폴더"), pair("C:\\a\\합침\\새.txt", "D:\\b\\합침\\새.txt")]);
+        let (moved, undo) = history(&done, |_, _| None);
+        assert!(undo.is_none(), "without a stamp only the pins follow");
+        assert_eq!(moved, [pair("C:\\a\\초안.txt", "C:\\a\\최종.txt"), pair("C:\\a\\폴더", "D:\\b\\폴더"), pair("C:\\a\\합침\\새.txt", "D:\\b\\합침\\새.txt")]);
 
         let s = Stamp::default();
         let rename = Undo::Rename { now: "C:\\a\\최종.txt".into(), name: "초안.txt".into(), stamp: s };
-        assert_eq!(rename.moves_back(&["c:\\A\\최종.txt".to_string()]), [pair("C:\\a\\최종.txt", "C:\\a\\초안.txt")]);
-        assert!(rename.moves_back(&[]).is_empty(), "nothing was undone");
+        assert_eq!(finished(&rename, &["c:\\A\\최종.txt".to_string()]).moved, [pair("C:\\a\\최종.txt", "C:\\a\\초안.txt")]);
+        assert!(finished(&rename, &[]).moved.is_empty(), "nothing was undone");
         let moved = Undo::Move(vec![("D:\\b\\x".into(), "C:\\a\\x".into(), s), ("D:\\b\\y".into(), "C:\\a\\y".into(), s)]);
-        assert_eq!(moved.moves_back(&["D:\\b\\y".to_string()]), [pair("D:\\b\\y", "C:\\a\\y")]);
-        assert!(Undo::Copy(vec![("D:\\b\\x".into(), s)]).moves_back(&["D:\\b\\x".to_string()]).is_empty());
+        assert_eq!(finished(&moved, &["D:\\b\\y".to_string()]).moved, [pair("D:\\b\\y", "C:\\a\\y")]);
+        assert!(finished(&Undo::Copy(vec![("D:\\b\\x".into(), s)]), &["D:\\b\\x".to_string()]).moved.is_empty());
     }
 
     /// 휴지통 없이 지운 것은 처리된 것으로 남지만 되돌리기 기록에는 들어가지 않는다
@@ -610,9 +616,9 @@ mod tests {
         assert_eq!(u.describe(), "숨기기 3개 되돌림");
         assert_eq!(u.dirs(), ["C:\\a", "C:\\a", "D:\\b"]);
         assert_eq!(u.verified(|_, _| None), (Some(u.clone()), Vec::new()), "checked item by item while undoing");
-        assert_eq!(u.left_after(&["c:\\A\\x.txt".into(), "D:\\b\\z".into()]), Some(Undo::Hidden { hide: true, items: vec![("C:\\a\\y.txt".into(), (1, 3))] }));
-        assert_eq!(u.left_after(&["C:\\a\\x.txt".into(), "C:\\a\\y.txt".into(), "D:\\b\\z".into()]), None);
-        assert!(u.moves_back(&["C:\\a\\x.txt".into()]).is_empty());
+        assert_eq!(finished(&u, &["c:\\A\\x.txt".into(), "D:\\b\\z".into()]).retry, Some(Undo::Hidden { hide: true, items: vec![("C:\\a\\y.txt".into(), (1, 3))] }));
+        assert_eq!(finished(&u, &["C:\\a\\x.txt".into(), "C:\\a\\y.txt".into(), "D:\\b\\z".into()]).retry, None);
+        assert!(finished(&u, &["C:\\a\\x.txt".into()]).moved.is_empty());
         let shown = Undo::Hidden { hide: false, items: vec![("C:\\a\\x.txt".into(), (1, 2))] };
         assert_eq!(shown.done_text().as_deref(), Some("1개의 숨김을 풀었어요"));
         assert_eq!(shown.describe(), "숨김 풀기 1개 되돌림");
@@ -622,8 +628,18 @@ mod tests {
     fn failed_items_stay_for_retry() {
         let s = Stamp::default();
         let u = Undo::Copy(vec![("D:\\a".into(), s), ("D:\\b".into(), s), ("D:\\c".into(), s)]);
-        assert_eq!(u.left_after(&["d:\\A".into(), "D:\\c".into()]), Some(Undo::Copy(vec![("D:\\b".into(), s)])));
-        assert_eq!(u.left_after(&["D:\\a".into(), "D:\\b".into(), "D:\\c".into()]), None);
+        assert_eq!(finished(&u, &["d:\\A".into(), "D:\\c".into()]).retry, Some(Undo::Copy(vec![("D:\\b".into(), s)])));
+        assert_eq!(finished(&u, &["D:\\a".into(), "D:\\b".into(), "D:\\c".into()]).retry, None);
+    }
+
+    #[test]
+    fn missing_items_do_not_count_as_restored_or_stay_for_retry() {
+        let mut out = Undone::default();
+        let recycle = Undo::Recycle(vec![("bin-a".into(), "a".into()), ("bin-b".into(), "b".into()), ("bin-c".into(), "c".into())]);
+        out.finish(&recycle, &["BIN-A".into()], &["bin-B".into()]);
+        assert_eq!(out.done, 1);
+        assert!(out.moved.is_empty());
+        assert_eq!(out.retry, Some(Undo::Recycle(vec![("bin-c".into(), "c".into())])));
     }
 
     #[test]

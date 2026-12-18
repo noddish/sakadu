@@ -233,20 +233,20 @@ pub struct Setting {
 impl Setting {
     const HEADER: &str = "sakadu-search 1";
 
-    fn path() -> Option<std::path::PathBuf> {
-        crate::util::config_dir().map(|d| d.join("search.txt"))
+    fn path() -> std::io::Result<std::path::PathBuf> {
+        crate::util::config_file("search.txt").ok_or_else(|| std::io::Error::other("HOME 없음"))
     }
 
     pub fn load() -> Setting {
-        Setting::path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Setting::default, |t| Setting::parse(&t))
+        Setting::path().map(|p| Setting::load_at(&p)).unwrap_or_default()
+    }
+
+    fn load_at(path: &std::path::Path) -> Setting {
+        std::fs::read_to_string(path).map(|t| Setting::parse(&t)).unwrap_or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(path, self.text())
+        self.save_at(&Setting::path()?)
     }
 
     /// 검색을 쓰기 시작했다고 적는다: 다음 실행부터 앱이 시작할 때 훑어 둔다 (색인은 저장하지 않는다). 이미 켜져 있으면 쓰지 않는다
@@ -262,8 +262,7 @@ impl Setting {
     /// 처음 검색을 썼을 때만 켠다 (맥 앱의 ⌘F): 설정 파일이 아직 없을 때만 on=1로 적는다.
     /// 파일이 있으면 건드리지 않는다: 사용자가 설정 창에서 끈 것(on=0)을 ⌘F가 다시 켜지 않는다
     pub fn remember_first_use() -> std::io::Result<()> {
-        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
-        Setting::remember_first_use_at(&path)
+        Setting::remember_first_use_at(&Setting::path()?)
     }
 
     fn remember_first_use_at(path: &std::path::Path) -> std::io::Result<()> {
@@ -275,8 +274,7 @@ impl Setting {
 
     /// 설정 창: 앱이 시작할 때 미리 훑을지를 적는다 (다른 값은 그대로 둔다)
     pub fn set_on(on: bool) -> std::io::Result<()> {
-        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
-        Setting::set_on_at(&path, on)
+        Setting::set_on_at(&Setting::path()?, on)
     }
 
     fn set_on_at(path: &std::path::Path, on: bool) -> std::io::Result<()> {
@@ -285,12 +283,11 @@ impl Setting {
 
     /// 설정 창: 지금 파일을 읽어 고치고 적는다 (고치지 않은 값은 그대로 둔다). 적은 설정을 돌려준다
     pub fn update(change: impl FnOnce(&mut Setting)) -> std::io::Result<Setting> {
-        let path = Setting::path().ok_or_else(|| std::io::Error::other("HOME 없음"))?;
-        Setting::update_at(&path, change)
+        Setting::update_at(&Setting::path()?, change)
     }
 
     fn update_at(path: &std::path::Path, change: impl FnOnce(&mut Setting)) -> std::io::Result<Setting> {
-        let mut s = std::fs::read_to_string(path).ok().map_or_else(Setting::default, |t| Setting::parse(&t));
+        let mut s = Setting::load_at(path);
         change(&mut s);
         s.save_at(path)?;
         Ok(s)
@@ -298,11 +295,11 @@ impl Setting {
 
     /// 더 찾을 폴더에 넣는다 (끝의 '/'는 뗀다). 절대 경로가 아니거나 이미 있으면 false
     pub fn add_folder(&mut self, folder: &str) -> bool {
-        let folder = match folder.trim_end_matches('/') {
-            "" if folder.starts_with('/') => "/",
-            f => f,
-        };
-        if !folder.starts_with('/') || folder.contains('\n') || self.folders.iter().any(|f| f == folder) {
+        if !folder.starts_with('/') || folder.contains('\n') {
+            return false;
+        }
+        let folder = trim_slash(folder);
+        if self.folders.iter().any(|f| f == folder) {
             return false;
         }
         self.folders.push(folder.to_string());
@@ -379,8 +376,8 @@ impl Finder {
             let terms = scope.as_deref().map(|d| query::scope_terms(d, '/'));
             for piece in query::unique_pieces(text) {
                 let piece = match &terms {
-                    Some(t) => format!("{piece} {t}"),
-                    None => piece.to_string(),
+                    Some(t) => Cow::Owned(format!("{piece} {t}")),
+                    None => Cow::Borrowed(piece),
                 };
                 let (hits, n) = tree.search(&Query::parse_posix(&piece), each);
                 total += n;
@@ -425,8 +422,8 @@ impl Finder {
 
     /// dir이 훑는 범위 안인가 (밖이면 '지금 폴더'로 찾아도 나오지 않는다: 홈의 라이브러리, 패키지 안, 다른 디스크)
     pub fn covers(&self, dir: &str) -> bool {
-        // 색인의 이름은 한글을 합친 꼴이다 (find의 범위와 같게 맞춘다)
-        !matches!(read(&self.shared.tree).locate(&hangul::compose(dir)), Place::Ignore)
+        // locate가 색인과 같은 꼴로 한글을 합친다
+        !matches!(read(&self.shared.tree).locate(dir), Place::Ignore)
     }
 }
 
@@ -729,26 +726,13 @@ impl Owner {
         let Some(slot) = current_slot(&tree, &job) else { return Vec::new() };
         let next = match listed {
             Listed::Items(items) => {
-                let fresh = tree.sync_dir(slot, &items);
-                let dirs = if job.deep { tree.child_dirs(slot) } else { fresh };
+                let dirs = tree.sync_dir_with_names(slot, &items, job.deep);
                 if tree.len() >= self.max_entries {
                     status.capped = true;
                     Vec::new()
                 } else {
-                    // 다음에 읽을 폴더의 실제 경로는 디스크의 이름으로 만든다
-                    let on_disk: HashMap<String, &str> = items
-                        .iter()
-                        .filter_map(|it| match hangul::compose(&it.name) {
-                            Cow::Owned(composed) => Some((composed, it.name.as_str())),
-                            Cow::Borrowed(_) => None,
-                        })
-                        .collect();
                     dirs.into_iter()
-                        .filter_map(|s| {
-                            let name = tree.name(s)?;
-                            let disk = on_disk.get(name).copied().unwrap_or(name);
-                            Some(Job { slot: s, path: crate::util::join(&job.path, disk), deep: job.deep })
-                        })
+                        .map(|(slot, name)| Job { slot, path: crate::util::join(&job.path, name), deep: job.deep })
                         .collect()
                 }
             }

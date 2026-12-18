@@ -319,19 +319,14 @@ impl App {
 
     pub(super) fn on_mouse_move(&mut self, x: f32, y: f32) {
         match self.drag {
-            Drag::SplitX => {
+            Drag::SplitX | Drag::SplitY | Drag::SplitXY => {
                 let a = self.area();
-                self.split.0 = ((x - a.l) / (a.w() - GAP)).clamp(0.15, 0.85);
-                self.after_resize_drag();
-            }
-            Drag::SplitY => {
-                let a = self.area();
-                self.split.1 = ((y - a.t) / (a.h() - GAP)).clamp(0.15, 0.85);
-                self.after_resize_drag();
-            }
-            Drag::SplitXY => {
-                let a = self.area();
-                self.split = (((x - a.l) / (a.w() - GAP)).clamp(0.15, 0.85), ((y - a.t) / (a.h() - GAP)).clamp(0.15, 0.85));
+                if matches!(self.drag, Drag::SplitX | Drag::SplitXY) {
+                    self.split.0 = ((x - a.l) / (a.w() - GAP)).clamp(0.15, 0.85);
+                }
+                if matches!(self.drag, Drag::SplitY | Drag::SplitXY) {
+                    self.split.1 = ((y - a.t) / (a.h() - GAP)).clamp(0.15, 0.85);
+                }
                 self.after_resize_drag();
             }
             Drag::Col { pane, col, prev, start_x, start } => {
@@ -1146,78 +1141,16 @@ impl App {
     }
 
     pub(super) fn move_cursor_key(&mut self, p: usize, vk: VIRTUAL_KEY, shift: bool, ctrl: bool) {
-        let page = self.page_rows(p);
-        let grid = self.grid(p).map(|(_, g)| g);
-        let cols = grid.as_ref().map(|g| g.cols as isize).unwrap_or(1);
+        let layout = self.grid(p);
         let tab = self.panes[p].tab_mut();
-        let n = tab.view.len();
-        if n == 0 {
-            return;
-        }
-        let cur = tab.cursor as isize;
-        let last = n as isize - 1;
-        // 분류 방법: 위·아래는 같은 열을 따라 묶음을 넘는다. 나머지 키는 보이는 순서대로
-        if let Some(g) = grid.as_ref().filter(|g| g.grouped()) {
-            let to = match vk {
-                VK_UP => g.up(tab.cursor) as isize,
-                VK_DOWN => g.down(tab.cursor) as isize,
-                VK_LEFT => cur - 1,
-                VK_RIGHT => cur + 1,
-                VK_PRIOR => cur - page,
-                VK_NEXT => cur + page,
-                VK_HOME => 0,
-                _ => last,
-            };
-            tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
-            Self::home_scroll(tab, vk);
-            self.ensure_visible(p);
-            return;
-        }
-        // 목록 보기: 위·아래는 한 칸, 왼쪽·오른쪽은 옆 열로 (오른쪽 끝 열이 짧으면 마지막 항목으로)
-        if let Some(g) = grid.as_ref().filter(|g| g.horiz) {
-            let rows = g.rows as isize;
-            let to = match vk {
-                VK_UP => cur - 1,
-                VK_DOWN => cur + 1,
-                VK_LEFT if cur < rows => cur,
-                VK_LEFT => cur - rows,
-                VK_RIGHT if cur + rows > last && cur / rows < last / rows => last,
-                VK_RIGHT if cur + rows > last => cur,
-                VK_RIGHT => cur + rows,
-                VK_PRIOR => cur - page,
-                VK_NEXT => cur + page,
-                VK_HOME => 0,
-                _ => last,
-            };
-            tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
-            Self::home_scroll(tab, vk);
-            self.ensure_visible(p);
-            return;
-        }
-        let to = match vk {
-            VK_UP if cur < cols => cur,
-            VK_UP => cur - cols,
-            // 마지막 줄이 덜 찼으면 아래 칸 대신 마지막 항목으로
-            VK_DOWN if cur + cols > last && cur / cols < last / cols => last,
-            VK_DOWN if cur + cols > last => cur,
-            VK_DOWN => cur + cols,
-            VK_LEFT => cur - 1,
-            VK_RIGHT => cur + 1,
-            VK_PRIOR => cur - page,
-            VK_NEXT => cur + page,
-            VK_HOME => 0,
-            _ => last,
-        };
-        tab.move_cursor(to.clamp(0, last) as usize, shift, ctrl);
-        Self::home_scroll(tab, vk);
-        self.ensure_visible(p);
-    }
-
-    /// Home은 목록의 처음으로: 첫 항목이 따라오는 고정 묶음에 있어 이미 보여도 목록을 맨 위로 올린다 (#122)
-    fn home_scroll(tab: &mut sakadu::pane::Tab, vk: VIRTUAL_KEY) {
+        let Some(last) = tab.view.len().checked_sub(1) else { return };
+        let to = cursor_target(layout.as_ref(), tab.cursor, last, vk);
+        tab.move_cursor(to, shift, ctrl);
+        // Home은 따라오는 고정 묶음이 이미 보여도 맨 위로 올린다 (#122)
         if vk == VK_HOME {
             tab.scroll = 0.0;
         }
+        self.ensure_visible_in(p, layout);
     }
 
     pub(super) fn escape(&mut self, p: usize) {
@@ -1446,6 +1379,61 @@ impl App {
             (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename) => self.commit_rename(),
             (ID_ADDR, EditMode::Address(_)) => self.cancel_edit(),
             _ => {}
+        }
+    }
+}
+
+/// 같은 배치로 방향키·한 화면 이동량·스크롤을 계산한다. 목록 보기는 줄과 열의 역할이 바뀐다
+fn cursor_target(layout: Option<&(R, Sectioned)>, cur: usize, last: usize, vk: VIRTUAL_KEY) -> usize {
+    let grid = layout.map(|(_, g)| g);
+    if let Some(g) = grid.filter(|g| g.grouped()) {
+        // 위·아래는 같은 열을 따라 묶음을 넘는다
+        match vk {
+            VK_UP => return g.up(cur),
+            VK_DOWN => return g.down(cur),
+            _ => {}
+        }
+    }
+    let horiz = grid.is_some_and(|g| g.horiz);
+    let stride = grid.map_or(1, |g| if horiz { g.rows } else { g.cols });
+    let page = || layout.map_or(10, |(list, g)| {
+        // 따라오는 고정 묶음이 가리는 높이는 빼고 잰다
+        let cells = if horiz { list.w() / g.cell_w } else { (list.h() - g.band_h(*list)) / g.cell_h };
+        (cells.floor() as usize).max(1) * stride
+    });
+    match (vk, horiz) {
+        (VK_LEFT, true) | (VK_UP, false) => cur.checked_sub(stride).unwrap_or(cur),
+        // 다음 줄이 덜 찼으면 마지막 항목으로, 이미 마지막 줄이면 그대로
+        (VK_RIGHT, true) | (VK_DOWN, false) => if cur / stride == last / stride { cur } else { (cur + stride).min(last) },
+        (VK_LEFT | VK_UP, _) => cur.saturating_sub(1),
+        (VK_RIGHT | VK_DOWN, _) => (cur + 1).min(last),
+        (VK_PRIOR, _) => cur.saturating_sub(page()),
+        (VK_NEXT, _) => (cur + page()).min(last),
+        (VK_HOME, _) => 0,
+        _ => last,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_handles_short_last_rows_and_columns() {
+        let r = R::new(0.0, 0.0, 600.0, 360.0);
+        for (view, back, next) in [(ViewMode::Medium, VK_UP, VK_DOWN), (ViewMode::List, VK_LEFT, VK_RIGHT)] {
+            let g = Grid::of(r, view);
+            let stride = if g.horiz { g.rows } else { g.cols };
+            let last = 2 * stride;
+            let layout = (r, Sectioned::new(g, &[]));
+            let go = |i, key| cursor_target(Some(&layout), i, last, key);
+            assert_eq!(go(1, back), 1);
+            assert_eq!(go(1, next), 1 + stride);
+            assert_eq!(go(1 + stride, next), last);
+            assert_eq!(go(last, next), last);
+            assert_eq!(go(last, back), stride);
+            assert_eq!(go(1, VK_PRIOR), 0);
+            assert_eq!(go(last - 1, VK_NEXT), last);
         }
     }
 }

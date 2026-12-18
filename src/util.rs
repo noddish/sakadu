@@ -96,8 +96,10 @@ pub fn parent(path: &str) -> Option<String> {
         return None;
     }
     let idx = path.rfind(sep_of(path))?;
-    let root = if r == 2 { format!("{}\\", &path[..2]) } else { path[..r].to_string() };
-    if idx < r { Some(root) } else { Some(path[..idx].to_string()) }
+    if idx >= r {
+        return Some(path[..idx].to_string());
+    }
+    Some(if r == 2 { format!("{}\\", &path[..2]) } else { path[..r].to_string() })
 }
 
 /// 마지막 구성 요소. 루트면 루트 표시("C:", "\\server\share")
@@ -123,7 +125,11 @@ pub fn segments(path: &str) -> Vec<(String, String)> {
 }
 
 pub fn eq_path(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    // 양쪽이 ASCII라면 위 비교로 충분하다. 한쪽에만 비ASCII 문자가 있어도 소문자는 같을 수 있다 (K → k)
+    (!a.is_ascii() || !b.is_ascii()) && a.to_lowercase() == b.to_lowercase()
 }
 
 /// path가 dir 자신이거나 그 안이면 dir 다음 부분: 같으면 "", 안이면 구분자(sep)로 시작하는 나머지. 아니면 None.
@@ -222,13 +228,44 @@ pub fn set_config_dir(dir: Option<std::path::PathBuf>) {
 /// 설정 파일을 처음 고쳐 쓰기 전에 그때의 모습을 한 번만 남긴다 ("이름.tag.확장자"). 이미 남겼거나 원본이 없으면 그대로 둔다.
 /// 남아 있거나 남길 것이 없으면 true
 pub fn keep_first(path: &std::path::Path, tag: &str) -> bool {
-    if !path.exists() {
-        return true;
+    keep_copy(path, tag, false).is_ok()
+}
+
+/// 처음 모습은 한 번만 남기고, 깨진 파일은 같은 초에 바뀌었어도 내용이 다르면 따로 남긴다
+fn keep_copy(path: &std::path::Path, tag: &str, check_contents: bool) -> std::io::Result<()> {
+    use std::fs;
+    if !path.try_exists()? {
+        return Ok(());
     }
-    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return false };
+    let stem = path.file_stem().ok_or_else(|| std::io::Error::other("설정 파일 이름 없음"))?.to_string_lossy();
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let kept = path.with_file_name(format!("{stem}.{tag}{ext}"));
-    kept.exists() || std::fs::copy(path, kept).is_ok()
+    let mut kept = path.with_file_name(format!("{stem}.{tag}{ext}"));
+    let mut n = 1;
+    while kept.try_exists()? {
+        if !fs::symlink_metadata(&kept)?.is_file() {
+            return Err(std::io::Error::other("사본 자리에 다른 항목이 있어요"));
+        }
+        if !check_contents || fs::read(&kept)? == fs::read(path)? {
+            return Ok(());
+        }
+        kept = path.with_file_name(format!("{stem}.{tag}-{n}{ext}"));
+        n += 1;
+    }
+    // 복사 중 공간이 모자라도 다음 저장에서 덜 쓴 파일을 완성된 사본으로 보지 않는다
+    let mut src = fs::File::open(path)?;
+    let tmp = kept.with_added_extension(format!("tmp-{}", std::process::id()));
+    let mut out = fs::File::create_new(&tmp)?;
+    let result = (|| {
+        std::io::copy(&mut src, &mut out)?;
+        out.set_permissions(src.metadata()?.permissions())?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&tmp, kept)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 /// 설정 파일을 읽는다. 없으면 None. 있는데 글로 읽히지 않으면(다른 인코딩으로 저장됐거나 깨진 파일) 옆에 그대로 남겨 두고 None:
@@ -247,7 +284,7 @@ pub fn read_config(path: &std::path::Path) -> Option<String> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(_) => {
-                unread_configs().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+                mark_unread(path);
                 return None;
             }
         }
@@ -255,7 +292,7 @@ pub fn read_config(path: &std::path::Path) -> Option<String> {
     match String::from_utf8(bytes) {
         Ok(text) => Some(text),
         Err(_) => {
-            keep_aside(path);
+            keep_or_retry(path);
             None
         }
     }
@@ -270,14 +307,19 @@ fn unread_configs() -> &'static std::sync::Mutex<std::collections::HashSet<std::
 /// 읽지 못한 설정 파일의 사본을 같은 폴더에 남긴다 ("이름.broken-고친 시각.확장자"). 같은 파일은 한 번만 남긴다
 /// 사본이 있거나(이번에 남겼거나 전에 남김) 남길 원본이 없으면 true
 pub fn keep_aside(path: &std::path::Path) -> bool {
-    if !path.exists() {
-        return true;
-    }
-    let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return false };
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let aside = path.with_file_name(format!("{stem}.broken-{stamp}{ext}"));
-    aside.exists() || std::fs::copy(path, aside).is_ok()
+    keep_copy(path, &format!("broken-{stamp}"), true).is_ok()
+}
+
+fn mark_unread(path: &std::path::Path) {
+    unread_configs().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+}
+
+/// 잘못된 형식도 읽기 오류와 마찬가지로, 사본을 만들지 못하면 다음 저장 전에 다시 시도한다
+fn keep_or_retry(path: &std::path::Path) {
+    if !keep_aside(path) {
+        mark_unread(path);
+    }
 }
 
 /// 설정 폴더 안의 파일 경로 ("session.txt" → %APPDATA%\Sakadu\session.txt)
@@ -292,7 +334,7 @@ pub fn load_config<T>(name: &str, parse: impl FnOnce(&str) -> Option<T>) -> Opti
     let text = read_config(&path)?;
     let v = parse(&text);
     if v.is_none() {
-        keep_aside(&path);
+        keep_or_retry(&path);
     }
     v
 }
@@ -407,6 +449,49 @@ mod tests {
         let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).find(|e| e.file_name().to_string_lossy().contains(".broken-")).unwrap();
         assert!(aside.file_name().to_string_lossy().ends_with(".txt"));
         assert_eq!(std::fs::read(aside.path()).unwrap(), wide);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_partial_copy_cannot_stand_in_for_the_original() {
+        let dir = std::env::temp_dir().join(format!("sakadu-config-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.txt");
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let copy = dir.join(format!("session.broken-{stamp}.txt"));
+        std::fs::write(&copy, [0xff]).unwrap();
+        assert!(keep_aside(&file));
+        assert!(keep_aside(&file));
+        assert_eq!(std::fs::read(&copy).unwrap(), [0xff]);
+        assert_eq!(std::fs::read(dir.join(format!("session.broken-{stamp}-1.txt"))).unwrap(), [0xff, 0xfe]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_backup_blocks_writes_until_the_original_is_preserved() {
+        let dir = std::env::temp_dir().join(format!("sakadu-config-retry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.txt");
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        // 사본 자리를 폴더로 막아 둔다. 쓰기 권한과 상관없이 실패를 재현한다
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let copy = dir.join(format!("session.broken-{stamp}.txt"));
+        std::fs::create_dir(&copy).unwrap();
+        assert_eq!(read_config(&file), None);
+        assert!(write_config(&file, "new").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0xfe]);
+        std::fs::rename(&copy, dir.join("blocker")).unwrap();
+        let pending = copy.with_added_extension(format!("tmp-{}", std::process::id()));
+        std::fs::write(&pending, [0xff]).unwrap();
+        assert!(write_config(&file, "new").is_err());
+        assert_eq!(std::fs::read(&pending).unwrap(), [0xff]);
+        std::fs::rename(&pending, dir.join("partial")).unwrap();
+        write_config(&file, "new").unwrap();
+        assert!(!pending.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), [0xff, 0xfe]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -581,6 +666,8 @@ mod tests {
     /// 폴더 아래: 같은 경로는 "", 안은 구분자로 시작하는 나머지. 이름 중간("a"와 "ab")과 글자 가운데는 맞추지 않는다
     #[test]
     fn rest_under_rules() {
+        assert!(eq_path("K.txt", "k.txt"));
+        assert!(!eq_path("ab.txt", "abc.txt"));
         assert_eq!(rest_under("C:\\Tmp\\a", "c:\\tmp", '\\'), Some("\\a"));
         assert_eq!(rest_under("C:\\tmp", "C:\\tmp\\", '\\'), Some(""));
         assert_eq!(rest_under("C:\\tmp\\ab", "C:\\tmp\\a", '\\'), None);
