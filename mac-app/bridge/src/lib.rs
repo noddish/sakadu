@@ -4478,7 +4478,10 @@ mod tests {
             assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
             assert!(text.contains("side=none\n") && !sakadu_workspaces_panel_open(w), "접은 사이드바도 남는다");
             assert!(sakadu_workspaces_set_panel_open(w, true) && sakadu_workspaces_panel_open(w));
+            assert!(sakadu_workspaces_save(w, &mut error));
             sakadu_workspaces_free(w);
+            let text = std::fs::read_to_string(dir.join("session.txt")).unwrap();
+            assert!(text.contains("places=\n") && text.contains("newtab2=::start\n") && text.contains("treefollow=1\n"));
             // 늘 보일 곳 (Windows가 적은 세션의 places=): 적힌 차례 그대로 줄마다 하나
             std::fs::write(dir.join("session.txt"), text.replace("places=\n", "places=downloads,documents,/Volumes/백업\n")).unwrap();
             let w = sakadu_workspaces_load();
