@@ -128,7 +128,7 @@ nonisolated final class Listing: @unchecked Sendable {
     private(set) var opened: Set<String> = []
     private(set) var treeError: String?
 
-    func loadBranches(_ paths: Set<String>, showHidden: Bool, sort: SortOrder) {
+    func loadBranches(_ paths: Set<String>, showHidden: Bool, sort: SortOrder, watch: FolderWatch?) {
         guard archive == nil, !paths.isEmpty else { return }
         var pending = [self]
         while let parent = pending.popLast() {
@@ -138,6 +138,7 @@ nonisolated final class Listing: @unchecked Sendable {
                 return paths.contains(item.path) && item.isFolder ? item : nil
             }
             for item in folders where !opened.contains(item.path) {
+                watch?.wait(item.path)
                 switch Listing.load(path: item.path, showHidden: showHidden, sort: sort) {
                 case .success(let children):
                     guard children.archive == nil, sakadu_listing_expand(raw, item.path, children.raw, sort.code, sort.desc) else { continue }
