@@ -23,6 +23,7 @@ pub mod pane;
 pub mod psd;
 pub mod query;
 pub mod session;
+pub mod side_tree;
 pub mod spaces;
 pub mod tops;
 pub mod typo;

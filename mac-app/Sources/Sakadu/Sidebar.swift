@@ -1,24 +1,31 @@
 import AppKit
+import SakaduBridge
 
-/// 사이드바 (A안, Finder 구조): 맨 위에 작업 공간 메뉴, 그 아래 구역 셋.
-/// - 고정한 곳: 지금 작업 공간에만 보이는 폴더·파일
-/// - 즐겨찾기: 어느 공간에서나 보이는 것
-/// - 위치: 붙어 있는 디스크
+/// 사이드바 (Windows와 같은 짜임): 맨 위에 작업 공간 메뉴, 그 아래 두 묶음을 이름 없이 가는 선 하나로 나눈다.
+/// - Pinned: 지금 작업 공간에만 보이는 폴더·파일 (없으면 안내 두 줄)
+/// - Global: 이 Mac(펼치면 디스크), 늘 보일 곳(세션의 places), 즐겨찾기와 그 그룹
+/// 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙는다 (ui::side_common_top)
 final class SidebarViewController: NSViewController {
     /// 줄의 그림: 폴더·파일·디스크는 시스템 아이콘(Windows와 같다: 폴더 줄은 모두 같은 폴더 아이콘), 그룹 머리는 사카두 꺾쇠
     enum Art: Equatable {
         case icon(String)
         case folder
         case file(String)
+        /// 이 Mac (시스템의 컴퓨터 아이콘. Windows의 내 PC처럼)
+        case computer
 
         var image: NSImage? {
             switch self {
-            case .icon(let name): Icons.image(name, size: 12)
+            case .icon(let name): Icons.image(name, size: 12, color: Pal.faint)
             case .folder: Icons.folder
             case .file(let path): Icons.file(path)
+            case .computer: NSImage(named: NSImage.computerName).map { Icons.sized($0, 16) }
             }
         }
     }
+
+    /// 펼칠 수 있는 줄의 접기 표시: 없음, 접힘(›), 펼침(⌄)
+    enum Twist: Equatable { case none, closed, open }
 
     struct Row {
         var title: String
@@ -35,6 +42,20 @@ final class SidebarViewController: NSViewController {
         var collapsed = false
         /// 그룹 안의 줄이면 그 그룹 번호 (들여 쓴다)
         var inGroup: Int?
+        /// 트리의 깊이 (이 Mac 아래 디스크는 1): 한 단마다 들여 쓴다
+        var depth = 0
+        /// 접기 표시: 뿌리 줄(이 Mac·늘 보일 곳)은 줄 오른쪽 끝, 트리 줄은 아이콘 앞에 그린다
+        var twist = Twist.none
+        /// 폴더 트리의 줄이면 그 자리 (펼치고 접을 때 쓴다)
+        var tree: TreeSpot?
+        /// 트리의 안내 줄 ('읽는 중…', '열 수 없어요'): 여린 작은 글이고 고르지 않는다
+        var isNote = false
+    }
+
+    /// 폴더 트리 줄의 자리: 매달린 뿌리(nil은 이 Mac, 아니면 늘 보일 곳의 경로)와 뿌리 줄 자신인지
+    struct TreeSpot: Equatable {
+        var root: String?
+        var isRoot: Bool
     }
 
     /// 즐겨찾기 고치기 (창이 저장하고 다시 채운다)
@@ -66,8 +87,26 @@ final class SidebarViewController: NSViewController {
         }
     }
 
-    /// 즐겨찾기·위치를 고정한 곳보다 위에 둔다 (사이드바 설정. 다음 reload부터 따른다)
+    /// Global(이 Mac·즐겨찾기)을 Pinned보다 위에 둔다 (사이드바 설정. 다음 reload부터 따른다)
     var commonFirst = false
+    /// 늘 보일 곳 (세션의 places, Windows와 같은 값. 다음 reload부터 따른다)
+    var placeKeys: [String] = []
+    /// 폴더 트리 (공용 규칙 sakadu::side_tree. Windows와 같다): 이 Mac › 디스크 › 폴더, 늘 보일 곳 › 폴더.
+    /// 펼침과 읽은 하위 폴더는 앱이 켜 있는 동안만 둔다 (저장하지 않는다: 꺼진 NAS를 시작할 때 읽지 않게)
+    private nonisolated(unsafe) let tree: OpaquePointer = sakadu_tree_new()!
+    /// 숨김 항목 보기: 트리가 숨긴 폴더를 보일지 (지금 보는 폴더로 가는 길은 늘 보인다)
+    var showHidden = false { didSet { if showHidden != oldValue { treeChanged() } } }
+    /// 지금 폴더까지 펼친 뒤 그 줄이 생기면 보이게 스크롤한다 (손으로 펼치고 접으면 그만둔다)
+    private var treeReveal: (root: String?, path: String)?
+    /// 이름을 고치는 동안 트리가 바뀌었다: 끝난 뒤에 다시 채운다 (줄이 밀려 입력 칸이 엉뚱한 줄에 남지 않게)
+    private var treeDirty = false
+    /// 이 Mac 줄을 펼쳤는가 (Windows처럼 처음에는 접혀 있다)
+    var computerOpen: Bool { sakadu_tree_root_twisty(tree, nil, showHidden, nil) == 2 }
+    /// 이 Mac 줄이 여는 곳 (Windows의 내 PC: 디스크 목록)
+    static let computerPath = "/Volumes"
+    /// 끌어 온 파일을 이 공간에 고정할 수 있는가 / 고정하기 (Pinned 묶음에 놓을 때)
+    var canPin: (([String]) -> Bool)?
+    var addPins: (([String]) -> Bool)?
     /// 우클릭 › 열기: 지금 탭에서
     var onOpen: ((String) -> Void)?
     /// 줄을 누르거나 Return으로 열었다 (flip: ⌘를 누르고 있다 → 새 탭·지금 탭을 설정과 반대로).
@@ -101,22 +140,60 @@ final class SidebarViewController: NSViewController {
     var dropOperation: (([String], Bool, String) -> NSDragOperation)?
     var performDrop: (([String], Bool, String) -> Bool)?
     var onWorkspace: ((Int) -> Void)?
-    /// 지금 칸의 폴더: 그 줄에 옅은 바탕
-    var currentPath = "" { didSet { if currentPath != oldValue { outline.needsDisplay = true; outline.reloadData(); expandAll() } } }
+    /// 지금 칸의 폴더: 그 줄이 떠 있는 카드가 된다
+    var currentPath = "" {
+        didSet {
+            guard currentPath != oldValue else { return }
+            outline.needsDisplay = true
+            followTree()
+        }
+    }
 
     private let switcher = WorkspaceSwitch()
+    /// 패널 (머리·목록·찾기 결과): 사이드바 안에 있다가, 접어 둔 동안 잠시 띄우면 칸 위의 카드로 옮겨 간다 (`movePanel`)
+    let panelBox = NSView()
+    /// 머리 오른쪽의 접기 단추 (Windows의 SidePin: 회전판은 이름 줄 오른쪽 끝)
+    let collapseButton = IconButton(icon: "sidebar-left", tip: "접기", key: "⌃⌘S", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rCtrl)
+    /// 접기 단추를 눌렀다
+    var onCollapse: (() -> Void)?
+    /// 패널이 사이드바 안에 있을 때의 자리 (레일 폭만큼 들인다)
+    private var boxInSidebar: [NSLayoutConstraint] = []
+    private var boxLead: NSLayoutConstraint?
+    private var headerTop: NSLayoutConstraint?
+    private var collapseY: NSLayoutConstraint?
+    /// 회전판 (Workspace 보기가 회전판일 때 머리 자리)
+    let carousel = WorkspaceCarousel()
+    /// 머리 자리의 높이·레일 자리 (보기와 레일 변에 따라 바뀐다)
+    private var headerHeight: NSLayoutConstraint?
+    /// 유리판 안 왼쪽 줄에 둔 레일 (레일 보기이고 변이 왼쪽일 때만)
+    private weak var rail: NSView?
+    /// 목록 보기에서 머리 단추를 눌렀다: 바꾸기 판 (메인 창이 만든다)
+    var switchMenu: (() -> NSMenu?)?
+    /// 머리의 공간을 우클릭: 지금 공간의 메뉴
+    var currentSpaceMenu: (() -> NSMenu?)?
+
+    /// Workspace 보기: 레일은 머리에 이름만, 목록은 단추(누르면 바꾸기 판), 회전판은 공간 타일
+    var spaceView: SpaceView = .rail {
+        didSet {
+            guard spaceView != oldValue, isViewLoaded else { return }
+            applyHeader()
+        }
+    }
     private let outline = SidebarOutline()
     private let listScroll = NSScrollView()
     private var searchPanel: NSView?
     private var sections: [Section] = []
     private var rowItems: [ObjectIdentifier: (Section, Int)] = [:]
-    private var boxes: [RowBox] = []
+    /// 구역마다의 줄 상자 (맥 목록이 줄마다 묻는다: 트리 줄이 수천 개여도 바로 찾게 구역별 배열로 둔다)
+    private var boxes: [ObjectIdentifier: [RowBox]] = [:]
 
     override func loadView() {
         let v = NSView()
         switcher.translatesAutoresizingMaskIntoConstraints = false
         switcher.target = self
         switcher.action = #selector(showWorkspaceMenu)
+        switcher.onMenu = { [weak self] in self?.currentSpaceMenu?() }
+        carousel.translatesAutoresizingMaskIntoConstraints = false
 
         let scroll = listScroll
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -146,8 +223,10 @@ final class SidebarViewController: NSViewController {
         outline.action = #selector(clicked)
         outline.onActivate = { [weak self] in self?.openSelected() }
         outline.onRowKey = { [weak self] key in self?.rowKey(key) ?? false }
+        outline.onTreeKey = { [weak self] right in self?.treeKey(right: right) ?? false }
         outline.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         outline.onMiddle = { [weak self] in self?.openRowInTab($0) }
+        outline.rowLook = { [weak self] in self?.rowLook($0) ?? (false, false) }
         outline.registerForDraggedTypes([.fileURL, Self.favoriteDragType])
         // 즐겨찾기 줄은 사이드바 안에서만 끌어 옮긴다 (밖으로는 끌려 나가지 않는다)
         outline.setDraggingSourceOperationMask(.move, forLocal: true)
@@ -155,22 +234,142 @@ final class SidebarViewController: NSViewController {
         outline.focusRingType = .none
         outline.setAccessibilityLabel("사이드바")
 
-        v.addSubview(switcher)
-        v.addSubview(scroll)
+        let box = panelBox
+        box.translatesAutoresizingMaskIntoConstraints = false
+        collapseButton.target = self
+        collapseButton.action = #selector(collapseClicked)
+        box.addSubview(switcher)
+        box.addSubview(carousel)
+        box.addSubview(scroll)
+        box.addSubview(collapseButton)
+        v.addSubview(box)
+        let height = switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl)
+        let lead = switcher.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: Tok.spS)
+        let listLead = scroll.leadingAnchor.constraint(equalTo: box.leadingAnchor)
+        // 작업 공간 머리가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
+        // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다). 떠 있는 카드에서는 카드 위 끝에서 (`movePanel`)
+        let top = switcher.topAnchor.constraint(equalTo: box.topAnchor, constant: Self.headerTopInSidebar)
+        let pinY = collapseButton.centerYAnchor.constraint(equalTo: switcher.topAnchor, constant: Tok.ctrl / 2)
         NSLayoutConstraint.activate([
-            // 작업 공간 메뉴가 신호등 바로 아래 (창 위에서 48 = 작업 막대 52 - 4). 맥의 안전 영역은 쓰지 않는다:
-            // 단추 없는 시스템 도구 막대는 66을 내준다 (작업 막대는 52다. Windows와 같다)
-            switcher.topAnchor.constraint(equalTo: v.topAnchor, constant: Tok.bar + Tok.spXS - Tok.spS),
-            switcher.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: Tok.spS),
-            switcher.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -Tok.spS),
-            switcher.heightAnchor.constraint(equalToConstant: Tok.ctrl),
+            top,
+            lead,
+            // 오른쪽 끝은 접기 단추 자리 (단추 + 양옆 틈)
+            switcher.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -(Tok.spS + Tok.mini + Tok.spXS)),
+            height,
+            collapseButton.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -Tok.spS),
+            pinY,
+            // 회전판은 머리 자리 전체 (패널 너비. 자리 계산이 양옆 여백과 접기 단추 자리를 둔다)
+            carousel.topAnchor.constraint(equalTo: switcher.topAnchor),
+            carousel.leadingAnchor.constraint(equalTo: switcher.leadingAnchor, constant: -Tok.spS),
+            carousel.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            carousel.bottomAnchor.constraint(equalTo: switcher.bottomAnchor),
             scroll.topAnchor.constraint(equalTo: switcher.bottomAnchor),  // 시안 .ws-switch: 아래 여백 없음
-            scroll.leadingAnchor.constraint(equalTo: v.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: v.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: v.bottomAnchor),
+            listLead,
+            scroll.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: box.bottomAnchor),
         ])
+        headerHeight = height
+        headerTop = top
+        collapseY = pinY
         view = v
+        movePanel(into: nil)
+        applyHeader()
     }
+
+    /// 사이드바 안에서 머리의 위 끝 (창 위에서 48)
+    static let headerTopInSidebar = Tok.bar + Tok.spXS - Tok.spS
+
+    /// 패널을 옮긴다: nil이면 사이드바 안(레일 폭만큼 들여), 아니면 그 뷰(떠 있는 카드)를 가득 채운다
+    func movePanel(into host: NSView?) {
+        let box = panelBox
+        guard box.superview !== (host ?? view) || boxInSidebar.isEmpty else { return }
+        endWorkspaceRename(commit: true)
+        NSLayoutConstraint.deactivate(boxInSidebar)
+        box.removeFromSuperview()
+        let to = host ?? view
+        to.addSubview(box)
+        let lead = box.leadingAnchor.constraint(equalTo: to.leadingAnchor, constant: host == nil ? railInset : 0)
+        boxInSidebar = [
+            box.topAnchor.constraint(equalTo: to.topAnchor),
+            lead,
+            box.trailingAnchor.constraint(equalTo: to.trailingAnchor),
+            box.bottomAnchor.constraint(equalTo: to.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(boxInSidebar)
+        boxLead = host == nil ? lead : nil
+        headerTop?.constant = host == nil ? Self.headerTopInSidebar : Tok.spXS
+        to.layoutSubtreeIfNeeded()
+    }
+
+    /// 패널이 지금 떠 있는 카드에 있는가
+    var panelFloats: Bool { panelBox.superview != nil && panelBox.superview !== view }
+
+    /// 사이드바를 접었으면 사이드바 안의 패널을 뗀다 (레일만 남는다). 숨기기만 하면 패널의 자리 규칙이 남아 사이드바가 레일 폭까지 줄지 않는다
+    func showPanel(_ on: Bool) {
+        if on {
+            if panelBox.superview == nil { movePanel(into: nil) }
+        } else if panelBox.superview === view {
+            endWorkspaceRename(commit: true)
+            NSLayoutConstraint.deactivate(boxInSidebar)
+            boxInSidebar = []
+            boxLead = nil
+            panelBox.removeFromSuperview()
+        }
+    }
+
+    /// 패널이 보이는 곳에 있는가 (사이드바 안이나 떠 있는 카드)
+    var panelInWindow: Bool { panelBox.superview != nil }
+
+    /// 접기 단추의 그림: 패널이 왼쪽이면 왼쪽 막대, 오른쪽이면 오른쪽 막대 (Windows G_COLLAPSE·G_COLLAPSE_RIGHT)
+    func setCollapseSide(right: Bool) {
+        if let art = Icons.image(right ? "sidebar-right" : "sidebar-left", label: collapseButton.tipName) { collapseButton.setArt(art) }
+    }
+
+    @objc private func collapseClicked() { onCollapse?() }
+
+    /// 보기에 맞춰 머리를 바꾼다: 레일은 이름만(누르는 것이 아니다), 목록은 단추, 회전판은 타일 (높이 CAROUSEL_H)
+    private func applyHeader() {
+        endWorkspaceRename(commit: true)
+        let wheel = spaceView == .carousel
+        switcher.plain = spaceView == .rail
+        switcher.isHidden = wheel
+        carousel.isHidden = !wheel
+        headerHeight?.constant = wheel ? Tok.carouselH : Tok.ctrl
+        // 접기 단추: 머리 줄의 가운데, 회전판은 이름 줄의 가운데 (이름 줄의 높이는 너비와 상관없다)
+        collapseY?.constant = wheel ? Geom.carousel(area: CGRect(x: 0, y: 0, width: 240, height: Tok.carouselH), n: 1, current: 0, shift: 0, nameW: 40,
+                                                    reserve: WorkspaceCarousel.reserve).nameButton.midY : Tok.ctrl / 2
+        view.needsLayout = true
+    }
+
+    /// 레일을 유리판 안 왼쪽 줄에 둔다 (nil이면 치운다): 작업 막대 아래부터 바닥까지 BAR_W, 머리와 목록은 그 오른쪽
+    func placeRail(_ r: NSView?) {
+        guard isViewLoaded, r !== rail || r?.superview !== view else { return }
+        if let old = rail, old.superview === view { old.removeFromSuperview() }
+        rail = r
+        boxLead?.constant = r == nil ? 0 : Tok.barW
+        guard let r else { return }
+        r.removeFromSuperview()
+        r.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(r)
+        NSLayoutConstraint.activate([
+            r.topAnchor.constraint(equalTo: view.topAnchor, constant: Tok.bar),
+            r.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            r.widthAnchor.constraint(equalToConstant: Tok.barW),
+            r.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    /// 사이드바 안 왼쪽에 레일이 있으면 그 폭 (사이드바 전체 너비 = 패널 너비 + 이 폭)
+    /// 확인용: 보이는 줄의 칸 뷰가 모두 목록 너비를 채우는지 (안쪽 들여쓰기 뺌)
+    var debugCellsFill: Bool {
+        view.layoutSubtreeIfNeeded()
+        return (0..<outline.numberOfRows).allSatisfy { r in
+            guard let v = outline.view(atColumn: 0, row: r, makeIfNecessary: false) else { return true }
+            return abs(v.frame.maxX - outline.bounds.width) < 2
+        }
+    }
+
+    var railInset: CGFloat { rail?.superview === view ? Tok.barW : 0 }
 
     // ── 찾기 결과 ──
 
@@ -178,12 +377,12 @@ final class SidebarViewController: NSViewController {
     func setSearchPanel(_ p: NSView) {
         p.translatesAutoresizingMaskIntoConstraints = false
         p.isHidden = true
-        view.addSubview(p)
+        panelBox.addSubview(p)
         NSLayoutConstraint.activate([
             p.topAnchor.constraint(equalTo: listScroll.topAnchor),
-            p.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            p.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            p.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            p.leadingAnchor.constraint(equalTo: listScroll.leadingAnchor),
+            p.trailingAnchor.constraint(equalTo: panelBox.trailingAnchor),
+            p.bottomAnchor.constraint(equalTo: panelBox.bottomAnchor),
         ])
         searchPanel = p
     }
@@ -199,7 +398,7 @@ final class SidebarViewController: NSViewController {
     /// 고른 줄에서 누른 키: ⌘⌫는 그 줄을 치우고(고정 풀기, 즐겨찾기에서 빼기, 그룹 지우기), F2는 이름을 고친다.
     /// 우클릭 메뉴의 같은 줄을 부른다 (규칙이 한 곳에 있게). 그 줄에 그런 메뉴가 없으면 false
     func rowKey(_ key: SidebarOutline.RowKey) -> Bool {
-        let titles = key == .remove ? ["고정 풀기", "즐겨찾기에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
+        let titles = key == .remove ? ["고정 풀기", "Global에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
         guard outline.selectedRow >= 0, let item = contextMenu(row: outline.selectedRow)?.items.first(where: { titles.contains($0.title) }),
               let action = item.action else { return false }
         return NSApp.sendAction(action, to: item.target, from: item)
@@ -214,21 +413,16 @@ final class SidebarViewController: NSViewController {
 
     /// 시험용: 그 경로 줄의 우클릭 메뉴 항목 이름들
     func debugMenuTitles(path: String) -> [String] {
-        for r in 0..<outline.numberOfRows {
-            if let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].path == path {
-                return contextMenu(row: r)?.items.map(\.title) ?? []
-            }
-        }
-        return []
+        debugRow(path: path).flatMap { contextMenu(row: $0)?.items.map(\.title) } ?? []
     }
 
     /// 시험용: 디스크 줄의 남은 자리 글
     var debugDiskDetails: [String] { sections.flatMap { $0.rows.compactMap(\.detail) } }
 
-    /// 시험용: 구역 이름과 줄 이름들
     /// 확인용: 작업 공간 단추가 그리는 기본 아이콘의 이름
     var debugSwitcherBuiltin: String? { switcher.builtin }
-    var debugTitles: [String] { sections.flatMap { [$0.title] + $0.rows.map(\.title) } }
+    /// 구역은 이름을 그리지 않는다: 구역 자리는 "#" + 구역 키 ("#pinned", "#places", "#favs")
+    var debugTitles: [String] { sections.flatMap { ["#" + $0.key] + $0.rows.map(\.title) } }
 
     /// 시험용: 줄마다 (윗줄 끝과 이 줄 시작 사이 틈, 구역 머리인가)
     var debugRowGaps: [(gap: CGFloat, header: Bool)] {
@@ -242,6 +436,13 @@ final class SidebarViewController: NSViewController {
     var debugSwitcherTop: CGFloat {
         guard let h = view.window?.contentView?.frame.height else { return -1 }
         return h - switcher.convert(switcher.bounds, to: nil).maxY
+    }
+    /// 확인용: 머리 단추의 자리 (창 좌표)
+    var debugHeaderFrame: NSRect { switcher.convert(switcher.bounds, to: nil) }
+    /// 확인용: 머리 자리의 높이와 왼쪽 끝 (사이드바 안), 머리가 이름만인지
+    var debugHeader: (height: CGFloat, left: CGFloat, plain: Bool, wheel: Bool) {
+        view.layoutSubtreeIfNeeded()
+        return (switcher.frame.height, switcher.convert(switcher.bounds, to: view).minX, switcher.plain, !carousel.isHidden)
     }
 
     // ── 채우기 ──
@@ -257,11 +458,17 @@ final class SidebarViewController: NSViewController {
         switcher.color = Pal.workspace(ws?.color ?? "")
         switcher.icon = ws?.icon
         switcher.builtin = ws?.builtin
+        carousel.spaces = list
+        carousel.current = current
     }
+
+    private var lastPins: [SideItem] = []
+    private var lastFavorites: [SideItem]?
 
     /// favorites가 nil이면(즐겨찾기 파일이 아직 없으면) 맥의 기본 폴더들을 보인다
     func reload(pins: [SideItem], favorites: [SideItem]?) {
-        // 고정한 곳이 없으면 구역을 보이지 않는다: 고정하기(⌃⌘T)가 아직 없어서, 없는 단축키를 약속하는 안내 글을 두지 않는다
+        lastPins = pins
+        lastFavorites = favorites
         // 이름을 따로 붙이지 않은 줄(저장된 이름이 경로 끝 그대로)은 탭·경로 막대와 같은 맥의 표시 이름으로 보인다 ("Library" → "라이브러리")
         func title(_ item: SideItem) -> String { item.name == (item.path as NSString).lastPathComponent ? Fmt.displayName(item.path) : item.name }
         let pinRows = pins.map { Row(title: title($0), path: $0.path, art: Self.art(for: $0.path, isDir: $0.isDir)) }
@@ -283,13 +490,231 @@ final class SidebarViewController: NSViewController {
             }
             return rows
         } ?? Self.defaultFavorites()
-        // 고정한 곳(이 작업 공간의 것)과 즐겨찾기·위치(모든 공간의 것) 가운데 어느 쪽을 위에 둘지는 설정이 정한다
-        let pinned = pinRows.isEmpty ? [] : [Section(key: "pinned", title: "고정한 곳", rows: pinRows)]
-        let common = [Section(key: "favs", title: "즐겨찾기", rows: favs), Section(key: "places", title: "위치", rows: Self.places())]
-        sections = commonFirst ? common + pinned : pinned + common
-        boxes = sections.flatMap { s in s.rows.indices.map { RowBox(section: s, index: $0) } }
+        // 고정한 것이 없으면 안내 두 줄 (Windows와 같은 말. 고정하는 길은 끌어 놓기와 우클릭 메뉴)
+        let pinned = Section(key: "pinned", title: "Pinned", rows: pinRows.isEmpty ? [Self.pinHint] : pinRows)
+        // Global: 이 Mac(과 펼치면 그 디스크), 늘 보일 곳, 즐겨찾기. Pinned와 어느 쪽을 위에 둘지는 설정이 정한다
+        let common = [Section(key: "places", title: "Global", rows: places()), Section(key: "favs", title: "", rows: favs)]
+        sections = commonFirst ? common + [pinned] : [pinned] + common
+        rebuild()
+    }
+
+    /// 고정한 것이 없을 때의 안내 (Windows와 같은 말)
+    static let pinHint = Row(title: "이 Workspace에 고정한 폴더가 없어요", path: "", art: .folder, isPlaceholder: true, detail: "끌어 놓거나 우클릭으로 고정해요")
+
+    /// 구역들을 바꾼 뒤 목록을 다시 그린다
+    private func rebuild() {
+        boxes = Dictionary(uniqueKeysWithValues: sections.map { s in (ObjectIdentifier(s), s.rows.indices.map { RowBox(section: s, index: $0) }) })
         outline.reloadData()
         expandAll()
+        lowerExtra = -1
+        placeLowerBlock()
+    }
+
+    // ── 아래 묶음 바닥 붙이기 ──
+
+    /// 아래 묶음의 첫 구역 (그 머리가 구분선이다): Global이 위면 Pinned, 아니면 이 Mac의 구역
+    private var lowerFirst: Section? { sections.first { $0.key == (commonFirst ? "pinned" : "places") } }
+    /// 구분선 위에 더 띄우는 높이 (아래 묶음을 목록 아래 끝에 붙이려고)
+    private var lowerExtra: CGFloat = 0
+
+    private func rowsHeight(_ s: Section) -> CGFloat { s.rows.reduce(0) { $0 + ($1.isPlaceholder ? Tok.sideHintH : Tok.sideRow) } }
+
+    /// 위 묶음이 짧으면 아래 묶음(구분선부터)을 목록 아래 끝에 붙이고, 길면 바로 아래에 잇는다 (Windows side_slots와 같은 계산)
+    private func placeLowerBlock() {
+        guard let lower = lowerFirst, let split = sections.firstIndex(where: { $0 === lower }) else { return }
+        let upper = sections[..<split].reduce(CGFloat(0)) { $0 + Self.headerH + rowsHeight($1) }
+        let below = sections[split...].reduce(Tok.sideDividerH + 4) { $0 + rowsHeight($1) } + CGFloat(sections.count - split - 1) * Self.headerH
+        let inset = listScroll.contentInsets
+        let listH = max(0, listScroll.contentView.bounds.height - inset.top - inset.bottom)
+        let extra = max(0, CGFloat(sakadu_side_common_top(Float(upper), Float(below), Float(listH), 0)) - upper).rounded()
+        guard extra != lowerExtra else { return }
+        lowerExtra = extra
+        let r = outline.row(forItem: lower)
+        guard r >= 0 else { return }
+        outline.noteHeightOfRows(withIndexesChanged: [r])
+        (outline.view(atColumn: 0, row: r, makeIfNecessary: false) as? SectionHeaderView)?.lineY = extra + Tok.spS
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        placeLowerBlock()
+    }
+
+    /// 구분선이 아닌 구역 머리의 높이 (보이지 않는다. 개요 보기의 줄은 0일 수 없다)
+    static let headerH: CGFloat = 1
+
+    /// 확인용: 그 경로 줄에 마우스를 올린 것처럼 하고, 그 줄이 올린 줄이 되었는지 (nil이면 내린다)
+    func debugHover(path: String?) -> Bool {
+        let r = path.flatMap { debugRow(path: $0) } ?? -1
+        outline.debugHover(r)
+        return r >= 0 && outline.hoverRow == r
+    }
+    /// 확인용: 그 경로 줄이 지금 위치(떠 있는 카드)로 그려지는지
+    func debugIsCurrent(path: String) -> Bool { debugRow(path: path).map { rowLook($0).current } ?? false }
+    /// 확인용: 구분선 줄의 높이 (구분선 줄이 없으면 -1)
+    var debugDividerHeight: CGFloat {
+        guard let lower = lowerFirst else { return -1 }
+        let r = outline.row(forItem: lower)
+        return r < 0 ? -1 : outline.rect(ofRow: r).height
+    }
+    /// 확인용: 마지막으로 받은 것으로 다시 채운다 (늘 보일 곳을 바꾼 뒤)
+    func debugRefill() { reload(pins: lastPins, favorites: lastFavorites) }
+
+    /// 확인용: 구분선 위에 더 띄운 높이, 아래 묶음 마지막 줄의 아래 끝과 목록 아래 끝 사이
+    var debugLowerExtra: CGFloat { lowerExtra }
+    var debugBottomGap: CGFloat {
+        let n = outline.numberOfRows
+        guard n > 0 else { return -1 }
+        let inset = listScroll.contentInsets
+        return listScroll.contentView.bounds.height - inset.top - inset.bottom - outline.rect(ofRow: n - 1).maxY
+    }
+
+    // ── 이 Mac ──
+
+    /// 이 Mac 줄을 펼치거나 접는다 (디스크 줄을 보이거나 숨긴다)
+    func setComputerOpen(_ open: Bool) {
+        guard open != computerOpen else { return }
+        treeReveal = nil
+        _ = sakadu_tree_set_open(tree, nil, nil, open)
+        treeChanged()
+    }
+
+    deinit { sakadu_tree_free(tree) }
+
+    // ── 폴더 트리 ──
+
+    /// 트리가 지금 보는 폴더로 칠 곳 (압축 파일 안은 디스크의 폴더가 아니라 뺀다)
+    private var treeKeep: String? { currentPath.isEmpty || Archive.of(currentPath) != nil ? nil : currentPath }
+
+    private static func twist(_ code: UInt8) -> Twist { code == 2 ? .open : code == 1 ? .closed : .none }
+
+    /// 트리 줄을 공용 규칙으로 모은다 (Windows rebuild_tree와 같은 차례): 이 Mac 아래(-1), 그다음 늘 보일 곳마다 (그 차례)
+    private func treeRows(disks: [Row], places: [String], keep: String?) -> [(root: Int, row: Row)] {
+        let n = withCStrings(disks.map(\.title)) { names in
+            withCStrings(disks.map(\.path)) { paths in
+                withCStrings(places) { sakadu_tree_rebuild(tree, names, paths, disks.count, $0, places.count, showHidden, keep) }
+            }
+        }
+        guard n > 0, let base = sakadu_tree_rows(tree) else { return [] }
+        return (0..<n).map { i in
+            let t = base[i]
+            let root = Int(t.root)
+            let spot = TreeSpot(root: root < 0 ? nil : places[root], isRoot: false)
+            // 안내 줄: 말은 공용 코드의 것 (이름 자리에 온다)
+            if t.note != 0 { return (root, Row(title: String(cString: t.name), path: "", art: .folder, depth: Int(t.depth), tree: spot, isNote: true)) }
+            let path = String(cString: t.path)
+            // 이 Mac 아래 디스크는 디스크 줄 그대로 (트리 줄이라 용량 막대는 없다. 남은 자리는 이름표에. Windows와 같다), 폴더는 맥의 표시 이름으로
+            var row = t.icon >= 0 && Int(t.icon) < disks.count ? disks[Int(t.icon)] : Row(title: treeName(path), path: path, art: .folder)
+            row.usage = nil
+            row.depth = Int(t.depth)
+            row.twist = Self.twist(t.twisty)
+            row.tree = spot
+            return (root, row)
+        }
+    }
+
+    /// 트리 폴더 줄의 이름: 맥의 표시 이름 ("Library" → "라이브러리"). 디스크에 묻는 것이라 앱이 켜 있는 동안 기억한다
+    /// (폴더가 수천 개인 곳을 펼쳐도 트리가 바뀔 때마다 다시 묻지 않게. 이름을 바꾸면 경로가 달라져 새로 묻는다)
+    private func treeName(_ path: String) -> String {
+        if let name = treeNames[path] { return name }
+        let name = Fmt.displayName(path)
+        treeNames[path] = name
+        return name
+    }
+    private var treeNames: [String: String] = [:]
+
+    /// 트리 줄을 펼치거나 접는다 (손으로: 따라가던 스크롤은 그만둔다). 새로 읽어야 하면 뒷줄에서 읽는다
+    private func toggleRow(_ row: Row) {
+        guard let spot = row.tree, row.twist != .none else { return }
+        treeReveal = nil
+        // 뿌리 줄은 그 뿌리 자신 (이 Mac은 읽을 것이 없다)
+        let path = spot.isRoot ? spot.root : row.path
+        if sakadu_tree_set_open(tree, spot.root, path, row.twist != .open), let path { readTree(path) }
+        treeChanged()
+    }
+
+    /// 하위 폴더를 뒷줄에서 읽고 트리에 넣는다 (읽는 중으로는 이미 적혀 있다).
+    /// Swift 작업 줄(수가 정해져 있다) 대신 GCD 줄에서 읽는다: 꺼진 NAS·자동 마운트에서는 한참 멈출 수 있어서
+    private func readTree(_ path: String) {
+        treeReads += 1
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let kids = TreeKids(raw: sakadu_tree_read(path))
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // 창이 없어졌으면 읽은 것만 푼다
+                    guard let self else { sakadu_tree_finish(nil, path, kids.raw); return }
+                    sakadu_tree_finish(self.tree, path, kids.raw)
+                    self.treeReads -= 1
+                    self.treeChanged()
+                }
+            }
+        }
+    }
+
+    /// 뒷줄에서 읽는 중인 수 (확인용으로 기다릴 때 쓴다)
+    private(set) var treeReads = 0
+
+    /// 칸이 폴더를 읽었다: 트리가 그 폴더의 하위 폴더를 읽어 두었으면 고친다 (Windows의 observe)
+    func observeTree(_ listing: Listing) {
+        if listing.observe(tree) { treeChanged() }
+    }
+
+    /// 지금 칸의 폴더가 바뀌었다: 트리를 거기까지 펼친다 (Windows의 '지금 폴더 따라가기'. 끄는 설정은 아직 없다: 늘 따라간다).
+    /// 늘 보일 곳 가운데 그 폴더를 담은 가장 깊은 것 아래에서, 없으면 이 Mac › 디스크 아래에서. 접은 것을 다시 접지는 않는다
+    private func followTree() {
+        guard let dir = treeKeep else { return treeChanged() }
+        let places = placeRows().map(\.path)
+        let disks = Self.disks().map(\.path)
+        var root: Int32 = -1
+        let list = withCStrings(places) { p in withCStrings(disks) { d in sakadu_tree_follow(tree, p, places.count, d, disks.count, dir, &root) } }
+        if let list {
+            let items = sakadu_rows_items(list)
+            for i in 0..<sakadu_rows_count(list) { readTree(String(cString: items![i].path)) }
+            sakadu_rows_free(list)
+            treeReveal = (root < 0 ? nil : places[Int(root)], dir)
+        }
+        treeChanged()
+    }
+
+    /// 트리가 바뀐 뒤: 이 Mac 구역을 다시 채우고, 따라간 폴더의 줄이 생겼으면 보이게 한다
+    private func treeChanged() {
+        if rowField != nil { treeDirty = true; return }
+        reloadPlaces()
+        guard let want = treeReveal,
+              let r = (0..<outline.numberOfRows).first(where: { r in
+                  guard let box = outline.item(atRow: r) as? RowBox else { return false }
+                  let row = box.section.rows[box.index]
+                  return !row.isNote && row.tree?.root == want.root && row.path == want.path
+              }) else { return }
+        outline.scrollRowToVisible(r)
+        treeReveal = nil
+    }
+
+    /// 키보드 → ←: 트리 줄을 펼치고 접는다 (Windows tree_key_right·left). →는 펼친 줄이면 첫 하위 줄로, ←는 접힌 줄이면 부모 줄로
+    func treeKey(right: Bool) -> Bool {
+        let r = outline.selectedRow
+        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return false }
+        let rows = box.section.rows
+        let row = rows[box.index]
+        guard let spot = row.tree else { return false }
+        if right {
+            switch row.twist {
+            case .closed: toggleRow(row)
+            case .open:
+                if box.index + 1 < rows.count, rows[box.index + 1].depth > row.depth, !rows[box.index + 1].isNote { selectRow(r + 1) }
+            case .none: break
+            }
+            return true
+        }
+        if row.twist == .open { toggleRow(row); return true }
+        guard row.depth > 0, let p = rows[..<box.index].lastIndex(where: { $0.tree?.root == spot.root && $0.depth == row.depth - 1 && !$0.isNote }) else { return false }
+        selectRow(r - (box.index - p))
+        return true
+    }
+
+    private func selectRow(_ r: Int) {
+        outline.selectRowIndexes([r], byExtendingSelection: false)
+        outline.scrollRowToVisible(r)
     }
 
     private func expandAll() {
@@ -304,7 +729,43 @@ final class SidebarViewController: NSViewController {
         return list.filter { FileManager.default.fileExists(atPath: $0) }.map { Row(title: Fmt.displayName($0), path: $0, art: art(for: $0, isDir: true)) }
     }
 
-    static func places() -> [Row] {
+    /// 이 Mac의 구역: 이 Mac 줄과 늘 보일 곳, 저마다 펼친 트리 줄을 그 아래에 (Windows와 같은 차례)
+    private func places() -> [Row] {
+        let disks = Self.disks()
+        let places = placeRows(disks: disks)
+        let keep = treeKeep
+        let grown = treeRows(disks: disks, places: places.map(\.path), keep: keep)
+        var rows = [Row(title: "이 Mac", path: Self.computerPath, art: .computer, twist: Self.twist(sakadu_tree_root_twisty(tree, nil, showHidden, keep)), tree: TreeSpot(root: nil, isRoot: true))]
+        rows += grown.filter { $0.root < 0 }.map(\.row)
+        for (i, place) in places.enumerated() {
+            var place = place
+            place.twist = Self.twist(sakadu_tree_root_twisty(tree, place.path, showHidden, keep))
+            place.tree = TreeSpot(root: place.path, isRoot: true)
+            rows.append(place)
+            rows += grown.filter { $0.root == i }.map(\.row)
+        }
+        return rows
+    }
+
+    /// 늘 보일 곳의 줄 (세션의 places: 이름이면 그 사용자 폴더, 경로면 디스크)
+    private func placeRows(disks: [Row]? = nil) -> [Row] {
+        var rows: [Row] = []
+        let home = NSHomeDirectory()
+        // Windows의 이름(알려진 폴더)을 맥의 같은 폴더로 (videos는 맥의 Movies)
+        let known = ["desktop": "Desktop", "downloads": "Downloads", "documents": "Documents", "pictures": "Pictures", "music": "Music", "videos": "Movies"]
+        for key in placeKeys {
+            if let leaf = known[key.lowercased()] {
+                let path = home + "/" + leaf
+                if FileManager.default.fileExists(atPath: path) { rows.append(Row(title: Fmt.displayName(path), path: path, art: .folder)) }
+            } else if let d = (disks ?? Self.disks()).first(where: { $0.path == key }) {
+                rows.append(d)
+            }
+        }
+        return rows
+    }
+
+    /// 붙어 있는 디스크들 (이름, 쓴 만큼, 남은 자리 글, 꺼낼 수 있는지)
+    static func disks() -> [Row] {
         let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsEjectableKey, .volumeIsInternalKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         return urls.compactMap { u in
@@ -329,8 +790,24 @@ final class SidebarViewController: NSViewController {
     // ── 동작 ──
 
     @objc private func clicked() {
-        openRow(outline.clickedRow, flip: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
+        let r = outline.clickedRow
+        // 뿌리 줄 오른쪽 끝의 접기 표시를 누르면 펼치고 접기만 한다 (Windows와 같다)
+        if r >= 0, let event = NSApp.currentEvent, let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].twist != .none {
+            let at = outline.convert(event.locationInWindow, from: nil)
+            if SidebarRowView.twistRect(for: box.section.rows[box.index], width: outline.bounds.width, in: outline.rect(ofRow: r)).insetBy(dx: -Tok.spXS, dy: 0).contains(at) {
+                toggleRow(box.section.rows[box.index])
+                outline.deselectAll(nil)
+                return
+            }
+        }
+        openRow(r, flip: NSApp.currentEvent?.modifierFlags.contains(.command) == true)
         outline.deselectAll(nil)  // 마우스로 누른 줄에 키보드 선택 표시를 남기지 않는다
+    }
+
+    /// 확인용: 그 경로 줄의 접기 표시를 누른 것처럼
+    func debugClickTwist(path: String) {
+        guard let r = debugRow(path: path), let box = outline.item(atRow: r) as? RowBox else { return }
+        toggleRow(box.section.rows[box.index])
     }
 
     // ── 우클릭 메뉴 ──
@@ -366,10 +843,14 @@ final class SidebarViewController: NSViewController {
         guard !row.isPlaceholder, !row.path.isEmpty else { return nil }
         _ = add("열기", #selector(menuOpen(_:)))
         _ = add("새 탭에서 열기", #selector(menuOpenInTab(_:)))
+        if row.twist != .none {
+            // 같은 폴더가 이 Mac 아래와 늘 보일 곳 아래에 둘 다 있을 수 있어 누른 줄 자체를 싣는다
+            add(row.twist == .open ? "접기" : "펼치기", #selector(menuToggle(_:))).representedObject = box
+        }
         if box.section.key == "pinned" {
             menu.addItem(.separator())
             _ = add("이름 바꾸기…", #selector(menuRenamePin(_:)))
-            _ = add("즐겨찾기로 옮기기", #selector(menuPinToFavorites(_:)))
+            _ = add("Global에 두기", #selector(menuPinToFavorites(_:)))
             _ = add("고정 풀기", #selector(menuUnpin(_:)))
         }
         if box.section.key == "favs" {
@@ -386,7 +867,7 @@ final class SidebarViewController: NSViewController {
                 parent.submenu = sub
                 menu.addItem(parent)
             }
-            _ = add("즐겨찾기에서 빼기", #selector(menuRemoveFavorite(_:)))
+            _ = add("Global에서 빼기", #selector(menuRemoveFavorite(_:)))
         }
         if row.ejectable {
             menu.addItem(.separator())
@@ -396,6 +877,11 @@ final class SidebarViewController: NSViewController {
     }
 
     @objc private func menuNewGroup(_ sender: NSMenuItem) { onFavoriteEdit?(.newGroup) }
+
+    @objc private func menuToggle(_ sender: NSMenuItem) {
+        guard let box = sender.representedObject as? RowBox, box.index < box.section.rows.count else { return }
+        toggleRow(box.section.rows[box.index])
+    }
 
     /// 이름 바꾸기…: 그룹 머리 줄이면 tag가 그 그룹 번호, 즐겨찾기 줄이면 -1이고 경로가 들어 있다
     @objc private func menuRenameRow(_ sender: NSMenuItem) {
@@ -474,7 +960,7 @@ final class SidebarViewController: NSViewController {
         let row = box.section.rows[box.index]
         outline.scrollRowToVisible(r)
         let f = renameField(row.title, font: TypeStyle.body.font)
-        f.setAccessibilityLabel(box.section.key == "pinned" ? "고정한 곳 이름" : row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
+        f.setAccessibilityLabel(box.section.key == "pinned" ? "Pinned 이름" : row.groupHead == nil ? "Global 이름" : "그룹 이름")
         let line = outline.rect(ofRow: r)
         let x = SidebarRowView.labelX(row)
         f.frame = NSRect(x: x - 2, y: line.midY - 11, width: max(40, line.width - x - Tok.spM + 2), height: 22)
@@ -497,6 +983,10 @@ final class SidebarViewController: NSViewController {
         f.removeFromSuperview()
         if hadFocus { view.window?.makeFirstResponder(outline) }
         if commit { done?(text) }
+        if treeDirty {
+            treeDirty = false
+            treeChanged()
+        }
     }
 
     var isRenamingRow: Bool { rowField != nil }
@@ -512,7 +1002,7 @@ final class SidebarViewController: NSViewController {
         for r in 0..<outline.numberOfRows {
             let item = outline.item(atRow: r)
             if let title {
-                if let box = item as? RowBox, box.section.rows[box.index].title == title { return contextMenu(row: r) }
+                if let t = debugFind({ $0.title == title }) { return contextMenu(row: t) }
             } else if favoritesSection(item) != nil {
                 return contextMenu(row: r)
             }
@@ -538,11 +1028,11 @@ final class SidebarViewController: NSViewController {
     }
     /// 확인용: 그 이름의 줄을 누른 것처럼 (그룹 머리 줄이면 접고 펼친다)
     func debugClick(title: String, command: Bool = false) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }) { openRow(r, flip: command) }
+        if let r = debugFind({ $0.title == title }) { openRow(r, flip: command) }
     }
     /// 확인용: 그 경로의 줄을 누른 것처럼 (command: ⌘를 누른 채)
     func debugClick(path: String, command: Bool = false) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }) { openRow(r, flip: command) }
+        if let r = debugRow(path: path) { openRow(r, flip: command) }
     }
 
     @objc private func menuOpen(_ sender: NSMenuItem) {
@@ -572,13 +1062,20 @@ final class SidebarViewController: NSViewController {
         }
     }
 
-    /// 위치 구역만 다시 읽는다 (디스크를 꺼낸 뒤)
+    /// 이 Mac의 구역만 다시 읽는다 (펼치거나 접을 때, 디스크를 꺼낸 뒤)
     private func reloadPlaces() {
         guard let i = sections.firstIndex(where: { $0.key == "places" }) else { return }
-        sections[i] = Section(key: "places", title: "위치", rows: Self.places())
-        boxes = sections.flatMap { s in s.rows.indices.map { RowBox(section: s, index: $0) } }
-        outline.reloadData()
-        expandAll()
+        // 키보드로 고른 줄은 다시 채운 뒤에도 같은 줄에 (트리 줄이 늘고 줄어 번호가 밀려도)
+        let kept = (outline.item(atRow: outline.selectedRow) as? RowBox).map { ($0.section.key, $0.section.rows[$0.index]) }
+        sections[i] = Section(key: "places", title: "Global", rows: places())
+        rebuild()
+        if let (key, was) = kept, let r = (0..<outline.numberOfRows).first(where: { r in
+            guard let box = outline.item(atRow: r) as? RowBox, box.section.key == key else { return false }
+            let row = box.section.rows[box.index]
+            return row.path == was.path && row.tree == was.tree && row.groupHead == was.groupHead && row.title == was.title
+        }) {
+            outline.selectRowIndexes([r], byExtendingSelection: false)
+        }
     }
 
     // ── 끌어 놓기: 폴더 줄 위에 놓으면 그 폴더로 ──
@@ -703,9 +1200,9 @@ final class SidebarViewController: NSViewController {
     }
     /// 확인용: 그 이름의 줄을 끌 수 있는지 (끌 때 맥이 묻는 규칙 그대로), 끌 때 적는 글을 다시 읽으면 같은지
     func debugCanDrag(title: String) -> Bool {
-        guard let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].title }) == title }),
-              let item = outline.item(atRow: r), let board = outlineView(outline, pasteboardWriterForItem: item) as? NSPasteboardItem else { return false }
-        return FavoriteDrag(text: board.string(forType: Self.favoriteDragType)) == favoriteDrag(of: item)
+        guard let r = debugFind({ $0.title == title }), let item = outline.item(atRow: r), let drag = favoriteDrag(of: item),
+              let board = outlineView(outline, pasteboardWriterForItem: item) as? NSPasteboardItem else { return false }
+        return FavoriteDrag(text: board.string(forType: Self.favoriteDragType)) == drag
     }
 
     func outlineView(_ outlineView: NSOutlineView, validateDrop info: NSDraggingInfo, proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
@@ -716,6 +1213,12 @@ final class SidebarViewController: NSViewController {
             guard let target = favoriteTarget(drag, item: item, index: index), let favs = sections.first(where: { $0.key == key }) else { return [] }
             if case .gap(let gap) = target { outlineView.setDropItem(favs, dropChildIndex: gap) }
             return .move
+        }
+        // Pinned 묶음(줄 사이, 안내 줄)에 놓으면 이 공간에 고정한다 (Windows와 같다. 폴더 줄 위는 그 폴더로 옮기기·복사)
+        if let pinned = pinnedArea(item, index: index) {
+            guard canPin?(FileDrag.paths(info)) == true else { return [] }
+            outlineView.setDropItem(pinned, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .link
         }
         if let favs = favoritesSection(item) {
             guard canAddFavorites?(FileDrag.paths(info)) == true else { return [] }
@@ -734,9 +1237,24 @@ final class SidebarViewController: NSViewController {
             dropFavorite(drag, on: target)
             return true
         }
+        if pinnedArea(item, index: index) != nil { return addPins?(FileDrag.paths(info)) ?? false }
         if favoritesSection(item) != nil { return addFavorites?(FileDrag.paths(info)) ?? false }
         guard index == NSOutlineViewDropOnItemIndex, let dest = dropFolder(item) else { return false }
         return performDrop?(FileDrag.paths(info), FileDrag.copyOnly(info), dest) ?? false
+    }
+
+    /// 끌어 온 파일을 놓으면 이 공간에 고정하는 자리면 Pinned 구역: 구역 자체(줄 사이), 안내 줄 위
+    private func pinnedArea(_ item: Any?, index: Int) -> Section? {
+        if let s = item as? Section { return s.key == "pinned" ? s : nil }
+        guard let box = item as? RowBox, box.section.key == "pinned", box.section.rows[box.index].isPlaceholder else { return nil }
+        return box.section
+    }
+
+    /// 확인용: Pinned 묶음 위로 끌고 온 것처럼 / 놓은 것처럼
+    func debugDragOverPinned(_ paths: [String]) -> Bool { canPin?(paths) == true }
+    func debugDropOnPinned(_ paths: [String]) -> Bool {
+        guard let s = sections.first(where: { $0.key == "pinned" }), pinnedArea(s, index: -1) != nil else { return false }
+        return addPins?(paths) ?? false
     }
 
     /// 확인용: 즐겨찾기 구역 위로 끌고 온 것처럼 / 놓은 것처럼
@@ -752,9 +1270,25 @@ final class SidebarViewController: NSViewController {
         guard let dest = dropFolder(outline.item(atRow: r)) else { return false }
         return performDrop?(paths, false, dest) ?? false
     }
+    /// 확인용: 이 Mac 구역의 줄 (경로, 이름, 깊이, 접기 표시 0 없음·1 접힘·2 펼침, 안내 줄인지)
+    var debugTree: [(path: String, title: String, depth: Int, twist: Int, note: Bool)] {
+        (sections.first { $0.key == "places" }?.rows ?? []).map { ($0.path, $0.title, $0.depth, $0.twist == .open ? 2 : $0.twist == .closed ? 1 : 0, $0.isNote) }
+    }
+    /// 확인용: 그 경로의 줄을 키보드로 고른 것처럼
+    func debugSelect(path: String) {
+        if let r = debugRow(path: path) { outline.selectRowIndexes([r], byExtendingSelection: false) }
+    }
+    /// 확인용: 고른 줄의 경로
+    var debugSelectedPath: String? {
+        (outline.item(atRow: outline.selectedRow) as? RowBox).map { $0.section.rows[$0.index].path }
+    }
     /// 확인용: 그 경로의 줄 번호
-    func debugRow(path: String) -> Int? {
-        (0..<outline.numberOfRows).first { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }
+    func debugRow(path: String) -> Int? { debugFind { $0.path == path } }
+    /// 확인용: 맞는 줄. 같은 폴더가 폴더 트리에도 있을 수 있어 트리 밖의 줄(Pinned·즐겨찾기), 뿌리 줄(이 Mac·늘 보일 곳), 트리 줄 차례로 찾는다
+    func debugFind(_ match: (Row) -> Bool) -> Int? {
+        func row(_ r: Int) -> Row? { (outline.item(atRow: r) as? RowBox).map { $0.section.rows[$0.index] } }
+        let hits = (0..<outline.numberOfRows).filter { row($0).map(match) == true }
+        return hits.first { row($0)?.tree == nil } ?? hits.first { row($0)?.tree?.isRoot == true } ?? hits.first
     }
     /// 확인용: r번째 줄을 놓을 곳으로 켜거나 끄고, 그 줄의 글자가 강조 꼴인지 돌려준다
     func debugDropLit(row r: Int, on: Bool) -> Bool {
@@ -787,13 +1321,12 @@ final class SidebarViewController: NSViewController {
 
     /// 확인용: 그 경로의 줄을 가운데 단추로 누른 것처럼
     func debugMiddleClick(path: String) {
-        if let r = (0..<outline.numberOfRows).first(where: { ((outline.item(atRow: $0) as? RowBox).map { $0.section.rows[$0.index].path }) == path }) { openRowInTab(r) }
+        if let r = debugRow(path: path) { openRowInTab(r) }
     }
 
     /// 확인용: 줄을 키보드로 고르고 Return을 누른 것처럼
     func debugSelectAndOpen(path: String) -> Bool {
-        for r in 0..<outline.numberOfRows {
-            guard let box = outline.item(atRow: r) as? RowBox, box.section.rows[box.index].path == path else { continue }
+        if let r = debugRow(path: path), let box = outline.item(atRow: r) as? RowBox {
             guard outlineView(outline, shouldSelectItem: box) else { return false }
             outline.selectRowIndexes([r], byExtendingSelection: false)
             guard outline.selectedRow == r else { return false }
@@ -834,13 +1367,14 @@ final class SidebarViewController: NSViewController {
     /// 작업 공간 이름 자리에 입력 칸을 띄운다. Return이나 다른 곳을 누르면 그 이름으로 commit을 부르고, Esc면 그만둔다
     func beginWorkspaceRename(commit: @escaping (String) -> Void) {
         endWorkspaceRename(commit: false)
-        let f = renameField(switcher.name, font: TypeStyle.title.font)
-        f.setAccessibilityLabel("작업 공간 이름")
-        f.frame = switcher.convert(switcher.nameRect, to: view).insetBy(dx: -2, dy: -2)
-        view.addSubview(f)
+        let f = renameField(switcher.name, font: spaceView == .carousel ? TypeStyle.strong.font : TypeStyle.title.font)
+        f.setAccessibilityLabel("Workspace 이름")
+        f.frame = (spaceView == .carousel ? carousel.convert(carousel.nameRect, to: panelBox) : switcher.convert(switcher.nameRect, to: panelBox)).insetBy(dx: -2, dy: -2)
+        panelBox.addSubview(f)
         nameField = f
         nameCommit = commit
         switcher.isEditing = true
+        carousel.renaming = true
         view.window?.makeFirstResponder(f)
         f.currentEditor()?.selectAll(nil)
     }
@@ -855,11 +1389,14 @@ final class SidebarViewController: NSViewController {
         let hadFocus = f.currentEditor() != nil
         f.removeFromSuperview()
         switcher.isEditing = false
+        carousel.renaming = false
         if hadFocus { view.window?.makeFirstResponder(outline) }
         if commit { done?(text) }
     }
 
     var isRenamingWorkspace: Bool { nameField != nil }
+    /// 줄(즐겨찾기·고정한 곳)의 이름을 고치는 중
+    var isEditingRow: Bool { rowField != nil }
 
     /// 확인용: 이름 칸에 글을 넣고 Return을 누른 것처럼 / Esc를 누른 것처럼
     func debugCommitRename(_ text: String) {
@@ -870,7 +1407,7 @@ final class SidebarViewController: NSViewController {
 
     @objc private func showWorkspaceMenu() {
         endWorkspaceRename(commit: true)
-        let menu = workspaceMenu()
+        guard !switcher.plain, let menu = switchMenu?() ?? Optional(workspaceMenu()) else { return }
         switcher.isOpen = true
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: switcher.bounds.height + Tok.spXS), in: switcher)
         switcher.isOpen = false
@@ -899,9 +1436,9 @@ extension SidebarViewController: NSTextFieldDelegate {
 /// 작업 공간 만들기·이름 바꾸기·지우기 메뉴 항목 (사이드바의 작업 공간 메뉴와 메뉴 막대가 같이 쓴다. 메인 창이 받는다)
 enum WorkspaceCommands {
     static var items: [(String, Selector)] {
-        [("새 작업 공간", #selector(MainWindowController.newWorkspace(_:))),
+        [("새 Workspace 만들기 (지금 화면으로)", #selector(MainWindowController.newWorkspace(_:))),
          ("이름 바꾸기…", #selector(MainWindowController.renameWorkspace(_:))),
-         ("작업 공간 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
+         ("이 Workspace 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
     }
 }
 
@@ -918,6 +1455,85 @@ final class RowBox {
 final class SidebarOutline: NSOutlineView {
     /// Return·Enter·Space: 고른 줄 열기
     var onActivate: (() -> Void)?
+
+    // ── 줄 바탕: 지금 위치는 떠 있는 카드, 마우스를 올린 줄은 옅은 면 (Windows ui::side_row_bg) ──
+
+    /// 그 줄이 지금 위치인가, 올리면 옅은 면을 보이는가
+    var rowLook: ((Int) -> (current: Bool, hoverable: Bool))?
+    /// 마우스가 올라간 줄 (-1은 없음)
+    private(set) var hoverRow = -1 {
+        didSet {
+            guard hoverRow != oldValue else { return }
+            for r in [oldValue, hoverRow] where r >= 0 && r < numberOfRows { setNeedsDisplay(rect(ofRow: r).insetBy(dx: 0, dy: -Tok.spXS)) }
+        }
+    }
+
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        super.drawBackground(inClipRect: clipRect)
+        let range = rows(in: clipRect.insetBy(dx: 0, dy: -Tok.spS))
+        guard range.length > 0 else { return }
+        for r in range.location..<(range.location + range.length) {
+            guard let look = rowLook?(r) else { continue }
+            let rr = rect(ofRow: r).insetBy(dx: Tok.spS, dy: 0)
+            if look.current {
+                Self.drawRaised(rr, radius: Tok.rRow, appearance: effectiveAppearance)
+            } else if look.hoverable && r == hoverRow {
+                Self.hoverFill(effectiveAppearance).setFill()
+                NSBezierPath(roundedRect: rr, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+            }
+        }
+    }
+
+    /// 마우스를 올린 줄의 바탕: 창 바탕에서도 보이도록 반투명으로 겹친다 (Windows ui::hover_fill)
+    static func hoverFill(_ ap: NSAppearance) -> NSColor {
+        if ap.isHighContrast { return Pal.hover }
+        return ap.isDark ? NSColor(white: 1, alpha: 0.06) : Pal.text.resolved(in: ap).withAlphaComponent(0.06)
+    }
+
+    /// 떠 있는 카드 (Windows ui::seg_on): 밝게는 옅은 그림자 위 흰 면, 어둡게는 한 단 밝은 면과 위 가장자리의 빛, 대비 높이기는 테두리
+    static func drawRaised(_ r: NSRect, radius: CGFloat, appearance ap: NSAppearance) {
+        let shape = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
+        if ap.isHighContrast {
+            Pal.pane.setFill()
+            shape.fill()
+            Pal.sep.setStroke()
+            NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius).stroke()
+        } else if ap.isDark {
+            (Pal.control.resolved(in: ap).blended(withFraction: 0.12, of: Pal.text.resolved(in: ap)) ?? Pal.control).setFill()
+            shape.fill()
+            NSColor(white: 1, alpha: 0.10).setFill()
+            NSRect(x: r.minX + radius, y: r.minY + 0.5, width: r.width - radius * 2, height: 1).fill(using: .sourceOver)
+        } else {
+            PanesController.softShadow(r, depth: 3, strength: 0.12, dark: false, radius: radius)
+            Pal.pane.setFill()
+            shape.fill()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.owner === self && $0.userInfo?["hover"] != nil }.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: ["hover": true]))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        let r = row(at: convert(event.locationInWindow, from: nil))
+        hoverRow = rowLook?(r).hoverable == true ? r : -1
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        hoverRow = -1
+    }
+
+    override func reloadData() {
+        hoverRow = -1
+        super.reloadData()
+    }
+
+    /// 확인용: 그 줄에 마우스를 올린 것처럼
+    func debugHover(_ r: Int) { hoverRow = rowLook?(r).hoverable == true ? r : -1 }
 
     override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }  // 펼침 삼각형을 그리지 않는다
 
@@ -940,6 +1556,8 @@ final class SidebarOutline: NSOutlineView {
     /// 고른 줄에서 누른 키: 치우기(⌘⌫), 이름 바꾸기(F2). 한 일이 있으면 true
     enum RowKey { case remove, rename }
     var onRowKey: ((RowKey) -> Bool)?
+    /// → (true) ←: 트리 줄을 펼치고 접는다. 한 일이 있으면 true
+    var onTreeKey: ((Bool) -> Bool)?
 
     /// ⌘⌫는 메뉴 막대(휴지통으로 이동)보다 먼저 받는다: 키보드가 사이드바에 있을 때 칸의 파일이 휴지통으로 가지 않게.
     /// 치울 수 없는 줄이면 소리만 낸다
@@ -954,6 +1572,11 @@ final class SidebarOutline: NSOutlineView {
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if mods.isEmpty, event.keyCode == 120, selectedRow >= 0 {  // F2
             if onRowKey?(.rename) != true { NSSound.beep() }
+            return
+        }
+        // → ←: 트리 줄을 펼치고 접는다 (트리 줄이 아니면 맥 목록의 기본 동작)
+        if mods.isEmpty || mods == .function, event.specialKey == .rightArrow || event.specialKey == .leftArrow, selectedRow >= 0,
+           onTreeKey?(event.specialKey == .rightArrow) == true {
             return
         }
         // ⌘Return은 마우스의 ⌘+클릭처럼 설정과 반대로 연다 (여는 쪽이 ⌘를 본다)
@@ -988,7 +1611,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
         if item == nil { return sections[index] }
         let s = item as! Section
-        return boxes.first { $0.section === s && $0.index == index }!
+        return boxes[ObjectIdentifier(s)]![index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { item is Section }
@@ -999,7 +1622,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
     func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
         guard let box = item as? RowBox else { return nil }
         let row = box.section.rows[box.index]
-        return row.isPlaceholder ? nil : row.title
+        return row.isPlaceholder || row.isNote ? nil : row.title
     }
 
     /// 확인용: 그 구역의 그 경로 줄을 글자로 찾을 때 쓰는 이름
@@ -1015,139 +1638,180 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
         return row.groupHead != nil || (!row.isPlaceholder && !row.path.isEmpty)
     }
 
+    /// 구역 머리는 보이지 않고, 아래 묶음의 첫 머리만 구분선이다 (그 위로 바닥 붙이기만큼 띄운다)
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-        if let s = item as? Section { return s === sections.first ? Tok.spS + TypeStyle.label.line + Tok.spXS : Tok.spL + TypeStyle.label.line + Tok.spXS }
-        return Tok.row
+        if let s = item as? Section { return s === lowerFirst ? Tok.sideDividerH + lowerExtra : Self.headerH }
+        if let box = item as? RowBox, box.section.rows[box.index].isPlaceholder { return Tok.sideHintH }
+        return Tok.sideRow
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         if let s = item as? Section {
             let v = SectionHeaderView()
-            v.title = s.title
+            // 열 너비를 따라간다 (손으로 만든 뷰는 따라가지 않는다: 사이드바 안에 레일을 두면 처음 만든 뒤에 사이드바가 넓어진다)
+            v.autoresizingMask = [.width]
+            v.lineY = s === lowerFirst ? lowerExtra + Tok.spS : nil
             return v
         }
         guard let box = item as? RowBox else { return nil }
         let row = box.section.rows[box.index]
         let v = SidebarRowView()
+        v.autoresizingMask = [.width]
         v.configure(row)
-        // 디스크 줄은 막대만으로는 값을 알 수 없다: 남은 자리를 이름표와 VoiceOver로 알린다
-        v.toolTip = row.detail ?? (row.path.isEmpty ? nil : row.path)
-        if let d = row.detail {
-            v.setAccessibilityElement(true)
-            v.setAccessibilityRole(.staticText)
-            v.setAccessibilityLabel("\(row.title), \(d)")
-        }
-        // 그룹 머리 줄: 꺾쇠만으로는 접혔는지 들리지 않는다
-        if row.groupHead != nil {
-            v.toolTip = nil
-            v.setAccessibilityElement(true)
-            v.setAccessibilityRole(.staticText)
+        // 디스크 줄은 막대만으로는 값을 알 수 없다: 경로와 남은 자리를 이름표와 VoiceOver로 알린다
+        v.toolTip = row.isPlaceholder || row.path.isEmpty ? nil : [row.path, row.detail].compactMap { $0 }.joined(separator: "\n")
+        v.setAccessibilityElement(true)
+        v.setAccessibilityRole(.staticText)
+        if row.isPlaceholder {
+            v.setAccessibilityLabel([row.title, row.detail].compactMap { $0 }.joined(separator: ". "))
+        } else if row.groupHead != nil {
+            // 그룹 머리 줄·이 Mac: 꺾쇠만으로는 접혔는지 들리지 않는다
             v.setAccessibilityLabel("\(row.title) 그룹, \(row.collapsed ? "접힘" : "펼침")")
+        } else if row.twist != .none {
+            v.setAccessibilityLabel("\(row.title), \(row.twist == .open ? "펼침" : "접힘")")
+        } else {
+            v.setAccessibilityLabel([row.title, row.detail].compactMap { $0 }.joined(separator: ", "))
         }
         return v
     }
 
-    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        let r = SidebarRowBackground()
-        if let box = item as? RowBox { r.isCurrent = !box.section.rows[box.index].path.isEmpty && box.section.rows[box.index].path == currentPath }
-        return r
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? { SidebarRowBackground() }
+
+    /// 줄의 바탕 상태: 지금 위치(떠 있는 카드)인가, 마우스를 올리면 옅은 면을 보이는가 (열 수 있는 줄과 그룹 머리 줄)
+    func rowLook(_ r: Int) -> (current: Bool, hoverable: Bool) {
+        guard r >= 0, let box = outline.item(atRow: r) as? RowBox else { return (false, false) }
+        let row = box.section.rows[box.index]
+        if row.isPlaceholder { return (false, false) }
+        // 지금 칸의 폴더와 같은 경로의 줄 (파일 줄은 폴더 경로와 같을 수 없다)
+        return (!row.path.isEmpty && row.path == currentPath, row.groupHead != nil || !row.path.isEmpty)
     }
 }
 
-/// 구역 이름: 11pt 굵게, 흐린 색 (T_LABEL, 시안 .sb-h)
+/// 구역 머리: 보이지 않는다. 아래 묶음의 첫 머리만 두 묶음을 가르는 가는 선이다 (이름은 적지 않는다. Windows와 같다)
 final class SectionHeaderView: NSView {
-    var title = "" { didSet { needsDisplay = true } }
+    /// 구분선의 y (위에서. nil이면 선이 없다): 바닥 붙이기로 더 띄운 높이 + 간격 8.
+    /// 머리 줄 높이가 바뀌어도 뷰의 높이는 그대로일 수 있어 아래 끝에서 재지 않는다
+    var lineY: CGFloat? { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
-        let r = NSRect(x: Tok.spL, y: bounds.height - Tok.spXS - TypeStyle.label.line, width: bounds.width - Tok.spL - Tok.spM, height: TypeStyle.label.line)
-        (title as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: TypeStyle.label.attrs(Pal.dim))
+        guard let y = lineY else { return }
+        // 줄 자리(양옆 8) 안에서 아이콘 자리부터
+        Pal.sep.setFill()
+        // 반투명 색이라 덮어쓰지 않고 겹쳐 칠한다 (NSRect.fill은 덮어쓴다)
+        NSRect(x: Tok.spS + Tok.sideRowPad, y: y, width: bounds.width - Tok.spS * 2 - Tok.sideRowPad - Tok.spHair, height: 1).fill(using: .sourceOver)
     }
 }
 
-/// 사이드바 줄: 아이콘 16(강조 색) + 13pt 이름. 양옆 8 띄우고 안쪽 8 (시안 .sb-row)
+/// 사이드바 줄 (Windows의 사이드바 줄과 같은 자리): 줄 자리는 양옆 8 안, 그 안에서 아이콘 8, 이름 32.
+/// 그룹 안의 줄은 이름을 INDENT만큼, 트리 줄은 깊이마다 INDENT만큼 들여 쓴다. 펼칠 수 있는 뿌리 줄은 오른쪽 끝에 접기 표시
 final class SidebarRowView: NSView {
-    private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: "")
-    private var usage: Double?
-    private var withIcon: NSLayoutConstraint!
-    private var withoutIcon: NSLayoutConstraint!
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        for v in [icon, label] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(v)
-        }
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        iconLeading = icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL)
-        NSLayoutConstraint.activate([
-            iconLeading,
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: Tok.icon + 2),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-        withIcon = label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Tok.spS - 2)
-        withoutIcon = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL)
-        trailing = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spM)
-        withIcon.isActive = true
-        trailing.isActive = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private var trailing: NSLayoutConstraint!
-    private var iconLeading: NSLayoutConstraint!
-
-    /// 그룹 안의 줄을 들여 쓰는 너비
-    static let groupIndent: CGFloat = 14
-    /// 그 줄의 이름이 시작하는 자리 (이름을 고칠 때 입력 칸이 여기에 뜬다)
-    static func labelX(_ row: SidebarViewController.Row) -> CGFloat {
-        Tok.spL + (row.inGroup != nil ? groupIndent : 0) + Tok.icon + 2 + Tok.spS - 2
-    }
-
     private var row: SidebarViewController.Row?
+    private var iconImage: NSImage?
     /// 놓을 곳으로 강조한 줄: 선택 색 바탕 위라 글자와 아이콘을 밝게
-    var dropLit = false { didSet { if dropLit != oldValue, let row { configure(row) } } }
+    var dropLit = false { didSet { if dropLit != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+
+    /// 트리 줄에서 이름에 남길 너비 (들여쓰기를 멈추는 기준. Windows의 TREE_NAME_MIN)
+    static let treeNameMin: CGFloat = 96
+
+    /// 그 줄의 아이콘이 시작하는 자리 (뷰 왼쪽에서)
+    static func iconX(_ row: SidebarViewController.Row, width: CGFloat) -> CGFloat {
+        if row.inGroup != nil { return labelX(row, width: width) - Tok.spS - Tok.icon }
+        guard row.depth > 0 else { return Tok.spS + Tok.sideRowPad }
+        let rowW = width - Tok.spS * 2
+        let most = max(Tok.indent, rowW - Tok.sideRowPad - Tok.icon - Tok.spS - treeNameMin)
+        return Tok.spS + Tok.sideRowPad + min(CGFloat(row.depth) * Tok.indent, most)
+    }
+
+    /// 그 줄의 이름이 시작하는 자리 (이름을 고칠 때 입력 칸이 여기에 뜬다)
+    static func labelX(_ row: SidebarViewController.Row, width: CGFloat = 0) -> CGFloat {
+        if row.depth > 0 { return iconX(row, width: width) + Tok.icon + Tok.spS }
+        return Tok.spS + Tok.sideLabelL + (row.inGroup != nil ? Tok.indent : 0)
+    }
+
+    /// 접기 표시 자리: 뿌리 줄(이 Mac·늘 보일 곳)은 줄 오른쪽 끝 (아이콘 줄을 Pinned·즐겨찾기와 맞추려고 앞에 두지 않는다),
+    /// 트리 줄은 아이콘 바로 앞의 들여쓰기 한 칸 (Windows와 같다)
+    static func twistRect(for row: SidebarViewController.Row, width: CGFloat, in r: NSRect) -> NSRect {
+        if row.depth > 0 { return NSRect(x: iconX(row, width: width) - Tok.indent, y: r.minY, width: Tok.indent, height: r.height) }
+        return NSRect(x: width - Tok.spS * 2 - Tok.icon, y: r.minY, width: Tok.icon, height: r.height)
+    }
 
     func configure(_ row: SidebarViewController.Row) {
         self.row = row
-        withIcon.isActive = !row.isPlaceholder
-        withoutIcon.isActive = row.isPlaceholder
-        // 디스크 사용량 막대 자리를 비워 둔다
-        trailing.constant = row.usage == nil ? -Tok.spM : -(Tok.spL + 32 + Tok.spS)
-        iconLeading.constant = Tok.spL + (row.inGroup != nil ? Self.groupIndent : 0)
-        if row.isPlaceholder {
-            icon.image = nil
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.small.attrs(Pal.dim))
-        } else if row.groupHead != nil {
-            // 그룹 머리 줄: 꺾쇠와 이름을 한 단 흐리게 (줄보다 조용하게)
-            icon.image = row.art.image
-            icon.contentTintColor = dropLit ? Pal.selText : Pal.dim
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? Pal.selText : Pal.dim))
-        } else {
-            icon.image = row.art.image  // 시스템 아이콘이라 색을 입히지 않는다
-            label.attributedStringValue = NSAttributedString(string: row.title, attributes: TypeStyle.body.attrs(dropLit ? Pal.selText : Pal.text))
-        }
-        usage = row.usage
+        iconImage = row.isPlaceholder ? nil : row.art.image
         needsDisplay = true
     }
 
+    /// 너비가 바뀌면 다시 그린다: 글자를 줄 너비에서 자르므로
+    override func setFrameSize(_ newSize: NSSize) {
+        let wider = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if wider { needsDisplay = true }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        // 디스크 사용량 막대 (32×4, 시안 .usage)
-        guard let u = usage else { return }
-        let r = NSRect(x: bounds.width - Tok.spL - 32, y: bounds.midY - 2, width: 32, height: 4)
-        Pal.sepStrong.setFill()
-        NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2).fill()
-        Pal.dim.setFill()
-        NSBezierPath(roundedRect: NSRect(x: r.minX, y: r.minY, width: max(4, r.width * u), height: r.height), xRadius: 2, yRadius: 2).fill()
+        guard let row else { return }
+        let w = bounds.width
+        let right = w - Tok.spS * 2  // 줄 자리 오른쪽 끝에서 간격 8
+        if row.isPlaceholder {
+            // 안내 두 줄: 작은 글, faint
+            let x = Tok.spS + Tok.sideRowPad
+            let attrs = TypeStyle.small.attrs(Pal.faint)
+            (row.title as NSString).draw(with: NSRect(x: x, y: Tok.spXS, width: right - x, height: TypeStyle.small.line), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+            ((row.detail ?? "") as NSString).draw(with: NSRect(x: x, y: Tok.spXS + TypeStyle.small.line, width: right - x, height: TypeStyle.small.line), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
+            return
+        }
+        // 트리의 안내 줄: 아이콘 자리부터 여린 작은 글 (Windows와 같다)
+        if row.isNote {
+            let x = Self.iconX(row, width: w)
+            let style = TypeStyle.small
+            (row.title as NSString).draw(with: NSRect(x: x, y: ((bounds.height - style.line) / 2).rounded(), width: max(0, right - x), height: style.line),
+                                         options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(Pal.faint))
+            return
+        }
+        let text = dropLit ? Pal.selText : Pal.text
+        var nameRight = right
+        // 접기 표시 (› 접힘, ⌄ 펼침): 뿌리 줄은 오른쪽 끝(이름은 그 앞에서 줄인다), 트리 줄은 아이콘 앞
+        if row.twist != .none {
+            let tr = Self.twistRect(for: row, width: w, in: bounds)
+            draw(Icons.image(row.twist == .open ? "chevron-down" : "chevron-right", size: 12, color: Pal.faint), centeredIn: tr)
+            if row.depth == 0 { nameRight = tr.minX }
+        }
+        // 드라이브는 쓴 만큼 채운 막대를 오른쪽 끝에 (이름은 그 앞에서 줄인다). 거의 찼으면(90% 넘게) 빨간색 (Windows paint_gauge)
+        if let used = row.usage {
+            let g = Tok.sideGauge
+            let bar = NSRect(x: nameRight - g.width, y: (bounds.midY - g.height / 2).rounded(), width: g.width, height: g.height)
+            Pal.text.withAlphaComponent(0.10).setFill()
+            NSBezierPath(roundedRect: bar, xRadius: g.height / 2, yRadius: g.height / 2).fill()
+            if used > 0 {
+                (used > 0.9 ? NSColor(srgbRed: 0.80, green: 0.20, blue: 0.16, alpha: 1) : Pal.faint).setFill()
+                NSBezierPath(roundedRect: NSRect(x: bar.minX, y: bar.minY, width: bar.width * min(used, 1), height: bar.height), xRadius: g.height / 2, yRadius: g.height / 2).fill()
+            }
+            nameRight = bar.minX - Tok.spS
+        }
+        let lx = Self.labelX(row, width: w)
+        let style = row.groupHead != nil ? TypeStyle.strong : TypeStyle.body
+        if row.groupHead != nil {
+            // 그룹 머리: 아이콘 자리에 접기 표시, 이름은 굵게 (안의 항목과 구분)
+            draw(iconImage, centeredIn: NSRect(x: Tok.spS + Tok.sideRowPad, y: 0, width: Tok.icon, height: bounds.height))
+        } else {
+            draw(iconImage, centeredIn: NSRect(x: Self.iconX(row, width: w), y: 0, width: Tok.icon, height: bounds.height))
+        }
+        let r = NSRect(x: lx, y: ((bounds.height - style.line) / 2).rounded(), width: max(0, nameRight - lx), height: style.line)
+        (row.title as NSString).draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: style.attrs(text))
+    }
+
+    private func draw(_ img: NSImage?, centeredIn r: NSRect) {
+        guard let img else { return }
+        let s = img.size
+        img.draw(in: NSRect(x: (r.midX - s.width / 2).rounded(), y: (r.midY - s.height / 2).rounded(), width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 }
 
-/// 지금 폴더 줄의 옅은 바탕 (시안 .sb-row.cur: press 색)
+/// 줄 뷰 뒤: 키보드로 고른 줄의 포커스 테두리와 놓을 줄의 강조. 지금 위치·올림 바탕은 목록(SidebarOutline)이 그린다 (그림자가 줄 밖으로 번지게)
 final class SidebarRowBackground: NSTableRowView {
-    var isCurrent = false
     override var isSelected: Bool { didSet { needsDisplay = true } }
     /// 놓을 줄: 목록의 놓을 줄과 같은 선택 색 바탕, 글자는 밝게
     override var isTargetForDropOperation: Bool {
@@ -1163,25 +1827,20 @@ final class SidebarRowBackground: NSTableRowView {
     }
 
     override func drawBackground(in dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: Tok.spS, dy: 0)
-        if isCurrent {
-            Pal.press.setFill()
-            NSBezierPath(roundedRect: r, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
-        }
         // 키보드로 고른 줄: 사이드바에 키보드가 있을 때만 포커스 테두리 (design-rules 7장: focus 색 1.25)
-        if isSelected, let table = superview as? NSTableView, table.window?.firstResponder === table {
-            Pal.focus.setStroke()
-            let inset = Tok.focusW / 2
-            let ring = NSBezierPath(roundedRect: r.insetBy(dx: inset, dy: inset), xRadius: Tok.rRow - inset, yRadius: Tok.rRow - inset)
-            ring.lineWidth = Tok.focusW
-            ring.stroke()
-        }
+        guard isSelected, let table = superview as? NSTableView, table.window?.firstResponder === table else { return }
+        let r = bounds.insetBy(dx: Tok.spS, dy: 0)
+        Pal.focus.setStroke()
+        let inset = Tok.focusW / 2
+        let ring = NSBezierPath(roundedRect: r.insetBy(dx: inset, dy: inset), xRadius: Tok.rRow - inset, yRadius: Tok.rRow - inset)
+        ring.lineWidth = Tok.focusW
+        ring.stroke()
     }
 }
 
 /// 작업 공간 메뉴 단추 (시안 .ws-switch): 색 타일 20 + 이름(15pt 굵게) + 아래 꺾쇠. 높이 32, 둥글기 10
 final class WorkspaceSwitch: NSControl {
-    var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
+    var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("Workspace: \(name)") } }
     var color: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 고른 아이콘의 경로 (없으면 기본 그림)
     var icon: String? { didSet { needsDisplay = true } }
@@ -1191,9 +1850,21 @@ final class WorkspaceSwitch: NSControl {
     /// 이름을 고치는 중: 이름은 그 자리의 입력 칸이 보인다
     var isEditing = false { didSet { needsDisplay = true } }
     private var hovering = false { didSet { needsDisplay = true } }
+    /// 레일 보기의 머리: 이름만 그리고 누르는 것이 아니다 (공간은 레일에서 고른다. Windows와 같다)
+    var plain = false {
+        didSet {
+            needsDisplay = true
+            setAccessibilityRole(plain ? .staticText : .popUpButton)
+        }
+    }
+    /// 우클릭: 지금 공간의 메뉴
+    var onMenu: (() -> NSMenu?)?
 
     /// 이름을 그리는 자리 (고칠 때 입력 칸이 여기에 뜬다)
     var nameRect: NSRect {
+        if plain {
+            return NSRect(x: Tok.spS, y: bounds.midY - TypeStyle.title.line / 2, width: max(0, bounds.width - Tok.spS * 2), height: TypeStyle.title.line)
+        }
         let chevronW: CGFloat = 12
         let tx = Tok.spS + 20 + Tok.spS
         return NSRect(x: tx, y: bounds.midY - TypeStyle.title.line / 2, width: bounds.width - tx - Tok.spS - chevronW - Tok.spS, height: TypeStyle.title.line)
@@ -1246,6 +1917,12 @@ final class WorkspaceSwitch: NSControl {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if plain {
+            if !isEditing {
+                (name as NSString).draw(with: nameRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: TypeStyle.title.attrs(Pal.text))
+            }
+            return
+        }
         if hovering || isOpen {
             (isOpen ? Pal.press : Pal.hover).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Tok.rCtrl, yRadius: Tok.rCtrl).fill()
@@ -1269,8 +1946,14 @@ final class WorkspaceSwitch: NSControl {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard !plain else { return }
         hovering = true
-        Tip.shared.schedule(for: self, name: "작업 공간 바꾸기", key: "⌃1~9")
+        Tip.shared.schedule(for: self, name: "Workspace 바꾸기", key: "⌃1~9")
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        Tip.shared.cancel(for: self)
+        return onMenu?()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1280,11 +1963,12 @@ final class WorkspaceSwitch: NSControl {
 
     override func mouseDown(with event: NSEvent) {
         Tip.shared.cancel(for: self)
+        guard !plain else { return }
         sendAction(action, to: target)
     }
 
     override func accessibilityPerformPress() -> Bool {
-        sendAction(action, to: target)
+        !plain && sendAction(action, to: target)
     }
 }
 
@@ -1299,4 +1983,17 @@ enum BuiltinArt {
         let name = "ws-" + id
         return Icons.paths(name) == nil ? nil : name
     }
+}
+
+/// 뒷줄에서 읽은 트리의 하위 폴더 (연결부가 준 것을 화면 줄로 넘긴다. 한 번만 넘긴다)
+private nonisolated struct TreeKids: @unchecked Sendable {
+    let raw: OpaquePointer?
+}
+
+/// C 문자열 배열로 잠깐 빌려 준다 (연결부 함수에 넘기는 동안만)
+func withCStrings<R>(_ list: [String], _ body: (UnsafePointer<UnsafePointer<CChar>?>?) -> R) -> R {
+    let copies = list.map { strdup($0) }
+    defer { copies.forEach { free($0) } }
+    let ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+    return ptrs.withUnsafeBufferPointer { body($0.baseAddress) }
 }

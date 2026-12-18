@@ -44,8 +44,16 @@ typedef struct SakaduMetrics {
     float tab_sep_h, chev_w, crumb_pad, view_w;  // 탭 사이 구분선 높이, 경로 조각 사이 꺾쇠 폭, 조각 안 여백, 보기 단추 폭
     float find_w;  // 칩 줄 돋보기 폭
     float tool_r;  // 작업 막대 단추 묶음의 모서리 (폭·높이는 위의 tool_w·tool_h)
+    float side_label_l, side_row_pad;  // 사이드바 줄: 이름이 시작하는 x, 아이콘 앞 여백
+    float side_hint_h, side_divider_h;  // 고정한 것이 없을 때의 안내 자리, 두 묶음 사이 구분 줄
+    float side_gauge_w, side_gauge_h;  // 드라이브 줄의 용량 막대
+    float rail_r, rail_ring_gap, rail_image_inset;  // 작업 공간 레일: 모서리, 지금 공간 고리까지 거리, 고른 그림을 들이는 폭
+    // 회전판: 전체 높이, 타일 한 변(가운데·첫째 옆·둘째 옆)과 모서리, ‹ › 단추 한 변
+    float carousel_h, carousel_tile[3], carousel_tile_r[3], carousel_arrow;
+    float switch_icon, ws_compact;  // 목록 단추 안의 공간 아이콘, 사이드바를 접었을 때 남는 지금 공간 단추
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
+float sakadu_side_common_top(float upper_h, float lower_h, float list_h, float gap);  // 아래 묶음이 시작하는 y (짧으면 바닥에 붙는다)
 
 // 글자 단계 (typo): which 0 제목, 1 본문, 2 굵은 본문, 3 날짜·크기 열, 4 작은 글, 5 썸네일 이름, 6 구역 이름.
 // weight 400·600, tnum 고정폭 숫자, align 0 왼쪽·1 오른쪽·2 가운데
@@ -238,6 +246,7 @@ bool sakadu_workspaces_reset_icon(SakaduWorkspaces *w, size_t i);
 // group_start에는 여기서 새 묶음이 시작하는지. 끝을 넘으면 null. 그림은 앱이 이름에 맞춰 그린다
 char *sakadu_builtin_icon(size_t k, char **name, bool *group_start);
 char *sakadu_workspace_builtin_icon(const SakaduWorkspaces *w, size_t i);         // 고르지 않았으면 null
+char *sakadu_workspace_summary(const SakaduWorkspaces *w, size_t i);              // 한 줄 요약 "두 칸 · 리뉴얼" (Windows 목록 메뉴와 같은 말). sakadu_string_free로 푼다
 bool sakadu_workspaces_set_builtin_icon(SakaduWorkspaces *w, size_t i, const char *id);
 bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float *y);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
@@ -245,13 +254,17 @@ bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                   
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
-/* 세션의 고르는 화면 설정 (Windows와 같은 값): which 0 테마(0 시스템, 1 밝게, 2 어둡게), 1 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴).
+/* 세션의 고르는 화면 설정 (Windows와 같은 값): which 0 테마(0 시스템, 1 밝게, 2 어둡게), 1 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴),
+   2 작업 공간 보기(0 레일, 1 목록, 2 회전판), 3 레일을 둘 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래).
    세션 파일이 없거나 모르는 값이면 0. set은 바뀌었으면 true */
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
 char *sakadu_workspaces_accent(const SakaduWorkspaces *w);  // 설정의 강조 색 키 (세션의 accent, 없으면 "blue"). sakadu_string_free로 푼다
+char *sakadu_workspaces_places(const SakaduWorkspaces *w);  // 세션의 늘 보일 곳 (places), 한 줄에 하나. sakadu_string_free로 푼다
 // 사이드바 너비 (세션의 sidew, Windows와 같은 범위 210~420). 고친 적이 없으면(세션이 없거나 Windows의 기본 220 그대로면) 0.
 // set은 범위로 묶어 넣고(숫자가 아니면 그대로) 바뀌었으면 true. 저장할 때 세션 파일에 적힌다
+bool sakadu_workspaces_panel_open(const SakaduWorkspaces *w);
+bool sakadu_workspaces_set_panel_open(SakaduWorkspaces *w, bool open);
 float sakadu_workspaces_side_width(const SakaduWorkspaces *w);
 bool sakadu_workspaces_set_side_width(SakaduWorkspaces *w, float width);
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
@@ -330,6 +343,30 @@ int32_t sakadu_card_kind(const char *ext);  // 점 없는 확장자: 1 그림, 2
 // large면 크게 보기 (놓인 칸을 채운다)
 intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool large, float *out);
 
+// ── 작업 공간 레일·회전판 (Windows와 같은 계산: ui::rail, ui::ws_carousel) ──
+// 레일 띠: bounds의 그 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래)에 붙은 두께 BAR_W의 띠. rest면 띠를 뺀 나머지
+SakaduRect sakadu_rail_strip(SakaduRect bounds, uint8_t side, bool rest);
+typedef struct {
+    SakaduRect add;       // 새 공간(+)
+    SakaduRect settings;  // 설정 단추 (has_settings일 때만)
+    bool has_settings;
+    size_t first, shown;  // 보이는 첫 공간의 번호와 보이는 수
+} SakaduRail;
+// spaces에 보이는 공간 아이콘의 자리를 차례로 cap개까지 적고, 보이는 수를 돌려준다
+size_t sakadu_rail_geom(SakaduRect strip, uint8_t side, size_t n, size_t current, bool settings, SakaduRect *spaces, size_t cap, SakaduRail *out);
+typedef struct {
+    SakaduRect band;                       // 타일이 놓이는 띠 (밖은 잘라 그린다)
+    SakaduRect prev, next;                 // ‹ › (has_arrows일 때만)
+    bool has_arrows;
+    SakaduRect name_button, name, chevron;
+    size_t tiles, dots;                    // 모두의 수
+} SakaduCarousel;
+// 타일은 바깥 것부터 가운데 것 차례로 tiles(자리)·ids(공간 번호)에, 점은 공간 번호 차례로 dots에.
+// shift: 미끄러지는 중이면 남은 거리 (오른쪽 공간으로 바꿨으면 1에서 0으로), reserve: 이름 줄 오른쪽 끝에 두는 단추의 폭
+void sakadu_carousel_geom(SakaduRect area, size_t n, size_t current, float shift, float name_w, float reserve, SakaduRect *tiles, size_t *ids,
+                          size_t tiles_cap, SakaduRect *dots, size_t dots_cap, SakaduCarousel *out);
+int64_t sakadu_carousel_offset(size_t i, size_t current, size_t n);  // i번 공간이 지금 공간에서 몇 칸 (오른쪽이 +)
+
 // ── 탭 끌기 ──
 // 한 줄로 늘어선 탭을 끌 때 보일 자리. sizes: 각 너비 n개, origin: 첫 것의 자리, gap: 사이 간격.
 // skip: 이 줄에서 끌어낸 것의 번호 (없으면 -1). drop이면 이 줄에 놓으려는 것 (카드 가운데 center, 너비 width만큼 빈다).
@@ -383,6 +420,30 @@ const char *sakadu_outcome_rename(const SakaduOutcome *o);  // 다시 읽은 뒤
 void sakadu_outcome_free(SakaduOutcome *o);
 size_t sakadu_stem_units(const char *name, bool is_dir);  // 이름을 고칠 때 미리 골라 둘 앞부분 (UTF-16 단위)
 void sakadu_jobs_testing(void);  // 시험 모드: 가짜 휴지통, 임시 폴더 밖은 멈춤 (--selftest만)
+
+// ── 사이드바 폴더 트리 (공용 sakadu::side_tree. Windows와 같은 규칙) ──
+// 뿌리는 경로로 넘긴다: NULL이면 '이 Mac', 아니면 늘 보이는 곳의 경로. 펼침과 읽은 것은 앱이 켜 있는 동안만 둔다
+typedef struct SakaduTree SakaduTree;
+typedef struct SakaduTreeKids SakaduTreeKids;
+typedef struct {
+    int32_t root;  // -1 이 Mac, 아니면 sakadu_tree_rebuild에 넘긴 늘 보이는 곳의 차례
+    const char *path;
+    const char *name;
+    uint32_t depth;  // 뿌리 바로 아래가 1
+    int32_t icon;  // 이 Mac 아래 디스크 줄이면 넘긴 디스크의 차례, 아니면 -1
+    uint8_t twisty;  // 0 하위 폴더 없음, 1 접힘, 2 펼침
+    uint8_t note;  // 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모, name은 보일 말)
+} SakaduTreeRow;
+SakaduTree *sakadu_tree_new(void);
+void sakadu_tree_free(SakaduTree *t);
+bool sakadu_tree_set_open(SakaduTree *t, const char *root, const char *path, bool open);  // path NULL은 뿌리 줄 자신. true면 뒷줄에서 읽는다
+uint8_t sakadu_tree_root_twisty(const SakaduTree *t, const char *root, bool show_hidden, const char *keep);
+size_t sakadu_tree_rebuild(SakaduTree *t, const char *const *disk_names, const char *const *disk_paths, size_t nd, const char *const *places, size_t np, bool show_hidden, const char *keep);
+const SakaduTreeRow *sakadu_tree_rows(const SakaduTree *t);  // 다음 rebuild까지 유효하다
+SakaduTreeKids *sakadu_tree_read(const char *path);  // 디스크를 읽는다: 뒷줄에서
+void sakadu_tree_finish(SakaduTree *t, const char *path, SakaduTreeKids *kids);  // kids를 받아 푼다
+bool sakadu_tree_observe(SakaduTree *t, const SakaduListing *l);  // 칸이 읽은 목록으로 고친다. 바뀌었으면 true
+SakaduRows *sakadu_tree_follow(SakaduTree *t, const char *const *places, size_t np, const char *const *disk_paths, size_t nd, const char *dir, int32_t *root_out);  // 지금 폴더까지 펼친다. 읽을 경로들 (없으면 NULL)
 
 #ifdef __cplusplus
 }

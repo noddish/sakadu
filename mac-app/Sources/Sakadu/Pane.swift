@@ -86,6 +86,8 @@ final class PaneTab {
     func paneDidActivate(_ pane: PaneViewController)
     /// 폴더를 읽기 직전: 감시할 폴더를 맞춘다
     func paneWillLoad(_ pane: PaneViewController)
+    /// 폴더를 읽었다 (지금 탭이 아니어도): 사이드바 폴더 트리가 그 폴더의 하위 폴더를 고친다
+    func paneDidRead(_ pane: PaneViewController, listing: Listing)
     /// 고른 것이나 보이는 목록이 바뀌었다 (미리 보기 카드를 맞춘다)
     func paneDidSelect(_ pane: PaneViewController)
     /// 정렬이나 보기 단계가 바뀌었다 (저장할 것이 생겼다)
@@ -875,6 +877,7 @@ final class PaneViewController: NSViewController {
             if !t.filter.isEmpty { l.filter(t.filter, t.sort) } else if t.sort != sort { l.resort(t.sort) }
             t.listing = l
             t.error = nil
+            delegate?.paneDidRead(self, listing: l)
         case .failure(let e):
             t.listing = nil
             t.error = e.message

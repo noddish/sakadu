@@ -134,6 +134,9 @@ nonisolated final class Listing: @unchecked Sendable {
     /// 거르기 전의 항목 수
     var total: Int { sakadu_listing_total(raw) }
 
+    /// 사이드바 폴더 트리가 이 폴더의 하위 폴더를 읽어 두었으면 이 목록으로 고친다 (숨겨 뺀 폴더도 함께 본다). 바뀌었으면 true
+    func observe(_ tree: OpaquePointer) -> Bool { sakadu_tree_observe(tree, raw) }
+
     /// 숨김이라 목록에서 뺀 항목 수 (숨김 항목 보기를 켜고 읽었으면 0)
     var hiddenCount: Int { sakadu_listing_hidden(raw) }
 
@@ -469,6 +472,17 @@ final class WorkspaceStore {
     enum Look: UInt32 {
         case theme = 0
         case dates = 1
+        /// Workspace 보기 (0 레일, 1 목록, 2 회전판. SpaceView)
+        case spaces = 2
+        /// 레일을 둘 창의 변 (0 왼쪽, 1 오른쪽, 2 위, 3 아래. RailEdge)
+        case rail = 3
+    }
+
+    /// i번 공간의 한 줄 요약 ("두 칸 · 리뉴얼". Windows의 목록 메뉴와 같은 말)
+    func summary(_ i: Int) -> String {
+        guard i >= 0, let s = sakadu_workspace_summary(raw, i) else { return "" }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
     }
     func look(_ which: Look) -> Int { Int(sakadu_workspaces_look(raw, which.rawValue)) }
     /// 바뀌었으면 true
@@ -480,6 +494,19 @@ final class WorkspaceStore {
         defer { sakadu_string_free(s) }
         return String(cString: s)
     }
+
+    /// 사이드바의 늘 보일 곳 (세션의 places, Windows와 같은 값): 이름(desktop·downloads·documents·pictures·music·videos)이나 디스크 경로
+    var places: [String] {
+        guard let s = sakadu_workspaces_places(raw) else { return [] }
+        defer { sakadu_string_free(s) }
+        return String(cString: s).split(separator: "\n").map(String.init)
+    }
+
+    /// 사이드바 패널을 열어 두었는가 (세션의 side: Windows와 같은 값. 세션 파일이 없으면 연다)
+    var panelOpen: Bool { sakadu_workspaces_panel_open(raw) }
+    /// 사이드바 패널을 열고 접는다 (저장할 때 세션 파일에 side=main·none으로)
+    @discardableResult
+    func setPanelOpen(_ open: Bool) -> Bool { sakadu_workspaces_set_panel_open(raw, open) }
 
     /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위). 고친 적이 없으면 nil (화면의 기본 너비를 쓴다)
     var sideWidth: CGFloat? {

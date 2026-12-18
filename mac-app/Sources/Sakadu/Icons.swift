@@ -37,7 +37,7 @@ nonisolated enum Icons {
     /// 그 파일·디스크의 시스템 아이콘 (파일은 종류, 앱은 앱 그림, 디스크는 디스크 그림)
     static func file(_ path: String, size: CGFloat = 16) -> NSImage { sized(NSWorkspace.shared.icon(forFile: path), size) }
 
-    private static func sized(_ img: NSImage, _ side: CGFloat) -> NSImage {
+    static func sized(_ img: NSImage, _ side: CGFloat) -> NSImage {
         let copy = img.copy() as? NSImage ?? img
         copy.size = NSSize(width: side, height: side)
         return copy

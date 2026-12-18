@@ -169,6 +169,15 @@ pub const INDENT: f32 = 20.0;
 pub const SIDE_HEADER_H: f32 = 32.0;
 /// 사이드바 구역 이름 줄 ("모든 공간")
 pub const SIDE_LABEL_H: f32 = 28.0;
+/// 사이드바 줄 안의 왼쪽 여백 (줄 왼쪽 → 16px 아이콘)
+pub const SIDE_ROW_PAD: f32 = SP_S;
+/// 이 공간에 고정한 것이 없을 때의 안내 자리 (작은 글 두 줄)
+pub const SIDE_HINT_H: f32 = 40.0;
+/// 고정 목록과 '모든 공간' 사이의 구분 줄: 위아래 간격(8)과 그 가운데의 가는 선(1). 글자는 없다
+pub const SIDE_DIVIDER_H: f32 = SP_S + 1.0 + SP_S;
+/// 늘 보이는 드라이브 줄의 용량 막대 (오른쪽 끝)
+pub const SIDE_GAUGE_W: f32 = 40.0;
+pub const SIDE_GAUGE_H: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {

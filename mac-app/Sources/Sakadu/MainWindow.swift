@@ -312,12 +312,38 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 칸들이 놓이는 자리: 도구 막대 아래에서 양옆·아래 8을 뺀 곳 (Windows의 area)
-    /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다
+    /// 칸이 놓이는 곳: 작업 막대(52) 아래, 바깥 8 (Windows와 같다). 사이드바가 내용 위에 떠 있으면 그만큼 비운다.
+    /// 레일이 칸 쪽(오른쪽·위·아래)에 있으면 그 띠를 뺀 나머지에서 (Windows의 body)
     var area: CGRect {
+        let b = rail == nil ? belowBar : Geom.railStrip(belowBar, edge: railEdge, rest: true)
+        return CGRect(x: b.minX + Tok.margin, y: b.minY, width: max(0, b.width - Tok.margin * 2), height: max(0, b.height - Tok.margin))
+    }
+
+    /// 작업 막대 아래 전부 (사이드바가 내용 위에 떠 있으면 그만큼 비운다): 레일 띠와 칸들이 나눠 쓴다
+    private var belowBar: CGRect {
         let b = host.bounds
-        let top = Tok.bar
         let left = host.safeAreaInsets.left
-        return CGRect(x: left + Tok.margin, y: top, width: max(0, b.width - left - Tok.margin * 2), height: max(0, b.height - top - Tok.margin))
+        return CGRect(x: left, y: Tok.bar, width: max(0, b.width - left), height: max(0, b.height - Tok.bar))
+    }
+
+    /// 칸 쪽에 둔 Workspace 레일 (레일 보기이고 변이 오른쪽·위·아래일 때. 왼쪽 레일은 사이드바 안에 있다)
+    private(set) weak var rail: NSView?
+    private(set) var railEdge: RailEdge = .left
+
+    /// 레일을 칸 쪽의 그 변에 둔다 (nil이면 치운다)
+    func placeRail(_ r: NSView?, edge: RailEdge) {
+        guard isViewLoaded else { return }
+        if let old = rail, old !== r, old.superview === host { old.removeFromSuperview() }
+        rail = r
+        railEdge = edge
+        if let r {
+            if r.superview !== host {
+                r.removeFromSuperview()
+                r.translatesAutoresizingMaskIntoConstraints = true
+                host.addSubview(r, positioned: .below, relativeTo: workbar)
+            }
+        }
+        placePanes()
     }
 
     /// 칸 사이 틈 (세로, 가로)과 두 틈이 만나는 곳 (세 칸·네 칸. 여기를 끌면 두 줄이 함께 움직인다)
@@ -334,10 +360,18 @@ final class PanesController: NSViewController, PaneDelegate {
         let bar = CGRect(x: 0, y: 0, width: host.bounds.width, height: Tok.bar)
         if workbar.frame != bar { workbar.frame = bar }
         workbar.left = a.minX
+        if let rail {
+            let r = Geom.railStrip(belowBar, edge: railEdge)
+            if rail.frame != r { rail.frame = r }
+        }
         host.needsDisplay = true
         host.window?.invalidateCursorRects(for: host)
         updateCard()
+        onPlaced?()
     }
+
+    /// 칸을 다시 놓았다 (창 크기가 바뀌었다): 떠 있는 패널 카드가 따라간다
+    var onPlaced: (() -> Void)?
 
     /// 끄는 나눔 줄: 누른 곳과 틈의 왼쪽(위) 끝 사이 (세로 줄은 x, 가로 줄은 y. 만나는 곳이면 둘 다)
     private var splitDrag: (x: CGFloat?, y: CGFloat?)?
@@ -394,11 +428,10 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     /// 아래로 부드럽게 번지는 그림자: 조금씩 내려가며 커지는 옅은 둥근 사각형 8겹 (ui::soft_shadow와 같은 계산. 위가 0인 좌표)
-    static func softShadow(_ r: CGRect, depth: CGFloat, strength: CGFloat, dark: Bool) {
+    static func softShadow(_ r: CGRect, depth: CGFloat, strength: CGFloat, dark: Bool, radius: CGFloat = Tok.rCard) {
         let layers = 8
         let (base, k): ((CGFloat, CGFloat, CGFloat), CGFloat) = dark ? ((0, 0, 0), 2.5) : ((0.06, 0.09, 0.16), 1)
         let ink = NSColor(srgbRed: base.0, green: base.1, blue: base.2, alpha: min(strength * k, 0.7) / CGFloat(layers))
-        let radius = Tok.rCard
         ink.setFill()
         for i in 1...layers {
             let f = CGFloat(i) / CGFloat(layers)
@@ -504,6 +537,9 @@ final class PanesController: NSViewController, PaneDelegate {
     }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
+    func paneDidRead(_ pane: PaneViewController, listing: Listing) { onListingRead?(listing) }
+    /// 칸이 폴더를 읽었다 (사이드바 폴더 트리가 고친다)
+    var onListingRead: ((Listing) -> Void)?
 
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
 
@@ -608,9 +644,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         bar.hiddenButton.action = #selector(toggleHidden(_:))
         bar.search = search.box
 
-        sidebar.onOpen = { [weak self] path in self?.open(path) }
-        sidebar.onPick = { [weak self] path, flip in self?.openFromSidebar(path, flip: flip) }
-        sidebar.onOpenInTab = { [weak self] path in self?.openInNewTab(path) }
+        // 떠 있는 패널에서 위치를 고르면 패널을 닫는다 (Windows open_favorite와 같다)
+        sidebar.onOpen = { [weak self] path in self?.open(path); self?.closeFloat() }
+        sidebar.onPick = { [weak self] path, flip in self?.openFromSidebar(path, flip: flip); self?.closeFloat() }
+        sidebar.onOpenInTab = { [weak self] path in self?.openInNewTab(path); self?.closeFloat() }
+        sidebar.onCollapse = { [weak self] in self?.collapsePanel() }
         sidebar.onNote = { [weak self] note in self?.panes.active.toast.show(note, sticky: true) }
         // 사이드바의 폴더 줄에 놓은 것은 지금 칸이 맡는다 (알림도 그 칸에 뜬다)
         sidebar.dropOperation = { [weak self] paths, copyOnly, dest in self?.panes.active.dropOperation(paths: paths, copyOnly: copyOnly, to: dest) ?? [] }
@@ -658,21 +696,48 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             return p.tab.path
         }
         sidebar.onWorkspace = { [weak self] i in self?.switchWorkspace(i) }
+        sidebar.switchMenu = { [weak self] in self?.switchMenu() }
+        sidebar.currentSpaceMenu = { [weak self] in self.flatMap { $0.spaceMenu($0.currentWorkspace) } }
+        sidebar.carousel.onPick = { [weak self] i in self?.switchWorkspace(i) }
+        sidebar.carousel.onName = { [weak self] r in self?.showSwitchMenu(at: r) }
+        sidebar.carousel.spaceMenu = { [weak self] i in self?.spaceMenu(i) }
+        sidebar.carousel.currentMenu = { [weak self] in self.flatMap { $0.spaceMenu($0.currentWorkspace) } }
+        // 지금 공간 아이콘을 누르면 사이드바를 접고 편다 (Windows bar_click), 머무르면 접은 패널을 잠시 띄운다
+        rail.onPick = { [weak self] i in self?.switchWorkspace(i) }
+        rail.onCurrent = { [weak self] in self?.spaceButtonPressed() }
+        rail.onHoverCurrent = { [weak self] on in self?.armFloat(on) }
+        let compact = panes.workbar.compact
+        compact.onPress = { [weak self] in self?.spaceButtonPressed() }
+        compact.onHover = { [weak self] on in self?.armFloat(on) }
+        compact.switchMenu = { [weak self] in self?.switchMenu() }
+        panes.onPlaced = { [weak self] in self?.placeCard() }
+        rail.onAdd = { [weak self] in self?.newWorkspace(nil) }
+        rail.spaceMenu = { [weak self] i in self?.spaceMenu(i) }
+        rail.listMenu = { [weak self] in self?.listMenu() }
+        rail.onMove = { [weak self] a, b in self?.moveWorkspace(a, to: b) ?? false }
+        rail.canPin = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
+        rail.addPins = { [weak self] paths in self?.pinPaths(paths) ?? false }
         sidebar.onUnpin = { [weak self] path in self?.togglePins([(path, true)]) }
         sidebar.onPinEdit = { [weak self] edit in self?.editPin(edit) }
         sidebar.onRemoveFavorite = { [weak self] path in self?.removeFavorite(path) }
         sidebar.onFavoriteEdit = { [weak self] edit in self?.editFavorites(edit) }
         sidebar.canAddFavorites = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
         sidebar.addFavorites = { [weak self] paths in self?.addFavorites(paths.map { ($0, Self.isFolder($0)) }) ?? false }
+        sidebar.canPin = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
+        sidebar.addPins = { [weak self] paths in self?.pinPaths(paths) ?? false }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
+        _ = sidebar.view
+        panelOpen = store.panelOpen
+        applySpaceView()
         panes.cardOn = store.side(.card)
         panes.show(store.screen(store.current))
         // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
         store.follow(panes.screen)
         syncWorkspaces()
         panes.onScreenChange = { [weak self] in self?.screenChanged() }
+        panes.onListingRead = { [weak self] l in self?.sidebar.observeTree(l) }
         win.setFrameAutosaveName("sakadu.main")
         if !win.setFrameUsingName("sakadu.main") { win.center() }
         syncChrome()
@@ -693,7 +758,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         workspaces = store.list
         currentWorkspace = store.current
         sidebar.setWorkspaces(workspaces, current: currentWorkspace)
+        rail.spaces = workspaces
+        rail.current = currentWorkspace
+        if workspaces.indices.contains(currentWorkspace) { panes.workbar.compact.space = workspaces[currentWorkspace] }
         sidebar.commonFirst = store.side(.commonFirst)
+        sidebar.placeKeys = store.places
         // 강조 색은 지금 작업 공간의 색, 색을 고르지 않은 공간은 설정의 강조 색 (Windows와 같다). 지금 칸 테두리도 그 색
         let space = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].color : ""
         if Pal.setAccent(space: space, settings: store.accent) { redrawAll() }
@@ -735,10 +804,30 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 탭 메뉴의 '이 공간에 고정': 고정만 한다. 이미 있으면 알린다 (Windows pin_one과 같다)
     func pinFolder(_ path: String, note: PaneViewController) {
         if store.isPinned(path) {
-            note.toast.show("이미 이 작업 공간에 고정돼 있어요")
+            note.toast.show("이미 이 Workspace에 고정돼 있어요")
             return
         }
         togglePins([(path, true)], note: note)
+    }
+
+    /// 사이드바의 Pinned 묶음에 끌어 놓은 것을 이 공간에 고정한다 (이미 고정한 것은 건너뛴다. Windows pin_many와 같은 알림). 고정했으면 true
+    @discardableResult
+    func pinPaths(_ paths: [String]) -> Bool {
+        let pane = panes.active
+        guard !paths.isEmpty, !paths.contains(where: { Archive.of($0) != nil }) else {
+            pane.toast.show("압축 파일 안은 고정할 수 없어요", sticky: true)
+            return false
+        }
+        let fresh = paths.filter { !store.isPinned($0) }
+        guard !fresh.isEmpty else {
+            pane.toast.show("이미 이 Workspace에 고정돼 있어요")
+            return false
+        }
+        guard store.togglePins(fresh.map { ($0, Self.isFolder($0)) }) == true else { return false }
+        syncWorkspaces()
+        saveNow()
+        pane.toast.show(fresh.count == 1 ? "‘\(Fmt.displayName(fresh[0]))’ 고정했어요" : "\(fresh.count)개를 고정했어요")
+        return true
     }
 
     /// 고정한 줄을 고친다: 이름, 순서, 즐겨찾기로 옮기기. 바뀌면 바로 저장하고 사이드바를 다시 채운다
@@ -759,7 +848,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             guard store.togglePins([(path, pin.isDir)]) == false else { return }
             syncWorkspaces()
             saveNow()
-            panes.active.toast.show("‘\(pin.name == (path as NSString).lastPathComponent ? Fmt.displayName(path) : pin.name)’ 즐겨찾기로 옮겼어요")
+            panes.active.toast.show("‘\(pin.name == (path as NSString).lastPathComponent ? Fmt.displayName(path) : pin.name)’ Global에 두었어요")
             return
         }
         syncWorkspaces()
@@ -788,21 +877,21 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func addFavorites(_ items: [(path: String, isDir: Bool)]) -> Bool {
         let toast = panes.active.toast
         guard !items.isEmpty, !items.contains(where: { Archive.of($0.path) != nil }) else {
-            toast.show("압축 파일 안은 즐겨찾기에 넣을 수 없어요", sticky: true)
+            toast.show("압축 파일 안은 Global에 넣을 수 없어요", sticky: true)
             return false
         }
         if let e = keepShownFavorites() {
-            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return false
         }
         switch Core.addFavorites(items) {
         case .failure(let e):
-            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return false
         case .success(let n):
             syncWorkspaces()
             let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(n)개"
-            toast.show(n == 0 ? "이미 즐겨찾기에 있어요" : "\(what) 즐겨찾기에 넣었어요")
+            toast.show(n == 0 ? "이미 Global에 있어요" : "\(what) Global에 넣었어요")
             return true
         }
     }
@@ -810,14 +899,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func removeFavorite(_ path: String) {
         let toast = panes.active.toast
         if let e = keepShownFavorites() {
-            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return
         }
         switch Core.removeFavorite(path) {
-        case .failure(let e): toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+        case .failure(let e): toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
         case .success:
             syncWorkspaces()
-            toast.show("‘\(Fmt.displayName(path))’ 즐겨찾기에서 뺐어요")
+            toast.show("‘\(Fmt.displayName(path))’ Global에서 뺐어요")
         }
     }
 
@@ -825,7 +914,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     var confirmDeleteGroup: (String, Int) -> Bool = { name, count in
         let alert = NSAlert()
         alert.messageText = "‘\(name)’ 그룹을 지울까요?"
-        alert.informativeText = "안에 있는 \(count)개도 즐겨찾기에서 빠져요. 폴더와 파일은 그대로 있어요."
+        alert.informativeText = "안에 있는 \(count)개도 Global에서 빠져요. 폴더와 파일은 그대로 있어요."
         alert.addButton(withTitle: "지우기")
         alert.addButton(withTitle: "취소")
         return alert.runModal() == .alertFirstButtonReturn
@@ -836,7 +925,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func editFavorites(_ edit: SidebarViewController.FavoriteEdit) -> Bool {
         let toast = panes.active.toast
         func failed(_ e: CoreError) -> Bool {
-            toast.show("즐겨찾기를 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return false
         }
         if case .removeGroup(let g, keepItems: false) = edit {
@@ -937,6 +1026,329 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
                       setBuiltin: { [weak self] i, id in self?.setWorkspaceBuiltinIcon(i, id) ?? false })
     }
 
+    // ── Workspace 보기 (레일·목록·회전판. Windows와 같은 설정 spaces=·rail=) ──
+
+    /// Workspace 레일 (레일 보기일 때만 보인다. 왼쪽이면 유리 사이드바 안의 왼쪽 줄, 아니면 칸 쪽의 그 변)
+    let rail = WorkspaceRail()
+
+    var spaceView: SpaceView { SpaceView(rawValue: store.look(.spaces)) ?? .rail }
+    /// 레일을 둘 변: 맥은 왼쪽·오른쪽만 둔다 (사용자 결정. 위·아래는 칸 쪽에만 띠가 생겨 떠 보인다).
+    /// Windows가 적은 위·아래는 왼쪽으로 보인다 (파일은 고치지 않는다: 설정에서 고를 때만 적는다)
+    var railEdge: RailEdge { RailEdge(rawValue: store.look(.rail)) == .right ? .right : .left }
+
+    /// 세션의 Workspace 보기와 레일 변을 화면에 건다 (켤 때와 바꿀 때)
+    func applySpaceView() {
+        closeFloat()
+        let view = spaceView, edge = railEdge
+        sidebar.spaceView = view
+        rail.edge = edge
+        let inside = view == .rail && edge == .left
+        sidebar.placeRail(inside ? rail : nil)
+        panes.placeRail(view == .rail && !inside ? rail : nil, edge: edge)
+        applyPanel()
+    }
+
+    // ── 사이드바 접기와 잠시 띄우기 (Windows sidebar.rs의 side_pinned·side_peek) ──
+
+    /// 사이드바 패널을 열어 두었는가 (세션의 side: 접으면 none. 작업 공간과 상관없이 하나)
+    private(set) var panelOpen = true
+    /// 찾기 결과를 보이려고 접은 패널을 잠시 연 동안 (찾기를 닫으면 다시 접는다. 세션에는 적지 않는다: Windows side_before_search)
+    private var openForSearch = false
+    /// 패널이 지금 보이는가 (열어 두었거나 찾기 때문에 연 것. 떠 있는 것은 아니다)
+    var panelShown: Bool { panelOpen || openForSearch }
+    /// 접은 패널이 칸 위에 떠 있다
+    private(set) var floating = false
+    /// 떠 있는 패널의 카드 (칸들 위)
+    let panelCard = PanelCard()
+    /// 지금 공간 아이콘(단추)에 머무르면 띄우기까지 (HOVER_OPEN_MS)
+    static let floatDelay: TimeInterval = 0.3
+    /// 떠 있는 패널 밖으로 나간 뒤 닫히기까지 (PEEK_CLOSE_MS)
+    static let floatCloseDelay: TimeInterval = 0.4
+    private var floatArm: Timer?
+    private var floatWatch: Timer?
+    private var floatLeftAt: Date?
+    private var floatClicks: Any?
+    /// 마우스 자리 (창 좌표). 시험이 바꿔 끼운다
+    var mouseInWindow: () -> NSPoint? = { nil }
+
+    /// 사이드바를 그 상태로 놓는다: 열었으면 기억한 너비, 접었으면 레일만(사이드바 안의 레일) 또는 모두 접기.
+    /// 사이드바 안에 레일이 있으면 그 폭만큼 사이드바가 넓다 (기억하는 너비 sidew는 레일을 뺀 패널 너비. Windows와 같다)
+    private func applyPanel() {
+        guard let side = split.splitViewItems.first else { return }
+        let inset = sidebar.railInset
+        let shown = panelShown
+        if !floating { sidebar.showPanel(shown) }
+        let ready = sideReady
+        sideReady = false
+        defer { sideReady = ready }
+        if shown || inset > 0 {
+            if side.isCollapsed { side.isCollapsed = false }
+            // 레일이 안에 있으면 끝까지 접히지 않는다 (맥은 레일 폭까지 줄이면 사이드바를 접어 레일까지 숨긴다)
+            side.canCollapse = inset == 0
+            side.minimumThickness = shown ? Tok.sidebarRange.0 + inset : inset
+            side.maximumThickness = shown ? Tok.sidebarRange.1 + inset : inset
+            if ready { split.splitView.setPosition(shown ? sideWidth + inset : inset, ofDividerAt: 0) }
+        } else if !side.isCollapsed {
+            side.canCollapse = true
+            side.isCollapsed = true
+        }
+        // 레일이 없는 보기에서 접었으면 신호등 오른쪽에 지금 공간 단추
+        panes.workbar.showsCompact = !shown && spaceView != .rail
+        sidebar.setCollapseSide(right: floating && floatsRight)
+    }
+
+    /// 사이드바를 열고 접는다 (세션에 적고 바로 저장한다)
+    func setPanel(open: Bool) {
+        floatArm?.invalidate()
+        closeFloat()
+        openForSearch = false
+        if open == panelOpen { return applyPanel() }
+        let hadFocus = view(isIn: sidebar.panelBox)
+        panelOpen = open
+        store.setPanelOpen(open)
+        applyPanel()
+        if !open && hadFocus { panes.active.focus() }
+        saveNow()
+    }
+
+    /// 키보드가 그 뷰 안에 있는가
+    private func view(isIn box: NSView) -> Bool {
+        (window?.firstResponder as? NSView)?.isDescendant(of: box) == true
+    }
+
+    /// 지금 공간 아이콘·단추를 눌렀다: 열어 둔 패널이면 접고, 아니면(접었거나 떠 있으면) 열어 둔다 (Windows bar_click)
+    func spaceButtonPressed() {
+        setPanel(open: !panelShown)
+    }
+
+    /// 패널 머리의 접기 단추: 열어 둔 것이든 떠 있는 것이든 한 번에 접는다 (Windows side_collapse)
+    func collapsePanel() {
+        floatArm?.invalidate()
+        if floating && !panelShown { return closeFloat() }
+        setPanel(open: false)
+    }
+
+    @objc func togglePanel(_ sender: Any?) { setPanel(open: !panelShown) }
+
+    /// 지금 공간 아이콘(단추)에 올라왔다·떠났다: 머무르면 접은 패널을 띄운다 (열어 두었으면 하지 않는다)
+    private func armFloat(_ on: Bool) {
+        floatArm?.invalidate()
+        floatArm = nil
+        guard on, !panelShown, !floating else { return }
+        let t = Timer(timeInterval: Self.floatDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.armFired() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        floatArm = t
+    }
+
+    private func armFired() {
+        floatArm = nil
+        let still = spaceView == .rail ? rail.isHoveringCurrent : panes.workbar.compact.hovering
+        guard still, NSEvent.pressedMouseButtons == 0, window?.attachedSheet == nil else { return }
+        floatPanel()
+    }
+
+    /// 떠 있는 패널이 오른쪽인가 (레일이 오른쪽이면 그 옆에 뜬다)
+    private var floatsRight: Bool { spaceView == .rail && railEdge == .right }
+
+    /// 접은 패널을 칸 위에 잠시 띄운다 (마우스가 떠나거나 위치를 고르면 닫힌다)
+    func floatPanel() {
+        guard !panelShown, !floating, let win = window else { return }
+        floating = true
+        let host = panes.view
+        host.addSubview(panelCard)
+        placeCard()
+        sidebar.movePanel(into: panelCard.content)
+        sidebar.setCollapseSide(right: floatsRight)
+        floatLeftAt = nil
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchFloat() }
+        }
+        // 메뉴가 떠 있는 동안(.eventTracking)은 재지 않는다: 패널의 우클릭 메뉴를 쓰는 동안 닫히지 않게
+        RunLoop.main.add(t, forMode: .default)
+        floatWatch = t
+        // 패널 밖을 누르면 바로 닫는다 (누른 것은 그대로 간다)
+        floatClicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] e in
+            MainActor.assumeIsolated {
+                if let self, e.window === win, !self.floatKeeps(e.locationInWindow) { self.closeFloat() }
+            }
+            return e
+        }
+    }
+
+    /// 떠 있는 패널을 닫는다 (열어 둔 패널은 그대로)
+    func closeFloat() {
+        guard floating else { return }
+        floating = false
+        floatWatch?.invalidate()
+        floatWatch = nil
+        if let m = floatClicks { NSEvent.removeMonitor(m) }
+        floatClicks = nil
+        let hadFocus = view(isIn: sidebar.panelBox)
+        sidebar.movePanel(into: nil)
+        panelCard.removeFromSuperview()
+        sidebar.showPanel(panelShown)
+        sidebar.setCollapseSide(right: false)
+        if hadFocus { panes.active.focus() }
+    }
+
+    /// 떠 있는 카드를 놓는다: 작업 막대 아래부터 바닥(여백 8)까지, 기억한 너비. 레일이 왼쪽이면 레일 바로 옆(칸 쪽 왼쪽 끝),
+    /// 오른쪽이면 레일 왼쪽, 레일이 없으면 칸의 왼쪽 여백에서 (Windows side_panel_rect)
+    func placeCard() {
+        guard floating else { return }
+        let b = panes.view.bounds
+        let h = max(100, b.height - Tok.bar - Tok.margin)
+        let x: CGFloat
+        if floatsRight, rail.superview === panes.view {
+            x = rail.frame.minX - sideWidth
+        } else {
+            x = spaceView == .rail ? 0 : Tok.margin
+        }
+        panelCard.place(CGRect(x: x, y: Tok.bar, width: sideWidth, height: h))
+    }
+
+    /// 그 자리(창 좌표)가 떠 있는 패널을 지킬 곳인가: 카드, 레일, 지금 공간 단추
+    private func floatKeeps(_ p: NSPoint) -> Bool {
+        let host = panes.view
+        let card = host.convert(panelCard.contentFrame, to: nil)
+        var keep = [card]
+        if !rail.isHidden, rail.window != nil { keep.append(rail.convert(rail.bounds, to: nil)) }
+        let c = panes.workbar.compact
+        if !c.isHidden, c.window != nil { keep.append(c.convert(c.bounds, to: nil)) }
+        return keep.contains { $0.contains(p) }
+    }
+
+    /// 확인용: 창의 그 자리(창 좌표)를 누른 것처럼 (떠 있는 패널 밖이면 닫는다)
+    func debugClickForFloat(at p: NSPoint) {
+        if floating && !floatKeeps(p) { closeFloat() }
+    }
+
+    /// 0.1초마다: 나간 순간부터 재고, 돌아오면 멈춘다. 끌거나 이름을 고치는 중, 키보드가 패널에 있으면 닫지 않는다
+    private func watchFloat() {
+        guard floating, let win = window else { return }
+        let p = mouseInWindow() ?? win.mouseLocationOutsideOfEventStream
+        if floatKeeps(p) {
+            floatLeftAt = nil
+            return
+        }
+        let now = Date()
+        guard let left = floatLeftAt else {
+            floatLeftAt = now
+            return
+        }
+        guard now.timeIntervalSince(left) >= Self.floatCloseDelay else { return }
+        floatLeftAt = nil
+        if NSEvent.pressedMouseButtons != 0 || sidebar.isRenamingWorkspace || sidebar.isEditingRow || view(isIn: sidebar.panelBox) { return }
+        closeFloat()
+    }
+
+    /// i번 공간의 메뉴 (Windows show_rail_menu와 같은 줄): 이름 바꾸기·이 Workspace로 바꾸기, 색, 아이콘, (레일이 없으면) 위로·아래로 옮기기, 지우기
+    func spaceMenu(_ i: Int) -> NSMenu? {
+        guard workspaces.indices.contains(i) else { return nil }
+        let space = workspaces[i]
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        if i == currentWorkspace {
+            menu.addItem(actionItem("이름 바꾸기") { [weak self] in self?.renameWorkspace(nil) })
+        } else {
+            menu.addItem(actionItem("이 Workspace로 바꾸기") { [weak self] in self?.switchWorkspace(i) })
+        }
+        let colors = NSMenu()
+        colors.autoenablesItems = false
+        for c in WorkspaceStore.colorChoices {
+            let name = WorkspaceDesk.colors.first { $0.key == c }?.name ?? c
+            let item = actionItem(name, state: space.color == c ? .on : .off) { [weak self] in self?.setWorkspaceColor(i, c) }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(c), side: 14)
+            colors.addItem(item)
+        }
+        colors.addItem(.separator())
+        colors.addItem(actionItem("설정의 강조 색 따르기", state: space.color.isEmpty ? .on : .off) { [weak self] in self?.setWorkspaceColor(i, "") })
+        let colorItem = NSMenuItem(title: "색", action: nil, keyEquivalent: "")
+        colorItem.submenu = colors
+        menu.addItem(colorItem)
+        let icons = NSMenu()
+        icons.autoenablesItems = false
+        icons.addItem(actionItem("가방 (기본)", state: space.icon == nil && space.builtin == nil ? .on : .off) { [weak self] in self?.resetWorkspaceIcon(i) })
+        for icon in WorkspaceStore.builtinIcons {
+            if icon.groupStart { icons.addItem(.separator()) }
+            let item = actionItem(icon.name, state: space.builtin == icon.id ? .on : .off) { [weak self] in self?.setWorkspaceBuiltinIcon(i, icon.id) }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 14, builtin: icon.id)
+            icons.addItem(item)
+        }
+        icons.addItem(.separator())
+        icons.addItem(actionItem("내 그림 고르기…") { [weak self] in self?.pickWorkspacePicture(i) })
+        let iconItem = NSMenuItem(title: "아이콘", action: nil, keyEquivalent: "")
+        iconItem.submenu = icons
+        menu.addItem(iconItem)
+        let n = workspaces.count
+        // 레일은 끌어 옮긴다. 목록·회전판에는 옮길 곳이 없어 메뉴에 둔다
+        if n > 1, spaceView != .rail {
+            menu.addItem(.separator())
+            menu.addItem(actionItem("위로 옮기기", enabled: i > 0) { [weak self] in self?.moveWorkspace(i, to: i - 1) })
+            menu.addItem(actionItem("아래로 옮기기", enabled: i < n - 1) { [weak self] in self?.moveWorkspace(i, to: i + 1) })
+        }
+        if n > 1 {
+            if spaceView == .rail { menu.addItem(.separator()) }
+            menu.addItem(actionItem("이 Workspace 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
+        }
+        return menu
+    }
+
+    /// 레일의 +를 우클릭: 모든 공간(눌러 바꾸기, 요약 한 줄)과 만들기·이름 바꾸기·지우기 (Windows와 같다)
+    func listMenu() -> NSMenu {
+        store.follow(panes.screen)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (i, space) in workspaces.enumerated() {
+            let item = actionItem(space.name, state: i == currentWorkspace ? .on : .off) { [weak self] in self?.switchWorkspace(i) }
+            let summary = store.summary(i)
+            if !summary.isEmpty {
+                // 이름 뒤에 요약을 흐리게 (Windows는 오른쪽 끝에. 맥 메뉴는 탭 칸을 쓴다)
+                let text = NSMutableAttributedString(string: space.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                let para = NSMutableParagraphStyle()
+                para.tabStops = [NSTextTab(textAlignment: .left, location: 160)]
+                text.append(NSAttributedString(string: "\t" + summary, attributes: [.font: NSFont.menuFont(ofSize: 0), .foregroundColor: NSColor.secondaryLabelColor]))
+                text.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: text.length))
+                item.attributedTitle = text
+            }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 14, icon: space.icon, builtin: space.builtin)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(actionItem("새 Workspace 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
+        menu.addItem(actionItem("이름 바꾸기") { [weak self] in self?.renameWorkspace(nil) })
+        if workspaces.count > 1 {
+            let i = currentWorkspace
+            menu.addItem(actionItem("이 Workspace 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
+        }
+        return menu
+    }
+
+    /// 목록 보기의 바꾸기 판 (Windows와 같은 줄): 공간들(지금 것에 표시, 1~9를 누르면 그 줄), 만들기
+    func switchMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for (i, space) in workspaces.enumerated() {
+            let item = actionItem(space.name, state: i == currentWorkspace ? .on : .off) { [weak self] in self?.switchWorkspace(i) }
+            if i < 9 {
+                item.keyEquivalent = String(i + 1)
+                item.keyEquivalentModifierMask = []
+            }
+            item.image = WorkspaceSwitch.tile(color: Pal.workspace(space.color), side: 16, icon: space.icon, builtin: space.builtin)
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(actionItem("새 Workspace 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
+        return menu
+    }
+
+    /// i번 공간의 그림을 PNG 파일에서 고른다
+    private func pickWorkspacePicture(_ i: Int) {
+        guard let path = WorkspaceDesk.openPanel() else { return }
+        if let why = setWorkspaceIcon(i, from: path) { panes.active.toast.show(why, sticky: true) }
+    }
+
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
 
     /// 지금 화면으로 새 공간을 만들어 그리로 옮기고, 이름을 바로 고칠 수 있게 한다 (이름은 지금 폴더 이름, 겹치면 번호가 붙는다)
@@ -951,7 +1363,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 지금 공간의 이름을 사이드바의 이름 자리에서 고친다
     @objc func renameWorkspace(_ sender: Any?) {
-        if let side = split.splitViewItems.first, side.isCollapsed { side.isCollapsed = false }
+        // 접어 두었으면 편다 (떠 있는 패널에서는 그 자리에서 고친다)
+        if !panelShown && !floating { setPanel(open: true) }
         sidebar.beginWorkspaceRename { [weak self] text in
             guard let self, store.rename(store.current, to: text) else { return }
             syncWorkspaces()
@@ -959,26 +1372,39 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         }
     }
 
-    /// 지울지 묻는다 (시험에서는 바꿔 끼운다)
-    var confirmDelete: (String) -> Bool = { name in
+    /// 지울지 묻는다: 지울 공간의 이름, 지금 공간이면 지운 뒤에 바뀔 공간의 이름 (시험에서는 바꿔 끼운다). 말은 Windows와 같다
+    var confirmDelete: (String, String?) -> Bool = { name, next in
         let a = NSAlert()
-        a.messageText = "‘\(name)’ 작업 공간을 지울까요?"
-        a.informativeText = "이 공간에 고정한 곳과 열어 둔 탭이 목록에서 사라져요. 파일과 폴더는 그대로 있어요."
+        a.messageText = "‘\(name)’ Workspace를 지울까요?"
+        a.informativeText = "이 Workspace에 고정한 것도 함께 지워져요." + (next.map { "\n지우면 ‘\($0)’ Workspace로 바뀌어요." } ?? "")
         a.addButton(withTitle: "지우기").hasDestructiveAction = true
         a.addButton(withTitle: "취소")
         return a.runModal() == .alertFirstButtonReturn
     }
 
     /// 지금 공간을 지운다 (마지막 하나는 지우지 않는다). 그 자리의 다음 공간을 연다
-    @objc func deleteWorkspace(_ sender: Any?) {
+    @objc func deleteWorkspace(_ sender: Any?) { deleteWorkspace(at: currentWorkspace) }
+
+    /// i번 공간을 지운다 (먼저 묻는다. 마지막 하나는 지우지 않는다). 지금 공간이면 그 자리의 다음 공간을 연다
+    func deleteWorkspace(at i: Int) {
         sidebar.endWorkspaceRename(commit: true)
-        guard store.count > 1, workspaces.indices.contains(currentWorkspace) else { NSSound.beep(); return }
-        guard confirmDelete(workspaces[currentWorkspace].name), store.remove(store.current) else { return }
-        openCurrentWorkspace()
+        guard store.count > 1, workspaces.indices.contains(i) else { NSSound.beep(); return }
+        let current = i == currentWorkspace
+        // 지운 뒤에 바뀔 공간: 그 자리의 다음 공간 (끝이면 앞 공간)
+        let next = current ? workspaces[i + 1 < workspaces.count ? i + 1 : i - 1].name : nil
+        store.follow(panes.screen)
+        guard confirmDelete(workspaces[i].name, next), store.remove(i) else { return }
+        if current {
+            openCurrentWorkspace()
+        } else {
+            syncWorkspaces()
+            saveNow()
+        }
     }
 
     /// 화면이 바뀌었다: 지금 공간에 적고, 잇따른 변화를 잠깐 모아 한 번에 저장한다
     private func screenChanged() {
+        sidebar.showHidden = panes.showHidden
         store.follow(panes.screen)
         guard persists else { return }
         saveTimer?.invalidate()
@@ -1015,15 +1441,15 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 사이드바를 기억한 너비로 놓는다 (창을 띄울 때). 그 뒤의 너비 변화는 사용자가 끈 것으로 읽는다
     func placeSidebar() {
-        split.splitView.setPosition(sideWidth, ofDividerAt: 0)
         sideReady = true
+        applyPanel()
     }
 
     /// 사이드바를 끌어 너비를 바꿨다: 세션에 적고 다른 화면 변화처럼 1초 모아 저장한다.
     /// 처음 너비를 놓기 전의 자리 잡기, 접은 동안, 창 크기를 바꾸는 동안(좁아진 창에 밀려 줄어든 것)은 적지 않는다
     private func sidebarResized() {
-        guard sideReady, window?.inLiveResize != true, let side = split.splitViewItems.first, !side.isCollapsed else { return }
-        let width = side.viewController.view.frame.width.rounded()
+        guard sideReady, panelShown, window?.inLiveResize != true, let side = split.splitViewItems.first, !side.isCollapsed else { return }
+        let width = (side.viewController.view.frame.width - sidebar.railInset).rounded()
         guard width >= Tok.sidebarRange.0, width <= Tok.sidebarRange.1, abs(width - sideWidth) >= 1 else { return }
         sideWidth = width
         store.setSideWidth(width)
@@ -1031,7 +1457,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     }
 
     /// 확인용: 사이드바가 지금 화면에서 차지하는 너비
-    var debugSidebarWidth: CGFloat { split.splitViewItems.first?.viewController.view.frame.width ?? 0 }
+    /// 확인용: 사이드바 패널이 지금 화면에서 차지하는 너비 (안에 둔 레일은 뺀다)
+    var debugSidebarWidth: CGFloat { (split.splitViewItems.first?.viewController.view.frame.width ?? 0) - sidebar.railInset }
+    /// 확인용: 사이드바를 그 패널 너비로 끈 것처럼 (안에 둔 레일 폭을 더해 나눔 줄을 옮긴다)
+    func debugDragSidebar(to width: CGFloat) { split.splitView.setPosition(width + sidebar.railInset, ofDividerAt: 0) }
 
     // ── 화면 맞추기 ──
 
@@ -1041,6 +1470,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         // 제목을 ⌘-누르면 위 폴더들이 메뉴로 뜬다 (맥의 관례). 압축 파일 안은 디스크의 경로가 아니라 뺀다
         window?.representedURL = p.inArchive ? nil : URL(fileURLWithPath: p.tab.path)
         panes.syncWorkbar()
+        // 트리가 숨긴 폴더를 보일지를 먼저 맞춘다 (지금 폴더를 따라 펼칠 때 쓴다)
+        sidebar.showHidden = panes.showHidden
         sidebar.currentPath = p.tab.path
         search.folderChanged()
     }
@@ -1068,8 +1499,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 테마나 날짜 꼴을 바꾸고 바로 저장한다 (설정 창이 부른다)
     func setLook(_ which: WorkspaceStore.Look, _ value: Int) {
         guard store.setLook(which, value) else { return }
-        applyLook()
+        if which == .spaces || which == .rail { applySpaceView() } else { applyLook() }
         saveNow()
+        onSideChange?()
     }
 
     /// 세션의 테마와 날짜 꼴을 화면에 건다 (켤 때와 바꿀 때). 테마는 앱 전체(설정 창·메뉴 포함)에 건다
@@ -1200,7 +1632,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
             let label = s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name
             return CommandItem(group: group, icon: "", label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
-                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "즐겨찾기에서 빼기")
+                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "Global에서 빼기")
         }
         if workspaces.indices.contains(currentWorkspace) {
             all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, $0) }
@@ -1310,7 +1742,15 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 결과 자리를 보이거나 감춘다. 사이드바가 접혀 있으면 편다. 닫으면 키보드를 지금 칸으로
     private func showSearch(_ on: Bool) {
-        if on, let side = split.splitViewItems.first, side.isCollapsed { side.animator().isCollapsed = false }
+        // 접어 두었으면 결과를 보이는 동안만 편다 (닫으면 다시 접는다. Windows side_before_search)
+        if on && !panelShown {
+            closeFloat()
+            openForSearch = true
+            applyPanel()
+        } else if !on && openForSearch {
+            openForSearch = false
+            applyPanel()
+        }
         sidebar.showSearch(on)
         // 닫으면 키보드를 지금 칸으로 돌려준다
         if !on { panes.active.focus() }
@@ -1370,6 +1810,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         defer { panes.workbar.layoutOpen = false }
         let y = button.isFlipped ? button.bounds.maxY + 4 : -4
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: y), in: button)
+    }
+
+    /// 회전판의 이름을 눌렀다: 그 아래에 바꾸기 판 (목록 보기의 것과 같다)
+    private func showSwitchMenu(at r: NSRect) {
+        let c = sidebar.carousel
+        c.renaming = false
+        switchMenu().popUp(positioning: nil, at: NSPoint(x: r.minX, y: r.maxY + 4), in: c)
     }
 
     /// 확인용: 칸 나누기 메뉴의 줄 (펴지 않고 만든다)
@@ -1549,6 +1996,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let p = panes.active
         switch item.action {
+        case #selector(togglePanel(_:)):
+            item.state = panelShown ? .on : .off
+            return true
         case #selector(goBack(_:)): return p.canGoBack
         case #selector(findHere(_:)):
             item.state = search.isOpen && search.narrowed ? .on : .off

@@ -374,7 +374,8 @@ pub fn classify(home: &str, parent: &str, name: &str, is_dir: bool, is_link: boo
     Kind::Dir
 }
 
-fn is_package(name: &str) -> bool {
+/// 맥에서 폴더가 아니라 파일로 보는 꾸러미(앱 같은 패키지)의 이름인가: 확장자로 본다
+pub fn is_package(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && PACKAGES.iter().any(|p| p.eq_ignore_ascii_case(ext)))
 }
 

@@ -50,6 +50,17 @@ pub struct Session {
     pub panes: Vec<PaneState>,
 }
 
+/// 고정해 둔 패널이 없다는 side 값 (사이드바를 접었다)
+pub const SIDE_NONE: &str = "none";
+/// 작업 공간 패널을 고정해 열었다는 side 값
+pub const SIDE_MAIN: &str = "main";
+
+/// side 값이 패널을 열어 둔 것인가 (Windows `Panel::from_key`와 같은 이름들: 예전의 바로가기·즐겨찾기, 찾기 패널도 연 것).
+/// 모르는 값은 접은 것으로 본다 (Windows와 같다)
+pub fn side_open(side: &str) -> bool {
+    matches!(side, "main" | "places" | "favorites" | "search")
+}
+
 /// 왼쪽 패널 너비의 기본값과 범위
 pub const SIDE_W_DEFAULT: f32 = 220.0;
 pub const SIDE_W_RANGE: (f32, f32) = (210.0, 420.0);
@@ -427,6 +438,17 @@ mod tests {
         assert_eq!(s.panes[0].cols, crate::pane::DEFAULT_COLS);
         assert_eq!(s.panes[1].cols, [140.0, 131.0, 84.0], "a width the user set stays");
         assert_eq!(s.panes[2].cols, crate::pane::DEFAULT_COLS);
+    }
+
+    #[test]
+    fn side_names_that_keep_the_panel_open() {
+        for open in [SIDE_MAIN, "places", "favorites", "search"] {
+            assert!(side_open(open), "{open}");
+        }
+        for closed in [SIDE_NONE, "", "elsewhere"] {
+            assert!(!side_open(closed), "{closed}");
+        }
+        assert!(side_open(&parse("sakadu-session 1\nlayout=2").unwrap().side), "an old session opens the panel");
     }
 
     #[test]

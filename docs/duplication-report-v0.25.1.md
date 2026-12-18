@@ -2,6 +2,8 @@
 
 [Windows 정식 릴리스 v0.25.1](https://github.com/noddish/sakadu/releases/tag/v0.25.1) · 2026-12-17 공개 · [기준 코드 2733ba2](https://github.com/noddish/sakadu/tree/2733ba29c7fc79e9a20366d3e596827746459f21)
 
+> 이 보고서의 수정 후 수치와 줄 번호는 [v0.25.1 기준 정리본](https://github.com/noddish/sakadu/tree/36dbac5af7da077a873a9284c9ab7be0fa972d05)을 가리킨다. 이후 [#195](https://github.com/noddish/sakadu/pull/195)의 Mac 사이드바가 합쳐져 폴더 트리 최적화도 [공용 코드](../src/side_tree.rs)로 옮겼다.
+
 릴리스 당시 저장소에 있던 Windows 앱, Office 도구, 공용 코드, 새 Mac 앱과 이전 Mac 시제품을 함께 조사했다. 번호가 붙은 릴리스는 Windows용이다.
 
 | 확인 항목 | 수정 전 | 수정 후 |
@@ -112,7 +114,7 @@
 
 ```sh
 python3 scripts/check-duplicates.py v0.25.1
-python3 scripts/check-duplicates.py
+python3 scripts/check-duplicates.py 36dbac5
 cargo test --locked --release --lib -- --include-ignored --test-threads=1
 cargo test --locked --manifest-path office/Cargo.toml
 cargo check --locked --target x86_64-pc-windows-msvc --all-targets
