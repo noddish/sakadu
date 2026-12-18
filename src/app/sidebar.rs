@@ -27,10 +27,10 @@ const G_COLLAPSE: u16 = 0xE8A0;
 const G_COLLAPSE_RIGHT: u16 = 0xE89F;
 const ROW_L: f32 = SP_S;
 /// 줄 안: 왼쪽 여백 → 16px 아이콘 → 간격 → 이름
-const ROW_PAD: f32 = SP_S;
+const ROW_PAD: f32 = sakadu::ui::SIDE_ROW_PAD;
 /// 늘 보이는 드라이브 줄의 용량 막대 (오른쪽 끝)
-const PLACE_GAUGE_W: f32 = 40.0;
-const PLACE_GAUGE_H: f32 = 4.0;
+const PLACE_GAUGE_W: f32 = sakadu::ui::SIDE_GAUGE_W;
+const PLACE_GAUGE_H: f32 = sakadu::ui::SIDE_GAUGE_H;
 const LABEL_L: f32 = SIDE_LABEL_L;
 /// 이름 바꾸기 상자: 줄(28)보다 위아래로 3씩 작다. 4면 13px 글자가 입력 상자 안에서 위아래가 빠듯하다 (단계 밖 값)
 const EDIT_INSET_Y: f32 = 3.0;
@@ -39,9 +39,9 @@ pub(super) const MINI: f32 = 24.0;
 /// 패널 머리에서 작업 공간 이름이 놓이는 줄의 높이
 const TITLE_H: f32 = 28.0;
 /// 고정한 것이 없을 때의 안내 자리
-const HINT_H: f32 = 40.0;
-/// 고정 목록과 '모든 공간' 사이의 구분 줄: 위아래 간격(8)과 그 가운데의 가는 선(1). 글자는 없다
-const DIVIDER_H: f32 = SP_S + 1.0 + SP_S;
+const HINT_H: f32 = sakadu::ui::SIDE_HINT_H;
+/// 고정 목록과 '모든 공간' 사이의 구분 줄 (글자는 없다)
+const DIVIDER_H: f32 = sakadu::ui::SIDE_DIVIDER_H;
 /// 아이콘에 머무른 뒤 패널이 떠서 열리기까지
 const HOVER_OPEN_MS: u32 = 300;
 /// 떠 있는 패널 밖으로 나간 뒤 닫히기까지

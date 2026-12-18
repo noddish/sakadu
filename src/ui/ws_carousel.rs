@@ -14,7 +14,7 @@ const SIDE_MAX: usize = 2;
 /// 타일 사이 간격
 const TILE_GAP: f32 = SP_S;
 /// 타일 모서리: 레일 아이콘(32에 10)과 같은 비율
-const TILE_R: [f32; 3] = [12.0, 9.0, 8.0];
+pub const TILE_R: [f32; 3] = [12.0, 9.0, 8.0];
 /// ‹ › 단추 한 변
 pub const ARROW: f32 = 20.0;
 /// 이름 줄 높이

@@ -46,6 +46,29 @@ enum Tok {
     static let findW = CGFloat(m.find_w)  // FIND_W: 칩 줄 돋보기 폭
     static let toolW = CGFloat(m.tool_w)  // TOOL_W: 작업 막대 단추 폭
     static let toolR = CGFloat(m.tool_r)  // TOOL_R: 작업 막대 단추 묶음의 모서리
+    // 사이드바 (ui의 SIDE_…)
+    static let sideRow = CGFloat(m.side_row_h)  // SIDE_ROW_H: 사이드바 줄
+    static let sideLabelL = CGFloat(m.side_label_l)  // SIDE_LABEL_L: 줄 왼쪽에서 이름까지 (8 + 16 + 8)
+    static let sideRowPad = CGFloat(m.side_row_pad)  // SIDE_ROW_PAD: 줄 왼쪽에서 아이콘까지
+    static let sideHintH = CGFloat(m.side_hint_h)  // SIDE_HINT_H: 고정한 것이 없을 때의 안내 자리
+    static let sideDividerH = CGFloat(m.side_divider_h)  // SIDE_DIVIDER_H: 두 묶음 사이 구분 줄
+    static let sideGauge = NSSize(width: CGFloat(m.side_gauge_w), height: CGFloat(m.side_gauge_h))  // 드라이브 줄의 용량 막대
+    static let indent = CGFloat(m.indent)  // INDENT: 그룹 안 항목·트리 한 단의 들여쓰기
+    static let sideHeader = CGFloat(m.side_header_h)  // SIDE_HEADER_H: 사이드바 머리 (Workspace 이름·단추)
+    // Workspace 보기 (ui::rail, ui::ws_carousel, ui::ws_switch)
+    static let barW = CGFloat(m.bar_w)  // BAR_W: 레일 띠 두께
+    static let railItem = CGFloat(m.rail_item)  // RAIL_ITEM: 레일 아이콘 한 변
+    static let railPitch = CGFloat(m.rail_pitch)  // RAIL_PITCH: 아이콘 사이 거리
+    static let railR = CGFloat(m.rail_r)  // 레일 아이콘 모서리
+    static let railRingGap = CGFloat(m.rail_ring_gap)  // 지금 공간 고리까지 거리
+    static let railImageInset = CGFloat(m.rail_image_inset)  // 고른 그림을 판 안쪽으로 들이는 폭
+    static let carouselH = CGFloat(m.carousel_h)  // CAROUSEL_H: 회전판 전체 높이
+    static let carouselTile = [CGFloat(m.carousel_tile.0), CGFloat(m.carousel_tile.1), CGFloat(m.carousel_tile.2)]  // 타일: 가운데·첫째 옆·둘째 옆
+    static let carouselTileR = [CGFloat(m.carousel_tile_r.0), CGFloat(m.carousel_tile_r.1), CGFloat(m.carousel_tile_r.2)]
+    static let switchIcon = CGFloat(m.switch_icon)  // SWITCH_ICON: 목록 단추 안의 공간 아이콘
+    /// MINI (Windows src/app/sidebar.rs): 패널 머리의 작은 단추 (접기). 회전판이 이름 줄 오른쪽에 비우는 자리(24 + 8)와 같은 값
+    static let mini: CGFloat = 24
+    static let wsCompact = CGFloat(m.ws_compact)  // COMPACT: 사이드바를 접었을 때 남는 지금 공간 단추
 
     // 맥 앱에만 있는 자리값 (예전 시안 design/mac-prototype). 칸 짜임을 Windows처럼 바꿀 때 공용 값으로 옮긴다
     static let sidebarWidth: CGFloat = 252  // .a-side

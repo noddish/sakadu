@@ -360,14 +360,14 @@ fn own_id(_item: &std::fs::DirEntry, _meta: &std::fs::Metadata) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn finder_hidden(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn finder_hidden(meta: &std::fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     // UF_HIDDEN (sys/stat.h)
     meta.st_flags() & 0x8000 != 0
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
-fn finder_hidden(_meta: &std::fs::Metadata) -> bool {
+pub(crate) fn finder_hidden(_meta: &std::fs::Metadata) -> bool {
     false
 }
 

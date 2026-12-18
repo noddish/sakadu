@@ -125,14 +125,15 @@ final class Tip {
         panel.contentView = bg
     }
 
-    func schedule(for view: NSView, name: String, key: String?) {
+    /// rect: 이름표를 붙일 자리 (그 뷰의 좌표. 없으면 뷰 전체): 한 뷰에 그린 여러 단추(레일 아이콘)마다 그 아래에 띄운다
+    func schedule(for view: NSView, name: String, key: String?, rect: NSRect? = nil) {
         timer?.invalidate()
         owner = view
         let quick = Date().timeIntervalSince(lastHidden) < 0.5 || panel.isVisible
         timer = Timer.scheduledTimer(withTimeInterval: quick ? 0.05 : 0.6, repeats: false) { [weak self, weak view] _ in
             MainActor.assumeIsolated {
                 guard let self, let view, self.owner === view else { return }
-                self.show(for: view, name: name, key: key)
+                self.show(for: view, name: name, key: key, rect: rect)
             }
         }
     }
@@ -148,7 +149,7 @@ final class Tip {
         owner = nil
     }
 
-    private func show(for view: NSView, name: String, key: String?) {
+    private func show(for view: NSView, name: String, key: String?, rect: NSRect?) {
         guard let win = view.window else { return }
         let s = NSMutableAttributedString(string: name, attributes: TypeStyle.small.attrs(.white))
         if let key {
@@ -158,7 +159,7 @@ final class Tip {
         panel.contentView?.layer?.backgroundColor = Pal.tip.resolved(in: win.effectiveAppearance).cgColor
         let w = ceil(label.intrinsicContentSize.width) + Tok.spS * 2
         let h: CGFloat = 24
-        let r = win.convertToScreen(view.convert(view.bounds, to: nil))
+        let r = win.convertToScreen(view.convert(rect ?? view.bounds, to: nil))
         var x = r.midX - w / 2
         if let screen = win.screen?.visibleFrame { x = min(max(x, screen.minX + 4), screen.maxX - w - 4) }
         panel.setFrame(NSRect(x: x, y: r.minY - h - 6, width: w, height: h), display: true)

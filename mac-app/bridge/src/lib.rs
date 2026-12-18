@@ -58,6 +58,8 @@ pub struct SakaduListing {
     dir: Option<String>,
     /// 숨김이라 목록에서 뺀 항목들의 이름 (pane::top_key 꼴): 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다
     hidden: Vec<String>,
+    /// 숨김이라 목록에서 뺀 폴더들: 사이드바 폴더 트리가 이 폴더의 하위 폴더를 고칠 때(sakadu_tree_observe) 함께 본다
+    hidden_dirs: Vec<Entry>,
     /// 걸러 보기에 친 글자 (pane::filter_needle 꼴). 비어 있으면 거르지 않는다. 폴더를 다시 읽으면 화면이 다시 넣는다
     filter: String,
 }
@@ -75,6 +77,7 @@ impl SakaduListing {
             // 압축 파일 안에는 고정이 없다 (디스크의 폴더가 아니다)
             dir: sakadu::archive_path::archive_of(path).is_none().then(|| path.to_string()),
             hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
+            hidden_dirs: gone.iter().filter(|e| e.is_dir()).cloned().collect(),
             filter: String::new(),
         };
         l.read_tops();
@@ -375,6 +378,24 @@ pub struct SakaduMetrics {
     pub view_w: f32,
     pub find_w: f32,
     pub tool_r: f32,
+    pub side_label_l: f32,
+    pub side_row_pad: f32,
+    pub side_hint_h: f32,
+    pub side_divider_h: f32,
+    pub side_gauge_w: f32,
+    pub side_gauge_h: f32,
+    /// 작업 공간 레일 (ui::rail. 띠 두께·아이콘 한 변·사이 거리는 위의 bar_w·rail_item·rail_pitch): 모서리, 지금 공간 고리까지 거리, 고른 그림을 들이는 폭
+    pub rail_r: f32,
+    pub rail_ring_gap: f32,
+    pub rail_image_inset: f32,
+    /// 회전판 (ui::ws_carousel): 전체 높이, 타일 한 변(가운데·첫째 옆·둘째 옆)과 모서리, ‹ › 단추 한 변
+    pub carousel_h: f32,
+    pub carousel_tile: [f32; 3],
+    pub carousel_tile_r: [f32; 3],
+    pub carousel_arrow: f32,
+    /// 목록(드롭박스) 단추 안의 공간 아이콘 한 변, 사이드바를 접었을 때 남는 지금 공간 단추 한 변 (ui::ws_switch)
+    pub switch_icon: f32,
+    pub ws_compact: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -435,7 +456,29 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         view_w: ui::VIEW_W,
         find_w: ui::FIND_W,
         tool_r: toolbar::TOOL_R,
+        side_label_l: ui::SIDE_LABEL_L,
+        side_row_pad: ui::SIDE_ROW_PAD,
+        side_hint_h: ui::SIDE_HINT_H,
+        side_divider_h: ui::SIDE_DIVIDER_H,
+        side_gauge_w: ui::SIDE_GAUGE_W,
+        side_gauge_h: ui::SIDE_GAUGE_H,
+        rail_r: ui::rail::RAIL_R,
+        rail_ring_gap: ui::rail::RING_GAP,
+        rail_image_inset: ui::rail::IMAGE_INSET,
+        carousel_h: ui::ws_carousel::CAROUSEL_H,
+        carousel_tile: ui::ws_carousel::TILE,
+        carousel_tile_r: ui::ws_carousel::TILE_R,
+        carousel_arrow: ui::ws_carousel::ARROW,
+        switch_icon: ui::ws_switch::SWITCH_ICON,
+        ws_compact: ui::ws_switch::COMPACT,
     }
+}
+
+/// 사이드바에서 아래 묶음(구분선부터)이 시작하는 y (`ui::side_common_top`): 위 묶음이 짧으면 목록 아래 끝에 붙고,
+/// 길면 위 묶음 바로 아래(사이 gap)에 이어진다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_side_common_top(upper_h: f32, lower_h: f32, list_h: f32, gap: f32) -> f32 {
+    sakadu::ui::side_common_top(upper_h, lower_h, list_h, gap)
 }
 
 /// 글자 단계 하나 (typo::TypeStyle). weight는 400·600, tnum은 고정폭 숫자, align은 0 왼쪽·1 오른쪽·2 가운데
@@ -1894,6 +1937,18 @@ pub unsafe extern "C" fn sakadu_workspace_builtin_icon(w: *const SakaduWorkspace
     if ws_icon::builtin(&ws.icon).is_some() { give_string(&ws.icon) } else { ptr::null_mut() }
 }
 
+/// i번 작업 공간의 한 줄 요약 (sakadu::workspaces::summary. Windows의 Workspace 목록 메뉴와 같은 말: "두 칸 · 리뉴얼").
+/// 없으면 null. 돌려준 글자는 sakadu_string_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspace_summary(w: *const SakaduWorkspaces, i: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(ws) = unsafe { w.as_ref() }.and_then(|w| w.list.list.get(i)) else { return ptr::null_mut() };
+    give_string(&workspaces::summary(&ws.state))
+}
+
 /// i번 작업 공간의 아이콘을 기본 아이콘 `id`로 바꾼다 (sakadu::ws_icon::assign_builtin. 쓰지 않게 된 사본은 지운다).
 /// 모르는 이름이거나 이미 그 아이콘이면 false
 ///
@@ -2013,17 +2068,29 @@ pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, wh
 }
 
 /// 세션의 고르는 화면 설정 (Windows와 같은 값, 같은 자리): 0 테마(theme: system·light·dark), 1 날짜 꼴(dates: relative·full)
-const LOOK_KEYS: [&[&str]; 2] = [&["system", "light", "dark"], &["relative", "full"]];
+/// 고르는 화면 설정의 값들 (차례가 번호다): 0 테마, 1 날짜 꼴, 2 작업 공간 보기(ui::ws_switch::WsView), 3 레일을 둘 변(ui::rail::RailSide)
+fn look_keys(which: u32) -> Option<Vec<&'static str>> {
+    use sakadu::ui::{rail::RailSide, ws_switch::WsView};
+    match which {
+        0 => Some(vec!["system", "light", "dark"]),
+        1 => Some(vec!["relative", "full"]),
+        2 => Some(WsView::ALL.iter().map(|v| v.key()).collect()),
+        3 => Some(RailSide::ALL.into_iter().map(|s| s.key()).collect()),
+        _ => None,
+    }
+}
 
 fn look_text(look: &mut session::Look, which: u32) -> Option<&mut String> {
     match which {
         0 => Some(&mut look.theme),
         1 => Some(&mut look.dates),
+        2 => Some(&mut look.spaces),
+        3 => Some(&mut look.rail),
         _ => None,
     }
 }
 
-/// 고르는 화면 설정 하나를 번호로 읽는다 (LOOK_KEYS의 차례). 세션 파일이 없거나 모르는 값이면 0 (기본값)
+/// 고르는 화면 설정 하나를 번호로 읽는다 (look_keys의 차례). 세션 파일이 없거나 모르는 값이면 0 (기본값)
 ///
 /// # Safety
 /// `w`는 null이거나 풀지 않은 작업 공간 목록
@@ -2031,8 +2098,8 @@ fn look_text(look: &mut session::Look, which: u32) -> Option<&mut String> {
 pub unsafe extern "C" fn sakadu_workspaces_look(w: *const SakaduWorkspaces, which: u32) -> u32 {
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let mut look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
-    let Some(text) = look_text(&mut look, which) else { return 0 };
-    LOOK_KEYS[which as usize].iter().position(|k| k == text).unwrap_or(0) as u32
+    let (Some(keys), Some(text)) = (look_keys(which), look_text(&mut look, which)) else { return 0 };
+    keys.iter().position(|k| k == text).unwrap_or(0) as u32
 }
 
 /// 고르는 화면 설정 하나를 바꾼다. 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true (모르는 번호면 그대로 두고 false)
@@ -2043,7 +2110,7 @@ pub unsafe extern "C" fn sakadu_workspaces_look(w: *const SakaduWorkspaces, whic
 pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, which: u32, value: u32) -> bool {
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let Some(w) = (unsafe { w.as_mut() }) else { return false };
-    let Some(key) = LOOK_KEYS.get(which as usize).and_then(|keys| keys.get(value as usize)) else { return false };
+    let Some(key) = look_keys(which).and_then(|keys| keys.get(value as usize).copied()) else { return false };
     if w.base.is_none() {
         w.base = w.list.session(None);
     }
@@ -2064,6 +2131,49 @@ pub unsafe extern "C" fn sakadu_workspaces_accent(w: *const SakaduWorkspaces) ->
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
     give_string(&look.accent)
+}
+
+/// 사이드바의 늘 보일 곳 (세션의 places: Windows와 같은 값. 이름 desktop·downloads·documents·pictures·music·videos와 디스크 경로).
+/// 한 줄에 하나. 세션 파일이 없으면 빈 글자. 돌려준 글자는 sakadu_string_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_places(w: *const SakaduWorkspaces) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let places = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.places.join("\n")).unwrap_or_default();
+    give_string(&places)
+}
+
+/// 사이드바 패널을 열어 두었는가 (세션의 side: Windows와 같은 값. `session::side_open`). 세션 파일이 없으면 연다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_panel_open(w: *const SakaduWorkspaces) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).is_none_or(|b| session::side_open(&b.side))
+}
+
+/// 사이드바 패널을 열고 접는다 (side=main·none). 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_panel_open(w: *mut SakaduWorkspaces, open: bool) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    // 세션 파일이 아직 없었으면 지금 화면으로 하나 만든다 (이 값은 세션에만 있다)
+    if w.base.is_none() {
+        w.base = w.list.session(None);
+    }
+    let Some(b) = w.base.as_mut() else { return false };
+    // 이미 그쪽이면 적힌 이름 그대로 둔다 (Windows가 적은 찾기 패널 search를 main으로 바꾸지 않게)
+    if session::side_open(&b.side) == open {
+        return false;
+    }
+    b.side = (if open { session::SIDE_MAIN } else { session::SIDE_NONE }).to_string();
+    true
 }
 
 /// 사이드바 너비 (세션의 sidew: Windows와 같은 값, 같은 범위 `session::SIDE_W_RANGE`).
@@ -2344,6 +2454,141 @@ pub unsafe extern "C" fn sakadu_card_place(rects: *const f32, n: usize, active: 
         }
         None => -1,
     }
+}
+
+/// 작업 공간 레일 띠 (ui::rail::RailSide::strip): bounds의 그 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래. 세션 rail의 차례)에 붙은 두께 BAR_W의 띠.
+/// `rest`면 띠를 뺀 나머지 (사이드바와 칸이 쓰는 자리)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_rail_strip(bounds: SakaduRect, side: u8, rest: bool) -> SakaduRect {
+    let s = rail_side(side);
+    if rest { s.rest(bounds.r()).into() } else { s.strip(bounds.r()).into() }
+}
+
+fn rail_side(side: u8) -> sakadu::ui::rail::RailSide {
+    sakadu::ui::rail::RailSide::ALL.into_iter().nth(side as usize).unwrap_or_default()
+}
+
+/// 레일의 자리 (ui::rail::rail_geom) 가운데 공간 아이콘 말고의 것
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduRail {
+    /// 새 공간(+) 단추
+    pub add: SakaduRect,
+    /// 설정 단추 (`has_settings`일 때만)
+    pub settings: SakaduRect,
+    pub has_settings: bool,
+    /// 보이는 첫 공간의 번호와 보이는 수: 띠가 짧아 다 들어가지 않으면 지금 공간이 보이는 범위만 남는다
+    pub first: usize,
+    pub shown: usize,
+}
+
+/// 레일의 자리 (Windows와 같은 계산: `ui::rail::rail_geom`). strip: 레일 띠, side: 변(sakadu_rail_strip과 같은 번호),
+/// n: 공간 수, current: 지금 공간, settings: 끝에 설정 단추를 둘지.
+/// `spaces`에 보이는 공간 아이콘의 자리를 차례로(첫 것이 `out.first`번 공간) `cap`개까지 적고, 보이는 수를 돌려준다
+///
+/// # Safety
+/// `spaces`는 값 `cap`개를 쓸 수 있는 곳이거나 null, `out`은 값 하나를 쓸 수 있는 곳이거나 null
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_rail_geom(strip: SakaduRect, side: u8, n: usize, current: usize, settings: bool, spaces: *mut SakaduRect, cap: usize, out: *mut SakaduRail) -> usize {
+    let g = sakadu::ui::rail::rail_geom(strip.r(), rail_side(side), n, current, settings);
+    if !spaces.is_null() {
+        // SAFETY: 부르는 쪽이 값 cap개를 쓸 수 있는 곳을 넘긴다
+        let slots = unsafe { std::slice::from_raw_parts_mut(spaces, cap) };
+        for (slot, (_, r)) in slots.iter_mut().zip(&g.spaces) {
+            *slot = (*r).into();
+        }
+    }
+    // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳이거나 null을 넘긴다
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = SakaduRail {
+            add: g.add.into(),
+            settings: g.settings.map(Into::into).unwrap_or_default(),
+            has_settings: g.settings.is_some(),
+            first: g.spaces.first().map_or(0, |(i, _)| *i),
+            shown: g.spaces.len(),
+        };
+    }
+    g.spaces.len()
+}
+
+/// 회전판의 자리 (ui::ws_carousel::carousel_geom) 가운데 타일과 점 말고의 것
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduCarousel {
+    /// 타일이 놓이는 띠: 이 밖으로 나간 타일은 잘라 그린다 (미끄러지는 동안)
+    pub band: SakaduRect,
+    /// ‹ › 단추 (`has_arrows`일 때만: 공간이 하나면 없다)
+    pub prev: SakaduRect,
+    pub next: SakaduRect,
+    pub has_arrows: bool,
+    /// 누를 수 있는 이름 단추 전체, 이름 글자 자리, 꺾쇠 자리
+    pub name_button: SakaduRect,
+    pub name: SakaduRect,
+    pub chevron: SakaduRect,
+    /// 타일 수와 점 수 (적은 수가 아니라 모두의 수. 넘긴 자리보다 많으면 앞의 것만 적혔다)
+    pub tiles: usize,
+    pub dots: usize,
+}
+
+/// 회전판의 자리 (Windows와 같은 계산: `ui::ws_carousel::carousel_geom`). area: 사이드바 머리 자리(높이 CAROUSEL_H), n: 공간 수,
+/// current: 지금 공간, shift: 미끄러지는 중이면 남은 거리(오른쪽 공간으로 바꿨으면 1에서 0으로), name_w: 이름 글자 폭,
+/// reserve: 이름 줄 오른쪽 끝에 앱이 두는 단추의 폭.
+/// 타일은 바깥 것부터 가운데 것 차례로 `tiles`(자리)와 `ids`(공간 번호)에, 점은 공간 번호 차례로 `dots`에 적는다
+///
+/// # Safety
+/// `tiles`·`ids`는 값 `tiles_cap`개, `dots`는 값 `dots_cap`개를 쓸 수 있는 곳이거나 null. `out`은 값 하나를 쓸 수 있는 곳이거나 null
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sakadu_carousel_geom(
+    area: SakaduRect,
+    n: usize,
+    current: usize,
+    shift: f32,
+    name_w: f32,
+    reserve: f32,
+    tiles: *mut SakaduRect,
+    ids: *mut usize,
+    tiles_cap: usize,
+    dots: *mut SakaduRect,
+    dots_cap: usize,
+    out: *mut SakaduCarousel,
+) {
+    let g = sakadu::ui::ws_carousel::carousel_geom(area.r(), n, current, shift, name_w, reserve);
+    if !tiles.is_null() && !ids.is_null() {
+        // SAFETY: 부르는 쪽이 값 tiles_cap개씩을 쓸 수 있는 곳을 넘긴다
+        let (slots, nums) = unsafe { (std::slice::from_raw_parts_mut(tiles, tiles_cap), std::slice::from_raw_parts_mut(ids, tiles_cap)) };
+        for ((slot, num), (i, r)) in slots.iter_mut().zip(nums.iter_mut()).zip(&g.tiles) {
+            *slot = (*r).into();
+            *num = *i;
+        }
+    }
+    if !dots.is_null() {
+        // SAFETY: 부르는 쪽이 값 dots_cap개를 쓸 수 있는 곳을 넘긴다
+        let slots = unsafe { std::slice::from_raw_parts_mut(dots, dots_cap) };
+        for (slot, r) in slots.iter_mut().zip(&g.dots) {
+            *slot = (*r).into();
+        }
+    }
+    // SAFETY: 부르는 쪽이 값 하나를 쓸 수 있는 곳이거나 null을 넘긴다
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = SakaduCarousel {
+            band: g.band.into(),
+            prev: g.prev.map(Into::into).unwrap_or_default(),
+            next: g.next.map(Into::into).unwrap_or_default(),
+            has_arrows: g.prev.is_some() && g.next.is_some(),
+            name_button: g.name_button.into(),
+            name: g.name.into(),
+            chevron: g.chevron.into(),
+            tiles: g.tiles.len(),
+            dots: g.dots.len(),
+        };
+    }
+}
+
+/// 회전판에서 i번 공간이 지금 공간에서 몇 칸인가 (ui::ws_carousel::ring_offset: 오른쪽이 +, 둘이면 다른 하나는 오른쪽)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_carousel_offset(i: usize, current: usize, n: usize) -> i64 {
+    sakadu::ui::ws_carousel::ring_offset(i, current, n)
 }
 
 /// 한 줄로 늘어선 탭을 끌 때 보일 자리 (Windows와 같은 계산: `ui::side_flow::strip_plan`).
@@ -3101,11 +3346,301 @@ pub unsafe extern "C" fn sakadu_outcome_free(o: *mut SakaduOutcome) {
     }
 }
 
+// ── 사이드바 폴더 트리 ─────────────────────────────────
+// 규칙은 공용 코드 sakadu::side_tree (Windows와 같다). 하위 폴더 읽기는 화면이 뒷줄에서 sakadu_tree_read로 하고 sakadu_tree_finish로 넘긴다.
+// 뿌리는 경로로 받는다: null이면 '이 Mac'(Windows의 내 PC), 아니면 늘 보이는 곳의 경로
+
+/// 펼친 상태·읽은 하위 폴더와 마지막으로 모은 줄
+pub struct SakaduTree {
+    tree: sakadu::side_tree::Tree,
+    rows: Vec<SakaduTreeRow>,
+    _strings: Vec<CString>,
+}
+
+/// 보이는 트리 줄 하나 (뿌리 줄인 이 Mac·늘 보이는 곳은 빼고 그 아래의 줄). 글자는 다음 sakadu_tree_rebuild까지 유효하다
+#[repr(C)]
+pub struct SakaduTreeRow {
+    /// 매달린 뿌리: -1 이 Mac, 아니면 sakadu_tree_rebuild에 넘긴 늘 보이는 곳의 차례
+    pub root: i32,
+    pub path: *const c_char,
+    pub name: *const c_char,
+    /// 뿌리 바로 아래가 1
+    pub depth: u32,
+    /// 이 Mac 아래 디스크 줄이면 넘긴 디스크의 차례, 아니면 -1
+    pub icon: i32,
+    /// 0 하위 폴더 없음, 1 접힘, 2 펼침
+    pub twisty: u8,
+    /// 0 폴더, 1 읽는 중, 2 열 수 없음 (안내 줄. path는 그 부모, name은 보일 말)
+    pub note: u8,
+}
+
+/// 뒷줄에서 읽은 하위 폴더 (sakadu_tree_finish가 받아 푼다)
+pub struct SakaduTreeKids(sakadu::side_tree::Kids);
+
+fn twisty_code(t: sakadu::side_tree::Twisty) -> u8 {
+    use sakadu::side_tree::Twisty;
+    match t {
+        Twisty::None => 0,
+        Twisty::Closed => 1,
+        Twisty::Open => 2,
+    }
+}
+
+/// 뿌리 경로 (null이면 이 Mac)
+unsafe fn tree_root(root: *const c_char) -> String {
+    // SAFETY: 부르는 쪽이 null이거나 유효한 문자열을 넘긴다
+    unsafe { str_of(root) }.map_or_else(|| sakadu::side_tree::COMPUTER.to_string(), str::to_string)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_tree_new() -> *mut SakaduTree {
+    Box::into_raw(Box::new(SakaduTree { tree: Default::default(), rows: Vec::new(), _strings: Vec::new() }))
+}
+
+/// # Safety
+/// `t`는 null이거나 sakadu_tree_new가 준 것이고, 한 번만 푼다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_free(t: *mut SakaduTree) {
+    if !t.is_null() {
+        // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+        drop(unsafe { Box::from_raw(t) });
+    }
+}
+
+/// 뿌리 root 아래의 path 줄(null이면 뿌리 줄 자신)을 펼치거나 접는다.
+/// 새로 읽어야 하면 true를 돌려주고 읽는 중으로 적는다: 화면이 뒷줄에서 sakadu_tree_read(path)를 부른다 (뿌리 줄 자신이면 그 경로)
+///
+/// # Safety
+/// `t`는 유효한 트리, `root`·`path`는 null이거나 유효한 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_set_open(t: *mut SakaduTree, root: *const c_char, path: *const c_char, open: bool) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 트리와 문자열을 넘긴다
+    let (Some(t), root) = (unsafe { t.as_mut() }, unsafe { tree_root(root) }) else { return false };
+    let path = unsafe { str_of(path) }.map_or_else(|| root.clone(), str::to_string);
+    let read = t.tree.set_open(&sakadu::side_tree::root_key_of(&root), &path, open);
+    if read {
+        t.tree.begin_read(&path);
+    }
+    read
+}
+
+/// 뿌리 줄(이 Mac·늘 보이는 곳)의 접기 표시: 0 없음, 1 접힘, 2 펼침. keep: 지금 보는 폴더 (null이면 없음)
+///
+/// # Safety
+/// `t`는 유효한 트리, 문자열은 null이거나 유효한 것
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_root_twisty(t: *const SakaduTree, root: *const c_char, show_hidden: bool, keep: *const c_char) -> u8 {
+    // SAFETY: 부르는 쪽이 유효한 트리와 문자열을 넘긴다
+    let Some(t) = (unsafe { t.as_ref() }) else { return 0 };
+    let root = unsafe { tree_root(root) };
+    twisty_code(t.tree.root_twisty(&root, show_hidden, unsafe { str_of(keep) }))
+}
+
+/// 보이는 줄을 다시 모은다: 이 Mac 아래(디스크 이름·경로 nd개), 그다음 늘 보이는 곳 np개 아래 차례로. 줄 수를 돌려준다
+///
+/// # Safety
+/// `t`는 유효한 트리, 목록은 null이거나 그 수만큼의 문자열, `keep`은 null이거나 유효한 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_rebuild(
+    t: *mut SakaduTree,
+    disk_names: *const *const c_char,
+    disk_paths: *const *const c_char,
+    nd: usize,
+    places: *const *const c_char,
+    np: usize,
+    show_hidden: bool,
+    keep: *const c_char,
+) -> usize {
+    use sakadu::side_tree::{COMPUTER, TreeRow};
+    // SAFETY: 부르는 쪽이 유효한 트리와 목록을 넘긴다
+    let Some(t) = (unsafe { t.as_mut() }) else { return 0 };
+    let (names, paths, places) = unsafe { (texts(disk_names, nd), texts(disk_paths, nd), texts(places, np)) };
+    let keep = unsafe { str_of(keep) };
+    let drives: Vec<(String, String, i32)> = names.into_iter().zip(paths).enumerate().map(|(i, (n, p))| (n, p, i as i32)).collect();
+    let mut grown: Vec<(i32, TreeRow)> = Vec::new();
+    let mut grow = |root: &str, index: i32| {
+        let mut out = Vec::new();
+        t.tree.grow(root, &drives, show_hidden, keep, &mut out);
+        grown.extend(out.into_iter().map(|r| (index, r)));
+    };
+    grow(COMPUTER, -1);
+    for (i, p) in places.iter().enumerate() {
+        grow(p, i as i32);
+    }
+    let mut strings = Vec::with_capacity(grown.len() * 2);
+    t.rows = grown
+        .into_iter()
+        .map(|(root, r)| {
+            // 안내 줄은 이름 자리에 그 말 (공용 코드의 말: 읽는 중…, 열 수 없어요)
+            let (path, name) = (c_string(&r.path), c_string(r.note.unwrap_or(&r.name)));
+            let row = SakaduTreeRow {
+                root,
+                path: path.as_ptr(),
+                name: name.as_ptr(),
+                depth: r.depth as u32,
+                icon: r.icon,
+                twisty: twisty_code(r.twisty),
+                note: match r.note {
+                    None => 0,
+                    Some(sakadu::side_tree::READING) => 1,
+                    Some(_) => 2,
+                },
+            };
+            strings.push(path);
+            strings.push(name);
+            row
+        })
+        .collect();
+    t._strings = strings;
+    t.rows.len()
+}
+
+/// 마지막으로 모은 줄 (sakadu_tree_rebuild가 돌려준 수만큼)
+///
+/// # Safety
+/// `t`는 null이거나 유효한 트리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_rows(t: *const SakaduTree) -> *const SakaduTreeRow {
+    // SAFETY: 부르는 쪽이 유효한 트리를 넘긴다
+    unsafe { t.as_ref() }.map_or(ptr::null(), |t| t.rows.as_ptr())
+}
+
+/// 폴더 path의 하위 폴더를 읽는다 (디스크를 읽으니 뒷줄에서 부른다). 트리를 건드리지 않는다
+///
+/// # Safety
+/// `path`는 유효한 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_read(path: *const c_char) -> *mut SakaduTreeKids {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let kids = unsafe { str_of(path) }.map_or(sakadu::side_tree::Kids::Failed, sakadu::side_tree::read_kids);
+    Box::into_raw(Box::new(SakaduTreeKids(kids)))
+}
+
+/// 뒷줄에서 읽은 것을 트리에 넣는다 (kids는 여기서 푼다). 줄은 sakadu_tree_rebuild로 다시 모은다
+///
+/// # Safety
+/// `t`는 유효한 트리, `path`는 유효한 문자열, `kids`는 sakadu_tree_read가 준 것 (한 번만 넘긴다)
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_finish(t: *mut SakaduTree, path: *const c_char, kids: *mut SakaduTreeKids) {
+    if kids.is_null() {
+        return;
+    }
+    // SAFETY: Box::into_raw로 넘긴 것을 그대로 돌려받는다
+    let kids = unsafe { Box::from_raw(kids) }.0;
+    if let (Some(t), Some(path)) = (unsafe { t.as_mut() }, unsafe { str_of(path) }) {
+        t.tree.finish_read(path, kids);
+    }
+}
+
+/// 칸이 폴더를 읽었다: 트리가 그 폴더의 하위 폴더를 읽어 두었으면 고친다 (숨김이라 목록에서 뺀 폴더도 함께 본다). 바뀌었으면 true
+///
+/// # Safety
+/// `t`는 유효한 트리, `l`은 null이거나 풀지 않은 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_observe(t: *mut SakaduTree, l: *const SakaduListing) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 트리와 목록을 넘긴다
+    let (Some(t), Some(l)) = (unsafe { t.as_mut() }, unsafe { l.as_ref() }) else { return false };
+    let Some(dir) = l.dir.as_deref() else { return false };
+    let all: Vec<Entry> = l.entries.iter().chain(&l.hidden_dirs).cloned().collect();
+    t.tree.observe(dir, &all)
+}
+
+/// 지금 폴더 dir까지 펼친다 (Windows의 '지금 폴더 따라가기'): 늘 보이는 곳 가운데 dir을 담은 가장 깊은 것 아래에서, 없으면 이 Mac › 디스크 아래에서.
+/// 펼칠 곳이 없으면 null. 있으면 새로 읽어야 할 경로들(줄의 path)을 돌려주고 읽는 중으로 적는다. root_out: 펼친 뿌리 (-1 이 Mac, 아니면 places의 차례)
+///
+/// # Safety
+/// `t`는 유효한 트리, 목록은 null이거나 그 수만큼의 문자열, `dir`은 유효한 문자열, `root_out`은 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tree_follow(
+    t: *mut SakaduTree,
+    places: *const *const c_char,
+    np: usize,
+    disk_paths: *const *const c_char,
+    nd: usize,
+    dir: *const c_char,
+    root_out: *mut i32,
+) -> *mut SakaduRows {
+    use sakadu::side_tree::{COMPUTER, follow_plan, root_key_of};
+    // SAFETY: 부르는 쪽이 유효한 트리·목록·문자열을 넘긴다
+    let (Some(t), Some(dir)) = (unsafe { t.as_mut() }, unsafe { str_of(dir) }) else { return ptr::null_mut() };
+    let (places, disks) = unsafe { (texts(places, np), texts(disk_paths, nd)) };
+    let Some((root, steps)) = follow_plan(&places, Some(&disks), dir) else { return ptr::null_mut() };
+    if !root_out.is_null() {
+        let index = if root == COMPUTER { -1 } else { places.iter().position(|p| *p == root).map_or(-1, |i| i as i32) };
+        // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다
+        unsafe { *root_out = index };
+    }
+    let mut b = RowsBuilder::default();
+    for p in t.tree.open_along(&root_key_of(&root), &steps) {
+        b.push(0, false, true, "", &p);
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// 자리 계산은 공용 코드(Windows) 그대로 나온다: 칸 배치·틈, 칸 안 짜임, 탭 칩, 작업 막대
+
+    /// 사이드바 폴더 트리: 늘 보이는 곳 펼치기·읽기, 지금 폴더 따라가기, 칸이 읽은 목록으로 고치기(숨긴 폴더도), 이 Mac › 디스크
+    #[test]
+    fn folder_tree_reads_follows_and_observes() {
+        let root = std::env::temp_dir().join(format!("sakadu-bridge-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join(".h")).unwrap();
+        let path = root.to_string_lossy().into_owned();
+        let place = c_string(&path);
+        let places = [place.as_ptr()];
+        let rows = |t: *mut SakaduTree, hidden: bool| -> Vec<(i32, String, u32, u8, u8)> {
+            unsafe {
+                let n = sakadu_tree_rebuild(t, ptr::null(), ptr::null(), 0, places.as_ptr(), 1, hidden, ptr::null());
+                std::slice::from_raw_parts(sakadu_tree_rows(t), n).iter().map(|r| (r.root, CStr::from_ptr(r.name).to_string_lossy().into_owned(), r.depth, r.twisty, r.note)).collect()
+            }
+        };
+        unsafe {
+            let t = sakadu_tree_new();
+            assert_eq!(sakadu_tree_root_twisty(t, place.as_ptr(), false, ptr::null()), 1, "모르면 펼칠 수 있다고 본다");
+            assert!(sakadu_tree_set_open(t, place.as_ptr(), ptr::null(), true));
+            assert_eq!(rows(t, false), [(0, "읽는 중…".to_string(), 1, 0, 1)], "읽는 중");
+            sakadu_tree_finish(t, place.as_ptr(), sakadu_tree_read(place.as_ptr()));
+            assert_eq!(rows(t, false), [(0, "a".to_string(), 1, 1, 0)], "숨긴 .h는 빼고");
+            assert_eq!(sakadu_tree_root_twisty(t, place.as_ptr(), false, ptr::null()), 2);
+
+            // 지금 폴더 a/b를 따라간다: a를 펼치고 읽는다
+            let dir = c_string(&format!("{path}/a/b"));
+            let mut at = 9;
+            let r = sakadu_tree_follow(t, places.as_ptr(), 1, ptr::null(), 0, dir.as_ptr(), &mut at);
+            assert!(!r.is_null());
+            let read: Vec<String> = std::slice::from_raw_parts(sakadu_rows_items(r), sakadu_rows_count(r)).iter().map(|x| CStr::from_ptr(x.path).to_string_lossy().into_owned()).collect();
+            sakadu_rows_free(r);
+            assert_eq!((at, read.clone()), (0, vec![format!("{path}/a")]));
+            let a = c_string(&read[0]);
+            sakadu_tree_finish(t, a.as_ptr(), sakadu_tree_read(a.as_ptr()));
+            assert_eq!(rows(t, false), [(0, "a".to_string(), 1, 2, 0), (0, "b".to_string(), 2, 0, 0)]);
+            let outside = c_string("/nowhere/at/all");
+            assert!(sakadu_tree_follow(t, places.as_ptr(), 1, ptr::null(), 0, outside.as_ptr(), &mut at).is_null(), "디스크를 모르면 따라갈 곳이 없다");
+
+            // 칸이 이 폴더를 읽었다 (숨김을 보지 않는 목록): 새 폴더 c가 생기고, 숨긴 .h는 그대로 남는다
+            std::fs::create_dir(root.join("c")).unwrap();
+            let l = SakaduListing::new(&path, sakadu::listing::list_dir(&path).unwrap(), false);
+            assert!(sakadu_tree_observe(t, &l));
+            assert!(!sakadu_tree_observe(t, &l), "같으면 바뀐 것이 없다 (숨겨 뺀 폴더도 친다)");
+            assert_eq!(rows(t, true).iter().filter(|r| r.2 == 1).map(|r| r.1.as_str()).collect::<Vec<_>>(), [".h", "a", "c"]);
+
+            // 이 Mac: 넘긴 디스크가 그 아래 줄이 된다 (아이콘은 디스크 차례)
+            assert!(!sakadu_tree_set_open(t, ptr::null(), ptr::null(), true), "이 Mac 자신은 읽을 것이 없다");
+            let (names, disks) = ([c"Macintosh HD".as_ptr()], [c"/".as_ptr()]);
+            let n = sakadu_tree_rebuild(t, names.as_ptr(), disks.as_ptr(), 1, places.as_ptr(), 1, false, ptr::null());
+            let first = &*sakadu_tree_rows(t);
+            assert_eq!((n, first.root, first.icon, first.depth, first.twisty), (4, -1, 0, 1, 1));
+            assert_eq!(CStr::from_ptr(first.name).to_str(), Ok("Macintosh HD"));
+            assert_eq!(sakadu_tree_root_twisty(t, ptr::null(), false, ptr::null()), 2);
+            sakadu_tree_free(t);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     #[test]
     fn layout_values_come_from_the_shared_code() {
         use sakadu::ui;
@@ -3210,6 +3745,55 @@ mod tests {
 
     /// 디자인 값은 공용 코드 그대로 나온다: 테마 색(기본 파랑·이름 있는 강조 색·맥 강조 색), 크기, 글자 단계, 아이콘
     #[test]
+    fn workspace_rail_and_carousel_come_from_the_shared_code() {
+        use sakadu::ui::{rail, ws_carousel};
+        let bounds = SakaduRect { l: 0.0, t: 0.0, r: 1000.0, b: 700.0 };
+        // 띠와 나머지: 네 변 모두 공용 계산 그대로 (번호는 세션 rail의 차례)
+        for (i, side) in rail::RailSide::ALL.into_iter().enumerate() {
+            let (strip, rest) = (sakadu_rail_strip(bounds, i as u8, false), sakadu_rail_strip(bounds, i as u8, true));
+            let side2 = rail::RailSide::ALL.into_iter().nth(i).unwrap();
+            assert_eq!((strip, rest), (side.strip(bounds.r()).into(), side2.rest(bounds.r()).into()), "변 {i}");
+        }
+        assert_eq!(sakadu_rail_strip(bounds, 9, false), sakadu_rail_strip(bounds, 0, false), "모르는 번호는 왼쪽");
+        // 레일: 공간 셋이면 셋 다, 띠가 짧으면 지금 공간이 보이는 범위만
+        let strip = sakadu_rail_strip(bounds, 0, false);
+        for (n, current, h) in [(3, 1, 700.0), (12, 10, 300.0), (1, 0, 80.0)] {
+            let strip = SakaduRect { b: h, ..strip };
+            let want = rail::rail_geom(strip.r(), rail::RailSide::Left, n, current, false);
+            let mut spaces = [SakaduRect::default(); 16];
+            let mut out = SakaduRail::default();
+            // SAFETY: 값 16개와 하나를 쓸 수 있는 곳
+            let shown = unsafe { sakadu_rail_geom(strip, 0, n, current, false, spaces.as_mut_ptr(), 16, &mut out) };
+            assert_eq!((shown, out.shown, out.first, out.add, out.has_settings), (want.spaces.len(), want.spaces.len(), want.spaces[0].0, want.add.into(), false));
+            for (k, (i, r)) in want.spaces.iter().enumerate() {
+                assert_eq!((spaces[k], out.first + k), ((*r).into(), *i));
+            }
+            assert!(want.spaces.iter().any(|(i, _)| *i == current), "지금 공간은 늘 보인다");
+        }
+        // SAFETY: null을 받는다
+        assert_eq!(unsafe { sakadu_rail_geom(strip, 0, 3, 0, false, ptr::null_mut(), 0, ptr::null_mut()) }, 3);
+        // 회전판: 멈춘 것과 미끄러지는 것 모두 공용 계산 그대로
+        let area = SakaduRect { l: 0.0, t: 52.0, r: 252.0, b: 52.0 + ws_carousel::CAROUSEL_H };
+        for (n, current, shift) in [(1, 0, 0.0), (5, 2, 0.0), (5, 3, 0.6), (2, 1, -0.3)] {
+            let want = ws_carousel::carousel_geom(area.r(), n, current, shift, 60.0, 24.0);
+            let (mut tiles, mut ids, mut dots) = ([SakaduRect::default(); 16], [0usize; 16], [SakaduRect::default(); 16]);
+            let mut out = SakaduCarousel::default();
+            // SAFETY: 값 16개씩과 하나를 쓸 수 있는 곳
+            unsafe { sakadu_carousel_geom(area, n, current, shift, 60.0, 24.0, tiles.as_mut_ptr(), ids.as_mut_ptr(), 16, dots.as_mut_ptr(), 16, &mut out) };
+            assert_eq!((out.tiles, out.dots, out.band, out.name_button, out.has_arrows), (want.tiles.len(), want.dots.len(), want.band.into(), want.name_button.into(), n > 1));
+            for (k, (i, r)) in want.tiles.iter().enumerate() {
+                assert_eq!((tiles[k], ids[k]), ((*r).into(), *i));
+            }
+            if shift == 0.0 {
+                assert_eq!(want.tiles.last().map(|t| t.0), Some(current), "멈춰 있으면 지금 공간이 맨 끝(가운데, 맨 위에 그린다)");
+            }
+        }
+        assert_eq!((sakadu_carousel_offset(4, 0, 5), sakadu_carousel_offset(1, 0, 2)), (-1, 1));
+        let m = sakadu_metrics();
+        assert_eq!((m.carousel_h, m.carousel_tile, m.rail_r, m.switch_icon), (ws_carousel::CAROUSEL_H, [40.0, 30.0, 24.0], 10.0, 20.0));
+    }
+
+    #[test]
     fn design_values_come_from_the_shared_code() {
         let none = SakaduRgba::default();
         let theme = |dark: bool, key: Option<&str>, sys: SakaduRgba| {
@@ -3247,6 +3831,13 @@ mod tests {
         let m = sakadu_metrics();
         assert_eq!((m.row_h, m.head_h, m.path_h, m.foot_h, m.nav_w), (sakadu::ui::ROW_H, sakadu::ui::HEAD_H, sakadu::ui::PATH_H, 24.0, 28.0));
         assert_eq!((m.radius, m.r_ctrl, m.r_row, m.workbar_h), (sakadu::ui::RADIUS, palette::R_CTRL, palette::R_ROW, sakadu::ui::WORKBAR_H));
+        // 사이드바 짜임 (Windows side_slots와 같은 값): 줄 여백 8, 안내 줄 40, 구분선 줄 8+1+8, 디스크 막대 40×4
+        assert_eq!((m.side_row_pad, m.side_hint_h, m.side_divider_h), (8.0, 40.0, 17.0));
+        assert_eq!((m.side_gauge_w, m.side_gauge_h, m.side_label_l), (40.0, 4.0, sakadu::ui::SIDE_LABEL_L));
+        // 아래 묶음 바닥 붙이기: 짧으면 목록 아래 끝에, 길면 위 묶음 바로 아래(틈만큼)
+        assert_eq!(sakadu_side_common_top(100.0, 200.0, 700.0, 8.0), 500.0);
+        assert_eq!(sakadu_side_common_top(600.0, 200.0, 700.0, 8.0), 608.0);
+        assert_eq!(sakadu_side_common_top(100.0, 200.0, 700.0, 8.0), sakadu::ui::side_common_top(100.0, 200.0, 700.0, 8.0));
 
         let style = |i: u32| {
             let mut s = SakaduTypeStyle::default();
@@ -3413,12 +4004,20 @@ mod tests {
             let accent = sakadu_workspaces_accent(w);
             assert_eq!(CStr::from_ptr(accent).to_str(), Ok("blue"));
             sakadu_string_free(accent);
+            // 늘 보일 곳: 세션 파일이 없으면 비어 있다
+            let places = sakadu_workspaces_places(w);
+            assert_eq!(CStr::from_ptr(places).to_str(), Ok(""));
+            sakadu_string_free(places);
             assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
             // 사이드바 너비: Windows의 기본 너비는 '고친 적 없음'(0), 범위 밖은 묶고, 숫자가 아니면 받지 않는다
             assert_eq!(sakadu_workspaces_side_width(w), 0.0);
             assert!(!sakadu_workspaces_set_side_width(w, session::SIDE_W_DEFAULT) && sakadu_workspaces_side_width(w) == 0.0);
             assert!(sakadu_workspaces_set_side_width(w, 9999.0) && sakadu_workspaces_side_width(w) == session::SIDE_W_RANGE.1);
             assert!(!sakadu_workspaces_set_side_width(w, f32::NAN) && sakadu_workspaces_set_side_width(w, 300.0) && !sakadu_workspaces_set_side_width(w, 300.0));
+            // 사이드바 패널: 처음엔 열려 있고, 접으면 side=none (Windows와 같은 말)
+            assert!(sakadu_workspaces_panel_open(w));
+            assert!(!sakadu_workspaces_set_panel_open(w, true), "이미 열려 있으면 적힌 이름 그대로");
+            assert!(sakadu_workspaces_set_panel_open(w, false) && !sakadu_workspaces_panel_open(w) && !sakadu_workspaces_set_panel_open(w, false));
             let mut error = ptr::null_mut();
             assert!(sakadu_workspaces_save(w, &mut error), "저장");
             assert!(error.is_null());
@@ -3433,8 +4032,17 @@ mod tests {
             assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
             assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
-            assert!(text.contains("sidew=300\n"), "{text}");
+            assert!(text.contains("sidew=300\n") && text.contains("places=\n"), "{text}");
             assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
+            assert!(text.contains("side=none\n") && !sakadu_workspaces_panel_open(w), "접은 사이드바도 남는다");
+            assert!(sakadu_workspaces_set_panel_open(w, true) && sakadu_workspaces_panel_open(w));
+            sakadu_workspaces_free(w);
+            // 늘 보일 곳 (Windows가 적은 세션의 places=): 적힌 차례 그대로 줄마다 하나
+            std::fs::write(dir.join("session.txt"), text.replace("places=\n", "places=downloads,documents,/Volumes/백업\n")).unwrap();
+            let w = sakadu_workspaces_load();
+            let places = sakadu_workspaces_places(w);
+            assert_eq!(CStr::from_ptr(places).to_str(), Ok("downloads\ndocuments\n/Volumes/백업"));
+            sakadu_string_free(places);
             assert_eq!((sakadu_workspaces_count(w), sakadu_workspaces_current(w)), (1, 0));
             assert_eq!((sakadu_workspace_layout(w, 0), sakadu_workspace_active_pane(w, 0), sakadu_workspace_hidden(w, 0), sakadu_workspace_pane_count(w, 0)), (1, 1, true, 2));
             let (mut active, mut key, mut desc, mut view) = (9, 9, false, 9);

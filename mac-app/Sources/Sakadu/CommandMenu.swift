@@ -25,10 +25,10 @@ struct CommandItem {
             switch self {
             case .path, .search: return ""
             case .tab: return "열린 탭"
-            case .pin: return "고정한 곳"
-            case .favorite: return "즐겨찾기"
+            case .pin: return "Pinned"
+            case .favorite: return "Global"
             case .recent: return "최근 위치"
-            case .workspace: return "작업 공간"
+            case .workspace: return "Workspace"
             case .command: return "명령"
             }
         }
