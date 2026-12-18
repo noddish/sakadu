@@ -3,7 +3,7 @@
 //! 끌기가 아니어도 줄의 자리가 바뀌면 지난 자리에서 새 자리로 미끄러져 간다 (SideFlow. 시스템에서 움직임을 끄면 바로 옮겨진다).
 //! 목록의 줄 배치, 누르기, 놓은 뒤 실제로 옮기기와 줄 그리기는 각 앱이 한다: 여기에는 자리 계산과 판·카드 바탕 그리기만 있다
 
-use super::{A_HOVER, A_PRESS, Canvas, SHADOW_M, SP_HAIR, SP_XS, soft_shadow};
+use super::{A_HOVER, A_PRESS, Canvas, SHADOW_M, SP_HAIR, SP_XS, floating_card};
 use crate::draw::R;
 use crate::favorites::{Favorites, Row};
 use crate::palette::{R_ROW, Theme, alpha};
@@ -253,11 +253,7 @@ pub fn paint_drop_area(g: &impl Canvas, t: &Theme, area: R) {
 
 /// 끄는 줄의 흰 카드 바탕: 그림자, 면, 테두리 (아이콘과 이름은 부르는 쪽이 그 위에 그린다)
 pub fn paint_drag_card(g: &impl Canvas, t: &Theme, r: R) {
-    if !t.high_contrast {
-        soft_shadow(g, r, R_ROW, SHADOW_M.0, SHADOW_M.1, t.dark);
-    }
-    g.fill_round(r, R_ROW, t.pane);
-    g.stroke_round(r.inset(0.5, 0.5), R_ROW, if t.high_contrast { t.focus } else { t.border }, 1.0);
+    floating_card(g, t, r, R_ROW, SHADOW_M, Some(if t.high_contrast { t.focus } else { t.border }));
 }
 
 /// 한 줄로 늘어선 것(탭 칩, 레일의 공간 아이콘)을 끌 때 보일 자리.

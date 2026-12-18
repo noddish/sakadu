@@ -75,7 +75,7 @@ impl App {
         let area = start_area(&geom(r));
         let v = self.start_layout(area, tab.scroll);
         // 고정한 것·최근 위치가 줄어 스크롤이 끝을 넘었으면 끝에 맞춘 배치로 (그리기·누르기가 같은 자리를 쓰게)
-        let max = (v.height - area.h()).max(0.0);
+        let max = v.max_scroll();
         Some(if tab.scroll > max { self.start_layout(area, max) } else { v })
     }
 
@@ -87,16 +87,12 @@ impl App {
 
     /// 시작 화면의 스크롤 끝. 시작 화면이 아니면 None
     pub(super) fn start_max_scroll(&self, p: usize) -> Option<f32> {
-        self.start_view(p).map(|v| (v.height - v.area.h()).max(0.0))
+        self.start_view(p).map(|v| v.max_scroll())
     }
 
     /// 칸 p의 시작 화면 안 (x, y)
     pub(super) fn start_hit(&self, p: usize, x: f32, y: f32) -> Hit {
-        let Some(v) = self.start_view(p) else { return Hit::Pane(p) };
-        match v.items.iter().position(|(_, r)| r.contains(x, y)) {
-            Some(i) if v.area.contains(x, y) => Hit::Start(p, i),
-            _ => Hit::Pane(p),
-        }
+        self.start_view(p).and_then(|v| v.hit(x, y)).map_or(Hit::Pane(p), |i| Hit::Start(p, i))
     }
 
     fn start_location(&self, it: &StartItem) -> Option<Location> {
@@ -154,10 +150,10 @@ impl App {
                 };
                 self.start_keys = true;
                 self.panes[p].tab_mut().cursor = next;
-                self.start_reveal(p);
+                self.start_reveal(p, &v);
             }
             Key::PageUp | Key::PageDown if !m.cmd => {
-                let page = (v.area.h() - 40.0).max(40.0);
+                let page = v.page();
                 self.panes[p].tab_mut().scroll += if key == Key::PageUp { -page } else { page };
                 self.clamp_scroll(p);
             }
@@ -178,19 +174,10 @@ impl App {
         true
     }
 
-    /// 키보드로 옮긴 항목이 보이게 스크롤한다. 첫 항목이면 제목까지 보이게 맨 위로
-    fn start_reveal(&mut self, p: usize) {
-        let Some(v) = self.start_view(p) else { return };
-        let cur = self.panes[p].tab().cursor;
-        let Some((_, r)) = v.items.get(cur) else { return };
+    fn start_reveal(&mut self, p: usize, v: &StartView) {
         let tab = self.panes[p].tab_mut();
-        if cur == 0 {
-            tab.scroll = 0.0;
-        } else if r.t - 8.0 < v.area.t {
-            tab.scroll -= v.area.t - (r.t - 8.0);
-        } else if r.b + 8.0 > v.area.b {
-            tab.scroll += r.b + 8.0 - v.area.b;
-        }
+        let Some(scroll) = v.reveal(tab.cursor, tab.scroll) else { return };
+        tab.scroll = scroll;
         self.clamp_scroll(p);
     }
 
