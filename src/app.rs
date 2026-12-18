@@ -122,7 +122,7 @@ const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
 const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
 /// 사카두가 띄우는 항목 메뉴(#179, #188. 많이 골랐을 때의 메뉴 #190도 같다)의 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기,
-/// 열기, 고른 폴더에 붙여넣기, 경로 복사, 이름 바꾸기
+/// 열기, 고른 폴더에 붙여넣기, 경로 복사, 이름 바꾸기. 빈 곳 메뉴는 붙여넣기·경로 복사·속성을 그 폴더에 하고, 새로 고침·새 폴더가 더 있다
 const ID_ITEM_CUT: u32 = shell::MENU_CUSTOM + 0x40;
 const ID_ITEM_COPY: u32 = shell::MENU_CUSTOM + 0x41;
 const ID_ITEM_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
@@ -132,6 +132,8 @@ const ID_ITEM_OPEN: u32 = shell::MENU_CUSTOM + 0x45;
 const ID_ITEM_PASTE: u32 = shell::MENU_CUSTOM + 0x46;
 const ID_ITEM_COPY_PATH: u32 = shell::MENU_CUSTOM + 0x47;
 const ID_ITEM_RENAME: u32 = shell::MENU_CUSTOM + 0x48;
+const ID_ITEM_REFRESH: u32 = shell::MENU_CUSTOM + 0x49;
+const ID_ITEM_NEW_FOLDER: u32 = shell::MENU_CUSTOM + 0x4A;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
