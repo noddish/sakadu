@@ -62,7 +62,7 @@ impl App {
         let area = start_area(&geom(r));
         let v = self.start_layout(area, &tab.filter, tab.scroll);
         // 즐겨찾기·드라이브·최근 위치가 줄어 스크롤이 끝을 넘었으면 끝에 맞춘 배치로 (그리기·누르기가 같은 자리를 쓰게)
-        let max = (v.height - area.h()).max(0.0);
+        let max = v.max_scroll();
         Some(if tab.scroll > max { self.start_layout(area, &tab.filter, max) } else { v })
     }
 
@@ -79,7 +79,7 @@ impl App {
 
     /// 시작 화면의 스크롤 끝. 시작 화면이 아니면 None
     pub(super) fn start_max_scroll(&self, p: usize) -> Option<f32> {
-        self.start_view(p).map(|v| (v.height - v.area.h()).max(0.0))
+        self.start_view(p).map(|v| v.max_scroll())
     }
 
     /// 보이는 항목 수 (필터 칩의 개수)
@@ -89,11 +89,7 @@ impl App {
 
     /// 칸 p의 시작 화면 안 (x, y)
     pub(super) fn start_hit(&self, p: usize, x: f32, y: f32) -> Hit {
-        let Some(v) = self.start_view(p) else { return Hit::Pane(p) };
-        match v.items.iter().position(|(_, r)| r.contains(x, y)) {
-            Some(i) if v.area.contains(x, y) => Hit::Start(p, i),
-            _ => Hit::Pane(p),
-        }
+        self.start_view(p).and_then(|v| v.hit(x, y)).map_or(Hit::Pane(p), |i| Hit::Start(p, i))
     }
 
     fn start_location(&self, it: &StartItem) -> Option<Location> {
@@ -158,10 +154,10 @@ impl App {
                 let next = if self.start_keys { neighbor(&rects, cur, nav) } else { cur };
                 self.start_keys = true;
                 self.panes[p].tab_mut().cursor = next;
-                self.start_reveal(p);
+                self.start_reveal(p, &v);
             }
             VK_PRIOR | VK_NEXT => {
-                let page = (v.area.h() - 40.0).max(40.0);
+                let page = v.page();
                 self.scroll_by(p, if vk == VK_PRIOR { -page } else { page });
             }
             // 테두리가 보이거나 글자로 걸러 두었을 때만 연다 (아니면 테두리부터 보인다): 탭을 열자마자 Enter로 엉뚱한 곳에 가지 않게
@@ -187,19 +183,10 @@ impl App {
         true
     }
 
-    /// 키보드로 옮긴 항목이 보이게 스크롤한다. 첫 항목이면 제목까지 보이게 맨 위로
-    fn start_reveal(&mut self, p: usize) {
-        let Some(v) = self.start_view(p) else { return };
-        let cur = self.panes[p].tab().cursor;
-        let Some((_, r)) = v.items.get(cur) else { return };
+    fn start_reveal(&mut self, p: usize, v: &StartView) {
         let tab = self.panes[p].tab_mut();
-        if cur == 0 {
-            tab.scroll = 0.0;
-        } else if r.t - 8.0 < v.area.t {
-            tab.scroll -= v.area.t - (r.t - 8.0);
-        } else if r.b + 8.0 > v.area.b {
-            tab.scroll += r.b + 8.0 - v.area.b;
-        }
+        let Some(scroll) = v.reveal(tab.cursor, tab.scroll) else { return };
+        tab.scroll = scroll;
         self.clamp_scroll(p);
     }
 
@@ -215,12 +202,12 @@ impl App {
     }
 
     fn start_menu_at_cursor(&mut self, p: usize) {
-        let Some(n) = self.start_count(p).filter(|n| *n > 0) else { return };
-        let cur = self.panes[p].tab().cursor.min(n - 1);
+        let Some(v) = self.start_view(p).filter(|v| !v.items.is_empty()) else { return };
+        let cur = self.panes[p].tab().cursor.min(v.items.len() - 1);
         self.panes[p].tab_mut().cursor = cur;
         self.start_keys = true;
         // 스크롤로 밖에 나가 있을 수 있으니 먼저 보이게 하고 그 자리를 다시 구한다
-        self.start_reveal(p);
+        self.start_reveal(p, &v);
         let Some((_, r)) = self.start_view(p).and_then(|v| v.items.into_iter().nth(cur)) else { return };
         self.start_context_menu(p, cur, r.l + 12.0, r.b - 4.0);
     }

@@ -22,7 +22,8 @@ pub fn set_known_names(names: impl IntoIterator<Item = (String, String)>) {
 /// 그 폴더의 보일 이름 (따로 없으면 None). 탭 제목과 경로 줄이 쓴다
 pub fn known_name(path: &str) -> Option<String> {
     let known = KNOWN_NAMES.read().ok()?;
-    known.iter().find(|(p, _)| p.len() == path.len() && *p == path.to_lowercase()).map(|(_, name)| name.clone())
+    let lower = std::cell::OnceCell::new();
+    known.iter().find(|(p, _)| p.len() == path.len() && p == lower.get_or_init(|| path.to_lowercase())).map(|(_, name)| name.clone())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -430,6 +431,13 @@ pub fn filter_matches(name: &str, needle: &str) -> bool {
     needle.is_empty() || crate::hangul::fold(name).contains(needle)
 }
 
+impl Entry {
+    /// 거르지 않을 때는 모든 항목의 UTF-16 이름을 문자열로 바꿀 필요가 없다
+    pub fn matches_filter(&self, needle: &str) -> bool {
+        needle.is_empty() || filter_matches(&self.name_string(), needle)
+    }
+}
+
 impl Tab {
     pub fn new(id: u64, loc: Location) -> Tab {
         Tab {
@@ -487,7 +495,16 @@ impl Tab {
 
     /// 그 경로의 항목이 보이는 목록의 몇 번째인지 (#145: 공유 구역에 같은 이름이 있을 수 있어 이름이 아니라 경로로 찾는다)
     pub fn view_index_of(&self, path: &str) -> Option<usize> {
-        self.view.iter().position(|&i| self.path_of(&self.entries[i as usize]).is_some_and(|p| util::eq_path(&p, path)))
+        let k = tree_key(path);
+        self.view.iter().position(|&i| self.path_key(&self.entries[i as usize]).as_ref() == Some(&k))
+    }
+
+    /// 하위 항목과 공유 구역에는 전체 경로가 이미 있다. 비교할 때 원문까지 복사하지 않는다
+    fn path_key(&self, e: &Entry) -> Option<String> {
+        match e.target.as_deref() {
+            Some(path) => Some(tree_key(path)),
+            None => self.path_of(e).map(|p| tree_key(&p)),
+        }
     }
 
     /// 이름을 바꾼 뒤 그 항목을 고를 때 쓸 이름 (Restore::select에 넘긴다): 이 폴더의 항목은 새 이름,
@@ -576,16 +593,20 @@ impl Tab {
         // 접어 둔 공유 구역(#145)의 항목은 보이지 않는다
         let zones = &self.zones;
         let folded = |z: u8| z > 0 && zones.get(z as usize - 1).is_none_or(|z| z.collapsed);
-        let mut view: Vec<u32> = (0..entries.len() as u32)
-            .filter(|&i| {
-                let e = &entries[i as usize];
-                e.depth == 0
-                    && shows(e)
-                    && !folded(e.zone)
-                    && (filter_matches(&e.name_string(), &needle)
-                        || plan.as_ref().is_some_and(|p| e.is_dir() && self.path_of(e).is_some_and(|path| p.holds_match(&path))))
-            })
-            .collect();
+        // 거르는 글자를 칠 때마다 줄 번호 배열을 새로 만들지 않는다. 훨씬 작은 폴더로 옮기면 큰 배열은 놓는다.
+        let mut view = std::mem::take(&mut self.view);
+        view.clear();
+        if view.capacity() > entries.len().saturating_mul(2).max(1024) {
+            view = Vec::new();
+        }
+        view.extend((0..entries.len() as u32).filter(|&i| {
+            let e = &entries[i as usize];
+            e.depth == 0
+                && shows(e)
+                && !folded(e.zone)
+                && (e.matches_filter(&needle)
+                    || plan.as_ref().is_some_and(|p| e.is_dir() && self.path_of(e).is_some_and(|path| p.holds_match(&path))))
+        }));
         // "내 PC"는 사용자 폴더 → 드라이브 순서를 그대로 둔다 (묶지도 않는다)
         let grouping = if self.loc == Location::Computer { Grouping::none() } else { Grouping::now(arrange) };
         if self.loc != Location::Computer {
@@ -606,7 +627,7 @@ impl Tab {
                 z.cut = n.saturating_sub(ZONE_SHOW);
             }
         }
-        self.tree_rows = match &plan {
+        self.tree_rows = match plan {
             Some(plan) => {
                 let (flat, rows) = plan.flatten(self, &view, arrange);
                 view = flat;
@@ -614,16 +635,18 @@ impl Tab {
             }
             None => Vec::new(),
         };
-        let entries = &self.entries;
         self.sections = self.sections_of(&view, &grouping);
-        // 화면에서 사라진 항목은 선택 해제해, 보이지 않는 파일이 지워지거나 옮겨지는 일을 막는다
-        let mut visible = vec![false; entries.len()];
-        for &i in &view {
-            visible[i as usize] = true;
-        }
-        for (e, v) in self.entries.iter_mut().zip(visible) {
-            if !v {
-                e.selected = false;
+        // 화면에서 사라진 항목은 선택 해제해, 보이지 않는 파일이 지워지거나 옮겨지는 일을 막는다.
+        // 평면 목록은 항목을 한 번씩만 넣으므로 모두 보이면 확인할 것이 없다.
+        if !self.tree_rows.is_empty() || view.len() != self.entries.len() {
+            let mut visible = vec![false; self.entries.len()];
+            for &i in &view {
+                visible[i as usize] = true;
+            }
+            for (e, v) in self.entries.iter_mut().zip(visible) {
+                if !v {
+                    e.selected = false;
+                }
             }
         }
         self.view = view;
@@ -739,9 +762,8 @@ impl Tab {
     /// 새 목록을 적용하고 restore를 반영한다. 반영한 restore를 돌려준다
     pub fn set_entries(&mut self, entries: Vec<Entry>, arrange: impl Into<Arrange>, show_hidden: bool) -> Option<Restore> {
         // 트리 보기에서 펼쳐 읽어 둔 하위 항목은 그대로 둔다: 폴더가 아직 있으면 다시 읽을 때까지 그 자리에 보인다 (tree)
-        let kids: Vec<Entry> = std::mem::take(&mut self.entries).into_iter().filter(|e| e.depth > 0).collect();
-        self.entries = entries;
-        self.entries.extend(kids);
+        let previous = std::mem::replace(&mut self.entries, entries);
+        self.entries.extend(previous.into_iter().filter(|e| e.depth > 0));
         self.prune();
         self.rev += 1;
         self.mark_tops();
@@ -779,11 +801,13 @@ impl Tab {
     }
 
     pub fn snapshot(&self) -> Restore {
+        let (selected, ids) = self.entries.iter().filter(|e| e.selected).map(|e| (key_of(e), e.file_id)).unzip();
+        let cursor = self.cursor_entry();
         Restore {
-            selected: self.entries.iter().filter(|e| e.selected).map(key_of).collect(),
-            ids: self.entries.iter().filter(|e| e.selected).map(|e| e.file_id).collect(),
-            cursor: self.cursor_entry().map(key_of),
-            cursor_id: self.cursor_entry().map_or(0, |e| e.file_id),
+            selected,
+            ids,
+            cursor: cursor.map(key_of),
+            cursor_id: cursor.map_or(0, |e| e.file_id),
             cursor_index: self.cursor,
             scroll: self.scroll,
             reveal: false,
@@ -995,13 +1019,13 @@ fn order_within(a: &Entry, b: &Entry, arrange: Arrange, grouping: &Grouping) -> 
         if arrange.key == OrderKey::Type { no_ext_last(a, b) } else { Ordering::Equal }
     }).then_with(|| {
         let ord = match arrange.key {
-            OrderKey::Name => natural(a, b),
-            OrderKey::Modified => a.modified.cmp(&b.modified).then_with(|| natural(a, b)),
-            OrderKey::Size => a.size.cmp(&b.size).then_with(|| natural(a, b)),
-            OrderKey::Type => cmp_ext(a.ext(), b.ext()).then_with(|| natural(a, b)),
+            OrderKey::Name => Ordering::Equal,
+            OrderKey::Modified => a.modified.cmp(&b.modified),
+            OrderKey::Size => a.size.cmp(&b.size),
+            OrderKey::Type => cmp_ext(a.ext(), b.ext()),
             // 만든 때를 모르는 목록(모두 0)은 이름순이 된다
-            OrderKey::Created => a.created.cmp(&b.created).then_with(|| natural(a, b)),
-        };
+            OrderKey::Created => a.created.cmp(&b.created),
+        }.then_with(|| natural(a, b));
         if arrange.desc { ord.reverse() } else { ord }
     })
 }

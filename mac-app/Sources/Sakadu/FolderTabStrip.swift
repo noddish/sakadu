@@ -50,7 +50,7 @@ final class FolderTabStrip: NSView {
             NSAccessibility.post(element: self, notification: .layoutChanged)
         }
     }
-    let filterField = FilterField()
+    let filterField = SingleLineField()
     let clearButton = IconButton(icon: "close", tip: "거르기 풀기", key: "esc", size: NSSize(width: 20, height: 20), iconSize: 12, radius: 10)
     /// 거르기 칩 안의 개수 ("12개", 고른 것이 있으면 "2/12개". Windows와 같다)
     var filterCount = "" { didSet { if filterCount != oldValue { needsDisplay = true } } }
@@ -68,7 +68,7 @@ final class FolderTabStrip: NSView {
             v.translatesAutoresizingMaskIntoConstraints = true
             addSubview(v)
         }
-        filterField.font = TypeStyle.body.font
+        filterField.setAccessibilityLabel("이 폴더에서 거르기")
         addSubview(filterField)
         showFields()
         setAccessibilityElement(true)

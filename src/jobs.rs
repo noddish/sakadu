@@ -85,6 +85,24 @@ pub enum Fail {
     Other(String),
 }
 
+impl Fail {
+    pub fn reason(self) -> String {
+        match self {
+            Self::Exists => "같은 이름이 이미 있어요".to_string(),
+            Self::Changed => "그 사이 항목이 바뀌었어요".to_string(),
+            Self::Other(msg) => msg,
+        }
+    }
+
+    /// 묶음 작업에서는 어느 항목을 처리하지 못했는지 이름과 함께 알린다
+    pub fn item_reason(self) -> String {
+        match self {
+            Self::Changed => "그 사이 없어졌거나 다른 것으로 바뀌었어요".to_string(),
+            fail => fail.reason(),
+        }
+    }
+}
+
 fn other(e: std::io::Error) -> Fail {
     Fail::Other(fileops::reason(&e))
 }
@@ -150,9 +168,17 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
             guard(archive);
             crate::archive_mac::extract(archive, items).map(|paths| Done::Extracted { paths }).map_err(Fail::Other)
         }
+        Job::Undo(undo) => run_undo(undo).map(|left| Done::Undone { left }),
+    }
+}
+
+/// 되돌릴 기록은 빌려 쓴다. 한꺼번에 옮긴 파일들의 경로를 묶음마다 다시 복사하지 않는다.
+/// 되돌리지 못하고 남은 항목과 까닭을 돌려준다.
+fn run_undo(undo: &Undo) -> Result<Vec<(String, String)>, Fail> {
+    match undo {
         // 옮기기를 되돌린다: 옮긴 곳의 그것이 그때 그 항목일 때만, 원래 자리가 비어 있을 때만 하나씩 되돌린다.
         // 되돌리지 못한 것은 원래 전체 경로로 돌려준다 (서로 다른 폴더에서 온 같은 이름의 항목을 가릴 수 있게)
-        Job::Undo(Undo::Move { to, items }) => {
+        Undo::Move { to, items } => {
             let mut left = Vec::new();
             for (orig, now, file_id) in items {
                 let cur = util::join(to, now);
@@ -161,18 +187,17 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
                 if let Err(fail) = same_item(&cur, *file_id).and_then(|()| rename(&cur, orig)) {
                     let why = match fail {
                         Fail::Exists => "원래 자리에 같은 이름이 있어요".to_string(),
-                        Fail::Changed => "그 사이 없어졌거나 다른 것으로 바뀌었어요".to_string(),
-                        Fail::Other(msg) => msg,
+                        fail => fail.item_reason(),
                     };
                     left.push((orig.clone(), why));
                 }
             }
-            Ok(Done::Undone { left })
+            Ok(left)
         }
         // 다른 디스크로 옮긴 것을 되돌린다: 원본을 휴지통에서 원래 자리로 꺼내고, 꺼낸 것만 그 복사본을 휴지통으로 보낸다
         // (원본이 돌아오지 못하면 복사본이 남은 하나다). 되돌리지 못한 것은 옮기기처럼 원래 전체 경로로 돌려준다.
         // 옮긴 뒤 옮긴 곳에서 고친 것은 버리지 않는다: 복사본이 옮길 때 모양 그대로가 아니면 원본은 휴지통에, 복사본은 그 자리에 둔다
-        Job::Undo(Undo::Across { to, items }) => {
+        Undo::Across { to, items } => {
             let mut left = Vec::new();
             for Crossed { orig, trashed, name, file_id, print } in items {
                 let copy = util::join(to, name);
@@ -186,29 +211,24 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
                     left.push((orig.clone(), format!("원본은 되돌렸지만 복사본이 남았어요 · {why}")));
                 }
             }
-            Ok(Done::Undone { left })
+            Ok(left)
         }
         // 한 번에 한 일의 기록들을 함께 되돌린다 (끌어다 놓은 것의 옮긴 것과 복사한 것). 되돌리지 못한 것은 모아서 돌려준다
-        Job::Undo(Undo::Group(list)) => {
+        Undo::Group(list) => {
             let mut left = Vec::new();
             for undo in list {
-                match run(&Job::Undo(undo.clone())) {
-                    Ok(Done::Undone { left: more }) => left.extend(more),
-                    Ok(_) => {}
+                match run_undo(undo) {
+                    Ok(more) => left.extend(more),
                     Err(fail) => {
-                        let why = match fail {
-                            Fail::Exists => "같은 이름이 이미 있어요".to_string(),
-                            Fail::Changed => "그 사이 없어졌거나 다른 것으로 바뀌었어요".to_string(),
-                            Fail::Other(msg) => msg,
-                        };
+                        let why = fail.item_reason();
                         left.push((undo.label(), why));
                     }
                 }
             }
-            Ok(Done::Undone { left })
+            Ok(left)
         }
         // 복사를 되돌린다: 복사본이 그때 만든 그것일 때만 하나씩 휴지통으로 보낸다
-        Job::Undo(Undo::Copy { dir, items }) => {
+        Undo::Copy { dir, items } => {
             let mut left = Vec::new();
             for (name, file_id) in items {
                 let path = util::join(dir, name);
@@ -217,19 +237,19 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
                     left.push((name.clone(), why));
                 }
             }
-            Ok(Done::Undone { left })
+            Ok(left)
         }
         // 이름 바꾸기를 되돌린다: 지금 이름(to)의 항목이 그때 그 항목일 때만, 원래 이름이 비어 있을 때만
-        Job::Undo(Undo::Rename { dir, from, to, file_id }) => {
+        Undo::Rename { dir, from, to, file_id } => {
             let (now, back) = (util::join(dir, to), util::join(dir, from));
             guard(&now);
             guard(&back);
             same_item(&now, *file_id)?;
             rename(&now, &back)?;
-            Ok(Done::Undone { left: Vec::new() })
+            Ok(Vec::new())
         }
         // 만든 폴더를 되돌린다: 그 폴더가 그대로이고 비어 있을 때만 휴지통으로 보낸다 (그사이 넣은 것을 함께 보내지 않는다)
-        Job::Undo(Undo::NewFolder { dir, name, file_id }) => {
+        Undo::NewFolder { dir, name, file_id } => {
             let path = util::join(dir, name);
             guard(&path);
             same_item(&path, *file_id)?;
@@ -237,10 +257,10 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
                 return Err(Fail::Other("폴더에 항목이 들어 있어 그대로 뒀어요".to_string()));
             }
             to_trash(&path, true).map_err(Fail::Other)?;
-            Ok(Done::Undone { left: Vec::new() })
+            Ok(Vec::new())
         }
         // 휴지통으로 보낸 것을 되돌린다: 하나씩 원래 자리로. 안 되는 것은 휴지통에 그대로 두고 까닭을 돌려준다
-        Job::Undo(Undo::Trash { dir, items }) => {
+        Undo::Trash { dir, items } => {
             let mut left = Vec::new();
             for item in items {
                 let back = util::join(dir, &item.name);
@@ -249,7 +269,7 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
                     left.push((item.name.clone(), why));
                 }
             }
-            Ok(Done::Undone { left })
+            Ok(left)
         }
     }
 }
@@ -263,19 +283,25 @@ fn inside(dir: &str, folder: &str) -> bool {
     }
 }
 
-/// 항목 하나를 폴더 dir 안으로 복사한다. 받는 쪽에 있는 것은 무엇도 덮어쓰지 않는다: 임시 이름으로 복사한 뒤,
-/// 비어 있는 이름(그 이름, 없으면 번호를 붙인 이름)으로 덮어쓰지 않는 이름 바꾸기를 한다.
-/// 링크는 링크 자체를 복사하고, 확장 속성(다운로드한 파일의 격리 표시 등)은 맥이 함께 복사한다
-fn copy_item(src: &str, dir: &str, file_id: u64) -> Result<Done, Fail> {
+/// 복사·이동할 항목 자체의 파일 번호와 폴더 여부. 클립보드로 받아 번호를 모를 때(0)만 확인을 건너뛴다.
+fn source_info(src: &str, file_id: u64) -> Result<(u64, bool), Fail> {
     let meta = match std::fs::symlink_metadata(src) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Fail::Changed),
         Err(e) => return Err(other(e)),
     };
-    if file_id != 0 && std::os::unix::fs::MetadataExt::ino(&meta) != file_id {
+    let id = std::os::unix::fs::MetadataExt::ino(&meta);
+    if file_id != 0 && id != file_id {
         return Err(Fail::Changed);
     }
-    let is_dir = meta.is_dir();
+    Ok((id, meta.is_dir()))
+}
+
+/// 항목 하나를 폴더 dir 안으로 복사한다. 받는 쪽에 있는 것은 무엇도 덮어쓰지 않는다: 임시 이름으로 복사한 뒤,
+/// 비어 있는 이름(그 이름, 없으면 번호를 붙인 이름)으로 덮어쓰지 않는 이름 바꾸기를 한다.
+/// 링크는 링크 자체를 복사하고, 확장 속성(다운로드한 파일의 격리 표시 등)은 맥이 함께 복사한다
+fn copy_item(src: &str, dir: &str, file_id: u64) -> Result<Done, Fail> {
+    let (_, is_dir) = source_info(src, file_id)?;
     // 폴더를 자기 자신이나 자기 안으로 복사하면 끝없이 자기를 복사하게 된다
     if is_dir && inside(dir, src) {
         return Err(Fail::Other("폴더를 자기 안에 넣을 수 없어요".to_string()));
@@ -448,16 +474,7 @@ fn same_dir(a: &str, b: &str) -> bool {
 /// 다른 디스크인지는 미리 묻지 않고 이름 바꾸기가 그렇게 실패하는 것으로 안다: 그때 or_copy면 복사만 하고(원본은 그대로 둔다),
 /// 아니면 복사한 뒤 원본을 휴지통으로 보낸다 (move_across)
 fn move_item(src: &str, dir: &str, file_id: u64, or_copy: bool) -> Result<Done, Fail> {
-    let meta = match std::fs::symlink_metadata(src) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Fail::Changed),
-        Err(e) => return Err(other(e)),
-    };
-    let id = std::os::unix::fs::MetadataExt::ino(&meta);
-    if file_id != 0 && id != file_id {
-        return Err(Fail::Changed);
-    }
-    let is_dir = meta.is_dir();
+    let (id, is_dir) = source_info(src, file_id)?;
     let stay = |why: &str| Err(Fail::Other(why.to_string()));
     let Some(parent) = util::parent(src) else { return stay("이 항목은 옮길 수 없어요") };
     if same_dir(&parent, dir) {

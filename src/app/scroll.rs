@@ -90,11 +90,15 @@ impl App {
     }
 
     pub(super) fn ensure_visible(&mut self, p: usize) {
+        self.ensure_visible_in(p, self.grid(p));
+    }
+
+    pub(super) fn ensure_visible_in(&mut self, p: usize, layout: Option<(R, Sectioned)>) {
         if self.panes[p].tab().loc == Location::Start {
             self.clamp_scroll(p);
             return;
         }
-        let Some((list, grid)) = self.grid(p) else { return };
+        let Some((list, grid)) = layout else { return };
         let tab = self.panes[p].tab_mut();
         // 따라오는 고정 묶음의 항목은 늘 보인다. 다른 항목은 묶음 아래에 가려지지 않게 (보이는 자리가 묶음 아래부터다)
         if !grid.is_frozen(tab.cursor) {
@@ -118,18 +122,5 @@ impl App {
             self.layout_edits();
         }
         self.invalidate();
-    }
-
-    /// 한 화면에 들어가는 항목 수 (Page Up/Down 이동량). 따라오는 고정 묶음이 가리는 높이는 빼고 잰다
-    pub(super) fn page_rows(&self, p: usize) -> isize {
-        self.grid(p)
-            .map(|(l, g)| {
-                if g.horiz {
-                    ((l.w() / g.cell_w).floor() as isize).max(1) * g.rows as isize
-                } else {
-                    (((l.h() - g.band_h(l)) / g.cell_h).floor() as isize).max(1) * g.cols as isize
-                }
-            })
-            .unwrap_or(10)
     }
 }

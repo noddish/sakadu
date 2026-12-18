@@ -8,7 +8,7 @@
 use crate::gfx::Gfx;
 use crate::theme::{Theme, colorref};
 use sakadu::draw::R;
-use sakadu::ui::menu::{MENU_COLS_MAX_H, MENU_PAD, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rect, menu_key, menu_max_scroll, menu_reveal, menu_rows, menu_step, menu_width, paint_menu};
+use sakadu::ui::menu::{MENU_COLS_MAX_H, MENU_PAD, MENU_ROW_H, MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_icon_rects, menu_key, menu_max_scroll, menu_reveal, menu_row_rects, menu_step, menu_width, paint_menu};
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR;
@@ -89,15 +89,20 @@ fn clean(s: &str) -> String {
     split_key(s).0
 }
 
-/// 탐색기 메뉴 글에서 그 줄을 고르는 글자: "복사(&C)"의 C, "&Open"의 O (없으면 None). 탭 뒤(단축키)는 보지 않는다
+/// 탐색기 메뉴 이름과 그 줄을 고르는 글자: "복사(&C)"의 C, "&Open"의 O. 탭 뒤(단축키)는 보지 않는다
+pub(crate) fn label_and_key(label: &str) -> (String, Option<char>) {
+    let (name, boxed, inline) = split_key(label.split_once('\t').map_or(label, |(name, _)| name));
+    (name, boxed.or(inline))
+}
+
+#[cfg(test)]
 pub fn key_of(label: &str) -> Option<char> {
-    let (_, boxed, inline) = split_key(label.split_once('\t').map_or(label, |(name, _)| name));
-    boxed.or(inline)
+    label_and_key(label).1
 }
 
 /// 탐색기 메뉴 글: 탭 뒤(단축키)는 버리고 밑줄 글자 표시를 뺀다
 pub fn plain(label: &str) -> String {
-    clean(label.split_once('\t').map_or(label, |(name, _)| name))
+    label_and_key(label).0
 }
 
 /// 비어 있는 하위 메뉴를 열 때 그 줄 목록을 받는다: (맨 위 줄 목록에서의 자리, 지금까지 받은 그림 수) →
@@ -174,7 +179,7 @@ impl Level {
     /// 줄 i의 화면 좌표 자리 (하위 메뉴를 그 옆에 연다)
     fn row_rect(&self, i: usize) -> RECT {
         let s = self.scale();
-        let r = menu_rows(self.menu(), &self.lines, self.scroll)[i];
+        let r = menu_row_rects(self.menu(), &self.lines, self.scroll).nth(i).unwrap();
         RECT { left: self.rect.left, top: self.rect.top + (r.t * s) as i32, right: self.rect.right, bottom: self.rect.top + (r.b * s) as i32 }
     }
 
@@ -185,11 +190,13 @@ impl Level {
         self.gfx.clear(theme.pane);
         paint_menu(&self.gfx, theme, &MenuScene { rect: self.menu(), lines: &self.lines, sel: self.sel, scroll: self.scroll, card: false });
         // 줄 앞 그림: 메뉴 창마다 그 창의 그리기 판에 한 번 올리고 그린다 (판을 새로 만들었으면 다시 올린다)
-        let rows = menu_rows(self.menu(), &self.lines, self.scroll);
-        for (j, icon) in self.icons.iter().enumerate() {
+        let rects = menu_icon_rects(self.menu(), &self.lines, self.scroll);
+        for (j, (icon, r)) in self.icons.iter().zip(rects).enumerate() {
+            if r.b > self.h {
+                break;
+            }
             let Some(icon) = icon else { continue };
-            let r = menu_icon_rect(rows[j], &self.lines);
-            if r.t < 0.0 || r.b > self.h {
+            if r.t < 0.0 {
                 continue;
             }
             let key = j.to_string();
@@ -334,7 +341,7 @@ pub fn show_filling(owner: HWND, pt: POINT, entries: &mut [Entry], above: bool, 
                     let theme = o.style.theme;
                     if let Some(l) = o.levels.iter_mut().rev().find(|l| l.contains(p)) {
                         let max = menu_max_scroll(l.menu(), &l.lines);
-                        l.scroll = (l.scroll - delta / 120.0 * 3.0 * 28.0).clamp(0.0, max);
+                        l.scroll = (l.scroll - delta / 120.0 * 3.0 * MENU_ROW_H).clamp(0.0, max);
                         l.paint(&theme);
                     }
                 });
@@ -406,7 +413,7 @@ fn entries_at<'a>(root: &'a [Entry], path: &[usize]) -> &'a [Entry] {
 }
 
 /// 맨 위 줄 목록에서 path 자리의 하위 메뉴 줄 목록 (바꿀 수 있게). 하위 메뉴가 아니면 None
-fn sub_items_mut<'a>(root: &'a mut [Entry], path: &[usize]) -> Option<&'a mut Vec<Entry>> {
+pub(crate) fn sub_items_mut<'a>(root: &'a mut [Entry], path: &[usize]) -> Option<&'a mut Vec<Entry>> {
     let (last, up) = path.split_last()?;
     let mut cur = root;
     for i in up {

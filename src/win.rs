@@ -1,6 +1,7 @@
 //! Windows 전용 공통 도우미 (Win32 핸들 등). Windows에서만 빌드된다
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
+use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ACCESS_RIGHTS};
 use windows::Win32::UI::WindowsAndMessaging::{WNDCLASS_STYLES, WNDPROC};
 use windows::core::PCWSTR;
 
@@ -17,6 +18,38 @@ impl Drop for OwnedHandle {
             let _ = CloseHandle(self.0);
         }
     }
+}
+
+/// 항목 자체의 속성·권한을 다룬다. 폴더도 열고, 연결(정션 등)은 따라가지 않는다.
+/// 필요한 권한만 요청하며 다른 프로그램의 읽기·쓰기·삭제를 막지 않는다
+pub fn open_entry(path: &str, access: FILE_ACCESS_RIGHTS) -> windows::core::Result<OwnedHandle> {
+    use windows::Win32::Storage::FileSystem::*;
+    unsafe {
+        CreateFileW(
+            &windows::core::HSTRING::from(path),
+            access.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .map(OwnedHandle)
+    }
+}
+
+/// 이미 연 항목에서 읽는다. 숨기기에서는 같은 핸들로 번호를 확인하고 속성을 바꿔야 한다
+pub fn entry_info(entry: &OwnedHandle) -> windows::core::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { windows::Win32::Storage::FileSystem::GetFileInformationByHandle(entry.0, &mut info)? };
+    Ok(info)
+}
+
+/// (볼륨 번호, 파일 번호). 같은 볼륨 안에서 이름이나 위치가 바뀌어도 같다
+pub type FileId = (u32, u64);
+
+pub fn id_of(info: &BY_HANDLE_FILE_INFORMATION) -> FileId {
+    (info.dwVolumeSerialNumber, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64)
 }
 
 /// 그 모니터의 작업 영역 (픽셀, 작업 표시줄을 뺀 자리). 모니터가 없거나 읽지 못하면 None

@@ -202,25 +202,23 @@ pub fn forward_menu_msg(msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
     if !matches!(msg, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
         return None;
     }
-    ACTIVE_MENU.with(|m| {
-        let m = m.borrow();
-        let cm = m.as_ref()?;
-        unsafe {
-            if let Ok(cm3) = cm.cast::<IContextMenu3>() {
-                let mut res = LRESULT(0);
-                if cm3.HandleMenuMsg2(msg, wp, lp, Some(&mut res)).is_ok() {
-                    return Some(res);
-                }
-            } else if msg != WM_MENUCHAR {
-                if let Ok(cm2) = cm.cast::<IContextMenu2>() {
-                    if cm2.HandleMenuMsg(msg, wp, lp).is_ok() {
-                        return Some(LRESULT(if msg == WM_INITMENUPOPUP { 0 } else { 1 }));
-                    }
-                }
-            }
+    ACTIVE_MENU.with(|m| handle_menu_msg(m.borrow().as_ref()?, msg, wp, lp))
+}
+
+/// 하위 메뉴를 미리 채울 때도 실제로 열 때와 같은 방식으로 셸에 알린다
+fn handle_menu_msg(cm: &IContextMenu, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+    unsafe {
+        if let Ok(cm3) = cm.cast::<IContextMenu3>() {
+            let mut res = LRESULT(0);
+            cm3.HandleMenuMsg2(msg, wp, lp, Some(&mut res)).ok()?;
+            Some(res)
+        } else if msg != WM_MENUCHAR {
+            cm.cast::<IContextMenu2>().ok()?.HandleMenuMsg(msg, wp, lp).ok()?;
+            Some(LRESULT(if msg == WM_INITMENUPOPUP { 0 } else { 1 }))
+        } else {
+            None
         }
-        None
-    })
+    }
 }
 
 /// 사카두가 탐색기 메뉴 맨 위에 넣는 줄
@@ -321,7 +319,7 @@ impl ShellMenu {
         }
         self.icons.clear();
         self.subs.clear();
-        let entries = read_menu(self.menu, 0, &[], &mut self.icons, &mut self.subs);
+        let entries = read_menu(self.menu, 0, &[], 0, &mut self.icons, &mut self.subs);
         let mut new_folder = false;
         let core: Vec<Option<u8>> = entries
             .iter()
@@ -334,7 +332,7 @@ impl ShellMenu {
                     if is_new_folder(&verb, &l.label) { (!std::mem::replace(&mut new_folder, true)).then_some(GROUP_OPEN) } else { core_group(&verb) }
                 }
                 // 하위 메뉴 줄의 명령 번호는 탐색기 메뉴에서 다시 읽는다 (subs에 적힌 순번으로)
-                Entry::Sub(..) => self.subs.iter().find(|s| s.0 == [k]).and_then(|s| if self.custom_subs.contains(&self.id_at(s.2)) { Some(GROUP_CUSTOM) } else { core_group(&self.verb_at(s.2)) }),
+                Entry::Sub(..) => self.subs.iter().find(|s| s.0 == [k]).and_then(|s| self.submenu_group(s.2)),
                 Entry::Sep => None,
             })
             .collect();
@@ -377,7 +375,7 @@ impl ShellMenu {
             match fill_sub(&self.cm, &mut self.subs, &path, base) {
                 Some((items, icons)) => {
                     self.icons.extend(icons);
-                    if let Some(at) = sub_at(&mut self.entries, &path) {
+                    if let Some(at) = crate::popup::sub_items_mut(&mut self.entries, &path) {
                         *at = items;
                     }
                 }
@@ -428,16 +426,17 @@ impl ShellMenu {
         if ok.is_ok() { util::from_wide(&buf).to_lowercase() } else { String::new() }
     }
 
-    /// 탐색기 메뉴 맨 위의 index번째 줄(하위 메뉴 줄 포함)의 명령 번호 (읽지 못하면 0)
-    fn id_at(&self, index: u32) -> u32 {
+    /// 하위 메뉴의 명령 번호는 GetMenuItemID로 읽을 수 없어 GetMenuItemInfoW로 읽는다
+    fn submenu_group(&self, index: u32) -> Option<u8> {
         let mut info = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID, ..Default::default() };
-        if unsafe { GetMenuItemInfoW(self.menu, index, true, &mut info) }.is_ok() { info.wID } else { 0 }
-    }
-
-    /// 탐색기 메뉴 맨 위의 index번째 줄(하위 메뉴 줄 포함)의 동사 이름
-    fn verb_at(&self, index: u32) -> String {
-        let id = self.id_at(index);
-        if (MENU_FIRST..=MENU_LAST).contains(&id) { self.verb(id - MENU_FIRST) } else { String::new() }
+        unsafe { GetMenuItemInfoW(self.menu, index, true, &mut info) }.ok()?;
+        if self.custom_subs.contains(&info.wID) {
+            Some(GROUP_CUSTOM)
+        } else if (MENU_FIRST..=MENU_LAST).contains(&info.wID) {
+            core_group(&self.verb(info.wID - MENU_FIRST))
+        } else {
+            None
+        }
     }
 
     pub fn invoke(&self, hwnd: HWND, id: u32, pt: Option<POINT>, dir: Option<&str>) -> Result<()> {
@@ -525,8 +524,8 @@ fn group_lines(entries: Vec<crate::popup::Entry>, core: &[Option<u8>], tail: cra
 /// 탐색기 메뉴(HMENU)의 줄을 사카두 메뉴 줄로 읽는다: 글(밑줄 글자·단축키는 뺀다), 체크, 쓸 수 없음, 아이콘, 하위 메뉴.
 /// 하위 메뉴(보내기, 연결 프로그램, 다른 프로그램의 메뉴)는 빈 채로 두고 subs에 적는다: 열 때 셸에 '열린다'고 알려 채운 뒤 읽는다 (fill_sub).
 /// 프로그램이 스스로 그리는 줄 가운데 글이 없는 것은 넣지 않는다 ('Windows 메뉴로 보기'로 볼 수 있다).
-/// at은 이 줄 목록의 자리 (맨 위 줄 목록에서), 그림 번호는 icons에 이어 붙인다
-fn read_menu(menu: HMENU, depth: u32, at: &[usize], icons: &mut Vec<crate::popup::Icon>, subs: &mut Vec<(Vec<usize>, HMENU, u32, u32)>) -> Vec<crate::popup::Entry> {
+/// at은 이 줄 목록의 자리 (맨 위 줄 목록에서), 그림 번호는 이미 있는 base개 뒤로 이어 붙인다
+fn read_menu(menu: HMENU, depth: u32, at: &[usize], base: u32, icons: &mut Vec<crate::popup::Icon>, subs: &mut Vec<(Vec<usize>, HMENU, u32, u32)>) -> Vec<crate::popup::Entry> {
     use crate::popup::Entry;
     use sakadu::ui::menu::{MenuIcon, MenuLine};
     let mut out = Vec::new();
@@ -551,17 +550,16 @@ fn read_menu(menu: HMENU, depth: u32, at: &[usize], icons: &mut Vec<crate::popup
         if info.cch > 1 && unsafe { GetMenuItemInfoW(menu, i, true, &mut info) }.is_err() {
             continue;
         }
-        let raw = util::from_wide(&buf);
-        let label = crate::popup::plain(&raw);
+        let (label, key) = crate::popup::label_and_key(&util::from_wide(&buf));
         if label.trim().is_empty() {
             continue;
         }
         // 그 줄을 고르는 글자는 탐색기 메뉴가 정한 것을 그대로 쓴다 ("복사(&C)"의 C)
-        let mut line = MenuLine::new(label).key(crate::popup::key_of(&raw));
+        let mut line = MenuLine::new(label).key(key);
         line.checked = info.fState.0 & MFS_CHECKED.0 != 0;
         line.disabled = info.fState.0 & MFS_DISABLED.0 != 0;
         if let Some(icon) = bitmap_icon(info.hbmpItem) {
-            line.icon = MenuIcon::Image(icons.len() as u32);
+            line.icon = MenuIcon::Image(base + icons.len() as u32);
             icons.push(icon);
         }
         if !info.hSubMenu.is_invalid() && depth < MENU_DEPTH {
@@ -580,57 +578,10 @@ fn read_menu(menu: HMENU, depth: u32, at: &[usize], icons: &mut Vec<crate::popup
 fn fill_sub(cm: &IContextMenu, subs: &mut Vec<(Vec<usize>, HMENU, u32, u32)>, path: &[usize], base: u32) -> Option<(Vec<crate::popup::Entry>, Vec<crate::popup::Icon>)> {
     let k = subs.iter().position(|s| s.0 == path)?;
     let (at, menu, index, depth) = subs.remove(k);
-    init_submenu(cm, menu, index);
+    let _ = handle_menu_msg(cm, WM_INITMENUPOPUP, WPARAM(menu.0 as usize), LPARAM(index as isize));
     let mut icons = Vec::new();
-    let mut items = read_menu(menu, depth, &at, &mut icons, subs);
-    // 그림 번호를 이미 있는 그림 뒤로 민다
-    fn shift(entries: &mut [crate::popup::Entry], base: u32) {
-        use sakadu::ui::menu::MenuIcon;
-        for e in entries {
-            match e {
-                crate::popup::Entry::Item(_, l) | crate::popup::Entry::Sub(l, _) => {
-                    if let MenuIcon::Image(k) = &mut l.icon {
-                        *k += base;
-                    }
-                }
-                crate::popup::Entry::Sep => {}
-            }
-            if let crate::popup::Entry::Sub(_, sub) = e {
-                shift(sub, base);
-            }
-        }
-    }
-    shift(&mut items, base);
+    let items = read_menu(menu, depth, &at, base, &mut icons, subs);
     items.iter().any(|e| !matches!(e, crate::popup::Entry::Sep)).then_some((items, icons))
-}
-
-/// 줄 목록에서 path 자리의 하위 메뉴 줄 목록
-fn sub_at<'a>(entries: &'a mut [crate::popup::Entry], path: &[usize]) -> Option<&'a mut Vec<crate::popup::Entry>> {
-    let (last, up) = path.split_last()?;
-    let mut cur = entries;
-    for i in up {
-        match cur.get_mut(*i) {
-            Some(crate::popup::Entry::Sub(_, items)) => cur = items,
-            _ => return None,
-        }
-    }
-    match cur.get_mut(*last) {
-        Some(crate::popup::Entry::Sub(_, items)) => Some(items),
-        _ => None,
-    }
-}
-
-/// 하위 메뉴가 열린다고 셸에 알려 그 줄을 채우게 한다 (Windows 메뉴가 하위 메뉴를 열 때 보내는 WM_INITMENUPOPUP)
-fn init_submenu(cm: &IContextMenu, sub: HMENU, index: u32) {
-    let (wp, lp) = (WPARAM(sub.0 as usize), LPARAM(index as isize));
-    unsafe {
-        if let Ok(cm3) = cm.cast::<IContextMenu3>() {
-            let mut res = LRESULT(0);
-            let _ = cm3.HandleMenuMsg2(WM_INITMENUPOPUP, wp, lp, Some(&mut res));
-        } else if let Ok(cm2) = cm.cast::<IContextMenu2>() {
-            let _ = cm2.HandleMenuMsg(WM_INITMENUPOPUP, wp, lp);
-        }
-    }
 }
 
 /// 메뉴 줄의 비트맵을 아이콘 픽셀(미리 곱한 BGRA)로. 비트맵이 없거나 Windows가 그리는 특별한 값(HBMMENU_*)이면 None
@@ -1174,14 +1125,12 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
         let _com = ComInit::sta();
         let mut report = OpReport { _running: Some(running), ..Default::default() };
         // 취소나 실패는 셸이 직접 안내 창을 띄우므로 여기서는 결과만 모은다
-        report.held = held_dirs(&op);
         let done = match &op {
             FileOp::Hide { paths, hide } => {
-                let items: Vec<(String, Option<crate::hide::FileId>)> = paths.iter().map(|p| (p.clone(), None)).collect();
                 let t = std::time::Instant::now();
                 let label = if *hide { "숨기는 중" } else { "숨김 푸는 중" };
-                let o = crate::hide::apply(&items, *hide, &mut step_poster(owner.get(), label, items.len()));
-                crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", items.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
+                let o = crate::hide::apply(paths, *hide, &mut step_poster(owner.get(), label, paths.len()));
+                crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", paths.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
                 report.note = crate::hide::failed_text(&o.failed);
                 report.undo = (!o.changed.is_empty()).then_some(Undo::Hidden { hide: *hide, items: o.changed });
                 Vec::new()
@@ -1198,9 +1147,14 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
             }),
         };
         report.dirs = op_dirs(&op, &done);
-        report.moved.extend(crate::undo::moves(&done));
-        // 숨기기는 기록을 이미 만들었다 (셸이 알려 온 결과가 없다)
-        report.undo = report.undo.take().or_else(|| Undo::from_done(&done, crate::undo::stamp));
+        // 숨기기와 그 되돌리기는 셸 결과가 없어 시작할 때 보류한 폴더가 곧 다시 읽을 폴더다
+        if holds_reload(&op) {
+            report.held = report.dirs.clone();
+        }
+        // 숨기기·되돌리기는 위에서 기록을 이미 만들었다 (셸이 알려 온 결과가 없다)
+        if !done.is_empty() {
+            (report.moved, report.undo) = crate::undo::history(&done, crate::undo::stamp);
+        }
         report.cut = cut.map(|(seq, clip, id)| CutLeft { seq, left: crate::undo::not_moved(&clip, &done), clip, id });
         post_box(owner.get(), crate::WM_APP_FILEOP, Box::new(report));
     });
@@ -1208,47 +1162,44 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
 
 /// 작업으로 내용이 바뀌었을 폴더들: 고른 항목의 폴더, 놓은 폴더, 셸이 알려 온 결과의 폴더 (겹치면 하나만)
 fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
-    let mut paths: Vec<String> = match op {
-        FileOp::Delete { paths, .. } => paths.iter().filter_map(|p| util::parent(p)).collect(),
-        FileOp::Copy { paths, dest } | FileOp::Move { paths, dest } => paths.iter().filter_map(|p| util::parent(p)).chain([dest.clone()]).collect(),
-        FileOp::Rename { path, .. } => util::parent(path).into_iter().collect(),
-        FileOp::Hide { paths, .. } => parent_dirs(paths),
-        FileOp::Undo(u) => u.dirs(),
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // 같은 폴더에서 고른 항목들은 바로 거른다. 여러 폴더에 걸쳐 있으면 앞의 경로를 매번 모두 훑지 않는다
+    let mut add = |dir: String| {
+        if !out.last().is_some_and(|prev| prev.eq_ignore_ascii_case(&dir)) && seen.insert(dir.to_lowercase()) {
+            out.push(dir);
+        }
     };
-    for d in done {
-        paths.extend(util::parent(d.source()));
-        if let Done::Renamed { to, .. } | Done::Moved { to, .. } = d {
-            paths.extend(util::parent(to));
-        }
-    }
-    let mut out: Vec<String> = Vec::new();
-    for p in paths {
-        if !out.iter().any(|o| util::eq_path(o, &p)) {
-            out.push(p);
-        }
-    }
-    out
-}
-
-/// 경로들의 폴더 (겹치면 하나만, 처음 나온 차례로)
-pub fn parent_dirs(paths: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for d in paths.iter().filter_map(|p| util::parent(p)) {
-        if !out.iter().any(|o| util::eq_path(o, &d)) {
-            out.push(d);
-        }
-    }
-    out
-}
-
-/// 이 작업이 도는 동안 폴더 변경 알림으로 다시 읽지 않을 폴더: 숨기기와 그 되돌리기는 항목마다 변경 알림이 와서,
-/// 그대로 두면 도는 동안 목록을 여러 번 다시 읽는다 (끝나면 창이 그 폴더를 한 번 다시 읽는다: OpReport::dirs)
-pub fn held_dirs(op: &FileOp) -> Vec<String> {
     match op {
-        FileOp::Hide { paths, .. } => parent_dirs(paths),
-        FileOp::Undo(Undo::Hidden { items, .. }) => parent_dirs(&items.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()),
-        _ => Vec::new(),
+        FileOp::Delete { paths, .. } | FileOp::Hide { paths, .. } => paths.iter().filter_map(|p| util::parent(p)).for_each(&mut add),
+        FileOp::Copy { paths, dest } | FileOp::Move { paths, dest } => {
+            paths.iter().filter_map(|p| util::parent(p)).for_each(&mut add);
+            add(dest.clone());
+        }
+        FileOp::Rename { path, .. } => util::parent(path).into_iter().for_each(&mut add),
+        FileOp::Undo(u) => u.dirs().into_iter().for_each(&mut add),
     }
+    for d in done {
+        if let Some(dir) = util::parent(d.source()) {
+            add(dir);
+        }
+        if let Done::Renamed { to, .. } | Done::Moved { to, .. } = d
+            && let Some(dir) = util::parent(to)
+        {
+            add(dir);
+        }
+    }
+    out
+}
+
+/// 숨기기와 그 되돌리기는 항목마다 변경 알림이 와서, 끝났을 때만 한 번 다시 읽는다
+fn holds_reload(op: &FileOp) -> bool {
+    matches!(op, FileOp::Hide { .. } | FileOp::Undo(Undo::Hidden { .. }))
+}
+
+/// 작업 도중에 폴더 변경 알림으로 다시 읽지 않을 폴더
+pub fn held_dirs(op: &FileOp) -> Vec<String> {
+    if holds_reload(op) { op_dirs(op, &[]) } else { Vec::new() }
 }
 
 /// 기록을 반대로 실행한다. 작업 직후와 달라진 항목은 건드리지 않고, 처리하지 못한 항목은 다시 시도할 수 있게 돌려준다
@@ -1276,8 +1227,7 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
         }
         // 숨김: 같은 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다. 바꾸지 못한 것은 다시 시도할 수 있게 남는다
         Undo::Hidden { hide, items } => {
-            let back: Vec<(String, Option<crate::hide::FileId>)> = items.iter().map(|(p, id)| (p.clone(), Some(*id))).collect();
-            let o = crate::hide::apply(&back, !hide, &mut step_poster(owner, "되돌리는 중", back.len()));
+            let o = crate::hide::undo(items, *hide, &mut step_poster(owner, "되돌리는 중", items.len()));
             for (p, e) in &o.failed {
                 crate::diag::log(|| format!("undo: could not change hidden on {p}: {e}"));
             }
@@ -1292,11 +1242,7 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
             }
         },
     };
-    out.done = handled.len();
-    out.moved = todo.moves_back(&handled);
-    // 휴지통을 비워 사라진 항목은 다시 시도할 기록으로 남기지 않는다. 남기면 Ctrl+Z가 그것만 되풀이해
-    // 그보다 앞선 작업(예: 그 전에 한 이름 바꾸기)을 되돌릴 수 없게 된다
-    out.retry = todo.left_after(&[handled, gone].concat());
+    out.finish(&todo, &handled, &gone);
     if let Some(r) = &out.retry {
         crate::diag::log(|| format!("undo: {} item(s) left for retry: {r:?}", r.len()));
     }
@@ -2099,7 +2045,7 @@ mod tests {
         assert!(empty_subs(&menu.entries), "submenus are left empty until opened");
         // 채울 하위 메뉴의 자리는 묶은 뒤의 자리다
         let subs: Vec<Vec<usize>> = menu.subs.iter().map(|s| s.0.clone()).collect();
-        assert!(!subs.is_empty() && subs.iter().all(|p| sub_at(&mut menu.entries, p).is_some()), "{subs:?}");
+        assert!(!subs.is_empty() && subs.iter().all(|p| crate::popup::sub_items_mut(&mut menu.entries, p).is_some()), "{subs:?}");
         let top_icons = menu.icons.len();
         menu.fill_all();
         assert!(menu.subs.is_empty());
@@ -2213,6 +2159,9 @@ mod tests {
         let back = FileOp::Undo(Undo::Hidden { hide: true, items: vec![("C:\\a\\x.txt".into(), (1, 2))] });
         assert_eq!(held_dirs(&back), ["C:\\a"]);
         assert!(held_dirs(&mv).is_empty(), "shell operations do not hold reloads");
+        // 떨어져 있는 같은 폴더, 소문자로 쓸 때 바이트 수가 다른 글자도 처음 경로만 남긴다
+        let many = FileOp::Hide { paths: s(&["C:\\Ⱥ\\x", "D:\\다른 곳\\y", "c:\\ⱥ\\z", "D:\\다른 곳\\u"]), hide: false };
+        assert_eq!(held_dirs(&many), ["C:\\Ⱥ", "D:\\다른 곳"]);
     }
 
     /// 여러 폴더의 파일을 담은 CF_HDROP 내용을 셸이 그대로 읽는지 (클립보드는 건드리지 않는다)
@@ -2379,6 +2328,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// 놓을 파일과 도착할 경로, 셸 데이터 객체와 드롭 대상
+    fn prepare_drop(base: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, IDataObject, IDropTarget) {
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let file = src.join("a.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let data = ui_object(HWND::default(), &[file.to_string_lossy().into_owned()]).unwrap();
+        let target = folder_drop_target(HWND::default(), dst.to_str().unwrap()).unwrap();
+        (file, dst.join("a.txt"), data, target)
+    }
+
+    /// 셸 복사·이동은 비동기일 수 있어 파일이 도착할 때까지 메시지를 돌리며 기다린다
+    fn wait_for_drop(destination: &std::path::Path) {
+        let t0 = Instant::now();
+        while !destination.exists() && t0.elapsed().as_secs() < 5 {
+            let mut msg = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     /// 끌어서 놓기를 셸 드롭 대상(탐색기와 같은 것)에 맡겼을 때의 규칙: 같은 드라이브는 이동, Ctrl은 복사, Shift는 이동.
     /// 밖으로 끌어낼 때 선호 동작을 적지 않으므로 탐색기에 놓아도 이 규칙대로 된다 (파일을 실제로 만들고 옮겨 본다)
     #[test]
@@ -2390,12 +2366,7 @@ mod tests {
         let run = |label: &str, drag_keys: MODIFIERKEYS_FLAGS, drop_keys: MODIFIERKEYS_FLAGS| -> (bool, bool) {
             let base = std::env::temp_dir().join(format!("qp-rule-{}-{}", std::process::id(), label.len()));
             let _ = std::fs::remove_dir_all(&base);
-            let (src, dst) = (base.join("src"), base.join("dst"));
-            std::fs::create_dir_all(&src).unwrap();
-            std::fs::create_dir_all(&dst).unwrap();
-            std::fs::write(src.join("a.txt"), b"hello").unwrap();
-            let data: IDataObject = ui_object(HWND::default(), &[src.join("a.txt").to_string_lossy().into_owned()]).unwrap();
-            let target = folder_drop_target(HWND::default(), dst.to_str().unwrap()).unwrap();
+            let (source, destination, data, target) = prepare_drop(&base);
             let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
             let pt = POINTL::default();
             let mut effect = allowed;
@@ -2403,19 +2374,9 @@ mod tests {
             let shown = effect.0;
             let mut effect = allowed;
             unsafe { target.Drop(&data, drop_keys, pt, &mut effect).unwrap() };
-            let t0 = Instant::now();
-            while !dst.join("a.txt").exists() && t0.elapsed().as_secs() < 5 {
-                let mut msg = MSG::default();
-                unsafe {
-                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+            wait_for_drop(&destination);
             std::thread::sleep(std::time::Duration::from_millis(200));
-            let r = (src.join("a.txt").exists(), dst.join("a.txt").exists());
+            let r = (source.exists(), destination.exists());
             println!("{label}: cursor effect={shown} -> source kept={}, arrived={}", r.0, r.1);
             let _ = std::fs::remove_dir_all(&base);
             r
@@ -2434,13 +2395,7 @@ mod tests {
     fn shell_drop_target_copies_file() {
         unsafe { OleInitialize(None).unwrap() };
         let base = std::env::temp_dir().join(format!("qp-drop-{}", std::process::id()));
-        let (src, dst) = (base.join("src"), base.join("dst"));
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::create_dir_all(&dst).unwrap();
-        std::fs::write(src.join("a.txt"), b"hello").unwrap();
-
-        let data: IDataObject = ui_object(HWND::default(), &[src.join("a.txt").to_string_lossy().into_owned()]).unwrap();
-        let target = folder_drop_target(HWND::default(), dst.to_str().unwrap()).unwrap();
+        let (_, destination, data, target) = prepare_drop(&base);
         let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
         let pt = POINTL::default();
         unsafe { target.DragEnter(&data, MK_LBUTTON, pt, &mut effect).unwrap() };
@@ -2449,19 +2404,8 @@ mod tests {
         unsafe { target.Drop(&data, MK_LBUTTON, pt, &mut effect).unwrap() };
         println!("Drop effect = {}", effect.0);
 
-        // 셸 복사는 비동기일 수 있으므로 메시지를 돌리며 기다린다
-        let t0 = Instant::now();
-        while !dst.join("a.txt").exists() && t0.elapsed().as_secs() < 5 {
-            let mut msg = MSG::default();
-            unsafe {
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let copied = dst.join("a.txt").exists();
+        wait_for_drop(&destination);
+        let copied = destination.exists();
         let _ = std::fs::remove_dir_all(&base);
         assert!(copied, "drop did not copy the file");
     }
@@ -2499,12 +2443,7 @@ mod tests {
         unsafe { OleInitialize(None).unwrap() };
         let run = |extra_dragover: bool| -> (u32, bool) {
             let base = std::env::temp_dir().join(format!("qp-drop2-{}-{extra_dragover}", std::process::id()));
-            let (src, dst) = (base.join("src"), base.join("dst"));
-            std::fs::create_dir_all(&src).unwrap();
-            std::fs::create_dir_all(&dst).unwrap();
-            std::fs::write(src.join("a.txt"), b"hello").unwrap();
-            let data: IDataObject = ui_object(HWND::default(), &[src.join("a.txt").to_string_lossy().into_owned()]).unwrap();
-            let target = folder_drop_target(HWND::default(), dst.to_str().unwrap()).unwrap();
+            let (_, destination, data, target) = prepare_drop(&base);
             let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
             let pt = POINTL::default();
             let mut effect = allowed;
@@ -2519,18 +2458,8 @@ mod tests {
             let before = effect.0;
             unsafe { target.Drop(&data, MODIFIERKEYS_FLAGS(0), pt, &mut effect).unwrap() };
             println!("  Drop returned effect = {}", effect.0);
-            let t0 = Instant::now();
-            while !dst.join("a.txt").exists() && t0.elapsed().as_secs() < 5 {
-                let mut msg = MSG::default();
-                unsafe {
-                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            let moved = dst.join("a.txt").exists();
+            wait_for_drop(&destination);
+            let moved = destination.exists();
             let _ = std::fs::remove_dir_all(&base);
             (before, moved)
         };

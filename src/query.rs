@@ -5,18 +5,23 @@
 //!   받은 결과를 정확한 범위로 한 번 더 거른다
 //! - 조각마다 찾은 결과는 하나로 합친다: 같은 항목은 가장 높은 점수로 한 번만 남는다
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 /// 검색어를 `|`로 나눈 조각들(또는). 조각 안의 띄어 쓴 낱말은 모두 포함해야 한다
 pub fn pieces(q: &str) -> Vec<&str> {
-    q.split('|').map(str::trim).filter(|p| !p.is_empty()).collect()
+    piece_iter(q).collect()
+}
+
+fn piece_iter(q: &str) -> impl Iterator<Item = &str> {
+    q.split('|').map(str::trim).filter(|p| !p.is_empty())
 }
 
 /// 같은 검색어 조각은 한 번만 찾는다 (엑셀 열에는 같은 값이 자주 되풀이된다).
 /// 대소문자·띄어쓰기 차이만 있는 조각은 찾는 결과가 같으므로 같은 것으로 본다
 pub fn unique_pieces(q: &str) -> Vec<&str> {
     let mut seen = HashSet::new();
-    pieces(q).into_iter().filter(|p| seen.insert(p.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())).collect()
+    piece_iter(q).filter(|p| seen.insert(p.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())).collect()
 }
 
 /// 여러 줄 텍스트(엑셀 열 등)를 한 줄 검색어로: 줄마다 `|`로 잇는다
@@ -30,7 +35,16 @@ pub fn lines_to_query(text: &str) -> String {
 /// 늘 모두 품으므로 범위 안의 결과를 잃지 않고, 정확한 범위는 받은 뒤 under()로 거른다
 pub fn scoped_query(q: &str, dir: &str, sep: char) -> String {
     let terms = scope_terms(dir, sep);
-    pieces(q).iter().map(|p| format!("{p} {terms}")).collect::<Vec<_>>().join(" | ")
+    let mut out = String::new();
+    for piece in piece_iter(q) {
+        if !out.is_empty() {
+            out.push_str(" | ");
+        }
+        out.push_str(piece);
+        out.push(' ');
+        out.push_str(&terms);
+    }
+    out
 }
 
 /// 범위 폴더의 경로 조건 (scoped_query가 조각마다 덧붙이는 것). 맥은 폴더 이름에 '|'가 들 수 있어,
@@ -78,12 +92,12 @@ pub fn name_marks(q: &str, name: &str, sep: char) -> Vec<(usize, usize)> {
             origin.extend(std::iter::repeat_n(span, l.len_utf8()));
         }
     }
-    for piece in pieces(q) {
-        let words: Vec<String> = piece.split_whitespace().filter(|w| !w.contains(sep)).map(crate::hangul::fold).collect();
-        if words.is_empty() {
+    for piece in piece_iter(q) {
+        let words = piece.split_whitespace().filter(|w| !w.contains(sep)).map(crate::hangul::fold);
+        let Some(mut marks) = words.map(|w| lower.find(&w).map(|k| (origin[k].0, origin[k + w.len() - 1].1))).collect::<Option<Vec<_>>>() else { continue };
+        if marks.is_empty() {
             continue;
         }
-        let Some(mut marks) = words.iter().map(|w| lower.find(w.as_str()).map(|k| (origin[k].0, origin[k + w.len() - 1].1))).collect::<Option<Vec<_>>>() else { continue };
         marks.sort_unstable();
         let mut out: Vec<(usize, usize)> = Vec::with_capacity(marks.len());
         for (s, e) in marks {
@@ -117,10 +131,13 @@ impl Merged {
 
     pub fn add(&mut self, score: i32, is_dir: bool, path: String) {
         let key = if self.exact { path.clone() } else { path.to_lowercase() };
-        match self.seen.get(&key) {
-            Some(&i) => self.all[i].0 = self.all[i].0.max(score),
-            None => {
-                self.seen.insert(key, self.all.len());
+        match self.seen.entry(key) {
+            Entry::Occupied(item) => {
+                let i = *item.get();
+                self.all[i].0 = self.all[i].0.max(score);
+            }
+            Entry::Vacant(item) => {
+                item.insert(self.all.len());
                 self.all.push((score, is_dir, path));
             }
         }
@@ -231,6 +248,7 @@ mod tests {
         assert_eq!(name_marks("XLSX", name, '/'), [(at("xlsx"), name.len())]);
         // 맞지 않는 조각은 건너뛰고, 경로 낱말은 이름에 보이지 않는다
         assert_eq!(name_marks("회의 | 주간 업무/", name, '/'), [(at("주간"), at("보고"))]);
+        assert_eq!(name_marks("업무/ | 2026 회의 | 보고", name, '/'), [(at("보고"), at(".xlsx"))]);
         assert!(name_marks("업무/", name, '/').is_empty());
         assert!(name_marks("회의", name, '/').is_empty());
         // 겹치는 낱말은 하나로, 나뉜 꼴로 친 한글도 합친 꼴의 이름에서 찾는다

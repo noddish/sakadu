@@ -3,7 +3,7 @@ import QuickLookThumbnailing
 
 /// 아이콘 보기 (56·80·112·144). 칸 너비 = 아이콘 + 32, 이름은 두 줄까지.
 /// 선택: 아이콘 뒤 옅은 바탕, 이름에 선택 색 바탕 + 흰 글자 (시안 A안 .tile.sel). 다른 칸이면 회색.
-final class IconGrid: NSCollectionView {
+final class IconGrid: NSCollectionView, FileItemView {
     weak var pane: PaneViewController?
     var onSpace: (() -> Void)?
     /// Tab 키 (1: 다음, -1: 이전). 처리했으면 true
@@ -148,33 +148,7 @@ final class IconGrid: NSCollectionView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if event.charactersIgnoringModifiers == " ", mods.subtracting([.function, .numericPad]).isEmpty {
-            onSpace?()
-            return
-        }
-        if mods.contains(.command), event.specialKey == .downArrow {
-            onOpen?()
-            return
-        }
-        // ⌘Return: 고른 폴더를 새 탭에서
-        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]) == .command {
-            onOpenTabs?()
-            return
-        }
-        // Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (시안). 하나면 시스템 키보드 탐색에 맡긴다
-        if event.specialKey == .tab || event.specialKey == .backTab,
-           mods.subtracting([.function, .numericPad, .shift]).isEmpty,
-           onTab?(event.specialKey == .backTab || mods.contains(.shift) ? -1 : 1) == true {
-            return
-        }
-        // Return: 이름 고치기 (Finder와 같다)
-        if event.specialKey == .carriageReturn || event.specialKey == .enter, mods.subtracting([.function, .numericPad]).isEmpty {
-            onRename?()
-            return
-        }
-        if onType?(event) == true { return }
-        super.keyDown(with: event)
+        if !handleFileKey(event) { super.keyDown(with: event) }
     }
 
     override func mouseDown(with event: NSEvent) {

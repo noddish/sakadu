@@ -107,9 +107,9 @@ impl Book {
         Ok(Book { wb, grids, pages, drawings, deck, slide })
     }
 
-    /// 쪽마다의 크기 (시트 픽셀)
-    pub fn sizes(&self) -> Vec<(f32, f32)> {
-        self.pages.iter().map(|p| (p.w, p.h)).collect()
+    /// 한 쪽의 크기 (시트 픽셀)
+    pub fn page_size(&self, index: usize) -> Option<(f32, f32)> {
+        self.pages.get(index).map(|p| (p.w, p.h))
     }
 
     /// 한 쪽을 긴 변 px로 그린다: (가로, 세로, 미리 곱한 RGBA)

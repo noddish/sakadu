@@ -1,5 +1,6 @@
 //! 세션(창 위치·레이아웃·탭) 저장과 복원. 외부 의존성 없이 줄 단위 텍스트 형식을 쓴다.
 
+use std::fmt::Write;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,70 +173,79 @@ pub fn serialize(s: &Session) -> String {
     let mut out = String::new();
     out.push_str(HEADER);
     out.push('\n');
+    write_body(&mut out, s);
+    out
+}
+
+/// 세션 파일과 작업 공간의 화면 부분은 같은 형식이다. 머리 줄만 부른 쪽에서 쓴다
+pub(crate) fn write_body(out: &mut String, s: &Session) {
     if let Some([x, y, w, h]) = s.window {
-        out.push_str(&format!("window={x},{y},{w},{h}\n"));
+        writeln!(out, "window={x},{y},{w},{h}").unwrap();
     }
-    out.push_str(&format!("maximized={}\n", s.maximized as u8));
-    out.push_str(&format!("layout={}\n", s.layout));
-    out.push_str(&format!("split={:.4},{:.4}\n", s.split.0, s.split.1));
-    out.push_str(&format!("active={}\n", s.active));
-    out.push_str(&format!("hidden={}\n", s.show_hidden as u8));
-    out.push_str(&format!("preview={}\n", s.preview as u8));
-    out.push_str(&format!("autopreview={}\n", s.auto_preview as u8));
+    writeln!(out, "maximized={}", s.maximized as u8).unwrap();
+    writeln!(out, "layout={}", s.layout).unwrap();
+    writeln!(out, "split={:.4},{:.4}", s.split.0, s.split.1).unwrap();
+    writeln!(out, "active={}", s.active).unwrap();
+    writeln!(out, "hidden={}", s.show_hidden as u8).unwrap();
+    writeln!(out, "preview={}", s.preview as u8).unwrap();
+    writeln!(out, "autopreview={}", s.auto_preview as u8).unwrap();
     // Windows 0.13.x까지의 "autopreview"는 처음부터 켜져 있던 값이라 사용자가 고른 것인지 알 수 없어, Windows는 새 이름으로 쓴다
-    out.push_str(&format!("autocard={}\n", s.auto_card as u8));
+    writeln!(out, "autocard={}", s.auto_card as u8).unwrap();
     // 0.5.x까지의 "newtab"은 내 PC가 기본이라 사용자가 고른 값인지 알 수 없어, 새 이름으로 쓴다
-    out.push_str(&format!("newtab2={}\n", s.new_tab));
-    out.push_str(&format!("side={}\nsidew={}\n", s.side, s.side_w));
+    writeln!(out, "newtab2={}", s.new_tab).unwrap();
+    writeln!(out, "side={}\nsidew={}", s.side, s.side_w).unwrap();
     if let Some(p) = &s.pin {
-        out.push_str(&format!("pin={p}\n"));
+        writeln!(out, "pin={p}").unwrap();
     }
     if let Some((vol, idx)) = s.pin_id {
-        out.push_str(&format!("pinid={vol}:{idx}\n"));
+        writeln!(out, "pinid={vol}:{idx}").unwrap();
     }
     // "workspace="는 workspaces.txt의 구분 줄이라 다른 이름을 쓴다
     if let Some(w) = &s.ws {
-        out.push_str(&format!("ws={w}\n"));
+        writeln!(out, "ws={w}").unwrap();
     }
     // 검색 상자는 한 줄이지만, 붙여넣은 줄바꿈이 남아도 줄 형식이 깨지지 않게 공백으로
     let query: String = s.query.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
     if !query.trim().is_empty() {
-        out.push_str(&format!("query={query}\n"));
+        writeln!(out, "query={query}").unwrap();
     }
     if s.scope_here {
         out.push_str("scope=here\n");
     }
     if !s.folded.is_empty() {
-        out.push_str(&format!("fold={}\n", s.folded.join(",")));
+        writeln!(out, "fold={}", s.folded.join(",")).unwrap();
     }
-    out.push_str(&format!("theme={}\naccent={}\nfont={}\nzoom={}\ndates={}\n", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.dates));
-    out.push_str(&format!("rail={}\n", s.look.rail));
-    out.push_str(&format!("spaces={}\n", s.look.spaces));
-    out.push_str(&format!("sidenewtab={}\nreusetab={}\n", s.look.side_new_tab as u8, s.look.reuse_tab as u8));
-    out.push_str(&format!("places={}\n", s.look.places.join(",")));
-    out.push_str(&format!("widecols={}\n", s.look.wide_cols as u8));
-    out.push_str(&format!("sidefirst={}\n", if s.look.side_common_first { "common" } else { "pins" }));
-    out.push_str(&format!("treefollow={}\n", s.look.tree_follow as u8));
-    out.push_str(&format!("startrecent={}\n", s.look.start_recent as u8));
+    writeln!(out, "theme={}\naccent={}\nfont={}\nzoom={}\ndates={}", s.look.theme, s.look.accent, s.look.font, s.look.zoom, s.look.dates).unwrap();
+    writeln!(out, "rail={}", s.look.rail).unwrap();
+    writeln!(out, "spaces={}", s.look.spaces).unwrap();
+    writeln!(out, "sidenewtab={}\nreusetab={}", s.look.side_new_tab as u8, s.look.reuse_tab as u8).unwrap();
+    writeln!(out, "places={}", s.look.places.join(",")).unwrap();
+    writeln!(out, "widecols={}", s.look.wide_cols as u8).unwrap();
+    writeln!(out, "sidefirst={}", if s.look.side_common_first { "common" } else { "pins" }).unwrap();
+    writeln!(out, "treefollow={}", s.look.tree_follow as u8).unwrap();
+    writeln!(out, "startrecent={}", s.look.start_recent as u8).unwrap();
     for r in &s.recent {
-        out.push_str(&format!("recent={r}\n"));
+        writeln!(out, "recent={r}").unwrap();
     }
     for p in &s.panes {
-        out.push_str(&format!(
-            "pane=active:{};cols:{},{},{};sort:{},{};view:{}\n",
+        writeln!(
+            out, "pane=active:{};cols:{},{},{};sort:{},{};view:{}",
             p.active, p.cols[0], p.cols[1], p.cols[2], p.sort_key, p.sort_desc as u8, p.view
-        ));
+        ).unwrap();
         for t in &p.tabs {
             out.push_str("tab=");
             out.push_str(t);
             out.push('\n');
         }
     }
-    out
 }
 
 pub fn parse(text: &str) -> Option<Session> {
-    let lines = crate::util::config_lines(text, HEADER)?;
+    Some(parse_body(crate::util::config_lines(text, HEADER)?))
+}
+
+/// 머리 줄을 확인한 뒤의 세션 본문. 작업 공간 안의 화면도 줄을 다시 합치지 않고 바로 읽는다
+pub(crate) fn parse_body<'a>(lines: impl IntoIterator<Item = &'a str>) -> Session {
     let mut s = Session {
         window: None,
         maximized: false,
@@ -263,6 +273,7 @@ pub fn parse(text: &str) -> Option<Session> {
     };
     // 새 형식(newtab2)이 있으면 예전 newtab보다 먼저
     let mut new_tab2: Option<String> = None;
+    let names = |v: &str| v.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect();
     for line in lines {
         let Some((key, value)) = line.split_once('=') else { continue };
         match key {
@@ -295,7 +306,7 @@ pub fn parse(text: &str) -> Option<Session> {
             "ws" if !value.is_empty() => s.ws = Some(value.to_string()),
             "query" => s.query = value.to_string(),
             "scope" => s.scope_here = value == "here",
-            "fold" => s.folded = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
+            "fold" => s.folded = names(value),
             "theme" => s.look.theme = value.to_string(),
             "accent" => s.look.accent = value.to_string(),
             "font" => s.look.font = value.to_string(),
@@ -312,20 +323,27 @@ pub fn parse(text: &str) -> Option<Session> {
             "startrecent" => s.look.start_recent = value != "0",
             // 모르는 값은 고정한 곳이 위
             "sidefirst" => s.look.side_common_first = value.trim() == "common",
-            "places" => s.look.places = value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
+            "places" => s.look.places = names(value),
             "pane" => {
                 let mut p = PaneState { tabs: Vec::new(), active: 0, cols: crate::pane::DEFAULT_COLS, sort_key: 0, sort_desc: false, view: 0 };
                 for part in value.split(';') {
                     let Some((k, v)) = part.split_once(':') else { continue };
-                    let nums: Vec<f32> = v.split(',').filter_map(|n| n.parse().ok()).collect();
+                    // 예전처럼 숫자가 아닌 조각은 건너뛴다. 열과 정렬에서만 필요한 만큼 읽는다
+                    let mut nums = v.split(',').filter_map(|n| n.parse::<f32>().ok());
                     match k {
                         "active" => p.active = v.parse().unwrap_or(0),
                         // 한 번도 너비를 바꾸지 않은 예전 기본값이면 새 기본값으로 (유형 열이 잘리지 않게)
-                        "cols" if nums == OLD_DEFAULT_COLS => p.cols = crate::pane::DEFAULT_COLS,
-                        "cols" if nums.len() == 3 => p.cols = [nums[0], nums[1], nums[2]],
-                        "sort" if nums.len() == 2 => {
-                            p.sort_key = nums[0] as u8;
-                            p.sort_desc = nums[1] != 0.0;
+                        "cols" => {
+                            if let (Some(a), Some(b), Some(c), None) = (nums.next(), nums.next(), nums.next(), nums.next()) {
+                                let cols = [a, b, c];
+                                p.cols = if cols == OLD_DEFAULT_COLS { crate::pane::DEFAULT_COLS } else { cols };
+                            }
+                        }
+                        "sort" => {
+                            if let (Some(key), Some(desc), None) = (nums.next(), nums.next(), nums.next()) {
+                                p.sort_key = key as u8;
+                                p.sort_desc = desc != 0.0;
+                            }
                         }
                         "view" => p.view = v.parse().unwrap_or(0),
                         _ => {}
@@ -345,7 +363,7 @@ pub fn parse(text: &str) -> Option<Session> {
     if let Some(v) = new_tab2 {
         s.new_tab = v;
     }
-    Some(s)
+    s
 }
 
 #[cfg(test)]
