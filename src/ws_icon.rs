@@ -128,8 +128,8 @@ pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || bytes[..8] != PNG_SIGNATURE || &bytes[12..16] != b"IHDR" {
         return None;
     }
-    let be = |at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    Some((be(16), be(20))).filter(|(w, h)| *w > 0 && *h > 0)
+    use crate::bytes::be32;
+    Some((be32(bytes, 16), be32(bytes, 20))).filter(|(w, h)| *w > 0 && *h > 0)
 }
 
 /// 파일 내용의 식별자 (FNV-1a 64비트, 16진수 16자)

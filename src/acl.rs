@@ -12,13 +12,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::*;
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL,
-};
+use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, READ_CONTROL};
 use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-use windows::core::{BOOL, HSTRING};
+use windows::core::BOOL;
 
 /// 칸 값의 아래 2비트: 판정. 나머지: 세대 (지울 때마다 1씩)
 const UNKNOWN: u32 = 0;
@@ -385,22 +382,9 @@ fn dir_visible(vol: &Volume, dir: u32, states: &[AtomicU32], check: impl Fn(u32)
 /// SYSTEM(이 PC의 컴퓨터 계정)으로 접속하게 되고, 그 공유가 응답하지 않으면 인덱스를 잡은 채 오래 멈춘다.
 /// 무결성 수준 표시(LABEL)도 함께 읽어 "낮은 수준은 읽지 못함" 같은 표시까지 판정에 넣는다
 fn can_list(token: &Token, path: &str) -> bool {
-    let long = HSTRING::from(format!("\\\\?\\{path}"));
+    let Ok(h) = sakadu::win::open_entry(&format!("\\\\?\\{path}"), READ_CONTROL) else { return false };
     let info = (OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION).0;
     unsafe {
-        let Ok(h) = CreateFileW(
-            &long,
-            READ_CONTROL.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        ) else {
-            return false;
-        };
-        // 핸들을 닫아 주는 감싸개(Token)를 그대로 쓴다
-        let h = Token(h);
         // 대부분 1KB 안에 들어온다: 크기를 따로 묻지 않고 한 번에 읽고, 모자랄 때만 다시
         let mut buf = vec![0u64; 128];
         let mut need = 0u32;

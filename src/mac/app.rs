@@ -2665,11 +2665,7 @@ impl App {
                     Ok(Done::Crossed { name, file_id, renamed, trashed, print }) => b.add(trashed.map_or_else(Made::Kept, |t| Made::Crossed(t, print)), src, name, file_id, renamed),
                     Ok(_) => {}
                     Err(fail) => {
-                        let why = match fail {
-                            Fail::Exists => "같은 이름이 이미 있어요".to_string(),
-                            Fail::Changed => "그 사이 없어졌거나 다른 것으로 바뀌었어요".to_string(),
-                            Fail::Other(msg) => msg,
-                        };
+                        let why = fail.item_reason();
                         b.failed.push((src.clone(), why));
                     }
                 }
@@ -2728,14 +2724,7 @@ impl App {
             }
             (Job::Undo(undo), Ok(Done::Undone { left })) => {
                 self.after_undo(op.tab, undo, &left);
-                Some(match (undo, left.as_slice()) {
-                    (_, []) => undo.label(),
-                    (Undo::Copy { .. }, [(name, why), ..]) => format!("복사본 {}개는 그대로 뒀어요: {name} · {why}", left.len()),
-                    (Undo::Move { .. }, [(path, why), ..]) => format!("{}개는 옮긴 자리에 그대로 있어요: {} · {why}", left.len(), util::file_name(path)),
-                    (Undo::Across { .. } | Undo::Group(_), [(name, why), ..]) => format!("{}개는 되돌리지 못했어요: {} · {why}", left.len(), util::file_name(name)),
-                    (_, [(name, why)]) => format!("‘{name}’은(는) 휴지통에 그대로 있어요: {why}"),
-                    (_, [(_, why), ..]) => format!("{}개는 휴지통에 그대로 있어요: {why}", left.len()),
-                })
+                Some(undo.result_note(&left))
             }
             (_, Ok(_)) => None,
             (Job::Rename { .. }, Err(Fail::Exists)) => {
@@ -2745,7 +2734,7 @@ impl App {
                 {
                     e.waiting = None;
                 }
-                Some("같은 이름이 이미 있어요".to_string())
+                Some(Fail::Exists.reason())
             }
             (job, Err(fail)) => {
                 if waiting {
@@ -2762,9 +2751,7 @@ impl App {
                 };
                 let why = match (job, fail) {
                     (Job::Undo(Undo::Rename { .. }), Fail::Exists) => "원래 이름을 다른 항목이 쓰고 있어요".to_string(),
-                    (_, Fail::Exists) => "같은 이름이 이미 있어요".to_string(),
-                    (_, Fail::Changed) => "그 사이 항목이 바뀌었어요".to_string(),
-                    (_, Fail::Other(msg)) => msg,
+                    (_, fail) => fail.reason(),
                 };
                 Some(format!("{what}: {why}"))
             }
@@ -2789,9 +2776,8 @@ impl App {
             Ok(_) => return,
             Err(fail) => {
                 let why = match fail {
-                    Fail::Other(msg) => msg,
-                    Fail::Exists => "같은 이름이 이미 있어요".to_string(),
                     Fail::Changed => "그 사이 압축 파일이 바뀌었어요".to_string(),
+                    fail => fail.reason(),
                 };
                 self.flash = Some((p, format!("꺼내지 못했어요: {why}")));
                 return;

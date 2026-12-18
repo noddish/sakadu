@@ -8,14 +8,15 @@ use sakadu::ui::commands::{CmdArt, CmdHit, CmdItem, CmdOpen, CmdScene, CmdSource
 
 pub(super) const CMD_FADE_MS: f32 = 160.0;
 
-/// 줄 아이콘: 미리 구해 둔 시스템 아이콘 목록 번호 (없으면 -1)
-struct WinCmdArt<'a> {
-    icons: &'a [i32],
-}
-
-impl CmdArt<Gfx> for WinCmdArt<'_> {
-    fn icon(&mut self, g: &mut Gfx, i: usize, _item: &CmdItem, r: R) {
-        if let Some(&icon) = self.icons.get(i).filter(|icon| **icon >= 0) {
+/// 공통 코드가 그리기로 한 줄만 시스템 아이콘을 조회한다
+impl CmdArt<Gfx> for FileTypes {
+    fn icon(&mut self, g: &mut Gfx, _: usize, item: &CmdItem, r: R) {
+        let icon = match item {
+            CmdItem::Fav { path, is_dir, .. } | CmdItem::Pin { path, is_dir, .. } => self.for_path(path, *is_dir).1,
+            CmdItem::Tab { .. } | CmdItem::Recent(_) | CmdItem::GoPath(_) => self.folder().1,
+            _ => return,
+        };
+        if icon >= 0 {
             g.icon(icon, r);
         }
     }
@@ -215,27 +216,14 @@ impl App {
         let t = self.theme;
         let (w, h) = (self.w, self.h);
         let multi = self.layout.count() > 1;
-        let folder_icon = self.type_icon("", true);
-        // 줄마다 아이콘 (즐겨찾기 파일은 형식 아이콘)
-        let items = self.cmd.as_ref().map(|c| c.items.clone()).unwrap_or_default();
-        let icons: Vec<i32> = items
-            .iter()
-            .map(|it| match it {
-                CmdItem::Fav { path, is_dir: false, .. } | CmdItem::Pin { path, is_dir: false, .. } => {
-                    self.type_icon(&util::ext_lower(path), false)
-                }
-                CmdItem::Tab { .. } | CmdItem::Fav { .. } | CmdItem::Pin { .. } | CmdItem::Recent(_) | CmdItem::GoPath(_) => folder_icon,
-                _ => -1,
-            })
-            .collect();
         let fade = anim_progress(self.cmd_at, CMD_FADE_MS);
-        let App { gfx: g, cmd, .. } = self;
+        let App { gfx: g, cmd, types, .. } = self;
         let Some(c) = cmd.as_ref() else { return };
 
         // 뒤를 옅게 가린다
         paint_cmd_scrim(g, &t, w, h);
         let pushed = fade.is_some_and(|f| g.push_fade(f, 0.0, -(1.0 - f) * 6.0));
-        paint_cmd_panel(g, &mut WinCmdArt { icons: &icons }, &t, &CmdScene { menu: c, rect: r, multi });
+        paint_cmd_panel(g, types, &t, &CmdScene { menu: c, rect: r, multi });
         if pushed {
             g.pop_fade();
         }

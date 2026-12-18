@@ -184,11 +184,7 @@ impl App {
         let t = self.theme;
         let g = &self.gfx;
         let r = d.card;
-        if !t.high_contrast {
-            soft_shadow(g, r, r.h() / 2.0, SHADOW_M.0, SHADOW_M.1, t.dark);
-        }
-        g.fill_round(r, r.h() / 2.0, t.pane);
-        g.stroke_round(r.inset(0.5, 0.5), r.h() / 2.0, if t.high_contrast { t.focus } else { t.border }, 1.0);
+        floating_card(g, &t, r, r.h() / 2.0, SHADOW_M, Some(if t.high_contrast { t.focus } else { t.border }));
         g.text(&tab.loc.title(), R::new(r.l + SP_M, r.t, r.r - SP_M, r.b), Font::Normal, t.text);
     }
 

@@ -3,12 +3,10 @@
 //! (폴더를 보고 있는 창은 파일 시스템의 변경 알림으로 스스로 안다).
 //! 폴더는 폴더 자신만 바꾼다 (안의 항목은 그대로: 폴더가 숨으면 안의 것도 보이지 않는다)
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE};
+use sakadu::win::{FileId, entry_info, id_of, open_entry};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::Storage::FileSystem::*;
-use windows::core::{Error, HSTRING, Result};
-
-/// 파일 번호 (볼륨 번호, 파일 번호): 되돌릴 때 같은 항목인지 본다
-pub type FileId = (u32, u64);
+use windows::core::{Error, Result};
 
 const HIDDEN: u32 = FILE_ATTRIBUTE_HIDDEN.0;
 const NORMAL: u32 = FILE_ATTRIBUTE_NORMAL.0;
@@ -42,13 +40,21 @@ enum Step {
     Other,
 }
 
-/// items의 숨김을 hide로 바꾼다. 항목마다 (경로, 기록한 파일 번호): 번호가 있으면(되돌리기) 그 번호의 항목이고
-/// 아직 반대쪽일 때만 바꾼다. 하나 끝날 때마다 step(끝낸 수)
-pub fn apply(items: &[(String, Option<FileId>)], hide: bool, step: &mut dyn FnMut(usize)) -> Outcome {
+/// 항목마다 숨김을 바꾸고 step(끝낸 수)을 부른다. 결과로 돌려줄 경로만 복사한다
+pub fn apply(paths: &[String], hide: bool, step: &mut dyn FnMut(usize)) -> Outcome {
+    apply_each(paths.iter().map(|p| (p, None)), hide, step)
+}
+
+/// 기록한 파일 번호의 항목이 아직 바꾼 그대로일 때만 숨김을 되돌린다
+pub fn undo(items: &[(String, FileId)], hide: bool, step: &mut dyn FnMut(usize)) -> Outcome {
+    apply_each(items.iter().map(|(p, id)| (p, Some(*id))), !hide, step)
+}
+
+fn apply_each<'a>(items: impl Iterator<Item = (&'a String, Option<FileId>)>, hide: bool, step: &mut dyn FnMut(usize)) -> Outcome {
     let mut out = Outcome::default();
-    for (k, (path, expect)) in items.iter().enumerate() {
+    for (k, (path, expect)) in items.enumerate() {
         let undoing = expect.is_some();
-        match set_one(path, hide, *expect) {
+        match set_one(path, hide, expect) {
             Ok(Step::Changed(id)) => out.changed.push((path.clone(), id)),
             // 되돌리는데 이미 원래대로면 그사이 누가 바꾼 것이다: 그대로 두고 알린다
             Ok(Step::Already) if undoing => out.changed_since.push(path.clone()),
@@ -81,26 +87,9 @@ fn is_gone(e: &Error) -> bool {
 
 /// 한 항목: 속성만 읽고 쓸 수 있게 연다 (다른 프로그램이 쓰고 있어도 열린다). 연결(정션 등)은 따라가지 않고 연결 자신을 바꾼다
 fn set_one(path: &str, hide: bool, expect: Option<FileId>) -> Result<Step> {
-    unsafe {
-        let h = CreateFileW(
-            &HSTRING::from(path),
-            FILE_READ_ATTRIBUTES.0 | FILE_WRITE_ATTRIBUTES.0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        )?;
-        let r = set_open(h, hide, expect);
-        let _ = CloseHandle(h);
-        r
-    }
-}
-
-fn set_open(h: HANDLE, hide: bool, expect: Option<FileId>) -> Result<Step> {
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(h, &mut info)? };
-    let id = (info.dwVolumeSerialNumber, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64);
+    let h = open_entry(path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)?;
+    let info = entry_info(&h)?;
+    let id = id_of(&info);
     if expect.is_some_and(|e| e != id) {
         return Ok(Step::Other);
     }
@@ -109,14 +98,14 @@ fn set_open(h: HANDLE, hide: bool, expect: Option<FileId>) -> Result<Step> {
     }
     // 시각은 0이면 바꾸지 않는다: 수정한 날짜가 그대로 남는다
     let basic = FILE_BASIC_INFO { FileAttributes: with_hidden(info.dwFileAttributes, hide), ..Default::default() };
-    unsafe { SetFileInformationByHandle(h, FileBasicInfo, &basic as *const FILE_BASIC_INFO as *const _, size_of::<FILE_BASIC_INFO>() as u32)? };
+    unsafe { SetFileInformationByHandle(h.0, FileBasicInfo, &basic as *const FILE_BASIC_INFO as *const _, size_of::<FILE_BASIC_INFO>() as u32)? };
     Ok(Step::Changed(id))
 }
 
 /// 경로의 항목이 숨김인가 (없으면 None)
 #[cfg(test)]
 fn is_hidden(path: &str) -> Option<bool> {
-    let a = unsafe { GetFileAttributesW(&HSTRING::from(path)) };
+    let a = unsafe { GetFileAttributesW(&windows::core::HSTRING::from(path)) };
     (a != INVALID_FILE_ATTRIBUTES).then_some(a & HIDDEN != 0)
 }
 
@@ -124,16 +113,7 @@ fn is_hidden(path: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("sakadu-hide-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn fresh(paths: &[String]) -> Vec<(String, Option<FileId>)> {
-        paths.iter().map(|p| (p.clone(), None)).collect()
-    }
+    use crate::testutil::fresh_dir;
 
     /// NORMAL은 홀로만 쓴다. 다른 속성은 그대로 남는다
     #[test]
@@ -154,7 +134,7 @@ mod tests {
     /// 일부만 숨긴 것을 숨기면 아직 안 숨긴 것만 바꾸고, 바꾼 것만 되돌리기 기록이 된다
     #[test]
     fn hides_and_unhides_files_folders_and_read_only_files() {
-        let dir = temp("basic");
+        let dir = fresh_dir("hide-basic");
         let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
         std::fs::write(dir.join("a.txt"), b"a").unwrap();
         std::fs::write(dir.join("b.txt"), b"b").unwrap();
@@ -167,11 +147,11 @@ mod tests {
         let modified = std::fs::metadata(dir.join("a.txt")).unwrap().modified().unwrap();
 
         // b.txt는 먼저 숨겨 둔다 (섞인 선택)
-        let o = apply(&fresh(&[p("b.txt")]), true, &mut |_| {});
+        let o = apply(&[p("b.txt")], true, &mut |_| {});
         assert_eq!(o.changed.len(), 1);
         let all = [p("a.txt"), p("b.txt"), p("폴더"), p("ro.txt")];
         let mut steps = Vec::new();
-        let o = apply(&fresh(&all), true, &mut |n| steps.push(n));
+        let o = apply(&all, true, &mut |n| steps.push(n));
         assert_eq!(steps, [1, 2, 3, 4]);
         assert_eq!(o.already, 1, "b.txt was hidden already");
         assert!(o.failed.is_empty() && o.changed_since.is_empty(), "{o:?}");
@@ -184,7 +164,7 @@ mod tests {
         assert!(std::fs::metadata(dir.join("폴더")).unwrap().is_dir());
         assert_eq!(std::fs::metadata(dir.join("a.txt")).unwrap().modified().unwrap(), modified);
 
-        let o = apply(&fresh(&all), false, &mut |_| {});
+        let o = apply(&all, false, &mut |_| {});
         assert_eq!(o.changed.len(), 4);
         assert!(all.iter().all(|x| is_hidden(x) == Some(false)));
         assert!(std::fs::metadata(dir.join("ro.txt")).unwrap().permissions().readonly());
@@ -200,25 +180,26 @@ mod tests {
     /// 없어졌거나, 같은 이름의 다른 파일로 바뀌었거나, 그사이 숨김을 다시 바꾼 항목은 건드리지 않는다
     #[test]
     fn undo_touches_only_items_left_as_they_were() {
-        let dir = temp("undo");
+        let dir = fresh_dir("hide-undo");
         let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
         for n in ["keep.txt", "gone.txt", "swapped.txt", "shown.txt"] {
             std::fs::write(dir.join(n), n).unwrap();
         }
         let names = [p("keep.txt"), p("gone.txt"), p("swapped.txt"), p("shown.txt")];
-        let done = apply(&fresh(&names), true, &mut |_| {}).changed;
+        let done = apply(&names, true, &mut |_| {}).changed;
         assert_eq!(done.len(), 4);
 
         std::fs::remove_file(dir.join("gone.txt")).unwrap();
         // 같은 이름의 다른 파일 (숨김으로 만들어 숨김 쪽은 같게)
         std::fs::remove_file(dir.join("swapped.txt")).unwrap();
         std::fs::write(dir.join("swapped.txt"), b"other").unwrap();
-        apply(&fresh(&[p("swapped.txt")]), true, &mut |_| {});
+        apply(&[p("swapped.txt")], true, &mut |_| {});
         // 누가 그사이 숨김을 풀었다
-        apply(&fresh(&[p("shown.txt")]), false, &mut |_| {});
+        apply(&[p("shown.txt")], false, &mut |_| {});
 
-        let back: Vec<(String, Option<FileId>)> = done.iter().map(|(p, id)| (p.clone(), Some(*id))).collect();
-        let o = apply(&back, false, &mut |_| {});
+        let mut steps = Vec::new();
+        let o = undo(&done, true, &mut |n| steps.push(n));
+        assert_eq!(steps, [1, 2, 3, 4]);
         let changed: Vec<&str> = o.changed.iter().map(|(p, _)| p.as_str()).collect();
         assert_eq!(changed, [p("keep.txt")]);
         assert_eq!(o.changed_since, [p("gone.txt"), p("swapped.txt"), p("shown.txt")]);
@@ -245,8 +226,8 @@ mod tests {
     /// 없는 항목은 숨기기에서는 바꾸지 못한 것으로 센다 (그사이 지워진 파일)
     #[test]
     fn a_missing_item_fails_when_hiding() {
-        let dir = temp("missing");
-        let o = apply(&fresh(&[dir.join("없음.txt").to_string_lossy().into_owned()]), true, &mut |_| {});
+        let dir = fresh_dir("hide-missing");
+        let o = apply(&[dir.join("없음.txt").to_string_lossy().into_owned()], true, &mut |_| {});
         assert!(o.changed.is_empty() && o.changed_since.is_empty());
         assert_eq!(o.failed.len(), 1);
         assert!(is_gone(&o.failed[0].1));

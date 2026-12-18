@@ -3,7 +3,8 @@
 //! 디스크 전체에서 찾기는 검색 패널이 맡고, 여기서는 마지막 줄로만 이어 준다
 
 use super::glyph::*;
-use super::{Canvas, MARGIN, RADIUS, WORKBAR_H, divider, soft_shadow};
+use super::start::recent_label;
+use super::{Canvas, MARGIN, RADIUS, WORKBAR_H, divider, floating_card};
 use crate::draw::{Color, Font, R};
 use crate::favorites::{Favorite, Favorites};
 use crate::keys::{ACTIONS, Action};
@@ -79,6 +80,10 @@ pub fn chosung(s: &str) -> String {
         .collect()
 }
 
+fn initials_only(q: &str) -> bool {
+    q.chars().all(|c| ('ㄱ'..='ㅎ').contains(&c) || c == ' ')
+}
+
 /// 이름이 검색어에 맞는 정도 (0: 앞부분, 1: 가운데, 2: 초성). 맞지 않으면 None. 검색어는 소문자.
 /// 자모로 나뉜 한글 이름(맥이 만든 NFD)은 합친 꼴로 맞춘다 (나뉜 것이 없으면 그대로)
 pub fn score(name: &str, q: &str) -> Option<u8> {
@@ -91,7 +96,7 @@ pub fn score(name: &str, q: &str) -> Option<u8> {
         Some(0)
     } else if n.contains(q) {
         Some(1)
-    } else if q.chars().all(|c| ('ㄱ'..='ㅎ').contains(&c) || c == ' ') && chosung(&name).contains(q) {
+    } else if initials_only(q) && chosung(&name).contains(q) {
         Some(2)
     } else {
         None
@@ -107,17 +112,14 @@ pub fn score_typed(name: &str, typed: &str) -> Option<u8> {
 /// 이름에서 친 글자에 맞은 곳 (글자 번호로: 시작, 개수). score_typed와 같은 차례로 본다: 앞부분·가운데는 그 글자들,
 /// 초성으로 맞았으면 초성이 맞은 글자들. 맞지 않거나 친 글자가 비면 None. 이름은 합친 꼴(NFC)로 넘긴다: 번호가 그 글자들의 것이다
 pub fn match_span(name: &str, typed: &str) -> Option<(usize, usize)> {
-    let q: Vec<char> = crate::hangul::fold(typed.trim()).chars().collect();
+    let q = crate::hangul::fold(typed.trim());
     if q.is_empty() {
         return None;
     }
-    let find = |hay: &[char]| hay.windows(q.len()).position(|w| w == q.as_slice()).map(|at| (at, q.len()));
+    let find = |s: &str| s.find(&q).map(|at| (s[..at].chars().count(), q.chars().count()));
     // 글자마다 소문자로 (글자 수가 달라지지 않게: 번호를 이름 그대로 쓴다)
-    let lower: Vec<char> = name.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
-    find(&lower).or_else(|| {
-        let all_cho = q.iter().all(|&c| ('ㄱ'..='ㅎ').contains(&c) || c == ' ');
-        all_cho.then(|| find(&chosung(name).chars().collect::<Vec<_>>())).flatten()
-    })
+    let lower: String = name.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+    find(&lower).or_else(|| if initials_only(&q) { find(&chosung(name)) } else { None })
 }
 
 /// 경로처럼 보이는 입력 (이 앱이 도는 OS의 규칙)
@@ -155,7 +157,8 @@ pub fn cmd_items(src: &CmdSource, text: &str) -> Vec<CmdItem> {
     let raw = text.trim();
     let q = crate::hangul::fold(raw);
     let mut out: Vec<(u8, u8, CmdItem)> = Vec::new();
-    if looks_like_path(raw) {
+    let is_path = looks_like_path(raw);
+    if is_path {
         out.push((0, 0, CmdItem::GoPath(raw.to_string())));
     }
     for (p, tabs) in src.panes.iter().enumerate() {
@@ -166,23 +169,27 @@ pub fn cmd_items(src: &CmdSource, text: &str) -> Vec<CmdItem> {
             }
         }
     }
+    // 고정과 즐겨찾기는 별칭을 먼저 보고, 실제 이름이 다를 때만 한 번 더 맞춘다
+    let place_score = |f: &Favorite| score(&f.name, &q).or_else(|| {
+        let name = util::file_name(&f.path);
+        if name == f.name { None } else { score(name, &q) }
+    });
     for (index, f) in src.pins.iter().enumerate() {
-        if let Some(s) = score(&f.name, &q).or_else(|| score(util::file_name(&f.path), &q)) {
+        if let Some(s) = place_score(f) {
             out.push((2, s, CmdItem::Pin { index, name: f.name.clone(), path: f.path.clone(), is_dir: f.is_dir }));
         }
     }
     let sections = std::iter::once(None).chain((0..src.favs.groups.len()).map(Some));
     for group in sections {
         for (index, f) in src.favs.section(group).iter().enumerate() {
-            if let Some(s) = score(&f.name, &q).or_else(|| score(util::file_name(&f.path), &q)) {
+            if let Some(s) = place_score(f) {
                 out.push((2, s, CmdItem::Fav { group, index, name: f.name.clone(), path: f.path.clone(), is_dir: f.is_dir }));
             }
         }
     }
     let recent = src.recent.iter().take(if q.is_empty() { RECENT_SHOWN } else { usize::MAX });
     for path in recent {
-        let name = util::file_name(path);
-        if let Some(s) = score(if name.is_empty() { path } else { name }, &q) {
+        if let Some(s) = score(recent_label(path), &q) {
             out.push((3, s, CmdItem::Recent(path.clone())));
         }
     }
@@ -196,7 +203,7 @@ pub fn cmd_items(src: &CmdSource, text: &str) -> Vec<CmdItem> {
             out.push((5, s, CmdItem::Command(*a)));
         }
     }
-    if !raw.is_empty() && !looks_like_path(raw) {
+    if !raw.is_empty() && !is_path {
         out.push((6, 0, CmdItem::SearchDisk(raw.to_string())));
     }
     out.sort_by_key(|(group, s, _)| (*group, *s));
@@ -301,10 +308,7 @@ pub fn cmd_row_text(item: &CmdItem, multi: bool) -> (String, String, String) {
         CmdItem::Tab { pane, title, path, .. } => (title.clone(), path.clone().unwrap_or_default(), if multi { format!("{}번 칸 탭", pane + 1) } else { "열린 탭".to_string() }),
         CmdItem::Fav { name, path, .. } => (name.clone(), util::parent(path).unwrap_or_default(), "Global".to_string()),
         CmdItem::Pin { name, path, .. } => (name.clone(), util::parent(path).unwrap_or_default(), "이 Workspace에 고정".to_string()),
-        CmdItem::Recent(path) => {
-            let n = util::file_name(path);
-            (if n.is_empty() { path.clone() } else { n.to_string() }, util::parent(path).unwrap_or_default(), "최근 위치".to_string())
-        }
+        CmdItem::Recent(path) => (recent_label(path).to_string(), util::parent(path).unwrap_or_default(), "최근 위치".to_string()),
         CmdItem::Workspace(_, name) => (name.clone(), String::new(), "Workspace".to_string()),
         CmdItem::Command(a) => (crate::keys::name(*a).to_string(), String::new(), String::new()),
         CmdItem::GoPath(p) => (p.clone(), String::new(), "경로로 이동".to_string()),
@@ -336,11 +340,7 @@ pub fn paint_cmd_scrim(g: &impl Canvas, t: &Theme, w: f32, h: f32) {
 pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme, s: &CmdScene) {
     let (r, c) = (s.rect, s.menu);
     let list = cmd_list(r);
-    if !t.high_contrast {
-        soft_shadow(g, r, RADIUS, 16.0, 0.18, t.dark);
-    }
-    g.fill_round(r, RADIUS, t.pane);
-    g.stroke_round(r.inset(0.5, 0.5), RADIUS, t.pane_border, 1.0);
+    floating_card(g, t, r, RADIUS, (16.0, 0.18), Some(t.pane_border));
     // 입력 줄: 돋보기와 (입력 상자는 앱의 것), 아래 가는 선
     g.glyph(G_SEARCH, R::new(r.l + 16.0, r.t, r.l + 32.0, r.t + CMD_INPUT_H), false, t.dim);
     g.fill(R::new(r.l, r.t + CMD_INPUT_H, r.r, r.t + CMD_INPUT_H + 1.0), divider(t));
@@ -400,6 +400,8 @@ mod tests {
         assert_eq!(match_span("화면 나누기", "ㅎㅁ"), Some((0, 2)), "chosung marks the syllables");
         assert_eq!(match_span("화면 나누기", "ㄴㄴㄱ"), Some((3, 3)));
         assert_eq!(match_span("Downloads", "LOAD"), Some((4, 4)));
+        assert_eq!(match_span("📁İ한글", "ㅎㄱ"), Some((2, 2)));
+        assert_eq!(match_span("📁İ한글", "한글"), Some((2, 2)));
         assert_eq!(match_span("Downloads", ""), None);
         assert_eq!(match_span("Downloads", "문서"), None);
         // 풀린 한글로 쳐도 합친 꼴로 맞춘다

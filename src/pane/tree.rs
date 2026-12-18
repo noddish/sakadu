@@ -9,7 +9,7 @@
 //! - 걸러 보기는 하위 항목까지 거른다. 맞는 하위 항목이 있으면 그 위의 폴더들은 맞지 않아도 남는다.
 //! - 펼친 것은 다른 보기로 바꿔도 남는다 (Tab::tree가 꺼 있으면 하위 항목을 보이지 않을 뿐).
 
-use super::{Location, Tab, filter_matches, order};
+use super::{Location, Tab, order};
 use crate::group::Grouping;
 use crate::listing::Entry;
 use crate::util;
@@ -34,11 +34,6 @@ pub fn key(path: &str) -> String {
 }
 
 impl Tab {
-    /// 항목의 전체 경로 (하위 항목은 target, 보는 폴더의 항목은 폴더 + 이름)
-    fn tree_path(&self, e: &Entry) -> Option<String> {
-        self.path_of(e)
-    }
-
     /// 트리를 쓸 수 있는 곳인지: 디스크의 폴더 (내 PC·시작 화면은 아니다)
     pub fn tree_on(&self) -> bool {
         self.tree && matches!(self.loc, Location::Dir(_))
@@ -52,7 +47,7 @@ impl Tab {
     /// 펼친 폴더들의 전체 경로 (하위 목록을 다시 읽을 때 쓴다). 위 단계부터
     pub fn expanded_dirs(&self) -> Vec<String> {
         let mut v: Vec<String> = self.expanded.values().cloned().collect();
-        v.sort_by_key(|p| (p.matches(['\\', '/']).count(), key(p)));
+        v.sort_by_cached_key(|p| (p.matches(['\\', '/']).count(), key(p)));
         v
     }
 
@@ -87,7 +82,7 @@ impl Tab {
         }
         self.relayout();
         // 커서가 접힌 하위 항목에 있었으면 접은 폴더로 (탐색기 트리와 같다)
-        let at = keep_cursor.and_then(|c| self.view_of_path(&c)).or_else(|| self.view_of_path(path));
+        let at = keep_cursor.and_then(|c| self.view_index_of(&c)).or_else(|| self.view_index_of(path));
         if let Some(vi) = at {
             self.cursor = vi;
             self.anchor = vi;
@@ -97,7 +92,7 @@ impl Tab {
 
     /// 폴더의 바로 아래 항목들이 놓일 단계. 다른 곳에서 가져온 Link 구역은 펼치지 않는다.
     fn child_depth(&self, k: &str) -> Option<u8> {
-        self.entries.iter().find(|e| e.zone == 0 && e.is_dir() && self.tree_path(e).is_some_and(|p| key(&p) == k)).map(|e| e.depth.saturating_add(1))
+        self.entries.iter().find(|e| e.zone == 0 && e.is_dir() && self.path_key(e).as_deref() == Some(k)).map(|e| e.depth.saturating_add(1))
     }
 
     fn append_children(&mut self, dir: &str, depth: u8, kids: impl Iterator<Item = Entry>, picked: &HashSet<String>) {
@@ -140,18 +135,18 @@ impl Tab {
             return false;
         };
         let cursor = self.cursor_path();
-        let anchor = self.view.get(self.anchor).and_then(|&i| self.tree_path(&self.entries[i as usize]));
+        let anchor = self.entry_at(self.anchor).and_then(|e| self.path_of(e));
         let is_kid = |e: &Entry| e.depth > 0 && e.target.as_deref().and_then(util::parent).is_some_and(|p| key(&p) == k);
-        let picked: HashSet<String> = self.entries.iter().filter(|e| is_kid(e) && e.selected).filter_map(|e| e.target.as_deref().map(key)).collect();
+        let picked: HashSet<String> = self.entries.iter().filter(|e| e.selected && is_kid(e)).filter_map(|e| e.target.as_deref().map(key)).collect();
         self.entries.retain(|e| !is_kid(e));
         self.append_children(dir, depth, kids.into_iter(), &picked);
         self.prune();
         self.relayout();
-        if let Some(vi) = cursor.and_then(|c| self.view_of_path(&c)) {
+        if let Some(vi) = cursor.and_then(|c| self.view_index_of(&c)) {
             self.cursor = vi;
         }
-        self.anchor = anchor.and_then(|a| self.view_of_path(&a)).unwrap_or(self.cursor);
-        if let Some(vi) = self.select_later.as_deref().and_then(|p| self.view_of_path(p)) {
+        self.anchor = anchor.and_then(|a| self.view_index_of(&a)).unwrap_or(self.cursor);
+        if let Some(vi) = self.select_later.as_deref().and_then(|p| self.view_index_of(p)) {
             self.select_later = None;
             self.select_only(vi);
         }
@@ -160,18 +155,28 @@ impl Tab {
 
     /// 그 경로의 줄 (보이는 순서). 트리 보기의 하위 항목도 찾는다
     pub fn row_of_path(&self, path: &str) -> Option<usize> {
-        self.view_of_path(path)
+        self.view_index_of(path)
     }
 
     /// 읽어야 할 펼친 폴더 (위 단계부터): 목록에 보이는 폴더 가운데 아직 읽지 않은 것. all이면 읽은 것도 (다시 읽기)
     pub fn tree_to_read(&self, all: bool) -> Vec<String> {
-        let present: HashSet<String> = self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.tree_path(e)).map(|p| key(&p)).collect();
-        self.expanded_dirs().into_iter().filter(|d| present.contains(&key(d)) && (all || !self.tree_loaded.contains(&key(d)))).collect()
+        let present = self.present_dirs();
+        self.expanded_dirs().into_iter().filter(|d| {
+            let k = key(d);
+            present.contains(&k) && (all || !self.tree_loaded.contains(&k))
+        }).collect()
+    }
+
+    fn present_dirs(&self) -> HashSet<String> {
+        if self.expanded.is_empty() {
+            return HashSet::new();
+        }
+        self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.path_key(e)).collect()
     }
 
     /// 고른 것(없으면 커서 항목)에 펼친 하위 항목이 있는지: 하위 항목은 맨 위에 고정하지 않는다
     pub fn picks_children(&self) -> bool {
-        let mut picked = self.view.iter().map(|&i| &self.entries[i as usize]).filter(|e| e.selected).peekable();
+        let mut picked = self.selected_iter().peekable();
         if picked.peek().is_none() {
             return self.cursor_entry().is_some_and(|e| e.depth > 0);
         }
@@ -208,12 +213,7 @@ impl Tab {
     }
 
     fn cursor_path(&self) -> Option<String> {
-        self.cursor_entry().and_then(|e| self.tree_path(e))
-    }
-
-    fn view_of_path(&self, path: &str) -> Option<usize> {
-        let k = key(path);
-        self.view.iter().position(|&i| self.tree_path(&self.entries[i as usize]).is_some_and(|p| key(&p) == k))
+        self.cursor_entry().and_then(|e| self.path_of(e))
     }
 
     /// 같은 설정으로 다시 늘어놓는다
@@ -225,20 +225,23 @@ impl Tab {
     /// 목록에 없는 폴더의 펼침과, 부모가 목록에 없거나 접힌 하위 항목을 버린다 (지워진 폴더, 다시 읽은 목록)
     pub(super) fn prune(&mut self) {
         loop {
-            let present: HashSet<String> = self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.tree_path(e)).map(|p| key(&p)).collect();
+            let present = self.present_dirs();
             let before = (self.expanded.len(), self.entries.len());
             // 부모의 하위 목록을 아직 읽지 않은 펼친 폴더는 그대로 둔다 (되살린 깊은 펼침은 위에서부터 차례로 읽는다)
             let here = self.loc.dir().map(key);
-            let (loaded, open) = (&self.tree_loaded, self.expanded.clone());
+            let (loaded, open) = (&self.tree_loaded, &self.expanded);
             let read = |k: &str| match util::parent(k) {
                 Some(p) if Some(&p) == here.as_ref() => true,
                 Some(p) => !open.contains_key(&p) || loaded.contains(&p),
                 None => true,
             };
-            self.expanded.retain(|k, _| present.contains(k) || !read(k));
+            // 부모도 이번에 사라지는지와 무관하게, 걸러 내기 전의 펼침 상태로 판정한다
+            let gone: Vec<_> = open.keys().filter(|k| !present.contains(*k) && read(k)).cloned().collect();
+            for k in gone {
+                self.expanded.remove(&k);
+            }
             let expanded = &self.expanded;
             self.tree_loaded.retain(|k| expanded.contains_key(k));
-            let expanded = &self.expanded;
             self.entries.retain(|e| e.depth == 0 || e.target.as_deref().and_then(util::parent).is_some_and(|p| expanded.contains_key(&key(&p))));
             if (self.expanded.len(), self.entries.len()) == before {
                 break;
@@ -307,8 +310,7 @@ impl Plan {
         cands.sort_by_key(|(i, _)| std::cmp::Reverse(entries[*i as usize].depth));
         for (i, p) in cands {
             let e = &entries[i as usize];
-            let own = e.target.as_deref().map(key);
-            let kept = filter_matches(&e.name_string(), needle) || own.is_some_and(|k| holds_match.contains(&k));
+            let kept = e.matches_filter(needle) || e.target.as_deref().is_some_and(|path| holds_match.contains(&key(path)));
             if kept {
                 holds_match.insert(p.clone());
                 kids.entry(p).or_default().push(i);
@@ -322,7 +324,7 @@ impl Plan {
     }
 
     /// 맨 위 단계(top, 이미 늘어놓은 것) 사이사이에 펼친 폴더의 하위 항목을 넣는다. (보이는 줄, 줄마다 TreeRow)
-    pub(super) fn flatten(&self, tab: &Tab, top: &[u32], arrange: super::Arrange) -> (Vec<u32>, Vec<TreeRow>) {
+    pub(super) fn flatten(mut self, tab: &Tab, top: &[u32], arrange: super::Arrange) -> (Vec<u32>, Vec<TreeRow>) {
         let mut view = Vec::with_capacity(top.len());
         let mut rows = Vec::with_capacity(top.len());
         let none = Grouping::none();
@@ -331,12 +333,11 @@ impl Plan {
         while let Some((i, depth, last, rails)) = stack.pop() {
             let e = &tab.entries[i as usize];
             // 공유 구역(#145)의 폴더는 펼치지 않는다 (구역은 한 단계만)
-            let path = if e.is_dir() && e.zone == 0 { tab.path_of(e).map(|p| key(&p)) } else { None };
+            let path = if e.is_dir() && e.zone == 0 { tab.path_key(e) } else { None };
             let open = path.as_ref().is_some_and(|k| tab.expanded.contains_key(k));
             view.push(i);
             rows.push(TreeRow { depth, last, rails, open });
-            let Some(kids) = path.filter(|_| open).and_then(|k| self.kids.get(&k)) else { continue };
-            let mut kids = kids.clone();
+            let Some(kids) = path.filter(|_| open).and_then(|k| self.kids.get_mut(&k)) else { continue };
             kids.sort_by(|&a, &b| order(&tab.entries[a as usize], &tab.entries[b as usize], arrange, &none));
             // 이 줄 아래의 줄들: 이 줄 뒤에 형제가 더 있으면 이 줄의 열에 세로 선이 이어진다
             let child_rails = if depth == 0 || last || depth > 32 { rails } else { rails | 1 << (depth - 1) };

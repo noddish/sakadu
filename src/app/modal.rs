@@ -304,14 +304,14 @@ pub(super) struct MenuState {
 fn menu_state(pane: usize, paths: &[String]) -> MenuState {
     with_app(|a| {
         let targets = a.space_targets(pane, paths);
-        let here = a.panes.get(pane).and_then(|p| p.tab().loc.dir().map(String::from));
+        let here = a.panes.get(pane).and_then(|p| p.tab().loc.dir());
         MenuState {
             sort: a.panes.get(pane).map(|p| p.sort),
             top: a.top_state(pane, paths),
             hidden: a.hide_state(pane, paths),
             spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
             shared: paths.iter().any(|p| a.in_shared_folder(p)),
-            link_folder: zones::link_folder_of(paths, here.as_deref(), |d| a.spaces.of_folder(d).is_some()),
+            link_folder: zones::link_folder_of(paths, here, |d| a.spaces.of_folder(d).is_some()),
         }
     })
     .unwrap_or_default()
@@ -387,25 +387,32 @@ fn menu_in_archive(dir: Option<&str>, paths: &[String]) -> bool {
 /// 메뉴가 뜨지 않고 계속 기다리는 것처럼 보였다. 다른 프로그램의 줄(압축 등)은 '탐색기 메뉴 불러오기'를 고를 때 만든다
 const MANY_ITEMS: usize = 100;
 
+const LINK_LABEL: &str = "Link(&L)";
+
+/// 탐색기 메뉴와 많이 골랐을 때의 메뉴가 같은 명령 번호·글·고르는 글자를 쓴다
+impl MenuState {
+    fn link_line(&self) -> Option<(u32, &'static str)> {
+        self.link_folder.is_some().then_some((ID_SHOW_IN_LINK, "Link 폴더에서 보기(&V)"))
+    }
+
+    fn toggle_lines(&self) -> impl Iterator<Item = (u32, &'static str)> {
+        [
+            self.top.map(|on| if on { (ID_TOP_OFF, "맨 위 고정 풀기(&U)") } else { (ID_TOP_ON, "맨 위에 고정(&U)") }),
+            self.hidden.map(|on| if on { (ID_HIDE_OFF, "숨김 풀기(&I)") } else { (ID_HIDE_ON, "숨기기(&I)") }),
+        ].into_iter().flatten()
+    }
+}
+
 /// 많이 골랐을 때의 가벼운 메뉴 줄 (#190): 사카두가 넣는 줄(Link 폴더에서 보기·맨 위 고정·숨기기·Link) | 잘라내기·복사 | 삭제 | 속성 |
 /// 탐색기 메뉴 불러오기. 사카두 줄의 글은 build_menu가 넣는 것과 같다. 압축 파일 안은 읽기만 하므로 잘라내기·삭제를 뺀다
 /// (build_menu가 탐색기 메뉴에서 빼는 줄과 같다)
 fn many_lines(state: &MenuState, in_archive: bool) -> Vec<crate::popup::Entry> {
     use crate::popup::Entry;
     let mut out = Vec::new();
-    if state.link_folder.is_some() {
-        out.push(Entry::item(ID_SHOW_IN_LINK, "Link 폴더에서 보기(&V)"));
+    if let Some((id, label)) = state.link_line() {
+        out.push(Entry::item(id, label));
     }
-    match state.top {
-        Some(true) => out.push(Entry::item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
-        Some(false) => out.push(Entry::item(ID_TOP_ON, "맨 위에 고정(&U)")),
-        None => {}
-    }
-    match state.hidden {
-        Some(true) => out.push(Entry::item(ID_HIDE_OFF, "숨김 풀기(&I)")),
-        Some(false) => out.push(Entry::item(ID_HIDE_ON, "숨기기(&I)")),
-        None => {}
-    }
+    out.extend(state.toggle_lines().map(|(id, label)| Entry::item(id, label)));
     if !state.spaces.is_empty() {
         let lines = state
             .spaces
@@ -422,7 +429,7 @@ fn many_lines(state: &MenuState, in_archive: bool) -> Vec<crate::popup::Entry> {
                 SpaceLine::Sep => Entry::Sep,
             })
             .collect();
-        out.push(Entry::sub("Link(&L)", lines));
+        out.push(Entry::sub(LINK_LABEL, lines));
     }
     if !out.is_empty() {
         out.push(Entry::Sep);
@@ -474,43 +481,30 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     let object = t.elapsed();
     let in_archive = menu_in_archive(dir, paths);
     let single_dir = paths.len() == 1 && if in_archive { crate::archive::is_folder(&paths[0]) == Some(true) } else { shell::is_dir(&paths[0]) };
-    // 이 공간에 고정: 폴더 하나, 빈 곳이면 지금 폴더 (#181, 책갈피 단추 대신). 압축 파일 안은 고정하지 않는다
-    let mut custom: Vec<Custom> = if single_dir {
-        let mut v = vec![Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)")];
-        if !in_archive {
-            v.push(Custom::Item(ID_PIN_HERE, "이 공간에 고정(&P)"));
+    let mut custom = Vec::new();
+    if let Some((id, label)) = state.link_line() {
+        custom.push(Custom::Item(id, label));
+    }
+    // 폴더 하나, 빈 곳이면 지금 폴더 (#181). 압축 파일 안은 고정하지 않는다
+    if paths.len() == 1 {
+        if single_dir {
+            custom.push(Custom::Item(ID_OPEN_TAB, "새 탭에서 열기(&B)"));
+            if !in_archive {
+                custom.push(Custom::Item(ID_PIN_HERE, "이 공간에 고정(&P)"));
+            }
         }
-        v.push(Custom::Item(ID_ADD_FAV, "Global에 추가(&F)"));
-        v
-    } else if paths.len() == 1 {
-        vec![Custom::Item(ID_ADD_FAV, "Global에 추가(&F)")]
+        custom.push(Custom::Item(ID_ADD_FAV, "Global에 추가(&F)"));
     } else if paths.is_empty() {
-        let mut v = Vec::new();
         if !in_archive {
-            v.push(Custom::Item(ID_PIN_HERE, "이 폴더를 이 공간에 고정(&P)"));
+            custom.push(Custom::Item(ID_PIN_HERE, "이 폴더를 이 공간에 고정(&P)"));
         }
-        v.push(Custom::Item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)"));
-        v
-    } else {
-        Vec::new()
-    };
-    if state.link_folder.is_some() {
-        custom.insert(0, Custom::Item(ID_SHOW_IN_LINK, "Link 폴더에서 보기(&V)"));
+        custom.push(Custom::Item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)"));
+        if let Some(sort) = state.sort {
+            custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
+            custom.push(Custom::Sub(ID_GROUP_MENU, "분류 방법(&G)", group_lines(sort)));
+        }
     }
-    if let Some(sort) = state.sort.filter(|_| paths.is_empty()) {
-        custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
-        custom.push(Custom::Sub(ID_GROUP_MENU, "분류 방법(&G)", group_lines(sort)));
-    }
-    match state.top {
-        Some(true) => custom.push(Custom::Item(ID_TOP_OFF, "맨 위 고정 풀기(&U)")),
-        Some(false) => custom.push(Custom::Item(ID_TOP_ON, "맨 위에 고정(&U)")),
-        None => {}
-    }
-    match state.hidden {
-        Some(true) => custom.push(Custom::Item(ID_HIDE_OFF, "숨김 풀기(&I)")),
-        Some(false) => custom.push(Custom::Item(ID_HIDE_ON, "숨기기(&I)")),
-        None => {}
-    }
+    custom.extend(state.toggle_lines().map(|(id, label)| Custom::Item(id, label)));
     if !state.spaces.is_empty() {
         let lines = state
             .spaces
@@ -521,7 +515,7 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
                 SpaceLine::Sep => shell::CustomLine::Sep,
             })
             .collect();
-        custom.push(Custom::Sub(ID_SPACE_MENU, "Link(&L)", lines));
+        custom.push(Custom::Sub(ID_SPACE_MENU, LINK_LABEL, lines));
     }
     let query = std::time::Instant::now();
     let mut menu = shell::ShellMenu::new(cm, extended, &custom).ok()?;

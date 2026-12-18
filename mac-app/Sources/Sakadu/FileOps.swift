@@ -632,23 +632,25 @@ extension PaneViewController {
         return dir
     }
 
-    func trashSelection() {
+    /// 이름 편집을 마치기 전에 보고 있는 폴더와 실제 작업할 폴더, 고른 항목과 파일 번호를 기억한다
+    private func changeTargets() -> (root: String, dir: String, items: [(name: String, id: UInt64)])? {
         let items = selectedItems
-        guard !items.isEmpty else { NSSound.beep(); return }
-        guard !refuseChange(), let dir = selectedDirectory(items) else { return }
+        guard !items.isEmpty else { NSSound.beep(); return nil }
+        guard !refuseChange(), let dir = selectedDirectory(items) else { return nil }
         let root = tab.path
         endRename()
-        FileDesk.shared.trash(in: dir, items: items.map { ($0.name, $0.fileID) }) { [weak self] o in self?.apply(o, in: root) }
+        return (root, dir, items.map { ($0.name, $0.fileID) })
+    }
+
+    func trashSelection() {
+        guard let (root, dir, items) = changeTargets() else { return }
+        FileDesk.shared.trash(in: dir, items: items) { [weak self] o in self?.apply(o, in: root) }
     }
 
     /// 고른 것을 같은 폴더에 복제한다 (⌘D). 만든 것을 고른다
     func duplicateSelection() {
-        let items = selectedItems
-        guard !items.isEmpty else { NSSound.beep(); return }
-        guard !refuseChange(), let dir = selectedDirectory(items) else { return }
-        let root = tab.path
-        endRename()
-        watch("복제하는 중") { FileDesk.shared.duplicate(in: dir, items: items.map { ($0.name, $0.fileID) }, done: $0) } then: { [weak self] o in self?.apply(o, in: root, parent: dir) }
+        guard let (root, dir, items) = changeTargets() else { return }
+        watch("복제하는 중") { FileDesk.shared.duplicate(in: dir, items: items, done: $0) } then: { [weak self] o in self?.apply(o, in: root, parent: dir) }
     }
 
     /// 여러 개를 하는 일을 맡기고, 오래 걸리면 진행을 보인다 (doing: "복사하는 중"). 끝나면 진행을 내리고 then

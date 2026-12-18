@@ -294,28 +294,11 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         field.delegate = self
         field.setAccessibilityLabel("폴더나 명령 찾기")
 
-        let col = NSTableColumn(identifier: .init("row"))
-        col.resizingMask = .autoresizingMask
-        table.addTableColumn(col)
-        table.headerView = nil
-        table.style = .plain
-        table.intercellSpacing = .zero
-        table.backgroundColor = .clear
-        table.selectionHighlightStyle = .none
-        table.refusesFirstResponder = true
-        table.focusRingType = .none
-        table.dataSource = self
-        table.delegate = self
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.configureResults(.init("row"), owner: self)
         table.onClick = { [weak self] row, point in self?.clicked(row, point) }
         table.onHover = { [weak self] row in self?.setHot(row) }
         table.setAccessibilityLabel("갈 곳과 명령")
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Tok.spS, right: 0)
+        scroll.showResults(table)
         empty.font = TypeStyle.small.font
         empty.textColor = Pal.dim
         empty.isHidden = true

@@ -127,7 +127,6 @@ impl Volume {
         if c < self.flags.len() && self.used(c) { std::str::from_utf8(self.name_bytes(c)).ok() } else { None }
     }
 
-    /// "C:\폴더\파일" 형태의 전체 경로. 부모 사슬이 끊겼으면 None (삭제 중인 항목 등)
     /// 항목 칸 수 (지운 칸 포함). 칸 번호별로 따로 기억해 둘 때 크기로 쓴다
     pub fn slots(&self) -> usize {
         self.flags.len()
@@ -144,27 +143,31 @@ impl Volume {
         (c < self.flags.len() && self.used(c) && self.parent[c] != NO_PARENT).then(|| self.parent[c])
     }
 
+    /// "C:\폴더\파일" 형태의 전체 경로. 부모 사슬이 끊겼으면 None (삭제 중인 항목 등)
     pub fn path(&self, i: u32) -> Option<String> {
-        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut parts = Vec::new();
+        let mut len = if self.posix { 0 } else { self.letter.len_utf8() + 1 };
         let mut cur = i;
         for _ in 0..512 {
             if cur == ROOT_RECORD {
-                let mut s = if self.posix { String::new() } else { format!("{}:", self.letter) };
-                for p in parts.iter().rev() {
+                let mut s = String::with_capacity(len + usize::from(parts.is_empty()));
+                if !self.posix {
+                    s.push(self.letter);
+                    s.push(':');
+                }
+                for &p in parts.iter().rev() {
                     s.push(self.sep());
-                    s.push_str(std::str::from_utf8(p).ok()?);
+                    s.push_str(p);
                 }
                 if parts.is_empty() {
                     s.push(self.sep());
                 }
                 return Some(s);
             }
-            let c = cur as usize;
-            if c >= self.flags.len() || !self.used(c) {
-                return None;
-            }
-            parts.push(self.name_bytes(c));
-            cur = self.parent[c];
+            let part = self.name(cur)?;
+            len += part.len() + 1;
+            parts.push(part);
+            cur = self.parent[cur as usize];
         }
         None
     }
@@ -325,7 +328,12 @@ impl Query {
 
     /// 이름만 보고 매기는 1차 점수. 이름이 맞지 않으면 None
     pub fn name_score(&self, name: &str, is_dir: bool) -> Option<i32> {
-        if self.terms.is_empty() { Some(0) } else { name_score(name.as_bytes(), &self.terms, self.cased, is_dir) }
+        self.score_bytes(|| name.as_bytes(), is_dir)
+    }
+
+    /// 경로 낱말만 있는 검색은 이름이나 폴더 여부로 순위를 바꾸지 않는다. 색인에서도 이름을 꺼낼 필요가 없다
+    fn score_bytes<'a>(&self, name: impl FnOnce() -> &'a [u8], is_dir: bool) -> Option<i32> {
+        if self.terms.is_empty() { Some(0) } else { name_score(name(), &self.terms, self.cased, is_dir) }
     }
 
     /// 1차 점수에 전체 경로를 반영한 최종 점수. 경로가 경로 낱말을 모두 포함하지 않으면 None
@@ -340,16 +348,8 @@ fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
-    if needle.len() > hay.len() {
-        return None;
-    }
     let first = needle[0];
-    for i in 0..=hay.len() - needle.len() {
-        if hay[i].to_ascii_lowercase() == first && hay[i..i + needle.len()].iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b) {
-            return Some(i);
-        }
-    }
-    None
+    hay.windows(needle.len()).position(|w| w[0].to_ascii_lowercase() == first && w[1..].eq_ignore_ascii_case(&needle[1..]))
 }
 
 fn is_word_start(name: &[u8], pos: usize) -> bool {
@@ -371,13 +371,11 @@ fn name_score(name: &[u8], terms: &[Vec<u8>], cased: bool, is_dir: bool) -> Opti
     for (k, t) in terms.iter().enumerate() {
         let pos = find_ci(name, t)?;
         if k == 0 {
-            let stem = name.iter().rposition(|&c| c == b'.').filter(|&p| p > 0).map(|p| &name[..p]).unwrap_or(name);
             if name.len() == t.len() {
                 s += 1000;
-            } else if stem.len() == t.len() && pos == 0 {
-                s += 800;
             } else if pos == 0 {
-                s += 600;
+                let stem_matches = name.iter().rposition(|&c| c == b'.') == Some(t.len());
+                s += if stem_matches { 800 } else { 600 };
             } else if is_word_start(name, pos) {
                 s += 300;
             }
@@ -570,7 +568,7 @@ pub fn search_visible(vols: &[&Volume], q: &Query, limit: usize, visible: &(dyn 
                             if !vol.used(i) {
                                 continue;
                             }
-                            let score = if q.terms.is_empty() { Some(0) } else { name_score(vol.name_bytes(i), &q.terms, q.cased, vol.flags[i] & FLAG_DIR != 0) };
+                            let score = q.score_bytes(|| vol.name_bytes(i), vol.is_dir(i as u32));
                             if let Some(s) = score {
                                 if !q.path_terms.is_empty() && !path_matches(vol, i, &q.path_terms, memo, &mut prefix) {
                                     continue;
@@ -579,6 +577,10 @@ pub fn search_visible(vols: &[&Volume], q: &Query, limit: usize, visible: &(dyn 
                                     continue;
                                 }
                                 count += 1;
+                                // 이미 찬 후보 목록의 최저점에도 못 미치면 개수만 센다. 동점은 원래의 칸 번호 순서를 따른다
+                                if heap.len() == CANDIDATES && heap.peek().is_some_and(|Reverse((min, ..))| s < *min) {
+                                    continue;
+                                }
                                 heap.push(Reverse((s, vi, i as u32)));
                                 if heap.len() > CANDIDATES {
                                     heap.pop();
@@ -842,6 +844,40 @@ mod tests {
         assert_eq!(v.path(103).as_deref(), Some("C:\\Users\\hong\\업무\\일간 업무 보고.xlsx"));
         assert_eq!(v.path(ROOT_RECORD).as_deref(), Some("C:\\"));
         assert_eq!(v.len(), 8);
+    }
+
+    #[test]
+    fn indexed_and_external_scores_agree() {
+        let v = sample();
+        for text in [r"hong\", "report", "보고", "RE", "xlsx", "report.pdf", ".log"] {
+            let q = Query::parse(text);
+            let (hits, total) = search(&[&v], &q, 10);
+            assert!(total > 0);
+            for hit in hits {
+                let name = hit.path.rsplit('\\').next().unwrap();
+                let score = q.name_score(name, hit.is_dir).unwrap();
+                assert_eq!(q.path_score(score, &hit.path), Some(hit.score), "{text} {name}");
+            }
+        }
+        let q = Query::parse(r"hong\");
+        assert_eq!(q.name_score("폴더", true), Some(0));
+        assert_eq!(q.name_score("report.pdf", false), Some(0));
+    }
+
+    #[test]
+    fn lower_scoring_matches_count_without_displacing_the_best() {
+        let mut v = Volume::new('C');
+        // 각 검색 줄에 후보 상한(600)을 넘는 일치와, 점수가 훨씬 낮은 일치를 섞는다
+        for i in 10..30_010 {
+            let name = if i % 2 == 0 { "report.txt" } else { "older report.txt" };
+            v.upsert(i, ROOT, name, false);
+        }
+        v.upsert(30_010, ROOT, "report", false);
+        let (hits, total) = search(&[&v], &Query::parse("report"), 100);
+        assert_eq!(total, 30_001);
+        assert_eq!(hits.len(), 100);
+        assert_eq!(hits[0].path, r"C:\report");
+        assert!(hits[1..].iter().all(|h| h.path == r"C:\report.txt"));
     }
 
     #[test]

@@ -523,22 +523,9 @@ mod tests {
     #[test]
     fn random_damage_never_panics() {
         let (file, ..) = hwp_like();
-        let mut seed = 0x2545_F491_4F6C_DD1Du64;
-        let mut rand = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
+        let mut damage = crate::bytes::Damage::new();
         for round in 0..3000 {
-            let mut f = file.clone();
-            for _ in 0..1 + rand() % 8 {
-                let at = rand() as usize % f.len();
-                f[at] = rand() as u8;
-            }
-            if round % 5 == 0 {
-                f.truncate(rand() as usize % f.len());
-            }
+            let f = damage.copy(&file, round);
             if let Some(mut c) = open(&f) {
                 let _ = c.stream("PrvImage");
                 let _ = c.stream("PrvText");
