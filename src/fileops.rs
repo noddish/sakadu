@@ -444,16 +444,16 @@ mod tests {
         assert_eq!(reason(&io::Error::other("disk exploded")), "문제가 생겼어요");
     }
 
-    /// 되돌리기 기록: 나중 것부터 나오고, 100개를 넘으면 가장 오래된 것을 잊는다
     #[test]
     fn undo_notes_distinguish_a_complete_and_partial_restore() {
-        let moved = Undo::Move { to: "/t".into(), items: vec![("/s/a".into(), "a".into(), 1)] };
-        let left = [("/s/a".into(), "같은 이름".into())];
+        let moved = Undo::Move { to: util::test_path("/t"), items: vec![(util::test_path("/s/a"), "a".into(), 1)] };
+        let left = [(util::test_path("/s/a"), "같은 이름".into())];
         assert_eq!(moved.result_note(&[]), moved.label());
         assert_eq!(moved.result_note(&left), "1개는 옮긴 자리에 그대로 있어요: a · 같은 이름");
         assert_eq!(Undo::Group(vec![moved]).result_note(&left), "1개는 되돌리지 못했어요: a · 같은 이름");
     }
 
+    /// 되돌리기 기록: 나중 것부터 나오고, 100개를 넘으면 가장 오래된 것을 잊는다
     #[test]
     fn undo_stack_is_last_in_first_out_and_bounded() {
         let made = |n: usize| Undo::NewFolder { dir: "/t".into(), name: format!("폴더 {n}"), file_id: n as u64 };
