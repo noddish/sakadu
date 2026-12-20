@@ -111,8 +111,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
                 with_app(|a| a.flash(pane, "클립보드에 붙여넣을 파일이 없어요"));
             }
         },
-        Deferred::Menu { pane, paths, dir, pt } => show_menu(hwnd, MenuRequest { pane, paths, dir, pt }),
-        Deferred::PrepareMenu { pane, paths, dir } => prepare_menu(hwnd, pane, paths, dir),
+        Deferred::Menu { pane, paths, dir, pt, shift } => show_menu(hwnd, MenuRequest { pane, paths, dir, pt, shift }),
         Deferred::FavMenu { row, pt } => with_menu(|| fav_ui::show_fav_menu(hwnd, row, pt)),
         Deferred::SideMenu { side, pt } => with_menu(|| sidebar::show_side_menu(hwnd, side, pt)),
         Deferred::PinMenu { index, pt } => with_menu(|| fav_ui::show_pin_menu(hwnd, index, pt)),
@@ -188,14 +187,15 @@ pub(super) struct MenuRequest {
     paths: Vec<String>,
     dir: Option<String>,
     pt: POINT,
+    /// Shift를 누른 채 오른쪽 단추로 열었다: 탐색기 메뉴를 바로 띄운다
+    shift: bool,
 }
 
 /// 멈춤 기록에 적을 이름 (stall.rs)
 fn deferred_stage(act: &Deferred) -> &'static str {
     match act {
         Deferred::Open { .. } | Deferred::ConfirmOpen { .. } => "파일 열기",
-        Deferred::Menu { .. } => "탐색기 메뉴 띄우기",
-        Deferred::PrepareMenu { .. } => "탐색기 메뉴 준비",
+        Deferred::Menu { .. } => "우클릭 메뉴 띄우기",
         Deferred::Verb { .. } => "셸 동작(복사·잘라내기·속성)",
         Deferred::Paste { .. } => "붙여넣기 준비(클립보드 읽기)",
         Deferred::DragOut { .. } => "끌어 내보내기",
@@ -204,30 +204,6 @@ fn deferred_stage(act: &Deferred) -> &'static str {
         Deferred::ConfirmRename { .. } => "이름 바꾸기 확인",
         _ => "메뉴·설정",
     }
-}
-
-pub(super) struct PreparedMenu {
-    paths: Vec<String>,
-    dir: Option<String>,
-    extended: bool,
-    menu: shell::ShellMenu,
-    single_dir: bool,
-    state: MenuState,
-}
-
-thread_local! {
-    /// 오른쪽 버튼을 누를 때 미리 만든 셸 메뉴
-    static PREPARED_MENU: RefCell<Option<PreparedMenu>> = const { RefCell::new(None) };
-    static PREPARING_MENU: Cell<bool> = const { Cell::new(false) };
-    /// 준비 도중(셸 확장이 메시지를 돌리는 사이) 버튼을 떼면, 준비가 끝나는 즉시 띄운다
-    static SHOW_AFTER_PREPARE: RefCell<Option<MenuRequest>> = const { RefCell::new(None) };
-}
-
-/// 미리 만들어 둔 셸 메뉴를 놓는다. 앱이 끝날 때 OLE를 풀기 전에 불러야 한다: 놓지 않으면 스레드가 끝날 때야 놓이는데,
-/// 그때는 메뉴를 만든 셸 확장 DLL이 이미 내려가 있을 수 있다 (오른쪽 버튼을 누른 채 창 밖에서 뗀 경우)
-pub fn drop_prepared_menu() {
-    PREPARED_MENU.with(|m| m.borrow_mut().take());
-    SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take());
 }
 
 /// 빈 곳 메뉴의 '정렬 기준' 줄: 기준들(지금 것에 체크), 구분선, 오름차순·내림차순 (탐색기의 정렬 메뉴와 같은 짜임)
@@ -284,9 +260,13 @@ fn picked_group(sort: Arrange, id: u32) -> Option<Arrange> {
     Some(Arrange { group, ..sort })
 }
 
-/// 메뉴를 만들 때의 칸 상태: 사카두가 넣는 줄의 체크와 글이 여기서 나온다. 띄울 때와 다르면 미리 만든 메뉴를 버린다
+/// 메뉴를 만들 때의 칸 상태: 사카두가 넣는 줄의 체크와 글이 여기서 나온다
 #[derive(Clone, PartialEq, Default)]
 pub(super) struct MenuState {
+    /// 고른 것이 폴더 하나다 (칸이 읽은 목록으로 본다: 디스크에 묻지 않는다. 잠든 외장 하드가 깨어나기를 기다리지 않게)
+    single_dir: bool,
+    /// 고른 것이 파일 하나다 ('연결 프로그램'. 칸이 읽은 목록으로 본다)
+    single_file: bool,
     /// 빈 곳 메뉴에 넣을 '정렬 기준'의 지금 값 (그 칸의 정렬)
     sort: Option<Arrange>,
     /// 고른 항목을 맨 위에 고정할 수 있으면: 지금 모두 고정돼 있는지 (App::top_state)
@@ -305,7 +285,10 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
     with_app(|a| {
         let targets = a.space_targets(pane, paths);
         let here = a.panes.get(pane).and_then(|p| p.tab().loc.dir());
+        let single = a.panes.get(pane).and_then(|p| listed_single(p.tab(), paths));
         MenuState {
+            single_dir: single == Some(true),
+            single_file: single == Some(false),
             sort: a.panes.get(pane).map(|p| p.sort),
             top: a.top_state(pane, paths),
             hidden: a.hide_state(pane, paths),
@@ -315,6 +298,14 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
         }
     })
     .unwrap_or_default()
+}
+
+/// 고른 것이 하나면 그것이 폴더인지, 칸이 읽은 목록으로 본다 (오른쪽 단추로 누른 줄은 커서 줄이다). 하나가 아니거나 목록에 없으면 None
+fn listed_single(tab: &sakadu::pane::Tab, paths: &[String]) -> Option<bool> {
+    let [path] = paths else { return None };
+    let is = |e: &&sakadu::listing::Entry| tab.path_of(e).is_some_and(|p| util::eq_path(&p, path));
+    let entry = tab.cursor_entry().filter(|e| is(e)).or_else(|| tab.view_index_of(path).and_then(|i| tab.entry_at(i)));
+    entry.map(|e| e.is_dir())
 }
 
 /// '공유 공간' 하위 메뉴의 줄 (글을 지닌다: 메뉴를 만들 때 빌려 준다)
@@ -382,12 +373,16 @@ fn menu_in_archive(dir: Option<&str>, paths: &[String]) -> bool {
     }
 }
 
-/// 이만큼 넘게 고르면 탐색기 메뉴를 만들지 않고 사카두 줄로 된 가벼운 메뉴를 먼저 띄운다 (#190).
-/// 탐색기 메뉴는 고른 항목마다 일해서 이 PC(SSD)에서도 800개에 1초, 2000개에 1~1.6초가 걸렸고, 느린 외장 하드에서는
-/// 메뉴가 뜨지 않고 계속 기다리는 것처럼 보였다. 다른 프로그램의 줄(압축 등)은 '탐색기 메뉴 불러오기'를 고를 때 만든다
+/// 이만큼 넘게 고르면 사카두 항목 메뉴에 늘 쓰는 줄(잘라내기·복사·삭제·속성)만 둔다 (#190).
+/// 이만큼 고르는 일은 드물고, 탐색기 메뉴는 고른 항목마다 일해서 이 PC(SSD)에서도 800개에 1초, 2000개에 1~1.6초가 걸렸다
+/// (느린 외장 하드에서는 메뉴가 뜨지 않고 계속 기다리는 것처럼 보였다). 탐색기 메뉴는 '탐색기 메뉴 불러오기'를 고를 때 만든다
 const MANY_ITEMS: usize = 100;
 
 const LINK_LABEL: &str = "Link(&L)";
+
+/// 사카두 메뉴의 맨 아래 줄: 탐색기 메뉴(다른 프로그램의 줄까지)를 만들어 그 자리에 띄운다. 고르는 글자는 X:
+/// E는 빈 곳 메뉴의 '새로 고침'이다 (탐색기와 같은 글자)
+const SHELL_LINE: &str = "탐색기 메뉴 불러오기(&X)";
 
 /// 탐색기 메뉴와 많이 골랐을 때의 메뉴가 같은 명령 번호·글·고르는 글자를 쓴다
 impl MenuState {
@@ -403,72 +398,270 @@ impl MenuState {
     }
 }
 
-/// 많이 골랐을 때의 가벼운 메뉴 줄 (#190): 사카두가 넣는 줄(Link 폴더에서 보기·맨 위 고정·숨기기·Link) | 잘라내기·복사 | 삭제 | 속성 |
-/// 탐색기 메뉴 불러오기. 사카두 줄의 글은 build_menu가 넣는 것과 같다. 압축 파일 안은 읽기만 하므로 잘라내기·삭제를 뺀다
-/// (build_menu가 탐색기 메뉴에서 빼는 줄과 같다)
-fn many_lines(state: &MenuState, in_archive: bool) -> Vec<crate::popup::Entry> {
+/// 사카두가 띄우는 항목 메뉴의 대상 (#179, #188)
+struct ItemMenu {
+    /// 고른 항목 수
+    count: usize,
+    /// 고른 것이 폴더 하나 (MenuState::single_dir)
+    single_dir: bool,
+    /// 압축 파일 안: 읽기만 한다
+    in_archive: bool,
+    /// 클립보드에 붙여 넣을 파일이 있다 (고른 폴더에 붙여넣기)
+    can_paste: bool,
+    /// '연결 프로그램' 하위 메뉴를 둔다 (파일 하나, 압축 파일 밖). 안의 줄은 열 때 채운다 (open_with_lines)
+    open_with: bool,
+}
+
+/// 탐색기 메뉴를 만들지 않고 사카두 메뉴부터 띄울 수 있는 곳인가 (#179, #188). 아니면 탐색기 메뉴를 바로 띄운다:
+/// 내 PC, 드라이브·공유 폴더 자체 (꺼내기·네트워크 드라이브 연결 같은 줄은 탐색기만 한다), 공유 폴더 목록(\\서버)의 빈 곳
+fn sakadu_menu_first(dir: Option<&str>, paths: &[String]) -> bool {
+    let Some(dir) = dir else { return false };
+    if paths.is_empty() {
+        return !dir.starts_with("\\\\") || crate::listing::share_root(dir).is_some();
+    }
+    !paths.iter().any(|p| sakadu::spaces::is_root(p))
+}
+
+/// 사카두 메뉴의 'Link' 하위 메뉴 줄 (#145)
+fn space_entries(spaces: &[SpaceLine]) -> Vec<crate::popup::Entry> {
+    spaces
+        .iter()
+        .map(|l| match l {
+            SpaceLine::Item(id, label, on) => crate::popup::Entry::check(*id, label, *on),
+            SpaceLine::Off(id, label) => off_entry(*id, label),
+            SpaceLine::Sep => crate::popup::Entry::Sep,
+        })
+        .collect()
+}
+
+/// 사카두 메뉴의 하위 메뉴 줄 (정렬 기준·분류 방법: 탐색기 메뉴에 넣는 줄과 같다)
+fn custom_entries(lines: &[shell::CustomLine]) -> Vec<crate::popup::Entry> {
+    lines
+        .iter()
+        .map(|l| match l {
+            shell::CustomLine::Item(id, label, on) => crate::popup::Entry::check(*id, label, *on),
+            shell::CustomLine::Off(id, label) => off_entry(*id, label),
+            shell::CustomLine::Sep => crate::popup::Entry::Sep,
+        })
+        .collect()
+}
+
+/// 흐린 줄 (고를 수 없다)
+fn off_entry(id: u32, label: &str) -> crate::popup::Entry {
+    let mut e = crate::popup::Entry::item(id, label);
+    if let crate::popup::Entry::Item(_, line) = &mut e {
+        line.disabled = true;
+    }
+    e
+}
+
+/// 사카두가 띄우는 빈 곳 메뉴의 줄 (#179, #188): 이 폴더를 고정·Global·Link | 정렬 기준·분류 방법·새로 고침 |
+/// 새 폴더·붙여넣기·경로 복사 | 속성 | 탐색기 메뉴 불러오기. 압축 파일 안은 읽기만 하므로 고정·새 폴더·붙여넣기를 뺀다.
+/// 사카두 줄의 글은 탐색기 메뉴(build_menu)에 넣는 것과 같다. 새로 만들기(텍스트 문서 등)는 탐색기 메뉴에 있다
+fn folder_lines(state: &MenuState, in_archive: bool, can_paste: bool) -> Vec<crate::popup::Entry> {
     use crate::popup::Entry;
+    let mut out = Vec::new();
+    if !in_archive {
+        out.push(Entry::item(ID_PIN_HERE, "이 폴더를 이 공간에 고정(&P)"));
+    }
+    out.push(Entry::item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)"));
+    if !state.spaces.is_empty() {
+        out.push(Entry::sub(LINK_LABEL, space_entries(&state.spaces)));
+    }
+    out.push(Entry::Sep);
+    if let Some(sort) = state.sort {
+        out.push(Entry::sub("정렬 기준(&S)", custom_entries(&sort_lines(sort))));
+        out.push(Entry::sub("분류 방법(&G)", custom_entries(&group_lines(sort))));
+    }
+    out.push(Entry::item(ID_ITEM_REFRESH, "새로 고침(&E)"));
+    out.push(Entry::Sep);
+    if !in_archive {
+        out.push(Entry::item(ID_ITEM_NEW_FOLDER, "새 폴더(&W)"));
+        out.push(if can_paste { Entry::item(ID_ITEM_PASTE, "붙여넣기(&P)") } else { off_entry(ID_ITEM_PASTE, "붙여넣기(&P)") });
+    }
+    out.push(Entry::item(ID_ITEM_COPY_PATH, "경로 복사(&A)"));
+    out.push(Entry::Sep);
+    out.push(Entry::item(ID_ITEM_PROPERTIES, "속성(&R)"));
+    out.push(Entry::Sep);
+    out.push(Entry::item(ID_ITEM_SHELL, SHELL_LINE));
+    out
+}
+
+/// 사카두 빈 곳 메뉴를 띄우고 고른 줄을 한다 (#179, #188). 줄마다 단축키·단추와 같은 길이다: 새로 고침 F5, 새 폴더 Ctrl+Shift+N,
+/// 경로 줄의 경로 복사. 붙여넣기·속성은 이 폴더에 (탐색기의 빈 곳 메뉴와 같다).
+/// '탐색기 메뉴 불러오기'를 골랐으면 true: 부르는 쪽이 탐색기 메뉴를 만들어 띄운다
+fn show_folder_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState, dir: &str) -> bool {
+    let t = std::time::Instant::now();
+    let in_archive = menu_in_archive(Some(dir), &[]);
+    let lines = folder_lines(state, in_archive, !in_archive && shell::clipboard_has_files());
+    crate::diag::log(|| format!("menu: Sakadu folder menu in {:?} (no shell menu)", t.elapsed()));
+    let id = crate::popup::show(hwnd, req.pt, &lines, false);
+    let pane = req.pane;
+    match id {
+        0 => {}
+        ID_ITEM_SHELL => return true,
+        ID_ITEM_REFRESH => {
+            with_app(|a| {
+                a.refresh(pane);
+                a.invalidate();
+            });
+        }
+        ID_ITEM_NEW_FOLDER => {
+            with_app(|a| a.new_folder(pane));
+        }
+        ID_ITEM_PASTE => execute(hwnd, Deferred::Paste { pane, dest: dir.to_string() }),
+        ID_ITEM_COPY_PATH => {
+            with_app(|a| a.copy_folder_path(pane));
+        }
+        ID_ITEM_PROPERTIES => open_properties(hwnd, pane, &[dir.to_string()]),
+        _ => {
+            run_sakadu_line(hwnd, pane, &[], Some(dir.to_string()), state, id);
+        }
+    }
+    false
+}
+
+/// 사카두가 띄우는 항목 메뉴의 줄 (#179, #188. 많이 골랐을 때의 메뉴 #190도 이것이다). 탐색기 메뉴 없이 만들어 바로 뜬다:
+/// 사카두 줄(Link 폴더에서 보기·새 탭에서 열기·고정·Global·맨 위 고정·숨기기·Link) | 열기 | 잘라내기·복사·붙여넣기·경로 복사 |
+/// 삭제·이름 바꾸기 | 속성 | 탐색기 메뉴 불러오기. 줄 글과 고르는 글자는 탐색기 메뉴(build_menu)와 같다.
+/// 압축 파일 안은 읽기만 하므로 잘라내기·붙여넣기·삭제·이름 바꾸기를 뺀다 (build_menu가 탐색기 메뉴에서 빼는 줄과 같다).
+/// 많이 골랐으면(MANY_ITEMS) 열기·붙여넣기·경로 복사·이름 바꾸기 없이 늘 쓰는 줄만
+fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
+    use crate::popup::Entry;
+    let few = m.count <= MANY_ITEMS;
     let mut out = Vec::new();
     if let Some((id, label)) = state.link_line() {
         out.push(Entry::item(id, label));
     }
+    if m.count == 1 {
+        if m.single_dir {
+            out.push(Entry::item(ID_OPEN_TAB, "새 탭에서 열기(&B)"));
+            if !m.in_archive {
+                out.push(Entry::item(ID_PIN_HERE, "이 공간에 고정(&P)"));
+            }
+        }
+        out.push(Entry::item(ID_ADD_FAV, "Global에 추가(&F)"));
+    }
     out.extend(state.toggle_lines().map(|(id, label)| Entry::item(id, label)));
     if !state.spaces.is_empty() {
-        let lines = state
-            .spaces
-            .iter()
-            .map(|l| match l {
-                SpaceLine::Item(id, label, on) => Entry::check(*id, label, *on),
-                SpaceLine::Off(id, label) => {
-                    let mut e = Entry::item(*id, label);
-                    if let Entry::Item(_, line) = &mut e {
-                        line.disabled = true;
-                    }
-                    e
-                }
-                SpaceLine::Sep => Entry::Sep,
-            })
-            .collect();
-        out.push(Entry::sub(LINK_LABEL, lines));
+        out.push(Entry::sub(LINK_LABEL, space_entries(&state.spaces)));
     }
     if !out.is_empty() {
         out.push(Entry::Sep);
     }
-    if !in_archive {
-        out.push(Entry::item(ID_MANY_CUT, "잘라내기(&T)"));
-    }
-    out.push(Entry::item(ID_MANY_COPY, "복사(&C)"));
-    out.push(Entry::Sep);
-    if !in_archive {
-        out.push(Entry::item(ID_MANY_DELETE, "삭제(&D)"));
+    if few {
+        out.push(Entry::item(ID_ITEM_OPEN, "열기(&O)"));
+        if m.open_with {
+            out.push(Entry::sub("연결 프로그램(&H)", Vec::new()));
+        }
         out.push(Entry::Sep);
     }
-    out.push(Entry::item(ID_MANY_PROPERTIES, "속성(&R)"));
+    if !m.in_archive {
+        out.push(Entry::item(ID_ITEM_CUT, "잘라내기(&T)"));
+    }
+    out.push(Entry::item(ID_ITEM_COPY, "복사(&C)"));
+    if few && m.single_dir && !m.in_archive {
+        out.push(if m.can_paste { Entry::item(ID_ITEM_PASTE, "붙여넣기(&P)") } else { off_entry(ID_ITEM_PASTE, "붙여넣기(&P)") });
+    }
+    if few {
+        out.push(Entry::item(ID_ITEM_COPY_PATH, "경로 복사(&A)"));
+    }
     out.push(Entry::Sep);
-    out.push(Entry::item(ID_MANY_SHELL, "탐색기 메뉴 불러오기(&E)"));
+    if !m.in_archive {
+        out.push(Entry::item(ID_ITEM_DELETE, "삭제(&D)"));
+        if m.count == 1 {
+            out.push(Entry::item(ID_ITEM_RENAME, "이름 바꾸기(&M)"));
+        }
+        out.push(Entry::Sep);
+    }
+    out.push(Entry::item(ID_ITEM_PROPERTIES, "속성(&R)"));
+    out.push(Entry::Sep);
+    out.push(Entry::item(ID_ITEM_SHELL, SHELL_LINE));
     out
 }
 
-/// 많이 골랐을 때의 가벼운 메뉴를 띄우고 고른 줄을 한다 (#190). 잘라내기·복사·삭제·속성은 Ctrl+X·Ctrl+C·Delete·Alt+Enter와 같은 길이다
-/// (공유 파일을 묻는 것, 압축 파일 안을 막는 것까지). '탐색기 메뉴 불러오기'를 골랐으면 true: 부르는 쪽이 탐색기 메뉴를 만들어 띄운다
-fn show_many_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
-    let lines = many_lines(state, menu_in_archive(req.dir.as_deref(), &req.paths));
-    crate::diag::log(|| format!("menu: {} items, Sakadu lines first (no shell menu)", req.paths.len()));
-    let id = crate::popup::show(hwnd, req.pt, &lines, false);
+/// '연결 프로그램' 하위 메뉴의 줄 (#179): Windows가 권하는 앱들 | 다른 앱 선택. 앱 이름의 &는 글자 그대로 보인다
+fn open_with_lines(names: &[String]) -> Vec<crate::popup::Entry> {
+    use crate::popup::Entry;
+    let mut out: Vec<Entry> = names.iter().enumerate().filter(|(_, n)| !n.is_empty()).map(|(k, n)| Entry::item(ID_ITEM_OPEN_WITH_APP + k as u32, &menu_text(n))).collect();
+    if !out.is_empty() {
+        out.push(Entry::Sep);
+    }
+    out.push(Entry::item(ID_ITEM_OPEN_WITH_OTHER, "다른 앱 선택(&C)"));
+    out
+}
+
+/// 사카두 항목 메뉴를 띄우고 고른 줄을 한다 (#179, #188, #190). 줄마다 단축키와 같은 길이다: 열기 Enter, 잘라내기·복사 Ctrl+X·Ctrl+C,
+/// 경로 복사 Ctrl+Shift+C, 삭제 Delete, 이름 바꾸기 F2, 속성 Alt+Enter (공유 파일을 묻는 것, 압축 파일 안을 막는 것까지).
+/// '탐색기 메뉴 불러오기'를 골랐으면 true: 부르는 쪽이 탐색기 메뉴를 만들어 띄운다
+fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
+    let t = std::time::Instant::now();
+    let in_archive = menu_in_archive(req.dir.as_deref(), &req.paths);
+    let m = ItemMenu {
+        count: req.paths.len(),
+        single_dir: state.single_dir,
+        in_archive,
+        can_paste: state.single_dir && shell::clipboard_has_files(),
+        open_with: state.single_file && !in_archive && shell::offers_open_with(&req.paths[0]),
+    };
+    let mut lines = item_lines(state, &m);
+    crate::diag::log(|| format!("menu: Sakadu menu for {} items in {:?} (no shell menu)", req.paths.len(), t.elapsed()));
+    // '연결 프로그램'의 앱 목록은 메뉴를 띄우며 뒷줄에서 읽고, 그 하위 메뉴(그것 하나만 비어 있다)를 열 때 받는다
+    let mut soon = m.open_with.then(|| shell::OpenWithList::start(&req.paths[0]));
+    let mut apps: Vec<shell::OpenWithApp> = Vec::new();
+    let id = {
+        let mut fill = |_: &[usize], _: u32| {
+            let t = std::time::Instant::now();
+            apps = soon.take().map(shell::OpenWithList::wait).unwrap_or_default();
+            let names: Vec<String> = apps.iter().map(|a| a.name.clone()).collect();
+            crate::diag::log(|| format!("menu: open with lists {} apps, waited {:?}", names.len(), t.elapsed()));
+            Some((open_with_lines(&names), Vec::new()))
+        };
+        crate::popup::show_filling(hwnd, req.pt, &mut lines, false, &mut Vec::new(), &mut fill)
+    };
+    let pane = req.pane;
     match id {
         0 => {}
-        ID_MANY_SHELL => return true,
-        ID_MANY_CUT | ID_MANY_COPY => {
-            with_app(|a| a.copy(req.pane, id == ID_MANY_CUT));
+        ID_ITEM_SHELL => return true,
+        _ if (ID_ITEM_OPEN_WITH_APP..ID_ITEM_OPEN_WITH_APP + shell::OPEN_WITH_MAX as u32).contains(&id) => {
+            let k = (id - ID_ITEM_OPEN_WITH_APP) as usize;
+            let r = apps.get(k).map(|app| shell::open_with_app(hwnd, &req.paths[0], app));
+            crate::diag::log(|| format!("menu: open with app {k} -> {r:?}"));
+            if !matches!(r, Some(Ok(()))) {
+                with_app(|a| a.flash(pane.min(a.panes.len() - 1), "그 앱으로 열지 못했어요"));
+            }
         }
-        ID_MANY_DELETE => {
-            with_app(|a| a.delete(req.pane, key_down(VK_SHIFT)));
+        // 고르다 그만두면 Windows가 '취소'를 돌려준다: 알리지 않는다
+        ID_ITEM_OPEN_WITH_OTHER => {
+            let r = shell::open_with_dialog(hwnd, &req.paths[0]);
+            crate::diag::log(|| format!("menu: choose another app -> {r:?}"));
         }
-        ID_MANY_PROPERTIES => {
-            with_app(|a| a.properties(req.pane));
+        ID_ITEM_OPEN => {
+            with_app(|a| a.open_items(pane, false));
+        }
+        ID_ITEM_CUT | ID_ITEM_COPY => {
+            with_app(|a| a.copy(pane, id == ID_ITEM_CUT));
+        }
+        // 고른 폴더 안으로 (탐색기 메뉴의 '붙여넣기'와 같다)
+        ID_ITEM_PASTE => {
+            if let Some(dest) = req.paths.first().cloned() {
+                execute(hwnd, Deferred::Paste { pane, dest });
+            }
+        }
+        ID_ITEM_COPY_PATH => {
+            with_app(|a| a.copy_paths(pane));
+        }
+        ID_ITEM_DELETE => {
+            with_app(|a| a.delete(pane, key_down(VK_SHIFT)));
+        }
+        ID_ITEM_RENAME => {
+            with_app(|a| a.begin_rename(pane));
+        }
+        ID_ITEM_PROPERTIES => {
+            with_app(|a| a.properties(pane));
         }
         _ => {
-            run_sakadu_line(hwnd, req.pane, &req.paths, req.dir.clone(), state, id);
+            run_sakadu_line(hwnd, pane, &req.paths, req.dir.clone(), state, id);
         }
     }
     false
@@ -530,26 +723,8 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     Some((menu, single_dir))
 }
 
-pub(super) fn prepare_menu(hwnd: HWND, pane: usize, paths: Vec<String>, dir: Option<String>) {
-    // 많이 골랐으면 탐색기 메뉴를 미리 만들지 않는다: 띄울 때 가벼운 메뉴부터 보인다 (#190)
-    if paths.len() > MANY_ITEMS {
-        return;
-    }
-    let extended = key_down(VK_SHIFT);
-    let t = std::time::Instant::now();
-    let state = menu_state(pane, &paths);
-    PREPARING_MENU.set(true);
-    let built = build_menu(hwnd, &paths, dir.as_deref(), extended, &state);
-    PREPARING_MENU.set(false);
-    crate::diag::log(|| format!("menu: prepared in {:?}", t.elapsed()));
-    PREPARED_MENU.with(|m| *m.borrow_mut() = built.map(|(menu, single_dir)| PreparedMenu { paths, dir, extended, menu, single_dir, state }));
-    if let Some(req) = SHOW_AFTER_PREPARE.with(|s| s.borrow_mut().take()) {
-        show_menu(hwnd, req);
-    }
-}
-
 /// 사카두가 메뉴에 넣은 줄(새 탭에서 열기, 고정, Global, Link, 맨 위 고정, 숨기기, 정렬·분류)을 한다. 그런 줄이 아니면 false.
-/// 탐색기 메뉴와 많이 골랐을 때의 가벼운 메뉴(#190)가 함께 쓴다
+/// 탐색기 메뉴와 사카두 항목 메뉴(item_lines)가 함께 쓴다
 fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String>, state: &MenuState, id: u32) -> bool {
     match id {
         ID_SHOW_IN_LINK => {
@@ -608,36 +783,21 @@ fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String
 }
 
 pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
-    if PREPARING_MENU.get() {
-        SHOW_AFTER_PREPARE.with(|s| *s.borrow_mut() = Some(req));
-        return;
+    let state = menu_state(req.pane, &req.paths);
+    // 사카두 메뉴부터 (#179, #188): 탐색기 메뉴(다른 프로그램의 셸 확장들)를 만들지 않아 바로 뜬다. '탐색기 메뉴 불러오기'를 골랐을 때만
+    // 아래에서 탐색기 메뉴를 만든다. Shift를 누른 채 열었거나 사카두 메뉴가 없는 곳(sakadu_menu_first)이면 탐색기 메뉴를 바로
+    if !req.shift && sakadu_menu_first(req.dir.as_deref(), &req.paths) {
+        let more = match req.dir.as_deref() {
+            Some(dir) if req.paths.is_empty() => show_folder_menu(hwnd, &req, &state, dir),
+            _ => show_item_menu(hwnd, &req, &state),
+        };
+        if !more {
+            return;
+        }
     }
     let extended = key_down(VK_SHIFT);
-    let state = menu_state(req.pane, &req.paths);
-    // 많이 골랐으면 탐색기 메뉴 없이 사카두 줄부터 (#190). '탐색기 메뉴 불러오기'를 골랐을 때만 아래에서 탐색기 메뉴를 만든다
-    if req.paths.len() > MANY_ITEMS && !show_many_menu(hwnd, &req, &state) {
-        return;
-    }
-    let prepared = PREPARED_MENU.with(|m| m.borrow_mut().take());
-    // 미리 만든 메뉴를 쓰지 못하면 그 까닭 (기록용: 다시 만드느라 수백 ms 더 걸린다)
-    let miss = match &prepared {
-        None => "none",
-        Some(p) if p.paths != req.paths || p.dir != req.dir => "items",
-        Some(p) if p.extended != extended => "shift",
-        Some(p) if p.state != state => "state",
-        Some(_) => "",
-    };
-    let prepared = prepared.filter(|_| miss.is_empty());
-    let reused = prepared.is_some();
-    let (mut menu, single_dir) = match prepared {
-        Some(p) => (p.menu, p.single_dir),
-        None => match build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, &state) {
-            Some(b) => b,
-            None => return,
-        },
-    };
-    crate::diag::log(|| if reused { "menu: show (prepared=true)".to_string() } else { format!("menu: show (prepared=false, {miss})") });
-    let MenuRequest { pane, paths, dir, pt } = req;
+    let Some((mut menu, single_dir)) = build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, &state) else { return };
+    let MenuRequest { pane, paths, dir, pt, .. } = req;
     let Some(picked) = menu.track(hwnd, pt) else { return };
     if run_sakadu_line(hwnd, pane, &paths, dir.clone(), &state, picked.id) {
         return;
@@ -738,9 +898,21 @@ mod space_menu_tests {
 }
 
 #[cfg(test)]
-mod many_menu_tests {
+mod item_menu_tests {
     use super::*;
     use crate::popup::Entry;
+
+    /// 많이 골랐을 때(#190)의 줄
+    fn many_lines(state: &MenuState, in_archive: bool) -> Vec<Entry> {
+        item_lines(state, &ItemMenu { count: MANY_ITEMS + 1, single_dir: false, in_archive, can_paste: true, open_with: false })
+    }
+
+    /// 사카두 항목 메뉴의 줄: count개, 폴더 하나인지, 압축 파일 안인지, 붙여 넣을 파일이 있는지.
+    /// '연결 프로그램'은 show_item_menu와 같이 파일 하나이고 압축 파일 밖일 때
+    fn few_lines(state: &MenuState, count: usize, single_dir: bool, in_archive: bool, can_paste: bool) -> Vec<String> {
+        let open_with = count == 1 && !single_dir && !in_archive;
+        shown(&item_lines(state, &ItemMenu { count, single_dir, in_archive, can_paste, open_with }))
+    }
 
     /// 줄을 "번호 글 (글자)"로. 체크는 [v], 흐린 줄은 (off), 하위 메뉴는 > 뒤에 안의 줄
     fn shown(lines: &[Entry]) -> Vec<String> {
@@ -761,18 +933,151 @@ mod many_menu_tests {
     #[test]
     fn many_menu_has_the_everyday_lines_and_the_way_to_the_shell_menu() {
         let lines = many_lines(&MenuState::default(), false);
-        assert_eq!(shown(&lines), ["64 잘라내기(T)", "65 복사(C)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(E)"]);
+        assert_eq!(shown(&lines), ["64 잘라내기(T)", "65 복사(C)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
         // 번호가 다른 사카두 줄·정렬 줄과 겹치지 않는다 (run_sakadu_line이 가로채지 않는다)
-        for id in [ID_MANY_CUT, ID_MANY_COPY, ID_MANY_DELETE, ID_MANY_PROPERTIES, ID_MANY_SHELL] {
+        let ids = [ID_ITEM_CUT, ID_ITEM_COPY, ID_ITEM_DELETE, ID_ITEM_PROPERTIES, ID_ITEM_SHELL, ID_ITEM_OPEN, ID_ITEM_PASTE, ID_ITEM_COPY_PATH, ID_ITEM_RENAME, ID_ITEM_REFRESH, ID_ITEM_NEW_FOLDER, ID_ITEM_OPEN_WITH_OTHER, ID_ITEM_OPEN_WITH_APP];
+        for id in ids {
             assert!(!(ID_SORT_KEY..=ID_SORT_DESC).contains(&id) && !(ID_GROUP_KEY..ID_GROUP_KEY + 16).contains(&id) && id < ID_SPACE_ADD);
+            assert!(![ID_OPEN_TAB, ID_ADD_FAV, ID_TOP_ON, ID_TOP_OFF, ID_SHOW_IN_LINK, ID_PIN_HERE, ID_HIDE_ON, ID_HIDE_OFF].contains(&id));
         }
+        let mut sorted = ids.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len());
+    }
+
+    /// 파일 하나: 사카두 줄 | 열기·연결 프로그램 | 잘라내기·복사·경로 복사 | 삭제·이름 바꾸기 | 속성 | 탐색기 메뉴 불러오기 (#179, #188).
+    /// 줄 글과 고르는 글자는 탐색기 메뉴와 같다. '연결 프로그램'은 열 때 채운다 (비어 있다)
+    #[test]
+    fn item_menu_for_one_file() {
+        let lines = few_lines(&MenuState::default(), 1, false, false, true);
+        assert_eq!(
+            lines,
+            [
+                "1 Global에 추가(F)",
+                "-",
+                "69 열기(O)",
+                "연결 프로그램 > ",
+                "-",
+                "64 잘라내기(T)",
+                "65 복사(C)",
+                "71 경로 복사(A)",
+                "-",
+                "66 삭제(D)",
+                "72 이름 바꾸기(M)",
+                "-",
+                "67 속성(R)",
+                "-",
+                "68 탐색기 메뉴 불러오기(X)"
+            ]
+        );
+        let line = item_lines(&MenuState::default(), &ItemMenu { count: 1, single_dir: false, in_archive: false, can_paste: true, open_with: true });
+        assert!(matches!(&line[3], Entry::Sub(l, items) if l.key == Some('H') && items.is_empty()));
+    }
+
+    /// '연결 프로그램' 안: 앱들 | 다른 앱 선택. 이름이 없는 앱은 빼되 번호는 목록 차례 그대로, 이름의 &는 글자 그대로
+    #[test]
+    fn open_with_lines_list_the_apps_then_the_chooser() {
+        let names = ["사진".to_string(), String::new(), "R&D 뷰어".to_string()];
+        assert_eq!(shown(&open_with_lines(&names)), ["128 사진( )", "130 R&D 뷰어( )", "-", "75 다른 앱 선택(C)"]);
+        assert_eq!(shown(&open_with_lines(&[])), ["75 다른 앱 선택(C)"]);
+        assert!(ID_ITEM_OPEN_WITH_APP + shell::OPEN_WITH_MAX as u32 <= ID_SPACE_ADD, "the app lines do not reach the Link lines");
+    }
+
+    /// 폴더 하나: 새 탭에서 열기·이 공간에 고정이 더 있고, 그 폴더 안에 붙여넣기. 붙여 넣을 파일이 없으면 흐리게
+    #[test]
+    fn item_menu_for_one_folder_pastes_into_it() {
+        let lines = few_lines(&MenuState::default(), 1, true, false, true);
+        assert_eq!(lines[..4], ["0 새 탭에서 열기(B)", "10 이 공간에 고정(P)", "1 Global에 추가(F)", "-"]);
+        assert_eq!(lines[6..10], ["64 잘라내기(T)", "65 복사(C)", "70 붙여넣기(P)", "71 경로 복사(A)"]);
+        let lines = few_lines(&MenuState::default(), 1, true, false, false);
+        assert_eq!(lines[8], "(off) 70 붙여넣기(P)");
+    }
+
+    /// 압축 파일 안은 읽기만 한다: 잘라내기·붙여넣기·삭제·이름 바꾸기·고정이 없다
+    #[test]
+    fn item_menu_inside_an_archive_only_reads() {
+        let lines = few_lines(&MenuState::default(), 1, true, true, true);
+        assert_eq!(lines, ["0 새 탭에서 열기(B)", "1 Global에 추가(F)", "-", "69 열기(O)", "-", "65 복사(C)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+    }
+
+    /// 여럿: 하나일 때만 쓰는 줄(새 탭에서 열기·고정·Global·이름 바꾸기·붙여넣기)이 없다. 사카두 줄은 그대로 맨 위에
+    #[test]
+    fn item_menu_for_several_items() {
+        let lines = few_lines(&MenuState::default(), 3, false, false, true);
+        assert_eq!(lines, ["69 열기(O)", "-", "64 잘라내기(T)", "65 복사(C)", "71 경로 복사(A)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        let state = MenuState { top: Some(false), hidden: Some(true), ..MenuState::default() };
+        assert_eq!(few_lines(&state, 3, false, false, true)[..4], ["2 맨 위에 고정(U)", "12 숨김 풀기(I)", "-", "69 열기(O)"]);
+    }
+
+    /// 한 메뉴 안에서 고르는 글자가 겹치지 않는다. 폴더 하나의 '이 공간에 고정'과 '붙여넣기'만 P를 함께 쓴다 (탐색기 메뉴에서도 그랬다:
+    /// 누를 때마다 둘을 오간다)
+    #[test]
+    fn item_menu_keys_do_not_clash() {
+        let state = MenuState { top: Some(false), hidden: Some(false), link_folder: Some("D:\\Link".into()), ..MenuState::default() };
+        let lines = item_lines(&state, &ItemMenu { count: 1, single_dir: true, in_archive: false, can_paste: true, open_with: false });
+        let mut keys: Vec<char> = lines.iter().filter_map(|e| if let Entry::Item(_, l) = e { Some(l.key.expect(&l.label)) } else { None }).collect();
+        keys.sort();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n - 1, "only P is shared: {keys:?}");
+    }
+
+    /// 탐색기 메뉴를 바로 띄우는 곳: 내 PC, 드라이브·공유 폴더 자체, 공유 폴더 목록(\\서버)의 빈 곳. 그 밖은 사카두 메뉴부터
+    #[test]
+    fn sakadu_menu_first_for_items_in_a_folder() {
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(sakadu_menu_first(Some("C:\\work"), &v(&["C:\\work\\a.txt", "C:\\work\\b"])));
+        assert!(sakadu_menu_first(Some("C:\\"), &v(&["C:\\Users"])));
+        assert!(sakadu_menu_first(Some("\\\\nas\\share"), &v(&["\\\\nas\\share\\a.txt"])));
+        assert!(sakadu_menu_first(Some("C:\\a.zip\\in"), &v(&["C:\\a.zip\\in\\b.txt"])));
+        assert!(sakadu_menu_first(Some("C:\\work"), &[]), "background");
+        assert!(sakadu_menu_first(Some("C:\\"), &[]), "background of a drive");
+        assert!(sakadu_menu_first(Some("\\\\nas\\share"), &[]), "background of a share");
+        assert!(!sakadu_menu_first(Some("\\\\nas"), &[]), "background of the share list");
+        assert!(!sakadu_menu_first(None, &[]), "background of this PC");
+        assert!(!sakadu_menu_first(None, &v(&["C:\\"])), "this PC");
+        assert!(!sakadu_menu_first(None, &v(&["C:\\Users\\me\\Documents"])), "this PC");
+        assert!(!sakadu_menu_first(Some("\\\\nas"), &v(&["\\\\nas\\share"])), "a share");
+        assert!(!sakadu_menu_first(Some("C:\\work"), &v(&["C:\\work\\a.txt", "D:\\"])), "a drive among the items");
+    }
+
+    /// 빈 곳 메뉴: 이 폴더를 고정·Global | 정렬 기준·분류 방법·새로 고침 | 새 폴더·붙여넣기·경로 복사 | 속성 | 탐색기 메뉴 불러오기.
+    /// 정렬 줄은 탐색기 메뉴에 넣는 것과 같다 (지금 것에 체크). 붙여 넣을 파일이 없으면 붙여넣기는 흐리게
+    #[test]
+    fn folder_menu_lines() {
+        let state = MenuState { sort: Some(Arrange { key: OrderKey::Size, ..Default::default() }), ..MenuState::default() };
+        let lines = shown(&folder_lines(&state, false, true));
+        assert_eq!(lines[..3], ["10 이 폴더를 이 공간에 고정(P)", "1 이 폴더를 Global에 추가(F)", "-"]);
+        assert!(lines[3].starts_with("정렬 기준 > ") && lines[3].contains("[v] 19 크기(S)") && lines[3].contains("[v] 32 오름차순(A)"), "{}", lines[3]);
+        assert!(lines[4].starts_with("분류 방법 > [v] 48 없음(X)"), "{}", lines[4]);
+        assert_eq!(lines[5..], ["73 새로 고침(E)", "-", "74 새 폴더(W)", "70 붙여넣기(P)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        assert_eq!(shown(&folder_lines(&state, false, false))[8], "(off) 70 붙여넣기(P)");
+        // 고르는 글자는 '이 폴더를 이 공간에 고정'과 '붙여넣기'만 P를 함께 쓴다 (탐색기 메뉴에서도 그랬다)
+        let mut keys: Vec<char> = folder_lines(&state, false, true).iter().filter_map(|e| match e {
+            Entry::Item(_, l) | Entry::Sub(l, _) => Some(l.key.expect(&l.label)),
+            Entry::Sep => None,
+        }).collect();
+        keys.sort();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n - 1, "only P is shared: {keys:?}");
+    }
+
+    /// 압축 파일 안의 빈 곳: 고정·새 폴더·붙여넣기가 없다. Link 하위 메뉴는 고정 줄 다음에
+    #[test]
+    fn folder_menu_inside_an_archive_and_with_link_lines() {
+        let lines = shown(&folder_lines(&MenuState::default(), true, true));
+        assert_eq!(lines, ["1 이 폴더를 Global에 추가(F)", "-", "73 새로 고침(E)", "-", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        let state = MenuState { spaces: vec![SpaceLine::Item(ID_SPACE_MARK, "연결할 폴더로 표시(&M)".into(), false)], ..MenuState::default() };
+        assert_eq!(shown(&folder_lines(&state, false, true))[2], "Link > 6 연결할 폴더로 표시(M)");
     }
 
     /// 압축 파일 안은 읽기만 한다: 잘라내기·삭제가 없다
     #[test]
     fn many_menu_inside_an_archive_only_copies() {
         let lines = many_lines(&MenuState::default(), true);
-        assert_eq!(shown(&lines), ["65 복사(C)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(E)"]);
+        assert_eq!(shown(&lines), ["65 복사(C)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
     }
 
     /// 사카두 줄(Link 폴더에서 보기·맨 위 고정·Link 하위 메뉴)이 탐색기 메뉴와 같은 글로 맨 위에, 구분선 뒤에 늘 쓰는 줄

@@ -72,7 +72,7 @@ use sidebar::{BAR_W, Panel, Side, TIMER_BAR_HOVER, TIMER_SIDE_ANIM, TIMER_SIDE_C
 use preview::{Preview, TIMER_PREVIEW, thumb_key};
 pub use palette::SearchDone;
 pub use preview::{PreviewMsg, unload_handler};
-pub use modal::{drop_prepared_menu, edit_ctl_color, execute};
+pub use modal::{edit_ctl_color, execute};
 use modal::*;
 
 
@@ -121,12 +121,22 @@ const ID_SORT_DESC: u32 = shell::MENU_CUSTOM + 0x21;
 /// 빈 곳 메뉴의 '분류 방법' 하위 메뉴와 그 줄 (ID_GROUP_KEY + GroupKey 값)
 const ID_GROUP_MENU: u32 = shell::MENU_CUSTOM + 0x2F;
 const ID_GROUP_KEY: u32 = shell::MENU_CUSTOM + 0x30;
-/// 많이 골랐을 때의 가벼운 메뉴(#190) 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기
-const ID_MANY_CUT: u32 = shell::MENU_CUSTOM + 0x40;
-const ID_MANY_COPY: u32 = shell::MENU_CUSTOM + 0x41;
-const ID_MANY_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
-const ID_MANY_PROPERTIES: u32 = shell::MENU_CUSTOM + 0x43;
-const ID_MANY_SHELL: u32 = shell::MENU_CUSTOM + 0x44;
+/// 사카두가 띄우는 항목 메뉴(#179, #188. 많이 골랐을 때의 메뉴 #190도 같다)의 줄: 잘라내기, 복사, 삭제, 속성, 탐색기 메뉴 불러오기,
+/// 열기, 고른 폴더에 붙여넣기, 경로 복사, 이름 바꾸기. 빈 곳 메뉴는 붙여넣기·경로 복사·속성을 그 폴더에 하고, 새로 고침·새 폴더가 더 있다
+const ID_ITEM_CUT: u32 = shell::MENU_CUSTOM + 0x40;
+const ID_ITEM_COPY: u32 = shell::MENU_CUSTOM + 0x41;
+const ID_ITEM_DELETE: u32 = shell::MENU_CUSTOM + 0x42;
+const ID_ITEM_PROPERTIES: u32 = shell::MENU_CUSTOM + 0x43;
+const ID_ITEM_SHELL: u32 = shell::MENU_CUSTOM + 0x44;
+const ID_ITEM_OPEN: u32 = shell::MENU_CUSTOM + 0x45;
+const ID_ITEM_PASTE: u32 = shell::MENU_CUSTOM + 0x46;
+const ID_ITEM_COPY_PATH: u32 = shell::MENU_CUSTOM + 0x47;
+const ID_ITEM_RENAME: u32 = shell::MENU_CUSTOM + 0x48;
+const ID_ITEM_REFRESH: u32 = shell::MENU_CUSTOM + 0x49;
+const ID_ITEM_NEW_FOLDER: u32 = shell::MENU_CUSTOM + 0x4A;
+/// '연결 프로그램' 하위 메뉴의 줄: 다른 앱 선택, 앱들(ID_ITEM_OPEN_WITH_APP + 목록 차례, shell::OPEN_WITH_MAX개까지)
+const ID_ITEM_OPEN_WITH_OTHER: u32 = shell::MENU_CUSTOM + 0x4B;
+const ID_ITEM_OPEN_WITH_APP: u32 = shell::MENU_CUSTOM + 0x80;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -362,8 +372,8 @@ pub enum LookPart {
 pub enum Deferred {
     Close,
     Open { pane: usize, paths: Vec<String>, dir: Option<String> },
-    Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT },
-    PrepareMenu { pane: usize, paths: Vec<String>, dir: Option<String> },
+    /// 칸의 우클릭 메뉴. shift: Shift를 누른 채 오른쪽 단추로 열었다 (사카두 메뉴 대신 탐색기 메뉴를 바로)
+    Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT, shift: bool },
     FavMenu { row: crate::favorites::Row, pt: POINT },
     /// 사이드바의 내 PC 줄 메뉴
     SideMenu { side: Side, pt: POINT },
@@ -1289,7 +1299,6 @@ impl App {
             let target: IDropTarget = crate::droptarget::DropTarget::new(self.hwnd).into();
             let r = RegisterDragDrop(self.hwnd, &target);
             crate::diag::log(|| format!("RegisterDragDrop -> {r:?}, elevated={}", IsUserAnAdmin().as_bool()));
-            shell::warm_up_menus();
         }
         // 검색 서비스에 상태를 한 번 물어, 이 계정이 볼 수 있는 폴더 판정을 미리 채우게 한다 (로그인 직후 첫 검색이 느리지 않게)
         std::thread::spawn(|| {

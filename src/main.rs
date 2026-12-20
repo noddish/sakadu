@@ -807,7 +807,6 @@ fn main() -> Result<()> {
         }
         // COM 객체(렌더 타깃, 셸 객체)를 OLE 해제 전에 놓는다
         APP.with(|c| c.borrow_mut().take());
-        app::drop_prepared_menu();
         OleUninitialize();
     }
     Ok(())
