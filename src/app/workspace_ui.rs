@@ -396,6 +396,8 @@ impl App {
         let restored = kept.is_some();
         let left = std::mem::take(&mut self.panes);
         self.panes = kept.unwrap_or_else(|| restore_panes(&s.panes, &left, || self.next_tab_id()));
+        // 다른 공간의 화면: 고른 탭은 풀린다 (#159)
+        self.tab_pick = tabs::TabPick::default();
         self.layout = Layout::ALL[(s.layout as usize).min(4)];
         self.split = (s.split.0.clamp(0.15, 0.85), s.split.1.clamp(0.15, 0.85));
         self.active = s.active.min(self.layout.count() - 1);

@@ -144,6 +144,20 @@ impl App {
         }
     }
 
+    /// 칸 p에서 고른 탭 번호 (작은 것부터, #159). 지금 탭은 늘 들어 있고, 고른 칸이 아니면 지금 탭 하나뿐이다.
+    /// 닫히거나 옮겨져 이 칸에 없는 id는 건너뛴다 (고른 탭을 읽는 곳은 모두 이것을 쓴다)
+    pub(super) fn picked_tabs(&self, p: usize) -> Vec<usize> {
+        let pane = &self.panes[p];
+        let ids: &[u64] = if self.tab_pick.pane == p { &self.tab_pick.ids } else { &[] };
+        picked_indices(&pane.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), pane.active, ids)
+    }
+
+    /// 칸 p의 이 탭 번호들을 고른 것으로 둔다 (지금 탭은 따로 더하지 않아도 들어 있다)
+    pub(super) fn set_tab_pick(&mut self, p: usize, picked: &[usize]) {
+        let ids = picked.iter().filter_map(|&i| self.panes[p].tabs.get(i).map(|t| t.id)).collect();
+        self.tab_pick = TabPick { pane: p, ids };
+    }
+
     pub(super) fn cycle_tab(&mut self, p: usize, back: bool) {
         let n = self.panes[p].tabs.len();
         let a = self.panes[p].active;
@@ -152,6 +166,10 @@ impl App {
 
     /// 탭을 바꾸면 그 탭을 다시 읽는다(보이지 않는 동안 바뀐 내용 반영)
     pub(super) fn after_tab_switch(&mut self, p: usize) {
+        // 지금 탭이 바뀌면 그 칸에서 고른 탭은 풀린다 (#159. 여러 탭을 다루는 쪽은 뒤에 다시 고른다)
+        if self.tab_pick.pane == p {
+            self.tab_pick.ids.clear();
+        }
         if matches!(self.edit_mode, EditMode::Rename(e) | EditMode::Address(e) if e == p) {
             self.cancel_edit();
         }
@@ -191,6 +209,8 @@ impl App {
             EditMode::Address(_) => self.cancel_edit(),
         }
         self.active = p;
+        // 고르기는 지금 칸에서만 (#159): 다른 칸으로 가면 앞 칸에서 고른 탭은 풀린다
+        self.tab_pick.ids.clear();
         self.start_keys = false;
         let f = self.panes[p].tab().filter.clone();
         self.set_filter_edit_text(&f);
@@ -213,6 +233,7 @@ impl App {
             self.cancel_edit();
         }
         self.close_view_menu();
+        self.tab_pick.ids.clear();
         let before = self.layout.count();
         self.layout = l;
         if self.active >= l.count() {
@@ -332,6 +353,59 @@ impl App {
         }
         self.ensure_visible(p);
     }
+}
+
+/// 탭 줄에서 여러 개 고른 탭 (#159). 고르기는 한 칸에서만이고, 지금 탭은 늘 고른 것에 든다 (ids에 없어도)
+#[derive(Default)]
+pub(super) struct TabPick {
+    pub pane: usize,
+    pub ids: Vec<u64>,
+}
+
+/// 탭 id가 tab_ids 차례로 늘어선 칸에서 고른 탭 번호: pick에 든 것과 지금 탭 (작은 것부터)
+pub(super) fn picked_indices(tab_ids: &[u64], active: usize, pick: &[u64]) -> Vec<usize> {
+    (0..tab_ids.len()).filter(|&i| i == active || pick.contains(&tab_ids[i])).collect()
+}
+
+/// 탭을 Ctrl·Shift+클릭했을 때 새로 고른 탭 번호 (#159. 지금 탭은 바뀌지 않는다).
+/// Shift: 지금 탭부터 누른 탭까지 (Ctrl도 누르면 고른 것에 더한다). Ctrl: 누른 탭을 넣거나 뺀다 (지금 탭은 뺄 수 없다)
+pub(super) fn pick_click(n: usize, active: usize, picked: &[usize], t: usize, ctrl: bool, shift: bool) -> Vec<usize> {
+    if t >= n {
+        return picked.to_vec();
+    }
+    let mut out: Vec<usize> = if shift {
+        let range = active.min(t)..=active.max(t);
+        if ctrl { picked.iter().copied().chain(range).collect() } else { range.collect() }
+    } else if ctrl && t != active {
+        if picked.contains(&t) { picked.iter().copied().filter(|&i| i != t).collect() } else { picked.iter().copied().chain([t]).collect() }
+    } else {
+        picked.to_vec()
+    };
+    out.push(active);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// 탭이 n개인 칸에서 closing(작은 것부터)을 닫은 뒤의 지금 탭: 남은 탭 차례의 번호.
+/// 지금 탭이 남으면 그 탭, 닫히면 그 자리 뒤의 첫 남은 탭(없으면 마지막 남은 탭). 남는 탭이 없으면 None
+pub(super) fn active_after_close(n: usize, active: usize, closing: &[usize]) -> Option<usize> {
+    let left: Vec<usize> = (0..n).filter(|i| !closing.contains(i)).collect();
+    if left.is_empty() {
+        return None;
+    }
+    Some(match left.iter().position(|&i| i == active) {
+        Some(k) => k,
+        None => left.iter().position(|&i| i > active).unwrap_or(left.len() - 1),
+    })
+}
+
+/// 탭이 n개인 칸에서 picked(작은 것부터)를 원래 차례의 at 앞으로 한 덩어리로 옮긴 차례 (옛 번호들. at은 0..=n)
+pub(super) fn moved_order(n: usize, picked: &[usize], at: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..at.min(n)).filter(|i| !picked.contains(i)).collect();
+    out.extend(picked.iter().copied().filter(|&i| i < n));
+    out.extend((at.min(n)..n).filter(|i| !picked.contains(i)));
+    out
 }
 
 /// 탭 메뉴에서 한꺼번에 닫는 묶음 (#164)
@@ -508,6 +582,55 @@ mod tests {
         // 단축키를 뺐으면 글자만
         let s = TabMenuState { close_key: None, ..state(2, 0) };
         assert_eq!(tab_menu_items(&s)[0].1, "닫기(&C)");
+    }
+
+    #[test]
+    fn picked_indices_keep_active_and_skip_gone_ids() {
+        // 탭 id 10, 11, 12, 13. 지금 탭은 1번(11)
+        assert_eq!(picked_indices(&[10, 11, 12, 13], 1, &[]), vec![1]);
+        assert_eq!(picked_indices(&[10, 11, 12, 13], 1, &[13, 10]), vec![0, 1, 3]);
+        // 닫히거나 옮겨진 id(99)는 건너뛴다
+        assert_eq!(picked_indices(&[10, 11, 12, 13], 1, &[99, 12]), vec![1, 2]);
+    }
+
+    #[test]
+    fn pick_click_rules() {
+        // 탭 5개, 지금 탭 1번
+        // Ctrl: 넣고 빼기
+        assert_eq!(pick_click(5, 1, &[1], 3, true, false), vec![1, 3]);
+        assert_eq!(pick_click(5, 1, &[1, 3], 3, true, false), vec![1]);
+        // Ctrl+지금 탭: 뺄 수 없다
+        assert_eq!(pick_click(5, 1, &[1, 3], 1, true, false), vec![1, 3]);
+        // Shift: 지금 탭부터 누른 탭까지 (앞서 고른 것은 바뀐다)
+        assert_eq!(pick_click(5, 1, &[1, 4], 3, false, true), vec![1, 2, 3]);
+        assert_eq!(pick_click(5, 3, &[3], 0, false, true), vec![0, 1, 2, 3]);
+        // Ctrl+Shift: 고른 것에 그 범위를 더한다
+        assert_eq!(pick_click(5, 1, &[1, 4], 2, true, true), vec![1, 2, 4]);
+        // 없는 탭 번호: 그대로
+        assert_eq!(pick_click(5, 1, &[1, 3], 9, true, false), vec![1, 3]);
+    }
+
+    #[test]
+    fn active_after_close_picks_next_left_tab() {
+        // 지금 탭(2)이 남는다: 앞의 0을 닫았으니 1
+        assert_eq!(active_after_close(5, 2, &[0]), Some(1));
+        // 지금 탭(1)을 닫는다: 그 뒤의 첫 남은 탭(4) → 남은 차례 [0, 4]의 1
+        assert_eq!(active_after_close(5, 1, &[1, 2, 3]), Some(1));
+        // 뒤에 남은 탭이 없으면 마지막 남은 탭
+        assert_eq!(active_after_close(5, 4, &[3, 4]), Some(2));
+        // 다 닫으면 None (부르는 쪽이 시작 화면 탭을 둔다)
+        assert_eq!(active_after_close(3, 0, &[0, 1, 2]), None);
+    }
+
+    #[test]
+    fn moved_order_keeps_block_together() {
+        // [0 1 2 3 4]에서 1, 3을 4 앞으로
+        assert_eq!(moved_order(5, &[1, 3], 4), vec![0, 2, 1, 3, 4]);
+        // 맨 앞으로, 맨 뒤로
+        assert_eq!(moved_order(5, &[2, 4], 0), vec![2, 4, 0, 1, 3]);
+        assert_eq!(moved_order(5, &[0, 1], 5), vec![2, 3, 4, 0, 1]);
+        // 덩어리 안쪽 자리에 놓으면 떨어져 있던 것이 붙는다
+        assert_eq!(moved_order(5, &[1, 3], 2), vec![0, 1, 3, 2, 4]);
     }
 
     #[test]
