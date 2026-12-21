@@ -379,6 +379,8 @@ impl App {
         match c.result {
             Ok(kids) => {
                 let tab = &mut self.panes[p].tabs[t];
+                // 그 폴더에 고정한 것을 먼저 넣어 두면 하위 항목이 들어오며 그 단계 맨 위에 놓인다 (#180)
+                tab.set_sub_tops(super::file_ops::sub_tops_for(&self.tops, tab));
                 if !tab.set_children(&c.dir, kids) {
                     return;
                 }

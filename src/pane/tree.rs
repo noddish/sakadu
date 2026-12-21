@@ -218,15 +218,6 @@ impl Tab {
         Some(names)
     }
 
-    /// 고른 것(없으면 커서 항목)에 펼친 하위 항목이 있는지: 하위 항목은 맨 위에 고정하지 않는다
-    pub fn picks_children(&self) -> bool {
-        let mut picked = self.selected_iter().peekable();
-        if picked.peek().is_none() {
-            return self.cursor_entry().is_some_and(|e| e.depth > 0);
-        }
-        picked.any(|e| e.depth > 0)
-    }
-
     /// 보이는 줄 vi의 부모 폴더 줄 (맨 위 단계면 None). 트리 보기에서 ←로 부모에 갈 때 쓴다
     pub fn tree_parent(&self, vi: usize) -> Option<usize> {
         let depth = self.entry_at(vi)?.depth;
@@ -759,19 +750,6 @@ mod tests {
         assert_eq!(t.marked_paths(), ["C:\\t\\a\\new.txt"]);
         assert_eq!(t.row_of_path("C:\\T\\A\\NEW.TXT"), Some(t.cursor));
         assert!(t.select_later.is_none());
-    }
-
-    #[test]
-    fn children_cannot_be_pinned() {
-        let mut t = tab();
-        t.expand("C:\\t\\a");
-        t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]);
-        t.select_only(0);
-        assert!(!t.picks_children());
-        t.select_only(1);
-        assert!(t.picks_children());
-        t.clear_selection();
-        assert!(t.picks_children(), "the cursor stands in when nothing is picked");
     }
 
     #[test]

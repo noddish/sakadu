@@ -333,49 +333,84 @@ impl App {
 
     // ---------- 맨 위에 고정 (#122, sakadu::tops) ----------
 
-    /// 칸 p에서 paths를 맨 위에 고정하거나 풀 수 있으면 지금 상태: Some(true)면 모두 고정돼 있다 (메뉴가 '풀기'를 보인다).
-    /// 폴더가 아닌 곳(내 PC)·압축 파일 안·끊긴 목록, 그 폴더의 항목이 아닌 것(검색 결과)이 섞였으면 None
-    pub(super) fn top_state(&self, p: usize, paths: &[String]) -> Option<bool> {
+    /// 칸 p의 항목 path를 고정할 때 적을 폴더: 보는 폴더의 항목이면 그 폴더, 트리 보기에서 펼쳐 읽어 둔 폴더의 하위 항목이면 그 폴더 (#180).
+    /// 폴더가 아닌 곳(내 PC)·압축 파일 안·끊긴 목록, 이 칸의 항목이 아닌 것(검색 결과)은 None
+    fn pin_dir(&self, p: usize, path: &str) -> Option<String> {
         let tab = self.panes.get(p)?.tab();
-        let dir = tab.loc.dir().filter(|_| !tab.in_archive && !tab.offline && !paths.is_empty())?;
-        let key = sakadu::tops::dir_key(dir);
-        let here = |path: &String| util::parent(path).is_some_and(|d| sakadu::tops::dir_key(&d) == key);
-        paths.iter().all(here).then(|| paths.iter().all(|path| self.tops.is_top(dir, util::file_name(path))))
+        let dir = tab.loc.dir().filter(|_| !tab.in_archive && !tab.offline)?;
+        let parent = util::parent(path)?;
+        if sakadu::tops::dir_key(&parent) == sakadu::tops::dir_key(dir) {
+            return Some(dir.to_string());
+        }
+        tab.open_dir_of(path)
     }
 
-    /// 칸 p의 폴더에서 paths를 맨 위에 고정하거나(on) 푼다. 같은 폴더를 보이는 모든 탭이 함께 바뀐다
+    /// 칸 p에서 paths를 맨 위에 고정하거나 풀 수 있으면 지금 상태: Some(true)면 모두 고정돼 있다 (메뉴가 '풀기'를 보인다).
+    /// 고정할 폴더(pin_dir)를 찾지 못한 것이 하나라도 섞였으면 None. 여러 폴더의 항목이 섞인 것은 된다 (트리 보기)
+    pub(super) fn top_state(&self, p: usize, paths: &[String]) -> Option<bool> {
+        if paths.is_empty() {
+            return None;
+        }
+        let mut all = true;
+        for path in paths {
+            let dir = self.pin_dir(p, path)?;
+            all &= self.tops.is_top(&dir, util::file_name(path));
+        }
+        Some(all)
+    }
+
+    /// 칸 p에서 paths를 맨 위에 고정하거나(on) 푼다. 같은 폴더를 보이거나 펼쳐 둔 모든 탭이 함께 바뀐다.
+    /// 여러 폴더의 항목이면 폴더마다 나눠 바꾸고 한 번에 저장한다. 한 폴더라도 자리가 모자라면 아무것도 바꾸지 않는다
     pub(super) fn pin_top(&mut self, p: usize, paths: &[String], on: bool) {
-        if self.top_state(p, paths).is_none() {
+        // (폴더, 그 폴더의 이름들): 고른 차례대로
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for path in paths {
+            let Some(dir) = self.pin_dir(p, path) else { return };
+            let name = util::file_name(path).to_string();
+            match groups.iter_mut().find(|(d, _)| sakadu::tops::dir_key(d) == sakadu::tops::dir_key(&dir)) {
+                Some((_, names)) => names.push(name),
+                None => groups.push((dir, vec![name])),
+            }
+        }
+        if groups.is_empty() {
             return;
         }
         let tab = self.panes[p].tab();
-        let Some(dir) = tab.loc.dir().map(String::from) else { return };
-        let names: Vec<String> = paths.iter().map(|path| util::file_name(path).to_string()).collect();
-        // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다)
-        let present: Option<HashSet<String>> = matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect());
-        match self.tops.change(&dir, &names, on, present.as_ref()) {
-            Err(sakadu::tops::Refused::Full) => self.pin_note(p, sakadu::tops::full_note()),
-            Ok(false) => {}
-            Ok(true) => {
-                let saved = self.tops.save();
-                self.refresh_tops();
-                let n = names.len();
-                match saved {
-                    Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
-                    Ok(()) => self.pin_note(p, sakadu::tops::note(on, n)),
+        let root = tab.loc.dir().map(sakadu::tops::dir_key);
+        let mut next = self.tops.clone();
+        let mut changed = false;
+        for (dir, names) in &groups {
+            // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다).
+            // 펼친 하위 폴더는 다 읽어 넣은 그 폴더의 하위 항목으로만 본다
+            let present: Option<HashSet<String>> = if root.as_deref() == Some(&sakadu::tops::dir_key(dir)) {
+                matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect())
+            } else {
+                tab.children_names(dir)
+            };
+            match next.change(dir, names, on, present.as_ref()) {
+                Err(sakadu::tops::Refused::Full) => {
+                    self.pin_note(p, sakadu::tops::full_note());
+                    return self.invalidate();
                 }
+                Ok(c) => changed |= c,
+            }
+        }
+        if changed {
+            self.tops = next;
+            let saved = self.tops.save();
+            self.refresh_tops();
+            match saved {
+                Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
+                Ok(()) => self.pin_note(p, sakadu::tops::note(on, paths.len())),
             }
         }
         self.invalidate();
     }
 
-    /// 단축키(Ctrl+P): 고른 항목(없으면 커서 항목)을 맨 위에 고정한다. 모두 고정돼 있으면 푼다 (우클릭 메뉴와 같은 규칙)
+    /// 단축키(Ctrl+P): 고른 항목(없으면 커서 항목)을 맨 위에 고정한다. 모두 고정돼 있으면 푼다 (우클릭 메뉴와 같은 규칙).
+    /// 트리 보기에서 펼친 하위 항목은 그 폴더에 고정한다 (#180)
     pub(super) fn toggle_pin_top(&mut self, p: usize) {
         let paths = self.panes[p].tab().selected_paths();
-        // 트리 보기에서 펼친 하위 항목은 고정하지 않는다 (고정은 보는 폴더의 항목만: #150)
-        if self.panes[p].tab().picks_children() {
-            return self.flash(p, "펼친 폴더 안의 항목은 맨 위에 고정할 수 없어요");
-        }
         if paths.is_empty() {
             return self.pin_note(p, "고정할 파일이나 폴더가 없어요");
         }
@@ -451,7 +486,10 @@ impl App {
                     Some(dir) if !tab.in_archive => self.tops.keys(dir),
                     _ => Default::default(),
                 };
-                if tab.set_tops(keys) {
+                // 둘 다 부른다 (||는 뒤를 건너뛴다)
+                let root = tab.set_tops(keys);
+                let subs = tab.set_sub_tops(sub_tops_for(&self.tops, tab));
+                if root || subs {
                     tab.rebuild_view(sort, hidden);
                 }
             }
@@ -596,6 +634,14 @@ pub struct FolderMade {
     dir: String,
     /// (만든 이름, 되돌리기 표식)
     result: std::io::Result<(String, Option<crate::undo::Stamp>)>,
+}
+
+/// 탭이 펼쳐 둔 폴더마다 고정한 이름 (Tab::set_sub_tops에 넣는다, #180). 고정이 없는 폴더는 넣지 않는다. 압축 파일 안은 없다
+pub(super) fn sub_tops_for(tops: &sakadu::tops::Tops, tab: &sakadu::pane::Tab) -> std::collections::HashMap<String, HashSet<String>> {
+    if tab.in_archive || tab.expanded.is_empty() {
+        return Default::default();
+    }
+    tab.expanded.iter().map(|(k, dir)| (k.clone(), tops.keys(dir))).filter(|(_, names)| !names.is_empty()).collect()
 }
 
 /// dir에 "새 폴더", "새 폴더 (2)" … 가운데 비어 있는 첫 이름으로 폴더를 만든다 (디스크를 읽고 쓴다: 뒤 스레드에서)
