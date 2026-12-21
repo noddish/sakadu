@@ -33,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 확인용 실행(자체 시험, 그림 찍기)은 앞으로 나오지 않는다: 사용자가 하던 일을 가리지 않게.
         // 실제 창을 찍는 --real은 Snapshot이 스스로 앞으로 가져온다
         if !args.contains("--selftest") && !args.contains("--snapshot") { NSApp.activate() }
+        // 앞서 끈 사카두가 압축 파일에서 꺼내 두고 간 임시 폴더를 치운다 (디스크를 보므로 뒷줄에서)
+        DispatchQueue.global(qos: .utility).async { Archive.cleanOld() }
         // 켜면서 넘겨받은 경로: 지난 화면을 되살린 뒤에 새 탭으로 연다
         if !pendingOpen.isEmpty {
             w.openExternal(pendingOpen)

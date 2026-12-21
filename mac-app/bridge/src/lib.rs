@@ -1212,12 +1212,30 @@ pub unsafe extern "C" fn sakadu_archive_extract(archive: *const c_char, paths: *
     }
 }
 
-/// 압축 파일 안의 알림 (공용 코드의 말): 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요. 앱이 끝날 때까지 유효하다
+/// 지금 꺼내는 것과 기다리는 꺼내기를 모두 그만두게 한다 (Esc). 그만둔 꺼내기는 '그만뒀어요'(sakadu_archive_note 3)로 실패한다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_archive_cancel() {
+    sakadu::archive_mac::cancel();
+}
+
+/// 그만두라는 표시를 내린다: 앱이 맡긴 꺼내기가 다 끝났을 때 부른다 (다음 꺼내기는 그대로 한다)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_archive_reset_cancel() {
+    sakadu::archive_mac::reset_cancel();
+}
+
+/// 앞서 끈 사카두가 꺼내 두고 간 임시 폴더를 치운다 (그 프로세스가 없고 하루 지난 것만). 디스크를 본다: 뒷줄에서 부른다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_archive_clean_old() {
+    sakadu::archive_mac::clean_old();
+}
+
+/// 압축 파일 안의 알림 (공용 코드의 말): 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요, 3 꺼내기를 그만뒀어요. 앱이 끝날 때까지 유효하다
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_archive_note(which: u32) -> *const c_char {
-    use sakadu::archive_mac::{EXTRACTING, NO_LOOK, READ_ONLY};
-    static NOTES: std::sync::OnceLock<[CString; 3]> = std::sync::OnceLock::new();
-    let notes = NOTES.get_or_init(|| [READ_ONLY, EXTRACTING, NO_LOOK].map(c_string));
+    use sakadu::archive_mac::{CANCELLED, EXTRACTING, NO_LOOK, READ_ONLY};
+    static NOTES: std::sync::OnceLock<[CString; 4]> = std::sync::OnceLock::new();
+    let notes = NOTES.get_or_init(|| [READ_ONLY, EXTRACTING, NO_LOOK, CANCELLED].map(c_string));
     notes.get(which as usize).map_or(ptr::null(), |s| s.as_ptr())
 }
 

@@ -524,6 +524,24 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
     }
 }
 
+/// 맡겨서 아직 끝나지 않은 압축 파일 꺼내기 (모든 칸의 것). 꺼내기는 칸마다 뒷줄에서 따로 돌아, Esc는 모두를 그만두게 한다
+@MainActor enum Extracting {
+    static var running = 0
+
+    /// 하나가 끝났다: 다 끝났으면 그만두라는 표시를 내린다 (다음 꺼내기는 그대로 한다)
+    static func finished() {
+        running = max(0, running - 1)
+        if running == 0 { Archive.resetCancel() }
+    }
+
+    /// Esc: 꺼내는 중이면 모두 그만두게 한다. 꺼내는 것이 없으면 false
+    static func cancel() -> Bool {
+        guard running > 0 else { return false }
+        Archive.cancel()
+        return true
+    }
+}
+
 /// 끌어 온 것에서 읽는 것
 enum FileDrag {
     /// 맥이 고른 줄마다 따로 물어본다. 같은 끌기에서 같은 목록의 선택은 한 번만 검사한다
@@ -599,16 +617,22 @@ extension PaneViewController {
         return false
     }
 
-    /// 압축 파일 안의 항목들을 임시 폴더에 꺼낸 뒤 then(꺼낸 경로들). 꺼내는 동안 알리고, 못 꺼내면 까닭을 알린다
+    /// 압축 파일 안의 항목들을 임시 폴더에 꺼낸 뒤 then(꺼낸 경로들). 꺼내는 동안 알리고, 못 꺼내면 까닭을 알린다.
+    /// 꺼내는 동안 Esc로 그만둘 수 있다 (Extracting.cancel)
     func extractThen(_ archive: String, _ paths: [String], then: @escaping @MainActor ([String]) -> Void) {
         let note = Archive.extracting
         toast.show(note)
+        Extracting.running += 1
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) { Archive.extract(archive, paths: paths) }.value
+            Extracting.finished()
             switch result {
             case .success(let out):
                 if let self, self.toast.text == note { self.toast.hide() }
                 then(out)
+            case .failure(let e) where e.message == Archive.cancelled:
+                // 그만둔 것은 실패로 치지 않는다 (알림이 남지 않는다)
+                self?.toast.show(e.message)
             case .failure(let e):
                 self?.toast.show(e.message, sticky: true)
             }

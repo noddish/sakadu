@@ -182,7 +182,10 @@ char *sakadu_archive_of(const char *path);  // 압축 파일 자체나 그 안�
 bool sakadu_archive_enterable(const char *path);  // 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서
 // 압축 파일 안의 항목들을 새 임시 폴더에 꺼낸다 (뒷줄에서). 줄의 path가 꺼낸 경로 (같은 차례). 실패하면 NULL, error에 알릴 말
 SakaduRows *sakadu_archive_extract(const char *archive, const char *const *paths, size_t n, char **error);
-const char *sakadu_archive_note(uint32_t which);  // 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요 (풀지 않는다)
+const char *sakadu_archive_note(uint32_t which);  // 0 읽기만 해요, 1 꺼내는 중, 2 훑어볼 수 없어요, 3 꺼내기를 그만뒀어요 (풀지 않는다)
+void sakadu_archive_cancel(void);        // 지금 꺼내는 것과 기다리는 꺼내기를 모두 그만두게 한다 (Esc)
+void sakadu_archive_reset_cancel(void);  // 그만두라는 표시를 내린다: 맡긴 꺼내기가 다 끝났을 때
+void sakadu_archive_clean_old(void);     // 앞서 끈 사카두가 남긴 꺼낸 폴더를 치운다 (하루 지난 것만). 뒷줄에서
 
 // ── 즐겨찾기 ──
 SakaduRows *sakadu_favorites_load(void);
