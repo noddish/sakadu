@@ -49,6 +49,14 @@ void sakadu_link_lines_free(SakaduLinkLines *lines);
 char *sakadu_link_mark(const char *const *targets, size_t n, bool on, char **error);
 char *sakadu_link_add(const char *id, const char *const *targets, size_t n, char **error); // 더하면 그 폴더의 표시를 푼다
 
+// 설정의 Link 쪽 (Windows 설정 › Link와 같은 일). 알림 글 또는 NULL(error에 까닭), 둘 다 sakadu_string_free로 푼다.
+char *sakadu_link_rename(const char *id, const char *name, char **error); // 기록의 이름만. 폴더 이름은 그대로
+char *sakadu_link_remove_member(const char *id, const char *member, char **error); // 마지막 하나는 빼지 않는다
+char *sakadu_link_marks(void); // 표시한 폴더, 줄마다 하나
+void sakadu_link_marks_clear(void);
+bool sakadu_link_has_prev(void);
+char *sakadu_link_undo(char **error); // 바로 전 기록으로. 한 번 더 하면 돌아온다
+
 #ifdef __cplusplus
 }
 #endif
