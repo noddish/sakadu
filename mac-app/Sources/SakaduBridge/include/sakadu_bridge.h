@@ -148,11 +148,14 @@ void sakadu_listing_filter(SakaduListing *l, const char *text, uint8_t sort_key,
 size_t sakadu_listing_total(const SakaduListing *l);
 // 숨김이라 목록에서 뺀 항목 수 (숨김 항목 보기를 켜고 읽었으면 0)
 size_t sakadu_listing_hidden(const SakaduListing *l);
-// 폴더별 '맨 위에 고정' (folder-tops.txt). l이 읽은 폴더에서 names를 고정하거나 풀고 바로 저장한다. 바뀌었으면 true.
+// 폴더별 '맨 위에 고정' (folder-tops.txt). l의 항목 paths(전체 경로)를 고정하거나 풀고 바로 저장한다. 바뀌었으면 true.
+// 보는 폴더의 항목은 그 폴더에, 트리 보기에서 펼친 폴더의 하위 항목은 그 폴더에 적는다 (여러 폴더면 한 번에. 하나라도 꽉 차면 그대로).
 // note에 알릴 말 (없으면 NULL, sakadu_string_free), failed에 하지 못했는지. 압축 파일 안이면 아무것도 하지 않는다.
-// 바뀐 뒤에는 그 폴더를 보이는 목록마다 sakadu_listing_retop을 부른다 (고정을 다시 읽고 다시 늘어놓는다).
+// 바뀐 뒤에는 그 폴더를 보이는 목록마다(sakadu_listing_shows_dir) sakadu_listing_retop을 부른다 (고정을 다시 읽고 다시 늘어놓는다).
 // 이름 바꾸기·옮기기와 그 되돌리기는 파일 작업 창구가 알아서 따라간다
-bool sakadu_tops_change(const SakaduListing *l, const char *const *names, size_t n, bool on, char **note, bool *failed);
+bool sakadu_tops_change(const SakaduListing *l, const char *const *paths, size_t n, bool on, char **note, bool *failed);
+// 이 목록이 폴더 dir을 보이고 있는지: 보는 폴더이거나 트리 보기에서 펼쳐 둔 폴더
+bool sakadu_listing_shows_dir(const SakaduListing *l, const char *dir);
 void sakadu_listing_retop(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 // 목록 맨 위의 고정한 줄들(높이 band)이 스크롤해도 목록 위에 남을지 (list_h: 목록 높이. 절반을 넘으면 함께 스크롤한다)
 bool sakadu_pin_band_freezes(float band, float list_h);

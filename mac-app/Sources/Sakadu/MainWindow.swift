@@ -629,8 +629,8 @@ final class PanesController: NSViewController, PaneDelegate {
 
     func paneDidChangeLook(_ pane: PaneViewController) { onScreenChange?() }
 
-    func paneDidChangeTops(_ pane: PaneViewController, dir: String) {
-        for p in panes { p.topsChanged(in: dir) }
+    func paneDidChangeTops(_ pane: PaneViewController, dirs: Set<String>) {
+        for p in panes { p.topsChanged(in: dirs) }
     }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
