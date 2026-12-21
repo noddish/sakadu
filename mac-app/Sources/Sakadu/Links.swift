@@ -3,6 +3,8 @@ import SwiftUI
 
 extension Notification.Name {
     static let sakaduLinksChanged = Notification.Name("io.github.noddish.sakadu.linksChanged")
+    /// 연결할 폴더 표시가 바뀌었다 (설정 › Link의 연결할 준비가 따라간다)
+    static let sakaduLinkMarksChanged = Notification.Name("io.github.noddish.sakadu.linkMarksChanged")
 }
 
 /// 'Link' 하위 메뉴의 한 줄을 누르면 받는 것: 그 줄과 메뉴를 띄울 때의 대상 폴더
@@ -77,7 +79,9 @@ extension PaneViewController {
             Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) { FolderLink.mark(targets, on: on) }.value
                 switch result {
-                case .success(let note): self?.toast.show(note)
+                case .success(let note):
+                    NotificationCenter.default.post(name: .sakaduLinkMarksChanged, object: nil)
+                    self?.toast.show(note)
                 case .failure(let error): self?.toast.show(error.message)
                 }
             }
@@ -227,6 +231,20 @@ extension SettingsModel {
     }
 
     func openLinkFolder(_ path: String) { side?.openFolder(path) }
+
+    /// Link 폴더를 연다. 카드를 읽은 뒤 옮겨지거나 바뀌었을 수 있어 열기 직전에 기록과 파일 번호를 다시 확인한다 (우클릭의 openLink와 같다)
+    func openLink(_ link: FolderLink) {
+        Task { [weak self] in
+            let valid = await Task.detached(priority: .userInitiated) { link.available && link.valid() }.value
+            guard let self else { return }
+            guard valid else {
+                linkNote = ("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", true)
+                refreshLinks()
+                return
+            }
+            side?.openFolder(link.path)
+        }
+    }
 
     func renameLink(_ link: FolderLink, to name: String) async { await linkWork { link.rename(name) } }
 
@@ -382,6 +400,7 @@ extension SettingsView {
         }
         .onAppear { model.refreshLinks() }
         .onReceive(NotificationCenter.default.publisher(for: .sakaduLinksChanged)) { _ in model.refreshLinks() }
+        .onReceive(NotificationCenter.default.publisher(for: .sakaduLinkMarksChanged)) { _ in model.refreshLinks() }
     }
 
     private var linkMarksSection: some View {
@@ -419,7 +438,7 @@ extension SettingsView {
     private func linkCard(_ link: FolderLink) -> some View {
         Section {
             LabeledContent {
-                Button("열기") { model.openLinkFolder(link.path) }.disabled(!link.available)
+                Button("열기") { model.openLink(link) }.disabled(!link.available)
             } label: {
                 Text((link.path as NSString).lastPathComponent)
                 Text(link.available ? "\(link.path) · 파일은 모두 여기 한 곳에 있어요" : "\(link.path) · 찾을 수 없어요 · 옮겨졌거나 지워졌어요")
