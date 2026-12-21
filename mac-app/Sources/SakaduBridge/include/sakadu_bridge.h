@@ -262,7 +262,7 @@ bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float
 char *sakadu_workspace_preview(const SakaduWorkspaces *w, size_t i, bool *on);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에,
-// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기, 5 폴더 따라가기.
+// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기, 5 폴더 따라가기, 6 Link 함께 보기.
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
