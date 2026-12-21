@@ -1,16 +1,29 @@
 //! 맥 Link. 연결과 저장 형식은 공용 Spaces가 맡고 여기서는 폴더를 확인하고 만든다.
 
 use super::{c_string, give_string, str_of, texts};
-use sakadu::spaces::{FolderId, MAX_MEMBERS, Space, Spaces};
+use sakadu::spaces::{FolderId, MAX_MEMBERS, Marks, Space, Spaces};
+use sakadu::ui::link_menu::{self, LinkLine};
 use sakadu::{errtext, util};
 use std::ffi::{CString, c_char};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::ptr;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
-// 두 창이 동시에 읽고 덮어써서 한쪽의 연결이 사라지지 않게 한다.
+// 두 창이 동시에 읽고 덮어써서 한쪽의 연결이 사라지지 않게 한다. 둘 다 잡을 때는 EDIT 다음에 MARKS.
 static EDIT: Mutex<()> = Mutex::new(());
+
+// 연결할 폴더로 표시한 폴더 (Windows처럼 앱이 켜져 있는 동안만. 모든 창이 함께 쓴다). 실제 경로로 적는다.
+// 메뉴를 띄우는 화면 줄도 잡으므로, 잡은 채로 디스크에 묻지 않는다 (실제 경로는 잡기 전에 구한다).
+static MARKS: LazyLock<Mutex<Marks>> = LazyLock::new(|| Mutex::new(Marks::default()));
+
+fn marks() -> MutexGuard<'static, Marks> {
+    lock(&MARKS)
+}
+
+fn lock(marks: &Mutex<Marks>) -> MutexGuard<'_, Marks> {
+    marks.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 // spaces.prev.txt는 저장할 때마다 바뀐다. 맥 앱이 처음 고치기 전의 파일은 따로 남긴다.
 fn save(spaces: &Spaces) -> std::io::Result<()> {
@@ -91,11 +104,29 @@ fn follow_one(spaces: &mut Spaces, from: &str, to: &str) -> bool {
     changed
 }
 
+/// 옮기기 전 경로를 위 폴더만 실제 경로로 푼다 (원래 폴더는 이미 없다). 풀지 못하면 그대로
+fn real_source(from: &str) -> String {
+    let parent = util::parent(from).and_then(|p| fs::canonicalize(p).ok());
+    match parent.as_ref().and_then(|p| p.to_str()) {
+        Some(parent) => util::join(parent, util::file_name(from)),
+        None => from.to_string(),
+    }
+}
+
 pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     if moved.is_empty() {
         return Ok(false);
     }
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        // 표시한 폴더도 옮긴 곳을 따라간다 (옮긴 곳의 실제 경로로)
+        // 표시는 실제 경로로 적었다: 옮기기 전 경로도 위 폴더를 실제 경로로 풀고 마지막 이름은 그대로 둔다 (follow_one과 같다)
+        let real: Vec<_> = moved.iter().map(|(from, to)| (real_source(from), directory(to).unwrap_or_else(|_| to.clone()))).collect();
+        let mut marks = marks();
+        for (from, to) in real {
+            marks.moved(&from, &to);
+        }
+    }
     let mut spaces = Spaces::load();
     if spaces.is_empty() {
         return Ok(false);
@@ -142,6 +173,179 @@ fn remove(spaces: &mut Spaces, id: &str) -> Result<(), String> {
     let i = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
     spaces.remove(i);
     Ok(())
+}
+
+/// 메뉴의 대상 폴더를 실제 경로로. 하나라도 안 되면 그 까닭
+fn directories(targets: &[String]) -> Result<Vec<String>, String> {
+    let dirs = targets.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
+    if dirs.iter().any(|p| p == "/") {
+        return Err("디스크 전체는 연결할 수 없어요".into());
+    }
+    Ok(dirs)
+}
+
+/// 표시하거나(on) 푼다. 알림 글
+fn mark(marks: &Mutex<Marks>, spaces: &Spaces, targets: &[String], on: bool) -> Result<String, String> {
+    if on {
+        let dirs = directories(targets)?;
+        return link_menu::mark_all(&mut lock(marks), &dirs, spaces).map_err(|p| p.text());
+    }
+    // 메뉴는 고른 경로 그대로 보았다: 그 경로와 실제 경로 모두 푼다
+    let real: Vec<String> = targets.iter().filter_map(|t| directory(t).ok()).collect();
+    let mut marks = lock(marks);
+    for t in targets.iter().chain(&real) {
+        marks.unmark(t);
+    }
+    Ok(link_menu::unmarked_note(marks.len()))
+}
+
+/// 대상 폴더를 id의 Link에 더한다 (모두 되거나 하나도 안 된다). 더했으면 저장하고 표시를 푼다. 알림 글
+fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    let name = spaces.list()[k].name.clone();
+    let dirs = directories(targets)?;
+    let before = spaces.clone();
+    let added = link_menu::add_all(spaces, k, &dirs).map_err(|p| p.text())?;
+    if added > 0 {
+        if let Err(e) = save(spaces) {
+            // 저장하지 못하면 기록도 그대로 (Windows add_to_space와 같다)
+            *spaces = before;
+            return Err(format!("Link를 저장하지 못했어요: {}", errtext::io(&e)));
+        }
+        let mut marks = lock(marks);
+        for d in &dirs {
+            marks.unmark(d);
+        }
+    }
+    Ok(link_menu::added_note(&name, added))
+}
+
+/// 'Link' 하위 메뉴의 줄 하나. kind: 0 고른 폴더로 만들기, 1 표시, 2 표시 풀기, 3 표시한 폴더와 만들기, 4 구분선, 5 있는 Link에 더하기.
+/// count는 만들기 줄의 구성 폴더 수, id는 더하기 줄의 Link
+#[repr(C)]
+pub struct SakaduLinkLine {
+    pub kind: u8,
+    pub label: *const c_char,
+    pub id: *const c_char,
+    pub count: usize,
+    pub checked: bool,
+    pub enabled: bool,
+}
+
+#[derive(Default)]
+pub struct SakaduLinkLines {
+    strings: Vec<CString>,
+    rows: Vec<SakaduLinkLine>,
+}
+
+impl SakaduLinkLines {
+    fn keep(&mut self, s: &str) -> *const c_char {
+        let s = c_string(s);
+        let p = s.as_ptr();
+        self.strings.push(s);
+        p
+    }
+
+    // 디스크에 묻지 않는다: 고른 경로 그대로 Link 기록과 견준다
+    fn read(targets: &[String], siblings: bool, marks: &Marks, spaces: &Spaces) -> Self {
+        let mut out = Self::default();
+        for line in link_menu::lines(targets, siblings, marks, spaces, usize::MAX) {
+            let (kind, id, count, checked, enabled) = match &line {
+                LinkLine::NewFromPicked => (0, None, targets.len(), false, true),
+                LinkLine::Mark => (1, None, 0, false, true),
+                LinkLine::Unmark => (2, None, 0, false, true),
+                LinkLine::FromMarks { .. } => (3, None, marks.with(targets).len(), false, true),
+                LinkLine::Sep => (4, None, 0, false, true),
+                LinkLine::Add { k, joined, can, .. } => (5, Some(key(&spaces.list()[*k])), 0, *joined, *can),
+            };
+            let row = SakaduLinkLine {
+                kind,
+                label: out.keep(&line.label()),
+                id: id.map_or(ptr::null(), |id| out.keep(&id)),
+                count,
+                checked,
+                enabled,
+            };
+            out.rows.push(row);
+        }
+        out
+    }
+}
+
+/// # Safety
+/// error는 null이거나 쓸 수 있는 자리.
+unsafe fn note_result(result: Result<String, String>, error: *mut *mut c_char) -> *mut c_char {
+    if let Some(e) = unsafe { error.as_mut() } {
+        *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
+    }
+    result.map_or(ptr::null_mut(), |s| give_string(&s))
+}
+
+/// # Safety
+/// targets에는 NUL로 끝나는 경로가 n개 있다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_lines(targets: *const *const c_char, n: usize, siblings: bool) -> *mut SakaduLinkLines {
+    let targets = unsafe { texts(targets, n) };
+    let lines = if targets.len() == n {
+        let spaces = Spaces::load();
+        let marks = marks().clone();
+        SakaduLinkLines::read(&targets, siblings, &marks, &spaces)
+    } else {
+        SakaduLinkLines::default()
+    };
+    Box::into_raw(Box::new(lines))
+}
+
+/// # Safety
+/// lines는 null이거나 아직 풀지 않은 묶음.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_lines_count(lines: *const SakaduLinkLines) -> usize {
+    unsafe { lines.as_ref() }.map_or(0, |l| l.rows.len())
+}
+
+/// # Safety
+/// lines는 null이거나 아직 풀지 않은 묶음. 돌려준 줄은 묶음과 수명이 같다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_line_at(lines: *const SakaduLinkLines, i: usize) -> *const SakaduLinkLine {
+    unsafe { lines.as_ref() }.and_then(|l| l.rows.get(i)).map_or(ptr::null(), ptr::from_ref)
+}
+
+/// # Safety
+/// lines는 null이거나 sakadu_link_lines의 결과를 한 번만 넘긴다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_lines_free(lines: *mut SakaduLinkLines) {
+    if !lines.is_null() {
+        drop(unsafe { Box::from_raw(lines) });
+    }
+}
+
+/// # Safety
+/// targets에는 NUL로 끝나는 경로가 n개 있다. error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_mark(targets: *const *const c_char, n: usize, on: bool, error: *mut *mut c_char) -> *mut c_char {
+    let targets = unsafe { texts(targets, n) };
+    let result = if targets.len() == n && n > 0 {
+        let spaces = Spaces::load();
+        mark(&MARKS, &spaces, &targets, on)
+    } else {
+        Err("폴더 경로를 확인해 주세요".into())
+    };
+    unsafe { note_result(result, error) }
+}
+
+/// # Safety
+/// id는 NUL로 끝나는 글자, targets에는 NUL로 끝나는 경로가 n개 있다. error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_add(id: *const c_char, targets: *const *const c_char, n: usize, error: *mut *mut c_char) -> *mut c_char {
+    let targets = unsafe { texts(targets, n) };
+    let result = match unsafe { str_of(id) } {
+        Some(id) if targets.len() == n && n > 0 => {
+            let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+            add(&mut Spaces::load(), &MARKS, id, &targets, save)
+        }
+        _ => Err("폴더 경로를 확인해 주세요".into()),
+    };
+    unsafe { note_result(result, error) }
 }
 
 #[repr(C)]
@@ -238,26 +442,38 @@ pub unsafe extern "C" fn sakadu_link_valid(id: *const c_char) -> bool {
     Spaces::load().list().iter().any(|s| key(s) == id && available(s))
 }
 
+fn real_or_given(dirs: &[String]) -> Vec<String> {
+    dirs.iter().map(|d| directory(d).unwrap_or_else(|_| d.clone())).collect()
+}
+
 /// # Safety
 /// 글자는 NUL로 끝나며 members에는 count개가 있다. error는 null이거나 쓸 수 있는 자리.
+/// marked면 표시한 폴더와 이어 만든다. 만들면 구성 폴더의 표시를 푼다
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sakadu_link_create(name: *const c_char, parent: *const c_char, members: *const *const c_char, count: usize, error: *mut *mut c_char) -> *mut c_char {
-    let result = if count > MAX_MEMBERS {
-        Err(sakadu::spaces::Problem::TooMany.text())
-    } else {
-        let (name, parent, dirs) = unsafe { (str_of(name), str_of(parent), texts(members, count)) };
-        match (name, parent) {
-            (Some(n), Some(p)) if dirs.len() == count => {
-                let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
-                create(Spaces::load(), n, p, &dirs, save)
+pub unsafe extern "C" fn sakadu_link_create(name: *const c_char, parent: *const c_char, members: *const *const c_char, count: usize, marked: bool, error: *mut *mut c_char) -> *mut c_char {
+    let (name, parent, given) = unsafe { (str_of(name), str_of(parent), texts(members, count)) };
+    let result = match (name, parent) {
+        (Some(n), Some(p)) if given.len() == count => {
+            let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+            // 표시한 폴더와 이어 만들기: 고른 폴더의 실제 경로는 표시를 잡기 전에 구한다
+            let dirs = if marked { marks().with(&real_or_given(&given)) } else { given };
+            if dirs.len() > MAX_MEMBERS {
+                Err(sakadu::spaces::Problem::TooMany.text())
+            } else {
+                let made = create(Spaces::load(), n, p, &dirs, save);
+                if made.is_ok() {
+                    let real = real_or_given(&dirs);
+                    let mut marks = marks();
+                    for d in &real {
+                        marks.unmark(d);
+                    }
+                }
+                made
             }
-            _ => Err("폴더 이름이나 경로를 확인해 주세요".into()),
         }
+        _ => Err("폴더 이름이나 경로를 확인해 주세요".into()),
     };
-    if let Some(e) = unsafe { error.as_mut() } {
-        *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
-    }
-    result.map_or(ptr::null_mut(), |s| give_string(&s))
+    unsafe { note_result(result, error) }
 }
 
 /// # Safety
@@ -396,6 +612,83 @@ mod tests {
             fs::remove_file(&path).unwrap();
             fs::create_dir(&path).unwrap();
             assert!(!available(&spaces.list()[0]));
+        });
+    }
+
+    fn labels(lines: &SakaduLinkLines) -> Vec<String> {
+        lines.rows.iter().map(|r| format!("{}{}{}", r.kind, if r.checked { "v" } else { "" }, if r.enabled { "" } else { "x" })).collect()
+    }
+
+    /// 표시 → 이어 만들기 줄 → 있는 Link에 더하기. 더하면 저장하고 표시를 풀며, 하나라도 안 되면 그대로다
+    #[test]
+    fn menu_marks_then_adds_to_a_link() {
+        with_dirs("menu", |parent, members| {
+            let mut spaces = Spaces::default();
+            let marks = Mutex::new(Marks::default());
+            let read = |t: &[String], spaces: &Spaces| SakaduLinkLines::read(t, false, &lock(&marks).clone(), spaces);
+            let a = vec![members[0].clone()];
+            assert_eq!(labels(&read(&a, &spaces)), ["1"]);
+            assert_eq!(mark(&marks, &spaces, &a, true).unwrap(), "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link");
+            assert!(mark(&marks, &spaces, &["/".to_string()], true).is_err(), "디스크 전체는 표시하지 않는다");
+            let b = vec![members[1].clone()];
+            let lines = read(&b, &spaces);
+            assert_eq!(labels(&lines), ["1", "3"]);
+            assert_eq!(lines.rows[1].count, 2);
+            assert_eq!(labels(&read(&a, &spaces)), ["2"]);
+            assert_eq!(mark(&marks, &spaces, &a, false).unwrap(), "연결 표시를 풀었어요");
+            assert!(lock(&marks).is_empty());
+
+            create(Spaces::default(), "봄", parent, members, |s| {
+                spaces = s.clone();
+                Ok(())
+            }).unwrap();
+            let id = key(&spaces.list()[0]);
+            let c = util::join(parent, "C");
+            fs::create_dir(&c).unwrap();
+            let lines = read(std::slice::from_ref(&c), &spaces);
+            assert_eq!(labels(&lines), ["1", "4", "5"]);
+            // SAFETY: 줄과 글자를 가진 lines가 아직 살아 있다.
+            unsafe { assert_eq!(CStr::from_ptr(lines.rows[2].id).to_str().unwrap(), id) };
+            assert_eq!(labels(&read(&a, &spaces))[2], "5v");
+            let folder = util::join(parent, "Link - 봄");
+            assert_eq!(labels(&read(std::slice::from_ref(&folder), &spaces))[2], "5x");
+
+            mark(&marks, &spaces, std::slice::from_ref(&c), true).unwrap();
+            let before = spaces.clone();
+            assert!(add(&mut spaces, &marks, &id, &[c.clone(), folder], |_| panic!()).is_err());
+            assert_eq!(spaces, before, "하나라도 안 되면 그대로");
+            assert!(add(&mut spaces, &marks, "stale", std::slice::from_ref(&c), |_| panic!()).is_err());
+            assert!(add(&mut spaces, &marks, &id, std::slice::from_ref(&c), |_| Err(std::io::Error::other("fail"))).is_err());
+            assert_eq!((lock(&marks).len(), &spaces), (1, &before), "저장하지 못하면 표시도 기록도 그대로");
+            let mut saved = None;
+            assert_eq!(add(&mut spaces, &marks, &id, std::slice::from_ref(&c), |s| {
+                saved = Some(s.clone());
+                Ok(())
+            }).unwrap(), "‘봄’에 묶었어요");
+            assert_eq!(saved.unwrap().list()[0].members.len(), 3);
+            assert!(lock(&marks).is_empty());
+            assert_eq!(add(&mut spaces, &marks, &id, &a, |_| panic!()).unwrap(), "이미 ‘봄’에 묶여 있어요");
+        });
+    }
+
+    /// 표시한 폴더를 다른 이름의 위 폴더 경로(/tmp와 /private/tmp 같은)로 옮겨도 표시가 따라간다
+    #[test]
+    fn marks_follow_moves_through_an_aliased_parent() {
+        with_dirs("marks-follow", |parent, _| {
+            let alias = util::join(parent, "alias");
+            let real = util::join(parent, "real");
+            fs::create_dir(&real).unwrap();
+            symlink(&real, &alias).unwrap();
+            let from = util::join(&real, "A");
+            fs::create_dir(&from).unwrap();
+            let marks = Mutex::new(Marks::default());
+            mark(&marks, &Spaces::default(), &[util::join(&alias, "A")], true).unwrap();
+            assert_eq!(lock(&marks).list(), std::slice::from_ref(&from));
+            fs::rename(&from, util::join(&real, "B")).unwrap();
+            let (source, to) = (real_source(&util::join(&alias, "A")), directory(&util::join(&alias, "B")).unwrap());
+            assert_eq!(source, from);
+            assert!(lock(&marks).moved(&source, &to));
+            assert_eq!(lock(&marks).list(), [util::join(&real, "B")]);
         });
     }
 

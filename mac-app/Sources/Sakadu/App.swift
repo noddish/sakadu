@@ -751,17 +751,51 @@ extension SelfTest {
         p.newTab(path: root)
         defer { p.closeTab(); try? fm.removeItem(atPath: root) }
         for _ in 0..<60 where p.tab.loading { await wait(0.05) }
+        // 우클릭 'Link' 하위 메뉴 (Windows #145와 같은 줄)
+        func linkTitles(row: Int?) -> [String] {
+            (p.contextMenu(row: row)?.item(withTitle: "Link")?.submenu?.items ?? []).map { $0.isSeparatorItem ? "-" : ($0.state == .on ? "[v] " : "") + $0.title + ($0.isEnabled ? "" : " (off)") }
+        }
+        func pickLink(row: Int?, _ title: String) {
+            guard let item = p.contextMenu(row: row)?.item(withTitle: "Link")?.submenu?.item(withTitle: title),
+                  let action = item.action else { return }
+            NSApp.sendAction(action, to: item.target, from: item)
+        }
         if let l = p.tab.listing, let a = l.index(of: "문서"), let b = l.index(of: "사진") {
             p.select(rows: [a, b])
-            check("Link: 폴더 둘에서 만들기", p.contextMenu(row: a)?.item(withTitle: "새 Link 만들기…") != nil)
+            check("Link 메뉴: 폴더 둘에서 만들기·표시", linkTitles(row: a) == ["고른 폴더로 새 Link 만들기…", "연결할 폴더로 표시"])
             p.select(rows: [a])
-            check("Link: 폴더 하나에서 관리", p.contextMenu(row: a)?.item(withTitle: "Link 관리…") != nil)
+            check("Link 메뉴: 폴더 하나에서 관리·표시", linkTitles(row: a) == ["Link 관리…", "-", "연결할 폴더로 표시"])
+            check("Link 메뉴: 빈 곳이면 이 폴더가 대상", linkTitles(row: nil) == ["Link 관리…", "-", "연결할 폴더로 표시"])
+            p.select(rows: [a])
+            pickLink(row: a, "연결할 폴더로 표시")
+            for _ in 0..<60 where p.toast.text != "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link" { await wait(0.05) }
+            check("Link 메뉴: 표시하면 알림", p.toast.text == "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link")
+            check("Link 메뉴: 표시한 폴더는 풀기", linkTitles(row: a) == ["Link 관리…", "-", "연결 표시 풀기"])
+            check("Link 메뉴: 다른 폴더에서 이어 만들기", linkTitles(row: b) == ["Link 관리…", "-", "연결할 폴더로 표시", "표시한 폴더 1개와 이어 새 Link 만들기…"])
+            pickLink(row: a, "연결 표시 풀기")
+            for _ in 0..<60 where p.toast.text != "연결 표시를 풀었어요" { await wait(0.05) }
+            check("Link 메뉴: 표시 풀기", p.toast.text == "연결 표시를 풀었어요" && linkTitles(row: a).last == "연결할 폴더로 표시")
         } else { check("Link: 시험 폴더를 읽음", false) }
-        guard case .success(let path) = FolderLink.create(name: "함께", parent: root, members: members),
+        // 표시한 폴더와 이어 만들면 표시가 풀린다
+        _ = FolderLink.mark([members[0]], on: true)
+        guard case .success(let path) = FolderLink.create(name: "함께", parent: root, members: [members[1]], marked: true),
               let link = FolderLink.list(member: members[0]).first else {
             check("Link: 새 공유 폴더 만들기", false)
             return
         }
+        check("Link: 표시한 폴더와 이어 만들고 표시를 풂", link.members.count == 2
+              && FolderLink.menuLines(targets: [members[0]], siblings: false).first?.kind == .mark)
+        // 있는 Link에 더하기: 이미 묶였으면 체크, 아니면 더하고 연결된 폴더가 늘어난다
+        let extra = root + "/음악"
+        try? fm.createDirectory(atPath: extra, withIntermediateDirectories: false)
+        let joinedLine = FolderLink.menuLines(targets: [members[0]], siblings: false).last
+        let addLine = FolderLink.menuLines(targets: [extra], siblings: false).last
+        check("Link 메뉴: 있는 Link 줄 (묶였으면 체크)", joinedLine?.checked == true && joinedLine?.label == "‘함께’에 더하기"
+              && addLine?.kind == .add && addLine?.checked == false && addLine?.enabled == true)
+        if let id = addLine?.id, case .success(let note) = FolderLink.add(id: id, targets: [extra]) {
+            check("Link 메뉴: 있는 Link에 더하기", note == "‘함께’에 묶었어요" && FolderLink.list(member: extra).first?.members.count == 3)
+        } else { check("Link 메뉴: 있는 Link에 더하기", false) }
+        check("Link 메뉴: Link 폴더 자체에는 더할 수 없음", FolderLink.menuLines(targets: [path], siblings: false).last?.enabled == false)
         let shared = path + "/공유.txt"
         fm.createFile(atPath: shared, contents: Data("shared".utf8))
         check("Link: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)
@@ -1788,6 +1822,31 @@ extension SelfTest {
         p.debugDragColumn("date", to: Tok.dateColW)
         p.debugDragColumn("size", to: Tok.sizeColW)
         await wait(0.1)
+        w.saveNow()
+
+        // 좁은 칸 (Windows 설정 › 화면 › 좁은 칸, 세션의 widecols): 처음엔 옆으로 밀어 보기, 끄면 뒤쪽 열 숨기기
+        check("좁은 칸: 처음엔 옆으로 밀어 보기 (Windows의 기본)", w.store.side(.wideCols) && w.panes.wideCols && p.wideCols)
+        let layout = w.panes.layout
+        w.panes.setLayout(.twoH)
+        await wait(0.3)
+        // 폴더를 연 첫 칸이 그대로 남아 반쪽 폭이 된다
+        let narrow = p
+        check("좁은 칸: 두 칸으로 나눠도 첫 칸은 그대로", w.panes.panes.contains { $0 === p } && p.tab.stop == .list)
+        narrow.debugDragColumn("date", to: 300)
+        await wait(0.3)
+        check("좁은 칸 › 가로 스크롤: 열을 숨기지 않고 이름 열 폭을 남겨 옆으로 넘침",
+              narrow.debugHiddenColumns.isEmpty && narrow.debugNameWidth >= Tok.nameScrollMin - 0.5 && narrow.debugListOverflows)
+        w.setSide(.wideCols, false)
+        await wait(0.3)
+        check("좁은 칸 › 열 숨기기: 모든 칸이 따르고, 뒤쪽 열을 숨겨 넘치지 않음",
+              w.panes.panes.allSatisfy { !$0.wideCols } && narrow.debugHiddenColumns.contains("kind") && !narrow.debugListOverflows)
+        check("좁은 칸: 세션 파일에 widecols=0", ((try? String(contentsOfFile: SelfTest.configFolder + "/session.txt", encoding: .utf8)) ?? "").contains("widecols=0\n"))
+        w.setSide(.wideCols, true)
+        narrow.debugDragColumn("date", to: Tok.dateColW)
+        await wait(0.1)
+        check("좁은 칸: 다시 켜면 숨긴 열이 돌아옴", narrow.wideCols && narrow.debugHiddenColumns.isEmpty)
+        w.panes.setLayout(layout)
+        await wait(0.2)
         w.saveNow()
         p.setStop(before)
         await wait(0.2)
@@ -3907,6 +3966,15 @@ extension SelfTest {
         model.startRecent = false
         check("설정: 시작 화면 최근 위치 끄기", !w.store.side(.startRecent) && sessionText().contains("startrecent=0\n"))
         model.startRecent = previousRecent
+        // 최근 위치 비우기 (Windows 설정 › 일반과 같다): 남은 수를 보이고, 비우면 기록·세션 파일에서 없어진다
+        let keptRecent = w.store.recent
+        w.store.noteRecent(home)
+        model.refreshSide()
+        check("설정: 남은 최근 위치 수를 보임", model.recentCount == w.store.recent.count && model.recentCount > 0)
+        model.clearRecent()
+        check("설정: 최근 위치 비우기", w.store.recent.isEmpty && model.recentCount == 0 && !sessionText().contains("recent=" + home))
+        for path in keptRecent.reversed() { w.store.noteRecent(path) }
+        w.saveNow()
         model.treeFollow = false
         check("설정: 폴더 따라가기 끄기", !side.treeFollow && sessionText().contains("treefollow=0\n"))
         let restored = MainWindowController(persists: false)

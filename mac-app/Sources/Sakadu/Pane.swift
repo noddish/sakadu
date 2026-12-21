@@ -156,6 +156,15 @@ final class PaneViewController: NSViewController {
     var showHidden = false
     /// 칸 아래에 Link 구역을 보이는가 (보기 › Link 함께 보기. 칸들이 함께 맞춘다)
     var linkZones = true
+    /// 좁은 칸 (설정 › 화면 › 좁은 칸. 칸들이 함께 맞춘다): 켜면 목록 보기의 열을 숨기지 않고 옆으로 밀어 본다(Windows의 기본),
+    /// 끄면 칸이 좁을 때 뒤쪽 열을 숨긴다
+    var wideCols = true {
+        didSet {
+            guard wideCols != oldValue else { return }
+            tableScroll.hasHorizontalScroller = wideCols
+            if isViewLoaded { view.needsLayout = true }
+        }
+    }
 
     var tab: PaneTab { tabs[current] }
 
@@ -437,7 +446,7 @@ final class PaneViewController: NSViewController {
             h.trailingPad = trail
             c.headerCell = h
             c.width = width
-            c.minWidth = id == "name" ? 120 : 48
+            c.minWidth = id == "name" ? ColWidths.nameMin : 48
             c.resizingMask = id == "name" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
             table.addTableColumn(c)
             columns[c.identifier] = c
@@ -450,6 +459,8 @@ final class PaneViewController: NSViewController {
 
         tableScroll.documentView = table
         tableScroll.hasVerticalScroller = true
+        // 좁은 칸을 옆으로 밀어 볼 때만. 넘치지 않으면 막대는 숨는다
+        tableScroll.hasHorizontalScroller = wideCols
         tableScroll.autohidesScrollers = true
         tableScroll.drawsBackground = true
         tableScroll.backgroundColor = Pal.pane
@@ -628,10 +639,12 @@ final class PaneViewController: NSViewController {
         if tab.stop.isIcons { grid.flow.recheck() }
     }
 
-    /// 간단히 보기는 이름만. 목록 보기는 칸이 좁으면 종류 → 크기 → 날짜 차례로 숨긴다 (이름이 읽히게. 시안: 기본 너비에서 560보다 좁으면 종류)
+    /// 간단히 보기는 이름만. 목록 보기는 칸이 좁으면 종류 → 크기 → 날짜 차례로 숨긴다 (이름이 읽히게. 시안: 기본 너비에서 560보다 좁으면 종류).
+    /// 좁은 칸을 옆으로 밀어 보면(wideCols) 숨기지 않는다
     private func hideColumns() {
         guard !tab.stop.isIcons else { return }
-        let hide = tab.stop == .compact ? ["date", "size", "kind"] : (colWidths ?? ColWidths()).hidden(avail: view.bounds.width)
+        let hide: Set<String> = tab.stop == .compact ? ["date", "size", "kind"]
+            : wideCols ? [] : (colWidths ?? ColWidths()).hidden(avail: view.bounds.width)
         for id in ["date", "size", "kind"] {
             let c = columns[.init(id)]
             if c?.isHidden != hide.contains(id) { c?.isHidden = hide.contains(id) }
@@ -661,15 +674,24 @@ final class PaneViewController: NSViewController {
     var debugHiddenColumns: [String] { ["date", "size", "kind"].filter { columns[.init($0)]?.isHidden == true } }
     func debugColumnWidth(_ id: String) -> CGFloat { columns[.init(id)]?.width ?? 0 }
 
-    /// 이름 열이 남는 너비를 모두 쓴다 (목록이 칸보다 넓어져 오른쪽 열이 가려지지 않게)
+    /// 이름 열이 남는 너비를 모두 쓴다 (목록이 칸보다 넓어져 오른쪽 열이 가려지지 않게).
+    /// 좁은 칸을 옆으로 밀어 보면(wideCols, 목록 보기) 이름 열에 Windows와 같은 폭(Tok.nameScrollMin)은 남기고, 모자라면 목록이 칸보다 넓어져 옆으로 민다
     private func fitColumns() {
         guard let name = columns[.init("name")] else { return }
         let avail = tableScroll.contentView.bounds.width
         guard avail > 0 else { return }
+        let scrolls = wideCols && tab.stop == .list
+        // 이름 열이 이 폭보다 좁아지지 않게 (맥의 첫 열 맞추기도 이 아래로는 줄이지 않는다)
+        let least = scrolls ? max(ColWidths.nameMin, Tok.nameScrollMin) : ColWidths.nameMin
+        if name.minWidth != least { name.minWidth = least }
         let others = table.tableColumns.filter { $0 !== name && !$0.isHidden }.reduce(CGFloat(0)) { $0 + $1.width }
         let w = max(name.minWidth, floor(avail - others))
         if abs(name.width - w) > 0.5 { name.width = w }
     }
+
+    /// 확인용: 목록이 옆으로 넘쳐 밀어 볼 수 있는가, 이름 열 폭
+    var debugListOverflows: Bool { table.frame.width > tableScroll.contentView.bounds.width + 0.5 }
+    var debugNameWidth: CGFloat { columns[.init("name")]?.width ?? 0 }
 
     // ── 탭 ──
 

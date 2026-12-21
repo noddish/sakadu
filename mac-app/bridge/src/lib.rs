@@ -451,6 +451,8 @@ pub struct SakaduMetrics {
     /// 목록(드롭박스) 단추 안의 공간 아이콘 한 변, 사이드바를 접었을 때 남는 지금 공간 단추 한 변 (ui::ws_switch)
     pub switch_icon: f32,
     pub ws_compact: f32,
+    /// 좁은 칸을 옆으로 밀어 볼 때(세션의 widecols) 이름 열에 남기는 폭 (ui::NAME_SCROLL_MIN)
+    pub name_scroll_min: f32,
 }
 
 /// 크기 값들 (공용 코드 ui·palette·ui::toolbar·ui::rail·ui::menu·ui::preview_card의 상수)
@@ -526,6 +528,7 @@ pub extern "C" fn sakadu_metrics() -> SakaduMetrics {
         carousel_arrow: ui::ws_carousel::ARROW,
         switch_icon: ui::ws_switch::SWITCH_ICON,
         ws_compact: ui::ws_switch::COMPACT,
+        name_scroll_min: ui::NAME_SCROLL_MIN,
     }
 }
 
@@ -2183,8 +2186,8 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
 
 /// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
 /// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent), 5 폴더 따라가기(treefollow),
-/// 6 Link 함께 보기(linkzones, #168: 끄면 모든 칸에서 Link 구역을 숨긴다).
-/// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬, Link 함께 보기 켬)
+/// 6 Link 함께 보기(linkzones, #168: 끄면 모든 칸에서 Link 구역을 숨긴다), 7 좁은 칸을 옆으로 밀어 보기(widecols: 끄면 뒤쪽 열을 숨긴다).
+/// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬, Link 함께 보기 켬, 옆으로 밀어 보기 켬)
 fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     match which {
         0 => Some(&mut look.side_new_tab),
@@ -2193,6 +2196,7 @@ fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
         4 => Some(&mut look.start_recent),
         5 => Some(&mut look.tree_follow),
         6 => Some(&mut look.link_zones),
+        7 => Some(&mut look.wide_cols),
         _ => None,
     }
 }
@@ -2504,6 +2508,17 @@ pub unsafe extern "C" fn sakadu_workspaces_forget_recent(w: *mut SakaduWorkspace
     if let Some(base) = w.base.as_mut() {
         sakadu::ui::start::forget_recent(&mut base.recent, path);
     }
+}
+
+/// 최근 위치를 모두 지운다 (설정 › 일반 › 최근 위치 비우기, Windows와 같다). 세션 파일에는 저장할 때 적힌다. 지운 수를 돌려준다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_clear_recent(w: *mut SakaduWorkspaces) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(base) = (unsafe { w.as_mut() }).and_then(|w| w.base.as_mut()) else { return 0 };
+    std::mem::take(&mut base.recent).len()
 }
 
 /// 최근 위치들 (최근 것이 앞. 줄마다 이름과 경로). sakadu_rows_free로 푼다
@@ -4790,7 +4805,7 @@ mod tests {
         // SAFETY: 시험용 폴더의 유효한 경로와 창구만 쓰고 결과는 읽은 뒤 한 번씩 푼다.
         unsafe {
             sakadu_config_dir_testing(root.as_ptr());
-            let folder = links::sakadu_link_create(c"demo".as_ptr(), root.as_ptr(), [first.as_ptr(), second.as_ptr()].as_ptr(), 2, ptr::null_mut());
+            let folder = links::sakadu_link_create(c"demo".as_ptr(), root.as_ptr(), [first.as_ptr(), second.as_ptr()].as_ptr(), 2, false, ptr::null_mut());
             assert!(!folder.is_null());
             sakadu_string_free(folder);
             let desk = sakadu_desk_new();
@@ -4920,6 +4935,10 @@ mod tests {
             assert_eq!(recent(w), ["/tmp/가", "/tmp/다", "/tmp/나"]);
             sakadu_workspaces_forget_recent(w, c.as_ptr());
             assert_eq!(recent(w), ["/tmp/가", "/tmp/나"]);
+            // 최근 위치 비우기: 지운 수를 돌려주고, 다시 적은 것은 남는다 (아래에서 세션 파일에 남는지 본다)
+            assert_eq!((sakadu_workspaces_clear_recent(w), sakadu_workspaces_clear_recent(w), sakadu_workspaces_clear_recent(ptr::null_mut())), (2, 0, 0));
+            assert!(recent(w).is_empty());
+            assert!(sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
             // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
             let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
             assert_eq!(side(w), [true, true, false, false]);
@@ -4954,6 +4973,9 @@ mod tests {
             // Link 함께 보기 (#168): 세션 파일이 없으면 켜져 있고, 끄면 Windows와 같은 linkzones=0으로 적힌다
             assert!(sakadu_workspaces_side(w, 6));
             assert!(sakadu_workspaces_set_side(w, 6, false) && !sakadu_workspaces_set_side(w, 6, false));
+            // 좁은 칸: 세션 파일이 없으면 옆으로 밀어 보기(Windows의 기본), 끄면 widecols=0 (열 숨기기)
+            assert!(sakadu_workspaces_side(w, 7));
+            assert!(sakadu_workspaces_set_side(w, 7, false) && !sakadu_workspaces_set_side(w, 7, false));
             let keys = [c"documents".as_ptr(), c"/Volumes/Disk".as_ptr()];
             assert!(sakadu_workspaces_set_places(w, keys.as_ptr(), keys.len()));
             assert!(!sakadu_workspaces_set_places(w, [c"bad,key".as_ptr()].as_ptr(), 1));
@@ -4983,6 +5005,7 @@ mod tests {
             assert!(text.contains("sidew=300\n") && text.contains("places=documents,/Volumes/Disk\n"), "{text}");
             assert!(!sakadu_workspaces_side(w, 5));
             assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "Link 함께 보기도 남는다: {text}");
+            assert!(text.contains("widecols=0\n") && !sakadu_workspaces_side(w, 7), "좁은 칸도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
             assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));
             sakadu_string_free(new_tab);

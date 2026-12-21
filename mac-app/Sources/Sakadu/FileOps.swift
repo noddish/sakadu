@@ -1114,6 +1114,8 @@ extension PaneViewController {
             }
             menu.addItem(.separator())
             addPin()
+            // Link: 고른 것이 없으면 이 칸의 폴더가 대상 (Windows와 같다)
+            addLinkMenu(to: menu)
             add("다시 읽기", #selector(menuReload(_:)))
         }
         return menu

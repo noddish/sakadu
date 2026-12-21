@@ -76,6 +76,8 @@ enum Tok {
     static let dateColW: CGFloat = 120
     static let sizeColW: CGFloat = 76
     static let kindColW: CGFloat = 152
+    /// 좁은 칸을 옆으로 밀어 볼 때(설정 › 화면 › 좁은 칸) 이름 열에 남기는 폭 (ui::NAME_SCROLL_MIN, Windows와 같다)
+    static let nameScrollMin = CGFloat(m.name_scroll_min)
 }
 
 /// 글자 단계 (docs/design-rules.md 3장). 크기·굵기·숫자 꼴은 공용 코드 typo에서 받는다 (Windows와 같은 값). 자간은 글꼴 기본값.

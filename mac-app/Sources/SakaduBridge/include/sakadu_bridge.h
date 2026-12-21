@@ -53,6 +53,7 @@ typedef struct SakaduMetrics {
     // 회전판: 전체 높이, 타일 한 변(가운데·첫째 옆·둘째 옆)과 모서리, ‹ › 단추 한 변
     float carousel_h, carousel_tile[3], carousel_tile_r[3], carousel_arrow;
     float switch_icon, ws_compact;  // 목록 단추 안의 공간 아이콘, 사이드바를 접었을 때 남는 지금 공간 단추
+    float name_scroll_min;  // 좁은 칸을 옆으로 밀어 볼 때(widecols) 이름 열에 남기는 폭
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
 float sakadu_side_common_top(float upper_h, float lower_h, float list_h, float gap);  // 아래 묶음이 시작하는 y (짧으면 바닥에 붙는다)
@@ -299,6 +300,7 @@ bool sakadu_workspaces_set_side_width(SakaduWorkspaces *w, float width);
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
 bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
 void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);
+size_t sakadu_workspaces_clear_recent(SakaduWorkspaces *w);  // 최근 위치를 모두 지운다. 지운 수
 SakaduRows *sakadu_workspaces_recent(const SakaduWorkspaces *w);  // 최근 것이 앞. sakadu_rows_free로 푼다
 char *sakadu_workspaces_new_tab(const SakaduWorkspaces *w);  // 새 탭을 열 곳: "::start" 시작 화면, "::same" 같은 폴더, 또는 폴더. sakadu_string_free로 푼다
 bool sakadu_workspaces_save(const SakaduWorkspaces *w, char **error);            // workspaces.txt + session.txt
