@@ -4856,7 +4856,8 @@ mod tests {
             assert_eq!(std::fs::read(&out).unwrap(), b"memo");
             sakadu_rows_free(r);
             let _ = std::fs::remove_dir_all(std::path::Path::new(&out).parent().unwrap());
-            assert!(!sakadu_archive_note(0).is_null() && sakadu_archive_note(3).is_null());
+            assert!(!sakadu_archive_note(0).is_null() && sakadu_archive_note(4).is_null());
+            assert_eq!(CStr::from_ptr(sakadu_archive_note(3)).to_str().unwrap(), sakadu::archive_mac::CANCELLED);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
