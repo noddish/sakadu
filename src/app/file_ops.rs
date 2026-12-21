@@ -377,31 +377,29 @@ impl App {
         }
         let tab = self.panes[p].tab();
         let root = tab.loc.dir().map(sakadu::tops::dir_key);
-        let mut next = self.tops.clone();
-        let mut changed = false;
-        for (dir, names) in &groups {
-            // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다).
-            // 펼친 하위 폴더는 다 읽어 넣은 그 폴더의 하위 항목으로만 본다
-            let present: Option<HashSet<String>> = if root.as_deref() == Some(&sakadu::tops::dir_key(dir)) {
-                matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect())
-            } else {
-                tab.children_names(dir)
-            };
-            match next.change(dir, names, on, present.as_ref()) {
-                Err(sakadu::tops::Refused::Full) => {
-                    self.pin_note(p, sakadu::tops::full_note());
-                    return self.invalidate();
+        let changes: Vec<(String, Vec<String>, Option<HashSet<String>>)> = groups
+            .into_iter()
+            .map(|(dir, names)| {
+                // 다 읽은 목록을 보고 있을 때만 지금 없는 이름을 함께 치운다 (걸러 보기·숨김으로 안 보이는 항목도 있는 것이다).
+                // 펼친 하위 폴더는 다 읽어 넣은 그 폴더의 하위 항목으로만 본다
+                let present = if root.as_deref() == Some(&sakadu::tops::dir_key(&dir)) {
+                    matches!(tab.state, LoadState::Ready).then(|| tab.entries.iter().map(|e| sakadu::pane::top_key(&e.name_string())).collect())
+                } else {
+                    tab.children_names(&dir)
+                };
+                (dir, names, present)
+            })
+            .collect();
+        match self.tops.change_many(&changes, on) {
+            Err(sakadu::tops::Refused::Full) => self.pin_note(p, sakadu::tops::full_note()),
+            Ok(false) => {}
+            Ok(true) => {
+                let saved = self.tops.save();
+                self.refresh_tops();
+                match saved {
+                    Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
+                    Ok(()) => self.pin_note(p, sakadu::tops::note(on, paths.len())),
                 }
-                Ok(c) => changed |= c,
-            }
-        }
-        if changed {
-            self.tops = next;
-            let saved = self.tops.save();
-            self.refresh_tops();
-            match saved {
-                Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
-                Ok(()) => self.pin_note(p, sakadu::tops::note(on, paths.len())),
             }
         }
         self.invalidate();
