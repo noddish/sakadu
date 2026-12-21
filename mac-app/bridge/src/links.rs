@@ -104,6 +104,15 @@ fn follow_one(spaces: &mut Spaces, from: &str, to: &str) -> bool {
     changed
 }
 
+/// 옮기기 전 경로를 위 폴더만 실제 경로로 푼다 (원래 폴더는 이미 없다). 풀지 못하면 그대로
+fn real_source(from: &str) -> String {
+    let parent = util::parent(from).and_then(|p| fs::canonicalize(p).ok());
+    match parent.as_ref().and_then(|p| p.to_str()) {
+        Some(parent) => util::join(parent, util::file_name(from)),
+        None => from.to_string(),
+    }
+}
+
 pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     if moved.is_empty() {
         return Ok(false);
@@ -111,10 +120,11 @@ pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     {
         // 표시한 폴더도 옮긴 곳을 따라간다 (옮긴 곳의 실제 경로로)
-        let real: Vec<_> = moved.iter().map(|(from, to)| (from, directory(to).unwrap_or_else(|_| to.clone()))).collect();
+        // 표시는 실제 경로로 적었다: 옮기기 전 경로도 위 폴더를 실제 경로로 풀고 마지막 이름은 그대로 둔다 (follow_one과 같다)
+        let real: Vec<_> = moved.iter().map(|(from, to)| (real_source(from), directory(to).unwrap_or_else(|_| to.clone()))).collect();
         let mut marks = marks();
         for (from, to) in real {
-            marks.moved(from, &to);
+            marks.moved(&from, &to);
         }
     }
     let mut spaces = Spaces::load();
@@ -658,6 +668,27 @@ mod tests {
             assert_eq!(saved.unwrap().list()[0].members.len(), 3);
             assert!(lock(&marks).is_empty());
             assert_eq!(add(&mut spaces, &marks, &id, &a, |_| panic!()).unwrap(), "이미 ‘봄’에 묶여 있어요");
+        });
+    }
+
+    /// 표시한 폴더를 다른 이름의 위 폴더 경로(/tmp와 /private/tmp 같은)로 옮겨도 표시가 따라간다
+    #[test]
+    fn marks_follow_moves_through_an_aliased_parent() {
+        with_dirs("marks-follow", |parent, _| {
+            let alias = util::join(parent, "alias");
+            let real = util::join(parent, "real");
+            fs::create_dir(&real).unwrap();
+            symlink(&real, &alias).unwrap();
+            let from = util::join(&real, "A");
+            fs::create_dir(&from).unwrap();
+            let marks = Mutex::new(Marks::default());
+            mark(&marks, &Spaces::default(), &[util::join(&alias, "A")], true).unwrap();
+            assert_eq!(lock(&marks).list(), std::slice::from_ref(&from));
+            fs::rename(&from, util::join(&real, "B")).unwrap();
+            let (source, to) = (real_source(&util::join(&alias, "A")), directory(&util::join(&alias, "B")).unwrap());
+            assert_eq!(source, from);
+            assert!(lock(&marks).moved(&source, &to));
+            assert_eq!(lock(&marks).list(), [util::join(&real, "B")]);
         });
     }
 
