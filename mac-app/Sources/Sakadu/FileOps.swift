@@ -1253,6 +1253,14 @@ extension PaneViewController: NSMenuItemValidation {
 }
 
 /// 다른 앱으로 열기: 어떤 앱이 열 수 있는지는 맥에 묻는다. 시험은 길을 바꿔 끼운다
+/// 파일·앱을 맥의 '열기'로 연다. 기다리지 않는다: 잠든 외장 디스크의 파일이면 맥이 종류를 읽는 동안 창이 멈췄다
+/// (Windows #189와 같은 뜻). 열지 못해도 전처럼 따로 알리지 않는다
+enum Launch {
+    static func open(_ url: URL) {
+        NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+    }
+}
+
 enum OpenWith {
     final class Pick: NSObject {
         let files: [URL]

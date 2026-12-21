@@ -24,7 +24,7 @@ final class SearchController {
     /// 시험: roots 가운데 맥이 접근을 묻는 폴더로 칠 것 (앱에서는 공용 코드가 정한다: 데스크탑·문서·다운로드, iCloud Drive)
     var asking: [String] = []
     /// 맥의 설정을 여는 길 (시험은 가짜로 바꾼다)
-    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var openURL: (URL) -> Void = { Launch.open($0) }
     /// 맥 설정의 '파일 및 폴더' (접근을 거절한 폴더를 다시 허용하는 곳. 예전 시제품과 같은 주소)
     static let privacyURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!
     /// 지금 칸의 폴더 (창이 준다). 압축 파일 안처럼 디스크의 폴더가 아니면 nil
