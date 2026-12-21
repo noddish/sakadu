@@ -96,6 +96,8 @@ pub struct PaneScene<'a> {
     /// 이 칸에서 끌고 있는 탭, 이 칸에 탭을 놓을 자리
     pub dragged_tab: Option<usize>,
     pub tab_drop: Option<usize>,
+    /// 탭 줄에서 여러 개 고른 탭 번호 (지금 탭 말고도 고른 것이 있을 때만 그린다, #159)
+    pub picked_tabs: Vec<usize>,
     /// 끌어 온 것(파일, 다른 칸의 탭)을 이 칸에 놓는다 / 이 줄(폴더)에 놓는다
     pub drop_on_pane: bool,
     pub drop_row: Option<usize>,
@@ -129,6 +131,11 @@ pub trait EntryArt<G> {
     /// 썸네일을 bx 안에 그린다 (size는 DIP 크기). 아직 없으면 false
     fn thumbnail(&mut self, g: &mut G, tab: &Tab, e: &Entry, bx: R, size: f32, opacity: f32) -> bool;
     fn type_name(&mut self, tab: &Tab, e: &Entry) -> String;
+}
+
+/// 함께 고른 탭의 바탕 (#159): 지금 탭 바탕(accent_soft)을 칸 면 쪽으로 반만큼. 회색인 올림(hover)과 달리 강조 색을 품는다
+pub fn picked_fill(t: &Theme) -> Color {
+    mix(t.pane, t.accent_soft, 0.5)
 }
 
 /// 탭 사이 구분선의 높이와 진하기 (dim 색에 겹치는 양. 트리 가지 선과 같다)
@@ -189,11 +196,18 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
         }
         let current = i == s.current;
         let hovered = hovered_tab == Some(i);
+        // 함께 고른 탭(#159): 지금 탭보다 옅은 강조 색 바탕에 보통 글자 (올려도 그대로)
+        let picked = !current && s.picked_tabs.len() > 1 && s.picked_tabs.contains(&i);
         if current {
             gfx.fill_round(*tr, tr.h() / 2.0, if active { t.accent_soft } else { well(&t) });
             // 고대비에서는 바탕색만으로 구분이 어려우니 테두리를 더한다
             if t.high_contrast {
                 gfx.stroke_round(tr.inset(0.5, 0.5), tr.h() / 2.0, if active { t.focus } else { t.pane_border }, 1.0);
+            }
+        } else if picked {
+            gfx.fill_round(*tr, tr.h() / 2.0, picked_fill(&t));
+            if t.high_contrast {
+                gfx.stroke_round(tr.inset(0.5, 0.5), tr.h() / 2.0, t.pane_border, 1.0);
             }
         } else if hovered {
             gfx.fill_round(*tr, tr.h() / 2.0, t.hover);
@@ -216,7 +230,7 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
     let tab_line = alpha(t.dim, TAB_SEP_ALPHA);
     for (i, pair) in trs.windows(2).enumerate() {
         let (a, b) = (pair[0], pair[1]);
-        let filled = |k: usize| k == s.current || hovered_tab == Some(k);
+        let filled = |k: usize| k == s.current || hovered_tab == Some(k) || (s.picked_tabs.len() > 1 && s.picked_tabs.contains(&k));
         if a.w() <= 0.0 || b.w() <= 0.0 || filled(i) || filled(i + 1) {
             continue;
         }
@@ -858,6 +872,7 @@ mod tests {
             rename_box: None,
             dragged_tab: None,
             tab_drop: None,
+            picked_tabs: Vec::new(),
             drop_on_pane: false,
             drop_row: None,
             drop_zone: None,

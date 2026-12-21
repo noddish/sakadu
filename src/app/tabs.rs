@@ -42,6 +42,86 @@ impl App {
         self.invalidate();
     }
 
+    /// 탭 t를 닫는다. t가 함께 고른 탭이면 고른 탭을 모두 닫는다 (#159: Ctrl+W·가운데 단추·×)
+    pub(super) fn close_tab_or_picked(&mut self, p: usize, t: usize) {
+        let picked = self.picked_tabs(p);
+        if picked.len() > 1 && picked.contains(&t) {
+            self.close_picked(p);
+        } else {
+            self.close_tab(p, t);
+        }
+    }
+
+    /// 고른 탭을 함께 닫는다 (#159). 지금 탭도 닫히니 그 자리 뒤의 첫 남은 탭이 지금 탭이 된다.
+    /// 칸의 모든 탭이면 모두 닫기처럼 시작 화면 탭 하나를 남긴다. 닫은 탭은 하나씩 Ctrl+Shift+T로 다시 연다
+    pub(super) fn close_picked(&mut self, p: usize) {
+        let picked = self.picked_tabs(p);
+        let (n, active) = (self.panes[p].tabs.len(), self.panes[p].active);
+        let Some(next) = active_after_close(n, active, &picked) else {
+            self.close_tabs(p, active, CloseSet::All);
+            return;
+        };
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for &i in picked.iter().rev() {
+            self.forget_tab(p, i);
+        }
+        self.panes[p].active = next;
+        self.after_tab_switch(p);
+        self.invalidate();
+    }
+
+    /// 고른 탭만 남기고 칸의 나머지 탭을 닫는다 (#159, 탭 메뉴의 "나머지 탭 닫기"). 지금 탭은 고른 것에 들어 있어 그대로다
+    pub(super) fn close_unpicked(&mut self, p: usize) {
+        let picked = self.picked_tabs(p);
+        // 뒤에서부터 빼야 앞의 번호가 그대로다 (remove_tab이 지금 탭을 같은 탭에 맞춰 둔다)
+        for i in (0..self.panes[p].tabs.len()).rev().filter(|i| !picked.contains(i)) {
+            self.forget_tab(p, i);
+        }
+        self.invalidate();
+    }
+
+    /// 고른 탭을 한 덩어리로 옮긴다 (#159): 같은 칸이면 원래 차례 at 앞으로, 다른 칸이면 그 칸의 at 자리로.
+    /// 다른 칸으로 옮기면 그 칸이 지금 칸이 되고 옮긴 탭은 고른 채로 남는다. 칸의 모든 탭을 옮기면 시작 화면 탭 하나를 남긴다
+    pub(super) fn move_picked(&mut self, p: usize, q: usize, at: usize) {
+        let picked = self.picked_tabs(p);
+        if picked.len() <= 1 {
+            self.move_tab(p, self.panes[p].active, q, at);
+            return;
+        }
+        let active_id = self.panes[p].tab().id;
+        let ids: Vec<u64> = picked.iter().map(|&i| self.panes[p].tabs[i].id).collect();
+        if p == q {
+            let pane = &mut self.panes[p];
+            let mut old: Vec<Option<Tab>> = std::mem::take(&mut pane.tabs).into_iter().map(Some).collect();
+            pane.tabs = moved_order(old.len(), &picked, at).into_iter().filter_map(|i| old[i].take()).collect();
+            pane.active = pane.tabs.iter().position(|t| t.id == active_id).unwrap_or(0);
+            self.tab_pick = TabPick { pane: p, ids };
+            self.invalidate();
+            return;
+        }
+        let (n, active) = (self.panes[p].tabs.len(), self.panes[p].active);
+        let next = active_after_close(n, active, &picked);
+        let mut moved: Vec<Tab> = picked.iter().rev().map(|&i| self.panes[p].tabs.remove(i)).collect();
+        moved.reverse();
+        match next {
+            Some(k) => self.panes[p].active = k,
+            None => {
+                let id = self.next_tab_id();
+                self.panes[p].tabs.push(Tab::new(id, Location::Start));
+                self.panes[p].active = 0;
+            }
+        }
+        self.after_tab_switch(p);
+        let dst = &mut self.panes[q];
+        let at = at.min(dst.tabs.len());
+        let k = moved.iter().position(|t| t.id == active_id).unwrap_or(0);
+        dst.tabs.splice(at..at, moved);
+        dst.active = at + k;
+        self.activate_pane(q);
+        self.after_tab_switch(q);
+        self.tab_pick = TabPick { pane: q, ids };
+    }
+
     /// 탭 하나를 빼고, Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다 (다시 읽기는 부르는 쪽이)
     fn forget_tab(&mut self, p: usize, t: usize) {
         let closed = self.panes[p].remove_tab(t);
@@ -144,6 +224,20 @@ impl App {
         }
     }
 
+    /// 칸 p에서 고른 탭 번호 (작은 것부터, #159). 지금 탭은 늘 들어 있고, 고른 칸이 아니면 지금 탭 하나뿐이다.
+    /// 닫히거나 옮겨져 이 칸에 없는 id는 건너뛴다 (고른 탭을 읽는 곳은 모두 이것을 쓴다)
+    pub(super) fn picked_tabs(&self, p: usize) -> Vec<usize> {
+        let pane = &self.panes[p];
+        let ids: &[u64] = if self.tab_pick.pane == p { &self.tab_pick.ids } else { &[] };
+        picked_indices(&pane.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), pane.active, ids)
+    }
+
+    /// 칸 p의 이 탭 번호들을 고른 것으로 둔다 (지금 탭은 따로 더하지 않아도 들어 있다)
+    pub(super) fn set_tab_pick(&mut self, p: usize, picked: &[usize]) {
+        let ids = picked.iter().filter_map(|&i| self.panes[p].tabs.get(i).map(|t| t.id)).collect();
+        self.tab_pick = TabPick { pane: p, ids };
+    }
+
     pub(super) fn cycle_tab(&mut self, p: usize, back: bool) {
         let n = self.panes[p].tabs.len();
         let a = self.panes[p].active;
@@ -152,6 +246,10 @@ impl App {
 
     /// 탭을 바꾸면 그 탭을 다시 읽는다(보이지 않는 동안 바뀐 내용 반영)
     pub(super) fn after_tab_switch(&mut self, p: usize) {
+        // 지금 탭이 바뀌면 그 칸에서 고른 탭은 풀린다 (#159. 여러 탭을 다루는 쪽은 뒤에 다시 고른다)
+        if self.tab_pick.pane == p {
+            self.tab_pick.ids.clear();
+        }
         if matches!(self.edit_mode, EditMode::Rename(e) | EditMode::Address(e) if e == p) {
             self.cancel_edit();
         }
@@ -191,6 +289,8 @@ impl App {
             EditMode::Address(_) => self.cancel_edit(),
         }
         self.active = p;
+        // 고르기는 지금 칸에서만 (#159): 다른 칸으로 가면 앞 칸에서 고른 탭은 풀린다
+        self.tab_pick.ids.clear();
         self.start_keys = false;
         let f = self.panes[p].tab().filter.clone();
         self.set_filter_edit_text(&f);
@@ -213,6 +313,7 @@ impl App {
             self.cancel_edit();
         }
         self.close_view_menu();
+        self.tab_pick.ids.clear();
         let before = self.layout.count();
         self.layout = l;
         if self.active >= l.count() {
@@ -334,6 +435,59 @@ impl App {
     }
 }
 
+/// 탭 줄에서 여러 개 고른 탭 (#159). 고르기는 한 칸에서만이고, 지금 탭은 늘 고른 것에 든다 (ids에 없어도)
+#[derive(Default)]
+pub(super) struct TabPick {
+    pub pane: usize,
+    pub ids: Vec<u64>,
+}
+
+/// 탭 id가 tab_ids 차례로 늘어선 칸에서 고른 탭 번호: pick에 든 것과 지금 탭 (작은 것부터)
+pub(super) fn picked_indices(tab_ids: &[u64], active: usize, pick: &[u64]) -> Vec<usize> {
+    (0..tab_ids.len()).filter(|&i| i == active || pick.contains(&tab_ids[i])).collect()
+}
+
+/// 탭을 Ctrl·Shift+클릭했을 때 새로 고른 탭 번호 (#159. 지금 탭은 바뀌지 않는다).
+/// Shift: 지금 탭부터 누른 탭까지 (Ctrl도 누르면 고른 것에 더한다). Ctrl: 누른 탭을 넣거나 뺀다 (지금 탭은 뺄 수 없다)
+pub(super) fn pick_click(n: usize, active: usize, picked: &[usize], t: usize, ctrl: bool, shift: bool) -> Vec<usize> {
+    if t >= n {
+        return picked.to_vec();
+    }
+    let mut out: Vec<usize> = if shift {
+        let range = active.min(t)..=active.max(t);
+        if ctrl { picked.iter().copied().chain(range).collect() } else { range.collect() }
+    } else if ctrl && t != active {
+        if picked.contains(&t) { picked.iter().copied().filter(|&i| i != t).collect() } else { picked.iter().copied().chain([t]).collect() }
+    } else {
+        picked.to_vec()
+    };
+    out.push(active);
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// 탭이 n개인 칸에서 closing(작은 것부터)을 닫은 뒤의 지금 탭: 남은 탭 차례의 번호.
+/// 지금 탭이 남으면 그 탭, 닫히면 그 자리 뒤의 첫 남은 탭(없으면 마지막 남은 탭). 남는 탭이 없으면 None
+pub(super) fn active_after_close(n: usize, active: usize, closing: &[usize]) -> Option<usize> {
+    let left: Vec<usize> = (0..n).filter(|i| !closing.contains(i)).collect();
+    if left.is_empty() {
+        return None;
+    }
+    Some(match left.iter().position(|&i| i == active) {
+        Some(k) => k,
+        None => left.iter().position(|&i| i > active).unwrap_or(left.len() - 1),
+    })
+}
+
+/// 탭이 n개인 칸에서 picked(작은 것부터)를 원래 차례의 at 앞으로 한 덩어리로 옮긴 차례 (옛 번호들. at은 0..=n)
+pub(super) fn moved_order(n: usize, picked: &[usize], at: usize) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..at.min(n)).filter(|i| !picked.contains(i)).collect();
+    out.extend(picked.iter().copied().filter(|&i| i < n));
+    out.extend((at.min(n)..n).filter(|i| !picked.contains(i)));
+    out
+}
+
 /// 탭 메뉴에서 한꺼번에 닫는 묶음 (#164)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum CloseSet {
@@ -363,6 +517,8 @@ mod tab_cmd {
     pub const REOPEN: u32 = 5;
     pub const COPY_PATH: u32 = 6;
     pub const PIN: u32 = 7;
+    /// 다른 칸으로 옮기기 (#159): MOVE + 칸 번호
+    pub const MOVE: u32 = 100;
 }
 
 /// 탭 메뉴를 만들 때 보는 것
@@ -371,6 +527,11 @@ pub(super) struct TabMenuState {
     pub n: usize,
     /// 누른 탭 번호
     pub t: usize,
+    /// 누른 탭이 함께 고른 탭이면 고른 탭 수, 아니면 0 (#159)
+    pub picked: usize,
+    /// 이 칸의 번호와 보이는 칸 수 (다른 칸으로 옮기기 줄)
+    pub pane: usize,
+    pub panes: usize,
     /// 칸에 시작 화면 탭 하나만 있다 (모두 닫아도 그대로)
     pub only_start: bool,
     /// 닫은 탭 기록이 있다
@@ -393,10 +554,12 @@ pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
         None => label.to_string(),
     };
     let many = s.n > 1;
+    // 함께 고른 탭을 눌렀으면 닫기는 고른 탭 모두, "다른 탭"은 고르지 않은 탭이다 (#159)
+    let picked = s.picked > 1;
     let close_lines = [
-        // 마지막 탭은 닫지 않는다 (Ctrl+W와 같다). 탭 여러 개 고르기(#159)가 들어오면 "고른 탭 닫기"는 이 줄 아래에 둔다
-        many.then(|| (CLOSE, with_key("닫기(&C)", &s.close_key))),
-        many.then(|| (OTHERS, "다른 탭 모두 닫기(&O)".to_string())),
+        // 마지막 탭은 닫지 않는다 (Ctrl+W와 같다)
+        many.then(|| (CLOSE, if picked { with_key(&format!("고른 탭 {}개 닫기(&C)", s.picked), &s.close_key) } else { with_key("닫기(&C)", &s.close_key) })),
+        (many && s.picked < s.n).then(|| (OTHERS, if picked { "나머지 탭 닫기(&O)" } else { "다른 탭 모두 닫기(&O)" }.to_string())),
         (s.t + 1 < s.n).then(|| (RIGHT, "오른쪽 탭 닫기(&R)".to_string())),
         (!s.only_start).then(|| (ALL, "모두 닫기(&L)".to_string())),
     ];
@@ -407,6 +570,14 @@ pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
             items.push((0, String::new()));
         }
     };
+    // 다른 칸으로 옮기기: 칸 번호는 명령 메뉴의 "N번 칸"과 같다. 고른 탭이면 모두 옮긴다.
+    // 칸에 하나뿐인 탭은 옮기면 칸이 비니 두지 않는다 (끌면 같은 위치를 새 탭으로 연다)
+    if s.panes > 1 && many {
+        sep(&mut items);
+        for q in (0..s.panes).filter(|&q| q != s.pane) {
+            items.push((MOVE + q as u32, format!("{}번 칸으로 옮기기(&{})", q + 1, q + 1)));
+        }
+    }
     if s.can_reopen {
         sep(&mut items);
         items.push((REOPEN, with_key("닫은 탭 다시 열기(&T)", &s.reopen_key)));
@@ -425,19 +596,24 @@ pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
 /// 탭의 오른쪽 버튼 메뉴 (#164). 누른 탭으로 바꾸지는 않는다 (브라우저와 같다)
 pub(super) fn show_tab_menu(hwnd: HWND, p: usize, t: usize, pt: POINT) {
     use crate::keys::{Action, Combo};
-    let Some(state) = with_app(|a| {
+    let Some((picked_ids, state)) = with_app(|a| {
         let pane = a.panes.get(p)?;
         let tab = pane.tabs.get(t)?;
-        Some(TabMenuState {
+        let picked = a.picked_tabs(p);
+        let picked_ids: Vec<u64> = if picked.len() > 1 && picked.contains(&t) { picked.iter().map(|&i| pane.tabs[i].id).collect() } else { Vec::new() };
+        Some((picked_ids, TabMenuState {
             n: pane.tabs.len(),
             t,
+            picked: if picked.len() > 1 && picked.contains(&t) { picked.len() } else { 0 },
+            pane: p,
+            panes: a.layout.count(),
             only_start: pane.tabs.len() == 1 && tab.loc == Location::Start,
             can_reopen: !a.closed_tabs.is_empty(),
             has_dir: tab.loc.dir().is_some(),
             can_pin: tab.loc.dir().is_some_and(|d| crate::archive::archive_of(d).is_none()),
             close_key: a.keys.get(Action::CloseTab).map(Combo::label),
             reopen_key: a.keys.get(Action::ReopenTab).map(Combo::label),
-        })
+        }))
     })
     .flatten() else {
         return;
@@ -453,9 +629,25 @@ pub(super) fn show_tab_menu(hwnd: HWND, p: usize, t: usize, pt: POINT) {
         if a.panes.get(p).is_none_or(|pane| pane.tabs.len() != state.n) {
             return;
         }
+        // 메뉴를 열 때 고른 탭으로 한다 (그 사이 고른 것이 바뀌었어도)
+        let picked = !picked_ids.is_empty();
+        if picked {
+            a.tab_pick = TabPick { pane: p, ids: picked_ids.clone() };
+        }
         match cmd {
+            tab_cmd::CLOSE if picked => a.close_picked(p),
             tab_cmd::CLOSE => a.close_tab(p, t),
+            tab_cmd::OTHERS if picked => a.close_unpicked(p),
             tab_cmd::OTHERS => a.close_tabs(p, t, CloseSet::Others),
+            c if c >= tab_cmd::MOVE && ((c - tab_cmd::MOVE) as usize) < a.layout.count() => {
+                let q = (c - tab_cmd::MOVE) as usize;
+                let at = a.panes[q].tabs.len();
+                if picked {
+                    a.move_picked(p, q, at);
+                } else {
+                    a.move_tab(p, t, q, at);
+                }
+            }
             tab_cmd::RIGHT => a.close_tabs(p, t, CloseSet::Right),
             tab_cmd::ALL => a.close_tabs(p, t, CloseSet::All),
             tab_cmd::REOPEN => a.reopen_closed_tab(),
@@ -475,7 +667,7 @@ mod tests {
     use super::*;
 
     fn state(n: usize, t: usize) -> TabMenuState {
-        TabMenuState { n, t, only_start: false, can_reopen: true, has_dir: true, can_pin: true, close_key: Some("Ctrl+W".into()), reopen_key: Some("Ctrl+Shift+T".into()) }
+        TabMenuState { n, t, picked: 0, pane: 0, panes: 1, only_start: false, can_reopen: true, has_dir: true, can_pin: true, close_key: Some("Ctrl+W".into()), reopen_key: Some("Ctrl+Shift+T".into()) }
     }
 
     fn ids(items: &[(u32, String)]) -> Vec<u32> {
@@ -508,6 +700,73 @@ mod tests {
         // 단축키를 뺐으면 글자만
         let s = TabMenuState { close_key: None, ..state(2, 0) };
         assert_eq!(tab_menu_items(&s)[0].1, "닫기(&C)");
+    }
+
+    #[test]
+    fn picked_indices_keep_active_and_skip_gone_ids() {
+        // 탭 id 10, 11, 12, 13. 지금 탭은 1번(11)
+        assert_eq!(picked_indices(&[10, 11, 12, 13], 1, &[]), vec![1]);
+        assert_eq!(picked_indices(&[10, 11, 12, 13], 1, &[13, 10]), vec![0, 1, 3]);
+        // 닫히거나 옮겨진 id(99)는 건너뛴다
+        assert_eq!(picked_indices(&[10, 11, 12, 13], 1, &[99, 12]), vec![1, 2]);
+    }
+
+    #[test]
+    fn pick_click_rules() {
+        // 탭 5개, 지금 탭 1번
+        // Ctrl: 넣고 빼기
+        assert_eq!(pick_click(5, 1, &[1], 3, true, false), vec![1, 3]);
+        assert_eq!(pick_click(5, 1, &[1, 3], 3, true, false), vec![1]);
+        // Ctrl+지금 탭: 뺄 수 없다
+        assert_eq!(pick_click(5, 1, &[1, 3], 1, true, false), vec![1, 3]);
+        // Shift: 지금 탭부터 누른 탭까지 (앞서 고른 것은 바뀐다)
+        assert_eq!(pick_click(5, 1, &[1, 4], 3, false, true), vec![1, 2, 3]);
+        assert_eq!(pick_click(5, 3, &[3], 0, false, true), vec![0, 1, 2, 3]);
+        // Ctrl+Shift: 고른 것에 그 범위를 더한다
+        assert_eq!(pick_click(5, 1, &[1, 4], 2, true, true), vec![1, 2, 4]);
+        // 없는 탭 번호: 그대로
+        assert_eq!(pick_click(5, 1, &[1, 3], 9, true, false), vec![1, 3]);
+    }
+
+    #[test]
+    fn active_after_close_picks_next_left_tab() {
+        // 지금 탭(2)이 남는다: 앞의 0을 닫았으니 1
+        assert_eq!(active_after_close(5, 2, &[0]), Some(1));
+        // 지금 탭(1)을 닫는다: 그 뒤의 첫 남은 탭(4) → 남은 차례 [0, 4]의 1
+        assert_eq!(active_after_close(5, 1, &[1, 2, 3]), Some(1));
+        // 뒤에 남은 탭이 없으면 마지막 남은 탭
+        assert_eq!(active_after_close(5, 4, &[3, 4]), Some(2));
+        // 다 닫으면 None (부르는 쪽이 시작 화면 탭을 둔다)
+        assert_eq!(active_after_close(3, 0, &[0, 1, 2]), None);
+    }
+
+    #[test]
+    fn moved_order_keeps_block_together() {
+        // [0 1 2 3 4]에서 1, 3을 4 앞으로
+        assert_eq!(moved_order(5, &[1, 3], 4), vec![0, 2, 1, 3, 4]);
+        // 맨 앞으로, 맨 뒤로
+        assert_eq!(moved_order(5, &[2, 4], 0), vec![2, 4, 0, 1, 3]);
+        assert_eq!(moved_order(5, &[0, 1], 5), vec![2, 3, 4, 0, 1]);
+        // 덩어리 안쪽 자리에 놓으면 떨어져 있던 것이 붙는다
+        assert_eq!(moved_order(5, &[1, 3], 2), vec![0, 1, 3, 2, 4]);
+    }
+
+    #[test]
+    fn tab_menu_with_picked_tabs_and_panes() {
+        // 고른 탭 3개 중 하나를 눌렀다: 닫기는 고른 탭 모두, 다른 탭은 "나머지"
+        let items = tab_menu_items(&TabMenuState { picked: 3, ..state(5, 1) });
+        assert_eq!(ids(&items), vec![1, 2, 3, 4, 0, 5, 0, 6, 7]);
+        assert_eq!(items[0].1, "고른 탭 3개 닫기(&C)\tCtrl+W");
+        assert_eq!(items[1].1, "나머지 탭 닫기(&O)");
+        // 칸의 탭을 모두 골랐으면 나머지가 없다
+        assert_eq!(ids(&tab_menu_items(&TabMenuState { picked: 3, ..state(3, 2) })), vec![1, 4, 0, 5, 0, 6, 7]);
+        // 칸이 셋이고 2번 칸(번호 1)의 탭: 1번·3번 칸으로 옮기기
+        let items = tab_menu_items(&TabMenuState { pane: 1, panes: 3, ..state(2, 0) });
+        assert_eq!(ids(&items), vec![1, 2, 3, 4, 0, 100, 102, 0, 5, 0, 6, 7]);
+        assert_eq!(items[5].1, "1번 칸으로 옮기기(&1)");
+        assert_eq!(items[6].1, "3번 칸으로 옮기기(&3)");
+        // 칸에 하나뿐인 탭은 옮기기 줄이 없다
+        assert_eq!(ids(&tab_menu_items(&TabMenuState { pane: 1, panes: 3, ..state(1, 0) })), vec![4, 0, 5, 0, 6, 7]);
     }
 
     #[test]

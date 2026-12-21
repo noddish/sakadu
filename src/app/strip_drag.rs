@@ -8,6 +8,9 @@ use super::*;
 use sakadu::ui::rail::{RAIL_ITEM, RAIL_PITCH, RailGeom};
 use sakadu::ui::side_flow::{SideFlow, StripPlan, strip_plan};
 
+/// 함께 끄는 탭 수 배지의 높이 (DIP, #159)
+const BADGE: f32 = 18.0;
+
 /// 끄기 시작으로 보는 거리 (DIP)
 pub(super) const DRAG_START: f32 = 6.0;
 
@@ -15,6 +18,8 @@ pub(super) const DRAG_START: f32 = 6.0;
 pub(super) struct TabDrag {
     pub from: usize,
     pub tab: usize,
+    /// 함께 끄는 탭 번호 (작은 것부터, tab 포함). 함께 고른 탭을 잡았으면 고른 탭 모두, 아니면 tab 하나 (#159)
+    pub group: Vec<usize>,
     /// 떠서 마우스를 따라오는 칩 (화면 좌표)
     pub card: R,
     /// 놓을 칸과 자리 (그 칸의 원래 탭 차례: 그 앞에 넣는다). 칸 밖이면 None
@@ -30,6 +35,11 @@ pub(super) struct RailDrag {
     pub to: usize,
     /// 보이는 공간마다 놓일 시작 (레일 방향 좌표, geom.spaces 차례)
     pub plan: StripPlan,
+}
+
+/// 끄는 칸의 칩 크기: 잡은 칩 말고 함께 끄는 칩은 0 (자리를 차지하지 않고 접힌다, #159. 잡은 칩은 skip으로 빠진다)
+fn sizes_without(trs: &[R], group: &[usize], tab: usize) -> Vec<f32> {
+    trs.iter().enumerate().map(|(i, r)| if i != tab && group.contains(&i) { 0.0 } else { r.w() }).collect()
 }
 
 /// 칩 줄에서 보이는 칩들 사이 간격과 첫 칩의 시작
@@ -63,12 +73,13 @@ impl App {
         let from_rect = rects.iter().find(|(q, _)| *q == pane)?.1;
         let tr = *self.chips(pane, &geom(from_rect)).0.get(tab)?;
         let card = R::new(x - gx, y - gy, x - gx + tr.w(), y - gy + tr.h());
+        let group = self.drag_group(pane, tab);
         let to = rects.iter().find(|(_, r)| r.contains(x, y)).map(|&(q, r)| {
             let g = geom(r);
             if g.head.contains(x, y) {
                 let trs = self.chips(q, &g).0;
                 let (origin, gap) = strip_origin_gap(&trs);
-                let sizes: Vec<f32> = trs.iter().map(R::w).collect();
+                let sizes = if q == pane { sizes_without(&trs, &group, tab) } else { trs.iter().map(R::w).collect() };
                 let skip = (q == pane).then_some(tab);
                 (q, strip_plan(&sizes, origin, gap, skip, Some((card.l + card.w() / 2.0, card.w()))).insert)
             } else if q == pane {
@@ -79,14 +90,36 @@ impl App {
                 (q, self.panes[q].tabs.len())
             }
         });
-        Some(TabDrag { from: pane, tab, card, to })
+        Some(TabDrag { from: pane, tab, group, card, to })
+    }
+
+    /// 칸 pane의 tab을 잡았을 때 함께 끄는 탭 번호 (작은 것부터): 함께 고른 탭을 잡았으면 고른 탭 모두, 아니면 tab 하나 (#159)
+    fn drag_group(&self, pane: usize, tab: usize) -> Vec<usize> {
+        let picked = self.picked_tabs(pane);
+        if picked.len() > 1 && picked.contains(&tab) { picked } else { vec![tab] }
+    }
+
+    /// 끄는 탭들을 사이드바에 놓으면 넣을 폴더: 함께 끄는 탭 가운데 폴더인 것 (내 PC·시작 화면·압축 파일 안은 건너뛴다)
+    fn drag_pin_dirs(&self) -> Vec<String> {
+        let Drag::TabMove { pane, tab, .. } = self.drag else { return Vec::new() };
+        let Some(p) = self.panes.get(pane) else { return Vec::new() };
+        self.drag_group(pane, tab)
+            .into_iter()
+            .filter_map(|i| p.tabs.get(i)?.loc.dir().filter(|d| crate::archive::archive_of(d).is_none()).map(String::from))
+            .collect()
     }
 
     /// 칸 p에 그릴 칩 자리: 끄는 동안 빈자리를 만들고, 자리가 바뀐 칩은 미끄러져 간다. 끄는 칩은 폭 0(그리지 않는다)
     pub(super) fn shown_chips(&mut self, p: usize, trs: &[R], add: R, drag: Option<&TabDrag>) -> (Vec<R>, R) {
         let (origin, gap) = strip_origin_gap(trs);
-        let sizes: Vec<f32> = trs.iter().map(R::w).collect();
-        let skip = drag.filter(|d| d.from == p).map(|d| d.tab);
+        let from_here = drag.filter(|d| d.from == p);
+        // 끄는 칸에서는 함께 끄는 칩이 접힌다 (#159)
+        let sizes = match from_here {
+            Some(d) => sizes_without(trs, &d.group, d.tab),
+            None => trs.iter().map(R::w).collect(),
+        };
+        let skip = from_here.map(|d| d.tab);
+        let folded = |i: usize| from_here.is_some_and(|d| d.group.contains(&i));
         // 이 칸에 놓으려 하면 그만큼 빈자리를 만든다 (카드 가운데, 폭)
         let drop = drag.and_then(|d| match d.to {
             Some((q, _)) if q != p => None,
@@ -116,7 +149,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, r)| match shown.get(i).copied().flatten() {
-                Some(l) if Some(i) != skip => R::new(l, r.t, l + r.w(), r.b),
+                Some(l) if !folded(i) => R::new(l, r.t, l + r.w(), r.b),
                 _ => R::new(r.l, r.t, r.l, r.b),
             })
             .collect();
@@ -132,11 +165,10 @@ impl App {
 
     /// 끄는 탭을 놓으면 그 탭의 폴더를 넣을 사이드바 자리 (#181, 책갈피 단추 대신): 레일의 지금 공간 아이콘(드롭박스형은 접힌 단추)이나
     /// 고정 구역이면 이 공간에 고정(PinEmpty), '모든 공간' 구역이면 즐겨찾기(FavEmpty). 폴더 파일을 끌어 놓을 때(drop_dir_at)와 같은 자리다.
-    /// 폴더 탭이 아니면(내 PC·시작 화면·압축 파일 안) None
+    /// 끄는 탭(함께 끄는 탭 모두) 가운데 폴더 탭이 없으면(내 PC·시작 화면·압축 파일 안) None. 잡은 탭이 폴더가 아니어도 된다 (#159)
     pub(super) fn tab_pin_target(&self) -> Option<Side> {
-        let Drag::TabMove { pane, tab, x, y, .. } = self.drag else { return None };
-        let dir = self.panes.get(pane)?.tabs.get(tab)?.loc.dir()?;
-        if self.settings.is_some() || crate::archive::archive_of(dir).is_some() {
+        let Drag::TabMove { x, y, .. } = self.drag else { return None };
+        if self.settings.is_some() || self.drag_pin_dirs().is_empty() {
             return None;
         }
         if let Some(h) = self.bar_hit(x, y) {
@@ -153,22 +185,34 @@ impl App {
     /// 탭을 놓았다: 사이드바 위면 그 폴더를 고정하거나 즐겨찾기에 넣고(탭은 그대로), 아니면 보이던 빈자리 그대로 옮기고
     /// 옮긴 칩은 카드 자리에서 새 자리로 미끄러져 들어가게 한다
     pub(super) fn drop_tab(&mut self) {
-        if let (Some(side), &Drag::TabMove { pane, tab, .. }) = (self.tab_pin_target(), &self.drag) {
-            let Some(dir) = self.panes[pane].tabs.get(tab).and_then(|t| t.loc.dir().map(String::from)) else { return };
+        if let (Some(side), Some(d)) = (self.tab_pin_target(), self.tab_drag()) {
+            // 함께 끄는 탭이면 그 폴더들을 모두 (폴더가 아닌 탭과 압축 파일 안은 건너뛴다, #159)
+            let dirs = self.drag_pin_dirs();
             if side == Side::FavEmpty {
-                self.add_favorite_paths(&[dir]);
+                self.add_favorite_paths(&dirs);
+            } else if let [dir] = dirs.as_slice() {
+                self.pin_one(d.from, dir, None);
             } else {
-                self.pin_one(pane, &dir, None);
+                self.pin_paths(&dirs);
             }
             return;
         }
         let Some(d) = self.tab_drag() else { return };
         let Some((q, at)) = d.to else { return };
-        if q == d.from && (at == d.tab || at == d.tab + 1) {
+        // 끌어 온 칸의 목록 위: 옮기지 않는다 (함께 끄는 탭이 떨어져 있으면 at 자리로 모일 수 있어서 따로 본다)
+        if q == d.from && !self.drag_in_head(q) {
+            return;
+        }
+        let n = self.panes[d.from].tabs.len();
+        if q == d.from && tabs::moved_order(n, &d.group, at).into_iter().eq(0..n) {
             return;
         }
         let id = self.panes[d.from].tabs.get(d.tab).map(|t| t.id);
-        self.move_tab(d.from, d.tab, q, at);
+        if d.group.len() > 1 {
+            self.move_picked(d.from, q, at);
+        } else {
+            self.move_tab(d.from, d.tab, q, at);
+        }
         if let Some(id) = id {
             if self.tab_flows.len() <= q {
                 self.tab_flows.resize_with(q + 1, SideFlow::default);
@@ -186,6 +230,16 @@ impl App {
         let r = d.card;
         floating_card(g, &t, r, r.h() / 2.0, SHADOW_M, Some(if t.high_contrast { t.focus } else { t.border }));
         g.text(&tab.loc.title(), R::new(r.l + SP_M, r.t, r.r - SP_M, r.b), Font::Normal, t.text);
+        // 함께 끄는 탭 수 (#159): 카드 오른쪽 위 귀퉁이의 강조 색 배지
+        if d.group.len() > 1 {
+            let label = d.group.len().to_string();
+            let tw = g.measure(&label, Font::Small);
+            let w = (tw + SP_S * 2.0).max(BADGE);
+            let b = R::new(r.r - w + SP_XS, r.t - SP_XS * 2.0, r.r + SP_XS, r.t - SP_XS * 2.0 + BADGE);
+            g.fill_round(b, BADGE / 2.0, t.accent);
+            let x = b.l + (b.w() - tw) / 2.0;
+            g.text(&label, R::new(x, b.t, b.r, b.b), Font::Small, sakadu::palette::ink_on(t.accent));
+        }
     }
 
     // ---------- 작업 공간 레일 ----------
@@ -261,5 +315,29 @@ impl App {
     pub(super) fn strip_flows_moving(&self) -> bool {
         // 보이는 칸만: 칸 수를 줄여 사라진 칸의 움직임은 그려지지 않아 끝나지 않는다
         self.rail_flow.moving || self.tab_flows.iter().take(self.layout.count()).any(|f| f.moving)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn group_drag_folds_other_picked_chips() {
+        // 칩 다섯 개(폭 50, 간격 4, 시작 0). 1·3번을 함께 끌고 1번을 잡았다: 3번은 접힌다
+        let trs: Vec<R> = (0..5).map(|i| R::new(i as f32 * 54.0, 0.0, i as f32 * 54.0 + 50.0, 30.0)).collect();
+        let sizes = sizes_without(&trs, &[1, 3], 1);
+        assert_eq!(sizes, vec![50.0, 50.0, 50.0, 0.0, 50.0]);
+        // 남은 칩(0, 2, 4)이 당겨져 붙는다
+        let plan = strip_plan(&sizes, 0.0, 4.0, Some(1), None);
+        assert_eq!(plan.targets, vec![Some(0.0), None, Some(54.0), None, Some(108.0)]);
+        // 카드를 맨 끝에 놓으면 원래 차례의 끝(5) 앞으로: 덩어리가 맨 뒤로 간다
+        let plan = strip_plan(&sizes, 0.0, 4.0, Some(1), Some((500.0, 50.0)));
+        assert_eq!(plan.insert, 5);
+        assert_eq!(super::tabs::moved_order(5, &[1, 3], plan.insert), vec![0, 2, 4, 1, 3]);
+        // 카드를 0번과 2번 사이(당겨진 2번의 가운데 79보다 앞)에 놓으면 2번 앞으로
+        let plan = strip_plan(&sizes, 0.0, 4.0, Some(1), Some((60.0, 50.0)));
+        assert_eq!(plan.insert, 2);
+        assert_eq!(super::tabs::moved_order(5, &[1, 3], plan.insert), vec![0, 1, 3, 2, 4]);
     }
 }
