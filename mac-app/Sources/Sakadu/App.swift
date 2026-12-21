@@ -2785,6 +2785,32 @@ extension SelfTest {
         check("탭 끌기 Esc: 그 뒤 마우스를 떼어도 옮겨지지 않음", order() == ["/Library", first, "/System"] && w.panes.tabCard.isHidden)
         w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: 0, onList: true)
         check("탭 끌기: 제 칸의 목록 위에 놓으면 그대로 (누른 탭이 지금 탭이 될 뿐)", order() == ["/Library", first, "/System"] && w.panes.tabCard.isHidden && strip.debugDragSkip == nil)
+        // 사이드바에 놓기 (Windows #181): Pinned 구역에 놓으면 그 폴더를 고정하고 탭은 그대로, 즐겨찾기 구역이면 즐겨찾기
+        if let pinAt = w.sidebar.debugTabDropPoint(.pin) {
+            w.panes.debugDragTab(pane: 0, tab: 0, toWindow: pinAt, hold: true)
+            check("탭을 사이드바에: Pinned 위면 그 구역에 테두리", w.panes.tabDrag?.side == .pin && w.sidebar.debugTabDropShown)
+            w.panes.debugDropTab()
+            check("탭을 사이드바에: 놓으면 고정, 탭은 그대로", w.store.isPinned("/Library") && order() == ["/Library", first, "/System"]
+                  && w.panes.tabCard.isHidden && !w.sidebar.debugTabDropShown && strip.debugDragSkip == nil)
+            w.sidebar.onUnpin?("/Library")
+        } else { check("탭을 사이드바에: Pinned 구역이 보임", false) }
+        if let favAt = w.sidebar.debugTabDropPoint(.favorite) {
+            let favsBefore = w.sidebar.favoritePaths
+            w.panes.debugDragTab(pane: 0, tab: 2, toWindow: favAt, hold: true)
+            check("탭을 사이드바에: 즐겨찾기 위면 즐겨찾기로", w.panes.tabDrag?.side == .favorite)
+            w.panes.cancelTabDrag()
+            check("탭을 사이드바에: 그만두면(Esc) 아무것도 넣지 않음", w.panes.tabDrag == nil && !w.sidebar.debugTabDropShown && order() == ["/Library", first, "/System"]
+                  && w.sidebar.favoritePaths == favsBefore)
+        }
+        // 새 탭은 지금 탭 바로 뒤에 생긴다: 시작 화면 탭의 자리를 찾아 쓴다
+        p.newTab(path: PaneTab.startPath)
+        if let start = p.tabs.firstIndex(where: \.isStart), let pinAt = w.sidebar.debugTabDropPoint(.pin) {
+            w.panes.debugDragTab(pane: 0, tab: start, toWindow: pinAt, hold: true)
+            check("탭을 사이드바에: 시작 화면 탭은 넣을 폴더가 없어 놓을 곳이 아님", w.panes.tabDrag != nil && w.panes.tabDrag?.side == nil)
+            w.panes.cancelTabDrag()
+        }
+        if let start = p.tabs.firstIndex(where: \.isStart) { p.closeTab(start) }
+        check("탭을 사이드바에: 시험 뒤 탭은 처음대로", order() == ["/Library", first, "/System"])
         p.selectTab(1)
         await wait(0.3)
 

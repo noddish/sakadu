@@ -103,6 +103,10 @@ final class PanesController: NSViewController, PaneDelegate {
     var tabDrag: TabDragState?
     /// 탭을 끄는 동안 Esc를 받는 감시 (끝나면 뗀다)
     var tabDragKeys: Any?
+    /// 탭을 사이드바에 놓기 (Windows #181): 창 좌표의 놓을 자리, 그 자리 보이기, 놓기 (메인 창이 준다)
+    var sideTabDrop: ((NSPoint) -> SidebarViewController.TabDrop?)?
+    var showSideTabDrop: ((SidebarViewController.TabDrop?) -> Void)?
+    var dropTabsOnSide: ((SidebarViewController.TabDrop, [String]) -> Void)?
 
     override func loadView() {
         let root = PanesHost()
@@ -901,6 +905,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.addFavorites = { [weak self] paths in self?.addFavorites(paths.map { ($0, Self.isFolder($0)) }) ?? false }
         sidebar.canPin = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
         sidebar.addPins = { [weak self] paths in self?.pinPaths(paths) ?? false }
+        // 탭을 사이드바에 놓으면 그 폴더를 고정하거나 즐겨찾기에 넣는다 (탭은 그대로, Windows #181)
+        panes.sideTabDrop = { [weak self] point in self?.sidebar.tabDrop(atWindow: point) }
+        panes.showSideTabDrop = { [weak self] drop in self?.sidebar.showTabDrop(drop) }
+        panes.dropTabsOnSide = { [weak self] drop, dirs in
+            guard let self else { return }
+            switch drop {
+            case .pin: _ = pinPaths(dirs)
+            case .favorite: _ = addFavorites(dirs.map { ($0, true) })
+            }
+        }
         panes.onChange = { [weak self] in self?.syncChrome() }
 
         _ = panes.view
