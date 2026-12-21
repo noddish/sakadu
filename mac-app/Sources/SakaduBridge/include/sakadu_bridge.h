@@ -425,6 +425,15 @@ int64_t sakadu_carousel_offset(size_t i, size_t current, size_t n);  // i번 공
 size_t sakadu_strip_plan(const float *sizes, size_t n, float origin, float gap, intptr_t skip, bool drop, float center, float width, float *targets,
                          float *end);
 
+// 확장자별 우클릭 메뉴 줄 (#179, Windows와 같은 파일 menus.txt). 줄 목록은 "확장자\t보일 이름\t찾을 이름\n" 줄들 (sakadu_string_free로 푼다)
+char *sakadu_menus_list(void);                                       // 둔 줄 모두, 메뉴의 차례대로
+char *sakadu_menus_for_files(const char *const *paths, size_t n);    // 고른 파일 모두에 둔 앱들 (폴더는 부르는 쪽이 뺀다)
+char *sakadu_menus_ext_of(const char *path);                         // 확장자 (작은 글자, 점 없이). 없으면 NULL
+// 두거나 빼고 저장한다. 1 두었다, 0 뺐다, -1 더 둘 수 없다(error에 알릴 말), -2 확장자·이름을 모른다, -3 저장하지 못했다(error에 까닭)
+int32_t sakadu_menus_toggle(const char *ext, const char *name, const char *id, char **error);
+bool sakadu_menus_move(size_t k, bool up, char **error);  // k번째 줄을 한 칸 위·아래로 옮겨 저장. 옮겼으면 true
+bool sakadu_menus_remove(size_t k, char **error);         // k번째 줄을 빼고 저장. 뺐으면 true
+
 // 탭 여러 개 고르기 (#159, Windows와 같은 규칙). 번호는 그 칸의 탭 차례, picked·closing은 작은 것부터.
 // ⌘(add)·⇧(range)+클릭으로 새로 고른 탭 번호를 out(n개 자리)에 적고 그 수를 돌려준다 (지금 탭은 늘 든다)
 size_t sakadu_tab_pick_click(size_t n, size_t active, const size_t *picked, size_t len, size_t t, bool add, bool range, size_t *out);

@@ -1068,6 +1068,17 @@ extension PaneViewController {
         let canChange = canChangeFiles || inArchive
         if n > 0 {
             add("열기", #selector(menuOpen(_:)))
+            // 확장자별 줄 (#179, Windows와 같다): 열기 바로 아래. 고른 것이 모두 파일이고 그 종류마다 같은 앱을 두었을 때만.
+            // 압축 파일 안과 앱 묶음(.app 따위, Windows의 실행 파일)에는 두지 않는다
+            if !inArchive, selectedItems.allSatisfy({ !$0.isDir }) {
+                let files = selectedItems.map(\.path)
+                for app in MenuApps.forFiles(files) {
+                    let item = NSMenuItem(title: app.label, action: #selector(menuOpenMenuApp(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = MenuAppPick(app: app, files: files)
+                    menu.addItem(item)
+                }
+            }
             if !tabbableSelection.isEmpty { add("새 탭에서 열기", #selector(menuOpenTabs(_:))) }
             // 다른 앱으로 열기: 파일만 골랐을 때 (압축 파일 안의 것은 꺼내야 해서 뺀다)
             if !inArchive, selectedItems.allSatisfy({ !$0.isFolder }) {
@@ -1131,7 +1142,63 @@ extension PaneViewController {
         other.target = self
         other.representedObject = OpenWith.Pick(files: files, app: nil)
         menu.addItem(other)
+        // '.확장자' 첫 메뉴에 두기 (#179, Windows와 같다): 파일 하나일 때, 같은 앱들에 둔 것은 체크. 겹친 앱(같은 찾을 이름·보일 이름)은 한 번
+        let apps = (main.map { [$0] } ?? []) + others
+        if files.count == 1, let ext = MenuApps.ext(of: files[0].path), !apps.isEmpty, files.allSatisfy({ !Self.isAppBundle($0) }) {
+            let placed = MenuApps.all().filter { $0.ext == ext }
+            let pins = NSMenu()
+            var seen: [(String, String)] = []
+            for app in apps {
+                let (name, id) = (OpenWith.name(app), OpenWith.id(app))
+                guard !seen.contains(where: { $0.0.lowercased() == id.lowercased() && $0.1 == name }) else { continue }
+                seen.append((id, name))
+                let item = NSMenuItem(title: name, action: #selector(menuPinApp(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = MenuAppPick(app: MenuApps.App(ext: ext, name: name, id: id), files: [])
+                item.state = placed.contains { $0.id.lowercased() == id.lowercased() && $0.name == name } ? .on : .off
+                pins.addItem(item)
+            }
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "‘.\(ext)’ 첫 메뉴에 두기", action: nil, keyEquivalent: "").submenu = pins
+        }
         return menu
+    }
+
+    /// 앱 묶음(.app 따위)인가: 확장자별 줄을 두지 않는다 (Windows가 실행 파일 종류에 두지 않는 것과 같다)
+    private static func isAppBundle(_ url: URL) -> Bool { Kinds.isPackageExt(url.pathExtension.lowercased()) }
+
+    /// 확장자별 줄과 첫 메뉴에 두기의 줄이 들고 가는 것
+    final class MenuAppPick: NSObject {
+        let app: MenuApps.App
+        let files: [String]
+        init(app: MenuApps.App, files: [String]) {
+            self.app = app
+            self.files = files
+        }
+    }
+
+    /// 첫 메뉴에 두기 (#179): 두었으면 빼고, 아니면 둔다. 바로 저장하고 알린다 (Windows와 같은 말)
+    @objc private func menuPinApp(_ sender: NSMenuItem) {
+        guard let pick = sender.representedObject as? MenuAppPick else { return }
+        let app = pick.app
+        switch MenuApps.toggle(ext: app.ext, name: app.name, id: app.id) {
+        case .on: toast.show("첫 메뉴에 ‘\(app.label)’를 두었어요")
+        case .off: toast.show("첫 메뉴에서 ‘\(app.label)’를 뺐어요")
+        case .refused(let why): toast.show(why)
+        }
+    }
+
+    /// 확장자별 줄 (#179): 고른 파일 모두를 그 앱으로. 많으면 열기처럼 먼저 묻는다.
+    /// 앱은 그 파일들을 열 수 있는 앱 목록에서 다시 찾는다: 없으면(지웠거나 연결이 바뀌었다) 열지 않고 알린다
+    @objc private func menuOpenMenuApp(_ sender: NSMenuItem) {
+        guard let pick = sender.representedObject as? MenuAppPick else { return }
+        if pick.files.count > Self.openAskOver, !Self.confirmOpenMany(pick.files.count) { return }
+        let files = pick.files.map { URL(fileURLWithPath: $0) }
+        guard let app = OpenWith.find(id: pick.app.id, name: pick.app.name, files: files) else {
+            toast.show("‘\(pick.app.name)’ 앱을 찾지 못했어요 · 설정에서 뺄 수 있어요")
+            return
+        }
+        OpenWith.open(files, app)
     }
 
     @objc private func menuOpenWith(_ sender: NSMenuItem) {
@@ -1221,6 +1288,17 @@ enum OpenWith {
         panel.allowsMultipleSelection = false
         panel.prompt = "열기"
         return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// 확장자별 줄(#179)에 적을 찾을 이름: 번들 id (없으면 앱의 경로)
+    static func id(_ app: URL) -> String { Bundle(url: app)?.bundleIdentifier ?? app.path }
+
+    /// 확장자별 줄의 앱을 다시 찾는다: 고른 파일을 모두 열 수 있는 앱 가운데 찾을 이름(대소문자는 가리지 않는다)과 보일 이름이 같은 것,
+    /// 없으면 찾을 이름만 같은 첫 것 (앱을 고치며 이름이 바뀌었을 수 있다. Windows와 같다). 없으면 nil
+    static func find(id: String, name: String, files: [URL]) -> URL? {
+        let (main, others) = apps(files)
+        let same = ((main.map { [$0] } ?? []) + others).filter { self.id($0).lowercased() == id.lowercased() }
+        return same.first { self.name($0) == name } ?? same.first
     }
 
     static func name(_ app: URL) -> String {

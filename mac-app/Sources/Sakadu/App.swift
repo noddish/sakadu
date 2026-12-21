@@ -2446,13 +2446,51 @@ extension SelfTest {
         let fileMenu = p.contextMenu(row: row("memo.txt"))
         let withMenu = fileMenu?.items.first { $0.title == "다른 앱으로 열기" }?.submenu
         check("다른 앱으로 열기: 파일의 우클릭 메뉴에 (열기 바로 아래), 기본 앱이 맨 위",
-              fileMenu?.items.prefix(2).map(\.title) == ["열기", "다른 앱으로 열기"] && withMenu?.items.map(\.title) == ["가짜 A", "", "가짜 B", "", "기타…"])
+              fileMenu?.items.prefix(2).map(\.title) == ["열기", "다른 앱으로 열기"]
+                  && withMenu?.items.map(\.title) == ["가짜 A", "", "가짜 B", "", "기타…", "", "‘.txt’ 첫 메뉴에 두기"])
         check("다른 앱으로 열기: 폴더의 우클릭 메뉴에는 없음", folderMenu?.items.contains { $0.title == "다른 앱으로 열기" } == false)
         for title in ["가짜 B", "기타…"] {
             if let item = withMenu?.items.first(where: { $0.title == title }), let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
         }
         check("다른 앱으로 열기: 고른 앱으로 그 파일을 열고, 기타…는 직접 고른 앱으로",
               openedWith.map(\.app) == ["가짜 B.app", "가짜 C.app"] && openedWith.allSatisfy { $0.files == ["memo.txt"] })
+
+        // 확장자별 줄 (#179, Windows와 같은 menus.txt): 첫 메뉴에 두기 → 열기 바로 아래에 줄 → 누르면 그 앱으로
+        openedWith = []
+        func send(_ item: NSMenuItem?) { if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } }
+        func pins() -> NSMenu? {
+            p.contextMenu(row: row("memo.txt"))?.items.first { $0.title == "다른 앱으로 열기" }?.submenu?.items.first { $0.title == "‘.txt’ 첫 메뉴에 두기" }?.submenu
+        }
+        check("확장자별 줄: 첫 메뉴에 두기에 그 파일을 여는 앱들, 처음에는 체크 없음",
+              pins()?.items.map(\.title) == ["가짜 A", "가짜 B"] && pins()?.items.allSatisfy { $0.state == .off } == true && MenuApps.all().isEmpty)
+        send(pins()?.items.first { $0.title == "가짜 B" })
+        check("확장자별 줄: 두면 menus.txt에 적히고 체크", MenuApps.all() == [MenuApps.App(ext: "txt", name: "가짜 B", id: appB.path)]
+              && pins()?.items.first { $0.title == "가짜 B" }?.state == .on && p.toast.text == "첫 메뉴에 ‘가짜 B에서 열기’를 두었어요")
+        let withLine = p.contextMenu(row: row("memo.txt"))
+        check("확장자별 줄: 열기 바로 아래에 ‘앱에서 열기’", withLine?.items.prefix(3).map(\.title) == ["열기", "가짜 B에서 열기", "다른 앱으로 열기"])
+        check("확장자별 줄: 폴더에는 없음", p.contextMenu(row: row("문서"))?.items.contains { $0.title == "가짜 B에서 열기" } == false)
+        send(withLine?.items.first { $0.title == "가짜 B에서 열기" })
+        check("확장자별 줄: 누르면 그 앱으로 연다", openedWith.map(\.app) == ["가짜 B.app"] && openedWith.first?.files == ["memo.txt"])
+        OpenWith.apps = { _ in (appA, []) }
+        send(p.contextMenu(row: row("memo.txt"))?.items.first { $0.title == "가짜 B에서 열기" })
+        check("확장자별 줄: 그 파일을 열 수 있는 앱에 없으면 열지 않고 알림",
+              openedWith.count == 1 && p.toast.text == "‘가짜 B’ 앱을 찾지 못했어요 · 설정에서 뺄 수 있어요")
+        OpenWith.apps = { _ in (appA, [appB]) }
+        send(pins()?.items.first { $0.title == "가짜 B" })
+        check("확장자별 줄: 다시 누르면 빼고 줄도 사라짐", MenuApps.all().isEmpty
+              && p.contextMenu(row: row("memo.txt"))?.items.contains { $0.title == "가짜 B에서 열기" } == false)
+        // 설정 창의 우클릭 메뉴: 옮기기·빼기
+        _ = MenuApps.toggle(ext: "txt", name: "가짜 A", id: appA.path)
+        _ = MenuApps.toggle(ext: "md", name: "가짜 B", id: appB.path)
+        let menuModel = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
+                                      places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }), onPlaces: {})
+        check("설정 우클릭 메뉴: 둔 줄이 차례대로", menuModel.menuApps.map(\.label) == ["가짜 A에서 열기", "가짜 B에서 열기"])
+        menuModel.moveMenuApp(1, up: true)
+        check("설정 우클릭 메뉴: 위로 옮기기", menuModel.menuApps.map(\.ext) == ["md", "txt"] && MenuApps.all().map(\.ext) == ["md", "txt"])
+        menuModel.removeMenuApp(0)
+        check("설정 우클릭 메뉴: 빼면 알리고 파일에서도 빠짐",
+              menuModel.menuApps.map(\.ext) == ["txt"] && menuModel.menuNote == "‘.md’ 파일의 첫 메뉴에서 ‘가짜 B에서 열기’를 뺐어요")
+        menuModel.removeMenuApp(0)
         (OpenWith.apps, OpenWith.open, OpenWith.choose) = (oldApps, oldOpen, oldChoose)
         if let item = p.contextMenu(row: row("문서"))?.items.first(where: { $0.title == "새 탭에서 열기" }), let action = item.action {
             NSApp.sendAction(action, to: item.target, from: item)

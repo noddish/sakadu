@@ -958,6 +958,86 @@ struct StripPlan: Equatable {
     }
 }
 
+/// 확장자별 우클릭 메뉴 줄 (#179, Windows와 같은 파일 menus.txt): 파일 종류마다 '열기' 바로 아래에 둘 앱.
+/// 맥에서 찾을 이름은 앱의 번들 id다 (없으면 앱의 경로). 열 때 그 파일을 열 수 있는 앱 목록에서 다시 찾는다
+enum MenuApps {
+    struct App: Equatable {
+        /// 확장자: 작은 글자, 점 없이
+        var ext: String
+        /// 메뉴에 보일 앱 이름
+        var name: String
+        /// 다시 찾을 이름 (번들 id나 앱 경로)
+        var id: String
+        /// 메뉴 줄의 글 ("Photoshop에서 열기". Windows와 같다)
+        var label: String { "\(name)에서 열기" }
+    }
+
+    private static func parse(_ raw: UnsafeMutablePointer<CChar>?) -> [App] {
+        guard let raw else { return [] }
+        defer { sakadu_string_free(raw) }
+        return String(cString: raw).split(separator: "\n").compactMap { line in
+            let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            return f.count >= 3 ? App(ext: f[0], name: f[1], id: f[2]) : nil
+        }
+    }
+
+    /// 둔 줄 모두, 메뉴의 차례대로
+    static func all() -> [App] { parse(sakadu_menus_list()) }
+
+    /// 고른 파일들 모두에 둔 앱들 (파일마다 그 확장자에 같은 앱을 두었을 때만)
+    static func forFiles(_ paths: [String]) -> [App] {
+        guard !paths.isEmpty else { return [] }
+        let copies = paths.map { strdup($0) }
+        defer { copies.forEach { free($0) } }
+        let ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        return parse(sakadu_menus_for_files(ptrs, ptrs.count))
+    }
+
+    /// 경로의 확장자 (작은 글자, 점 없이). 없으면 nil
+    static func ext(of path: String) -> String? {
+        guard let raw = sakadu_menus_ext_of(path) else { return nil }
+        defer { sakadu_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    enum Toggled: Equatable {
+        case on, off
+        /// 바꾸지 못했다: 알릴 말
+        case refused(String)
+    }
+
+    /// 그 확장자에 그 앱을 두거나, 이미 두었으면 뺀다 (바로 저장한다)
+    static func toggle(ext: String, name: String, id: String) -> Toggled {
+        var err: UnsafeMutablePointer<CChar>?
+        let r = sakadu_menus_toggle(ext, name, id, &err)
+        let why = err.map { String(cString: $0) }
+        sakadu_string_free(err)
+        switch r {
+        case 1: return .on
+        case 0: return .off
+        case -1: return .refused(why ?? "더 둘 수 없어요")
+        case -3: return .refused("우클릭 메뉴를 저장하지 못했어요: \(why ?? "")")
+        default: return .refused("그 앱은 메뉴에 둘 수 없어요")
+        }
+    }
+
+    /// k번째 줄을 한 칸 위나 아래로 (바로 저장한다). 저장하지 못했으면 알릴 말
+    static func move(_ k: Int, up: Bool) -> String? {
+        var err: UnsafeMutablePointer<CChar>?
+        _ = sakadu_menus_move(k, up, &err)
+        defer { sakadu_string_free(err) }
+        return err.map { "우클릭 메뉴를 저장하지 못했어요: \(String(cString: $0))" }
+    }
+
+    /// k번째 줄을 뺀다 (바로 저장한다). 저장하지 못했으면 알릴 말
+    static func remove(_ k: Int) -> String? {
+        var err: UnsafeMutablePointer<CChar>?
+        _ = sakadu_menus_remove(k, &err)
+        defer { sakadu_string_free(err) }
+        return err.map { "우클릭 메뉴를 저장하지 못했어요: \(String(cString: $0))" }
+    }
+}
+
 /// 탭 여러 개 고르기 (#159): 고르는 규칙, 닫은 뒤의 지금 탭, 덩어리로 옮긴 차례 (Windows와 같은 공용 코드 `ui::tab_pick`).
 /// 번호는 그 칸의 탭 차례, 고른 것은 작은 것부터
 enum TabPick {
