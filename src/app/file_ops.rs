@@ -101,7 +101,12 @@ impl App {
         let zone = tab.cursor_entry().map_or(0, |e| e.zone);
         let dest = if zone > 0 { tab.zone_folder(zone).map(String::from) } else { tab.loc.dir().map(String::from) };
         if let Some(dest) = dest {
-            self.pending.push(Deferred::Paste { pane: p, dest });
+            // 방금 한 복사·잘라내기를 아직 클립보드에 올리는 중이면 다 올린 뒤에 붙여 넣는다 (on_clipped)
+            if self.clip_jobs > 0 {
+                self.paste_after_clip = Some((p, dest));
+            } else {
+                self.pending.push(Deferred::Paste { pane: p, dest });
+            }
         }
     }
 

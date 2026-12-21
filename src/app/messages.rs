@@ -299,6 +299,8 @@ impl App {
                 crate::WM_APP_TREE => self.on_tree_read(*Box::from_raw(lp.0 as *mut side_tree::TreeRead)),
                 crate::WM_APP_ZONE => self.on_zone(*Box::from_raw(lp.0 as *mut zones::ZoneRead)),
                 crate::WM_APP_FOLDER_MADE => self.on_folder_made(*Box::from_raw(lp.0 as *mut file_ops::FolderMade)),
+                crate::WM_APP_OPENED => self.on_opened(*Box::from_raw(lp.0 as *mut modal::Opened)),
+                crate::WM_APP_CLIPPED => self.on_clipped(*Box::from_raw(lp.0 as *mut modal::Clipped)),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + shell::WATCH_SLOTS as u32).contains(&m) => {
                     shell::ack_notify(wp, lp);
                     // 공유 폴더(#145)의 변경도 그 칸을 다시 읽는다: 칸의 목록을 읽으면 구역도 다시 읽는다

@@ -40,8 +40,12 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::Open { pane, paths, dir } => {
             // 압축 파일 하나만 열 때는 폴더처럼 들어간다 (여럿이면 기본 프로그램으로)
             let one = paths.len() == 1;
-            for path in paths {
-                open_one(hwnd, pane, &path, dir.as_deref(), one);
+            open_in_back(hwnd, pane, paths.into_iter().map(|p| (p, dir.clone())).collect(), one);
+        }
+        Deferred::OpenInArchive { pane, path } => {
+            if let Err(e) = shell::open_default(hwnd, &path) {
+                crate::diag::log(|| format!("open: archive item failed: {e}"));
+                with_app(|a| a.flash(pane.min(a.panes.len() - 1), "압축 파일 안의 파일을 열지 못했어요"));
             }
         }
         Deferred::ConfirmRename { tab, path, old, new } => {
@@ -59,33 +63,44 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::ConfirmOpen { pane, paths } => {
             let text = format!("파일 {}개를 한꺼번에 열까요?", paths.len());
             if ask_yes(hwnd, &text) {
-                for path in paths {
-                    let dir = util::parent(&path);
-                    open_one(hwnd, pane, &path, dir.as_deref(), false);
-                }
+                open_in_back(hwnd, pane, paths.into_iter().map(|p| {
+                    let dir = util::parent(&p);
+                    (p, dir)
+                }).collect(), false);
             }
         }
         Deferred::DragOut(paths, copy_only) => {
             let _ = shell::drag_out(hwnd, &paths, copy_only);
         }
         Deferred::Verb { paths, verb: "properties", pane } => open_properties(hwnd, pane, &paths),
-        Deferred::Verb { paths, verb, pane } => {
-            // 복사·잘라내기는 탐색기 메뉴 없이 바로 클립보드에 (안 되면 메뉴의 동사로)
-            let quick = matches!(verb, "copy" | "cut") && shell::put_files_on_clipboard(hwnd, &paths, verb == "cut").inspect_err(|e| crate::diag::log(|| format!("clipboard: data object failed: {e}"))).is_ok();
-            let ok = quick || shell::invoke_verb(hwnd, &paths, verb).is_ok();
-            if matches!(verb, "copy" | "cut") {
-                let text = match (ok, verb) {
-                    (false, _) => "클립보드에 올리지 못했어요 · 다시 해 보세요".to_string(),
-                    (true, "cut") => format!("항목 {}개를 잘라냈어요", paths.len()),
-                    (true, _) => format!("항목 {}개를 복사했어요", paths.len()),
-                };
-                // 공유 공간(#145)에 묶인 폴더를 복사하면 공유 파일은 함께 가지 않는다 (공유 폴더에 따로 있다)
-                let text = match with_app(|a| a.member_copy_note(&paths)).flatten() {
-                    Some(note) if ok => format!("{text} · {note}"),
-                    _ => text,
-                };
-                with_app(|a| a.flash(pane.min(a.panes.len() - 1), text));
-            }
+        // 복사·잘라내기는 탐색기 메뉴 없이 바로 클립보드에. 셸이 항목마다 디스크를 읽어 잠든 외장 하드에서는 창이 멈췄다:
+        // 뒤 스레드에서 올리고 Clipped로 알린다 (#189)
+        Deferred::Verb { paths, verb: verb @ ("copy" | "cut"), pane } => {
+            with_app(|a| a.clip_jobs += 1);
+            let owner = shell::SendHwnd(hwnd);
+            shell::spawn_post(hwnd, crate::WM_APP_CLIPPED, false, move || {
+                let _ole = shell::OleInit::new();
+                let ok = shell::put_files_on_clipboard(owner.get(), &paths, verb == "cut").inspect_err(|e| crate::diag::log(|| format!("clipboard: data object failed: {e}"))).is_ok();
+                Some(Clipped { paths, verb, pane, ok })
+            });
+        }
+        Deferred::Verb { paths, verb, pane: _ } => {
+            let _ = shell::invoke_verb(hwnd, &paths, verb);
+        }
+        Deferred::Clipped { paths, verb, pane, ok } => {
+            // 안 되면 메뉴의 동사로
+            let ok = ok || shell::invoke_verb(hwnd, &paths, verb).is_ok();
+            let text = match (ok, verb) {
+                (false, _) => "클립보드에 올리지 못했어요 · 다시 해 보세요".to_string(),
+                (true, "cut") => format!("항목 {}개를 잘라냈어요", paths.len()),
+                (true, _) => format!("항목 {}개를 복사했어요", paths.len()),
+            };
+            // 공유 공간(#145)에 묶인 폴더를 복사하면 공유 파일은 함께 가지 않는다 (공유 폴더에 따로 있다)
+            let text = match with_app(|a| a.member_copy_note(&paths)).flatten() {
+                Some(note) if ok => format!("{text} · {note}"),
+                _ => text,
+            };
+            with_app(|a| a.flash(pane.min(a.panes.len() - 1), text));
         }
         Deferred::Paste { pane, dest } => match shell::clipboard_files() {
             Some((paths, false)) if !paths.is_empty() => {
@@ -132,27 +147,77 @@ pub fn execute(hwnd: HWND, act: Deferred) {
     }
 }
 
-/// 파일 하나 열기. 폴더를 가리키는 바로 가기(.lnk)는 Sakadu 안에서 그 폴더로 간다.
+/// 파일 열기는 뒤 스레드에서 한다: 바로 가기 풀기, 압축 파일인지 보기, 셸의 열기가 모두 디스크를 읽어
+/// 잠든 외장 하드에서는 깨어날 때까지 창이 멈췄다 (#189). 칸이 할 일(폴더로 가기)은 WM_APP_OPENED로 돌려받는다.
+/// items: (파일, 작업 폴더)
+fn open_in_back(hwnd: HWND, pane: usize, items: Vec<(String, Option<String>)>, enter_archive: bool) {
+    let owner = shell::SendHwnd(hwnd);
+    shell::spawn_post(hwnd, crate::WM_APP_OPENED, true, move || {
+        let steps: Vec<OpenStep> = items.into_iter().filter_map(|(path, dir)| open_one(owner.get(), &path, dir.as_deref(), enter_archive)).collect();
+        (!steps.is_empty()).then_some(Opened { pane, steps })
+    });
+}
+
+/// 뒤 스레드에서 파일을 연 뒤 칸이 할 일 (WM_APP_OPENED)
+pub struct Opened {
+    pub(super) pane: usize,
+    pub(super) steps: Vec<OpenStep>,
+}
+
+pub(super) enum OpenStep {
+    /// 폴더를 가리키는 바로 가기, 폴더처럼 들어갈 압축 파일: 그 칸에서 간다
+    Go(String),
+    /// 압축 파일 안의 파일: 화면 줄에서 셸의 '열기'로 (임시 폴더에 풀어 연다)
+    InArchive(String),
+}
+
+/// 파일 하나 열기 (뒤 스레드). 폴더를 가리키는 바로 가기(.lnk)는 Sakadu 안에서 그 폴더로 간다.
 /// enter_archive면 셸이 폴더로 읽는 압축 파일(zip·7z 등)은 같은 탭에서 들어간다 (못 읽는 형식과 압축 파일 안의 압축 파일은 연다)
-pub(super) fn open_one(hwnd: HWND, pane: usize, path: &str, dir: Option<&str>, enter_archive: bool) {
+fn open_one(hwnd: HWND, path: &str, dir: Option<&str>, enter_archive: bool) -> Option<OpenStep> {
     if path.to_lowercase().ends_with(".lnk") {
         if let Some(target) = shell::shortcut_target_dir(path) {
-            with_app(|a| a.navigate(pane, Location::Dir(target), None));
-            return;
+            return Some(OpenStep::Go(target));
         }
     }
     if enter_archive && crate::archive::enterable(path) {
-        with_app(|a| a.navigate(pane, Location::Dir(path.to_string()), None));
-        return;
+        return Some(OpenStep::Go(path.to_string()));
     }
-    // 압축 파일 안의 파일은 셸의 '열기'로 (임시 폴더에 풀어 연다)
     if crate::archive::inside(path) {
-        if let Err(e) = shell::open_default(hwnd, path) {
-            crate::diag::log(|| format!("open: archive item failed: {e}"));
-        }
-        return;
+        return Some(OpenStep::InArchive(path.to_string()));
     }
     shell::open_path(hwnd, path, dir);
+    None
+}
+
+/// 뒤 스레드에서 복사·잘라내기를 클립보드에 올린 결과 (WM_APP_CLIPPED)
+pub struct Clipped {
+    paths: Vec<String>,
+    verb: &'static str,
+    pane: usize,
+    ok: bool,
+}
+
+impl App {
+    pub(super) fn on_clipped(&mut self, m: Clipped) {
+        self.clip_jobs = self.clip_jobs.saturating_sub(1);
+        self.pending.push(Deferred::Clipped { paths: m.paths, verb: m.verb, pane: m.pane, ok: m.ok });
+        // 기다리던 붙여넣기는 알림 뒤에 (실행 순서 그대로)
+        if self.clip_jobs == 0
+            && let Some((pane, dest)) = self.paste_after_clip.take()
+        {
+            self.pending.push(Deferred::Paste { pane, dest });
+        }
+    }
+
+    pub(super) fn on_opened(&mut self, m: Opened) {
+        let p = m.pane.min(self.panes.len() - 1);
+        for step in m.steps {
+            match step {
+                OpenStep::Go(target) => self.navigate(p, Location::Dir(target), None),
+                OpenStep::InArchive(path) => self.pending.push(Deferred::OpenInArchive { pane: p, path }),
+            }
+        }
+    }
 }
 
 /// 속성 창을 연다 (Alt+Enter, 메뉴의 '속성'). 열지 못하면 알린다: 많이 골랐을 때 아무 말 없이 뜨지 않았다 (#190)
@@ -194,9 +259,10 @@ pub(super) struct MenuRequest {
 /// 멈춤 기록에 적을 이름 (stall.rs)
 fn deferred_stage(act: &Deferred) -> &'static str {
     match act {
-        Deferred::Open { .. } | Deferred::ConfirmOpen { .. } => "파일 열기",
+        Deferred::Open { .. } | Deferred::ConfirmOpen { .. } | Deferred::OpenInArchive { .. } => "파일 열기",
         Deferred::Menu { .. } => "우클릭 메뉴 띄우기",
         Deferred::Verb { .. } => "셸 동작(복사·잘라내기·속성)",
+        Deferred::Clipped { .. } => "복사·잘라내기 알림",
         Deferred::Paste { .. } => "붙여넣기 준비(클립보드 읽기)",
         Deferred::DragOut { .. } => "끌어 내보내기",
         Deferred::PreviewSync => "미리 보기 처리기 맞추기",
