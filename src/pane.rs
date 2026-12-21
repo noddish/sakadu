@@ -282,6 +282,9 @@ pub struct Tab {
     pub in_archive: bool,
     /// 이 폴더에서 맨 위에 고정한 이름들 (top_key 꼴). 앱이 목록을 적용하기 전에 넣어 두면 set_entries가 항목에 표시한다
     pub tops: std::collections::HashSet<String>,
+    /// 트리 보기의 펼친 폴더마다 고정한 이름들 (tree::key(폴더) → top_key 꼴, #180). Windows 앱이 set_sub_tops로 넣는다.
+    /// 비어 있으면 하위 항목은 고정으로 보이지 않는다 (맥 앱은 넣지 않는다)
+    sub_tops: std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// 지금 view를 만든 순서 설정 (rebuild_view가 적는다). 그리는 쪽이 어느 기준으로 늘어놓았는지 볼 때 쓴다
     pub arranged: Arrange,
     /// 분류 방법을 켰을 때의 묶음들 (view의 구간과 머리글 이름). 끄면 비어 있다. rebuild_view가 만든다
@@ -371,6 +374,17 @@ impl Zone {
 /// 맨 위 고정에서 이름을 견주는 꼴: 대소문자와 한글 자모 나뉨을 가리지 않는다 (되살리기의 느슨한 이름과 같은 규칙)
 pub fn top_key(name: &str) -> String {
     loose_key(name)
+}
+
+/// 보이는 줄(view) 맨 앞의 고정 묶음 길이: 맨 위 단계의 고정한 항목들과 그 사이에 펼친 하위 항목들.
+/// 하위 항목은 늘 부모 바로 아래에 있어, 고정한 폴더를 펼치면 그 하위 항목도 묶음에 든다.
+/// 펼친 하위 폴더 안에서 고정한 항목(#180)은 그 단계 맨 위로만 오고 이 묶음을 늘리지 않는다
+fn pinned_band(entries: &[Entry], view: &[u32]) -> usize {
+    let top = |i: u32| entries[i as usize].top && entries[i as usize].depth == 0;
+    if !view.first().is_some_and(|&i| top(i)) {
+        return 0;
+    }
+    view.iter().take_while(|&&i| top(i) || entries[i as usize].depth > 0).count()
 }
 
 fn key_of(e: &Entry) -> String {
@@ -464,6 +478,7 @@ impl Tab {
             offline: false,
             in_archive: false,
             tops: std::collections::HashSet::new(),
+            sub_tops: std::collections::HashMap::new(),
             arranged: Arrange::default(),
             sections: Vec::new(),
             zones: Vec::new(),
@@ -551,11 +566,16 @@ impl Tab {
         self.selected_iter().fold((0, 0), |(n, s), e| (n + 1, if e.is_dir() { s } else { s + e.size }))
     }
 
-    /// 고정한 이름(tops)을 항목에 표시한다. 고정이 없는 폴더는 이름을 만들지 않고 지우기만 한다
+    /// 고정한 이름(tops)을 항목에 표시한다. 고정이 없는 폴더는 이름을 만들지 않고 지우기만 한다.
+    /// 트리 보기의 펼친 하위 항목은 그 부모 폴더에 고정한 이름(sub_tops)으로 표시한다 (#180). 공유 구역의 항목은 고정하지 않는다
     fn mark_tops(&mut self) {
-        let tops = &self.tops;
+        let (tops, subs) = (&self.tops, &self.sub_tops);
         for e in &mut self.entries {
-            e.top = !tops.is_empty() && e.target.is_none() && tops.contains(&top_key(&e.name_string()));
+            e.top = if e.depth == 0 {
+                !tops.is_empty() && e.target.is_none() && tops.contains(&top_key(&e.name_string()))
+            } else {
+                !subs.is_empty() && e.zone == 0 && tree::sub_top(subs, e)
+            };
         }
     }
 
@@ -571,11 +591,7 @@ impl Tab {
 
     /// 보이는 목록 맨 앞의 고정한 항목 수 (order가 고정한 항목을 맨 앞에 모은다). 목록 배치가 그만큼을 따라오는 묶음으로 둔다 (ui::sections)
     pub fn pinned(&self) -> usize {
-        // 고정한 폴더를 트리에서 펼쳤으면 그 하위 항목도 고정 묶음에 든다 (하위 항목은 늘 부모 바로 아래에 있다)
-        if !self.view.first().is_some_and(|&i| self.entries[i as usize].top) {
-            return 0;
-        }
-        self.view.iter().take_while(|&&i| self.entries[i as usize].top || self.entries[i as usize].depth > 0).count()
+        pinned_band(&self.entries, &self.view)
     }
 
     /// 걸러 보기·숨김으로 거르고 순서(order)대로 늘어놓는다. 맥 앱은 Sort를, Windows는 Arrange를 넘긴다
@@ -667,7 +683,7 @@ impl Tab {
         }
         if out.is_empty() {
             // 분류를 켜지 않았으면 머리글 없는 묶음: 고정한 항목은 따로 (따라오는 고정 묶음이 그대로 되게, ui::sections)
-            let pins = view[..own].iter().take_while(|&&i| entries[i as usize].top).count();
+            let pins = pinned_band(entries, &view[..own]);
             for (start, len) in [(0, pins), (pins, own - pins)] {
                 if len > 0 {
                     out.push(Section { start, len, label: String::new(), head: false, zone: 0 });

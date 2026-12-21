@@ -190,6 +190,20 @@ impl Tops {
         Ok(changed)
     }
 
+    /// 여러 폴더에서 한꺼번에 고정하거나(on) 푼다 (트리 보기에서 여러 폴더의 항목을 함께 골랐을 때, #180).
+    /// 폴더마다 (폴더, 이름들, 그 폴더에 지금 있는 이름들: change의 present). 한 폴더라도 자리가 모자라면 아무것도 바꾸지 않고 Refused::Full
+    pub fn change_many(&mut self, changes: &[(String, Vec<String>, Option<HashSet<String>>)], on: bool) -> Result<bool, Refused> {
+        let mut next = self.clone();
+        let mut changed = false;
+        for (dir, names, present) in changes {
+            changed |= next.change(dir, names, on, present.as_ref())?;
+        }
+        if changed {
+            *self = next;
+        }
+        Ok(changed)
+    }
+
     /// 사카두가 항목을 from에서 to로 옮겼거나 이름을 바꿨다 (전체 경로). 바뀐 것이 있으면 true.
     /// - 같은 폴더 안에서 이름만 바뀐 고정 항목: 고정이 새 이름을 따라간다
     /// - 폴더가 옮겨졌거나 이름이 바뀌었으면: 그 폴더와 그 아래 폴더들의 고정을 새 경로로 옮긴다 (이미 있으면 합친다)
@@ -290,6 +304,29 @@ mod tests {
         let nfd = "\u{110C}\u{116E}\u{1100}\u{1161}\u{11AB}.txt";
         t.change("D:\\", &names(&[nfd]), true, None).unwrap();
         assert!(t.is_top("d:\\", "주간.txt"));
+    }
+
+    /// #180: 여러 폴더를 한꺼번에. 한 폴더라도 꽉 찼으면 어느 폴더도 바뀌지 않는다. 없는 이름 치우기는 폴더마다 제 present로
+    #[test]
+    fn many_folders_change_together_or_not_at_all() {
+        let mut t = Tops::default();
+        t.change("C:\\t", &names(&["photos"]), true, None).unwrap();
+        t.change("C:\\t\\docs", &names(&["gone.txt"]), true, None).unwrap();
+        let both = [("C:\\t".to_string(), names(&["x.txt"]), None), ("C:\\t\\docs".to_string(), names(&["a.txt"]), Some(keys(&["a.txt", "b.txt"])))];
+        assert_eq!(t.change_many(&both, true), Ok(true));
+        assert_eq!(t.keys("C:\\t"), keys(&["photos", "x.txt"]));
+        assert_eq!(t.keys("C:\\t\\docs"), keys(&["a.txt"]), "gone.txt is cleaned with docs' own names");
+        assert_eq!(t.change_many(&both, true), Ok(false), "already pinned");
+
+        // docs가 꽉 차면 C:\t도 바뀌지 않는다
+        let full: Vec<String> = (0..MAX_PER_FOLDER - 1).map(|i| format!("f{i}")).collect();
+        t.change("C:\\t\\docs", &full, true, None).unwrap();
+        let before = t.serialize();
+        let more = [("C:\\t".to_string(), names(&["y.txt"]), None), ("C:\\t\\docs".to_string(), names(&["b.txt", "c.txt"]), None)];
+        assert_eq!(t.change_many(&more, true), Err(Refused::Full));
+        assert_eq!(t.serialize(), before);
+        assert_eq!(t.change_many(&both, false), Ok(true), "unpinning works across folders");
+        assert_eq!(t.keys("C:\\t"), keys(&["photos"]));
     }
 
     /// 저장하고 다시 읽으면 같다. 경로와 이름의 '='·빈칸은 그대로 남는다

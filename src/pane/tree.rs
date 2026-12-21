@@ -5,7 +5,9 @@
 //!
 //! 규칙
 //! - 하위 항목은 늘 부모 바로 아래에, 같은 단계끼리만 정렬한다 (pane::order, 묶지 않고).
-//! - 분류·맨 위 고정은 맨 위 단계만 나눈다. 하위 항목은 부모의 묶음 안에 따라간다 (group::sections). 하위 항목은 고정하지 않는다.
+//! - 분류 묶음과 따라오는 고정 묶음은 맨 위 단계만 나눈다. 하위 항목은 부모의 묶음 안에 따라간다 (group::sections, pinned).
+//! - 펼친 하위 폴더에 고정해 둔 항목(folder-tops.txt의 그 폴더 줄)은 그 단계 맨 위로 온다 (#180, Tab::set_sub_tops).
+//!   따라오는 고정 묶음에는 들지 않는다. 맥 앱은 고정을 넣지 않아 하위 항목이 고정으로 보이지 않는다.
 //! - 걸러 보기는 하위 항목까지 거른다. 맞는 하위 항목이 있으면 그 위의 폴더들은 맞지 않아도 남는다.
 //! - 펼친 것은 다른 보기로 바꿔도 남는다 (Tab::tree가 꺼 있으면 하위 항목을 보이지 않을 뿐).
 
@@ -96,12 +98,15 @@ impl Tab {
     }
 
     fn append_children(&mut self, dir: &str, depth: u8, kids: impl Iterator<Item = Entry>, picked: &HashSet<String>) {
+        // 그 폴더에 고정한 이름 (#180). 맥 앱은 넣지 않는다: 하위 목록이 제 고정을 지니고 와도 여기서 끈다
+        let tops = self.sub_tops.get(&key(dir));
         for mut e in kids {
-            let path = util::join(dir, &e.name_string());
+            let name = e.name_string();
+            let path = util::join(dir, &name);
             e.selected = !picked.is_empty() && picked.contains(&key(&path));
+            e.top = tops.is_some_and(|t| t.contains(&super::top_key(&name)));
             e.target = Some(path.into());
             e.depth = depth;
-            e.top = false;
             self.entries.push(e);
         }
         self.rev += 1;
@@ -174,13 +179,43 @@ impl Tab {
         self.entries.iter().filter(|e| e.is_dir()).filter_map(|e| self.path_key(e)).collect()
     }
 
-    /// 고른 것(없으면 커서 항목)에 펼친 하위 항목이 있는지: 하위 항목은 맨 위에 고정하지 않는다
-    pub fn picks_children(&self) -> bool {
-        let mut picked = self.selected_iter().peekable();
-        if picked.peek().is_none() {
-            return self.cursor_entry().is_some_and(|e| e.depth > 0);
+    /// 펼친 폴더마다 고정한 이름을 넣는다 (tree::key(폴더) → top_key 꼴, #180). 바뀌었으면 true: 부른 쪽이 rebuild_view를 부른다
+    pub fn set_sub_tops(&mut self, tops: HashMap<String, HashSet<String>>) -> bool {
+        if self.sub_tops == tops {
+            return false;
         }
-        picked.any(|e| e.depth > 0)
+        self.sub_tops = tops;
+        self.mark_tops();
+        true
+    }
+
+    /// path가 이 탭에 펼쳐 읽어 둔 폴더의 하위 항목이면 그 폴더의 전체 경로 (트리 보기가 켜 있을 때만).
+    /// 하위 항목을 고정할 때 어느 폴더에 적을지 정한다 (#180)
+    pub fn open_dir_of(&self, path: &str) -> Option<String> {
+        if !self.tree_on() || self.in_archive {
+            return None;
+        }
+        let k = key(&util::parent(path)?);
+        if !self.tree_loaded.contains(&k) {
+            return None;
+        }
+        self.expanded.get(&k).cloned()
+    }
+
+    /// 펼쳐 읽어 둔 폴더 dir에 지금 있는 이름들 (top_key 꼴, 숨김 항목도). 아직 읽지 않았으면 None.
+    /// 그 폴더의 고정을 바꿀 때 없어진 이름을 치우는 데 쓴다 (tops::Tops::change의 present)
+    pub fn children_names(&self, dir: &str) -> Option<HashSet<String>> {
+        let k = key(dir);
+        if !self.tree_loaded.contains(&k) {
+            return None;
+        }
+        let names = self
+            .entries
+            .iter()
+            .filter(|e| e.depth > 0 && e.zone == 0 && e.target.as_deref().and_then(util::parent).is_some_and(|p| key(&p) == k))
+            .map(|e| super::top_key(&e.name_string()))
+            .collect();
+        Some(names)
     }
 
     /// 보이는 줄 vi의 부모 폴더 줄 (맨 위 단계면 None). 트리 보기에서 ←로 부모에 갈 때 쓴다
@@ -249,6 +284,12 @@ impl Tab {
             self.rev += 1;
         }
     }
+}
+
+/// 하위 항목 e가 그 부모 폴더에 고정돼 있는지 (subs: Tab::sub_tops)
+pub(super) fn sub_top(subs: &HashMap<String, HashSet<String>>, e: &Entry) -> bool {
+    let Some(parent) = e.target.as_deref().and_then(util::parent) else { return false };
+    subs.get(&key(&parent)).is_some_and(|t| t.contains(&super::top_key(&e.name_string())))
 }
 
 /// 고른 경로에서 함께 고른 폴더 안의 것을 뺀다: 폴더와 그 안의 항목을 함께 지우거나 옮기면 폴더가 먼저 가고 안의 것은 없다고 실패한다.
@@ -526,7 +567,77 @@ mod tests {
         assert_eq!(t.pinned(), 3, "the pinned block includes the pinned folder's open children");
         let secs: Vec<(usize, usize)> = t.sections.iter().map(|s| (s.start, s.len)).collect();
         assert_eq!(secs, [(0, 3), (3, 1), (4, 1)], "pinned (with children), folders, files");
-        assert!(t.entries.iter().filter(|e| e.depth > 0).all(|e| !e.top), "children are never pinned");
+        assert!(t.entries.iter().filter(|e| e.depth > 0).all(|e| !e.top), "children are pinned only by their own folder's pins (#180)");
+    }
+
+    /// #180: 펼친 하위 폴더에 고정한 항목은 그 단계 맨 위로 온다. 따라오는 고정 묶음은 맨 위 단계의 것 그대로다
+    #[test]
+    fn pins_of_an_open_folder_rise_within_its_level() {
+        let mut t = tab();
+        let subs = |names: &[&str]| -> HashMap<String, HashSet<String>> {
+            [("c:\\t\\a".to_string(), names.iter().map(|n| crate::pane::top_key(n)).collect())].into_iter().collect()
+        };
+        assert!(t.set_sub_tops(subs(&["Z.TXT"])), "pins can arrive before the folder is read");
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("m.txt", Kind::File), kid("z.txt", Kind::File), kid("sub", Kind::Dir)]);
+        assert_eq!(lines(&t), ["a", "  z.txt", "  sub", "  m.txt", "b", "z.txt"]);
+        assert!(t.entries.iter().find(|e| e.target.as_deref() == Some("C:\\t\\a\\z.txt")).is_some_and(|e| e.top));
+        assert!(!t.entries.iter().find(|e| e.depth == 0 && e.name_string() == "z.txt").is_some_and(|e| e.top), "same name one level up is not pinned");
+        assert_eq!(t.pinned(), 0, "a pin inside an open folder does not make a sticky band");
+        assert!(!t.set_sub_tops(subs(&["z.txt"])), "same pins, nothing to do");
+
+        // 맨 위 단계에 고정이 있으면 묶음은 그것과 그 하위 항목까지다
+        t.set_tops(["b".to_string()].into_iter().collect());
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(lines(&t), ["b", "a", "  z.txt", "  sub", "  m.txt", "z.txt"]);
+        assert_eq!(t.pinned(), 1);
+
+        // 분류를 켜도 하위 단계는 머리글 없이 고정한 것이 먼저다
+        let by_type = Arrange { key: OrderKey::Name, desc: false, group: crate::group::GroupKey::Type };
+        t.rebuild_view(by_type, false);
+        assert_eq!(lines(&t), ["b", "a", "  z.txt", "  sub", "  m.txt", "z.txt"]);
+        let secs: Vec<(usize, usize)> = t.sections.iter().map(|s| (s.start, s.len)).collect();
+        assert_eq!(secs, [(0, 1), (1, 4), (5, 1)], "pinned, folders (with a's children), files");
+
+        // 풀면 제자리로. 다시 읽어도(폴더 감시) 고정이 남는다
+        t.set_tops(HashSet::new());
+        t.set_sub_tops(subs(&["m.txt"]));
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(lines(&t), ["a", "  m.txt", "  sub", "  z.txt", "b", "z.txt"]);
+        t.set_children("C:\\t\\a", vec![kid("m.txt", Kind::File), kid("z.txt", Kind::File)]);
+        assert_eq!(lines(&t), ["a", "  m.txt", "  z.txt", "b", "z.txt"]);
+
+        // 걸러 보기에도 고정 순서 그대로, 접었다 다시 펴도 그대로
+        t.filter = "txt".into();
+        t.rebuild_view(Sort::default(), false);
+        assert_eq!(lines(&t), ["a", "  m.txt", "  z.txt", "z.txt"]);
+        t.filter.clear();
+        t.collapse("C:\\t\\a");
+        t.expand("C:\\t\\a");
+        t.set_children("C:\\t\\a", vec![kid("z.txt", Kind::File), kid("m.txt", Kind::File)]);
+        assert_eq!(lines(&t), ["a", "  m.txt", "  z.txt", "b", "z.txt"]);
+        t.set_sub_tops(HashMap::new());
+        t.rebuild_view(Sort::default(), false);
+        assert!(t.entries.iter().all(|e| !e.top));
+    }
+
+    /// #180: 고정할 폴더와 그 폴더에 있는 이름 (읽어 둔 펼친 폴더만)
+    #[test]
+    fn open_folder_of_a_child_and_its_names() {
+        let mut t = tab();
+        assert_eq!(t.open_dir_of("C:\\t\\a\\x.txt"), None);
+        t.expand("C:\\t\\a");
+        assert_eq!(t.open_dir_of("C:\\t\\a\\x.txt"), None, "not read yet");
+        assert_eq!(t.children_names("C:\\t\\a"), None);
+        let mut h = kid(".h", Kind::File);
+        h.attrs = ATTR_HIDDEN;
+        t.set_children("C:\\t\\a", vec![kid("X.txt", Kind::File), h]);
+        assert_eq!(t.open_dir_of("C:\\T\\A\\x.txt").as_deref(), Some("C:\\t\\a"));
+        assert_eq!(t.open_dir_of("C:\\t\\z.txt"), None, "the shown folder's own items are not children");
+        let names = t.children_names("C:\\T\\a").unwrap();
+        assert_eq!(names, [crate::pane::top_key("x.txt"), crate::pane::top_key(".h")].into_iter().collect(), "hidden names count as present");
+        t.tree = false;
+        assert_eq!(t.open_dir_of("C:\\t\\a\\X.txt"), None, "only in the tree view");
     }
 
     #[test]
@@ -639,19 +750,6 @@ mod tests {
         assert_eq!(t.marked_paths(), ["C:\\t\\a\\new.txt"]);
         assert_eq!(t.row_of_path("C:\\T\\A\\NEW.TXT"), Some(t.cursor));
         assert!(t.select_later.is_none());
-    }
-
-    #[test]
-    fn children_cannot_be_pinned() {
-        let mut t = tab();
-        t.expand("C:\\t\\a");
-        t.set_children("C:\\t\\a", vec![kid("x.txt", Kind::File)]);
-        t.select_only(0);
-        assert!(!t.picks_children());
-        t.select_only(1);
-        assert!(t.picks_children());
-        t.clear_selection();
-        assert!(t.picks_children(), "the cursor stands in when nothing is picked");
     }
 
     #[test]
