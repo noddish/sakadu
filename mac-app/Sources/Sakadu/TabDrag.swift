@@ -188,6 +188,7 @@ extension PanesController {
     func cancelTabDrag() {
         guard tabDrag != nil else { return }
         tabDrag?.to = nil
+        tabDrag?.side = nil  // 사이드바 위에서 그만둬도 고정하거나 즐겨찾기에 넣지 않는다
         dropTab()
     }
 

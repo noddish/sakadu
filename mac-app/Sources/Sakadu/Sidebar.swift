@@ -2019,7 +2019,8 @@ extension SidebarViewController {
 
     /// 창 좌표 point 아래에 탭을 놓으면 할 일. 사이드바가 안 보이거나 다른 구역(이 Mac·폴더 줄)이면 nil
     func tabDrop(atWindow point: NSPoint) -> TabDrop? {
-        guard isViewLoaded, let window = view.window, window.isVisible, !view.isHiddenOrHasHiddenAncestor,
+        // 찾기 결과가 보이는 동안은 목록(outline)이 숨어 있다: 보이지 않는 구역에 놓지 않는다
+        guard isViewLoaded, let window = view.window, window.isVisible, !outline.isHiddenOrHasHiddenAncestor,
               view.bounds.contains(view.convert(point, from: nil)) else { return nil }
         let row = outline.row(at: outline.convert(point, from: nil))
         switch tabDropKey(row) {

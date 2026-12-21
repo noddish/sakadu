@@ -2795,10 +2795,12 @@ extension SelfTest {
             w.sidebar.onUnpin?("/Library")
         } else { check("탭을 사이드바에: Pinned 구역이 보임", false) }
         if let favAt = w.sidebar.debugTabDropPoint(.favorite) {
+            let favsBefore = w.sidebar.favoritePaths
             w.panes.debugDragTab(pane: 0, tab: 2, toWindow: favAt, hold: true)
             check("탭을 사이드바에: 즐겨찾기 위면 즐겨찾기로", w.panes.tabDrag?.side == .favorite)
             w.panes.cancelTabDrag()
-            check("탭을 사이드바에: 그만두면 아무것도 넣지 않음", w.panes.tabDrag == nil && !w.sidebar.debugTabDropShown && order() == ["/Library", first, "/System"])
+            check("탭을 사이드바에: 그만두면(Esc) 아무것도 넣지 않음", w.panes.tabDrag == nil && !w.sidebar.debugTabDropShown && order() == ["/Library", first, "/System"]
+                  && w.sidebar.favoritePaths == favsBefore)
         }
         p.newTab(path: PaneTab.startPath)
         if let pinAt = w.sidebar.debugTabDropPoint(.pin) {
