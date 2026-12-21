@@ -751,17 +751,51 @@ extension SelfTest {
         p.newTab(path: root)
         defer { p.closeTab(); try? fm.removeItem(atPath: root) }
         for _ in 0..<60 where p.tab.loading { await wait(0.05) }
+        // 우클릭 'Link' 하위 메뉴 (Windows #145와 같은 줄)
+        func linkTitles(row: Int?) -> [String] {
+            (p.contextMenu(row: row)?.item(withTitle: "Link")?.submenu?.items ?? []).map { $0.isSeparatorItem ? "-" : ($0.state == .on ? "[v] " : "") + $0.title + ($0.isEnabled ? "" : " (off)") }
+        }
+        func pickLink(row: Int?, _ title: String) {
+            guard let item = p.contextMenu(row: row)?.item(withTitle: "Link")?.submenu?.item(withTitle: title),
+                  let action = item.action else { return }
+            NSApp.sendAction(action, to: item.target, from: item)
+        }
         if let l = p.tab.listing, let a = l.index(of: "문서"), let b = l.index(of: "사진") {
             p.select(rows: [a, b])
-            check("Link: 폴더 둘에서 만들기", p.contextMenu(row: a)?.item(withTitle: "새 Link 만들기…") != nil)
+            check("Link 메뉴: 폴더 둘에서 만들기·표시", linkTitles(row: a) == ["고른 폴더로 새 Link 만들기…", "연결할 폴더로 표시"])
             p.select(rows: [a])
-            check("Link: 폴더 하나에서 관리", p.contextMenu(row: a)?.item(withTitle: "Link 관리…") != nil)
+            check("Link 메뉴: 폴더 하나에서 관리·표시", linkTitles(row: a) == ["Link 관리…", "-", "연결할 폴더로 표시"])
+            check("Link 메뉴: 빈 곳이면 이 폴더가 대상", linkTitles(row: nil) == ["Link 관리…", "-", "연결할 폴더로 표시"])
+            p.select(rows: [a])
+            pickLink(row: a, "연결할 폴더로 표시")
+            for _ in 0..<60 where p.toast.text != "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link" { await wait(0.05) }
+            check("Link 메뉴: 표시하면 알림", p.toast.text == "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link")
+            check("Link 메뉴: 표시한 폴더는 풀기", linkTitles(row: a) == ["Link 관리…", "-", "연결 표시 풀기"])
+            check("Link 메뉴: 다른 폴더에서 이어 만들기", linkTitles(row: b) == ["Link 관리…", "-", "연결할 폴더로 표시", "표시한 폴더 1개와 이어 새 Link 만들기…"])
+            pickLink(row: a, "연결 표시 풀기")
+            for _ in 0..<60 where p.toast.text != "연결 표시를 풀었어요" { await wait(0.05) }
+            check("Link 메뉴: 표시 풀기", p.toast.text == "연결 표시를 풀었어요" && linkTitles(row: a).last == "연결할 폴더로 표시")
         } else { check("Link: 시험 폴더를 읽음", false) }
-        guard case .success(let path) = FolderLink.create(name: "함께", parent: root, members: members),
+        // 표시한 폴더와 이어 만들면 표시가 풀린다
+        _ = FolderLink.mark([members[0]], on: true)
+        guard case .success(let path) = FolderLink.create(name: "함께", parent: root, members: [members[1]], marked: true),
               let link = FolderLink.list(member: members[0]).first else {
             check("Link: 새 공유 폴더 만들기", false)
             return
         }
+        check("Link: 표시한 폴더와 이어 만들고 표시를 풂", link.members.count == 2
+              && FolderLink.menuLines(targets: [members[0]], siblings: false).first?.kind == .mark)
+        // 있는 Link에 더하기: 이미 묶였으면 체크, 아니면 더하고 연결된 폴더가 늘어난다
+        let extra = root + "/음악"
+        try? fm.createDirectory(atPath: extra, withIntermediateDirectories: false)
+        let joinedLine = FolderLink.menuLines(targets: [members[0]], siblings: false).last
+        let addLine = FolderLink.menuLines(targets: [extra], siblings: false).last
+        check("Link 메뉴: 있는 Link 줄 (묶였으면 체크)", joinedLine?.checked == true && joinedLine?.label == "‘함께’에 더하기"
+              && addLine?.kind == .add && addLine?.checked == false && addLine?.enabled == true)
+        if let id = addLine?.id, case .success(let note) = FolderLink.add(id: id, targets: [extra]) {
+            check("Link 메뉴: 있는 Link에 더하기", note == "‘함께’에 묶었어요" && FolderLink.list(member: extra).first?.members.count == 3)
+        } else { check("Link 메뉴: 있는 Link에 더하기", false) }
+        check("Link 메뉴: Link 폴더 자체에는 더할 수 없음", FolderLink.menuLines(targets: [path], siblings: false).last?.enabled == false)
         let shared = path + "/공유.txt"
         fm.createFile(atPath: shared, contents: Data("shared".utf8))
         check("Link: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)

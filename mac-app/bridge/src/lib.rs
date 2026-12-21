@@ -4805,7 +4805,7 @@ mod tests {
         // SAFETY: 시험용 폴더의 유효한 경로와 창구만 쓰고 결과는 읽은 뒤 한 번씩 푼다.
         unsafe {
             sakadu_config_dir_testing(root.as_ptr());
-            let folder = links::sakadu_link_create(c"demo".as_ptr(), root.as_ptr(), [first.as_ptr(), second.as_ptr()].as_ptr(), 2, ptr::null_mut());
+            let folder = links::sakadu_link_create(c"demo".as_ptr(), root.as_ptr(), [first.as_ptr(), second.as_ptr()].as_ptr(), 2, false, ptr::null_mut());
             assert!(!folder.is_null());
             sakadu_string_free(folder);
             let desk = sakadu_desk_new();

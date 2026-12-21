@@ -424,42 +424,22 @@ fn menu_text(s: &str) -> String {
 /// 줄: [고른 폴더로 만들기] · 묶을 폴더로 표시(또는 표시 풀기) · [표시한 폴더와 묶어 만들기] | 있는 공간마다 '이름'에 더하기
 /// (이미 다 묶였으면 체크, 더할 수 없으면 흐리게)
 pub(super) fn space_lines(targets: &[String], siblings: bool, marks: &sakadu::spaces::Marks, spaces: &sakadu::spaces::Spaces) -> Vec<SpaceLine> {
-    use sakadu::spaces::{Problem, same_dir};
-    let mut out = Vec::new();
-    if targets.is_empty() {
-        return out;
-    }
-    if siblings {
-        out.push(SpaceLine::Item(ID_NEW_SPACE, "고른 폴더로 새 Link 만들기(&N)".into(), false));
-    }
-    let all_marked = targets.iter().all(|t| marks.contains(t));
-    out.push(if all_marked {
-        SpaceLine::Item(ID_SPACE_UNMARK, "연결 표시 풀기(&U)".into(), false)
-    } else {
-        SpaceLine::Item(ID_SPACE_MARK, "연결할 폴더로 표시(&M)".into(), false)
-    });
-    if !marks.is_empty() && marks.with(targets).len() >= 2 {
-        let n = marks.len();
-        let label = if all_marked { format!("표시한 폴더 {n}개로 새 Link 만들기(&C)") } else { format!("표시한 폴더 {n}개와 이어 새 Link 만들기(&C)") };
-        out.push(SpaceLine::Item(ID_SPACE_FROM_MARKS, label, false));
-    }
-    if !spaces.is_empty() {
-        out.push(SpaceLine::Sep);
-    }
-    for (k, sp) in spaces.list().iter().enumerate().take(SPACE_MENU_MAX) {
-        let id = ID_SPACE_ADD + k as u32;
-        let label = format!("‘{}’에 더하기", menu_text(&sp.name));
-        let joined = targets.iter().all(|t| sp.members.iter().any(|m| same_dir(m, t)));
-        let can = targets.iter().all(|t| matches!(spaces.can_add(k, t), Ok(()) | Err(Problem::AlreadyMember)));
-        out.push(if joined {
-            SpaceLine::Item(id, label, true)
-        } else if can {
-            SpaceLine::Item(id, label, false)
-        } else {
-            SpaceLine::Off(id, label)
-        });
-    }
-    out
+    use sakadu::ui::link_menu::{LinkLine, lines};
+    lines(targets, siblings, marks, spaces, SPACE_MENU_MAX)
+        .into_iter()
+        .map(|line| match line {
+            LinkLine::NewFromPicked => SpaceLine::Item(ID_NEW_SPACE, format!("{}(&N)", line.label()), false),
+            LinkLine::Mark => SpaceLine::Item(ID_SPACE_MARK, format!("{}(&M)", line.label()), false),
+            LinkLine::Unmark => SpaceLine::Item(ID_SPACE_UNMARK, format!("{}(&U)", line.label()), false),
+            LinkLine::FromMarks { .. } => SpaceLine::Item(ID_SPACE_FROM_MARKS, format!("{}(&C)", line.label()), false),
+            LinkLine::Sep => SpaceLine::Sep,
+            LinkLine::Add { k, ref name, joined, can } => {
+                let id = ID_SPACE_ADD + k as u32;
+                let label = format!("‘{}’에 더하기", menu_text(name));
+                if can { SpaceLine::Item(id, label, joined) } else { SpaceLine::Off(id, label) }
+            }
+        })
+        .collect()
 }
 
 /// 압축 파일 안을 보는 중인지 (칸의 폴더로, 칸이 없으면 항목 경로로). 압축 파일 자체의 메뉴는 그대로 둔다

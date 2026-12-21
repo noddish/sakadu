@@ -411,23 +411,14 @@ impl App {
             for t in &targets {
                 self.space_marks.unmark(t);
             }
-            let n = self.space_marks.len();
-            let rest = if n == 0 { String::new() } else { format!(" · 남은 표시 {n}개") };
-            self.flash(pane, format!("연결 표시를 풀었어요{rest}"));
+            self.flash(pane, sakadu::ui::link_menu::unmarked_note(self.space_marks.len()));
             self.refresh_settings();
             return;
         }
-        let mut marks = self.space_marks.clone();
-        for t in &targets {
-            if let Err(problem) = marks.mark(t, &self.spaces) {
-                self.flash(pane, problem.text());
-                return;
-            }
+        match sakadu::ui::link_menu::mark_all(&mut self.space_marks, &targets, &self.spaces) {
+            Ok(note) => self.flash(pane, note),
+            Err(problem) => return self.flash(pane, problem.text()),
         }
-        self.space_marks = marks;
-        let n = self.space_marks.len();
-        // 알림은 한 줄에 들어가게 짧게 (다음 할 일은 하위 메뉴와 설정 카드가 알려 준다)
-        self.flash(pane, if n < 2 { "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link".to_string() } else { format!("연결할 폴더로 표시했어요 ({n}개)") });
         self.refresh_settings();
     }
 
@@ -439,19 +430,12 @@ impl App {
             return;
         }
         let before = self.spaces.clone();
-        let mut added = 0;
-        for t in &targets {
-            match self.spaces.add_member(k, t) {
-                Ok(true) => added += 1,
-                Ok(false) | Err(spaces::Problem::AlreadyMember) => {}
-                Err(problem) => {
-                    self.spaces = before;
-                    return self.flash(pane, problem.text());
-                }
-            }
-        }
+        let added = match sakadu::ui::link_menu::add_all(&mut self.spaces, k, &targets) {
+            Ok(added) => added,
+            Err(problem) => return self.flash(pane, problem.text()),
+        };
         if added == 0 {
-            return self.flash(pane, format!("이미 ‘{name}’에 묶여 있어요"));
+            return self.flash(pane, sakadu::ui::link_menu::added_note(&name, 0));
         }
         if let Err(e) = self.spaces.save() {
             self.spaces = before;
@@ -467,7 +451,7 @@ impl App {
                 self.load(p, true);
             }
         }
-        self.flash(pane, format!("‘{name}’에 묶었어요"));
+        self.flash(pane, sakadu::ui::link_menu::added_note(&name, added));
         self.refresh_settings();
     }
 

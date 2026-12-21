@@ -25,8 +25,29 @@ void sakadu_links_free(SakaduLinks *links);
 bool sakadu_link_valid(const char *id);
 
 // 새 Link 폴더 경로 또는 NULL을 돌려준다. 경로와 오류 글은 sakadu_string_free로 푼다.
-char *sakadu_link_create(const char *name, const char *parent, const char *const *members, size_t count, char **error);
+// marked면 연결할 폴더로 표시한 폴더와 이어 만든다. 만들면 구성 폴더의 표시를 푼다.
+char *sakadu_link_create(const char *name, const char *parent, const char *const *members, size_t count, bool marked, char **error);
 bool sakadu_link_remove(const char *id, char **error); // 연결만 끊고 폴더와 파일은 둔다
+
+// 우클릭 'Link' 하위 메뉴의 줄 (Windows와 같은 줄과 말). 디스크에 묻지 않는다.
+// kind: 0 고른 폴더로 새 Link, 1 연결할 폴더로 표시, 2 표시 풀기, 3 표시한 폴더와 새 Link, 4 구분선, 5 있는 Link에 더하기.
+// count는 만들기 줄의 구성 폴더 수, id는 더하기 줄의 Link (sakadu_link_add에 넘긴다). 글은 sakadu_link_lines_free 전까지 유효하다.
+typedef struct SakaduLinkLines SakaduLinkLines;
+typedef struct {
+    unsigned char kind;
+    const char *label, *id;
+    size_t count;
+    bool checked, enabled;
+} SakaduLinkLine;
+
+SakaduLinkLines *sakadu_link_lines(const char *const *targets, size_t n, bool siblings);
+size_t sakadu_link_lines_count(const SakaduLinkLines *lines);
+const SakaduLinkLine *sakadu_link_line_at(const SakaduLinkLines *lines, size_t i);
+void sakadu_link_lines_free(SakaduLinkLines *lines);
+
+// 알림 글 또는 NULL(error에 까닭)을 돌려준다. 둘 다 sakadu_string_free로 푼다. 표시는 앱이 켜져 있는 동안만 남는다.
+char *sakadu_link_mark(const char *const *targets, size_t n, bool on, char **error);
+char *sakadu_link_add(const char *id, const char *const *targets, size_t n, char **error); // 더하면 그 폴더의 표시를 푼다
 
 #ifdef __cplusplus
 }

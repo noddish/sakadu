@@ -1309,14 +1309,54 @@ nonisolated struct FolderLink: Sendable {
         }
     }
 
-    static func create(name: String, parent: String, members: [String]) -> Result<String, CoreError> {
-        let copies = members.map { strdup($0) }
+    /// marked면 연결할 폴더로 표시한 폴더와 이어 만든다. 만들면 구성 폴더의 표시가 풀린다
+    static func create(name: String, parent: String, members: [String], marked: Bool = false) -> Result<String, CoreError> {
+        withPaths(members) { paths, n in
+            var error: UnsafeMutablePointer<CChar>?
+            defer { sakadu_string_free(error) }
+            guard let result = sakadu_link_create(name, parent, paths, n, marked, &error) else {
+                return .failure(CoreError(message: error.map { String(cString: $0) } ?? "Link를 만들 수 없어요"))
+            }
+            defer { sakadu_string_free(result) }
+            return .success(String(cString: result))
+        }
+    }
+
+    /// 우클릭 'Link' 하위 메뉴의 줄 (Windows와 같은 줄과 말). 고른 경로 그대로 Link 기록과 견주고 폴더에는 묻지 않는다
+    static func menuLines(targets: [String], siblings: Bool) -> [LinkMenuLine] {
+        withPaths(targets) { paths, n in
+            let lines = sakadu_link_lines(paths, n, siblings)
+            defer { sakadu_link_lines_free(lines) }
+            return (0..<sakadu_link_lines_count(lines)).compactMap { i in
+                guard let row = sakadu_link_line_at(lines, i)?.pointee,
+                      let kind = LinkMenuLine.Kind(rawValue: row.kind) else { return nil }
+                return LinkMenuLine(kind: kind, label: String(cString: row.label), id: row.id.map { String(cString: $0) },
+                                    count: row.count, checked: row.checked, enabled: row.enabled)
+            }
+        }
+    }
+
+    /// 연결할 폴더로 표시하거나(on) 푼다. 알림 글. 표시는 앱이 켜져 있는 동안만 남는다
+    static func mark(_ targets: [String], on: Bool) -> Result<String, CoreError> {
+        withPaths(targets) { paths, n in note { sakadu_link_mark(paths, n, on, &$0) } }
+    }
+
+    /// id의 Link에 더한다 (모두 되거나 하나도 안 된다). 알림 글. 더하면 그 폴더의 표시가 풀린다
+    static func add(id: String, targets: [String]) -> Result<String, CoreError> {
+        withPaths(targets) { paths, n in note { sakadu_link_add(id, paths, n, &$0) } }
+    }
+
+    private static func withPaths<T>(_ list: [String], _ body: ([UnsafePointer<CChar>?], Int) -> T) -> T {
+        let copies = list.map { strdup($0) }
         defer { copies.forEach { free($0) } }
-        let paths: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+        return body(copies.map { UnsafePointer($0) }, copies.count)
+    }
+
+    private static func note(_ call: (inout UnsafeMutablePointer<CChar>?) -> UnsafeMutablePointer<CChar>?) -> Result<String, CoreError> {
         var error: UnsafeMutablePointer<CChar>?
         defer { sakadu_string_free(error) }
-        guard let result = sakadu_link_create(name, parent, paths, paths.count, &error) else {
-            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "Link를 만들 수 없어요"))
+        guard let result = call(&error) else {
+            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "Link를 바꿀 수 없어요"))
         }
         defer { sakadu_string_free(result) }
         return .success(String(cString: result))
@@ -1332,4 +1372,15 @@ nonisolated struct FolderLink: Sendable {
         }
         return .success(())
     }
+}
+
+/// 'Link' 하위 메뉴의 줄 하나 (sakadu_link_lines). count는 만들기 줄의 구성 폴더 수, id는 더하기 줄의 Link
+nonisolated struct LinkMenuLine: Sendable, Equatable {
+    enum Kind: UInt8, Sendable { case newFromPicked = 0, mark, unmark, fromMarks, separator, add }
+    let kind: Kind
+    let label: String
+    let id: String?
+    let count: Int
+    let checked: Bool
+    let enabled: Bool
 }
