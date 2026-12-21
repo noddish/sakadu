@@ -896,7 +896,7 @@ Windows의 설정 › 화면 › 좁은 칸(세션 `widecols=`)을 맥에 맞춘
 - 설정 창에 'Link' 쪽을 새로 둔다 (Windows `space_cards`와 같은 카드와 말): 함께 보기, 연결할 준비, Link마다 열기·이름·구성 폴더(관리 메뉴: 새 탭에서 열기·빼기)·더하기·끊기, 기록(전 기록으로 되돌리기).
 - 연결부: `sakadu_link_rename`, `sakadu_link_remove_member`, `sakadu_link_marks`·`_clear`, `sakadu_link_has_prev`, `sakadu_link_undo`. 고치는 일은 모두 `EDIT` 잠금 안에서 읽고 고쳐 저장한다 (`edit_saved`).
 - 설정 창이 폴더를 열 때는 `SideDesk.openFolder` (메인 창 지금 칸의 새 탭).
-- **두지 않은 것**: 사라진 Link 폴더 '다시 고르기'. 맥은 Link 폴더를 파일 번호로 확인하므로(`available`), 고른 폴더를 믿을지 규칙을 정해야 한다. 그때까지는 끊고 다시 만든다.
+- ~~두지 않은 것: 사라진 Link 폴더 '다시 고르기'~~ → 아래 '2026-12-21 맥 앱 Link 다시 고르기'에서 더했다.
 - 확인: 연결부 시험 `settings_rename_and_remove_member`(맥 대상 컴파일만), `--selftest`에 설정 › Link 6개. Swift 빌드와 시험은 PR의 자동 빌드로 본다.
 
 ### 2026-12-21 맥 앱 탭을 사이드바에 놓기 (Windows #181) (`claude/project-thread-yl1kib` 브랜치, PR 238 뒤)
@@ -905,6 +905,13 @@ Windows의 설정 › 화면 › 좁은 칸(세션 `widecols=`)을 맥에 맞춘
 - 탭 끌기는 맥의 끌어 놓기(NSDraggingSession)가 아니라 칸들 안의 마우스 따라가기라, 사이드바는 창 좌표로 물어본다 (`SidebarViewController.tabDrop(atWindow:)`). 놓을 구역은 `TabDropRing`(강조 색 테두리)으로 보인다.
 - **Windows와 다른 것**: 레일의 지금 공간 아이콘에 놓기는 아직 없다. 떠 있는 탭 카드는 칸들 밖으로 나가지 않아 사이드바 위에서는 칸 왼쪽 끝에 머문다.
 - 확인: `--selftest`에 4개 새로 (Pinned에 놓기·테두리, 즐겨찾기 자리, 그만두기, 시작 화면 탭). Swift 빌드와 시험은 PR의 자동 빌드로 본다.
+
+### 2026-12-21 맥 앱 Link 다시 고르기 (`claude/project-thread-yl1kib` 브랜치, PR 239 뒤)
+
+- 설정 › Link에서 Link 폴더를 찾을 수 없으면(`available`이 거짓) '열기' 자리에 '다시 고르기…'를 둔다 (Windows `repick_space_folder`와 같은 말). 원래 자리의 위 폴더에서 고르기 창을 연다.
+- 규칙: 사용자가 직접 고른 폴더를 믿고 그 폴더의 파일 번호를 새로 적는다 (Windows와 같다). 구성 폴더나 다른 Link와 겹치면 받지 않는다 (공용 `Spaces::relocate`). 같은 자리에 새로 만든 폴더를 고르면 경로는 그대로 두고 번호만 새로 적는다 (Windows는 이 경우를 받지 않는다). 제자리에 있는 Link는 다시 고르지 않는다.
+- 연결부: `sakadu_link_relocate` (고른 경로는 잠그기 전에 실제 경로로 푼다).
+- 확인: 연결부 시험 `relocate_follows_a_moved_link_folder_only_when_it_is_missing`(맥 대상 컴파일만), `--selftest`에 3개 새로 (밖에서 옮기면 찾을 수 없음, 다시 고르면 이어짐, 제자리로). Swift 빌드와 시험은 PR의 자동 빌드로 본다.
 
 ### 남은 일
 

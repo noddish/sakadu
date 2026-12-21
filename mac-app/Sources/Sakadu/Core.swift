@@ -1351,6 +1351,11 @@ nonisolated struct FolderLink: Sendable {
         Self.note { sakadu_link_rename(id, name, &$0) }
     }
 
+    /// 찾을 수 없게 된 Link 폴더를 옮긴 곳(folder)으로 다시 잇는다. 알림 글
+    func relocate(to folder: String) -> Result<String, CoreError> {
+        Self.note { sakadu_link_relocate(id, folder, &$0) }
+    }
+
     /// 구성 폴더 하나를 뺀다 (마지막 하나는 빼지 않는다). member는 members의 것 그대로. 알림 글
     func removeMember(_ member: String) -> Result<String, CoreError> {
         Self.note { sakadu_link_remove_member(id, member, &$0) }

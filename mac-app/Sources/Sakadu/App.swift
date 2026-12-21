@@ -814,6 +814,23 @@ extension SelfTest {
             await model.renameLink(card, to: "같이")
             for _ in 0..<60 where model.links.first?.name != "같이" { await wait(0.05) }
             check("설정 › Link: 이름 바꾸기 (폴더 이름은 그대로)", model.links.first?.name == "같이" && model.links.first?.path == path && fm.fileExists(atPath: path))
+            // 사카두 밖에서 Link 폴더를 옮기면 찾을 수 없음 → 옮긴 곳을 다시 고르면 이어진다 (Windows '다시 고르기…')
+            let away = root + "/옮긴 Link"
+            if (try? fm.moveItem(atPath: path, toPath: away)) != nil {
+                model.refreshLinks()
+                for _ in 0..<60 where model.links.first?.available != false { await wait(0.05) }
+                check("설정 › Link: 밖에서 옮기면 찾을 수 없음", model.links.first?.available == false)
+                if let gone = model.links.first {
+                    await model.relocateLink(gone, to: away)
+                    for _ in 0..<60 where model.links.first?.available != true { await wait(0.05) }
+                    check("설정 › Link: 옮긴 곳을 고르면 다시 이어짐", model.links.first?.path.hasSuffix("/옮긴 Link") == true && model.links.first?.available == true
+                          && model.linkNote?.text.hasPrefix("다시 이었어요: ") == true)
+                }
+                // 다음 시험을 위해 제자리로 (같은 폴더라 파일 번호가 같아 처음 id로 돌아온다)
+                try? fm.moveItem(atPath: away, toPath: path)
+                if let moved = FolderLink.list(member: nil).first { _ = moved.relocate(to: path) }
+                check("설정 › Link: 제자리로 다시 이음", FolderLink.list(member: nil).first.map { $0.id == link.id && $0.available } == true)
+            } else { check("설정 › Link: 시험용으로 Link 폴더 옮기기", false) }
         } else { check("설정 › Link: 구성 폴더 빼기", false) }
         _ = FolderLink.mark([root + "/업무"], on: true)
         model.refreshLinks()

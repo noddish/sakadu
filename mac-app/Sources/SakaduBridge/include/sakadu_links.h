@@ -56,6 +56,7 @@ char *sakadu_link_marks(void); // 표시한 폴더, 줄마다 하나
 void sakadu_link_marks_clear(void);
 bool sakadu_link_has_prev(void);
 char *sakadu_link_undo(char **error); // 바로 전 기록으로. 한 번 더 하면 돌아온다
+char *sakadu_link_relocate(const char *id, const char *folder, char **error); // 찾을 수 없는 Link 폴더를 옮긴 곳으로 다시 잇는다
 
 #ifdef __cplusplus
 }
