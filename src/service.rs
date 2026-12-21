@@ -71,7 +71,8 @@ fn start_indexing() -> Arc<Shared> {
         std::thread::scope(|sc| {
             for &d in &drives {
                 let s = s.clone();
-                sc.spawn(move || match volume_io::build(d) {
+                // 기다리는 사람이 없는 긴 읽기라 디스크를 뒤로 양보한다 (#189). 잠금은 다 읽은 뒤에만 쥔다
+                sc.spawn(move || match build_quietly(d) {
                     Ok(v) => {
                         {
                             let mut vols = s.vols.write().unwrap();
@@ -101,6 +102,12 @@ fn start_indexing() -> Arc<Shared> {
     shared
 }
 
+/// 볼륨 하나의 목록을 디스크를 뒤로 양보하며 만든다: 외장 하드를 꽂은 직후 다시 만드는 동안 사용자의 폴더 열기·복사가 굼떴다 (#189)
+fn build_quietly(letter: char) -> windows::core::Result<Volume> {
+    let _bg = sakadu::win::BackgroundIo::begin();
+    volume_io::build(letter)
+}
+
 /// 한 볼륨의 USN 저널을 계속 읽어 인덱스에 반영한다.
 /// 감시가 끊기면(저널 오류·볼륨을 열 수 없음) 다시 만들 때까지 그 드라이브를 검색에서 뺀다.
 /// 변경을 모르는 채로 예전 목록과 권한 판정으로 답하면, 그사이 거둔 권한이 반영되지 않기 때문이다
@@ -123,7 +130,7 @@ fn watch(shared: Arc<Shared>, letter: char) {
             if STOP.load(Ordering::SeqCst) {
                 return;
             }
-            match volume_io::build(letter) {
+            match build_quietly(letter) {
                 Ok(v) => {
                     cursor = (v.journal_id, v.next_usn);
                     resume(&shared, v);

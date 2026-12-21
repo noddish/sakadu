@@ -121,3 +121,27 @@ pub fn track_leave(hwnd: HWND, flags: windows::Win32::UI::Input::KeyboardAndMous
     let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: flags, hwndTrack: hwnd, dwHoverTime: 0 };
     unsafe { TrackMouseEvent(&mut tme) }.is_ok()
 }
+
+/// 이 스레드가 디스크·CPU를 뒤로 양보하게 한다 (THREAD_MODE_BACKGROUND_BEGIN: 디스크 우선순위 '매우 낮음'). 버릴 때 되돌린다.
+/// 검색 색인 만들기·검색 폴더 훑기처럼 기다리는 사람이 없는 긴 읽기에 쓴다: 외장 하드처럼 느린 디스크에서
+/// 이 읽기가 사용자가 여는 폴더·파일과 디스크를 나눠 써 전체가 굼떴다 (#189).
+/// 잠금을 쥔 채로는 쓰지 않는다 (낮은 우선순위로 오래 쥐면 그 잠금을 기다리는 쪽이 같이 늦는다)
+pub struct BackgroundIo(bool);
+
+impl BackgroundIo {
+    pub fn begin() -> BackgroundIo {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+        BackgroundIo(unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok())
+    }
+}
+
+impl Drop for BackgroundIo {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_END};
+        if self.0 {
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+            }
+        }
+    }
+}
