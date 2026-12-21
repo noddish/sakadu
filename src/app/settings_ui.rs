@@ -145,6 +145,8 @@ pub enum Ctl {
     MarkRemove(u8),
     MarksMake,
     MarksClear,
+    /// 확장자별 우클릭 메뉴 줄 (#179) 번호마다: 위로·아래로 옮기기, 빼기 메뉴
+    MenuLine(u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -322,6 +324,22 @@ impl App {
         self.keys.get(a).map(Combo::label).unwrap_or_else(|| "없음".to_string())
     }
 
+    /// '우클릭 메뉴' 카드의 줄 (#179): 확장자별로 둔 앱마다 한 줄 (관리 메뉴로 옮기고 뺀다). 없으면 넣는 법
+    fn menu_rows(&self) -> Vec<Row> {
+        if self.menus.is_empty() {
+            return vec![row_body(
+                "확장자별로 둔 앱이 없어요",
+                "파일 우클릭 › 연결 프로그램 › 첫 메뉴에 두기에서 앱을 고르면 열기 아래에 보여요",
+                Widget::None,
+            )];
+        }
+        self.menus
+            .entries()
+            .enumerate()
+            .map(|(k, m)| row(format!(".{} · {}", m.ext, m.label()), format!("{} · 이 종류의 파일을 우클릭하면 열기 바로 아래에 보여요", m.id), Widget::Drop("관리".into(), Ctl::MenuLine(k as u8))))
+            .collect()
+    }
+
     fn settings_cards(&self, s: &Settings) -> (&'static str, Vec<Card>) {
         match s.page {
             Page::General => {
@@ -387,6 +405,7 @@ impl App {
                                 ),
                             ],
                         },
+                        Card { header: "우클릭 메뉴".into(), rows: self.menu_rows() },
                         Card {
                             header: "Global에 늘 보일 곳".into(),
                             rows: self
@@ -968,7 +987,7 @@ impl App {
                 self.settings_note("표시를 모두 풀었어요");
             }
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
-            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarksMake => {
+            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarksMake | Ctl::MenuLine(_) => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
@@ -1487,6 +1506,7 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
             remove_search_folder(hwnd, &folders, &path);
         }
         Ctl::SpaceMember(k, m) => space_member_menu(hwnd, pt, k as usize, m as usize),
+        Ctl::MenuLine(k) => menu_line_menu(hwnd, pt, k as usize),
         Ctl::SpaceAdd(k) => add_space_member(hwnd, k as usize),
         Ctl::SpaceEnd(k) => end_space(hwnd, k as usize),
         Ctl::SpacePick(k) => repick_space_folder(hwnd, k as usize),
@@ -1518,6 +1538,50 @@ fn open_url(hwnd: HWND, target: &str) {
     unsafe {
         windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
+}
+
+/// 확장자별 우클릭 메뉴 줄 k의 관리 메뉴 (#179): 위로 옮기기 · 아래로 옮기기 | 빼기. 끝에서는 그쪽으로 옮기는 줄이 없다
+fn menu_line_menu(hwnd: HWND, pt: POINT, k: usize) {
+    #[derive(Clone, Copy)]
+    enum Act {
+        Up,
+        Down,
+        Remove,
+    }
+    let Some(count) = with_app(|a| a.menus.len()) else { return };
+    if k >= count {
+        return;
+    }
+    let mut acts = Vec::new();
+    if k > 0 {
+        acts.push(("위로 옮기기".to_string(), Some(Act::Up)));
+    }
+    if k + 1 < count {
+        acts.push(("아래로 옮기기".to_string(), Some(Act::Down)));
+    }
+    if !acts.is_empty() {
+        acts.push((String::new(), None));
+    }
+    acts.push(("메뉴에서 빼기".to_string(), Some(Act::Remove)));
+    let items: Vec<(String, bool)> = acts.iter().map(|(l, _)| (l.clone(), false)).collect();
+    let Some(act) = pick_menu(hwnd, pt, &items).checked_sub(1).and_then(|i| acts[i].1) else { return };
+    with_app(|a| {
+        let note = match act {
+            Act::Up | Act::Down => {
+                a.menus.move_by(k, matches!(act, Act::Up));
+                None
+            }
+            Act::Remove => a.menus.remove(k).map(|m| format!("‘.{}’ 파일의 첫 메뉴에서 ‘{}’를 뺐어요", m.ext, m.label())),
+        };
+        let note = match a.menus.save() {
+            Err(e) => Some(format!("우클릭 메뉴를 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
+            Ok(()) => note,
+        };
+        a.refresh_settings();
+        if let Some(n) = note {
+            a.settings_note(n);
+        }
+    });
 }
 
 /// 기본 보기 메뉴 (#177): 정렬 기준들, 구분선, 오름차순·내림차순 (칸의 빈 곳 메뉴 '정렬 기준'과 같은 짜임).

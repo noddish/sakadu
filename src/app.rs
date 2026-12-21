@@ -137,6 +137,10 @@ const ID_ITEM_NEW_FOLDER: u32 = shell::MENU_CUSTOM + 0x4A;
 /// '연결 프로그램' 하위 메뉴의 줄: 다른 앱 선택, 앱들(ID_ITEM_OPEN_WITH_APP + 목록 차례, shell::OPEN_WITH_MAX개까지)
 const ID_ITEM_OPEN_WITH_OTHER: u32 = shell::MENU_CUSTOM + 0x4B;
 const ID_ITEM_OPEN_WITH_APP: u32 = shell::MENU_CUSTOM + 0x80;
+/// '연결 프로그램 › 첫 메뉴에 두기'의 앱들 (#179. ID_ITEM_PIN_APP + 연결 프로그램 목록의 차례, shell::OPEN_WITH_MAX개까지)
+const ID_ITEM_PIN_APP: u32 = shell::MENU_CUSTOM + 0xA0;
+/// 확장자별 메뉴 줄 (#179. ID_ITEM_MENU_APP + MenuState::apps의 차례, sakadu::menus::MAX개까지)
+const ID_ITEM_MENU_APP: u32 = shell::MENU_CUSTOM + 0x200;
 const TIMER_REFRESH: usize = 10;
 /// 짧은 날짜(방금·오늘·어제)를 시간이 흐르는 대로 다시 그린다
 const TIMER_DATES: usize = 49;
@@ -685,6 +689,8 @@ pub struct App {
     folders: crate::folders::Folders,
     /// 폴더별 '맨 위에 고정' (folder-tops.txt). 작업 공간과 상관없이 폴더에 붙는다
     tops: sakadu::tops::Tops,
+    /// 확장자별 우클릭 메뉴 줄 (#179, menus.txt)
+    menus: sakadu::menus::Menus,
     /// 검색 패널을 열 때 보이는 칸에 열려 있던, 아직 검색에 넣지 않은 공유폴더·USB 폴더 (결과가 없으면 넣기 버튼)
     pal_outside: Option<String>,
     /// 공유 공간 (#145, spaces.txt)
@@ -1270,6 +1276,7 @@ impl App {
             settings: None,
             folders: crate::folders::Folders::start(),
             tops: sakadu::tops::Tops::load(),
+            menus: sakadu::menus::Menus::load(),
             pal_outside: None,
             spaces: sakadu::spaces::Spaces::load(),
             space_naming: None,
