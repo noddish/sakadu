@@ -807,12 +807,18 @@ impl OpenWithApp {
     }
 }
 
-/// 확장자별 메뉴 줄(#179)의 앱으로 파일들을 한꺼번에 연다: 첫 파일의 확장자에 권하는 앱 가운데 찾을 이름이 같은 것(대소문자는
-/// 가리지 않는다). 그 앱이 목록에 없으면(지웠거나 연결이 바뀌었다) Ok(false). 명령 줄을 만들지 않고 Windows가 그 앱을 부른다
-pub fn open_with_id(hwnd: HWND, paths: &[String], id: &str) -> Result<bool> {
+/// 확장자별 메뉴 줄(#179)의 앱으로 파일들을 한꺼번에 연다: 첫 파일의 확장자에 권하는 앱 가운데 찾을 이름(대소문자는 가리지 않는다)과
+/// 보일 이름이 같은 것, 없으면 찾을 이름만 같은 첫 것 (앱을 고치며 보일 이름이 바뀌었을 수 있다. 찾을 이름은 겹칠 수 있다: LibreOffice).
+/// 그 앱이 목록에 없으면(지웠거나 연결이 바뀌었다) Ok(false). 명령 줄을 만들지 않고 Windows가 그 앱을 부른다
+pub fn open_with_id(hwnd: HWND, paths: &[String], id: &str, name: &str) -> Result<bool> {
     let Some(first) = paths.first() else { return Ok(false) };
     let want = id.to_lowercase();
-    let Some(handler) = assoc_handlers(first).into_iter().find(|h| handler_text(h, false).to_lowercase() == want) else { return Ok(false) };
+    let mut same: Vec<IAssocHandler> = assoc_handlers(first).into_iter().filter(|h| handler_text(h, false).to_lowercase() == want).collect();
+    let k = same.iter().position(|h| handler_text(h, true) == name).unwrap_or(0);
+    if same.is_empty() {
+        return Ok(false);
+    }
+    let handler = same.swap_remove(k);
     let obj: IDataObject = ui_object(hwnd, paths)?;
     unsafe { handler.Invoke(&obj) }?;
     Ok(true)

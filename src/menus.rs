@@ -5,6 +5,7 @@
 //! 고른 방식과 그 한계 (사용자 결정 2026-12-21):
 //! - 앱은 Windows에 등록된 것만 둔다 ('연결 프로그램' 목록에서 고른다). 찾을 이름은 그 목록의 이름(실행 파일 경로나 앱 ID)이고,
 //!   열 때 그 확장자의 목록에서 다시 찾는다. 사카두는 앱에 따로 넘기는 글(인자)도, 명령 줄도 적지 않는다
+//! - 찾을 이름은 겹칠 수 있어(한 실행 파일이 여러 이름으로) 앱은 찾을 이름과 보일 이름의 짝으로 알아본다
 //! - 앱을 지워 목록에서 사라져도 줄은 그대로 둔다 (누르면 찾지 못했다고 알린다). 빼는 것은 설정에서
 //! - 사카두가 모르는 줄은 읽은 그대로 두었다가 다시 쓴다 (뒤에 폴더용 줄 같은 것을 더해도 앞 판이 지우지 않게)
 
@@ -34,8 +35,9 @@ impl OpenApp {
         format!("{}에서 열기", self.name)
     }
 
-    fn same_app(&self, id: &str) -> bool {
-        self.id.to_lowercase() == id.to_lowercase()
+    /// 같은 앱인가: 찾을 이름(대소문자는 가리지 않는다)과 보일 이름이 같다
+    pub fn is(&self, id: &str, name: &str) -> bool {
+        self.id.to_lowercase() == id.to_lowercase() && self.name == name
     }
 }
 
@@ -119,7 +121,7 @@ impl Menus {
             match parts.as_slice() {
                 [OPEN, ext, name, id, ..] => {
                     let app = OpenApp { ext: norm_ext(ext), name: field(name), id: field(id) };
-                    if !app.ext.is_empty() && !app.name.is_empty() && !app.id.is_empty() && !menus.has(&app.ext, &app.id) && menus.len() < MAX {
+                    if !app.ext.is_empty() && !app.name.is_empty() && !app.id.is_empty() && !menus.has(&app.ext, &app.id, &app.name) && menus.len() < MAX {
                         menus.lines.push(Line::Open(app));
                     }
                 }
@@ -146,25 +148,23 @@ impl Menus {
         self.len() == 0
     }
 
-    /// 그 확장자에 그 앱을 두었는가 (확장자는 점·대소문자를, 앱 이름은 대소문자를 가리지 않는다)
-    pub fn has(&self, ext: &str, id: &str) -> bool {
+    /// 그 확장자에 그 앱을 두었는가 (확장자는 점·대소문자를, 찾을 이름은 대소문자를 가리지 않는다)
+    pub fn has(&self, ext: &str, id: &str, name: &str) -> bool {
         let ext = norm_ext(ext);
-        self.entries().any(|a| a.ext == ext && a.same_app(id))
+        let (id, name) = (field(id), field(name));
+        self.entries().any(|a| a.ext == ext && a.is(&id, &name))
     }
 
     /// 그 확장자에 그 앱을 두거나(맨 뒤에), 이미 두었으면 뺀다. 두었으면 Ok(true), 뺐으면 Ok(false)
     pub fn toggle(&mut self, ext: &str, name: &str, id: &str) -> Result<bool, Refused> {
         let ext = norm_ext(ext);
         let (name, id) = (field(name), field(id));
-        if ext.is_empty() || id.is_empty() {
+        if ext.is_empty() || id.is_empty() || name.is_empty() {
             return Err(Refused::Unknown);
         }
-        if let Some(i) = self.lines.iter().position(|l| matches!(l, Line::Open(a) if a.ext == ext && a.same_app(&id))) {
+        if let Some(i) = self.lines.iter().position(|l| matches!(l, Line::Open(a) if a.ext == ext && a.is(&id, &name))) {
             self.lines.remove(i);
             return Ok(false);
-        }
-        if name.is_empty() {
-            return Err(Refused::Unknown);
         }
         if self.len() >= MAX {
             return Err(Refused::Full);
@@ -202,10 +202,10 @@ impl Menus {
         let Some(first) = exts.first() else { return Vec::new() };
         let mut out: Vec<&OpenApp> = Vec::new();
         for a in self.entries() {
-            if a.ext != *first || out.iter().any(|o| o.same_app(&a.id)) {
+            if a.ext != *first || out.iter().any(|o| o.is(&a.id, &a.name)) {
                 continue;
             }
-            if exts.iter().all(|e| self.entries().any(|b| b.ext == *e && b.same_app(&a.id))) {
+            if exts.iter().all(|e| self.entries().any(|b| b.ext == *e && b.is(&a.id, &a.name))) {
                 out.push(a);
             }
         }
@@ -238,14 +238,14 @@ mod tests {
         assert_eq!(ext_of(r"C:\a\끝점."), None);
     }
 
-    /// 두기와 빼기: 같은 확장자·같은 앱이면 뺀다 (확장자의 점·대소문자, 앱 이름의 대소문자는 가리지 않는다)
+    /// 두기와 빼기: 같은 확장자·같은 앱이면 뺀다 (확장자의 점·대소문자, 찾을 이름의 대소문자는 가리지 않는다)
     #[test]
     fn toggle_adds_then_removes() {
         let mut m = Menus::default();
         assert_eq!(m.toggle(".PSD", "Adobe Photoshop", PS), Ok(true));
-        assert!(m.has("psd", &PS.to_uppercase()));
+        assert!(m.has("psd", &PS.to_uppercase(), "Adobe Photoshop"));
         assert_eq!(m.entries().next().unwrap().ext, "psd");
-        assert_eq!(m.toggle("psd", "다른 이름", &PS.to_lowercase()), Ok(false));
+        assert_eq!(m.toggle("psd", "Adobe Photoshop", &PS.to_lowercase()), Ok(false));
         assert!(m.is_empty());
         assert_eq!(m.toggle("", "앱", PS), Err(Refused::Unknown), "확장자 없는 파일");
         assert_eq!(m.toggle("psd", "", PS), Err(Refused::Unknown), "이름을 읽지 못한 앱은 넣지 않는다");
@@ -261,6 +261,23 @@ mod tests {
         assert_eq!(m.toggle("more", "앱", PS), Err(Refused::Full));
         assert_eq!(m.toggle("e0", "앱", PS), Ok(false));
         assert_eq!(m.toggle("more", "앱", PS), Ok(true));
+    }
+
+    /// 찾을 이름이 같아도 보일 이름이 다르면 다른 앱이다 (한 실행 파일이 '문서'·'표' 두 이름으로). 이름까지 같으면 하나다
+    #[test]
+    fn same_lookup_name_with_other_names_are_other_apps() {
+        let office = r"C:\Program Files\LibreOffice\program\soffice.exe";
+        let mut m = Menus::default();
+        assert_eq!(m.toggle("csv", "LibreOffice Calc", office), Ok(true));
+        assert_eq!(m.toggle("csv", "LibreOffice Writer", office), Ok(true));
+        assert!(m.has("csv", office, "LibreOffice Calc") && m.has("csv", office, "LibreOffice Writer"));
+        assert!(!m.has("csv", office, "LibreOffice"));
+        assert_eq!(labels(&m.for_files(&paths(&[r"C:\a\x.csv"]))), ["LibreOffice Calc에서 열기", "LibreOffice Writer에서 열기"]);
+        assert_eq!(m.toggle("csv", "LibreOffice Writer", office), Ok(false), "Writer만 뺀다");
+        assert_eq!(labels(&m.for_files(&paths(&[r"C:\a\x.csv"]))), ["LibreOffice Calc에서 열기"]);
+        // 파일의 같은 이름 줄은 하나로 읽는다
+        let text = format!("{HEADER}\nopen\tcsv\tLibreOffice\t{office}\nopen\tcsv\tLibreOffice\t{office}\n");
+        assert_eq!(Menus::parse(&text).unwrap().len(), 1);
     }
 
     /// 저장하고 다시 읽으면 같다. 줄 나누는 글자는 칸에 남지 않는다
@@ -313,6 +330,7 @@ mod tests {
         m.toggle("md", "VS Code", CODE).unwrap();
         m.toggle("psd", "VS Code", CODE).unwrap();
         m.toggle("png", "Photoshop", PS).unwrap();
+        m.toggle("png", "Photoshop 2026", PS).unwrap();
         assert_eq!(labels(&m.for_files(&paths(&[r"C:\a\x.PSD"]))), ["Photoshop에서 열기", "VS Code에서 열기"]);
         assert_eq!(labels(&m.for_files(&paths(&[r"C:\a\x.psd", r"D:\b\y.png"]))), ["Photoshop에서 열기"], "다른 폴더여도 된다");
         assert_eq!(labels(&m.for_files(&paths(&[r"C:\a\x.md", r"C:\a\y.psd"]))), ["VS Code에서 열기"]);

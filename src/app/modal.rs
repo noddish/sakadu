@@ -281,8 +281,8 @@ pub(super) struct MenuState {
     link_folder: Option<String>,
     /// 확장자별 메뉴 줄 (#179): 고른 파일 모두에 둔 앱들 (menus::Menus::for_files). 고른 것이 모두 목록의 파일이고 MANY_ITEMS개 이하일 때만
     apps: Vec<sakadu::menus::OpenApp>,
-    /// 파일 하나를 골랐으면 그 확장자에 둔 앱들의 찾을 이름: '연결 프로그램 › 첫 메뉴에 두기'의 체크
-    pinned_ids: Vec<String>,
+    /// 파일 하나를 골랐으면 그 확장자에 둔 앱들: '연결 프로그램 › 첫 메뉴에 두기'의 체크
+    pinned: Vec<sakadu::menus::OpenApp>,
 }
 
 fn menu_state(pane: usize, paths: &[String]) -> MenuState {
@@ -304,11 +304,23 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
             spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
             shared: paths.iter().any(|p| a.in_shared_folder(p)),
             link_folder: zones::link_folder_of(paths, here, |d| a.spaces.of_folder(d).is_some()),
-            apps: if files { a.menus.for_files(paths).into_iter().cloned().collect() } else { Vec::new() },
-            pinned_ids: ext.map(|e| a.menus.entries().filter(|m| m.ext == e).map(|m| m.id.clone()).collect()).unwrap_or_default(),
+            apps: if files { menu_apps(&a.menus, paths) } else { Vec::new() },
+            pinned: ext.map(|e| a.menus.entries().filter(|m| m.ext == e).cloned().collect()).unwrap_or_default(),
         }
     })
     .unwrap_or_default()
+}
+
+/// 고른 파일들에 둘 확장자별 줄 (#179). 탐색기의 '연결 프로그램'처럼 실행 파일과 바로 가기 종류에는 두지 않는다
+/// (menus.txt를 손으로 고쳐 그런 종류에 적었어도). 종류마다 한 번만 묻는다
+fn menu_apps(menus: &sakadu::menus::Menus, paths: &[String]) -> Vec<sakadu::menus::OpenApp> {
+    let apps: Vec<sakadu::menus::OpenApp> = menus.for_files(paths).into_iter().cloned().collect();
+    if apps.is_empty() {
+        return apps;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let kinds_ok = paths.iter().filter(|p| seen.insert(sakadu::menus::ext_of(p))).all(|p| shell::offers_open_with(p));
+    if kinds_ok { apps } else { Vec::new() }
 }
 
 /// 여럿 고른 것이 모두 칸에서 고른 파일인가 (폴더가 하나라도 있거나 고른 목록에 없으면 false: 검색 결과·사이드바처럼 목록 밖에서 연 메뉴).
@@ -607,8 +619,9 @@ fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
 }
 
 /// '연결 프로그램' 하위 메뉴의 줄 (#179): Windows가 권하는 앱들 | 다른 앱 선택 · '.확장자' 첫 메뉴에 두기 ›(같은 앱들, 둔 것에 체크).
-/// apps: (보일 이름, 그 확장자의 첫 메뉴에 두었는지). ext: 파일의 확장자 (없으면 첫 메뉴에 두기를 두지 않는다). 앱 이름의 &는 글자 그대로 보인다
-fn open_with_lines(apps: &[(String, bool)], ext: Option<&str>) -> Vec<crate::popup::Entry> {
+/// apps: (보일 이름, 첫 메뉴에 두기의 줄: 그 확장자의 첫 메뉴에 두었는지. 앞에 같은 앱(찾을 이름·보일 이름)이 있으면 None: 줄을 두지 않는다).
+/// ext: 파일의 확장자 (없으면 첫 메뉴에 두기를 두지 않는다). 앱 이름의 &는 글자 그대로 보인다
+fn open_with_lines(apps: &[(String, Option<bool>)], ext: Option<&str>) -> Vec<crate::popup::Entry> {
     use crate::popup::Entry;
     let shown = || apps.iter().enumerate().filter(|(_, (n, _))| !n.is_empty());
     let mut out: Vec<Entry> = shown().map(|(k, (n, _))| Entry::item(ID_ITEM_OPEN_WITH_APP + k as u32, &menu_text(n))).collect();
@@ -617,7 +630,7 @@ fn open_with_lines(apps: &[(String, bool)], ext: Option<&str>) -> Vec<crate::pop
     }
     out.push(Entry::item(ID_ITEM_OPEN_WITH_OTHER, "다른 앱 선택(&C)"));
     if let Some(ext) = ext.filter(|_| shown().next().is_some()) {
-        let pins = shown().map(|(k, (n, on))| Entry::check(ID_ITEM_PIN_APP + k as u32, &menu_text(n), *on)).collect();
+        let pins = shown().filter_map(|(k, (n, on))| on.map(|on| Entry::check(ID_ITEM_PIN_APP + k as u32, &menu_text(n), on))).collect();
         out.push(Entry::sub(&format!("‘.{}’ 첫 메뉴에 두기(&M)", menu_text(ext)), pins));
     }
     out
@@ -645,7 +658,14 @@ fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
         let mut fill = |_: &[usize], _: u32| {
             let t = std::time::Instant::now();
             apps = soon.take().map(shell::OpenWithList::wait).unwrap_or_default();
-            let lines: Vec<(String, bool)> = apps.iter().map(|a| (a.name.clone(), state.pinned_ids.iter().any(|id| id.to_lowercase() == a.id().to_lowercase()))).collect();
+            let lines: Vec<(String, Option<bool>)> = apps
+                .iter()
+                .enumerate()
+                .map(|(k, a)| {
+                    let repeat = apps[..k].iter().any(|b| b.id().to_lowercase() == a.id().to_lowercase() && b.name == a.name);
+                    (a.name.clone(), (!repeat).then(|| state.pinned.iter().any(|m| m.is(a.id(), &a.name))))
+                })
+                .collect();
             crate::diag::log(|| format!("menu: open with lists {} apps, waited {:?}", lines.len(), t.elapsed()));
             Some((open_with_lines(&lines, sakadu::menus::ext_of(&req.paths[0]).as_deref()), Vec::new()))
         };
@@ -716,7 +736,7 @@ fn open_with_menu_app(hwnd: HWND, pane: usize, paths: &[String], app: &sakadu::m
     if paths.len() > OPEN_ASK_OVER && !ask_yes(hwnd, &format!("파일 {}개를 한꺼번에 열까요?", paths.len())) {
         return;
     }
-    let r = shell::open_with_id(hwnd, paths, &app.id);
+    let r = shell::open_with_id(hwnd, paths, &app.id, &app.name);
     crate::diag::log(|| format!("menu: open {} files with menu app .{} -> {r:?}", paths.len(), app.ext));
     let note = match r {
         Ok(true) => return,
@@ -1067,16 +1087,17 @@ mod item_menu_tests {
         assert!(matches!(&line[3], Entry::Sub(l, items) if l.key == Some('H') && items.is_empty()));
     }
 
-    /// '연결 프로그램' 안: 앱들 | 다른 앱 선택 · '.확장자' 첫 메뉴에 두기 ›(같은 앱들, 둔 것에 체크, #179).
+    /// '연결 프로그램' 안: 앱들 | 다른 앱 선택 · '.확장자' 첫 메뉴에 두기 ›(같은 앱들, 둔 것에 체크, 겹친 앱은 한 번, #179).
     /// 이름이 없는 앱은 빼되 번호는 목록 차례 그대로, 이름의 &는 글자 그대로. 확장자가 없거나 앱이 없으면 첫 메뉴에 두기도 없다
     #[test]
     fn open_with_lines_list_the_apps_then_the_chooser() {
-        let apps = [("사진".to_string(), false), (String::new(), false), ("R&D 뷰어".to_string(), true)];
+        let apps = [("사진".to_string(), Some(false)), (String::new(), Some(false)), ("R&D 뷰어".to_string(), Some(true)), ("사진".to_string(), None)];
         assert_eq!(
             shown(&open_with_lines(&apps, Some("jpg"))),
-            ["128 사진( )", "130 R&D 뷰어( )", "-", "75 다른 앱 선택(C)", "‘.jpg’ 첫 메뉴에 두기 > 160 사진( ) | [v] 162 R&D 뷰어( )"]
+            ["128 사진( )", "130 R&D 뷰어( )", "131 사진( )", "-", "75 다른 앱 선택(C)", "‘.jpg’ 첫 메뉴에 두기 > 160 사진( ) | [v] 162 R&D 뷰어( )"],
+            "같은 앱이 목록에 두 번 있으면(LibreOffice) 첫 메뉴에 두기에는 한 번"
         );
-        assert_eq!(shown(&open_with_lines(&apps, None)), ["128 사진( )", "130 R&D 뷰어( )", "-", "75 다른 앱 선택(C)"]);
+        assert_eq!(shown(&open_with_lines(&apps, None)), ["128 사진( )", "130 R&D 뷰어( )", "131 사진( )", "-", "75 다른 앱 선택(C)"]);
         assert_eq!(shown(&open_with_lines(&[], Some("jpg"))), ["75 다른 앱 선택(C)"]);
         assert!(ID_ITEM_OPEN_WITH_APP + shell::OPEN_WITH_MAX as u32 <= ID_ITEM_PIN_APP, "the app lines do not reach the pin lines");
         assert!(ID_ITEM_PIN_APP + shell::OPEN_WITH_MAX as u32 <= ID_SPACE_ADD, "the pin lines do not reach the Link lines");
@@ -1086,6 +1107,27 @@ mod item_menu_tests {
 
     fn menu_app(ext: &str, name: &str) -> sakadu::menus::OpenApp {
         sakadu::menus::OpenApp { ext: ext.into(), name: name.into(), id: format!("{name}.exe") }
+    }
+
+    /// 여럿 고른 메뉴의 확장자별 줄은 고른 것이 모두 칸에서 고른 파일일 때만 (#179): 폴더가 섞이거나,
+    /// 고르지 않은 줄이거나, 목록에 없는 경로(검색 결과·사이드바)가 끼면 두지 않는다. 대소문자는 가리지 않는다
+    #[test]
+    fn selected_files_needs_every_path_to_be_a_picked_file() {
+        use sakadu::listing::{Entry as Item, Kind};
+        use sakadu::pane::{Location, Sort, Tab};
+        let mut tab = Tab::new(1, Location::Dir("C:\\t".into()));
+        let items = [("a.txt", Kind::File), ("b.txt", Kind::File), ("c.txt", Kind::File), ("폴더", Kind::Dir)];
+        tab.set_entries(items.iter().map(|(n, k)| Item::from_str(n, *k)).collect(), Sort::default(), false);
+        for e in tab.entries.iter_mut() {
+            e.selected = e.name_string() != "c.txt";
+        }
+        let paths = |names: &[&str]| names.iter().map(|n| format!("C:\\t\\{n}")).collect::<Vec<_>>();
+        assert!(selected_files(&tab, &paths(&["a.txt", "b.txt"])));
+        assert!(selected_files(&tab, &paths(&["A.TXT", "b.txt"])), "대소문자");
+        assert!(!selected_files(&tab, &paths(&["a.txt", "폴더"])), "폴더가 섞임");
+        assert!(!selected_files(&tab, &paths(&["a.txt", "c.txt"])), "고르지 않은 줄");
+        assert!(!selected_files(&tab, &[paths(&["a.txt"])[0].clone(), "D:\\딴 곳\\x.txt".into()]), "목록에 없는 경로");
+        assert!(!selected_files(&tab, &[]));
     }
 
     /// 확장자별 줄 (#179): 열기 바로 아래, 연결 프로그램 위. 고르는 글자가 없고 앱 이름의 &는 글자 그대로.
