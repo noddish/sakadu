@@ -3715,6 +3715,17 @@ pub unsafe extern "C" fn sakadu_desk_trash(d: *const SakaduDesk, dir: *const c_c
     unsafe { with_desk(d, |desk| Some(desk.trash(str_of(dir)?, pairs(names, ids, n)))) }
 }
 
+/// dir 안의 n개 항목(이름, 번호)을 숨기거나(hide) 숨김을 푼다 (#191). show_hidden은 그 칸이 숨김 항목을 보이는지
+/// (숨겼는데 보이지 않으면 알림에 다시 보는 법을 덧붙인다). 진행은 sakadu_desk_progress로 읽는다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `names`는 n개, `ids`는 null이거나 n개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_hide(d: *const SakaduDesk, dir: *const c_char, names: *const *const c_char, ids: *const u64, n: usize, hide: bool, show_hidden: bool) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.hide(str_of(dir)?, pairs(names, ids, n), hide, show_hidden))) }
+}
+
 /// n개 항목(전체 경로, 번호. 모르면 0)을 dir로 복사하거나 (move면) 옮긴다
 ///
 /// # Safety
@@ -5171,6 +5182,36 @@ mod tests {
             assert!(shown(b).contains(">q.txt") && !shown(b).contains("*q.txt"), "the other folder did not change either");
             sakadu_listing_free(b);
             sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 숨기기 (#191): 창구가 숨김 표시를 바꾸고 알릴 말을 돌려준다. 되돌리면 다시 보인다
+    #[test]
+    fn hides_and_undoes_through_the_desk() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-hide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let a = dir.join("a.txt");
+        std::fs::write(&a, b"a").unwrap();
+        let (dir_c, name) = (c_string(dir.to_str().unwrap()), c_string("a.txt"));
+        let id = sakadu::fileops::inode(a.to_str().unwrap()).unwrap();
+        let hidden = || sakadu::fileops::finder_hidden(a.to_str().unwrap()).unwrap();
+        // SAFETY: 시험에서 만든 유효한 창구와 글자
+        unsafe {
+            let desk = sakadu_desk_new();
+            let note = |o: *mut SakaduOutcome| {
+                let s = CStr::from_ptr(sakadu_outcome_note(o)).to_str().unwrap().to_string();
+                sakadu_outcome_free(o);
+                s
+            };
+            assert_eq!(note(sakadu_desk_hide(desk, dir_c.as_ptr(), [name.as_ptr()].as_ptr(), &id, 1, true, false)), "1개를 숨겼어요 · ⇧⌘.로 보기");
+            assert!(hidden() && sakadu_desk_can_undo(desk));
+            assert_eq!(note(sakadu_desk_undo(desk)), "숨기기 1개 되돌림");
+            assert!(!hidden());
+            assert_eq!(note(sakadu_desk_hide(desk, dir_c.as_ptr(), [name.as_ptr()].as_ptr(), &id, 1, false, true)), "이미 보이는 항목이에요");
+            sakadu_desk_free(desk);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

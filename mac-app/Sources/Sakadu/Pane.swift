@@ -124,6 +124,8 @@ final class PaneTab {
     func paneDidChangeLook(_ pane: PaneViewController)
     /// 그 폴더의 '맨 위에 고정'이 바뀌었다: 그 폴더를 보이는 모든 칸·탭이 다시 늘어놓는다
     func paneDidChangeTops(_ pane: PaneViewController, dirs: Set<String>)
+    /// 그 폴더 항목의 속성(숨김 표시)이 바뀌었다: 폴더 감시는 알리지 않으니 그 폴더를 보이는 다른 칸이 다시 읽는다
+    func paneDidChangeAttributes(_ pane: PaneViewController, dir: String)
     /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
     /// 이 칸의 탭을 끈다: 걸음과 마우스 자리 (창 좌표)

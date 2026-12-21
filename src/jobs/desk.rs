@@ -139,6 +139,7 @@ fn made(undo: &Undo) -> Vec<String> {
         Undo::Move { to, items } => items.iter().map(|(_, name, _)| util::join(to, name)).collect(),
         Undo::Across { to, items } => items.iter().map(|c| util::join(to, &c.name)).collect(),
         Undo::Group(parts) => parts.iter().flat_map(made).collect(),
+        Undo::Hidden { .. } => Vec::new(),
     };
     v.sort();
     v
@@ -155,7 +156,12 @@ enum Again {
     Trash { dir: String, names: Vec<String> },
     /// 전체 경로들을 dir로 복사하거나 옮긴다 (dup이면 복제)
     Put { dir: String, srcs: Vec<String>, how: Paste, dup: bool },
+    /// dir 안의 이름들을 숨기거나(hide) 숨김을 푼다
+    Hide { dir: String, names: Vec<String>, hide: bool },
 }
+
+/// 숨겼는데 숨김 항목을 보이지 않을 때 알림에 덧붙여 다시 보는 법을 알린다 (Windows는 그 키의 이름. 맥의 기본 키 keys::MAC_DEFAULTS)
+pub const SHOW_HIDDEN_HINT: &str = "⇧⌘.로 보기";
 
 impl Desk {
     pub fn new() -> Desk {
@@ -221,6 +227,11 @@ impl Desk {
                 if items.is_empty() { Outcome::fail(format!("휴지통으로 옮기지 못했어요: {}", Fail::Changed.reason())) } else { self.trash(&dir, items) }
             }
             Again::Put { dir, srcs, how, dup } => self.put(&dir, srcs.into_iter().map(|s| (s, 0)).collect(), how, dup),
+            // 숨김 항목을 보이는지는 모른다: 다시 보는 법은 처음 할 때 알렸다
+            Again::Hide { dir, names, hide } => {
+                let items = names.into_iter().filter_map(|n| fileops::inode(&util::join(&dir, &n)).ok().map(|id| (n, id))).collect();
+                self.hide(&dir, items, hide, true)
+            }
         };
         // 한 것이 있으면 (기록이 하나 늘었다) 남은 것을 이어서 다시 실행할 수 있다
         // 다만 처음과 다른 이름이 생겼으면 (되돌린 뒤 그 이름을 다른 항목이 차지했다) 남은 것은 버린다:
@@ -312,6 +323,59 @@ impl Desk {
         }
         let items = items.into_iter().map(|(name, id)| (util::join(dir, &name), id)).collect();
         self.put(dir, items, Paste::Copy, true)
+    }
+
+    /// dir 안의 항목들(이름, 파일 번호)을 숨기거나(hide) 숨김을 푼다 (#191, Windows와 같은 말). 하나씩 하고 진행을 센다.
+    /// 이미 그런 항목은 그대로 두고, 실제로 바꾼 것만 되돌리기에 적는다. 폴더는 폴더 자신만 바꾼다 (안의 것은 그대로).
+    /// show_hidden은 그 칸이 숨김 항목을 보이는지: 숨겼는데 보이지 않으면 다시 보는 법을 덧붙인다
+    pub fn hide(&mut self, dir: &str, items: Vec<(String, u64)>, hide: bool, show_hidden: bool) -> Outcome {
+        if items.is_empty() {
+            return Outcome::note("숨길 항목을 먼저 고르세요");
+        }
+        let names: Vec<String> = items.iter().map(|(n, _)| n.clone()).collect();
+        let (mut changed, mut failed) = (Vec::new(), Vec::new());
+        let total = items.len();
+        self.progress.begin(total);
+        let mut rest = 0;
+        for (i, (name, file_id)) in items.into_iter().enumerate() {
+            if self.progress.stopped() {
+                rest = total - i;
+                break;
+            }
+            match run(&Job::Hide { path: util::join(dir, &name), file_id, hide }) {
+                Ok(Done::Hidden { changed: true }) => changed.push((name, file_id)),
+                Ok(_) => {}
+                Err(fail) => failed.push((name, fail.item_reason())),
+            }
+            self.progress.step();
+        }
+        self.progress.end();
+        let n = util::grouped(changed.len() as u64);
+        let done = match (changed.len(), hide) {
+            (0, _) => None,
+            (_, true) => Some(format!("{n}개를 숨겼")),
+            (_, false) => Some(format!("{n}개의 숨김을 풀었")),
+        };
+        let mut note = match (done, failed.first()) {
+            (None, None) => if hide { "이미 숨긴 항목이에요" } else { "이미 보이는 항목이에요" }.to_string(),
+            (Some(done), None) => format!("{done}어요"),
+            (None, Some((name, why))) => format!("{}: {name} · {why}", if hide { "숨기지 못했어요" } else { "숨김을 풀지 못했어요" }),
+            (Some(done), Some((name, why))) => format!("{done}고 {}개는 하지 못했어요: {name} · {why}", util::grouped(failed.len() as u64)),
+        };
+        if hide && !show_hidden && !changed.is_empty() && failed.is_empty() {
+            note.push_str(&format!(" · {SHOW_HIDDEN_HINT}"));
+        }
+        if rest > 0 {
+            note.push_str(&format!(" · 그만둬서 남은 {rest}개는 하지 않았어요"));
+        }
+        if !changed.is_empty() {
+            // 다시 할 때는 바꾼 것만 다시 바꾼다
+            let again = Again::Hide { dir: dir.to_string(), names: changed.iter().map(|(n, _)| n.clone()).collect(), hide };
+            let undo = Undo::Hidden { dir: dir.to_string(), items: changed, hide };
+            let name = undo.action();
+            self.remember(undo, name, again);
+        }
+        Outcome { note: Some(note), select: names, failed: !failed.is_empty(), ..Outcome::default() }
     }
 
     /// 붙여넣기와 복제의 몸통. dup이면 복제: 말이 "복제"가 되고, 번호를 붙였다는 말은 하지 않는다 (늘 붙는다)
@@ -838,5 +902,118 @@ mod tests {
         assert!(exists(&a) && !exists(&util::join(&to, "a.txt")));
         std::fs::remove_dir_all(&from).unwrap();
         std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    fn hidden(path: &str) -> bool {
+        fileops::finder_hidden(path).unwrap()
+    }
+
+    fn items(dir: &str, names: &[&str]) -> Vec<(String, u64)> {
+        names.iter().map(|n| (n.to_string(), id(&util::join(dir, n)))).collect()
+    }
+
+    /// 숨기기 (#191): 폴더는 폴더 자신만, 알림은 Windows와 같은 말, 되돌리고 다시 실행한다
+    #[test]
+    fn hide_then_undo_then_redo() {
+        let dir = temp("hide");
+        let (a, f) = (util::join(&dir, "a.txt"), util::join(&dir, "폴더"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::create_dir(&f).unwrap();
+        let inner = util::join(&f, "안.txt");
+        std::fs::write(&inner, b"x").unwrap();
+        let before = std::fs::metadata(&a).unwrap().modified().unwrap();
+        let mut d = Desk::new();
+        assert_eq!(d.hide(&dir, Vec::new(), true, false).note.as_deref(), Some("숨길 항목을 먼저 고르세요"));
+        let out = d.hide(&dir, items(&dir, &["a.txt", "폴더"]), true, false);
+        assert_eq!((out.note.as_deref(), out.failed), (Some("2개를 숨겼어요 · ⇧⌘.로 보기"), false));
+        assert_eq!(out.select, vec!["a.txt".to_string(), "폴더".to_string()]);
+        assert!(hidden(&a) && hidden(&f) && !hidden(&inner), "폴더 안의 것은 그대로");
+        assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), before, "수정한 날짜는 그대로");
+        assert_eq!(d.undo_name(), Some("숨기기"));
+        assert_eq!(d.undo().note.as_deref(), Some("숨기기 2개 되돌림"));
+        assert!(!hidden(&a) && !hidden(&f));
+        assert_eq!(d.redo_name(), Some("숨기기"));
+        assert_eq!(d.redo().note.as_deref(), Some("2개를 숨겼어요"), "다시 실행은 다시 보는 법을 덧붙이지 않는다");
+        assert!(hidden(&a) && hidden(&f));
+        // 숨김 풀기: 숨김 항목을 보일 때는 다시 보는 법이 없다
+        let out = d.hide(&dir, items(&dir, &["a.txt"]), false, true);
+        assert_eq!(out.note.as_deref(), Some("1개의 숨김을 풀었어요"));
+        assert!(!hidden(&a) && d.undo_name() == Some("숨김 풀기"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 일부만 숨긴 고르기: 안 숨긴 것만 바꾸고, 되돌리기도 그것만 푼다
+    #[test]
+    fn hide_mixed_changes_only_what_differs() {
+        let dir = temp("hide-mixed");
+        let (a, b) = (util::join(&dir, "a"), util::join(&dir, "b"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert!(fileops::set_finder_hidden(&a, true).unwrap() && !fileops::set_finder_hidden(&a, true).unwrap());
+        let mut d = Desk::new();
+        assert_eq!(d.hide(&dir, items(&dir, &["a", "b"]), true, true).note.as_deref(), Some("1개를 숨겼어요"));
+        d.undo();
+        assert!(hidden(&a) && !hidden(&b), "처음부터 숨겼던 것은 숨긴 채");
+        // 모두 이미 숨겼으면 바꾸지 않고 기록도 남기지 않는다
+        let mut fresh = Desk::new();
+        assert_eq!(fresh.hide(&dir, items(&dir, &["a"]), true, false).note.as_deref(), Some("이미 숨긴 항목이에요"));
+        assert!(!fresh.can_undo());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 점으로 시작하는 이름은 맥이 늘 숨긴다: 숨기기는 이미 숨은 것으로, 숨김 풀기는 하지 못했다고 알린다
+    #[test]
+    fn dot_names_stay_hidden() {
+        let dir = temp("hide-dot");
+        let (dot, b) = (util::join(&dir, ".env"), util::join(&dir, "b"));
+        std::fs::write(&dot, b"x").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        fileops::set_finder_hidden(&b, true).unwrap();
+        let mut d = Desk::new();
+        assert_eq!(d.hide(&dir, items(&dir, &[".env"]), true, false).note.as_deref(), Some("이미 숨긴 항목이에요"));
+        assert!(!hidden(&dot), "표시를 더하지 않는다");
+        let out = d.hide(&dir, items(&dir, &[".env", "b"]), false, false);
+        assert_eq!((out.note.as_deref(), out.failed), (Some(format!("1개의 숨김을 풀었고 1개는 하지 못했어요: .env · {}", super::super::DOT_NAME_HIDDEN).as_str()), true));
+        assert!(!hidden(&b));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 되돌리기는 그사이 바뀐 항목을 건드리지 않는다: 다른 항목으로 바뀐 것, 숨김을 누가 다시 바꾼 것
+    #[test]
+    fn hide_undo_skips_changed_items() {
+        let dir = temp("hide-changed");
+        let (a, b, c) = (util::join(&dir, "a"), util::join(&dir, "b"), util::join(&dir, "c"));
+        for p in [&a, &b, &c] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let mut d = Desk::new();
+        d.hide(&dir, items(&dir, &["a", "b", "c"]), true, true);
+        // a 자리에 다른 파일이 들어온다, b는 누가 숨김을 풀었다
+        let other = util::join(&dir, "다른");
+        std::fs::write(&other, b"y").unwrap();
+        std::fs::rename(&other, &a).unwrap();
+        fileops::set_finder_hidden(&b, false).unwrap();
+        let out = d.undo();
+        assert_eq!((out.note.as_deref(), out.failed), (Some("2개는 되돌리지 못했어요: a · 그 사이 없어졌거나 다른 것으로 바뀌었어요"), true));
+        assert!(!hidden(&c), "바뀌지 않은 것은 되돌린다");
+        assert!(!hidden(&b) && !d.can_redo(), "일부만 되돌렸으면 다시 실행하지 않는다");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 숨기기도 진행을 세고 그만둘 수 있다
+    #[test]
+    fn hide_counts_progress_and_stops_when_cancelled() {
+        let dir = temp("hide-stop");
+        let names: Vec<String> = (1..=4).map(|i| format!("{i}")).collect();
+        for n in &names {
+            std::fs::write(util::join(&dir, n), b"x").unwrap();
+        }
+        let mut d = Desk::new();
+        d.progress().stop_after.store(1, Ordering::Relaxed);
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let out = d.hide(&dir, items(&dir, &refs), true, true);
+        assert_eq!((out.note.as_deref(), out.failed), (Some("1개를 숨겼어요 · 그만둬서 남은 3개는 하지 않았어요"), false));
+        assert!(hidden(&util::join(&dir, "1")) && !hidden(&util::join(&dir, "2")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
