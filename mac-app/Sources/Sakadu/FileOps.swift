@@ -676,6 +676,7 @@ extension PaneViewController {
         let show = showHidden
         watch(hide ? "숨기는 중" : "숨김 푸는 중") { FileDesk.shared.hide(in: dir, items: items, hide: hide, showHidden: show, done: $0) } then: { [weak self] o in
             self?.apply(o, in: root, parent: dir)
+            if let self { self.delegate?.paneDidChangeAttributes(self, dir: dir) }
         }
     }
 

@@ -2770,6 +2770,22 @@ extension SelfTest {
               && p.contextMenu(row: p.selectedRows.first)?.items.contains { $0.title == "숨김 풀기" } == true)
         w.toggleHiddenItems(nil)
         check("숨김 풀기: 표시를 끄고 알림", await settle { !finderHidden(album) } && p.toast.text == "1개의 숨김을 풀었어요" && names().contains("앨범"))
+        w.toggleHidden(nil)
+        // 같은 폴더를 보는 옆 칸도 따라온다 (폴더 감시는 숨김 표시가 바뀐 것을 알리지 않는다)
+        let layoutWas = w.panes.layout
+        w.panes.setLayout(.twoH)
+        let side = w.panes.panes[1]
+        side.go(demo)
+        func sideNames() -> [String] { side.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        _ = await settle { !side.tab.loading && sideNames().contains("앨범") }
+        p.tab.selection = ["앨범"]
+        p.loadCurrent()
+        _ = await settle { selected() == ["앨범"] }
+        w.toggleHiddenItems(nil)
+        check("숨기기: 같은 폴더를 보는 옆 칸에서도 빠짐", await settle { !side.tab.loading && !sideNames().contains("앨범") } && finderHidden(album))
+        p.undo(nil)
+        _ = await settle { !finderHidden(album) }
+        w.panes.setLayout(layoutWas)
         if w.showHidden != hiddenWas { w.toggleHidden(nil) }
         p.select(rows: [])
 

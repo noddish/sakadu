@@ -625,6 +625,11 @@ final class PanesController: NSViewController, PaneDelegate {
         for p in panes { p.topsChanged(in: dir) }
     }
 
+    /// 폴더 감시가 알리지 않는 바뀜 (숨김 표시): 그 폴더를 보이는 다른 칸도 다시 읽는다
+    func paneDidChangeAttributes(_ pane: PaneViewController, dir: String) {
+        for p in panes where p !== pane { p.folderChanged(dir) }
+    }
+
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }
     func paneDidRead(_ pane: PaneViewController, listing: Listing) { syncWatch(); onListingRead?(listing) }
     /// 칸이 폴더를 읽었다 (사이드바 폴더 트리가 고친다)
