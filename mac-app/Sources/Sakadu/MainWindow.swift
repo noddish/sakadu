@@ -78,7 +78,15 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 칸이 폴더를 옮겼다 (최근 위치에 적는다)
     var onVisit: ((String) -> Void)?
     private(set) var showHidden = false
+    /// 설정의 기본 보기 (#177): 저장된 값도 이어받을 칸도 없는 새 칸이 쓴다
+    var defaultLook = PaneLook()
     private var host: PanesHost { view as! PanesHost }
+
+    /// 모든 칸(접어 둔 칸 포함)의 모든 탭에 같은 정렬·보기·트리를 건다 (#177: 새 Workspace, 모든 칸에 적용). 바뀐 칸이 있었으면 true
+    @discardableResult
+    func setLookEverywhere(_ l: PaneLook) -> Bool {
+        panes.reduce(false) { $1.setLook(l) || $0 }
+    }
     /// 옆 칸 미리 보기 카드: 지금 칸에서 미리 볼 수 있는 파일 하나를 고르면 다른 칸의 오른쪽 아래에 뜬다
     let card = PreviewCardView()
     /// 모든 칸의 모든 탭이 연 폴더를 감시한다 (숨은 탭은 바뀌었다고만 적어 두고, 고를 때 다시 읽는다)
@@ -250,11 +258,11 @@ final class PanesController: NSViewController, PaneDelegate {
         split = Self.usable(state?.split, for: layout)
         panes = (state?.panes ?? []).map { s in
             let kept = Self.usable(s.tabs, active: s.active)
-            return makePane(paths: kept.paths, active: kept.active, sort: s.sort, stop: s.stop, cols: s.cols)
+            return makePane(paths: kept.paths, active: kept.active, look: PaneLook(sort: s.sort, stop: s.stop, tree: s.tree), cols: s.cols)
         }
-        if panes.isEmpty { panes = [makePane(paths: [NSHomeDirectory()])] }
+        if panes.isEmpty { panes = [makePane(paths: [NSHomeDirectory()], look: defaultLook)] }
         // 적힌 칸이 화면 나누기보다 적으면 첫 칸의 폴더로 채운다
-        while panes.count < layout.count { panes.append(makePane(paths: [panes[0].tab.path])) }
+        while panes.count < layout.count { panes.append(makePane(paths: [panes[0].tab.path], look: defaultLook)) }
         activeIndex = min(max(0, state?.active ?? 0), layout.count - 1)
         // 미리 보기 창: 그 화면의 켜고 끄기와 고정한 파일 (Windows와 같다. 없어진 파일이면 고정을 푼다)
         if let p = state?.preview {
@@ -292,8 +300,8 @@ final class PanesController: NSViewController, PaneDelegate {
         return (kept, min(at, kept.count - 1))
     }
 
-    private func makePane(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list, cols: ColWidths? = nil) -> PaneViewController {
-        let p = PaneViewController(paths: paths, active: active, sort: sort, stop: stop, cols: cols)
+    private func makePane(paths: [String], active: Int = 0, look: PaneLook = PaneLook(), cols: ColWidths? = nil) -> PaneViewController {
+        let p = PaneViewController(paths: paths, active: active, look: look, cols: cols)
         p.delegate = self
         p.watch = watch
         p.showHidden = showHidden
@@ -324,7 +332,7 @@ final class PanesController: NSViewController, PaneDelegate {
         // 나누기를 바꾸면 칸을 같은 크기로 다시 나눈다
         split = .even(l)
         // 칸이 모자라면 지금 칸의 폴더로 새 칸을 만든다. 남는 칸은 버리지 않고 다시 늘릴 때 쓴다
-        while panes.count < l.count { panes.append(makePane(paths: [active.tab.path], sort: active.tab.sort, stop: active.tab.stop)) }
+        while panes.count < l.count { panes.append(makePane(paths: [active.tab.path], look: active.look)) }
         if activeIndex >= l.count { activeIndex = 0 }
         rebuild()
         setActive(activeIndex)
@@ -847,6 +855,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         panelOpen = store.panelOpen
         applySpaceView()
         panes.cardOn = store.side(.card)
+        panes.defaultLook = store.defaultView
         panes.show(store.screen(store.current))
         // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
         store.follow(panes.screen)
@@ -1156,7 +1165,44 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
                      guard let self, panes.previewOpen != open else { return }
                      togglePreviewPane(nil)
                      saveNow()
-                 })
+                 },
+                 defaultView: { [weak self] in self?.store.defaultView ?? PaneLook() },
+                 setDefaultView: { [weak self] in self?.setDefaultView($0) },
+                 applyDefaultView: { [weak self] in self?.applyDefaultViewEverywhere() })
+    }
+
+    // ── 기본 보기 (#177) ──
+
+    /// 기본 보기를 바꾸고 바로 저장한다 (칸들은 그대로: 칸에 거는 것은 '모든 칸에 적용')
+    func setDefaultView(_ l: PaneLook) {
+        guard store.setDefaultView(l) else { return }
+        panes.defaultLook = store.defaultView
+        saveNow()
+    }
+
+    /// '모든 칸에 적용'을 물어본다 (시험에서는 바꿔 끼운다). 말은 Windows와 같다
+    var confirmApplyView: (PaneLook) -> Bool = { l in
+        let a = NSAlert()
+        a.messageText = "모든 Workspace의 칸을 기본 보기로 바꿀까요?"
+        a.informativeText = "정렬: \(PaneLook.sortName(l.sort)) · 분류: \(PaneLook.groupName(l.sort.group)) · 보기: \(l.viewName)\n\n"
+            + "칸마다 바꿔 둔 정렬·분류·보기 형태는 되돌릴 수 없어요.\n탭과 열 너비는 그대로예요."
+        a.addButton(withTitle: "바꾸기")
+        a.addButton(withTitle: "취소")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
+    /// 설정의 '모든 칸에 적용': 먼저 묻고, 지금 화면의 모든 칸·탭과 모든 Workspace에 저장된 칸에 기본 보기를 걸고 저장한다.
+    /// 그만뒀으면 nil, 아니면 바뀐 칸이 있었는지
+    @discardableResult
+    func applyDefaultViewEverywhere() -> Bool? {
+        let l = store.defaultView
+        guard confirmApplyView(l) else { return nil }
+        let live = panes.setLookEverywhere(l)
+        store.follow(panes.screen)
+        let saved = store.applyView(l) > 0
+        saveNow()
+        panes.active.toast.show(live || saved ? "모든 Workspace의 칸에 기본 보기를 걸었어요" : "이미 모든 칸이 기본 보기예요")
+        return live || saved
     }
 
     /// 설정 창이 작업 공간을 읽고 고치는 길
@@ -1494,11 +1540,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     // ── 작업 공간 만들기·이름 바꾸기·지우기 ──
 
-    /// 지금 화면으로 새 공간을 만들어 그리로 옮기고, 이름을 바로 고칠 수 있게 한다 (이름은 지금 폴더 이름, 겹치면 번호가 붙는다)
+    /// 지금 화면으로 새 공간을 만들어 그리로 옮기고, 이름을 바로 고칠 수 있게 한다 (이름은 지금 폴더 이름, 겹치면 번호가 붙는다).
+    /// 탭·칸 나누기는 가져가고, 정렬·분류·보기 형태는 설정의 기본 보기로 시작한다 (#177, Windows와 같다)
     @objc func newWorkspace(_ sender: Any?) {
         sidebar.endWorkspaceRename(commit: true)
         store.follow(panes.screen)
         store.add(title: panes.active.tab.title)
+        panes.setLookEverywhere(store.defaultView)
+        store.follow(panes.screen)
         syncWorkspaces()
         saveNow()
         renameWorkspace(sender)

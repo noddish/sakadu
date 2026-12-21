@@ -307,12 +307,37 @@ struct BuiltinIcon: Equatable {
     var groupStart: Bool
 }
 
-/// 칸 하나의 저장된 모습: 탭 경로들과 지금 탭, 정렬, 보기 단계 (저장 형식은 칸마다 하나씩이라 지금 탭의 것을 적는다)
+/// 칸의 정렬과 보기 (세션의 정렬 값과 보기 번호). 트리는 보기 번호 6 (Windows의 ViewMode::Tree): 맥에서는 목록 단계에 트리를 켠 것.
+/// 기본 보기 (#177)도 이 꼴이다
+struct PaneLook: Equatable {
+    var sort = SortOrder()
+    var stop: ViewStop = .list
+    var tree = false
+
+    /// 트리 보기의 저장 번호 (pane::ViewMode::Tree)
+    static let treeCode: UInt8 = 6
+
+    /// 저장 형식의 보기 번호: 아이콘 단계에서는 트리를 그리지 않으니 그 단계의 번호
+    var savedView: UInt8 { tree && !stop.isIcons ? Self.treeCode : stop.saved }
+
+    init(sort: SortOrder = SortOrder(), stop: ViewStop = .list, tree: Bool = false) {
+        (self.sort, self.stop, self.tree) = (sort, stop, tree)
+    }
+
+    /// 저장된 값에서: 트리(6)는 목록 단계에 트리를 켠 것
+    init(sort: SortOrder, savedView: UInt8) {
+        let tree = savedView == Self.treeCode
+        self.init(sort: sort, stop: tree ? .list : ViewStop(saved: savedView), tree: tree)
+    }
+}
+
+/// 칸 하나의 저장된 모습: 탭 경로들과 지금 탭, 정렬, 보기 단계, 트리 (저장 형식은 칸마다 하나씩이라 지금 탭의 것을 적는다)
 struct PaneScreen: Equatable {
     var tabs: [String]
     var active: Int
     var sort = SortOrder()
     var stop: ViewStop = .list
+    var tree = false
     /// 목록 보기의 열 너비. nil이면 고친 적이 없다 (기본 너비)
     var cols: ColWidths? = nil
 }
@@ -410,7 +435,8 @@ final class WorkspaceStore {
             // 열 너비: 고친 적이 있을 때만 (날짜의 0은 Windows의 '알아서': 맥의 기본 너비로)
             var c = [Float](repeating: 0, count: 3)
             let cols = sakadu_workspace_pane_cols(raw, i, p, &c) ? ColWidths(date: c[0] > 0 ? CGFloat(c[0]) : Tok.dateColW, kind: CGFloat(c[1]), size: CGFloat(c[2])) : nil
-            panes.append(PaneScreen(tabs: tabs, active: active, sort: SortOrder(code: key, desc: desc), stop: ViewStop(saved: view), cols: cols))
+            let look = PaneLook(sort: SortOrder(code: key, desc: desc), savedView: view)
+            panes.append(PaneScreen(tabs: tabs, active: active, sort: look.sort, stop: look.stop, tree: look.tree, cols: cols))
         }
         guard !panes.isEmpty else { return nil }
         var x: Float = 0.5, y: Float = 0.5
@@ -429,7 +455,7 @@ final class WorkspaceStore {
             let c = p.tabs.map { strdup($0) }
             defer { c.forEach { free($0) } }
             var ptrs = c.map { UnsafePointer<CChar>($0) }
-            sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.code, p.sort.desc, p.stop.saved)
+            sakadu_screen_pane(screen, &ptrs, ptrs.count, p.active, p.sort.code, p.sort.desc, PaneLook(sort: p.sort, stop: p.stop, tree: p.tree).savedView)
             // 날짜 너비 140은 형식에서 '알아서'라는 뜻이라, 꼭 그 값이면 1을 뺀다 (고친 너비가 기본으로 돌아가지 않게)
             if let c = p.cols { sakadu_screen_cols(screen, Float(c.date.rounded() == 140 ? 139 : c.date), Float(c.kind), Float(c.size)) }
         }
@@ -543,6 +569,19 @@ final class WorkspaceStore {
         defer { sakadu_string_free(s) }
         return String(cString: s)
     }
+    /// 기본 보기 (#177, 세션의 defsort·defview. Windows와 같은 값): 새 Workspace와 저장된 값이 없는 칸이 쓰고, '모든 칸에 적용'이 건다
+    var defaultView: PaneLook {
+        var key: UInt8 = 0, desc = false, view: UInt8 = 0
+        sakadu_workspaces_default_view(raw, &key, &desc, &view)
+        return PaneLook(sort: SortOrder(code: key, desc: desc), savedView: view)
+    }
+    /// 기본 보기를 바꾼다 (칸들은 그대로). 바뀌었으면 true
+    @discardableResult
+    func setDefaultView(_ l: PaneLook) -> Bool { sakadu_workspaces_set_default_view(raw, l.sort.code, l.sort.desc, l.savedView) }
+    /// 모든 Workspace에 저장된 칸에 그 보기를 건다 (탭·열 너비는 그대로). 바뀐 칸의 수
+    @discardableResult
+    func applyView(_ l: PaneLook) -> Int { sakadu_workspaces_apply_view(raw, l.sort.code, l.sort.desc, l.savedView) }
+
     func look(_ which: Look) -> Int { Int(sakadu_workspaces_look(raw, which.rawValue)) }
     /// 바뀌었으면 true
     @discardableResult

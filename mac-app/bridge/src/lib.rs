@@ -2208,6 +2208,56 @@ pub unsafe extern "C" fn sakadu_workspaces_set_look(w: *mut SakaduWorkspaces, wh
     changed
 }
 
+/// 기본 보기 (#177, 세션의 defsort·defview): 정렬 값(pane::Arrange::code), 내림차순, 보기 번호(pane::ViewMode::code).
+/// 세션 파일이 없거나 줄이 없으면 이름 오름차순·분류 없음, 자세히(0)
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, 나머지는 null이거나 쓸 수 있는 자리
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_default_view(w: *const SakaduWorkspaces, sort_key: *mut u8, sort_desc: *mut bool, view: *mut u8) {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    // SAFETY: 부르는 쪽이 쓸 수 있는 자리를 넘긴다 (null이면 건너뛴다)
+    unsafe {
+        if let Some(k) = sort_key.as_mut() {
+            *k = look.def_sort.code();
+        }
+        if let Some(d) = sort_desc.as_mut() {
+            *d = look.def_sort.desc;
+        }
+        if let Some(v) = view.as_mut() {
+            *v = look.def_view.code();
+        }
+    }
+}
+
+/// 기본 보기를 바꾼다 (칸들은 그대로: 칸에 거는 것은 sakadu_workspaces_apply_view). 세션 파일에는 저장할 때 적힌다. 바뀌었으면 true
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_default_view(w: *mut SakaduWorkspaces, sort_key: u8, sort_desc: bool, view: u8) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(look) = (unsafe { w.as_mut() }).and_then(|w| w.session_mut()).map(|b| &mut b.look) else { return false };
+    // 모르는 값은 공용 규칙대로 기본값으로 읽힌다 (파일을 다시 읽은 것과 같은 값을 둔다)
+    let (sort, mode) = (sort_of(sort_key, sort_desc), sakadu::pane::ViewMode::from_code(view));
+    let changed = (look.def_sort, look.def_view) != (sort, mode);
+    (look.def_sort, look.def_view) = (sort, mode);
+    changed
+}
+
+/// 모든 작업 공간에 저장된 칸에 같은 정렬·분류와 보기를 건다 (설정의 '모든 칸에 적용', workspaces::Workspaces::apply_view).
+/// 탭·열 너비·지금 칸은 그대로. 바뀐 칸의 수. 파일에는 저장할 때 적힌다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_apply_view(w: *mut SakaduWorkspaces, sort_key: u8, sort_desc: bool, view: u8) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return 0 };
+    w.list.apply_view(sort_of(sort_key, sort_desc), sakadu::pane::ViewMode::from_code(view))
+}
+
 /// 설정의 강조 색 키 (세션의 accent: Windows와 같은 값 "blue"·"green" …·"system". palette::ACCENTS).
 /// 세션 파일이 없으면 기본값 "blue". 돌려준 글자는 sakadu_string_free로 푼다.
 /// 화면의 강조 색은 Windows와 같게 지금 작업 공간의 색이고, 색을 고르지 않은 공간이면 이 값이다
@@ -4427,6 +4477,75 @@ mod tests {
             sakadu_config_dir_testing(ptr::null());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 기본 보기 (#177): 없을 때의 값, 바꾸면 Windows와 같은 줄로 남고, '모든 칸에 적용'은 모든 공간의 칸만 바꾼다
+    #[test]
+    fn the_default_view_is_saved_and_applied_to_every_pane() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-defview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_c = c_string(dir.to_str().unwrap());
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let read = |w: *const SakaduWorkspaces| {
+            let (mut key, mut desc, mut view) = (9u8, true, 9u8);
+            // SAFETY: 시험에서 만든 목록과 쓸 자리
+            unsafe { sakadu_workspaces_default_view(w, &mut key, &mut desc, &mut view) };
+            (key, desc, view)
+        };
+        let pane = |w: *const SakaduWorkspaces, i: usize, p: usize| {
+            let (mut active, mut key, mut desc, mut view) = (0, 0u8, false, 0u8);
+            // SAFETY: 시험에서 만든 목록과 쓸 자리
+            unsafe {
+                let r = sakadu_workspace_pane(w, i, p, &mut active, &mut key, &mut desc, &mut view);
+                let n = sakadu_rows_count(r);
+                sakadu_rows_free(r);
+                (n, active, key, desc, view)
+            }
+        };
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(dir_c.as_ptr());
+            let w = sakadu_workspaces_load();
+            assert_eq!(read(w), (0, false, 0), "처음엔 이름 오름차순·자세히");
+            sakadu_workspaces_default_view(ptr::null(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            // 두 공간: 첫 공간은 칸 둘(탭 둘·하나), 둘째 공간은 칸 하나
+            let (a, b, c) = (c_string("/tmp/가"), c_string("/tmp/나"), c_string("/tmp/다"));
+            let s = sakadu_screen_new(1, 0, false);
+            sakadu_screen_pane(s, [a.as_ptr(), b.as_ptr()].as_ptr(), 2, 1, 1, true, 5);
+            sakadu_screen_pane(s, [c.as_ptr()].as_ptr(), 1, 0, 3, false, 2);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            assert_eq!(sakadu_workspaces_add(w, c"둘째".as_ptr()), 1);
+            let s = sakadu_screen_new(0, 0, false);
+            sakadu_screen_pane(s, [a.as_ptr()].as_ptr(), 1, 0, 0, false, 0);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            // 크기 내림차순, 종류로 분류 (위 네 비트 3), 트리
+            let code = 2 | 3 << 4;
+            assert!(sakadu_workspaces_set_default_view(w, code, true, 6) && !sakadu_workspaces_set_default_view(w, code, true, 6));
+            assert_eq!(read(w), (code, true, 6));
+            assert!(!sakadu_workspaces_set_default_view(ptr::null_mut(), 0, false, 0));
+            // 모르는 보기 번호는 자세히로 읽는다 (파일을 다시 읽은 것과 같다)
+            assert!(sakadu_workspaces_set_default_view(w, code, true, 99) && read(w) == (code, true, 0));
+            assert!(sakadu_workspaces_set_default_view(w, code, true, 6));
+            assert_eq!(sakadu_workspaces_apply_view(w, code, true, 6), 3, "모든 공간의 칸 셋");
+            assert_eq!(sakadu_workspaces_apply_view(w, code, true, 6), 0, "이미 같으면 바뀐 칸이 없다");
+            assert_eq!(sakadu_workspaces_apply_view(ptr::null_mut(), code, true, 6), 0);
+            assert_eq!(pane(w, 0, 0), (2, 1, code, true, 6), "탭과 지금 탭은 그대로");
+            assert_eq!(pane(w, 0, 1), (1, 0, code, true, 6));
+            assert_eq!(pane(w, 1, 0), (1, 0, code, true, 6));
+            let mut error = ptr::null_mut();
+            assert!(sakadu_workspaces_save(w, &mut error) && error.is_null());
+            sakadu_workspaces_free(w);
+            let text = std::fs::read_to_string(dir.join("session.txt")).unwrap();
+            assert!(text.contains(&format!("defsort={code},1\n")) && text.contains("defview=6\n"), "Windows와 같은 줄: {text}");
+            let w = sakadu_workspaces_load();
+            assert_eq!(read(w), (code, true, 6), "기본 보기는 세션 파일에 남는다");
+            assert_eq!((pane(w, 0, 1), pane(w, 1, 0)), ((1, 0, code, true, 6), (1, 0, code, true, 6)), "칸에 건 보기도 남는다");
+            sakadu_workspaces_free(w);
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 화면을 적어 저장하고 다시 읽으면 같다. 설정 폴더는 임시 폴더로 돌린다 (사용자의 파일을 건드리지 않는다)
