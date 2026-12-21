@@ -297,6 +297,7 @@ final class PanesController: NSViewController, PaneDelegate {
         p.delegate = self
         p.watch = watch
         p.showHidden = showHidden
+        p.linkZones = linkZones
         p.startData = { [weak self] in self?.startData() ?? StartData() }
         // nil은 '지금 폴더' (설정 ::same)라 시작 화면으로 바꾸지 않는다. 관리자가 없을 때만 시작 화면
         p.newTabPlace = { [weak self] in
@@ -647,6 +648,15 @@ final class PanesController: NSViewController, PaneDelegate {
         watch?.set(dirs)
     }
 
+    /// Link 함께 보기 (Windows #168): 끄면 모든 칸·탭에서 Link 구역과 그 감시를 치운다
+    var linkZones = true
+
+    func setLinkZones(_ on: Bool) {
+        linkZones = on
+        for p in panes { p.setLinkZones(on) }
+        syncWatch()
+    }
+
     func setShowHidden(_ on: Bool) {
         showHidden = on
         workbar.setHidden(on)
@@ -847,6 +857,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         panelOpen = store.panelOpen
         applySpaceView()
         panes.cardOn = store.side(.card)
+        panes.setLinkZones(store.side(.linkZones))
+        refreshHasLinks()
+        NotificationCenter.default.addObserver(self, selector: #selector(linksChanged), name: .sakaduLinksChanged, object: nil)
         panes.show(store.screen(store.current))
         // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
         store.follow(panes.screen)
@@ -1642,6 +1655,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         if which == .commonFirst || which == .treeFollow { syncWorkspaces() }
         if which == .startRecent { panes.refreshStart() }
         if which == .card { panes.cardOn = on }
+        if which == .linkZones { panes.setLinkZones(on) }
         saveNow()
         onSideChange?()
     }
@@ -1690,6 +1704,25 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 보기 › 미리 보기 카드: 켜고 끈다 (설정 창의 것과 같은 값)
     @objc func toggleCard(_ sender: Any?) { setSide(.card, !store.side(.card)) }
+
+    /// 보기 › Link 함께 보기 (Windows #168): 끄면 모든 칸·탭에서 Link 구역을 숨긴다. Link 기록은 건드리지 않는다
+    @objc func toggleLinkZones(_ sender: Any?) {
+        let on = !store.side(.linkZones)
+        setSide(.linkZones, on)
+        panes.active.toast.show(on ? "Link 구역을 다시 보여요" : "Link 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요")
+    }
+
+    /// Link가 하나라도 있는가 (보기 › Link 함께 보기를 켤 수 있는지). Link 폴더를 확인하느라 디스크에 묻기에 메뉴를 열 때 읽지 않고 기억해 둔다
+    private(set) var hasLinks = false
+
+    func refreshHasLinks() {
+        Task { [weak self] in
+            let any = await Task.detached(priority: .utility) { !FolderLink.list(member: nil).isEmpty }.value
+            self?.hasLinks = any
+        }
+    }
+
+    @objc private func linksChanged() { refreshHasLinks() }
 
     /// 사이드바 줄을 누르거나 Return으로 연다 (Windows와 같은 규칙, 같은 설정): 그 폴더가 이미 탭에 열려 있으면(설정) 새로 열지 않고
     /// 그 탭으로 가고, 아니면 설정에 따라 새 탭이나 지금 탭에서 연다. flip(⌘를 누른 채)이면 반대로. 파일은 그냥 연다.
@@ -2234,6 +2267,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         case #selector(toggleCard(_:)):
             item.state = store.side(.card) ? .on : .off
             return true
+        case #selector(toggleLinkZones(_:)):
+            let on = store.side(.linkZones)
+            item.state = on ? .on : .off
+            // Link가 없으면 보일 구역이 없어 흐리게 둔다. 꺼 둔 것은 늘 다시 켤 수 있다
+            return hasLinks || !on
         case #selector(togglePreviewPane(_:)):
             item.state = panes.previewOpen ? .on : .off
             return true
