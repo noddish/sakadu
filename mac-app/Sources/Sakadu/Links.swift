@@ -65,7 +65,8 @@ extension PaneViewController {
         switch result {
         case .success(let path):
             NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
-            toast.show("Link를 만들었어요 · \(path)")
+            // Link 함께 보기를 꺼 두었으면 연결한 폴더에 구역이 보이지 않는다고 알린다 (Windows와 같은 말)
+            toast.show("Link를 만들었어요 · \(path)" + (linkZones ? "" : " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요"))
         case .failure(let error):
             toast.show(error.message, sticky: true)
         }

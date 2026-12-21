@@ -2179,8 +2179,9 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
 }
 
 /// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
-/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent), 5 폴더 따라가기(treefollow).
-/// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬)
+/// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent), 5 폴더 따라가기(treefollow),
+/// 6 Link 함께 보기(linkzones, #168: 끄면 모든 칸에서 Link 구역을 숨긴다).
+/// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬, Link 함께 보기 켬)
 fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     match which {
         0 => Some(&mut look.side_new_tab),
@@ -2188,6 +2189,7 @@ fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
         2 => Some(&mut look.side_common_first),
         4 => Some(&mut look.start_recent),
         5 => Some(&mut look.tree_follow),
+        6 => Some(&mut look.link_zones),
         _ => None,
     }
 }
@@ -4734,6 +4736,9 @@ mod tests {
             assert!(sakadu_workspaces_set_new_tab(w, c"::same".as_ptr()));
             assert!(!sakadu_workspaces_set_new_tab(w, c"/bad\nside=none".as_ptr()));
             assert!(sakadu_workspaces_set_side(w, 5, false));
+            // Link 함께 보기 (#168): 세션 파일이 없으면 켜져 있고, 끄면 Windows와 같은 linkzones=0으로 적힌다
+            assert!(sakadu_workspaces_side(w, 6));
+            assert!(sakadu_workspaces_set_side(w, 6, false) && !sakadu_workspaces_set_side(w, 6, false));
             let keys = [c"documents".as_ptr(), c"/Volumes/Disk".as_ptr()];
             assert!(sakadu_workspaces_set_places(w, keys.as_ptr(), keys.len()));
             assert!(!sakadu_workspaces_set_places(w, [c"bad,key".as_ptr()].as_ptr(), 1));
@@ -4762,6 +4767,7 @@ mod tests {
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
             assert!(text.contains("sidew=300\n") && text.contains("places=documents,/Volumes/Disk\n"), "{text}");
             assert!(!sakadu_workspaces_side(w, 5));
+            assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "Link 함께 보기도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
             assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));
             sakadu_string_free(new_tab);

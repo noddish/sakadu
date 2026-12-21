@@ -155,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "트리 보기", #selector(MainWindowController.toggleListTree(_:)), "", [])
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
+        add(view, "Link 함께 보기", #selector(MainWindowController.toggleLinkZones(_:)), "", [])
         add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
         add(view, "미리 보기 창", #selector(MainWindowController.togglePreviewPane(_:)), "p", [.option])
         add(view, "미리 보기 카드", #selector(MainWindowController.toggleCard(_:)), "", [])
@@ -767,10 +768,36 @@ extension SelfTest {
         for _ in 0..<60 where p.tab.loading || p.linkShelf.count != 1 { await wait(0.05) }
         check("Link: 칸 아래에 공유 파일이 보임", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1)
         check("Link: 일반 목록과 선택을 분리", p.tab.listing?.index(of: "공유.txt") == nil)
+
+        // Link 함께 보기 (Windows #168): 보기 메뉴의 체크 줄. 끄면 구역이 사라지고 세션에 linkzones=0, 켜면 다시 보인다
+        let zonesItem = NSApp.mainMenu?.items.first { $0.title == "보기" }?.submenu?.items.first { $0.action == #selector(MainWindowController.toggleLinkZones(_:)) }
+        func sessionText() -> String { (try? String(contentsOfFile: SelfTest.configFolder + "/session.txt", encoding: .utf8)) ?? "" }
+        NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
+        for _ in 0..<60 where !w.hasLinks { await wait(0.05) }
+        check("Link 함께 보기: 보기 메뉴에 켜진 채, Link가 있으면 누를 수 있음",
+              zonesItem?.title == "Link 함께 보기" && zonesItem.map { w.validateMenuItem($0) && $0.state == .on } == true)
+        w.toggleLinkZones(nil)
+        for _ in 0..<60 where !p.linkShelf.isHidden { await wait(0.05) }
+        check("Link 함께 보기: 끄면 구역이 사라지고 알림, 세션에 적힘", p.linkShelf.isHidden && p.linkShelf.current == nil
+              && p.toast.text == "Link 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요" && sessionText().contains("linkzones=0\n")
+              && zonesItem.map { w.validateMenuItem($0) && $0.state == .off } == true)
+        p.reload()
+        await wait(0.3)
+        check("Link 함께 보기: 꺼 두면 다시 읽어도 구역이 없음", p.linkShelf.isHidden)
+        let again = MainWindowController(persists: false)
+        check("Link 함께 보기: 다시 켜도 꺼진 채", !again.store.side(.linkZones) && !again.panes.linkZones)
+        again.window?.close()
+        w.toggleLinkZones(nil)
+        for _ in 0..<60 where p.linkShelf.count != 1 { await wait(0.05) }
+        check("Link 함께 보기: 켜면 다시 보이고 세션에 적힘", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1
+              && p.toast.text == "Link 구역을 다시 보여요" && sessionText().contains("linkzones=1\n"))
+
         guard case .success = link.remove() else { check("Link: 연결 끊기", false); return }
         NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
         for _ in 0..<60 where !p.linkShelf.isHidden { await wait(0.05) }
         check("Link: 연결만 끊고 실제 파일은 남김", p.linkShelf.isHidden && !link.valid() && fm.fileExists(atPath: shared))
+        for _ in 0..<60 where w.hasLinks { await wait(0.05) }
+        check("Link 함께 보기: Link가 없으면 흐림", zonesItem.map { !w.validateMenuItem($0) } == true)
     }
 
     static func listTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
