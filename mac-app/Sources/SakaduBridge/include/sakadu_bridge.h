@@ -440,6 +440,8 @@ SakaduOutcome *sakadu_desk_new_folder(const SakaduDesk *d, const char *dir);
 SakaduOutcome *sakadu_desk_rename(const SakaduDesk *d, const char *dir, const char *from, const char *to, uint64_t file_id, bool show_hidden);
 // names: dir 안의 이름 n개, ids: 목록에서 본 파일 번호 n개
 SakaduOutcome *sakadu_desk_trash(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
+// dir 안의 n개 항목을 숨기거나(hide) 숨김을 푼다 (#191). show_hidden: 그 칸이 숨김 항목을 보이는지 (아니면 알림에 다시 보는 법)
+SakaduOutcome *sakadu_desk_hide(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n, bool hide, bool show_hidden);
 // paths: 전체 경로 n개, ids: 파일 번호 n개 (모르면 NULL). move면 옮기고, 아니면 복사한다
 SakaduOutcome *sakadu_desk_paste(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n, bool move_items);
 // 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고 다른 디스크의 것은 복사만 한다 (원본은 그대로)
