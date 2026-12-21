@@ -132,6 +132,18 @@ fn blank() -> Session {
 }
 
 impl Workspaces {
+    /// 모든 공간의 저장된 칸에 같은 정렬·분류와 보기 형태를 건다 (설정의 '모든 칸에 적용', #177).
+    /// 탭·열 너비·지금 칸은 그대로 둔다. 바꾼 칸의 수
+    pub fn apply_view(&mut self, sort: crate::pane::Arrange, view: crate::pane::ViewMode) -> usize {
+        let mut changed = 0;
+        for p in self.list.iter_mut().flat_map(|w| w.state.panes.iter_mut()) {
+            let before = (p.sort_key, p.sort_desc, p.view);
+            (p.sort_key, p.sort_desc, p.view) = (sort.code(), sort.desc, view.code());
+            changed += usize::from(before != (p.sort_key, p.sort_desc, p.view));
+        }
+        changed
+    }
+
     pub fn current_name(&self) -> Option<&str> {
         self.current().map(|w| w.name.as_str())
     }
@@ -508,6 +520,28 @@ mod tests {
 
     fn pane(tabs: &[&str], active: usize, sort: (u8, bool), view: u8) -> PaneState {
         PaneState { tabs: tabs.iter().map(|t| t.to_string()).collect(), active, cols: crate::pane::DEFAULT_COLS, sort_key: sort.0, sort_desc: sort.1, view }
+    }
+
+    /// 모든 칸에 적용 (#177): 모든 공간의 모든 칸의 정렬·보기만 바뀌고, 탭·열 너비·지금 칸은 그대로
+    #[test]
+    fn apply_view_sets_every_pane_of_every_space() {
+        use crate::group::GroupKey;
+        use crate::pane::{Arrange, OrderKey, ViewMode};
+        let mut a = state(2, &["C:\\a"], "places", "", None);
+        a.panes = vec![pane(&["C:\\a", "C:\\b"], 1, (0, false), 0), pane(&["D:\\"], 0, (3, true), 1)];
+        a.panes[0].cols = [111.0, 122.0, 133.0];
+        let mut b = state(1, &["E:\\"], "places", "", None);
+        b.panes = vec![pane(&["E:\\"], 0, (1, true), 6)];
+        let mut ws = Workspaces { list: vec![Workspace::new("A".into(), a), Workspace::new("B".into(), b)], current: Some(0) };
+        let sort = Arrange { key: OrderKey::Modified, desc: true, group: GroupKey::Type };
+        assert_eq!(ws.apply_view(sort, ViewMode::Tree), 3);
+        for p in ws.list.iter().flat_map(|w| w.state.panes.iter()) {
+            assert_eq!((Arrange::from_code(p.sort_key, p.sort_desc), ViewMode::from_code(p.view)), (sort, ViewMode::Tree));
+        }
+        let first = &ws.list[0].state.panes[0];
+        assert_eq!((first.tabs.len(), first.active, first.cols), (2, 1, [111.0, 122.0, 133.0]));
+        // 이미 같은 값이면 바뀐 칸이 없다
+        assert_eq!(ws.apply_view(sort, ViewMode::Tree), 0);
     }
 
     /// 고정한 줄의 이름과 순서 (맥 앱의 사이드바)

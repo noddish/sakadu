@@ -932,8 +932,9 @@ fn anim_progress(at: Option<std::time::Instant>, ms: f32) -> Option<f32> {
 }
 
 /// 앱 시작과 작업 공간 전환에서 같은 형식의 칸을 복원한다. 저장하지 않은 칸만 Windows에 기본 위치를 묻는다.
-/// 작업 공간을 바꿀 때는 저장하지 않은 칸의 정렬·열 너비·보기를 이어받고, 빈 탭 목록은 시작 화면으로 연다
-fn restore_panes(saved: &[session::PaneState], previous: &[Pane], mut next_id: impl FnMut() -> u64) -> Vec<Pane> {
+/// 작업 공간을 바꿀 때는 저장하지 않은 칸의 정렬·열 너비·보기를 이어받고, 빈 탭 목록은 시작 화면으로 연다.
+/// 이어받을 칸도 없으면 설정의 기본 보기(look.def_sort·def_view, #177)
+fn restore_panes(saved: &[session::PaneState], previous: &[Pane], look: &session::Look, mut next_id: impl FnMut() -> u64) -> Vec<Pane> {
     let defaults = [Some(&FOLDERID_Profile), None, Some(&FOLDERID_Downloads), Some(&FOLDERID_Documents)];
     let mut panes = Vec::with_capacity(defaults.len());
     for (i, folder) in defaults.into_iter().enumerate() {
@@ -943,9 +944,9 @@ fn restore_panes(saved: &[session::PaneState], previous: &[Pane], mut next_id: i
             panes.push(Pane {
                 tabs: vec![Tab::new(next_id(), loc)],
                 active: 0,
-                sort: old.map(|p| p.sort).unwrap_or_default(),
+                sort: old.map_or(look.def_sort, |p| p.sort),
                 cols: old.map_or(DEFAULT_COLS, |p| p.cols),
-                view: old.map(|p| p.view).unwrap_or_default(),
+                view: old.map_or(look.def_view, |p| p.view),
             });
             continue;
         };
@@ -1116,7 +1117,7 @@ impl App {
         let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
         let saved = sess.as_ref().map_or(&[][..], |s| s.panes.as_slice());
-        let panes = restore_panes(saved, &[], || {
+        let panes = restore_panes(saved, &[], &look, || {
             let id = next_id;
             next_id += 1;
             id
@@ -1479,12 +1480,17 @@ mod tests {
         let mut saved = vec![session::PaneState { tabs: vec![], active: 9, cols: [1.0, 200.0, 900.0], sort_key: 0, sort_desc: false, view: 0 }; 4];
         saved[2].tabs = vec!["::computer".into(), "::start".into()];
         let mut ids = 1..;
-        let start = restore_panes(&saved, &[], || ids.next().unwrap());
+        let start = restore_panes(&saved, &[], &session::Look::default(), || ids.next().unwrap());
         assert_eq!(start[0].tab().loc, Location::Computer);
         assert_eq!(start[2].active, 1);
         assert_eq!(start[2].tab().id, 4);
         assert_eq!(start[2].cols, [60.0, 200.0, 400.0]);
-        let switched = restore_panes(&saved, &start, || ids.next().unwrap());
+        let switched = restore_panes(&saved, &start, &session::Look::default(), || ids.next().unwrap());
+        // 저장된 칸도 이어받을 칸도 없으면 설정의 기본 보기로 연다 (#177)
+        let look = session::Look { def_sort: Arrange { key: OrderKey::Size, desc: true, group: GroupKey::Type }, def_view: ViewMode::Tree, ..session::Look::default() };
+        let fresh = restore_panes(&saved[..1], &[], &look, || ids.next().unwrap());
+        assert_eq!((fresh[0].sort, fresh[0].view), (Arrange::default(), ViewMode::Details), "a saved pane keeps its own view");
+        assert!(fresh[1..].iter().all(|p| (p.sort, p.view) == (look.def_sort, look.def_view)), "new panes use the default view");
         assert_eq!(switched[0].tab().loc, Location::Start);
         assert_eq!(switched[0].tab().id, 6);
     }
