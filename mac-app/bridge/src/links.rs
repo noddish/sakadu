@@ -308,8 +308,14 @@ fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Resul
     if available(&spaces.list()[k]) {
         return Err("Link 폴더가 제자리에 있어요 · 다시 고를 필요가 없어요".into());
     }
-    let same = spaces.list()[k].folder == dir;
-    if !same && !spaces.relocate(k, dir) {
+    let old = spaces.list()[k].folder.clone();
+    if sakadu::spaces::same_dir(&old, dir) {
+        // 같은 자리이거나 대소문자만 바뀌었다 (대소문자를 가리는 디스크). 겹침은 전과 같으니 경로 글자만 바꾼다
+        spaces.moved_with(|p| *p == old && p != dir && {
+            *p = dir.to_string();
+            true
+        });
+    } else if !spaces.relocate(k, dir) {
         return Err("그 폴더는 쓸 수 없어요 · 연결된 폴더나 다른 Link와 겹쳐요".into());
     }
     spaces.set_folder_id(k, dir_id);
@@ -751,6 +757,20 @@ mod tests {
             relocate(&mut spaces, &id, &moved, folder_id(&moved)).unwrap();
             assert!(available(&spaces.list()[0]) && spaces.list()[0].folder == moved);
             assert!(relocate(&mut spaces, "stale", &moved, folder_id(&moved)).is_err());
+            // 대소문자를 가리는 디스크에서 밖에서 대소문자만 바꾼 이름: 기록 글자도 그대로 따라간다
+            let id = key(&spaces.list()[0]);
+            fs::rename(&moved, util::join(parent, "치움")).unwrap();
+            let upper = util::join(parent, "Moved");
+            let lower = util::join(parent, "moved");
+            spaces.moved_with(|p| *p == moved && {
+                *p = upper.clone();
+                true
+            });
+            let id_now = key(&spaces.list()[0]);
+            assert_ne!(id, id_now);
+            relocate(&mut spaces, &id_now, &lower, Some((1, 1))).unwrap();
+            assert_eq!(spaces.list()[0].folder, lower);
+            assert_eq!(spaces.list()[0].folder_id, Some((1, 1)));
         });
     }
 
