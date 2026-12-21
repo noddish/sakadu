@@ -158,6 +158,8 @@ struct WorkspaceDesk {
     @Published var linkHasPrev = false
     /// 마지막으로 한 일의 알림 (안 된 까닭이면 failed)
     @Published var linkNote: (text: String, failed: Bool)?
+    /// 다시 읽기 차례 (늦게 끝난 옛 읽기가 새 결과를 덮지 않게)
+    var linkRefresh = 0
     @Published var treeFollow = true { didSet { if !refreshingSide && treeFollow != oldValue { side?.set(.treeFollow, treeFollow) } } }
     @Published var newTabPlace = PaneTab.startPath { didSet { if !refreshingSide && newTabPlace != oldValue { side?.setNewTabPlace(newTabPlace) } } }
     @Published private(set) var placeKeys: [String] = []

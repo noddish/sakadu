@@ -206,11 +206,14 @@ extension PaneViewController {
 extension SettingsModel {
     /// Link 목록·표시·전 기록을 다시 읽는다 (Link 폴더를 확인하느라 디스크에 묻기에 뒷줄에서)
     func refreshLinks() {
+        linkRefresh += 1
+        let turn = linkRefresh
         Task { [weak self] in
             let (list, marks, prev) = await Task.detached(priority: .userInitiated) {
                 (FolderLink.list(member: nil), FolderLink.marks(), FolderLink.hasPrevious())
             }.value
-            guard let self else { return }
+            // 그 사이 다시 읽기를 시작했으면 이 결과는 옛것이다 (LinkShelf.load와 같다)
+            guard let self, turn == linkRefresh else { return }
             links = list
             linkMarks = marks
             linkHasPrev = prev
