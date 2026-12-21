@@ -653,7 +653,7 @@ impl App {
                     capture(self, Drag::TabPress { pane: p, tab: t, x, y });
                 }
             }
-            Hit::TabClose(p, t) => self.close_tab(p, t),
+            Hit::TabClose(p, t) => self.close_tab_or_picked(p, t),
             Hit::TabAdd(p) => self.new_tab(p, None, true),
             Hit::TabStrip(p) if dbl => self.new_tab(p, None, true),
             Hit::Back(p) => self.go_back(p),
@@ -1010,7 +1010,7 @@ impl App {
         }
         match self.hit(x, y) {
             Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Pin(_))) => self.side_open(s, true),
-            Hit::Tab(p, t) | Hit::TabClose(p, t) => self.close_tab(p, t),
+            Hit::Tab(p, t) | Hit::TabClose(p, t) => self.close_tab_or_picked(p, t),
             Hit::Start(..) => {
                 if let Some((p, loc)) = start_target {
                     self.start_go(p, loc, true, false);
@@ -1196,9 +1196,10 @@ impl App {
             Action::PinTop => self.toggle_pin_top(p),
             Action::HideItems => self.toggle_hidden_items(p),
             Action::NewTab => self.new_tab(p, None, true),
+            // 고른 탭이 있으면 모두 닫는다 (#159)
             Action::CloseTab => {
                 let t = self.panes[p].active;
-                self.close_tab(p, t);
+                self.close_tab_or_picked(p, t);
             }
             Action::ReopenTab => self.reopen_closed_tab(),
             Action::NewFolder => self.new_folder(p),

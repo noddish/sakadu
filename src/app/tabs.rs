@@ -42,6 +42,34 @@ impl App {
         self.invalidate();
     }
 
+    /// 탭 t를 닫는다. t가 함께 고른 탭이면 고른 탭을 모두 닫는다 (#159: Ctrl+W·가운데 단추·×)
+    pub(super) fn close_tab_or_picked(&mut self, p: usize, t: usize) {
+        let picked = self.picked_tabs(p);
+        if picked.len() > 1 && picked.contains(&t) {
+            self.close_picked(p);
+        } else {
+            self.close_tab(p, t);
+        }
+    }
+
+    /// 고른 탭을 함께 닫는다 (#159). 지금 탭도 닫히니 그 자리 뒤의 첫 남은 탭이 지금 탭이 된다.
+    /// 칸의 모든 탭이면 모두 닫기처럼 시작 화면 탭 하나를 남긴다. 닫은 탭은 하나씩 Ctrl+Shift+T로 다시 연다
+    pub(super) fn close_picked(&mut self, p: usize) {
+        let picked = self.picked_tabs(p);
+        let (n, active) = (self.panes[p].tabs.len(), self.panes[p].active);
+        let Some(next) = active_after_close(n, active, &picked) else {
+            self.close_tabs(p, active, CloseSet::All);
+            return;
+        };
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for &i in picked.iter().rev() {
+            self.forget_tab(p, i);
+        }
+        self.panes[p].active = next;
+        self.after_tab_switch(p);
+        self.invalidate();
+    }
+
     /// 탭 하나를 빼고, Ctrl+Shift+T로 다시 열 수 있게 위치와 뒤로·앞으로 기록을 남긴다 (다시 읽기는 부르는 쪽이)
     fn forget_tab(&mut self, p: usize, t: usize) {
         let closed = self.panes[p].remove_tab(t);
