@@ -186,6 +186,8 @@ final class SidebarViewController: NSViewController {
         }
     }
     private let outline = SidebarOutline()
+    /// 탭을 끌어 놓을 구역의 테두리 (showTabDrop)
+    private let tabDropRing = TabDropRing()
     private let listScroll = NSScrollView()
     private var searchPanel: NSView?
     private var sections: [Section] = []
@@ -2008,4 +2010,70 @@ func withCStrings<R>(_ list: [String], _ body: (UnsafePointer<UnsafePointer<CCha
     defer { copies.forEach { free($0) } }
     let ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
     return ptrs.withUnsafeBufferPointer { body($0.baseAddress) }
+}
+
+// ── 탭을 끌어 놓기 (Windows #181): Pinned 구역이면 이 공간에 고정, 즐겨찾기 구역이면 즐겨찾기 ──
+
+extension SidebarViewController {
+    enum TabDrop: Equatable { case pin, favorite }
+
+    /// 창 좌표 point 아래에 탭을 놓으면 할 일. 사이드바가 안 보이거나 다른 구역(이 Mac·폴더 줄)이면 nil
+    func tabDrop(atWindow point: NSPoint) -> TabDrop? {
+        guard isViewLoaded, let window = view.window, window.isVisible, !view.isHiddenOrHasHiddenAncestor,
+              view.bounds.contains(view.convert(point, from: nil)) else { return nil }
+        let row = outline.row(at: outline.convert(point, from: nil))
+        switch tabDropKey(row) {
+        case "pinned": return .pin
+        case "favs": return .favorite
+        default: return nil
+        }
+    }
+
+    private func tabDropKey(_ row: Int) -> String? {
+        guard row >= 0 else { return nil }
+        let item = outline.item(atRow: row)
+        return (item as? Section)?.key ?? (item as? RowBox)?.section.key
+    }
+
+    /// 탭을 놓을 구역을 테두리로 보인다 (nil이면 지운다). 파일을 끌어 올 때 맥이 그 구역을 감싸 보이는 것과 같은 자리
+    func showTabDrop(_ drop: TabDrop?) {
+        let key = drop.map { $0 == .pin ? "pinned" : "favs" }
+        let rows = key.map { k in (0 ..< outline.numberOfRows).filter { tabDropKey($0) == k } } ?? []
+        guard let first = rows.first, let last = rows.last else {
+            tabDropRing.isHidden = true
+            return
+        }
+        if tabDropRing.superview !== outline { outline.addSubview(tabDropRing) }
+        tabDropRing.frame = outline.rect(ofRow: first).union(outline.rect(ofRow: last)).insetBy(dx: Tok.spXS, dy: 1)
+        tabDropRing.isHidden = false
+    }
+
+    /// 확인용: 탭을 놓을 구역 테두리가 보이는지
+    var debugTabDropShown: Bool { !tabDropRing.isHidden && tabDropRing.superview != nil }
+
+    /// 확인용: 그 구역의 가운데 (창 좌표)
+    func debugTabDropPoint(_ drop: TabDrop) -> NSPoint? {
+        let k = drop == .pin ? "pinned" : "favs"
+        guard let r = (0 ..< outline.numberOfRows).last(where: { tabDropKey($0) == k }) else { return nil }
+        let rect = outline.rect(ofRow: r)
+        return outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+    }
+}
+
+/// 탭을 놓을 사이드바 구역의 테두리 (보이기만 한다)
+final class TabDropRing: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = Tok.rRow
+        layer?.borderWidth = 2
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() { layer?.borderColor = Pal.accent.cgColor }
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

@@ -11,6 +11,8 @@ struct TabDragState {
     var grab: NSSize
     /// 놓을 칸과 자리 (그 칸의 지금 탭 차례: 그 탭 앞에 넣는다). 놓을 곳이 아니면 nil
     var to: (pane: Int, at: Int)?
+    /// 사이드바 위: 놓으면 끄는 탭들의 폴더를 고정하거나 즐겨찾기에 넣는다 (Windows #181. 탭은 그대로)
+    var side: SidebarViewController.TabDrop?
 }
 
 /// 떠서 마우스를 따라오는 탭 칩 (끄는 동안만 보인다. Windows paint_tab_card와 같다: 칸 바탕의 알약에 테두리와 그림자)
@@ -144,6 +146,16 @@ extension PanesController {
         tabCard.frame = card
 
         d.to = nil
+        // 사이드바 위 (Windows #181): 끄는 탭 가운데 폴더 탭이 있을 때만. 탭 줄은 탭이 빠진 채로 둔다
+        d.side = sidePinDirs(d).isEmpty ? nil : sideTabDrop?(point)
+        showSideTabDrop?(d.side)
+        if d.side != nil {
+            for (q, pane) in panes.enumerated() {
+                if q == d.from { pane.tabStrip.showDrag(skip: d.tab, fold: Set(d.group), drop: nil) } else { pane.tabStrip.clearDrag() }
+            }
+            tabDrag = d
+            return
+        }
         for (q, pane) in panes.prefix(layout.count).enumerated() {
             let strip = pane.tabStrip
             let skip = q == d.from ? d.tab : nil
@@ -187,6 +199,15 @@ extension PanesController {
         guard let d = tabDrag else { return }
         tabDrag = nil
         tabCard.isHidden = true
+        showSideTabDrop?(nil)
+        if let side = d.side, panes.indices.contains(d.from) {
+            // 사이드바에 놓았다: 탭은 제자리로 돌아가고 그 폴더들을 넣는다
+            let strip = panes[d.from].tabStrip
+            for (q, pane) in panes.enumerated() where q != d.from { pane.tabStrip.clearDrag() }
+            strip.slideIn(d.tab, fromX: strip.convert(tabCard.frame.origin, from: view).x, keep: true)
+            dropTabsOnSide?(side, sidePinDirs(d))
+            return
+        }
         let card = tabCard.frame
         guard panes.indices.contains(d.from) else { return panes.forEach { $0.tabStrip.clearDrag() } }
         let src = panes[d.from]
@@ -226,8 +247,26 @@ extension PanesController {
         dst.tabStrip.slideIn(at, fromX: dst.tabStrip.convert(card.origin, from: view).x)
     }
 
+    /// 사이드바에 놓으면 넣을 폴더: 함께 끄는 탭 가운데 폴더인 것 (시작 화면·압축 파일 안은 건너뛴다. Windows drag_pin_dirs와 같다)
+    private func sidePinDirs(_ d: TabDragState) -> [String] {
+        guard panes.indices.contains(d.from) else { return [] }
+        let tabs = panes[d.from].tabs
+        return d.group.compactMap { tabs.indices.contains($0) ? tabs[$0] : nil }
+            .filter { !$0.isStart && Archive.of($0.path) == nil }
+            .map(\.path)
+    }
+
     /// 확인용: 든 탭을 그 자리에 놓는다
     func debugDropTab() { dropTab() }
+
+    /// 확인용: 칸 p의 탭 t를 끌어 창 좌표 point(사이드바 위)에 놓은 것처럼. hold면 놓지 않고 든 채로 둔다
+    func debugDragTab(pane p: Int, tab t: Int, toWindow point: NSPoint, hold: Bool = false) {
+        let from = panes[p].tabStrip
+        let slot = from.slotRect(t)
+        dragTab(panes[p], .began(tab: t), at: from.convert(NSPoint(x: slot.midX, y: slot.midY), to: nil))
+        dragTab(panes[p], .moved, at: point)
+        if !hold { dragTab(panes[p], .ended, at: point) }
+    }
 
     /// 확인용: 칸 p의 탭 t를 끌어, 칸 q의 탭 줄 위 x(그 탭 줄의 좌표)에 카드 가운데가 오게 놓은 것처럼. hold면 놓지 않고 든 채로 둔다.
     /// onList면 탭 줄이 아니라 그 칸의 목록 위에 놓는다
