@@ -301,6 +301,41 @@ pub unsafe extern "C" fn sakadu_link_undo(error: *mut *mut c_char) -> *mut c_cha
     unsafe { note_result(result, error) }
 }
 
+/// 찾을 수 없게 된 Link 폴더를 옮긴 곳으로 다시 잇는다 (Windows 설정 › Link의 '다시 고르기'). dir은 directory()로 푼 실제 경로.
+/// 같은 자리에 새로 만든 폴더를 고르면 파일 번호만 새로 적는다. 알림 글
+fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Result<String, String> {
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    if available(&spaces.list()[k]) {
+        return Err("Link 폴더가 제자리에 있어요 · 다시 고를 필요가 없어요".into());
+    }
+    let old = spaces.list()[k].folder.clone();
+    if sakadu::spaces::same_dir(&old, dir) {
+        // 같은 자리이거나 대소문자만 바뀌었다 (대소문자를 가리는 디스크). 겹침은 전과 같으니 경로 글자만 바꾼다
+        spaces.moved_with(|p| *p == old && p != dir && {
+            *p = dir.to_string();
+            true
+        });
+    } else if !spaces.relocate(k, dir) {
+        return Err("그 폴더는 쓸 수 없어요 · 연결된 폴더나 다른 Link와 겹쳐요".into());
+    }
+    spaces.set_folder_id(k, dir_id);
+    Ok(format!("다시 이었어요: {dir}"))
+}
+
+/// # Safety
+/// id와 folder는 NUL로 끝나는 글자. error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_relocate(id: *const c_char, folder: *const c_char, error: *mut *mut c_char) -> *mut c_char {
+    let result = match unsafe { (str_of(id), str_of(folder)) } {
+        (Some(id), Some(folder)) => directory(folder).and_then(|dir| {
+            let dir_id = folder_id(&dir);
+            edit_saved(|s| relocate(s, id, &dir, dir_id))
+        }),
+        _ => Err("폴더 경로를 확인해 주세요".into()),
+    };
+    unsafe { note_result(result, error) }
+}
+
 /// 'Link' 하위 메뉴의 줄 하나. kind: 0 고른 폴더로 만들기, 1 표시, 2 표시 풀기, 3 표시한 폴더와 만들기, 4 구분선, 5 있는 Link에 더하기.
 /// count는 만들기 줄의 구성 폴더 수, id는 더하기 줄의 Link
 #[repr(C)]
@@ -693,6 +728,49 @@ mod tests {
             fs::remove_file(&path).unwrap();
             fs::create_dir(&path).unwrap();
             assert!(!available(&spaces.list()[0]));
+        });
+    }
+
+    #[test]
+    fn relocate_follows_a_moved_link_folder_only_when_it_is_missing() {
+        with_dirs("relocate", |parent, members| {
+            let mut spaces = Spaces::default();
+            let path = create(Spaces::default(), "옮김", parent, members, |s| {
+                spaces = s.clone();
+                Ok(())
+            }).unwrap();
+            let id = key(&spaces.list()[0]);
+            let ok = directory(&path).unwrap();
+            assert!(relocate(&mut spaces, &id, &ok, folder_id(&ok)).is_err(), "still in place");
+            let moved = util::join(parent, "다른 곳");
+            fs::rename(&path, &moved).unwrap();
+            let moved = directory(&moved).unwrap();
+            assert!(relocate(&mut spaces, &id, &members[0], folder_id(&members[0])).is_err(), "a member folder");
+            assert_eq!(relocate(&mut spaces, &id, &moved, folder_id(&moved)).unwrap(), format!("다시 이었어요: {moved}"));
+            assert!(available(&spaces.list()[0]));
+            assert_eq!(spaces.list()[0].folder, moved);
+            // 같은 자리에 새로 만든 폴더: 경로는 그대로, 번호만 새로
+            let id = key(&spaces.list()[0]);
+            fs::rename(&moved, &path).unwrap();
+            fs::create_dir(&moved).unwrap();
+            assert!(!available(&spaces.list()[0]));
+            relocate(&mut spaces, &id, &moved, folder_id(&moved)).unwrap();
+            assert!(available(&spaces.list()[0]) && spaces.list()[0].folder == moved);
+            assert!(relocate(&mut spaces, "stale", &moved, folder_id(&moved)).is_err());
+            // 대소문자를 가리는 디스크에서 밖에서 대소문자만 바꾼 이름: 기록 글자도 그대로 따라간다
+            let id = key(&spaces.list()[0]);
+            fs::rename(&moved, util::join(parent, "치움")).unwrap();
+            let upper = util::join(parent, "Moved");
+            let lower = util::join(parent, "moved");
+            spaces.moved_with(|p| *p == moved && {
+                *p = upper.clone();
+                true
+            });
+            let id_now = key(&spaces.list()[0]);
+            assert_ne!(id, id_now);
+            relocate(&mut spaces, &id_now, &lower, Some((1, 1))).unwrap();
+            assert_eq!(spaces.list()[0].folder, lower);
+            assert_eq!(spaces.list()[0].folder_id, Some((1, 1)));
         });
     }
 

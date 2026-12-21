@@ -251,6 +251,8 @@ extension SettingsModel {
 
     func renameLink(_ link: FolderLink, to name: String) async { await linkWork { link.rename(name) } }
 
+    func relocateLink(_ link: FolderLink, to folder: String) async { await linkWork { link.relocate(to: folder) } }
+
     func removeLinkMember(_ link: FolderLink, _ member: String) async { await linkWork { link.removeMember(member) } }
 
     func addLinkFolders(_ link: FolderLink, _ dirs: [String]) async {
@@ -309,6 +311,19 @@ extension SettingsModel {
         guard panel.runModal() == .OK else { return }
         let dirs = panel.urls.map(\.path)
         Task { await addLinkFolders(link, dirs) }
+    }
+
+    /// 찾을 수 없는 Link 폴더의 옮긴 곳을 고른다 (Windows '다시 고르기…'). 원래 자리의 위 폴더에서 연다
+    func promptRelocate(_ link: FolderLink) {
+        let panel = NSOpenPanel()
+        panel.message = "‘\(link.name)’의 Link 폴더를 옮긴 곳에서 골라 주세요."
+        panel.prompt = "다시 잇기"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: (link.path as NSString).deletingLastPathComponent, isDirectory: true)
+        guard panel.runModal() == .OK, let dir = panel.url?.path else { return }
+        Task { await relocateLink(link, to: dir) }
     }
 
     func promptUnlink(_ link: FolderLink) {
@@ -441,10 +456,14 @@ extension SettingsView {
     private func linkCard(_ link: FolderLink) -> some View {
         Section {
             LabeledContent {
-                Button("열기") { model.openLink(link) }.disabled(!link.available)
+                if link.available {
+                    Button("열기") { model.openLink(link) }
+                } else {
+                    Button("다시 고르기…") { model.promptRelocate(link) }
+                }
             } label: {
                 Text((link.path as NSString).lastPathComponent)
-                Text(link.available ? "\(link.path) · 파일은 모두 여기 한 곳에 있어요" : "\(link.path) · 찾을 수 없어요 · 옮겨졌거나 지워졌어요")
+                Text(link.available ? "\(link.path) · 파일은 모두 여기 한 곳에 있어요" : "\(link.path) · 찾을 수 없어요 · 옮겨졌거나 지워졌어요 · 옮긴 곳을 고르면 다시 이어져요")
             }
             LabeledContent {
                 Button("이름 바꾸기") { model.promptRename(link) }
