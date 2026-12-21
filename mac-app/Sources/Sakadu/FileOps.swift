@@ -122,6 +122,13 @@ nonisolated final class FileDesk: @unchecked Sendable {
         run(offersUndo: true, { d in Self.withCStrings(names) { sakadu_desk_trash(d, dir, $0, ids, names.count) } }, done: done)
     }
 
+    /// dir 안의 항목들을 숨기거나(hide) 숨김을 푼다 (#191). showHidden: 그 칸이 숨김 항목을 보이는지 (아니면 알림에 다시 보는 법)
+    @MainActor @discardableResult
+    func hide(in dir: String, items: [(name: String, id: UInt64)], hide: Bool, showHidden: Bool, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
+        let names = items.map(\.name), ids = items.map(\.id)
+        return run(offersUndo: true, { d in Self.withCStrings(names) { sakadu_desk_hide(d, dir, $0, ids, names.count, hide, showHidden) } }, done: done)
+    }
+
     /// paths(전체 경로)를 dir로 복사하거나 (move면) 옮긴다. ids는 목록에서 본 번호 (모르면 0)
     @MainActor @discardableResult
     func paste(into dir: String, paths: [String], ids: [UInt64], move: Bool, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
@@ -673,6 +680,30 @@ extension PaneViewController {
         FileDesk.shared.trash(in: dir, items: items) { [weak self] o in self?.apply(o, in: root) }
     }
 
+    /// 고른 것이 모두 숨김인가 (#191): true면 메뉴가 '숨김 풀기'. 고른 것이 없거나 바꿀 수 없는 곳(시작 화면·압축 파일 안)이면 nil.
+    /// 디스크를 읽지 않고 목록에 적힌 것으로 정한다 (Windows와 같다: 메뉴를 열 때마다 부른다)
+    var hideState: Bool? {
+        let items = selectedItems
+        guard !items.isEmpty, canChangeFiles, !inArchive else { return nil }
+        return items.allSatisfy(\.isHidden)
+    }
+
+    var hideTitle: String { hideState == true ? "숨김 풀기" : "숨기기" }
+
+    /// 고른 항목을 숨긴다. 모두 숨김이면 푼다 (일부만 숨겼으면 숨기기. Windows와 같다). 오래 걸리면 진행을 보인다
+    func toggleHiddenSelection() {
+        let picked = selectedItems
+        // 커서 자리 항목으로 대신하지 않는다 (Windows와 같다)
+        guard !picked.isEmpty else { toast.show("숨길 항목을 먼저 고르세요"); return }
+        let hide = !picked.allSatisfy(\.isHidden)
+        guard let (root, dir, items) = changeTargets() else { return }
+        let show = showHidden
+        watch(hide ? "숨기는 중" : "숨김 푸는 중") { FileDesk.shared.hide(in: dir, items: items, hide: hide, showHidden: show, done: $0) } then: { [weak self] o in
+            self?.apply(o, in: root, parent: dir)
+            if let self { self.delegate?.paneDidChangeAttributes(self, dir: dir) }
+        }
+    }
+
     /// 고른 것을 같은 폴더에 복제한다 (⌘D). 만든 것을 고른다
     func duplicateSelection() {
         guard let (root, dir, items) = changeTargets() else { return }
@@ -1053,6 +1084,8 @@ extension PaneViewController {
             menu.addItem(.separator())
             // 맨 위에 고정: 이 폴더의 목록에서 (폴더에 붙는다). 아래의 고정하기는 사이드바의 고정한 곳이다
             if topState != nil { add(topTitle, #selector(menuTop(_:))) }
+            // 숨기기·숨김 풀기 (#191): Windows처럼 맨 위에 고정 바로 아래
+            if hideState != nil { add(hideTitle, #selector(menuHide(_:))) }
             addPin()
             addLinkMenu(to: menu)
             menu.addItem(.separator())
@@ -1116,6 +1149,7 @@ extension PaneViewController {
     @objc private func menuNewFolder(_ sender: Any?) { newFolder() }
     @objc private func menuReload(_ sender: Any?) { reload() }
     @objc private func menuTop(_ sender: Any?) { toggleTop() }
+    @objc private func menuHide(_ sender: Any?) { toggleHiddenSelection() }
     @objc private func menuCopyPaths(_ sender: Any?) { copyPaths() }
 
     // ── 메뉴 ──

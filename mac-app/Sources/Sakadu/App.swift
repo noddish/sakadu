@@ -110,6 +110,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
         // ⌃⌘P: Windows의 Ctrl+P 자리. ⌘P는 맥 관례로 프린트라 비워 두고, 사이드바 고정(⌃⌘T)과 같은 ⌃⌘ 묶음에 둔다
         add(file, "맨 위에 고정", #selector(MainWindowController.toggleTop(_:)), "p", [.control, .command])
+        // ⌃⌘H: Windows의 Ctrl+Shift+H 자리 (#191). ⇧⌘H는 맥에서 홈으로 가기라 ⌃⌘ 묶음에 둔다
+        add(file, "숨기기", #selector(MainWindowController.toggleHiddenItems(_:)), "h", [.control, .command])
         add(file, "Global에 추가", #selector(MainWindowController.addFavorite(_:)), "", [])
         add(file, "휴지통으로 이동", #selector(MainWindowController.moveToTrash(_:)), "\u{8}")
         file.addItem(.separator())
@@ -2895,6 +2897,56 @@ extension SelfTest {
         p.renaming?.end(nil)
         p.undo(nil)
         _ = await settle { !names().contains("새 폴더") }
+
+        // 숨기기·숨김 풀기 (#191, Windows와 같은 말): 파일 메뉴 ⌃⌘H, 우클릭, 알림과 되돌리기. 시험 폴더 안의 것만 바꾼다
+        func finderHidden(_ path: String) -> Bool { (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isHiddenKey]))?.isHidden == true }
+        let hideItem = NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.action == #selector(MainWindowController.toggleHiddenItems(_:)) } }.first
+        let hiddenWas = w.showHidden
+        if hiddenWas { w.toggleHidden(nil) }
+        check("숨기기: 파일 메뉴에 ⌃⌘H, 고른 것이 없어도 켜짐", hideItem?.keyEquivalent == "h" && hideItem?.keyEquivalentModifierMask == [.control, .command]
+              && hideItem.map { w.validateMenuItem($0) } == true)
+        w.toggleHiddenItems(nil)
+        check("숨기기: 고른 것이 없으면 먼저 고르라고 알림", p.toast.text == "숨길 항목을 먼저 고르세요" && FileDesk.shared.busy == 0)
+        let album = (demo as NSString).appendingPathComponent("앨범")
+        p.tab.selection = ["앨범"]
+        p.loadCurrent()
+        _ = await settle { selected() == ["앨범"] }
+        check("숨기기: 우클릭 메뉴에서 맨 위에 고정 아래, 메뉴 이름은 '숨기기'", hideItem.map { w.validateMenuItem($0) } == true && hideItem?.title == "숨기기"
+              && p.contextMenu(row: p.selectedRows.first)?.items.contains { $0.title == "숨기기" } == true)
+        w.toggleHiddenItems(nil)
+        check("숨기기: Finder 숨김 표시가 켜지고 목록에서 빠지며 다시 보는 법을 알림", await settle { !names().contains("앨범") } && finderHidden(album)
+              && p.toast.text == "1개를 숨겼어요 · ⇧⌘.로 보기")
+        check("숨기기: 되돌리기 메뉴 이름과 알림의 되돌리기 단추", p.validateMenuItem(undoItem) && undoItem.title == "숨기기 실행 취소" && p.toast.debugHasUndo)
+        p.undo(nil)
+        check("숨기기 되돌리기: 다시 보임", await settle { names().contains("앨범") } && !finderHidden(album))
+        p.redo(nil)
+        _ = await settle { !names().contains("앨범") }
+        w.toggleHidden(nil)
+        p.tab.selection = ["앨범"]
+        p.loadCurrent()
+        _ = await settle { selected() == ["앨범"] }
+        check("숨김 풀기: 고른 것이 모두 숨김이면 메뉴가 '숨김 풀기'", hideItem.map { w.validateMenuItem($0) } == true && hideItem?.title == "숨김 풀기"
+              && p.contextMenu(row: p.selectedRows.first)?.items.contains { $0.title == "숨김 풀기" } == true)
+        w.toggleHiddenItems(nil)
+        check("숨김 풀기: 표시를 끄고 알림", await settle { !finderHidden(album) } && p.toast.text == "1개의 숨김을 풀었어요" && names().contains("앨범"))
+        w.toggleHidden(nil)
+        // 같은 폴더를 보는 옆 칸도 따라온다 (폴더 감시는 숨김 표시가 바뀐 것을 알리지 않는다)
+        let layoutWas = w.panes.layout
+        w.panes.setLayout(.twoH)
+        let side = w.panes.panes[1]
+        side.go(demo)
+        func sideNames() -> [String] { side.tab.listing.map { l in (0..<l.count).map { l.name(at: $0).precomposedStringWithCanonicalMapping } } ?? [] }
+        _ = await settle { !side.tab.loading && sideNames().contains("앨범") }
+        p.tab.selection = ["앨범"]
+        p.loadCurrent()
+        _ = await settle { selected() == ["앨범"] }
+        w.toggleHiddenItems(nil)
+        check("숨기기: 같은 폴더를 보는 옆 칸에서도 빠짐", await settle { !side.tab.loading && !sideNames().contains("앨범") } && finderHidden(album))
+        p.undo(nil)
+        _ = await settle { !finderHidden(album) }
+        w.panes.setLayout(layoutWas)
+        if w.showHidden != hiddenWas { w.toggleHidden(nil) }
+        p.select(rows: [])
 
         // 새 폴더를 읽는 사이 다른 탭으로 가면: 거기에 같은 이름의 폴더가 있어도 그것의 이름 칸을 열지 않는다
         let elsewhere = (demo as NSString).appendingPathComponent("elsewhere")

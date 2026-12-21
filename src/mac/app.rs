@@ -2757,6 +2757,8 @@ impl App {
                     Job::Move { .. } => "옮기지 못했어요",
                     Job::Undo(_) => "되돌리지 못했어요",
                     Job::Extract { .. } => "꺼내지 못했어요",
+                    // 예전 시제품은 숨기기를 맡기지 않는다 (맥 앱 mac-app/만 한다)
+                    Job::Hide { .. } => "숨김을 바꾸지 못했어요",
                 };
                 let why = match (job, fail) {
                     (Job::Undo(Undo::Rename { .. }), Fail::Exists) => "원래 이름을 다른 항목이 쓰고 있어요".to_string(),
@@ -2880,6 +2882,8 @@ impl App {
                     self.after_undo(tab, undo, left);
                 }
             }
+            // 예전 시제품은 숨기기 기록을 만들지 않는다
+            Undo::Hidden { .. } => {}
         }
     }
 

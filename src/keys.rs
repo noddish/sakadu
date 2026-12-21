@@ -88,15 +88,15 @@ pub const ACTIONS: [(Action, &str, &str, &str); 30] = [
 ];
 
 /// 맥의 기본 키 (ACTIONS와 같은 순서). Finder 관례를 따른다: ⌘로 부르고, 이름 바꾸기는 Return.
-/// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정, 숨기기)
+/// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정)
 pub const MAC_DEFAULTS: [&str; 30] = [
     "Cmd+F",
     "Cmd+K",
     "",
     "Ctrl+Cmd+T",
     "",
-    // 숨기기·숨김 풀기: 맥에는 아직 없다 (#191은 Windows)
-    "",
+    // 숨기기·숨김 풀기 (#191): ⇧⌘H는 맥에서 홈으로 가기라, ⌃⌘ 묶음에 둔다 (사용자 결정 2026-12-21)
+    "Ctrl+Cmd+H",
     "Cmd+T",
     "Cmd+W",
     "Shift+Cmd+T",

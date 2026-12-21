@@ -30,6 +30,9 @@ pub enum Job {
     Undo(Undo),
     /// 압축 파일 archive 안의 항목들(전체 경로)을 새 임시 폴더에 꺼낸다 (압축 파일은 그대로다). then은 꺼낸 뒤 할 일
     Extract { archive: String, items: Vec<String>, then: Then },
+    /// 항목 하나(전체 경로, 목록에서 본 파일 번호)를 숨기거나(hide) 숨김을 푼다 (#191: Finder의 숨김 표시만 바꾼다).
+    /// 여럿은 창구(desk::Desk::hide)가 하나씩 맡기고 진행을 센다
+    Hide { path: String, file_id: u64, hide: bool },
 }
 
 /// 압축 파일 안에서 꺼낸 뒤 할 일
@@ -72,6 +75,8 @@ pub enum Done {
     Crossed { name: String, file_id: u64, renamed: bool, trashed: Result<Trashed, String>, print: Option<u64> },
     /// 꺼냈다: 꺼낸 것들의 전체 경로 (맡긴 항목 차례대로)
     Extracted { paths: Vec<String> },
+    /// 숨김을 바꿨다. changed가 false면 이미 바라는 대로여서 그대로 뒀다
+    Hidden { changed: bool },
 }
 
 /// 하지 못한 까닭. 어느 경우든 파일은 바뀌지 않았다
@@ -169,7 +174,24 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
             crate::archive_mac::extract(archive, items).map(|paths| Done::Extracted { paths }).map_err(Fail::Other)
         }
         Job::Undo(undo) => run_undo(undo).map(|left| Done::Undone { left }),
+        Job::Hide { path, file_id, hide } => {
+            guard(path);
+            same_item(path, *file_id)?;
+            hide_item(path, *hide).map(|changed| Done::Hidden { changed })
+        }
     }
+}
+
+/// 이름이 점으로 시작하는 항목은 맥이 늘 숨긴다: 숨김 표시를 꺼도 보이지 않는다
+pub const DOT_NAME_HIDDEN: &str = "이름이 점으로 시작해 숨김을 풀 수 없어요";
+
+/// 숨김 표시를 바꾼다. 이미 그렇게 돼 있으면 false. 점으로 시작하는 이름은 숨기기에서는 이미 숨은 것으로 치고(표시를 더하지 않는다),
+/// 숨김 풀기에서는 하지 않는다
+fn hide_item(path: &str, hide: bool) -> Result<bool, Fail> {
+    if util::file_name(path).starts_with('.') {
+        return if hide { Ok(false) } else { Err(Fail::Other(DOT_NAME_HIDDEN.to_string())) };
+    }
+    fileops::set_finder_hidden(path, hide).map_err(other)
 }
 
 /// 되돌릴 기록은 빌려 쓴다. 한꺼번에 옮긴 파일들의 경로를 묶음마다 다시 복사하지 않는다.
@@ -223,6 +245,24 @@ fn run_undo(undo: &Undo) -> Result<Vec<(String, String)>, Fail> {
                         let why = fail.item_reason();
                         left.push((undo.label(), why));
                     }
+                }
+            }
+            Ok(left)
+        }
+        // 숨기기를 되돌린다: 그 번호의 항목이 아직 바꾼 그대로일 때만 하나씩 되돌린다
+        // (그사이 없어졌거나, 다른 항목으로 바뀌었거나, 숨김이 다시 바뀐 것은 건드리지 않고 알린다)
+        Undo::Hidden { dir, items, hide } => {
+            let mut left = Vec::new();
+            for (name, file_id) in items {
+                let path = util::join(dir, name);
+                guard(&path);
+                let back = same_item(&path, *file_id).and_then(|()| match fileops::finder_hidden(&path) {
+                    Ok(now) if now == *hide => hide_item(&path, !*hide).map(|_| ()),
+                    Ok(_) => Err(Fail::Other("그사이 숨김이 바뀌었어요".to_string())),
+                    Err(e) => Err(other(e)),
+                });
+                if let Err(fail) = back {
+                    left.push((name.clone(), fail.item_reason()));
                 }
             }
             Ok(left)
