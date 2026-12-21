@@ -639,6 +639,8 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 폴더 감시가 알리지 않는 바뀜 (숨김 표시): 그 폴더를 보이는 다른 칸도 다시 읽는다
     func paneDidChangeAttributes(_ pane: PaneViewController, dir: String) {
         for p in panes where p !== pane { p.folderChanged(dir) }
+        // 숨긴 칸의 다른 탭도: 지금 탭은 이미 다시 읽었고, 숨은 탭은 들고 있던 목록을 버려 고를 때 다시 읽는다
+        pane.forgetBackgroundTabs(showing: dir)
     }
 
     func paneWillLoad(_ pane: PaneViewController) { syncWatch() }

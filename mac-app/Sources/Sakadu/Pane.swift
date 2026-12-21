@@ -1143,6 +1143,11 @@ final class PaneViewController: NSViewController {
         }
     }
 
+    /// 그 폴더를 보이는 숨은 탭(지금 탭 말고)의 목록만 버린다: 고를 때 다시 읽는다 (숨기기처럼 지금 탭은 이미 다시 읽었을 때)
+    func forgetBackgroundTabs(showing dir: String) {
+        for (i, t) in tabs.enumerated() where i != current && (t.path == dir || (t.treeActive && t.expanded.contains(dir))) { forget(t) }
+    }
+
     /// 숨은 탭의 목록을 버린다: 고를 때 다시 읽는다. 읽는 중이던 것도 버린다 (그 결과는 바뀌기 전의 모습일 수 있다)
     private func forget(_ t: PaneTab) {
         t.gen += 1
