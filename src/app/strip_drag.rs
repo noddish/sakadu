@@ -73,8 +73,7 @@ impl App {
         let from_rect = rects.iter().find(|(q, _)| *q == pane)?.1;
         let tr = *self.chips(pane, &geom(from_rect)).0.get(tab)?;
         let card = R::new(x - gx, y - gy, x - gx + tr.w(), y - gy + tr.h());
-        let picked = self.picked_tabs(pane);
-        let group = if picked.len() > 1 && picked.contains(&tab) { picked } else { vec![tab] };
+        let group = self.drag_group(pane, tab);
         let to = rects.iter().find(|(_, r)| r.contains(x, y)).map(|&(q, r)| {
             let g = geom(r);
             if g.head.contains(x, y) {
@@ -92,6 +91,22 @@ impl App {
             }
         });
         Some(TabDrag { from: pane, tab, group, card, to })
+    }
+
+    /// 칸 pane의 tab을 잡았을 때 함께 끄는 탭 번호 (작은 것부터): 함께 고른 탭을 잡았으면 고른 탭 모두, 아니면 tab 하나 (#159)
+    fn drag_group(&self, pane: usize, tab: usize) -> Vec<usize> {
+        let picked = self.picked_tabs(pane);
+        if picked.len() > 1 && picked.contains(&tab) { picked } else { vec![tab] }
+    }
+
+    /// 끄는 탭들을 사이드바에 놓으면 넣을 폴더: 함께 끄는 탭 가운데 폴더인 것 (내 PC·시작 화면·압축 파일 안은 건너뛴다)
+    fn drag_pin_dirs(&self) -> Vec<String> {
+        let Drag::TabMove { pane, tab, .. } = self.drag else { return Vec::new() };
+        let Some(p) = self.panes.get(pane) else { return Vec::new() };
+        self.drag_group(pane, tab)
+            .into_iter()
+            .filter_map(|i| p.tabs.get(i)?.loc.dir().filter(|d| crate::archive::archive_of(d).is_none()).map(String::from))
+            .collect()
     }
 
     /// 칸 p에 그릴 칩 자리: 끄는 동안 빈자리를 만들고, 자리가 바뀐 칩은 미끄러져 간다. 끄는 칩은 폭 0(그리지 않는다)
@@ -150,11 +165,10 @@ impl App {
 
     /// 끄는 탭을 놓으면 그 탭의 폴더를 넣을 사이드바 자리 (#181, 책갈피 단추 대신): 레일의 지금 공간 아이콘(드롭박스형은 접힌 단추)이나
     /// 고정 구역이면 이 공간에 고정(PinEmpty), '모든 공간' 구역이면 즐겨찾기(FavEmpty). 폴더 파일을 끌어 놓을 때(drop_dir_at)와 같은 자리다.
-    /// 폴더 탭이 아니면(내 PC·시작 화면·압축 파일 안) None
+    /// 끄는 탭(함께 끄는 탭 모두) 가운데 폴더 탭이 없으면(내 PC·시작 화면·압축 파일 안) None. 잡은 탭이 폴더가 아니어도 된다 (#159)
     pub(super) fn tab_pin_target(&self) -> Option<Side> {
-        let Drag::TabMove { pane, tab, x, y, .. } = self.drag else { return None };
-        let dir = self.panes.get(pane)?.tabs.get(tab)?.loc.dir()?;
-        if self.settings.is_some() || crate::archive::archive_of(dir).is_some() {
+        let Drag::TabMove { x, y, .. } = self.drag else { return None };
+        if self.settings.is_some() || self.drag_pin_dirs().is_empty() {
             return None;
         }
         if let Some(h) = self.bar_hit(x, y) {
@@ -172,13 +186,8 @@ impl App {
     /// 옮긴 칩은 카드 자리에서 새 자리로 미끄러져 들어가게 한다
     pub(super) fn drop_tab(&mut self) {
         if let (Some(side), Some(d)) = (self.tab_pin_target(), self.tab_drag()) {
-            // 함께 끄는 탭이면 그 폴더들을 모두 (폴더가 아닌 탭은 건너뛴다, #159)
-            // 압축 파일 안의 폴더는 고정하지 않는다 (탭 하나를 끌 때·탭 메뉴와 같다)
-            let dirs: Vec<String> = d
-                .group
-                .iter()
-                .filter_map(|&i| self.panes[d.from].tabs.get(i)?.loc.dir().filter(|d| crate::archive::archive_of(d).is_none()).map(String::from))
-                .collect();
+            // 함께 끄는 탭이면 그 폴더들을 모두 (폴더가 아닌 탭과 압축 파일 안은 건너뛴다, #159)
+            let dirs = self.drag_pin_dirs();
             if side == Side::FavEmpty {
                 self.add_favorite_paths(&dirs);
             } else if let [dir] = dirs.as_slice() {
