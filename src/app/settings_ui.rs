@@ -39,6 +39,13 @@ const WS_VIEWS: [(WsView, &str); 3] = [(WsView::Rail, "아이콘 나열"), (WsVi
 const RAIL_SIDES: [(RailSide, &str); 4] = [(RailSide::Left, "왼쪽"), (RailSide::Right, "오른쪽"), (RailSide::Top, "위"), (RailSide::Bottom, "아래")];
 /// 사이드바에서 위에 둘 묶음 (session::Look::side_common_first)
 const SIDE_ORDERS: [(bool, &str); 2] = [(false, "Pinned 먼저"), (true, "Global 먼저")];
+/// 기본 보기 줄의 설명 (#177)
+const DEF_DESC: &str = "‘모든 칸에 적용’과 새 Workspace가 쓰는 값 · 칸에서 바꾼 정렬·보기는 그 칸에 그대로 남아요";
+
+/// 기본 정렬 단추의 글: "이름 · 오름차순"
+fn def_sort_label(sort: Arrange) -> String {
+    format!("{} · {}", sort.key.label(), if sort.desc { "내림차순" } else { "오름차순" })
+}
 
 /// 선택지 표(값, 이름)에서 값이 key인 자리. 없으면 or
 fn opt_index<K: PartialEq<Q>, Q: ?Sized>(table: &[(K, &str)], key: &Q, or: usize) -> usize {
@@ -108,6 +115,14 @@ pub enum Ctl {
     WsView,
     Rail,
     SideOrder,
+    /// 기본 보기 (#177): 정렬 기준·방향, 분류 방법, 보기 형태 (누르면 메뉴)
+    DefSort,
+    DefGroup,
+    DefView,
+    /// 기본 보기를 모든 Workspace의 칸에 걸기 (먼저 묻는다)
+    DefApply,
+    /// Link 함께 보기 (#168: 보기 방식 메뉴의 체크 줄과 같은 값)
+    LinkZones,
     Service,
     Global,
     Key(Action),
@@ -289,7 +304,7 @@ impl App {
         self.invalidate();
     }
 
-    fn settings_note(&mut self, note: impl Into<String>) {
+    pub(super) fn settings_note(&mut self, note: impl Into<String>) {
         if let Some(s) = &mut self.settings {
             s.note = Some(note.into());
         }
@@ -297,6 +312,11 @@ impl App {
     }
 
     // ---------- 쪽마다 줄 ----------
+
+    /// 설명 끝에 붙일 단축키 (" · Ctrl+H"). 키를 지웠으면 빈 글
+    fn key_hint(&self, a: Action) -> String {
+        self.keys.get(a).map(|c| format!(" · {}", c.label())).unwrap_or_default()
+    }
 
     fn key_label(&self, a: Action) -> String {
         self.keys.get(a).map(Combo::label).unwrap_or_else(|| "없음".to_string())
@@ -318,8 +338,16 @@ impl App {
                             header: "기본".into(),
                             rows: vec![
                                 row("새 탭을 열 위치", "새 탭(+)을 열 때 처음 보여 줄 곳", Widget::Drop(new_tab, Ctl::NewTab)),
-                                row("숨김 항목 보기", "숨김 파일과 폴더도 목록에 보여요", Widget::Toggle(self.show_hidden, Ctl::Hidden)),
-                                row("미리 보기 창", "고른 파일을 오른쪽에서 바로 봐요", Widget::Toggle(self.preview.is_some(), Ctl::Preview)),
+                                row(
+                                    "숨김 항목 보기",
+                                    format!("숨김 파일과 폴더도 목록에 보여요 · 도구 막대의 눈 단추와 같아요{}", self.key_hint(Action::Hidden)),
+                                    Widget::Toggle(self.show_hidden, Ctl::Hidden),
+                                ),
+                                row(
+                                    "미리 보기 창",
+                                    format!("고른 파일을 오른쪽에서 바로 봐요 · 지금 Workspace에만 걸려요{}", self.key_hint(Action::Preview)),
+                                    Widget::Toggle(self.preview.is_some(), Ctl::Preview),
+                                ),
                                 row("자동 미리 보기 카드", "그림·글 파일을 고르면 다른 칸 아래쪽에 작게 띄워요", Widget::Toggle(self.auto_card, Ctl::AutoCard)),
                             ],
                         },
@@ -352,6 +380,11 @@ impl App {
                                     Widget::Toggle(self.look.reuse_tab, Ctl::ReuseTab),
                                 ),
                                 row("열린 폴더까지 펼치기", "지금 보는 폴더를 내 PC 아래 폴더 트리에서 펼쳐 보여요", Widget::Toggle(self.look.tree_follow, Ctl::TreeFollow)),
+                                row(
+                                    "사이드바 순서",
+                                    "Pinned(이 Workspace에만)와 Global(내 PC·즐겨찾기) 가운데 어느 쪽을 위에 둘지 골라요",
+                                    Widget::Seg(opt_labels(&SIDE_ORDERS), opt_index(&SIDE_ORDERS, &self.look.side_common_first, 0), Ctl::SideOrder),
+                                ),
                             ],
                         },
                         Card {
@@ -386,37 +419,58 @@ impl App {
                 let ws_view = opt_index(&WS_VIEWS, &self.ws_view(), 0);
                 let rail = opt_index(&RAIL_SIDES, &self.rail_side(), 0);
                 let wide = opt_index(&WIDE_COLS, &self.look.wide_cols, 0);
-                let side_order = opt_index(&SIDE_ORDERS, &self.look.side_common_first, 0);
                 (
                     "화면",
-                    vec![Card {
-                        header: String::new(),
-                        rows: [
-                            vec![
-                            row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(opt_labels(&THEMES), theme, Ctl::Theme)),
-                            row_status("강조 색", ACCENTS[accent].1, "", Widget::Swatches(colors, accent)),
-                            row("글꼴", "목록·메뉴·검색 창에 쓰는 글꼴", Widget::Drop(font, Ctl::Font)),
-                            row("크기", "화면 전체를 크게 또는 작게 (5%씩)", Widget::Stepper(format!("{}%", self.look.zoom), Ctl::Zoom)),
-                            row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(opt_labels(&DATE_STYLES), dates, Ctl::Dates)),
-                            row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(opt_labels(&WIDE_COLS), wide, Ctl::WideCols)),
-                            row("Workspace 표시", "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위에서 돌려 보거나 목록에서 골라요", Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView)),
+                    vec![
+                        Card {
+                            header: "모양".into(),
+                            rows: vec![
+                                row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(opt_labels(&THEMES), theme, Ctl::Theme)),
+                                row_status(
+                                    "강조 색",
+                                    ACCENTS[accent].1,
+                                    "고른 줄·키보드 초점·켜진 단추에 쓰는 색 · Workspace에 색을 정했으면 그 색이 먼저예요",
+                                    Widget::Swatches(colors, accent),
+                                ),
+                                row("글꼴", "목록·메뉴·검색 창에 쓰는 글꼴", Widget::Drop(font, Ctl::Font)),
+                                row("크기", "화면 전체를 크게 또는 작게 (5%씩)", Widget::Stepper(format!("{}%", self.look.zoom), Ctl::Zoom)),
                             ],
-                            // 레일의 자리는 아이콘 나열일 때만 고른다 (회전판형·드롭박스형에는 레일이 없다)
-                            if self.ws_view() == WsView::Rail {
-                                vec![row("Workspace 아이콘", "Workspace 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(opt_labels(&RAIL_SIDES), rail, Ctl::Rail))]
-                            } else {
-                                Vec::new()
-                            },
-                            vec![row(
-                                "사이드바 순서",
-                                "Pinned(이 Workspace에만)와 Global(내 PC·즐겨찾기) 가운데 어느 쪽을 위에 둘지 골라요",
-                                Widget::Seg(opt_labels(&SIDE_ORDERS), side_order, Ctl::SideOrder),
-                            )],
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                    }],
+                        },
+                        Card {
+                            header: "목록".into(),
+                            rows: vec![
+                                row("날짜", "목록의 수정한 날짜를 짧게(오늘 10:24·11월 3일) 또는 그대로", Widget::Seg(opt_labels(&DATE_STYLES), dates, Ctl::Dates)),
+                                row("좁은 칸", "자세히 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요", Widget::Seg(opt_labels(&WIDE_COLS), wide, Ctl::WideCols)),
+                                row("기본 정렬", DEF_DESC, Widget::Drop(def_sort_label(self.look.def_sort), Ctl::DefSort)),
+                                row("기본 분류", DEF_DESC, Widget::Drop(self.look.def_sort.group.label().to_string(), Ctl::DefGroup)),
+                                row("기본 보기 형태", DEF_DESC, Widget::Drop(self.look.def_view.label().to_string(), Ctl::DefView)),
+                                row(
+                                    "모든 칸에 적용",
+                                    "모든 Workspace의 칸에 기본 정렬·분류·보기 형태를 한 번에 걸어요 · 탭과 열 너비는 그대로예요",
+                                    Widget::Button("적용…".into(), Ctl::DefApply, 0),
+                                ),
+                            ],
+                        },
+                        Card {
+                            header: "Workspace".into(),
+                            rows: [
+                                vec![row(
+                                    "Workspace 표시",
+                                    "아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위에서 돌려 보거나 목록에서 골라요",
+                                    Widget::Seg(opt_labels(&WS_VIEWS), ws_view, Ctl::WsView),
+                                )],
+                                // 레일의 자리는 아이콘 나열일 때만 고른다 (회전판형·드롭박스형에는 레일이 없다)
+                                if self.ws_view() == WsView::Rail {
+                                    vec![row("Workspace 아이콘", "Workspace 아이콘 모음을 창의 어느 쪽에 둘지 골라요", Widget::Seg(opt_labels(&RAIL_SIDES), rail, Ctl::Rail))]
+                                } else {
+                                    Vec::new()
+                                },
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                        },
+                    ],
                 )
             }
             Page::Search => {
@@ -502,7 +556,10 @@ impl App {
                                 tip("칸 이동", format!("Tab · Shift+Tab, 칸 나누기는 {}", layout_keys(&self.keys))),
                                 tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제·숨기기를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
-                                tip("Workspace", "왼쪽 아이콘 줄 · Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · +로 새 Workspace, 우클릭으로 이름·색 바꾸기".into()),
+                                tip(
+                                    "Workspace",
+                                    "Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · Workspace 메뉴의 ‘새 Workspace 만들기’로 지금 화면을 새 Workspace로, 우클릭으로 이름·색 바꾸기 · 보이는 방식은 설정 → 화면".into(),
+                                ),
                                 tip("Link", "폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 이어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · Link 폴더 하나의 파일이 연결된 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → Link에서 관리".into()),
                                 tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
                                 tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
@@ -768,6 +825,10 @@ impl App {
     fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
+            Ctl::LinkZones => {
+                let on = !self.look.link_zones;
+                self.set_link_zones(on);
+            }
             Ctl::Preview => self.toggle_preview(),
             Ctl::AutoCard => self.toggle_auto_card(),
             Ctl::SideNewTab => {
@@ -911,7 +972,7 @@ impl App {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
-            Ctl::NewTab | Ctl::Font | Ctl::DefaultFm | Ctl::Service | Ctl::FolderRemove | Ctl::GitHub | Ctl::Releases | Ctl::DataFolder => {
+            Ctl::NewTab | Ctl::Font | Ctl::DefSort | Ctl::DefGroup | Ctl::DefView | Ctl::DefApply | Ctl::DefaultFm | Ctl::Service | Ctl::FolderRemove | Ctl::GitHub | Ctl::Releases | Ctl::DataFolder => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
@@ -1411,6 +1472,10 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
     match ctl {
         Ctl::NewTab => new_tab_menu(hwnd, pt),
         Ctl::Font => font_menu(hwnd, pt),
+        Ctl::DefSort => def_sort_menu(hwnd, pt),
+        Ctl::DefGroup => def_group_menu(hwnd, pt),
+        Ctl::DefView => def_view_menu(hwnd, pt),
+        Ctl::DefApply => apply_default_view(hwnd),
         Ctl::DefaultFm => toggle_default_fm(hwnd),
         Ctl::Service => {
             // 서비스 설치·제거는 관리자 권한이 필요하므로 UAC를 거쳐 따로 실행한다
@@ -1453,6 +1518,91 @@ fn open_url(hwnd: HWND, target: &str) {
     unsafe {
         windows::Win32::UI::Shell::ShellExecuteW(Some(hwnd), w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
+}
+
+/// 기본 보기 메뉴 (#177): 정렬 기준들, 구분선, 오름차순·내림차순 (칸의 빈 곳 메뉴 '정렬 기준'과 같은 짜임).
+/// 기준을 고르면 그 기준의 처음 방향으로 (지금 기준을 다시 고르면 그대로), 방향을 고르면 방향만
+fn def_sort_menu(hwnd: HWND, pt: POINT) {
+    let Some(sort) = with_app(|a| a.look.def_sort) else { return };
+    let mut items: Vec<(String, bool)> = OrderKey::ALL.iter().map(|k| (k.label().to_string(), *k == sort.key)).collect();
+    items.push((String::new(), false));
+    items.push(("오름차순".to_string(), !sort.desc));
+    items.push(("내림차순".to_string(), sort.desc));
+    let Some(picked) = def_sort_pick(sort, pick_menu(hwnd, pt, &items)) else { return };
+    set_def_view(picked, None);
+}
+
+/// 기본 정렬 메뉴에서 고른 줄 번호(1부터, 0은 고르지 않음)대로 바꾼 정렬. 줄: 기준들, 구분선, 오름차순, 내림차순
+fn def_sort_pick(sort: Arrange, n: usize) -> Option<Arrange> {
+    let keys = OrderKey::ALL.len();
+    match n {
+        0 => None,
+        n if n <= keys => {
+            let key = OrderKey::ALL[n - 1];
+            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc(), ..sort } })
+        }
+        n if n == keys + 2 => Some(Arrange { desc: false, ..sort }),
+        n if n == keys + 3 => Some(Arrange { desc: true, ..sort }),
+        _ => None,
+    }
+}
+
+/// 기본 분류 메뉴의 줄: 없음, 구분선, 나머지 기준들
+fn def_group_lines() -> Vec<Option<GroupKey>> {
+    let mut lines = vec![Some(GroupKey::None), None];
+    lines.extend(GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).map(Some));
+    lines
+}
+
+/// 기본 분류 메뉴에서 고른 줄 번호(1부터)의 분류. 구분선과 0은 None
+fn def_group_pick(n: usize) -> Option<GroupKey> {
+    def_group_lines().get(n.checked_sub(1)?).copied().flatten()
+}
+
+/// 기본 분류 메뉴: 없음, 구분선, 기준들
+fn def_group_menu(hwnd: HWND, pt: POINT) {
+    let Some(sort) = with_app(|a| a.look.def_sort) else { return };
+    let items: Vec<(String, bool)> = def_group_lines().into_iter().map(|k| k.map_or((String::new(), false), |k| (k.label().to_string(), k == sort.group))).collect();
+    let Some(group) = def_group_pick(pick_menu(hwnd, pt, &items)) else { return };
+    set_def_view(Arrange { group, ..sort }, None);
+}
+
+/// 기본 보기 형태 메뉴: 보기 방식 메뉴와 같은 일곱 가지 (트리 보기 포함)
+fn def_view_menu(hwnd: HWND, pt: POINT) {
+    let Some(view) = with_app(|a| a.look.def_view) else { return };
+    let items: Vec<(String, bool)> = ViewMode::ALL.iter().map(|v| (v.label().to_string(), *v == view)).collect();
+    let Some(v) = pick_menu(hwnd, pt, &items).checked_sub(1).and_then(|i| ViewMode::ALL.get(i)) else { return };
+    set_def_view(with_app(|a| a.look.def_sort).unwrap_or_default(), Some(*v));
+}
+
+/// '모든 칸에 적용': 먼저 묻고, 모든 Workspace의 칸에 기본 보기를 건다
+fn apply_default_view(hwnd: HWND) {
+    let Some((sort, view)) = with_app(|a| (a.look.def_sort, a.look.def_view)) else { return };
+    let text = format!(
+        "모든 Workspace의 칸을 기본 보기로 바꿀까요?\n\n정렬: {} · 분류: {} · 보기: {}\n\n칸마다 바꿔 둔 정렬·분류·보기 형태는 되돌릴 수 없어요.\n탭과 열 너비는 그대로예요.",
+        def_sort_label(sort),
+        sort.group.label(),
+        view.label()
+    );
+    if !ask_yes(hwnd, &text) {
+        return;
+    }
+    with_app(|a| {
+        let changed = a.apply_default_view_everywhere();
+        a.settings_note(if changed { "모든 Workspace의 칸에 기본 보기를 걸었어요" } else { "이미 모든 칸이 기본 보기예요" });
+    });
+}
+
+/// 기본 보기를 바꾸고 저장한다 (칸들은 그대로: 칸에 거는 것은 '모든 칸에 적용')
+fn set_def_view(sort: Arrange, view: Option<ViewMode>) {
+    with_app(|a| {
+        a.look.def_sort = sort;
+        if let Some(v) = view {
+            a.look.def_view = v;
+        }
+        a.save_session();
+        a.invalidate();
+    });
 }
 
 /// 항목들을 체크 표시와 함께 사카두 메뉴로 띄우고 고른 번호(1부터, 없으면 0). 빈 글은 구분선
@@ -1553,6 +1703,17 @@ impl App {
     /// 설정의 '공유 공간' 쪽: 공간마다 카드 하나 (공유 폴더, 이름, 구성 폴더들, 더하기, 끝내기), 맨 아래 기록 되돌리기
     fn space_cards(&self, s: &Settings) -> Vec<Card> {
         let mut cards: Vec<Card> = Vec::new();
+        // Link 함께 보기 (#168): 보기 방식 메뉴의 체크 줄과 같은 값. 그 줄처럼 Link가 하나라도 있을 때만
+        if !self.spaces.is_empty() {
+            cards.push(Card {
+                header: String::new(),
+                rows: vec![row(
+                    "Link 함께 보기",
+                    "연결된 폴더를 열면 목록 아래에 Link 파일을 함께 보여요 · 끄면 모든 칸에서 숨겨요 (연결은 그대로) · 보기 방식 메뉴에서도 바꿔요",
+                    Widget::Toggle(self.look.link_zones, Ctl::LinkZones),
+                )],
+            });
+        }
         // 묶을 폴더로 표시해 둔 것 (앱이 켜 있는 동안만): 멀리 있는 폴더끼리 묶는 입구
         if !self.space_marks.is_empty() {
             let marks = self.space_marks.list();
@@ -1590,7 +1751,8 @@ impl App {
             }];
             rows.push(row("이름", "구역 머리글에 보이는 이름 · 폴더 이름은 그대로예요", Widget::Button("이름 바꾸기".into(), Ctl::SpaceRename(id), 0)));
             for (m, member) in sp.members.iter().enumerate() {
-                rows.push(row_status(util::file_name(member), "연결된 폴더", format!("{member} · 이 폴더의 목록 아래에 Link 파일이 보여요"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
+                let shown = if self.look.link_zones { "이 폴더의 목록 아래에 Link 파일이 보여요" } else { "Link 함께 보기를 꺼 두어 목록 아래에 보이지 않아요" };
+                rows.push(row_status(util::file_name(member), "연결된 폴더", format!("{member} · {shown}"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
             }
             rows.push(row("폴더 더하기", "다른 폴더도 이 Link에 연결해요", Widget::Button("더하기…".into(), Ctl::SpaceAdd(id), 0)));
             rows.push(row("Link 끊기", "연결만 끊어요 · Link 폴더와 그 안의 파일은 그대로 남아요", Widget::Button("끊기…".into(), Ctl::SpaceEnd(id), 0)));
@@ -1727,4 +1889,38 @@ fn undo_spaces(hwnd: HWND) {
         let before = std::mem::replace(&mut a.spaces, prev);
         a.spaces_changed(before, "전 기록으로 되돌렸어요");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 기본 정렬 메뉴 (#177): 줄 번호가 기준·구분선·방향에 맞고, 다른 기준은 그 기준의 처음 방향으로
+    #[test]
+    fn default_sort_menu_lines_map_to_arrange() {
+        let now = Arrange { key: OrderKey::Name, desc: false, group: GroupKey::Type };
+        let keys = OrderKey::ALL.len();
+        assert_eq!(def_sort_pick(now, 0), None);
+        for (i, k) in OrderKey::ALL.iter().enumerate() {
+            let got = def_sort_pick(now, i + 1).unwrap();
+            assert_eq!((got.key, got.group), (*k, GroupKey::Type));
+            assert_eq!(got.desc, if *k == now.key { now.desc } else { k.starts_desc() });
+        }
+        assert_eq!(def_sort_pick(now, keys + 1), None, "the separator picks nothing");
+        assert_eq!(def_sort_pick(now, keys + 2), Some(Arrange { desc: false, ..now }));
+        assert_eq!(def_sort_pick(now, keys + 3), Some(Arrange { desc: true, ..now }));
+        assert_eq!(def_sort_pick(now, keys + 4), None);
+    }
+
+    /// 기본 분류 메뉴: 없음, 구분선, 나머지 기준들이 하나씩
+    #[test]
+    fn default_group_menu_lines_map_to_group() {
+        assert_eq!(def_group_pick(0), None);
+        assert_eq!(def_group_pick(1), Some(GroupKey::None));
+        assert_eq!(def_group_pick(2), None, "the separator picks nothing");
+        let picked: Vec<GroupKey> = (3..3 + GroupKey::ALL.len() - 1).filter_map(def_group_pick).collect();
+        let others: Vec<GroupKey> = GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).collect();
+        assert_eq!(picked, others);
+        assert_eq!(def_group_pick(2 + GroupKey::ALL.len()), None);
+    }
 }

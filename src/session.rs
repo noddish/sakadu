@@ -96,6 +96,10 @@ pub struct Look {
     pub start_recent: bool,
     /// Link 함께 보기: 연결된 폴더를 열면 목록 아래에 Link 구역을 붙인다 (#168). 끄면 모든 칸에서 구역을 숨긴다 (Link 기록은 그대로). 기본은 켬
     pub link_zones: bool,
+    /// 기본 보기 (#177): 설정의 '모든 칸에 적용'과 새 Workspace, 저장된 값이 없는 칸이 쓰는 정렬·분류와 보기 형태.
+    /// 칸에서 바꾼 정렬·보기는 지금처럼 칸마다 따로 남는다. 앱 전체에 하나다. 기본은 이름 오름차순·분류 없음, 자세히
+    pub def_sort: crate::pane::Arrange,
+    pub def_view: crate::pane::ViewMode,
 }
 
 impl Default for Look {
@@ -116,6 +120,8 @@ impl Default for Look {
             tree_follow: true,
             start_recent: true,
             link_zones: true,
+            def_sort: crate::pane::Arrange::default(),
+            def_view: crate::pane::ViewMode::default(),
         }
     }
 }
@@ -228,6 +234,9 @@ pub(crate) fn write_body(out: &mut String, s: &Session) {
     writeln!(out, "treefollow={}", s.look.tree_follow as u8).unwrap();
     writeln!(out, "startrecent={}", s.look.start_recent as u8).unwrap();
     writeln!(out, "linkzones={}", s.look.link_zones as u8).unwrap();
+    // 기본 보기 (#177): 칸의 pane= 줄과 같은 꼴의 숫자 (정렬 값, 내림차순 여부 / 보기 번호)
+    writeln!(out, "defsort={},{}", s.look.def_sort.code(), s.look.def_sort.desc as u8).unwrap();
+    writeln!(out, "defview={}", s.look.def_view.code()).unwrap();
     for r in &s.recent {
         writeln!(out, "recent={r}").unwrap();
     }
@@ -326,6 +335,17 @@ pub(crate) fn parse_body<'a>(lines: impl IntoIterator<Item = &'a str>) -> Sessio
             "treefollow" => s.look.tree_follow = value != "0",
             "startrecent" => s.look.start_recent = value != "0",
             "linkzones" => s.look.link_zones = value != "0",
+            // 기본 보기 (#177): 숫자가 아니면 줄이 없던 것처럼 기본값 그대로. 모르는 번호는 Arrange·ViewMode가 기본으로 읽는다
+            "defsort" => {
+                if let Some((code, desc)) = value.trim().split_once(',').and_then(|(c, d)| Some((c.trim().parse::<u8>().ok()?, d.trim().parse::<u8>().ok()?))) {
+                    s.look.def_sort = crate::pane::Arrange::from_code(code, desc != 0);
+                }
+            }
+            "defview" => {
+                if let Ok(code) = value.trim().parse::<u8>() {
+                    s.look.def_view = crate::pane::ViewMode::from_code(code);
+                }
+            }
             // 모르는 값은 고정한 곳이 위
             "sidefirst" => s.look.side_common_first = value.trim() == "common",
             "places" => s.look.places = names(value),
@@ -413,6 +433,8 @@ mod tests {
                 tree_follow: false,
                 start_recent: false,
                 link_zones: false,
+                def_sort: crate::pane::Arrange { key: crate::pane::OrderKey::Created, desc: true, group: crate::group::GroupKey::Type },
+                def_view: crate::pane::ViewMode::Small,
             },
             panes: vec![
                 PaneState {
@@ -497,6 +519,25 @@ mod tests {
         assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.link_zones);
         assert!(!parse("sakadu-session 1\nlinkzones=0").unwrap().look.link_zones);
         assert!(Look::first_run().link_zones, "a new install shows Link zones");
+    }
+
+    /// 기본 보기 (#177): 줄이 없는 예전 파일은 이름 오름차순·자세히, 적은 값은 왕복해도 같고, 망가진 값은 기본값
+    #[test]
+    fn default_view_round_trips_and_defaults_for_old_files() {
+        use crate::group::GroupKey;
+        use crate::pane::{Arrange, OrderKey, ViewMode};
+        let old = parse("sakadu-session 1\nlayout=2").unwrap();
+        assert_eq!((old.look.def_sort, old.look.def_view), (Arrange::default(), ViewMode::Details));
+        assert_eq!((old.look.def_sort.key, old.look.def_sort.desc, old.look.def_sort.group), (OrderKey::Name, false, GroupKey::None));
+        assert_eq!((Look::first_run().def_sort, Look::first_run().def_view), (Arrange::default(), ViewMode::Details));
+        let mut s = old.clone();
+        s.look.def_sort = Arrange { key: OrderKey::Size, desc: true, group: GroupKey::Modified };
+        s.look.def_view = ViewMode::Tree;
+        let text = serialize(&s);
+        assert!(text.contains(&format!("defsort={},1\n", s.look.def_sort.code())) && text.contains("defview=6\n"), "{text}");
+        assert_eq!(parse(&text).unwrap().look, s.look);
+        let bad = parse("sakadu-session 1\ndefsort=x,1\ndefview=abc").unwrap();
+        assert_eq!((bad.look.def_sort, bad.look.def_view), (Arrange::default(), ViewMode::Details));
     }
 
     /// 늘 보일 곳: 예전 파일은 하나도 없이, 빈 줄과 빈 칸은 건너뛴다 (#96)

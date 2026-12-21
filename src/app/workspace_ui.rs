@@ -174,6 +174,8 @@ impl App {
     pub(super) fn new_workspace(&mut self) {
         // 지금 작업 공간은 지금 화면으로 저장해 둔다 (새 작업 공간도 같은 화면에서 시작한다)
         self.save_workspaces();
+        // 탭·칸 나누기는 그대로 가져가고, 정렬·분류·보기 형태는 설정의 기본 보기로 시작한다 (#177)
+        self.set_panes_to_default_view();
         let title = self.panes[self.active].tab().loc.title();
         let base = match self.panes[self.active].tab().loc {
             Location::Dir(_) => title,
@@ -188,6 +190,37 @@ impl App {
         self.save_workspaces();
         self.apply_space_color();
         self.begin_workspace_rename();
+    }
+
+    /// 지금 화면의 칸 넷(숨은 칸 포함)에 설정의 기본 보기를 건다 (#177). 바뀐 칸이 있으면 true
+    pub(super) fn set_panes_to_default_view(&mut self) -> bool {
+        let (sort, view) = (self.look.def_sort, self.look.def_view);
+        let mut changed = false;
+        for p in 0..self.panes.len() {
+            if self.panes[p].sort != sort {
+                self.set_sort(p, sort);
+                changed = true;
+            }
+            if self.panes[p].view != view {
+                self.set_view(p, view);
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate();
+        }
+        changed
+    }
+
+    /// 설정의 '모든 칸에 적용' (#177): 지금 화면의 칸, 모든 Workspace에 저장된 칸에 기본 보기를 걸고 저장한다.
+    /// 다른 공간을 떠날 때 메모리에 둔 칸은 버린다: 돌아가면 바뀐 저장값으로 다시 읽는다. 바뀐 칸이 있으면 true
+    pub(super) fn apply_default_view_everywhere(&mut self) -> bool {
+        let live = self.set_panes_to_default_view();
+        let saved = self.workspaces.apply_view(self.look.def_sort, self.look.def_view) > 0;
+        self.ws_panes.clear();
+        self.save_workspaces();
+        self.save_session();
+        live || saved
     }
 
     pub(super) fn begin_workspace_rename(&mut self) {
@@ -395,7 +428,8 @@ impl App {
         let kept = kept.filter(|k| k.len() == self.panes.len() && k.iter().all(|p| !p.tabs.is_empty()));
         let restored = kept.is_some();
         let left = std::mem::take(&mut self.panes);
-        self.panes = kept.unwrap_or_else(|| restore_panes(&s.panes, &left, || self.next_tab_id()));
+        let look = self.look.clone();
+        self.panes = kept.unwrap_or_else(|| restore_panes(&s.panes, &left, &look, || self.next_tab_id()));
         // 다른 공간의 화면: 고른 탭은 풀린다 (#159)
         self.tab_pick = tabs::TabPick::default();
         self.layout = Layout::ALL[(s.layout as usize).min(4)];
