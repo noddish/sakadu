@@ -720,7 +720,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityLabel("찾은 결과")
 
-        head.font = TypeStyle.label.font
+        FontFollow.add(head) { TypeStyle.label.font }
         head.textColor = Pal.dim
         head.lineBreakMode = .byTruncatingTail
         head.setContentHuggingPriority(.required, for: .horizontal)
@@ -762,7 +762,7 @@ final class SearchPanel: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scopeLabel.target = self
         scopeLabel.action = #selector(scopeClicked)
         scopeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        timeLabel.font = .monospacedDigitSystemFont(ofSize: TypeStyle.small.size, weight: .regular)
+        FontFollow.add(timeLabel) { TypeStyle.small.font }  // Small: 고정폭 숫자
         timeLabel.textColor = Pal.dim
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         spinner.style = .spinning

@@ -597,6 +597,16 @@ final class WorkspaceStore {
         return String(cString: s)
     }
 
+    /// 설정의 글꼴 (세션의 font, Windows와 같은 자리): 글꼴 무리 이름, 빈 글자면 기본(맥 시스템 글꼴)
+    var font: String {
+        guard let s = sakadu_workspaces_font(raw) else { return "" }
+        defer { sakadu_string_free(s) }
+        return String(cString: s)
+    }
+
+    /// 바뀌었으면 true (빈 글자는 기본 글꼴)
+    func setFont(_ name: String) -> Bool { sakadu_workspaces_set_font(raw, name) }
+
     /// 사이드바의 늘 보일 곳 (세션의 places, Windows와 같은 값): 이름(desktop·downloads·documents·pictures·music·videos)이나 디스크 경로
     var places: [String] {
         guard let s = sakadu_workspaces_places(raw) else { return [] }
