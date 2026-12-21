@@ -5,7 +5,7 @@
 //! 지우기는 휴지통으로 보내기뿐이고, 만든 폴더나 복사본을 되돌릴 때도, 하다 만 복사를 치울 때도 휴지통으로 보낸다.
 //! 다른 디스크로 옮기기도 그렇다: 복사하고, 복사본을 원본과 견줘 본 뒤, 원본을 휴지통으로 보낸다
 
-use crate::fileops::{self, Crossed, Trashed, Undo};
+use crate::fileops::{self, Crossed, HiddenItem, Trashed, Undo};
 use crate::util;
 
 pub mod desk;
@@ -75,8 +75,9 @@ pub enum Done {
     Crossed { name: String, file_id: u64, renamed: bool, trashed: Result<Trashed, String>, print: Option<u64> },
     /// 꺼냈다: 꺼낸 것들의 전체 경로 (맡긴 항목 차례대로)
     Extracted { paths: Vec<String> },
-    /// 숨김을 바꿨다. changed가 false면 이미 바라는 대로여서 그대로 뒀다
-    Hidden { changed: bool },
+    /// 숨김을 바꿨다. changed가 false면 이미 바라는 대로여서 그대로 뒀다.
+    /// target은 숨김 표시를 바꾼 것(링크면 가리키는 것)의 (디스크, 파일 번호): 되돌리기에 적는다 (HiddenItem::target)
+    Hidden { changed: bool, target: (u64, u64) },
 }
 
 /// 하지 못한 까닭. 어느 경우든 파일은 바뀌지 않았다
@@ -120,6 +121,11 @@ fn same_item(path: &str, file_id: u64) -> Result<(), Fail> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Fail::Changed),
         Err(e) => Err(other(e)),
     }
+}
+
+/// 되돌릴 때 숨김 표시를 바꿀 쪽(링크면 가리키는 것)의 (디스크, 파일 번호). 가리키는 것이 없어졌으면 바뀐 것으로 친다
+fn target_of(path: &str) -> Result<(u64, u64), Fail> {
+    fileops::target_id(path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Fail::Changed } else { other(e) })
 }
 
 /// 덮어쓰지 않는 이름 바꾸기
@@ -177,7 +183,9 @@ pub fn run(job: &Job) -> Result<Done, Fail> {
         Job::Hide { path, file_id, hide } => {
             guard(path);
             same_item(path, *file_id)?;
-            hide_item(path, *hide).map(|changed| Done::Hidden { changed })
+            // 가리키는 것이 없는 링크는 전처럼 그 까닭을 알린다 (바꿀 것이 없다)
+            let target = fileops::target_id(path).map_err(other)?;
+            hide_item(path, *hide).map(|changed| Done::Hidden { changed, target })
         }
     }
 }
@@ -250,13 +258,17 @@ fn run_undo(undo: &Undo) -> Result<Vec<(String, String)>, Fail> {
             Ok(left)
         }
         // 숨기기를 되돌린다: 그 번호의 항목이 아직 바꾼 그대로일 때만 하나씩 되돌린다
-        // (그사이 없어졌거나, 다른 항목으로 바뀌었거나, 숨김이 다시 바뀐 것은 건드리지 않고 알린다)
+        // (그사이 없어졌거나, 다른 항목으로 바뀌었거나, 숨김이 다시 바뀐 것은 건드리지 않고 알린다).
+        // 링크는 링크 자신과 가리키는 것을 둘 다 본다: 숨김 표시는 가리키는 것에 있다
         Undo::Hidden { dir, items, hide } => {
             let mut left = Vec::new();
-            for (name, file_id) in items {
+            for HiddenItem { name, file_id, target } in items {
                 let path = util::join(dir, name);
                 guard(&path);
-                let back = same_item(&path, *file_id).and_then(|()| match fileops::finder_hidden(&path) {
+                let same = same_item(&path, *file_id)
+                    .and_then(|()| target_of(&path))
+                    .and_then(|now| if now == *target { Ok(()) } else { Err(Fail::Changed) });
+                let back = same.and_then(|()| match fileops::finder_hidden(&path) {
                     Ok(now) if now == *hide => hide_item(&path, !*hide).map(|_| ()),
                     Ok(_) => Err(Fail::Other("그사이 숨김이 바뀌었어요".to_string())),
                     Err(e) => Err(other(e)),

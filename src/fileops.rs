@@ -144,6 +144,18 @@ pub struct Crossed {
     pub print: Option<u64>,
 }
 
+/// 숨김 표시를 바꾼 항목 하나 (Undo::Hidden)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenItem {
+    /// dir 안의 이름
+    pub name: String,
+    /// 목록에서 본 파일 번호 (링크면 링크 자신의 번호. inode)
+    pub file_id: u64,
+    /// 숨김 표시를 실제로 바꾼 것의 (디스크, 파일 번호): 링크면 가리키는 것이다 (target_id). 되돌리기 전에 견준다:
+    /// 링크는 그대로인데 가리키는 것이 다른 파일로 바뀌었으면 그 파일은 건드리지 않는다
+    pub target: (u64, u64),
+}
+
 /// 되돌릴 수 있는 파일 작업 하나 (맥 앱의 것. Windows 앱은 undo.rs를 쓴다).
 /// 되돌릴 때는 그 항목이 그때의 그 항목인지(파일 번호) 다시 보고, 덮어쓰지 않으며, 만든 것을 없앨 때도 휴지통으로 보낸다
 #[derive(Debug, Clone, PartialEq)]
@@ -163,9 +175,9 @@ pub enum Undo {
     Across { to: String, items: Vec<Crossed> },
     /// 한 번에 한 일이 여러 기록으로 갈린 것 (끌어다 놓은 것 가운데 일부는 옮기고 일부는 복사했다): 되돌릴 때 함께 되돌린다
     Group(Vec<Undo>),
-    /// dir 안의 항목들(이름, 파일 번호)을 숨겼다(hide) 또는 숨김을 풀었다 (#191). 실제로 바꾼 것만 적는다.
-    /// 되돌리면 그 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다
-    Hidden { dir: String, items: Vec<(String, u64)>, hide: bool },
+    /// dir 안의 항목들을 숨겼다(hide) 또는 숨김을 풀었다 (#191). 실제로 바꾼 것만 적는다.
+    /// 되돌리면 그 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다 (링크면 가리키는 것도 그때 그것일 때만)
+    Hidden { dir: String, items: Vec<HiddenItem>, hide: bool },
 }
 
 impl Undo {
@@ -277,6 +289,15 @@ pub fn is_mount_point(path: &str) -> bool {
 pub fn inode(path: &str) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
     Ok(std::fs::symlink_metadata(path)?.ino())
+}
+
+/// 그 경로가 가리키는 것의 (디스크, 파일 번호): 링크면 링크를 따라간 것이다 (finder_hidden·set_finder_hidden이 바꾸는 쪽).
+/// 링크가 아니면 번호가 inode와 같다
+#[cfg(unix)]
+pub fn target_id(path: &str) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path)?;
+    Ok((m.dev(), m.ino()))
 }
 
 /// 맥 Finder의 '숨김' 표시(UF_HIDDEN)가 켜져 있는가. 링크는 목록(listing::list_dir)처럼 가리키는 것을 본다

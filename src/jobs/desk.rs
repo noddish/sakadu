@@ -4,7 +4,7 @@
 //! 목록은 폴더 감시가 다시 읽는다
 
 use super::{Done, Fail, Job, run};
-use crate::fileops::{self, Crossed, UNDO_MAX, Undo};
+use crate::fileops::{self, Crossed, HiddenItem, UNDO_MAX, Undo};
 use crate::util;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -343,7 +343,7 @@ impl Desk {
                 break;
             }
             match run(&Job::Hide { path: util::join(dir, &name), file_id, hide }) {
-                Ok(Done::Hidden { changed: true }) => changed.push((name, file_id)),
+                Ok(Done::Hidden { changed: true, target }) => changed.push(HiddenItem { name, file_id, target }),
                 Ok(_) => {}
                 Err(fail) => failed.push((name, fail.item_reason())),
             }
@@ -370,7 +370,7 @@ impl Desk {
         }
         if !changed.is_empty() {
             // 다시 할 때는 바꾼 것만 다시 바꾼다
-            let again = Again::Hide { dir: dir.to_string(), names: changed.iter().map(|(n, _)| n.clone()).collect(), hide };
+            let again = Again::Hide { dir: dir.to_string(), names: changed.iter().map(|c| c.name.clone()).collect(), hide };
             let undo = Undo::Hidden { dir: dir.to_string(), items: changed, hide };
             let name = undo.action();
             self.remember(undo, name, again);
@@ -997,6 +997,32 @@ mod tests {
         assert_eq!((out.note.as_deref(), out.failed), (Some("2개는 되돌리지 못했어요: a · 그 사이 없어졌거나 다른 것으로 바뀌었어요"), true));
         assert!(!hidden(&c), "바뀌지 않은 것은 되돌린다");
         assert!(!hidden(&b) && !d.can_redo(), "일부만 되돌렸으면 다시 실행하지 않는다");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 링크를 숨기면 가리키는 것의 표시가 바뀐다. 되돌리기 전에 가리키는 것이 다른 파일로 바뀌었으면 (링크는 그대로여도)
+    /// 그 파일의 숨김은 풀지 않는다
+    #[test]
+    fn hide_undo_skips_replaced_link_target() {
+        let dir = temp("hide-link");
+        let (target, link, kept, kept_link) =
+            (util::join(&dir, "원본"), util::join(&dir, "링크"), util::join(&dir, "그대로"), util::join(&dir, "그대로 링크"));
+        std::fs::write(&target, b"x").unwrap();
+        std::fs::write(&kept, b"x").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        std::os::unix::fs::symlink(&kept, &kept_link).unwrap();
+        let mut d = Desk::new();
+        assert_eq!(d.hide(&dir, items(&dir, &["링크", "그대로 링크"]), true, true).note.as_deref(), Some("2개를 숨겼어요"));
+        assert!(hidden(&target) && hidden(&kept), "링크는 가리키는 것을 숨긴다");
+        // 원본 자리에 숨긴 다른 파일이 들어온다: 링크 자신은 그대로다
+        let other = util::join(&dir, "다른");
+        std::fs::write(&other, b"y").unwrap();
+        fileops::set_finder_hidden(&other, true).unwrap();
+        std::fs::rename(&other, &target).unwrap();
+        let out = d.undo();
+        assert_eq!((out.note.as_deref(), out.failed), (Some("1개는 되돌리지 못했어요: 링크 · 그 사이 없어졌거나 다른 것으로 바뀌었어요"), true));
+        assert!(hidden(&target), "바뀐 원본의 숨김은 그대로");
+        assert!(!hidden(&kept), "그대로인 링크는 되돌린다");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

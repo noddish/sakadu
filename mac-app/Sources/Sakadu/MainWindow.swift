@@ -1731,7 +1731,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             panes.active.go(path)
             panes.active.focus()
         } else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            Launch.open(URL(fileURLWithPath: path))
         }
     }
 
@@ -1833,7 +1833,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         var dir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &dir) else { NSSound.beep(); return }
         guard dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            Launch.open(URL(fileURLWithPath: path))
             return
         }
         if store.side(.reuseTab), panes.showTab(at: path) {
@@ -1852,7 +1852,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         if dir.boolValue && !Kinds.isPackageExt((path as NSString).pathExtension.lowercased()) {
             panes.active.newTab(path: path)
         } else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            Launch.open(URL(fileURLWithPath: path))
         }
     }
 
@@ -2003,7 +2003,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     }
 
     /// 맥에 주소를 맡겨 연다 (시험은 가짜로 바꾼다)
-    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var openURL: (URL) -> Void = { Launch.open($0) }
 
     /// 그 경로를 칸에서 연다: 폴더는 들어가고, 파일(앱 같은 패키지 포함)은 그 폴더에서 고른다. 없으면 알린다
     private func openPlace(_ path: String, _ place: CommandOpen) {

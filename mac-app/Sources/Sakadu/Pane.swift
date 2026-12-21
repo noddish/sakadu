@@ -1357,7 +1357,7 @@ final class PaneViewController: NSViewController {
     private weak var addressTab: PaneTab?
     private var addressPath = ""
     /// 공유 주소(smb:// 따위)는 맥에 맡겨 연다 (시험은 가짜로 바꾼다)
-    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    var openURL: (URL) -> Void = { Launch.open($0) }
 
     /// ⌘L, 경로 막대의 빈 곳: 경로 조각 자리에 입력 칸을 열고 지금 경로를 모두 고른 채로 키보드를 준다
     func beginAddress() {
@@ -1716,7 +1716,7 @@ final class PaneViewController: NSViewController {
         a.addButton(withTitle: "취소")
         return a.runModal() == .alertFirstButtonReturn
     }
-    static var openFiles: ([URL]) -> Void = { urls in urls.forEach { NSWorkspace.shared.open($0) } }
+    static var openFiles: ([URL]) -> Void = { urls in urls.forEach { Launch.open($0) } }
 
     /// 고른 것을 연다: 폴더와 압축 파일은 들어가고(여럿이면 새 탭), 파일은 기본 앱으로.
     /// 압축 파일 안의 파일은 임시 폴더에 꺼낸 뒤에 연다
