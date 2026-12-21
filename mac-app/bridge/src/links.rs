@@ -188,9 +188,14 @@ fn add(spaces: &mut Spaces, marks: &mut Marks, id: &str, targets: &[String], sav
     let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
     let name = spaces.list()[k].name.clone();
     let dirs = directories(targets)?;
+    let before = spaces.clone();
     let added = link_menu::add_all(spaces, k, &dirs).map_err(|p| p.text())?;
     if added > 0 {
-        save(spaces).map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e)))?;
+        if let Err(e) = save(spaces) {
+            // 저장하지 못하면 기록도 그대로 (Windows add_to_space와 같다)
+            *spaces = before;
+            return Err(format!("Link를 저장하지 못했어요: {}", errtext::io(&e)));
+        }
         for d in &dirs {
             marks.unmark(d);
         }
@@ -629,7 +634,7 @@ mod tests {
             assert_eq!(spaces, before, "하나라도 안 되면 그대로");
             assert!(add(&mut spaces, &mut marks, "stale", std::slice::from_ref(&c), |_| panic!()).is_err());
             assert!(add(&mut spaces, &mut marks, &id, std::slice::from_ref(&c), |_| Err(std::io::Error::other("fail"))).is_err());
-            assert_eq!(marks.len(), 1, "저장하지 못하면 표시가 남는다");
+            assert_eq!((marks.len(), &spaces), (1, &before), "저장하지 못하면 표시도 기록도 그대로");
             let mut saved = None;
             assert_eq!(add(&mut spaces, &mut marks, &id, std::slice::from_ref(&c), |s| {
                 saved = Some(s.clone());
