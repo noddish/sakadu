@@ -550,6 +550,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     // 여러 개를 골랐으면 그중 포커스가 어느 것인지도 보인다
     let many_selected = tab.selection_stats().0 > 1;
     let frozen = grid.frozen_items();
+    let pins = tab.pinned();
     for vi in grid.visible(dl, tab.scroll, tab.view.len()).chain(frozen.clone()) {
         if vi == frozen.start
             && let Some(b) = band
@@ -646,10 +647,11 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
         if e.top {
             draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
-            // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다). 따라오는 묶음 아래로 줄이 지나가는 동안에는 pin_line이 긋는다
-            if !grid.grouped() && grid.pin_line(tab.scroll).is_none() && tab.entry_at(vi + 1).is_some_and(|next| !next.top) {
-                gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
-            }
+        }
+        // 고정 묶음의 끝: 마지막 고정 줄 아래에 가는 선 (자리를 차지하지 않는다). 따라오는 묶음 아래로 줄이 지나가는 동안에는 pin_line이 긋는다.
+        // 묶음은 맨 위 단계의 고정과 그 펼친 하위 항목까지다: 펼친 하위 폴더 안의 고정(#180) 아래에는 긋지 않는다
+        if vi + 1 == pins && vi + 1 < tab.view.len() && !grid.grouped() && grid.pin_line(tab.scroll).is_none() {
+            gfx.fill(R::new(row.l, y + ROW_H - 0.5, row.r, y + ROW_H + 0.5), t.border);
         }
         if let Some((l, rr)) = cols.modified {
             let avail = rr - l - SP_S * 2.0;
