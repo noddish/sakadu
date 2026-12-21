@@ -291,6 +291,8 @@ pub struct SakaduTheme {
     pub chip_text: SakaduRgba,
     pub focus: SakaduRgba,
     pub control: SakaduRgba,
+    /// 함께 고른 탭의 바탕 (#159, `ui::paint::picked_fill`)
+    pub picked: SakaduRgba,
 }
 
 fn theme_of(t: &palette::Theme) -> SakaduTheme {
@@ -315,6 +317,7 @@ fn theme_of(t: &palette::Theme) -> SakaduTheme {
         chip_text: t.chip_text.into(),
         focus: t.focus.into(),
         control: t.control.into(),
+        picked: sakadu::ui::paint::picked_fill(t).into(),
     }
 }
 
@@ -3114,6 +3117,61 @@ pub unsafe extern "C" fn sakadu_strip_plan(
     plan.insert
 }
 
+// ── 탭 여러 개 고르기 (#159, Windows와 같은 규칙: `ui::tab_pick`) ──
+
+/// 탭을 ⌘·⇧+클릭했을 때 새로 고른 탭 번호를 `out`에 작은 것부터 적고 그 수를 돌려준다 (지금 탭은 늘 든다).
+/// `add`는 Windows의 Ctrl(맥 ⌘: 넣고 빼기), `range`는 Shift(지금 탭부터 누른 탭까지)
+///
+/// # Safety
+/// `picked`는 값 `len`개, `out`은 값 `n`개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_pick_click(n: usize, active: usize, picked: *const usize, len: usize, t: usize, add: bool, range: bool, out: *mut usize) -> usize {
+    if out.is_null() || (picked.is_null() && len > 0) || active >= n {
+        return 0;
+    }
+    // SAFETY: 부르는 쪽이 값 len개를 넘긴다
+    let picked = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(picked, len) } };
+    let got = sakadu::ui::tab_pick::pick_click(n, active, picked, t, add, range);
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다 (고른 번호는 모두 n보다 작고 겹치지 않는다)
+    let dst = unsafe { std::slice::from_raw_parts_mut(out, n) };
+    let k = got.len().min(n);
+    dst[..k].copy_from_slice(&got[..k]);
+    k
+}
+
+/// 탭이 n개인 칸에서 `closing`(작은 것부터)을 닫은 뒤의 지금 탭 (남은 탭 차례의 번호). 남는 탭이 없으면 -1
+///
+/// # Safety
+/// `closing`은 값 `len`개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_active_after_close(n: usize, active: usize, closing: *const usize, len: usize) -> isize {
+    if closing.is_null() && len > 0 {
+        return -1;
+    }
+    // SAFETY: 부르는 쪽이 값 len개를 넘긴다
+    let closing = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(closing, len) } };
+    sakadu::ui::tab_pick::active_after_close(n, active, closing).map_or(-1, |k| k as isize)
+}
+
+/// 탭이 n개인 칸에서 `picked`(작은 것부터)를 원래 차례의 `at` 앞으로 한 덩어리로 옮긴 차례(옛 번호들)를 `out`에 적는다 (n개)
+///
+/// # Safety
+/// `picked`는 값 `len`개, `out`은 값 `n`개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_moved_order(n: usize, picked: *const usize, len: usize, at: usize, out: *mut usize) -> usize {
+    if out.is_null() || (picked.is_null() && len > 0) {
+        return 0;
+    }
+    // SAFETY: 부르는 쪽이 값 len개를 넘긴다
+    let picked = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(picked, len) } };
+    let order = sakadu::ui::tab_pick::moved_order(n, picked, at);
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다 (차례는 늘 n개다)
+    let dst = unsafe { std::slice::from_raw_parts_mut(out, n) };
+    let k = order.len().min(n);
+    dst[..k].copy_from_slice(&order[..k]);
+    k
+}
+
 fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
     let mut changed = false;
     match search::Setting::update(|s| changed = change(s)) {
@@ -4531,6 +4589,25 @@ mod tests {
             assert_eq!(out, [224.0, 24.0, 876.0, 576.0]);
             assert_eq!(sakadu_card_place(narrow.as_ptr(), 1, 0, false, out.as_mut_ptr()), -1);
             assert_eq!(sakadu_card_place(ptr::null(), 1, 0, false, out.as_mut_ptr()), -1);
+        }
+    }
+
+    /// 탭 여러 개 고르기 규칙을 그대로 넘긴다 (#159)
+    #[test]
+    fn tab_picking_comes_through() {
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            let mut out = [0usize; 5];
+            // 탭 5개, 지금 탭 1번: ⌘로 3번을 넣고, ⇧로 1~3번
+            let k = sakadu_tab_pick_click(5, 1, [1usize].as_ptr(), 1, 3, true, false, out.as_mut_ptr());
+            assert_eq!(&out[..k], &[1, 3]);
+            let k = sakadu_tab_pick_click(5, 1, [1usize, 4].as_ptr(), 2, 3, false, true, out.as_mut_ptr());
+            assert_eq!(&out[..k], &[1, 2, 3]);
+            assert_eq!(sakadu_tab_pick_click(5, 1, ptr::null(), 0, 4, true, false, out.as_mut_ptr()), 2);
+            assert_eq!(sakadu_tab_active_after_close(5, 1, [1usize, 2, 3].as_ptr(), 3), 1);
+            assert_eq!(sakadu_tab_active_after_close(3, 0, [0usize, 1, 2].as_ptr(), 3), -1);
+            assert_eq!(sakadu_tab_moved_order(5, [1usize, 3].as_ptr(), 2, 5, out.as_mut_ptr()), 5);
+            assert_eq!(out, [0, 2, 4, 1, 3]);
         }
     }
 

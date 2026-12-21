@@ -824,6 +824,18 @@ PR 80(2026-11-30, 예전 시제품의 `src/mac/archive.rs`)이 엔진이 `src/ar
 - 확인: `cargo test --lib` 486개, 연결부 시험 21개(설정 6번 저장·기본값을 기존 시험에 더함), `cargo check --features mac-app --bin sakadu-mac`, `--selftest` 999개 통과·2개 건너뜀(대비 높이기, 맥이 잠겼을 때의 압축 Space)·실패 0 (Link 함께 보기 6개 새로).
 - 직접 해 보지 못한 것: 실제 메뉴 막대에서 누르기, 네트워크 디스크의 Link 폴더, 켤 때 Link 폴더 감시가 다시 걸리는 때 (구역을 다 읽은 뒤가 아니라 다음에 폴더를 읽을 때 맞춘다. 전부터 그렇다).
 
+### 2026-12-21 맥 앱 탭 여러 개 고르기 (#159) (`claude/project-thread-yl1kib` 브랜치, 맥 PR 5개를 합친 main 위에서)
+
+사용자가 "Windows에만 있는 기능 맥으로 옮기기"를 승인했다. Windows #220(PR #220)을 맥에 맞춘다.
+
+- 고르기 규칙·닫은 뒤의 지금 탭·덩어리로 옮긴 차례는 **공용 코드로 옮겼다** (`src/ui/tab_pick.rs`. 전에는 Windows `src/app/tabs.rs`에만 있었다). Windows는 그것을 다시 내보내 쓰고 동작은 그대로다. 연결부 `sakadu_tab_pick_click`·`active_after_close`·`moved_order`, 테마 색 `picked`(`ui::paint::picked_fill`).
+- 맥 키: Windows의 `Ctrl`+클릭은 `⌘`+클릭이다 (맥에서 `⌃`+클릭은 우클릭). `⇧`+클릭은 같다.
+- 고른 탭은 칸(`PaneViewController.pick`)이 탭 자체로 들고 있고 그때의 지금 탭이 바뀌면 풀린다. 다른 칸으로 가거나 화면 나누기·Workspace가 바뀌어도 풀린다. 저장하지 않는다.
+- 함께 닫기(`⌘W`·가운데 단추·×), 탭 메뉴의 "고른 탭 N개 닫기"·"나머지 탭 닫기"·"N번 칸으로 옮기기", 함께 끌기(다른 고른 탭은 줄에서 접히고 카드에 개수 배지)는 Windows와 같다.
+- **Windows와 다른 것**: 고른 탭을 사이드바에 놓아 모두 고정·즐겨찾기는 없다 (맥은 탭 하나도 사이드바에 놓을 수 없다. 남은 일).
+- 확인: 리눅스에서 `cargo test --lib`, 맥 타깃 `cargo check`(공용·연결부와 시험), Windows 타깃 `cargo check --all-targets`. Swift 빌드·연결부 시험·`--selftest`(탭 고르기 새로)는 PR의 자동 빌드로 본다.
+- 직접 해 보지 못한 것: 실제 마우스로 ⌘·⇧+클릭과 함께 끌기, 끄는 카드의 개수 배지 모습, 대비 높이기에서의 고른 탭 테두리, VoiceOver.
+
 ### 남은 일
 
 - 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (창을 여럿 열기 …).

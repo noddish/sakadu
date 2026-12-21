@@ -15,6 +15,7 @@ pub mod rail;
 pub mod sections;
 pub mod side_flow;
 pub mod start;
+pub mod tab_pick;
 #[cfg(test)]
 pub(crate) mod test_canvas;
 pub mod toolbar;

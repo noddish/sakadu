@@ -958,6 +958,32 @@ struct StripPlan: Equatable {
     }
 }
 
+/// 탭 여러 개 고르기 (#159): 고르는 규칙, 닫은 뒤의 지금 탭, 덩어리로 옮긴 차례 (Windows와 같은 공용 코드 `ui::tab_pick`).
+/// 번호는 그 칸의 탭 차례, 고른 것은 작은 것부터
+enum TabPick {
+    /// ⌘(add: 넣고 빼기)·⇧(range: 지금 탭부터 누른 탭까지)+클릭으로 새로 고른 탭. 지금 탭은 늘 든다
+    static func click(n: Int, active: Int, picked: [Int], tab: Int, add: Bool, range: Bool) -> [Int] {
+        guard n > 0, active < n else { return [] }
+        var out = [Int](repeating: 0, count: n)
+        let k = sakadu_tab_pick_click(n, active, picked, picked.count, tab, add, range, &out)
+        return Array(out.prefix(k))
+    }
+
+    /// closing을 닫은 뒤의 지금 탭 (남은 탭 차례의 번호). 남는 탭이 없으면 nil
+    static func activeAfterClose(n: Int, active: Int, closing: [Int]) -> Int? {
+        let k = sakadu_tab_active_after_close(n, active, closing, closing.count)
+        return k < 0 ? nil : k
+    }
+
+    /// picked를 원래 차례의 at 앞으로 한 덩어리로 옮긴 차례 (옛 번호들)
+    static func movedOrder(n: Int, picked: [Int], at: Int) -> [Int] {
+        guard n > 0 else { return [] }
+        var out = [Int](repeating: 0, count: n)
+        let k = sakadu_tab_moved_order(n, picked, picked.count, at, &out)
+        return Array(out.prefix(k))
+    }
+}
+
 // ── 이름 검색 ──
 
 /// 찾은 결과 하나

@@ -29,8 +29,12 @@ final class FolderTabStrip: NSView {
     var paneActive = true { didSet { needsDisplay = true } }
     /// 칸 바탕 (다른 칸은 한 단계 가라앉힌다)
     var fill: NSColor = Pal.pane { didSet { needsDisplay = true } }
+    /// ⌘·⇧+클릭으로 함께 고른 탭 (#159, 지금 탭 포함). 지금 탭 말고도 고른 것이 있을 때만 채운다
+    var picked: Set<Int> = [] { didSet { if picked != oldValue { needsDisplay = true } } }
 
     var onSelect: ((Int) -> Void)?
+    /// ⌘(add)·⇧(range)+클릭: 여러 개 고르기 (#159, Windows의 Ctrl·Shift+클릭. 맥에서 ⌃+클릭은 우클릭이다)
+    var onPick: ((_ tab: Int, _ add: Bool, _ range: Bool) -> Void)?
     var onClose: ((Int) -> Void)?
     var onAdd: (() -> Void)?
     /// 탭을 끈다: 걸음과 마우스 자리 (창 좌표)
@@ -170,7 +174,7 @@ final class FolderTabStrip: NSView {
     // ── 탭 끌기: 빈자리를 만들며 비켜나기 (계산은 공용 코드 StripPlan, Windows와 같다) ──
 
     /// 끄는 동안의 모습: 이 줄에서 끌어낸 탭과, 이 줄에 놓으려는 카드 (가운데는 이 줄의 좌표)
-    private var drag: (skip: Int?, drop: (center: CGFloat, width: CGFloat)?)?
+    private var drag: (skip: Int?, fold: Set<Int>, drop: (center: CGFloat, width: CGFloat)?)?
     /// 지금 그려지는 자리: 탭마다 왼쪽 끝, 마지막 하나는 새 탭 단추가 붙는 끝. 움직이지 않을 때는 nil (제자리)
     private var flow: [CGFloat]?
     private var flowTimer: Timer?
@@ -183,7 +187,10 @@ final class FolderTabStrip: NSView {
     private func plan() -> StripPlan {
         let chips = chipGeom.chips
         let origin = chips.first { $0.width > 0 }?.minX ?? 0
-        return StripPlan.make(sizes: chips.map(\.width), origin: origin, gap: dragGap, skip: drag?.skip, drop: drag?.drop)
+        // 함께 끄는 탭(#159)은 접힌다: 잡은 탭 말고는 폭 0으로 넘긴다 (잡은 탭은 skip으로 빠진다. Windows sizes_without과 같다)
+        let fold = drag?.fold ?? []
+        let sizes = chips.enumerated().map { i, r in i != drag?.skip && fold.contains(i) ? 0 : r.width }
+        return StripPlan.make(sizes: sizes, origin: origin, gap: dragGap, skip: drag?.skip, drop: drag?.drop)
     }
 
     /// 가야 할 자리 (끄는 중이면 빈자리를 둔 자리, 아니면 제자리)
@@ -194,10 +201,11 @@ final class FolderTabStrip: NSView {
         return items.indices.map { p.targets[$0] ?? home[$0] } + [p.end]
     }
 
-    /// 끄는 동안 부른다: 빈자리를 만들고, 놓을 자리(그 탭 앞에 넣는다. 끝이면 탭 수)를 돌려준다
+    /// 끄는 동안 부른다: 빈자리를 만들고, 놓을 자리(그 탭 앞에 넣는다. 끝이면 탭 수)를 돌려준다.
+    /// fold: 잡은 탭과 함께 끌어 줄에서 접히는 탭들 (#159)
     @discardableResult
-    func showDrag(skip: Int?, drop: (center: CGFloat, width: CGFloat)?) -> Int {
-        drag = (skip, drop)
+    func showDrag(skip: Int?, fold: Set<Int> = [], drop: (center: CGFloat, width: CGFloat)?) -> Int {
+        drag = (skip, fold, drop)
         hoverTab = nil
         hoverClose = false
         hoverAdd = false
@@ -258,6 +266,7 @@ final class FolderTabStrip: NSView {
     /// 확인용: 끄는 동안 탭들이 가야 할 자리 (끌어낸 탭은 nil)와 끌어낸 탭
     var debugDragGoals: [CGFloat?]? { drag.map { _ in plan().targets } }
     var debugDragSkip: Int? { drag?.skip }
+    var debugDragFold: Set<Int> { drag?.fold ?? [] }
 
     private func closeRect(_ i: Int) -> NSRect { Geom.tabClose(tabRect(i)) }
 
@@ -349,8 +358,9 @@ final class FolderTabStrip: NSView {
         // 칩은 오른쪽 자리(돋보기·거르기 칩) 앞까지만 그린다
         NSGraphicsContext.saveGraphicsState()
         NSRect(x: 1, y: 0, width: max(1, g.clipRight - 1), height: bounds.height).clip()
-        let filled = { (k: Int) in k == self.current || self.hoverTab == k }
-        for i in items.indices where drag?.skip != i {
+        let group = picked.count > 1
+        let filled = { (k: Int) in k == self.current || self.hoverTab == k || (group && self.picked.contains(k)) }
+        for i in items.indices where drag?.skip != i && !(drag?.fold.contains(i) ?? false) {
             let r = tabRect(i)
             guard r.width > 0 else { continue }  // 칸이 좁아 가려진 탭 (휠·⌃Tab으로 닿는다)
             let cur = i == current
@@ -368,6 +378,16 @@ final class FolderTabStrip: NSView {
                     let ring = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: r.height / 2, yRadius: r.height / 2)
                     ring.lineWidth = 1
                     (paneActive ? Pal.focus : Pal.sepStrong).setStroke()
+                    ring.stroke()
+                }
+            } else if group && picked.contains(i) {
+                // 함께 고른 탭 (#159): 지금 탭보다 옅은 강조 색 바탕에 보통 글자 (올려도 그대로). Windows와 같다
+                Pal.picked.setFill()
+                pill.fill()
+                if hc {
+                    let ring = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: r.height / 2, yRadius: r.height / 2)
+                    ring.lineWidth = 1
+                    Pal.sepStrong.setStroke()
                     ring.stroke()
                 }
             } else if hoverTab == i {
@@ -474,11 +494,17 @@ final class FolderTabStrip: NSView {
         if addRect.contains(p) && p.x < chipGeom.clipRight {
             onAdd?()
         } else if let t = tabAt(p) {
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if canClose, closeRect(t).contains(p), current == t || hoverTab == t {
                 onClose?(t)
+            } else if mods.contains(.command) || mods.contains(.shift) {
+                // 여러 개 고르기 (#159): 지금 탭은 그대로
+                onPick?(t, mods.contains(.command), mods.contains(.shift))
             } else {
-                onSelect?(t)
-                pressed = (t, event.locationInWindow)
+                // 함께 고른 탭을 누르면 바로 풀지 않는다: 함께 끌 수 있게 두고, 끌지 않고 떼면 그 탭 하나로 (Windows와 같다)
+                let group = picked.count > 1 && picked.contains(t)
+                if !group { onSelect?(t) }
+                pressed = (t, event.locationInWindow, group)
             }
         } else if event.clickCount == 2 {
             onAdd?()  // 빈 곳을 두 번 누르면 새 탭
@@ -486,7 +512,7 @@ final class FolderTabStrip: NSView {
     }
 
     /// 누른 탭과 누른 자리 (창 좌표). 이만큼 움직여야 끌기로 본다 (Windows와 같은 거리)
-    private var pressed: (tab: Int, at: NSPoint)?
+    private var pressed: (tab: Int, at: NSPoint, group: Bool)?
     private var dragging = false
     static let dragStart: CGFloat = 6
 
@@ -502,7 +528,12 @@ final class FolderTabStrip: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if dragging { onDrag?(.ended, event.locationInWindow) }
+        if dragging {
+            onDrag?(.ended, event.locationInWindow)
+        } else if let pr = pressed, pr.group, items.indices.contains(pr.tab) {
+            // 함께 고른 탭을 끌지 않고 뗐다: 그 탭 하나로 (#159)
+            onSelect?(pr.tab)
+        }
         pressed = nil
         dragging = false
     }
@@ -531,6 +562,18 @@ final class FolderTabStrip: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let t = tabAt(convert(event.locationInWindow, from: nil)) else { return nil }
         return menuFor?(t)
+    }
+
+    /// 확인용: i번째 탭을 그 수식키로 누르고 끌지 않고 뗀 것처럼 (×를 피해 칩의 왼쪽을 누른다)
+    func debugClick(_ i: Int, mods: NSEvent.ModifierFlags = []) {
+        guard let win = window, items.indices.contains(i) else { return }
+        let r = slotRect(i)
+        let at = convert(NSPoint(x: r.minX + min(12, r.width / 3), y: r.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: mods, timestamp: 0, windowNumber: win.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+            if type == .leftMouseDown { mouseDown(with: e) } else { mouseUp(with: e) }
+        }
     }
 
     /// 확인용: 그 탭에 ×가 보이는지

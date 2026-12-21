@@ -330,6 +330,8 @@ final class PanesController: NSViewController, PaneDelegate {
     func setLayout(_ l: PaneLayout) {
         guard l != layout else { return }
         layout = l
+        // 화면 나누기가 바뀌면 고른 탭은 풀린다 (#159, Windows와 같다)
+        panes.forEach { $0.clearPick() }
         // 나누기를 바꾸면 칸을 같은 크기로 다시 나눈다
         split = .even(l)
         // 칸이 모자라면 지금 칸의 폴더로 새 칸을 만든다. 남는 칸은 버리지 않고 다시 늘릴 때 쓴다
@@ -647,6 +649,33 @@ final class PanesController: NSViewController, PaneDelegate {
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
 
     func paneTabDrag(_ pane: PaneViewController, _ phase: TabDragPhase, at point: NSPoint) { dragTab(pane, phase, at: point) }
+
+    func paneSlot(_ pane: PaneViewController) -> (index: Int, count: Int)? {
+        guard let i = panes.prefix(layout.count).firstIndex(where: { $0 === pane }) else { return nil }
+        return (i, layout.count)
+    }
+
+    func paneMoveTabs(_ pane: PaneViewController, _ group: [Int], toPane q: Int) {
+        guard let p = panes.firstIndex(where: { $0 === pane }), q < layout.count, panes.indices.contains(q) else { return }
+        moveTabs(from: p, group, to: q, at: panes[q].tabs.count)
+    }
+
+    /// 칸 p의 탭들(번호, 작은 것부터)을 칸 q의 at 자리로 옮긴다 (#159, Windows move_picked와 같다). 그 칸이 지금 칸이 되고,
+    /// 옮긴 탭 가운데 지금 탭이던 것(없으면 첫 탭)이 그 칸의 지금 탭이다. 여럿이면 고른 채로 남는다.
+    /// 칸의 탭을 모두 옮기면 시작 화면 탭 하나를 남긴다. 받은 칸에서의 그 탭 번호를 돌려준다
+    @discardableResult
+    func moveTabs(from p: Int, _ group: [Int], to q: Int, at: Int) -> Int? {
+        guard p != q, panes.indices.contains(p), panes.indices.contains(q) else { return nil }
+        let src = panes[p], dst = panes[q]
+        let was = src.tab
+        let moved = src.detachTabs(group)
+        guard !moved.isEmpty else { return nil }
+        let k = moved.firstIndex { $0 === was } ?? 0
+        let at = min(at, dst.tabs.count)
+        dst.attachTabs(moved, at: at, current: k)
+        setActive(q)
+        return at + k
+    }
 
     /// 감시할 폴더를 탭들이 연 폴더로 맞춘다. 압축 파일 안은 디스크의 폴더가 아니라 뺀다 (예전 시제품·Windows와 같다)
     private func syncWatch() {
@@ -2120,7 +2149,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// ⌘W: 탭을 닫는다. 칸의 마지막 탭이면 칸이 여럿일 때는 그 칸만 접고, 하나뿐이면 창을 닫는다
     @objc func closeTabOrWindow(_ sender: Any?) {
         if panes.active.tabs.count > 1 {
-            panes.active.closeTab()
+            // 함께 고른 탭이 있으면 모두 닫는다 (#159)
+            panes.active.closeTabOrPicked()
         } else if panes.layout.count > 1 {
             panes.closeActivePane()
             syncChrome()

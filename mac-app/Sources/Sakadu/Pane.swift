@@ -130,6 +130,10 @@ final class PaneTab {
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
     /// 이 칸의 탭을 끈다: 걸음과 마우스 자리 (창 좌표)
     func paneTabDrag(_ pane: PaneViewController, _ phase: TabDragPhase, at point: NSPoint)
+    /// 이 칸의 번호와 보이는 칸 수 (탭 메뉴의 "N번 칸으로 옮기기", #159)
+    func paneSlot(_ pane: PaneViewController) -> (index: Int, count: Int)?
+    /// 이 칸의 탭들(번호, 작은 것부터)을 q번 칸의 맨 뒤로 옮긴다 (#159)
+    func paneMoveTabs(_ pane: PaneViewController, _ group: [Int], toPane q: Int)
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
@@ -156,7 +160,11 @@ final class PaneViewController: NSViewController {
     var tab: PaneTab { tabs[current] }
 
     var isActive = false {
-        didSet { showActive() }
+        didSet {
+            // 고르기는 지금 칸에서만 (#159): 다른 칸으로 가면 이 칸에서 고른 탭은 풀린다
+            if !isActive { clearPick() }
+            showActive()
+        }
     }
     /// 칸이 여럿으로 나뉘었는지 (그때만 다른 칸을 가라앉히고 지금 칸에 테두리를 두른다)
     var isSplit = false {
@@ -294,8 +302,12 @@ final class PaneViewController: NSViewController {
         view = root
 
         strip.translatesAutoresizingMaskIntoConstraints = false
-        strip.onSelect = { [weak self] in self?.selectTab($0) }
-        strip.onClose = { [weak self] in self?.closeTab($0) }
+        strip.onSelect = { [weak self] in
+            self?.clearPick()
+            self?.selectTab($0)
+        }
+        strip.onPick = { [weak self] t, add, range in self?.pickClick(t, add: add, range: range) }
+        strip.onClose = { [weak self] in self?.closeTabOrPicked($0) }
         strip.onAdd = { [weak self] in self?.addTab() }
         strip.onWheel = { [weak self] in self?.cycleTab($0) }
         strip.menuFor = { [weak self] in self?.tabMenu($0) }
@@ -794,6 +806,10 @@ final class PaneViewController: NSViewController {
     func tabMenu(_ t: Int) -> NSMenu? {
         guard tabs.indices.contains(t) else { return nil }
         let n = tabs.count, target = tabs[t]
+        // 함께 고른 탭을 눌렀으면 닫기는 고른 탭 모두, "다른 탭"은 고르지 않은 탭이다 (#159). 메뉴를 열 때 고른 탭으로 한다
+        let group = pickedTabs
+        let picked = group.count > 1 && group.contains(t) ? group.count : 0
+        menuPick = picked > 0 ? group.map { tabs[$0] } : []
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ title: String, _ action: Selector, key: String = "", mods: NSEvent.ModifierFlags = []) {
@@ -806,12 +822,21 @@ final class PaneViewController: NSViewController {
         }
         // 마지막 탭은 닫지 않는다 (⌘W도 칸의 마지막 탭은 칸·창을 닫는다)
         if n > 1 {
-            add("닫기", #selector(tabMenuClose(_:)), key: "w", mods: .command)
-            add("다른 탭 모두 닫기", #selector(tabMenuCloseOthers(_:)))
+            add(picked > 0 ? "고른 탭 \(picked)개 닫기" : "닫기", #selector(tabMenuClose(_:)), key: "w", mods: .command)
+            if picked < n { add(picked > 0 ? "나머지 탭 닫기" : "다른 탭 모두 닫기", #selector(tabMenuCloseOthers(_:))) }
         }
         if t + 1 < n { add("오른쪽 탭 닫기", #selector(tabMenuCloseRight(_:))) }
         // 모두 닫으면 칸을 비울 수 없으니 시작 화면 탭 하나를 남긴다 (Windows와 같다)
         if !(n == 1 && target.isStart) { add("모두 닫기", #selector(tabMenuCloseAll(_:))) }
+        // 다른 칸으로 옮기기 (#159): 칸 번호는 명령 메뉴의 "N번 칸"과 같다. 고른 탭이면 모두 옮긴다.
+        // 칸에 하나뿐인 탭은 옮기면 칸이 비니 두지 않는다 (끌면 같은 위치를 새 탭으로 연다)
+        if let slot = delegate?.paneSlot(self), slot.count > 1, n > 1 {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            for q in 0 ..< slot.count where q != slot.index {
+                add("\(q + 1)번 칸으로 옮기기", #selector(tabMenuMove(_:)))
+                menu.items.last?.tag = q
+            }
+        }
         if canReopenTab {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
             add("닫은 탭 다시 열기", #selector(tabMenuReopen(_:)), key: "t", mods: [.command, .shift])
@@ -841,8 +866,32 @@ final class PaneViewController: NSViewController {
         return tabs.firstIndex { $0 === t }
     }
 
-    @objc private func tabMenuClose(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTab(t) } }
-    @objc private func tabMenuCloseOthers(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: false) } }
+    /// 메뉴를 열 때 함께 고른 탭 (#159. 고른 탭을 누르지 않았으면 비었다)
+    private var menuPick: [PaneTab] = []
+
+    /// 메뉴를 열 때 고른 탭을 다시 고른다 (그사이 고른 것이 바뀌었어도). 고른 탭으로 할 일이면 true
+    private func restoreMenuPick() -> Bool {
+        guard !menuPick.isEmpty else { return false }
+        let group = menuPick.compactMap { t in tabs.firstIndex { $0 === t } }
+        menuPick = []
+        guard group.contains(current) else { return false }
+        setPick(group)
+        return pickedTabs.count > 1
+    }
+
+    @objc private func tabMenuClose(_ sender: NSMenuItem) {
+        guard let t = menuTab(sender) else { return }
+        if restoreMenuPick() { closePicked() } else { closeTab(t) }
+    }
+    @objc private func tabMenuCloseOthers(_ sender: NSMenuItem) {
+        guard let t = menuTab(sender) else { return }
+        if restoreMenuPick() { closeUnpicked() } else { closeTabs(keeping: t, rightOnly: false) }
+    }
+    @objc private func tabMenuMove(_ sender: NSMenuItem) {
+        guard let t = menuTab(sender) else { return }
+        let group = restoreMenuPick() ? pickedTabs : [t]
+        delegate?.paneMoveTabs(self, group, toPane: sender.tag)
+    }
     @objc private func tabMenuCloseRight(_ sender: NSMenuItem) { if let t = menuTab(sender) { closeTabs(keeping: t, rightOnly: true) } }
     @objc private func tabMenuCloseAll(_ sender: NSMenuItem) { closeAllTabs() }
 
@@ -861,6 +910,140 @@ final class PaneViewController: NSViewController {
     @objc private func tabMenuPin(_ sender: NSMenuItem) {
         guard let t = menuTab(sender) else { return }
         (view.window?.windowController as? MainWindowController)?.pinFolder(tabs[t].path, note: self)
+    }
+
+    // ── 탭 여러 개 고르기 (#159, Windows와 같은 규칙) ──
+
+    /// ⌘·⇧+클릭으로 함께 고른 탭 (지금 탭 말고)과 그때의 지금 탭. 지금 탭이 바뀌면 풀린다. 저장하지 않는다
+    private var pick: (anchor: PaneTab, tabs: [PaneTab])?
+
+    /// 고른 탭 번호 (작은 것부터). 지금 탭은 늘 든다: 고른 것이 없으면 지금 탭 하나. 닫히거나 옮겨진 탭은 건너뛴다
+    var pickedTabs: [Int] {
+        guard let p = pick, p.anchor === tab else { return [current] }
+        return tabs.indices.filter { i in i == current || p.tabs.contains { $0 === tabs[i] } }
+    }
+
+    /// 이 탭 번호들을 고른 것으로 둔다 (지금 탭은 따로 넣지 않아도 든다)
+    func setPick(_ picked: [Int]) {
+        let others = picked.filter { tabs.indices.contains($0) && $0 != current }.map { tabs[$0] }
+        pick = others.isEmpty ? nil : (tab, others)
+        showPick()
+    }
+
+    func clearPick() {
+        guard pick != nil else { return }
+        pick = nil
+        showPick()
+    }
+
+    private func showPick() {
+        let p = pickedTabs
+        strip.picked = p.count > 1 ? Set(p) : []
+    }
+
+    /// 탭을 ⌘(add)·⇧(range)+클릭했다: 넣고 빼기, 지금 탭부터 누른 탭까지 (지금 탭은 바뀌지 않는다)
+    func pickClick(_ t: Int, add: Bool, range: Bool) {
+        guard tabs.indices.contains(t) else { return }
+        becameActive()
+        setPick(TabPick.click(n: tabs.count, active: current, picked: pickedTabs, tab: t, add: add, range: range))
+    }
+
+    /// 탭 t를 닫는다. t가 함께 고른 탭이면 고른 탭을 모두 닫는다 (⌘W·가운데 단추·×)
+    func closeTabOrPicked(_ t: Int? = nil) {
+        let t = t ?? current
+        let group = pickedTabs
+        if group.count > 1 && group.contains(t) { closePicked() } else { closeTab(t) }
+    }
+
+    /// 고른 탭을 함께 닫는다. 지금 탭도 닫히니 그 자리 뒤의 첫 남은 탭이 지금 탭이 된다.
+    /// 칸의 모든 탭이면 모두 닫기처럼 시작 화면 탭 하나를 남긴다. 닫은 탭은 하나씩 ⇧⌘T로 다시 연다
+    func closePicked() {
+        let group = pickedTabs
+        pick = nil
+        guard let next = TabPick.activeAfterClose(n: tabs.count, active: current, closing: group) else { return closeAllTabs() }
+        rememberSelection()
+        // 뒤에서부터 빼야 앞의 번호가 그대로다
+        for i in group.reversed() { rememberClosedTab(at: i) }
+        current = next
+        finishClosingTabs()
+    }
+
+    /// 고른 탭만 남기고 나머지 탭을 닫는다 (탭 메뉴의 "나머지 탭 닫기"). 지금 탭은 고른 것에 들어 있어 그대로다
+    func closeUnpicked() {
+        let group = pickedTabs
+        let targets = tabs.indices.filter { !group.contains($0) }
+        guard !targets.isEmpty else { return }
+        let was = tab
+        for i in targets.reversed() { rememberClosedTab(at: i) }
+        current = tabs.firstIndex { $0 === was } ?? 0
+        finishClosingTabs()
+    }
+
+    /// 고른 탭을 이 칸 안에서 한 덩어리로 원래 차례의 at 앞으로 옮긴다 (끌어 놓기). 지금 탭과 고른 것은 그대로다.
+    /// 옮긴 뒤 그 탭(번호 t)의 번호를 돌려준다
+    @discardableResult
+    func movePicked(holding t: Int, before at: Int) -> Int {
+        let group = pickedTabs
+        let held = tabs.indices.contains(t) ? tabs[t] : tab
+        let order = TabPick.movedOrder(n: tabs.count, picked: group, at: at)
+        guard order.count == tabs.count, order != Array(tabs.indices) else { return t }
+        let was = tab, keep = pick
+        tabs = order.map { tabs[$0] }
+        current = tabs.firstIndex { $0 === was } ?? 0
+        pick = keep
+        refreshChrome()
+        delegate?.paneDidChangeLook(self)
+        return tabs.firstIndex { $0 === held } ?? t
+    }
+
+    /// 다른 칸으로 보낼 탭 여럿(번호, 작은 것부터)을 떼어 낸다 (#159. 탭 메뉴의 칸으로 옮기기, 함께 끌기).
+    /// 지금 탭이 떠나면 그 자리 뒤의 첫 남은 탭이 지금 탭이 된다. 칸의 탭을 모두 떼면 시작 화면 탭 하나를 남긴다
+    func detachTabs(_ group: [Int]) -> [PaneTab] {
+        let group = group.filter { tabs.indices.contains($0) }
+        guard !group.isEmpty else { return [] }
+        let next = TabPick.activeAfterClose(n: tabs.count, active: current, closing: group)
+        if group.contains(current) { rememberSelection() }
+        let look = tab
+        var gone: [PaneTab] = []
+        for i in group.reversed() {
+            let t = tabs.remove(at: i)
+            // 읽던 것은 버린다: 받는 칸이 다시 읽는다
+            t.loading = false
+            t.gen += 1
+            gone.insert(t, at: 0)
+        }
+        if let next {
+            current = next
+        } else {
+            let fresh = PaneTab(path: PaneTab.startPath)
+            fresh.sort = look.sort
+            fresh.stop = look.stop
+            fresh.tree = look.tree
+            tabs = [fresh]
+            current = 0
+        }
+        pick = nil
+        refreshChrome()
+        showBody()
+        if tab.listing == nil && !tab.loading { loadCurrent() }
+        delegate?.paneDidNavigate(self)
+        return gone
+    }
+
+    /// 다른 칸에서 온 탭 여럿을 at 자리에 넣는다. k번째 것이 지금 탭이 되고, 여럿이면 고른 채로 둔다 (#159). 폴더는 다시 읽는다
+    func attachTabs(_ list: [PaneTab], at i: Int, current k: Int) {
+        guard !list.isEmpty else { return }
+        rememberSelection()
+        let at = min(max(i, 0), tabs.count)
+        tabs.insert(contentsOf: list, at: at)
+        current = at + min(max(k, 0), list.count - 1)
+        let now = tab
+        pick = list.count > 1 ? (now, list.filter { $0 !== now }) : nil
+        refreshChrome()
+        showBody()
+        loadCurrent()
+        focus()
+        delegate?.paneDidNavigate(self)
     }
 
     /// 닫은 탭들 (앱이 켜 있는 동안, 이 칸에서. 최근 것이 뒤)과 그 탭이 있던 자리
@@ -1123,6 +1306,9 @@ final class PaneViewController: NSViewController {
     private func refreshChrome() {
         strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
         strip.current = current
+        // 지금 탭이 바뀌면 고른 탭은 풀린다 (#159. 여러 탭을 다루는 쪽은 뒤에 다시 고른다)
+        if let p = pick, p.anchor !== tab { pick = nil }
+        showPick()
         pathBar.crumbs = tab.isStart ? [] : Self.crumbs(for: tab.path)
         pathBar.backButton.isEnabled = canGoBack
         pathBar.forwardButton.isEnabled = canGoForward

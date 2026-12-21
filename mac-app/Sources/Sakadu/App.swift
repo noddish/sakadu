@@ -724,6 +724,7 @@ enum SelfTest {
             await spaceSettingsChecks(w, check: check, wait: wait)
             await favoriteGroupChecks(w, check: check, wait: wait)
             await tabDragChecks(w, check: check, wait: wait)
+            await tabPickChecks(w, check: check, wait: wait)
             await addressChecks(w, check: check, wait: wait)
             await openTabChecks(w, check: check, wait: wait)
             await mouseChecks(w, check: check, wait: wait)
@@ -2705,6 +2706,126 @@ extension SelfTest {
         // 치운다
         while right.tabs.count > 1 { right.closeTab(0) }
         w.panes.setLayout(.one)
+        await wait(0.3)
+    }
+
+    /// 탭 여러 개 고르기 (#159, Windows #220과 같은 규칙): ⌘·⇧+클릭, 함께 닫기, 탭 메뉴, 함께 끌기, 다른 칸으로 옮기기
+    static func tabPickChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        // 규칙은 공용 코드 (Windows와 같다)
+        check("탭 고르기 규칙: ⌘로 넣고 빼기, ⇧로 지금 탭부터 범위",
+              TabPick.click(n: 5, active: 1, picked: [1], tab: 3, add: true, range: false) == [1, 3]
+                  && TabPick.click(n: 5, active: 1, picked: [1, 3], tab: 3, add: true, range: false) == [1]
+                  && TabPick.click(n: 5, active: 1, picked: [1, 4], tab: 3, add: false, range: true) == [1, 2, 3])
+        check("탭 고르기 규칙: 닫은 뒤 지금 탭, 덩어리로 옮긴 차례",
+              TabPick.activeAfterClose(n: 5, active: 1, closing: [1, 2, 3]) == 1 && TabPick.activeAfterClose(n: 3, active: 0, closing: [0, 1, 2]) == nil
+                  && TabPick.movedOrder(n: 5, picked: [1, 3], at: 5) == [0, 2, 4, 1, 3])
+
+        w.panes.setLayout(.one)
+        await wait(0.3)
+        let p = w.panes.active
+        while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
+        let first = p.tab.path
+        for path in ["/Library", "/System", "/usr"] { p.newTab(path: path) }
+        p.selectTab(0)
+        await wait(0.4)
+        let strip = p.debugTabStrip
+        strip.debugNoMotion = true
+        func order() -> [String] { p.tabs.map(\.path) }
+        let all = [first, "/Library", "/System", "/usr"]
+        check("탭 고르기: 준비 (탭 넷, 지금 탭은 첫째)", order() == all && p.current == 0 && p.pickedTabs == [0])
+
+        strip.debugClick(2, mods: .command)
+        check("탭 고르기: ⌘+클릭으로 넣음, 지금 탭은 그대로", p.pickedTabs == [0, 2] && p.current == 0 && strip.picked == [0, 2])
+        strip.debugClick(2, mods: .command)
+        check("탭 고르기: 다시 ⌘+클릭하면 뺌", p.pickedTabs == [0] && strip.picked.isEmpty)
+        strip.debugClick(0, mods: .command)
+        check("탭 고르기: 지금 탭은 ⌘+클릭으로 빼지 못함", p.pickedTabs == [0])
+        strip.debugClick(3, mods: .shift)
+        check("탭 고르기: ⇧+클릭은 지금 탭부터 누른 탭까지", p.pickedTabs == [0, 1, 2, 3] && p.current == 0)
+        strip.debugClick(2)
+        check("탭 고르기: 고른 탭을 그냥 누르고 떼면 그 탭 하나로", p.current == 2 && p.pickedTabs == [2] && strip.picked.isEmpty)
+
+        // 함께 닫기와 하나씩 다시 열기
+        p.selectTab(0)
+        strip.debugClick(2, mods: .command)
+        strip.debugClick(3, mods: .command)
+        check("탭 고르기: 셋 고름", p.pickedTabs == [0, 2, 3])
+        p.closeTabOrPicked()
+        check("탭 고르기: ⌘W는 고른 탭을 모두 닫고 남은 탭이 지금 탭", order() == ["/Library"] && p.current == 0 && p.pickedTabs == [0])
+        for _ in 0 ..< 3 { p.reopenClosedTab() }
+        await wait(0.3)
+        check("탭 고르기: 닫은 탭은 하나씩 있던 자리에 다시 열림", order() == all)
+
+        // 탭 메뉴: 고른 탭을 누르면 고른 탭 닫기·나머지 탭 닫기
+        func titles(_ m: NSMenu?) -> [String] { m?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? [] }
+        func run(_ m: NSMenu?, _ title: String) {
+            guard let m, let i = m.items.firstIndex(where: { $0.title == title }) else { return }
+            m.performActionForItem(at: i)
+        }
+        p.selectTab(1)
+        strip.debugClick(3, mods: .command)
+        check("탭 고르기 메뉴: 고르지 않은 탭은 예전 줄", Array(titles(p.tabMenu(0)).prefix(2)) == ["닫기", "다른 탭 모두 닫기"])
+        // 메뉴는 연 것 하나로 한다 (고른 탭은 메뉴를 열 때의 것)
+        let menu = p.tabMenu(3)
+        check("탭 고르기 메뉴: 고른 탭을 누르면 '고른 탭 2개 닫기'·'나머지 탭 닫기'",
+              Array(titles(menu).prefix(2)) == ["고른 탭 2개 닫기", "나머지 탭 닫기"] && !titles(menu).contains { $0.hasSuffix("칸으로 옮기기") })
+        run(menu, "나머지 탭 닫기")
+        check("탭 고르기 메뉴: 나머지 탭 닫기는 고른 탭만 남김", order() == ["/Library", "/usr"] && p.tab.path == "/Library" && p.pickedTabs == [0, 1])
+        p.reopenClosedTab()
+        p.reopenClosedTab()
+        p.selectTab(0)
+        await wait(0.3)
+        check("탭 고르기: 다시 연 뒤 처음 차례", order() == all && p.pickedTabs == [0])
+
+        // 함께 끌기: 첫째·셋째를 잡고 맨 뒤로
+        strip.debugClick(2, mods: .command)
+        w.panes.debugDragTab(pane: 0, tab: 2, to: 0, x: strip.slotRect(3).maxX + 60, hold: true)
+        check("탭 고르기 끌기: 카드에 개수 배지 2, 함께 끄는 탭은 줄에서 접힘",
+              w.panes.tabCard.debugBadge == "2" && strip.debugDragSkip == 2 && strip.debugDragFold == [0, 2])
+        w.panes.debugDropTab()
+        check("탭 고르기 끌기: 한 덩어리로 맨 뒤에, 지금 탭과 고른 것은 그대로",
+              order() == ["/Library", "/usr", first, "/System"] && p.tab.path == first && p.pickedTabs == [2, 3] && w.panes.tabCard.isHidden)
+        w.panes.debugDragTab(pane: 0, tab: 3, to: 0, x: 0, onList: true)
+        check("탭 고르기 끌기: 제 칸의 목록 위에 놓으면 그대로", order() == ["/Library", "/usr", first, "/System"] && p.pickedTabs == [2, 3])
+        while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
+        p.go(first)
+        for path in ["/Library", "/System", "/usr"] { p.newTab(path: path) }
+        p.selectTab(0)
+        await wait(0.4)
+
+        // 다른 칸으로: 화면 나누기를 바꾸면 고른 것이 풀리고, 메뉴의 '2번 칸으로 옮기기'는 고른 탭을 모두 보낸다
+        strip.debugClick(1, mods: .command)
+        w.panes.setLayout(.twoH)
+        await wait(0.4)
+        let left = w.panes.panes[0], right = w.panes.panes[1]
+        check("탭 고르기: 화면 나누기를 바꾸면 풀림", left.pickedTabs == [left.current])
+        while right.tabs.count > 1 { right.closeTab(right.tabs.count - 1) }
+        let other = right.tab.path
+        w.panes.paneDidActivate(left)
+        left.selectTab(1)
+        left.debugTabStrip.debugClick(2, mods: .command)
+        let moveMenu = left.tabMenu(2)
+        check("탭 고르기 메뉴: 칸이 둘이면 '2번 칸으로 옮기기'", titles(moveMenu).contains("2번 칸으로 옮기기") && !titles(moveMenu).contains("1번 칸으로 옮기기"))
+        run(moveMenu, "2번 칸으로 옮기기")
+        await wait(0.4)
+        check("탭 고르기: 고른 탭이 모두 그 칸의 맨 뒤로, 그 칸이 지금 칸",
+              left.tabs.map(\.path) == [first, "/usr"] && right.tabs.map(\.path) == [other, "/Library", "/System"] && w.panes.active === right)
+        check("탭 고르기: 옮긴 탭은 고른 채로, 지금 탭이던 것이 지금 탭", right.tab.path == "/Library" && right.pickedTabs == [1, 2])
+        w.panes.paneDidActivate(left)
+        check("탭 고르기: 다른 칸으로 가면 앞 칸에서 고른 것은 풀림", right.pickedTabs == [right.current] && w.panes.active === left)
+
+        // 칸의 탭을 모두 골라 닫으면 시작 화면 탭 하나가 남는다
+        left.selectTab(0)
+        left.debugTabStrip.debugClick(1, mods: .shift)
+        left.closeTabOrPicked()
+        check("탭 고르기: 칸의 탭을 모두 닫으면 시작 화면 탭 하나", left.tabs.count == 1 && left.tab.isStart)
+        // 치운다
+        left.reopenClosedTab()
+        while left.tabs.count > 1 { left.closeTab(left.tabs.count - 1) }
+        while right.tabs.count > 1 { right.closeTab(right.tabs.count - 1) }
+        w.panes.setLayout(.one)
+        await wait(0.3)
+        if w.panes.active.tab.isStart { w.panes.active.go(first) }
         await wait(0.3)
     }
 

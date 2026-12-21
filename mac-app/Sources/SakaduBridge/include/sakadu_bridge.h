@@ -25,6 +25,7 @@ typedef struct SakaduRgba { float r, g, b, a; } SakaduRgba;  // sRGB 0~1
 typedef struct SakaduTheme {
     SakaduRgba window, pane, sunk, strip, field, text, dim, faint, border, hover;
     SakaduRgba sel, sel_text, sel_inactive, accent, accent_soft, thumb, pane_border, chip_text, focus, control;
+    SakaduRgba picked;  // 함께 고른 탭의 바탕 (#159)
 } SakaduTheme;
 
 // accent: 강조 색 키("blue", "green" …, "system". NULL·모르는 키는 파랑). system_accent: 맥의 강조 색 ("system"일 때. a가 0이면 없음)
@@ -423,6 +424,14 @@ int64_t sakadu_carousel_offset(size_t i, size_t current, size_t n);  // i번 공
 // targets에 각 자리의 시작 n개 (끌어낸 것은 NaN), end에 마지막 것 다음 자리. 놓을 자리(그 앞에 넣는다. 끝이면 n)를 돌려준다
 size_t sakadu_strip_plan(const float *sizes, size_t n, float origin, float gap, intptr_t skip, bool drop, float center, float width, float *targets,
                          float *end);
+
+// 탭 여러 개 고르기 (#159, Windows와 같은 규칙). 번호는 그 칸의 탭 차례, picked·closing은 작은 것부터.
+// ⌘(add)·⇧(range)+클릭으로 새로 고른 탭 번호를 out(n개 자리)에 적고 그 수를 돌려준다 (지금 탭은 늘 든다)
+size_t sakadu_tab_pick_click(size_t n, size_t active, const size_t *picked, size_t len, size_t t, bool add, bool range, size_t *out);
+// closing을 닫은 뒤의 지금 탭 (남은 탭 차례의 번호). 남는 탭이 없으면 -1
+intptr_t sakadu_tab_active_after_close(size_t n, size_t active, const size_t *closing, size_t len);
+// picked를 원래 차례의 at 앞으로 한 덩어리로 옮긴 차례(옛 번호들)를 out(n개 자리)에 적는다
+size_t sakadu_tab_moved_order(size_t n, const size_t *picked, size_t len, size_t at, size_t *out);
 
 // ── 폴더 감시 ──
 // 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.
