@@ -40,6 +40,10 @@ struct SideDesk {
     /// 미리 보기 창은 지금 Workspace에만 적용한다
     var previewOpen: () -> Bool = { false }
     var setPreviewOpen: (Bool) -> Void = { _ in }
+    /// 기본 보기 (#177): 읽기, 바꾸기(칸은 그대로), 모든 칸에 적용(메인 창이 먼저 묻는다)
+    var defaultView: () -> PaneLook = { PaneLook() }
+    var setDefaultView: (PaneLook) -> Void = { _ in }
+    var applyDefaultView: () -> Void = {}
 }
 
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
@@ -175,6 +179,22 @@ struct WorkspaceDesk {
     /// 레일을 둘 변: 0 왼쪽, 1 오른쪽, 2 위, 3 아래 (RailEdge)
     @Published var rail = 0 { didSet { if rail != oldValue { side?.setLook(.rail, rail) } } }
 
+    /// 기본 보기 (#177, Windows와 같은 설정·같은 파일): 정렬 기준·차례·분류·보기 형태. 바꾸면 바로 저장한다 (칸은 그대로).
+    /// 기준을 바꾸면 차례는 그 기준의 처음 차례로 (열 머리를 누를 때와 같다)
+    @Published var defKey: SortKey = .name { didSet { if !refreshingSide && defKey != oldValue { defDesc = defKey.startsDesc; pushDefaultView() } } }
+    @Published var defDesc = false { didSet { if !refreshingSide && defDesc != oldValue { pushDefaultView() } } }
+    @Published var defGroup: GroupKey = .none { didSet { if !refreshingSide && defGroup != oldValue { pushDefaultView() } } }
+    /// 보기 형태 메뉴의 번호 (PaneLook.viewChoices)
+    @Published var defView = ViewStop.list.rawValue { didSet { if !refreshingSide && defView != oldValue { pushDefaultView() } } }
+
+    private func pushDefaultView() {
+        let v = PaneLook.view(choice: defView)
+        side?.setDefaultView(PaneLook(sort: SortOrder(key: defKey, desc: defDesc, group: defGroup), stop: v.stop, tree: v.tree))
+    }
+
+    /// 모든 칸에 적용… (메인 창이 먼저 묻는다)
+    func applyDefaultView() { side?.applyDefaultView() }
+
     /// 보기 메뉴나 Workspace 전환으로 바뀐 값을 읽는다. 읽은 값을 다시 저장하지 않는다
     func refreshSide() {
         guard let side else { return }
@@ -186,6 +206,8 @@ struct WorkspaceDesk {
         treeFollow = side.get(.treeFollow)
         newTabPlace = side.newTabPlace()
         placeKeys = side.places()
+        let def = side.defaultView()
+        (defKey, defDesc, defGroup, defView) = (def.sort.key, def.sort.desc, def.sort.group, def.viewChoice)
     }
 
     /// 작업 공간들 (순서대로)과 지금 공간
@@ -354,6 +376,7 @@ struct SettingsView: View {
                 startSection
                 cardSection
                 lookSection
+                if model.side != nil { listSection }
             case .sidebar:
                 sideSection
                 placesSection
@@ -476,6 +499,30 @@ extension SettingsView {
             }
         } header: {
             Text("화면")
+        }
+    }
+
+    /// 목록: 기본 보기 (Windows와 같은 설정, 같은 파일). 칸에서 바꾼 정렬·보기는 칸마다 따로 남는다
+    var listSection: some View {
+        Section {
+            Picker("기본 정렬", selection: $model.defKey) {
+                ForEach(SortKey.menu, id: \.1) { Text($0.0).tag($0.1) }
+            }
+            Picker("차례", selection: $model.defDesc) {
+                Text("오름차순").tag(false)
+                Text("내림차순").tag(true)
+            }
+            Picker("기본 분류", selection: $model.defGroup) {
+                ForEach(GroupKey.menu, id: \.1) { Text($0.0).tag($0.1) }
+            }
+            Picker("기본 보기 형태", selection: $model.defView) {
+                ForEach(PaneLook.viewChoices, id: \.1) { Text($0.0).tag($0.1) }
+            }
+            LabeledContent("모든 칸에 적용") {
+                Button("적용…") { model.applyDefaultView() }
+            }
+        } header: {
+            Text("목록")
         }
     }
 

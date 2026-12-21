@@ -57,6 +57,28 @@ enum ViewStop: Int, CaseIterable {
     }
 }
 
+/// 설정의 기본 보기 (#177)에 보이는 이름과 고르는 차례
+extension PaneLook {
+    /// 기본 보기 형태 메뉴: 보기 단계 여섯과 트리 (번호는 ViewStop의 차례, 트리는 6)
+    static let viewChoices: [(String, Int)] = ViewStop.allCases.map { ($0.name, $0.rawValue) } + [("트리", ViewStop.allCases.count)]
+
+    /// 기본 보기 형태 메뉴의 번호
+    var viewChoice: Int { tree && !stop.isIcons ? ViewStop.allCases.count : stop.rawValue }
+
+    /// 메뉴 번호의 보기 (모르는 번호는 목록)
+    static func view(choice: Int) -> (stop: ViewStop, tree: Bool) {
+        choice == ViewStop.allCases.count ? (.list, true) : (ViewStop(rawValue: choice) ?? .list, false)
+    }
+
+    var viewName: String { Self.viewChoices.first { $0.1 == viewChoice }?.0 ?? ViewStop.list.name }
+
+    static func sortName(_ s: SortOrder) -> String {
+        (SortKey.menu.first { $0.1 == s.key }?.0 ?? "이름") + (s.desc ? " 내림차순" : " 오름차순")
+    }
+
+    static func groupName(_ g: GroupKey) -> String { GroupKey.menu.first { $0.1 == g }?.0 ?? "없음" }
+}
+
 /// 탭 하나: 지금 폴더, 방문 기록, 정렬, 보기 단계, 읽은 목록
 final class PaneTab {
     /// 다른 폴더로 가면 걸러 보기는 풀린다 (Windows와 같다)
@@ -217,19 +239,46 @@ final class PaneViewController: NSViewController {
     /// 목록 보기의 열 너비 (사용자가 끌어 바꾼 것. nil이면 기본 너비). 작업 공간이 칸마다 기억한다
     private(set) var colWidths: ColWidths?
 
-    init(paths: [String], active: Int = 0, sort: SortOrder = SortOrder(), stop: ViewStop = .list, cols: ColWidths? = nil) {
+    init(paths: [String], active: Int = 0, look: PaneLook = PaneLook(), cols: ColWidths? = nil) {
         colWidths = cols
         tabs = (paths.isEmpty ? [NSHomeDirectory()] : paths).map { PaneTab(path: $0) }
         for t in tabs {
-            t.sort = sort
-            t.stop = stop
+            t.sort = look.sort
+            t.stop = look.stop
+            t.tree = look.tree
         }
         current = min(max(0, active), tabs.count - 1)
         super.init(nibName: nil, bundle: nil)
     }
 
-    /// 저장할 이 칸의 모습 (정렬과 보기는 지금 탭의 것)
-    var screen: PaneScreen { PaneScreen(tabs: tabs.map(\.path), active: current, sort: tab.sort, stop: tab.stop, cols: colWidths) }
+    /// 저장할 이 칸의 모습 (정렬과 보기, 트리는 지금 탭의 것)
+    var screen: PaneScreen { PaneScreen(tabs: tabs.map(\.path), active: current, sort: tab.sort, stop: tab.stop, tree: tab.tree, cols: colWidths) }
+
+    /// 지금 탭의 정렬·보기·트리
+    var look: PaneLook { PaneLook(sort: tab.sort, stop: tab.stop, tree: tab.tree) }
+
+    /// 모든 탭에 같은 정렬·보기·트리를 건다 (설정의 기본 보기, #177). 지금 탭은 다시 그리고(트리가 바뀌면 다시 읽고), 숨은 탭은 고를 때 다시 읽는다
+    /// 바뀐 탭이 있었으면 true
+    @discardableResult
+    func setLook(_ l: PaneLook) -> Bool {
+        guard tabs.contains(where: { PaneLook(sort: $0.sort, stop: $0.stop, tree: $0.tree) != l }) else { return false }
+        rememberSelection()
+        let treeChanged = tab.tree != l.tree
+        for (i, t) in tabs.enumerated() {
+            let changed = PaneLook(sort: t.sort, stop: t.stop, tree: t.tree) != l
+            (t.sort, t.stop, t.tree) = (l.sort, l.stop, l.tree)
+            if changed && i != current { forget(t) }
+        }
+        if treeChanged {
+            loadCurrent()
+        } else {
+            tab.listing?.resort(l.sort)
+            refreshChrome()
+            showBody()
+        }
+        delegate?.paneDidChangeLook(self)
+        return true
+    }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
@@ -633,6 +682,7 @@ final class PaneViewController: NSViewController {
         rememberSelection()
         let t = PaneTab(path: path ?? tab.path)
         t.stop = tab.stop
+        t.tree = tab.tree
         t.sort = tab.sort
         tabs.insert(t, at: current + 1)
         current += 1
@@ -664,6 +714,7 @@ final class PaneViewController: NSViewController {
         guard tabs.count > 1 else {
             let copy = PaneTab(path: tab.path)
             copy.stop = tab.stop
+            copy.tree = tab.tree
             copy.sort = tab.sort
             return copy
         }
@@ -797,6 +848,7 @@ final class PaneViewController: NSViewController {
         let fresh = PaneTab(path: PaneTab.startPath)
         fresh.sort = tab.sort
         fresh.stop = tab.stop
+        fresh.tree = tab.tree
         tabs.append(fresh)
         closeTabs(keeping: tabs.count - 1, rightOnly: false)
     }
@@ -1524,6 +1576,8 @@ final class PaneViewController: NSViewController {
         guard !tab.isStart, !inArchive, !tab.stop.isIcons, renaming == nil else { return }
         tab.tree.toggle()
         reload()
+        // 트리도 칸의 보기로 저장한다 (보기 번호 6, Windows와 같다)
+        delegate?.paneDidChangeLook(self)
     }
 
     func toggleBranch(_ item: FileItem) {

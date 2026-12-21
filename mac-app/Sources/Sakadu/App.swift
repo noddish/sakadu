@@ -720,6 +720,7 @@ enum SelfTest {
             await thumbChecks(w, check: check, wait: wait)
             await confirmChecks(w, check: check, wait: wait)
             await columnChecks(w, check: check, wait: wait)
+            await defaultViewChecks(w, check: check, wait: wait)
             await sidebarWidthChecks(w, check: check, wait: wait)
             await workspaceViewChecks(w, check: check, wait: wait)
             await panelChecks(w, check: check, wait: wait)
@@ -1499,7 +1500,10 @@ extension SelfTest {
         let folder = w.panes.active.tab.title
         w.newWorkspace(nil)
         await wait(0.3)
-        check("새 Workspace: 지금 화면 그대로 새 공간으로 옮김 (이름은 지금 폴더)", w.workspaceNames.map(\.0) == ["기본", folder] && w.currentWorkspaceIndex == 1 && w.panes.screen == here)
+        // 탭·칸 나누기는 지금 화면 그대로, 정렬·보기는 설정의 기본 보기 (#177. 여기서는 처음 값)
+        var started = here
+        for i in started.panes.indices { (started.panes[i].sort, started.panes[i].stop, started.panes[i].tree) = (SortOrder(), .list, false) }
+        check("새 Workspace: 지금 화면 그대로 새 공간으로 옮김 (이름은 지금 폴더, 보기는 기본 보기)", w.workspaceNames.map(\.0) == ["기본", folder] && w.currentWorkspaceIndex == 1 && w.panes.screen == started)
         check("새 Workspace: 이름 자리에서 바로 고칠 수 있음", w.sidebar.isRenamingWorkspace)
         w.sidebar.debugCommitRename("  월말 정산 ")
         check("이름 바꾸기: 고친 이름이 사이드바·메뉴 막대·파일에 남음", !w.sidebar.isRenamingWorkspace && w.sidebar.debugWorkspaceName == "월말 정산"
@@ -1707,6 +1711,111 @@ extension SelfTest {
         w.saveNow()
         p.setStop(before)
         await wait(0.2)
+    }
+
+    /// 기본 보기 (#177, Windows와 같은 defsort·defview)와 트리 저장 (보기 번호 6): 설정, 새 칸, 새 Workspace, 모든 칸에 적용
+    static func defaultViewChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let config = SelfTest.configFolder
+        func session() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
+        // 저장 번호: 트리는 6, 아이콘 단계에서는 그 단계의 번호
+        check("트리 저장 번호: 목록에 트리를 켠 것은 6, 읽으면 목록 + 트리",
+              PaneLook(stop: .list, tree: true).savedView == 6 && PaneLook(stop: .compact, tree: true).savedView == 6
+                  && PaneLook(stop: .iconM, tree: true).savedView == ViewStop.iconM.saved && PaneLook(sort: SortOrder(), savedView: 6) == PaneLook(stop: .list, tree: true)
+                  && PaneLook(sort: SortOrder(), savedView: 5) == PaneLook(stop: .compact))
+
+        let p = w.panes.active
+        let start = p.look
+        p.setStop(.list)
+        if p.tab.tree { p.toggleTree() }
+        p.toggleTree()
+        await wait(0.3)
+        w.saveNow()
+        check("트리 저장: 트리를 켜면 칸의 보기로 저장됨", w.store.screen(w.store.current)?.panes[w.panes.activeIndex].tree == true)
+        let again = MainWindowController(persists: false)
+        await wait(0.5)
+        check("트리 저장: 다시 켜도 트리", again.panes.active.tab.tree && again.panes.active.tab.treeActive)
+        again.window?.close()
+        p.newTab(path: NSHomeDirectory())
+        check("트리 저장: 새 탭도 그 칸의 트리를 이어받음", p.tab.tree)
+        p.closeTab(p.current)
+        p.toggleTree()
+        await wait(0.3)
+
+        check("기본 보기: 처음엔 이름 오름차순·분류 없음·목록", w.store.defaultView == PaneLook() && w.panes.defaultLook == PaneLook())
+        let def = PaneLook(sort: SortOrder(key: .size, desc: true, group: .kind), stop: .list, tree: true)
+        w.sideDesk.setDefaultView(def)
+        check("기본 보기: 바꾸면 바로 Windows와 같은 줄로 저장됨", w.store.defaultView == def && w.panes.defaultLook == def
+                  && session().contains("defsort=\(def.sort.code),1\n") && session().contains("defview=6\n"))
+        check("기본 보기: 바꿔도 칸들은 그대로", w.panes.panes.allSatisfy { $0.look != def })
+        check("기본 보기: 보이는 이름", PaneLook.sortName(def.sort) == "크기 내림차순" && PaneLook.groupName(def.sort.group) == "종류" && def.viewName == "트리")
+
+        // 설정 창의 줄: 지금 값을 읽고, 기준을 바꾸면 차례는 그 기준의 처음 차례로
+        let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in }, places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] },
+                                  add: { _ in true }, remove: { _ in true }, pick: { [] }), onPlaces: {}, side: w.sideDesk)
+        check("설정: 기본 보기 줄이 지금 값을 읽음", model.defKey == .size && model.defDesc && model.defGroup == .kind && model.defView == ViewStop.allCases.count)
+        model.defKey = .name
+        check("설정: 기준을 바꾸면 차례는 그 기준의 처음 차례 (이름은 오름차순)", w.store.defaultView.sort == SortOrder(key: .name, desc: false, group: .kind))
+        model.defKey = .modified
+        model.defView = ViewStop.iconM.rawValue
+        check("설정: 보기 형태를 고르면 저장됨 (수정한 날짜는 내림차순)", w.store.defaultView == PaneLook(sort: SortOrder(key: .modified, desc: true, group: .kind), stop: .iconM))
+        model.defView = ViewStop.allCases.count
+        model.defKey = .size
+        check("설정: 트리로 돌려 둠", w.store.defaultView == def)
+
+        // 저장된 값도 이어받을 칸도 없는 칸은 기본 보기로 연다
+        let here = w.panes.screen
+        w.panes.show(ScreenState(layout: .twoH, active: 0, showHidden: here.showHidden, panes: [PaneScreen(tabs: [NSHomeDirectory()], active: 0)]))
+        await wait(0.3)
+        check("새 칸: 저장된 칸은 제 보기, 모자라 채운 칸은 기본 보기", w.panes.panes[0].look == PaneLook() && w.panes.panes[1].look == def)
+        w.panes.show(here)
+        await wait(0.3)
+
+        // 새 Workspace: 탭·칸 나누기는 가져가고 정렬·보기는 기본 보기로
+        let base = w.currentWorkspaceIndex
+        w.panes.active.sort(by: .name)
+        w.panes.active.setStop(.compact)
+        await wait(0.2)
+        let before = w.panes.screen
+        w.newWorkspace(nil)
+        w.sidebar.debugCancelRename()
+        await wait(0.3)
+        let made = w.panes.screen
+        check("새 Workspace: 탭과 칸 나누기는 그대로", made.layout == before.layout && made.panes.map(\.tabs) == before.panes.map(\.tabs) && made.panes.map(\.active) == before.panes.map(\.active))
+        check("새 Workspace: 모든 칸이 기본 보기로 시작", w.panes.panes.allSatisfy { $0.look == def } && w.store.screen(w.currentWorkspaceIndex)?.panes.allSatisfy { $0.sort == def.sort && $0.tree } == true)
+        check("새 Workspace: 떠난 공간은 제 보기 그대로", w.store.screen(base)?.panes.map(\.stop) == before.panes.map(\.stop))
+
+        // 모든 칸에 적용: 먼저 묻고, 그만두면 그대로
+        let ask = w.confirmApplyView
+        var asked: [PaneLook] = []
+        w.confirmApplyView = { asked.append($0); return false }
+        w.switchWorkspace(base)
+        await wait(0.4)
+        let kept = w.panes.screen
+        check("모든 칸에 적용: 묻고, 그만두면 아무것도 바꾸지 않음", w.applyDefaultViewEverywhere() == nil && asked == [def] && w.panes.screen == kept)
+        w.confirmApplyView = { _ in true }
+        check("모든 칸에 적용: 바뀐 칸이 있으면 알림", w.applyDefaultViewEverywhere() == true && w.panes.active.toast.text == "모든 Workspace의 칸에 기본 보기를 걸었어요")
+        await wait(0.3)
+        check("모든 칸에 적용: 지금 화면의 모든 칸(접은 칸 포함)이 기본 보기, 탭은 그대로",
+              w.panes.panes.allSatisfy { $0.look == def } && w.panes.screen.panes.map(\.tabs) == kept.panes.map(\.tabs))
+        let spaces = (0..<w.store.count).compactMap { w.store.screen($0) }
+        check("모든 칸에 적용: 다른 Workspace에 저장된 칸까지", spaces.count == w.store.count && spaces.allSatisfy { $0.panes.allSatisfy { $0.sort == def.sort && $0.tree } })
+        let reopened = MainWindowController(persists: false)
+        await wait(0.5)
+        check("모든 칸에 적용: 다시 켜도 그대로", reopened.panes.panes.allSatisfy { $0.look == def } && reopened.store.defaultView == def)
+        reopened.window?.close()
+        check("모든 칸에 적용: 이미 모두 같으면 그렇다고 알림", w.applyDefaultViewEverywhere() == false && w.panes.active.toast.text == "이미 모든 칸이 기본 보기예요")
+        w.confirmApplyView = ask
+
+        // 되돌려 둔다: 기본 보기는 처음 값, 칸들은 처음 보기, 만든 공간은 지운다
+        w.switchWorkspace(w.store.count - 1)
+        await wait(0.3)
+        w.debugRemoveLastWorkspace()
+        await wait(0.3)
+        w.sideDesk.setDefaultView(PaneLook())
+        w.panes.setLookEverywhere(start)
+        await wait(0.3)
+        w.saveNow()
+        check("기본 보기: 처음 값으로 돌려 둠", w.store.defaultView == PaneLook() && session().contains("defview=0\n"))
     }
 
     /// 사이드바 너비: 끌어 바꾸면 세션에 적고(Windows와 같은 sidew), 다시 켜면 그 너비로. 작업 공간과는 상관없다
