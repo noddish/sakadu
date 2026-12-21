@@ -16,6 +16,7 @@ pub mod icons;
 pub mod index;
 pub mod keys;
 pub mod listing;
+pub mod menus;
 pub mod nametree;
 pub mod natural;
 pub mod palette;
