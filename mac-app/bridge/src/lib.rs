@@ -2343,6 +2343,39 @@ pub unsafe extern "C" fn sakadu_workspaces_accent(w: *const SakaduWorkspaces) ->
     give_string(&look.accent)
 }
 
+/// 설정의 글꼴 (세션의 font: Windows와 같은 자리. 글꼴 무리 이름, 빈 글자면 기본 글꼴 = 맥은 시스템 글꼴).
+/// 세션 파일이 없으면 빈 글자. 돌려준 글자는 sakadu_string_free로 푼다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_font(w: *const SakaduWorkspaces) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    give_string(&look.font)
+}
+
+/// 설정의 글꼴을 바꾼다 (빈 글자는 기본 글꼴). 세션 파일에는 저장할 때 적힌다.
+/// 바뀌었으면 true. 제어 문자가 든 이름(세션 파일의 줄을 깬다)이나 너무 긴 이름은 받지 않는다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `name`은 null이거나 NUL로 끝나는 UTF-8 글자
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_set_font(w: *mut SakaduWorkspaces, name: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록과 글자를 넘긴다
+    let (Some(w), Some(name)) = (unsafe { w.as_mut() }, unsafe { str_of(name) }) else { return false };
+    let name = name.trim();
+    if name.chars().any(char::is_control) || name.chars().count() > 128 {
+        return false;
+    }
+    let Some(base) = w.session_mut() else { return false };
+    if base.look.font == name {
+        return false;
+    }
+    base.look.font = name.to_string();
+    true
+}
+
 /// 사이드바의 늘 보일 곳 (세션의 places: Windows와 같은 값. 이름 desktop·downloads·documents·pictures·music·videos와 디스크 경로).
 /// 한 줄에 하나. 세션 파일이 없으면 빈 글자. 돌려준 글자는 sakadu_string_free로 푼다
 ///
@@ -4670,6 +4703,18 @@ mod tests {
             let accent = sakadu_workspaces_accent(w);
             assert_eq!(CStr::from_ptr(accent).to_str(), Ok("blue"));
             sakadu_string_free(accent);
+            // 설정의 글꼴: 세션 파일이 없으면 빈 글자(기본), 바꾸면 적히고, 줄을 깨는 이름은 받지 않는다
+            let font = |w: *const SakaduWorkspaces| {
+                let s = sakadu_workspaces_font(w);
+                let v = CStr::from_ptr(s).to_str().unwrap().to_string();
+                sakadu_string_free(s);
+                v
+            };
+            assert_eq!(font(w), "");
+            assert!(sakadu_workspaces_set_font(w, c"Apple SD Gothic Neo".as_ptr()) && !sakadu_workspaces_set_font(w, c" Apple SD Gothic Neo ".as_ptr()));
+            assert_eq!(font(w), "Apple SD Gothic Neo");
+            assert!(!sakadu_workspaces_set_font(w, c"Bad\nzoom=200".as_ptr()) && !sakadu_workspaces_set_font(w, std::ptr::null()));
+            assert!(sakadu_workspaces_set_font(w, c"".as_ptr()) && font(w).is_empty());
             // 늘 보일 곳: 세션 파일이 없으면 비어 있다
             let places = sakadu_workspaces_places(w);
             assert_eq!(CStr::from_ptr(places).to_str(), Ok(""));

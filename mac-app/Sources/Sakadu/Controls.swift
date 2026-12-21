@@ -231,7 +231,7 @@ class SingleLineField: NSTextField {
         isBordered = false
         drawsBackground = false
         focusRingType = .none
-        font = TypeStyle.body.font
+        FontFollow.add(self) { TypeStyle.body.font }
         textColor = Pal.text
         lineBreakMode = .byTruncatingTail
         usesSingleLineMode = true

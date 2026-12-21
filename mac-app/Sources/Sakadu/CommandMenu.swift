@@ -286,7 +286,7 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 15)
+        FontFollow.add(field) { TypeStyle.body.font }  // Windows처럼 목록 이름과 같은 본문 단계
         field.textColor = Pal.text
         field.placeholderString = ""
         field.lineBreakMode = .byTruncatingTail
@@ -299,7 +299,7 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         table.onHover = { [weak self] row in self?.setHot(row) }
         table.setAccessibilityLabel("갈 곳과 명령")
         scroll.showResults(table)
-        empty.font = TypeStyle.small.font
+        FontFollow.add(empty) { TypeStyle.small.font }
         empty.textColor = Pal.dim
         empty.isHidden = true
 
