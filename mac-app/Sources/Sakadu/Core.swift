@@ -556,6 +556,8 @@ final class WorkspaceStore {
         /// 새 탭 시작 화면에 최근 위치를 보이고 다녀간 폴더를 적는다 (세션의 startrecent. Windows #167)
         case startRecent = 4
         case treeFollow = 5
+        /// 칸 아래에 Link 구역을 보인다 (세션의 linkzones. Windows #168, 보기 › Link 함께 보기)
+        case linkZones = 6
     }
     /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
     enum Look: UInt32 {

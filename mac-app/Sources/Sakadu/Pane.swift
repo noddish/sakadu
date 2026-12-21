@@ -150,6 +150,8 @@ final class PaneViewController: NSViewController {
     private(set) var tabs: [PaneTab]
     private(set) var current = 0
     var showHidden = false
+    /// 칸 아래에 Link 구역을 보이는가 (보기 › Link 함께 보기. 칸들이 함께 맞춘다)
+    var linkZones = true
 
     var tab: PaneTab { tabs[current] }
 
@@ -1051,7 +1053,14 @@ final class PaneViewController: NSViewController {
     func syncLinkWatch() { delegate?.paneWillLoad(self) }
 
     func refreshLinks(force: Bool = false) {
-        linkShelf.load(member: canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
+        linkShelf.load(member: linkZones && canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
+    }
+
+    /// Link 함께 보기를 켜거나 끈다 (#168): 지금 탭은 바로 맞추고, 숨은 탭은 고를 때 맞춘다 (showBody가 refreshLinks를 부른다)
+    func setLinkZones(_ on: Bool) {
+        guard linkZones != on else { return }
+        linkZones = on
+        refreshLinks(force: true)
     }
 
     private func showBody() {
