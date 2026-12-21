@@ -886,7 +886,7 @@ Windows의 설정 › 화면 › 좁은 칸(세션 `widecols=`)을 맥에 맞춘
 
 - 줄과 말은 **공용 코드 하나**(`src/ui/link_menu.rs`: `lines`, `mark_all`, `add_all`, 알림 말)에서 나온다. Windows의 `space_lines`와 `mark_for_space`·`add_to_space`도 이것을 쓰게 바꿨다 (줄·차례·말은 그대로, 밑줄 글자와 명령 번호만 Windows에 남음).
 - 맥: 우클릭 'Link' 하위 메뉴. 폴더 하나(또는 빈 곳의 지금 폴더)면 맨 위에 전처럼 **Link 관리…**를 둔다. 창을 띄우는 줄에는 맥 관례로 '…'를 붙인다.
-- 연결부: `sakadu_link_lines`(줄 묶음), `sakadu_link_mark`, `sakadu_link_add`, `sakadu_link_create`에 `marked`가 늘었다. 표시는 연결부 안 `MARKS`(앱이 켜져 있는 동안, 모든 창이 함께). 잠금 차례는 `EDIT` 다음 `MARKS`.
+- 연결부: `sakadu_link_lines`(줄 묶음), `sakadu_link_mark`, `sakadu_link_add`, `sakadu_link_create`에 `marked`가 늘었다. 표시는 연결부 안 `MARKS`(앱이 켜져 있는 동안, 모든 창이 함께). 잠금 차례는 `EDIT` 다음 `MARKS`. 메뉴를 띄우는 화면 줄도 `MARKS`를 잡으므로, `MARKS`를 잡은 채로는 디스크에 묻지 않는다 (실제 경로는 잡기 전에 구한다, PR 237 리뷰).
   - 메뉴를 띄울 때는 고른 폴더에 묻지 않고 경로 그대로 견준다 (Link 기록 파일만 읽는다). 표시·더하기·만들기는 줄을 누른 뒤 뒷줄에서 실제 경로로 바꿔 한다. 사카두 안에서 옮기거나 이름을 바꾸면 표시도 따라간다 (`follow`).
 - 확인: 공용 시험 `lines_follow_marks_and_spaces`(리눅스에서 돌림), 연결부 시험 `menu_marks_then_adds_to_a_link`(맥 대상으로 컴파일만), `--selftest`의 Link 메뉴 줄 새로. Swift 빌드와 시험, Windows 시험은 PR의 자동 빌드로 본다.
 - 직접 해 보지 못한 것: 실제 맥에서 하위 메뉴 모습, 체크·흐린 줄, 심볼릭 링크로 들어간 폴더에서 표시 줄이 '풀기'로 바뀌는지 (메뉴는 경로 그대로 보므로 실제 경로와 다르면 '표시'로 남을 수 있다. 눌러도 겹쳐 표시되지는 않는다).

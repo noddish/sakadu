@@ -14,10 +14,15 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 static EDIT: Mutex<()> = Mutex::new(());
 
 // 연결할 폴더로 표시한 폴더 (Windows처럼 앱이 켜져 있는 동안만. 모든 창이 함께 쓴다). 실제 경로로 적는다.
+// 메뉴를 띄우는 화면 줄도 잡으므로, 잡은 채로 디스크에 묻지 않는다 (실제 경로는 잡기 전에 구한다).
 static MARKS: LazyLock<Mutex<Marks>> = LazyLock::new(|| Mutex::new(Marks::default()));
 
 fn marks() -> MutexGuard<'static, Marks> {
-    MARKS.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&MARKS)
+}
+
+fn lock(marks: &Mutex<Marks>) -> MutexGuard<'_, Marks> {
+    marks.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // spaces.prev.txt는 저장할 때마다 바뀐다. 맥 앱이 처음 고치기 전의 파일은 따로 남긴다.
@@ -106,9 +111,10 @@ pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     {
         // 표시한 폴더도 옮긴 곳을 따라간다 (옮긴 곳의 실제 경로로)
+        let real: Vec<_> = moved.iter().map(|(from, to)| (from, directory(to).unwrap_or_else(|_| to.clone()))).collect();
         let mut marks = marks();
-        for (from, to) in moved {
-            marks.moved(from, &directory(to).unwrap_or_else(|_| to.clone()));
+        for (from, to) in real {
+            marks.moved(from, &to);
         }
     }
     let mut spaces = Spaces::load();
@@ -169,22 +175,22 @@ fn directories(targets: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// 표시하거나(on) 푼다. 알림 글
-fn mark(marks: &mut Marks, spaces: &Spaces, targets: &[String], on: bool) -> Result<String, String> {
+fn mark(marks: &Mutex<Marks>, spaces: &Spaces, targets: &[String], on: bool) -> Result<String, String> {
     if on {
-        return link_menu::mark_all(marks, &directories(targets)?, spaces).map_err(|p| p.text());
+        let dirs = directories(targets)?;
+        return link_menu::mark_all(&mut lock(marks), &dirs, spaces).map_err(|p| p.text());
     }
     // 메뉴는 고른 경로 그대로 보았다: 그 경로와 실제 경로 모두 푼다
-    for t in targets {
+    let real: Vec<String> = targets.iter().filter_map(|t| directory(t).ok()).collect();
+    let mut marks = lock(marks);
+    for t in targets.iter().chain(&real) {
         marks.unmark(t);
-        if let Ok(d) = directory(t) {
-            marks.unmark(&d);
-        }
     }
     Ok(link_menu::unmarked_note(marks.len()))
 }
 
 /// 대상 폴더를 id의 Link에 더한다 (모두 되거나 하나도 안 된다). 더했으면 저장하고 표시를 푼다. 알림 글
-fn add(spaces: &mut Spaces, marks: &mut Marks, id: &str, targets: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
+fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
     let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
     let name = spaces.list()[k].name.clone();
     let dirs = directories(targets)?;
@@ -196,6 +202,7 @@ fn add(spaces: &mut Spaces, marks: &mut Marks, id: &str, targets: &[String], sav
             *spaces = before;
             return Err(format!("Link를 저장하지 못했어요: {}", errtext::io(&e)));
         }
+        let mut marks = lock(marks);
         for d in &dirs {
             marks.unmark(d);
         }
@@ -269,7 +276,13 @@ unsafe fn note_result(result: Result<String, String>, error: *mut *mut c_char) -
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sakadu_link_lines(targets: *const *const c_char, n: usize, siblings: bool) -> *mut SakaduLinkLines {
     let targets = unsafe { texts(targets, n) };
-    let lines = if targets.len() == n { SakaduLinkLines::read(&targets, siblings, &marks(), &Spaces::load()) } else { SakaduLinkLines::default() };
+    let lines = if targets.len() == n {
+        let spaces = Spaces::load();
+        let marks = marks().clone();
+        SakaduLinkLines::read(&targets, siblings, &marks, &spaces)
+    } else {
+        SakaduLinkLines::default()
+    };
     Box::into_raw(Box::new(lines))
 }
 
@@ -303,7 +316,7 @@ pub unsafe extern "C" fn sakadu_link_mark(targets: *const *const c_char, n: usiz
     let targets = unsafe { texts(targets, n) };
     let result = if targets.len() == n && n > 0 {
         let spaces = Spaces::load();
-        mark(&mut marks(), &spaces, &targets, on)
+        mark(&MARKS, &spaces, &targets, on)
     } else {
         Err("폴더 경로를 확인해 주세요".into())
     };
@@ -318,7 +331,7 @@ pub unsafe extern "C" fn sakadu_link_add(id: *const c_char, targets: *const *con
     let result = match unsafe { str_of(id) } {
         Some(id) if targets.len() == n && n > 0 => {
             let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
-            add(&mut Spaces::load(), &mut marks(), id, &targets, save)
+            add(&mut Spaces::load(), &MARKS, id, &targets, save)
         }
         _ => Err("폴더 경로를 확인해 주세요".into()),
     };
@@ -419,9 +432,8 @@ pub unsafe extern "C" fn sakadu_link_valid(id: *const c_char) -> bool {
     Spaces::load().list().iter().any(|s| key(s) == id && available(s))
 }
 
-/// 표시한 폴더에 members를 더한 구성 폴더 (표시한 폴더와 이어 만들기)
-fn with_marks(marks: &Marks, members: &[String]) -> Vec<String> {
-    marks.with(&members.iter().map(|m| directory(m).unwrap_or_else(|_| m.clone())).collect::<Vec<_>>())
+fn real_or_given(dirs: &[String]) -> Vec<String> {
+    dirs.iter().map(|d| directory(d).unwrap_or_else(|_| d.clone())).collect()
 }
 
 /// # Safety
@@ -433,15 +445,17 @@ pub unsafe extern "C" fn sakadu_link_create(name: *const c_char, parent: *const 
     let result = match (name, parent) {
         (Some(n), Some(p)) if given.len() == count => {
             let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
-            let mut marks = marks();
-            let dirs = if marked { with_marks(&marks, &given) } else { given };
+            // 표시한 폴더와 이어 만들기: 고른 폴더의 실제 경로는 표시를 잡기 전에 구한다
+            let dirs = if marked { marks().with(&real_or_given(&given)) } else { given };
             if dirs.len() > MAX_MEMBERS {
                 Err(sakadu::spaces::Problem::TooMany.text())
             } else {
                 let made = create(Spaces::load(), n, p, &dirs, save);
                 if made.is_ok() {
-                    for d in &dirs {
-                        marks.unmark(&directory(d).unwrap_or_else(|_| d.clone()));
+                    let real = real_or_given(&dirs);
+                    let mut marks = marks();
+                    for d in &real {
+                        marks.unmark(d);
                     }
                 }
                 made
@@ -600,18 +614,19 @@ mod tests {
     fn menu_marks_then_adds_to_a_link() {
         with_dirs("menu", |parent, members| {
             let mut spaces = Spaces::default();
-            let mut marks = Marks::default();
+            let marks = Mutex::new(Marks::default());
+            let read = |t: &[String], spaces: &Spaces| SakaduLinkLines::read(t, false, &lock(&marks).clone(), spaces);
             let a = vec![members[0].clone()];
-            assert_eq!(labels(&SakaduLinkLines::read(&a, false, &marks, &spaces)), ["1"]);
-            assert_eq!(mark(&mut marks, &spaces, &a, true).unwrap(), "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link");
-            assert!(mark(&mut marks, &spaces, &["/".to_string()], true).is_err(), "디스크 전체는 표시하지 않는다");
+            assert_eq!(labels(&read(&a, &spaces)), ["1"]);
+            assert_eq!(mark(&marks, &spaces, &a, true).unwrap(), "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link");
+            assert!(mark(&marks, &spaces, &["/".to_string()], true).is_err(), "디스크 전체는 표시하지 않는다");
             let b = vec![members[1].clone()];
-            let lines = SakaduLinkLines::read(&b, false, &marks, &spaces);
+            let lines = read(&b, &spaces);
             assert_eq!(labels(&lines), ["1", "3"]);
             assert_eq!(lines.rows[1].count, 2);
-            assert_eq!(labels(&SakaduLinkLines::read(&a, false, &marks, &spaces)), ["2"]);
-            assert_eq!(mark(&mut marks, &spaces, &a, false).unwrap(), "연결 표시를 풀었어요");
-            assert!(marks.is_empty());
+            assert_eq!(labels(&read(&a, &spaces)), ["2"]);
+            assert_eq!(mark(&marks, &spaces, &a, false).unwrap(), "연결 표시를 풀었어요");
+            assert!(lock(&marks).is_empty());
 
             create(Spaces::default(), "봄", parent, members, |s| {
                 spaces = s.clone();
@@ -620,29 +635,29 @@ mod tests {
             let id = key(&spaces.list()[0]);
             let c = util::join(parent, "C");
             fs::create_dir(&c).unwrap();
-            let lines = SakaduLinkLines::read(std::slice::from_ref(&c), false, &marks, &spaces);
+            let lines = read(std::slice::from_ref(&c), &spaces);
             assert_eq!(labels(&lines), ["1", "4", "5"]);
             // SAFETY: 줄과 글자를 가진 lines가 아직 살아 있다.
             unsafe { assert_eq!(CStr::from_ptr(lines.rows[2].id).to_str().unwrap(), id) };
-            assert_eq!(labels(&SakaduLinkLines::read(&a, false, &marks, &spaces))[2], "5v");
+            assert_eq!(labels(&read(&a, &spaces))[2], "5v");
             let folder = util::join(parent, "Link - 봄");
-            assert_eq!(labels(&SakaduLinkLines::read(std::slice::from_ref(&folder), false, &marks, &spaces))[2], "5x");
+            assert_eq!(labels(&read(std::slice::from_ref(&folder), &spaces))[2], "5x");
 
-            mark(&mut marks, &spaces, std::slice::from_ref(&c), true).unwrap();
+            mark(&marks, &spaces, std::slice::from_ref(&c), true).unwrap();
             let before = spaces.clone();
-            assert!(add(&mut spaces, &mut marks, &id, &[c.clone(), folder], |_| panic!()).is_err());
+            assert!(add(&mut spaces, &marks, &id, &[c.clone(), folder], |_| panic!()).is_err());
             assert_eq!(spaces, before, "하나라도 안 되면 그대로");
-            assert!(add(&mut spaces, &mut marks, "stale", std::slice::from_ref(&c), |_| panic!()).is_err());
-            assert!(add(&mut spaces, &mut marks, &id, std::slice::from_ref(&c), |_| Err(std::io::Error::other("fail"))).is_err());
-            assert_eq!((marks.len(), &spaces), (1, &before), "저장하지 못하면 표시도 기록도 그대로");
+            assert!(add(&mut spaces, &marks, "stale", std::slice::from_ref(&c), |_| panic!()).is_err());
+            assert!(add(&mut spaces, &marks, &id, std::slice::from_ref(&c), |_| Err(std::io::Error::other("fail"))).is_err());
+            assert_eq!((lock(&marks).len(), &spaces), (1, &before), "저장하지 못하면 표시도 기록도 그대로");
             let mut saved = None;
-            assert_eq!(add(&mut spaces, &mut marks, &id, std::slice::from_ref(&c), |s| {
+            assert_eq!(add(&mut spaces, &marks, &id, std::slice::from_ref(&c), |s| {
                 saved = Some(s.clone());
                 Ok(())
             }).unwrap(), "‘봄’에 묶었어요");
             assert_eq!(saved.unwrap().list()[0].members.len(), 3);
-            assert!(marks.is_empty());
-            assert_eq!(add(&mut spaces, &mut marks, &id, &a, |_| panic!()).unwrap(), "이미 ‘봄’에 묶여 있어요");
+            assert!(lock(&marks).is_empty());
+            assert_eq!(add(&mut spaces, &marks, &id, &a, |_| panic!()).unwrap(), "이미 ‘봄’에 묶여 있어요");
         });
     }
 
