@@ -270,6 +270,12 @@ bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
    2 작업 공간 보기(0 레일, 1 목록, 2 회전판), 3 레일을 둘 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래).
    세션 파일이 없거나 모르는 값이면 0. set은 바뀌었으면 true */
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
+/* 기본 보기 (Windows와 같은 defsort·defview): 정렬 값(아래 네 비트 기준, 위 네 비트 분류), 내림차순, 보기 번호
+   (0 자세히, 1 큰 아이콘, 2 아주 큰 아이콘, 3 보통 아이콘, 4 작은 아이콘, 5 목록, 6 트리). 없으면 이름 오름차순·자세히.
+   set은 바뀌었으면 true (칸은 그대로). apply_view는 모든 작업 공간에 저장된 칸에 걸고 바뀐 칸의 수를 돌려준다 */
+void sakadu_workspaces_default_view(const SakaduWorkspaces *w, uint8_t *sort_key, bool *sort_desc, uint8_t *view);
+bool sakadu_workspaces_set_default_view(SakaduWorkspaces *w, uint8_t sort_key, bool sort_desc, uint8_t view);
+size_t sakadu_workspaces_apply_view(SakaduWorkspaces *w, uint8_t sort_key, bool sort_desc, uint8_t view);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
 char *sakadu_workspaces_accent(const SakaduWorkspaces *w);  // 설정의 강조 색 키 (세션의 accent, 없으면 "blue"). sakadu_string_free로 푼다
 bool sakadu_workspaces_set_places(SakaduWorkspaces *w, const char *const *keys, size_t count);
