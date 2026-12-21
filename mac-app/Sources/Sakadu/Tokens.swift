@@ -210,6 +210,8 @@ enum Pal {
     static let selText = role { $0.sel_text }
     /// 다른 칸(키보드가 없는 목록)에 남은 선택
     static let selInactive = role { $0.sel_inactive }
+    /// 함께 고른 탭의 바탕 (#159): 칸 면과 지금 탭 바탕(accentSoft)을 반씩. 대비 높이기에서는 sepStrong 1px 테두리를 더한다
+    static let picked = role { $0.picked }
     /// 키보드 포커스 테두리 (Tok.focusW)
     static let focus = role { $0.focus }
     /// 단추판

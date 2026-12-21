@@ -25,6 +25,7 @@ typedef struct SakaduRgba { float r, g, b, a; } SakaduRgba;  // sRGB 0~1
 typedef struct SakaduTheme {
     SakaduRgba window, pane, sunk, strip, field, text, dim, faint, border, hover;
     SakaduRgba sel, sel_text, sel_inactive, accent, accent_soft, thumb, pane_border, chip_text, focus, control;
+    SakaduRgba picked;  // 함께 고른 탭의 바탕 (#159)
 } SakaduTheme;
 
 // accent: 강조 색 키("blue", "green" …, "system". NULL·모르는 키는 파랑). system_accent: 맥의 강조 색 ("system"일 때. a가 0이면 없음)
@@ -423,6 +424,23 @@ int64_t sakadu_carousel_offset(size_t i, size_t current, size_t n);  // i번 공
 // targets에 각 자리의 시작 n개 (끌어낸 것은 NaN), end에 마지막 것 다음 자리. 놓을 자리(그 앞에 넣는다. 끝이면 n)를 돌려준다
 size_t sakadu_strip_plan(const float *sizes, size_t n, float origin, float gap, intptr_t skip, bool drop, float center, float width, float *targets,
                          float *end);
+
+// 확장자별 우클릭 메뉴 줄 (#179, Windows와 같은 파일 menus.txt). 줄 목록은 "확장자\t보일 이름\t찾을 이름\n" 줄들 (sakadu_string_free로 푼다)
+char *sakadu_menus_list(void);                                       // 둔 줄 모두, 메뉴의 차례대로
+char *sakadu_menus_for_files(const char *const *paths, size_t n);    // 고른 파일 모두에 둔 앱들 (폴더는 부르는 쪽이 뺀다)
+char *sakadu_menus_ext_of(const char *path);                         // 확장자 (작은 글자, 점 없이). 없으면 NULL
+// 두거나 빼고 저장한다. 1 두었다, 0 뺐다, -1 더 둘 수 없다(error에 알릴 말), -2 확장자·이름을 모른다, -3 저장하지 못했다(error에 까닭)
+int32_t sakadu_menus_toggle(const char *ext, const char *name, const char *id, char **error);
+bool sakadu_menus_move(size_t k, bool up, char **error);  // k번째 줄을 한 칸 위·아래로 옮겨 저장. 옮겼으면 true
+bool sakadu_menus_remove(size_t k, char **error);         // k번째 줄을 빼고 저장. 뺐으면 true
+
+// 탭 여러 개 고르기 (#159, Windows와 같은 규칙). 번호는 그 칸의 탭 차례, picked·closing은 작은 것부터.
+// ⌘(add)·⇧(range)+클릭으로 새로 고른 탭 번호를 out(n개 자리)에 적고 그 수를 돌려준다 (지금 탭은 늘 든다)
+size_t sakadu_tab_pick_click(size_t n, size_t active, const size_t *picked, size_t len, size_t t, bool add, bool range, size_t *out);
+// closing을 닫은 뒤의 지금 탭 (남은 탭 차례의 번호). 남는 탭이 없으면 -1
+intptr_t sakadu_tab_active_after_close(size_t n, size_t active, const size_t *closing, size_t len);
+// picked를 원래 차례의 at 앞으로 한 덩어리로 옮긴 차례(옛 번호들)를 out(n개 자리)에 적는다
+size_t sakadu_tab_moved_order(size_t n, const size_t *picked, size_t len, size_t at, size_t *out);
 
 // ── 폴더 감시 ──
 // 보는 폴더 바로 안에 항목이 생기거나 없어지거나 이름이 바뀌면 알린다 (kqueue). 하위 폴더 안의 일, 파일 내용만 바뀐 것은 오지 않는다.

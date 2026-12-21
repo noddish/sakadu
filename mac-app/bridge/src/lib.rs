@@ -291,6 +291,8 @@ pub struct SakaduTheme {
     pub chip_text: SakaduRgba,
     pub focus: SakaduRgba,
     pub control: SakaduRgba,
+    /// 함께 고른 탭의 바탕 (#159, `ui::paint::picked_fill`)
+    pub picked: SakaduRgba,
 }
 
 fn theme_of(t: &palette::Theme) -> SakaduTheme {
@@ -315,6 +317,7 @@ fn theme_of(t: &palette::Theme) -> SakaduTheme {
         chip_text: t.chip_text.into(),
         focus: t.focus.into(),
         control: t.control.into(),
+        picked: sakadu::ui::paint::picked_fill(t).into(),
     }
 }
 
@@ -3114,6 +3117,158 @@ pub unsafe extern "C" fn sakadu_strip_plan(
     plan.insert
 }
 
+// ── 확장자별 우클릭 메뉴 줄 (#179, Windows와 같은 파일 menus.txt: `sakadu::menus`) ──
+// 부를 때마다 설정 폴더의 menus.txt를 읽는다 (작은 파일이고, 메뉴를 열거나 고칠 때만 부른다).
+// 줄 목록은 "확장자\t보일 이름\t찾을 이름" 줄들로 돌려준다 (칸에는 탭·줄바꿈이 없다: 공용 코드가 빈칸으로 바꿔 둔다)
+
+fn menu_lines<'a>(apps: impl Iterator<Item = &'a sakadu::menus::OpenApp>) -> *mut c_char {
+    let text: String = apps.map(|a| format!("{}\t{}\t{}\n", a.ext, a.name, a.id)).collect();
+    give_string(&text)
+}
+
+/// 둔 줄 모두, 메뉴의 차례대로 (sakadu_string_free로 푼다)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_menus_list() -> *mut c_char {
+    let m = sakadu::menus::Menus::load();
+    menu_lines(m.entries())
+}
+
+/// 고른 파일들 모두에 둔 앱들 (`Menus::for_files`: 파일마다 그 확장자에 같은 앱을 두었을 때만). 폴더는 부르는 쪽이 뺀다
+///
+/// # Safety
+/// `paths`는 null이거나 `n`개의 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_menus_for_files(paths: *const *const c_char, n: usize) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 n개의 유효한 문자열을 넘긴다
+    let paths = unsafe { texts(paths, n) };
+    if paths.len() != n {
+        return give_string("");
+    }
+    let m = sakadu::menus::Menus::load();
+    menu_lines(m.for_files(&paths).into_iter())
+}
+
+/// 경로의 확장자 (작은 글자, 점 없이). 없으면 null
+///
+/// # Safety
+/// `path`는 null이거나 NUL로 끝나는 UTF-8 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_menus_ext_of(path: *const c_char) -> *mut c_char {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let Some(path) = (unsafe { str_of(path) }) else { return ptr::null_mut() };
+    sakadu::menus::ext_of(path).map_or(ptr::null_mut(), |e| give_string(&e))
+}
+
+/// 그 확장자에 그 앱을 두거나 이미 두었으면 빼고 저장한다. 1: 두었다, 0: 뺐다,
+/// -1: 더 둘 수 없다(`error`에 알릴 말), -2: 확장자나 앱 이름을 모른다, -3: 저장하지 못했다(`error`에 까닭)
+///
+/// # Safety
+/// 글자는 null이거나 NUL로 끝나는 UTF-8 문자열, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_menus_toggle(ext: *const c_char, name: *const c_char, id: *const c_char, error: *mut *mut c_char) -> i32 {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let (Some(ext), Some(name), Some(id)) = (unsafe { str_of(ext) }, unsafe { str_of(name) }, unsafe { str_of(id) }) else { return -2 };
+    let mut m = sakadu::menus::Menus::load();
+    match m.toggle(ext, name, id) {
+        Err(sakadu::menus::Refused::Full) => {
+            if !error.is_null() {
+                // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+                unsafe { *error = give_string(&sakadu::menus::full_note()) };
+            }
+            -1
+        }
+        Err(sakadu::menus::Refused::Unknown) => -2,
+        Ok(on) => match m.save() {
+            Ok(()) => i32::from(on),
+            Err(e) => {
+                give_error(error, &e);
+                -3
+            }
+        },
+    }
+}
+
+/// k번째 줄을 한 칸 위(up)나 아래로 옮기고 저장한다. 옮겨 저장했으면 true. 저장하지 못했으면 false이고 `error`에 까닭
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_menus_move(k: usize, up: bool, error: *mut *mut c_char) -> bool {
+    let mut m = sakadu::menus::Menus::load();
+    if !m.move_by(k, up) {
+        return false;
+    }
+    m.save().map_err(|e| give_error(error, &e)).is_ok()
+}
+
+/// k번째 줄을 빼고 저장한다. 빼서 저장했으면 true. 저장하지 못했으면 false이고 `error`에 까닭
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_menus_remove(k: usize, error: *mut *mut c_char) -> bool {
+    let mut m = sakadu::menus::Menus::load();
+    if m.remove(k).is_none() {
+        return false;
+    }
+    m.save().map_err(|e| give_error(error, &e)).is_ok()
+}
+
+// ── 탭 여러 개 고르기 (#159, Windows와 같은 규칙: `ui::tab_pick`) ──
+
+/// 탭을 ⌘·⇧+클릭했을 때 새로 고른 탭 번호를 `out`에 작은 것부터 적고 그 수를 돌려준다 (지금 탭은 늘 든다).
+/// `add`는 Windows의 Ctrl(맥 ⌘: 넣고 빼기), `range`는 Shift(지금 탭부터 누른 탭까지)
+///
+/// # Safety
+/// `picked`는 값 `len`개, `out`은 값 `n`개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_pick_click(n: usize, active: usize, picked: *const usize, len: usize, t: usize, add: bool, range: bool, out: *mut usize) -> usize {
+    if out.is_null() || (picked.is_null() && len > 0) || active >= n {
+        return 0;
+    }
+    // SAFETY: 부르는 쪽이 값 len개를 넘긴다
+    let picked = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(picked, len) } };
+    let got = sakadu::ui::tab_pick::pick_click(n, active, picked, t, add, range);
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다 (고른 번호는 모두 n보다 작고 겹치지 않는다)
+    let dst = unsafe { std::slice::from_raw_parts_mut(out, n) };
+    let k = got.len().min(n);
+    dst[..k].copy_from_slice(&got[..k]);
+    k
+}
+
+/// 탭이 n개인 칸에서 `closing`(작은 것부터)을 닫은 뒤의 지금 탭 (남은 탭 차례의 번호). 남는 탭이 없으면 -1
+///
+/// # Safety
+/// `closing`은 값 `len`개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_active_after_close(n: usize, active: usize, closing: *const usize, len: usize) -> isize {
+    if closing.is_null() && len > 0 {
+        return -1;
+    }
+    // SAFETY: 부르는 쪽이 값 len개를 넘긴다
+    let closing = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(closing, len) } };
+    sakadu::ui::tab_pick::active_after_close(n, active, closing).map_or(-1, |k| k as isize)
+}
+
+/// 탭이 n개인 칸에서 `picked`(작은 것부터)를 원래 차례의 `at` 앞으로 한 덩어리로 옮긴 차례(옛 번호들)를 `out`에 적는다 (n개)
+///
+/// # Safety
+/// `picked`는 값 `len`개, `out`은 값 `n`개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_moved_order(n: usize, picked: *const usize, len: usize, at: usize, out: *mut usize) -> usize {
+    if out.is_null() || (picked.is_null() && len > 0) {
+        return 0;
+    }
+    // SAFETY: 부르는 쪽이 값 len개를 넘긴다
+    let picked = if len == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(picked, len) } };
+    let order = sakadu::ui::tab_pick::moved_order(n, picked, at);
+    // SAFETY: 부르는 쪽이 값 n개를 쓸 수 있는 곳을 넘긴다 (차례는 늘 n개다)
+    let dst = unsafe { std::slice::from_raw_parts_mut(out, n) };
+    let k = order.len().min(n);
+    dst[..k].copy_from_slice(&order[..k]);
+    k
+}
+
 fn search_setting(change: impl FnOnce(&mut search::Setting) -> bool) -> bool {
     let mut changed = false;
     match search::Setting::update(|s| changed = change(s)) {
@@ -4531,6 +4686,66 @@ mod tests {
             assert_eq!(out, [224.0, 24.0, 876.0, 576.0]);
             assert_eq!(sakadu_card_place(narrow.as_ptr(), 1, 0, false, out.as_mut_ptr()), -1);
             assert_eq!(sakadu_card_place(ptr::null(), 1, 0, false, out.as_mut_ptr()), -1);
+        }
+    }
+
+    /// 확장자별 메뉴 줄 (#179): 두고 빼기, 고른 파일 모두에 둔 앱, 옮기기·빼기가 menus.txt에 적힌다
+    #[test]
+    fn menu_apps_come_through() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-menus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = c_string(dir.to_str().unwrap());
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let text = |s: *mut c_char| -> String {
+            // SAFETY: 연결부가 돌려준 글자
+            let t = unsafe { CStr::from_ptr(s) }.to_str().unwrap().to_string();
+            unsafe { sakadu_string_free(s) };
+            t
+        };
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(config.as_ptr());
+            let (psd, txt) = (c_string("psd"), c_string("txt"));
+            let (ps, ps_id, code, code_id) = (c_string("Photoshop"), c_string("com.adobe.Photoshop"), c_string("Code"), c_string("com.microsoft.VSCode"));
+            assert_eq!(text(sakadu_menus_list()), "");
+            assert_eq!(sakadu_menus_toggle(psd.as_ptr(), ps.as_ptr(), ps_id.as_ptr(), ptr::null_mut()), 1);
+            assert_eq!(sakadu_menus_toggle(txt.as_ptr(), code.as_ptr(), code_id.as_ptr(), ptr::null_mut()), 1);
+            assert_eq!(sakadu_menus_toggle(psd.as_ptr(), code.as_ptr(), code_id.as_ptr(), ptr::null_mut()), 1);
+            assert_eq!(text(sakadu_menus_list()), "psd\tPhotoshop\tcom.adobe.Photoshop\ntxt\tCode\tcom.microsoft.VSCode\npsd\tCode\tcom.microsoft.VSCode\n");
+            let files = [c_string("/a/그림.PSD"), c_string("/a/메모.txt")];
+            let ptrs: Vec<*const c_char> = files.iter().map(|c| c.as_ptr()).collect();
+            assert_eq!(text(sakadu_menus_for_files(ptrs.as_ptr(), 1)), "psd\tPhotoshop\tcom.adobe.Photoshop\npsd\tCode\tcom.microsoft.VSCode\n");
+            assert_eq!(text(sakadu_menus_for_files(ptrs.as_ptr(), 2)), "psd\tCode\tcom.microsoft.VSCode\n", "an app set for every kind");
+            assert_eq!(text(sakadu_menus_ext_of(ptrs[0])), "psd");
+            assert!(sakadu_menus_ext_of(c_string("/a/README").as_ptr()).is_null());
+            assert!(sakadu_menus_move(2, true, ptr::null_mut()) && !sakadu_menus_move(0, true, ptr::null_mut()));
+            assert!(sakadu_menus_remove(0, ptr::null_mut()) && !sakadu_menus_remove(9, ptr::null_mut()));
+            assert_eq!(text(sakadu_menus_list()), "psd\tCode\tcom.microsoft.VSCode\ntxt\tCode\tcom.microsoft.VSCode\n");
+            assert_eq!(sakadu_menus_toggle(psd.as_ptr(), code.as_ptr(), code_id.as_ptr(), ptr::null_mut()), 0, "a second toggle takes it away");
+            assert_eq!(sakadu_menus_toggle(c_string("").as_ptr(), code.as_ptr(), code_id.as_ptr(), ptr::null_mut()), -2);
+            let saved = std::fs::read_to_string(dir.join("menus.txt")).unwrap();
+            assert_eq!(saved, "sakadu-menus 1\nopen\ttxt\tCode\tcom.microsoft.VSCode\n");
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 탭 여러 개 고르기 규칙을 그대로 넘긴다 (#159)
+    #[test]
+    fn tab_picking_comes_through() {
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            let mut out = [0usize; 5];
+            // 탭 5개, 지금 탭 1번: ⌘로 3번을 넣고, ⇧로 1~3번
+            let k = sakadu_tab_pick_click(5, 1, [1usize].as_ptr(), 1, 3, true, false, out.as_mut_ptr());
+            assert_eq!(&out[..k], &[1, 3]);
+            let k = sakadu_tab_pick_click(5, 1, [1usize, 4].as_ptr(), 2, 3, false, true, out.as_mut_ptr());
+            assert_eq!(&out[..k], &[1, 2, 3]);
+            assert_eq!(sakadu_tab_pick_click(5, 1, ptr::null(), 0, 4, true, false, out.as_mut_ptr()), 2);
+            assert_eq!(sakadu_tab_active_after_close(5, 1, [1usize, 2, 3].as_ptr(), 3), 1);
+            assert_eq!(sakadu_tab_active_after_close(3, 0, [0usize, 1, 2].as_ptr(), 3), -1);
+            assert_eq!(sakadu_tab_moved_order(5, [1usize, 3].as_ptr(), 2, 5, out.as_mut_ptr()), 5);
+            assert_eq!(out, [0, 2, 4, 1, 3]);
         }
     }
 

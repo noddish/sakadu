@@ -143,6 +143,26 @@ struct WorkspaceDesk {
     @Published private(set) var placeKeys: [String] = []
     private var refreshingSide = false
 
+    /// 확장자별 우클릭 메뉴 줄 (#179, Windows와 같은 menus.txt). 설정 창을 볼 때 다시 읽는다
+    @Published private(set) var menuApps: [MenuApps.App] = MenuApps.all()
+    /// 줄을 고친 뒤 알릴 말 (뺐다, 저장하지 못했다)
+    @Published private(set) var menuNote: String?
+
+    func refreshMenuApps() { menuApps = MenuApps.all() }
+
+    /// k번째 줄을 한 칸 위나 아래로 (Windows 관리 메뉴의 위로·아래로 옮기기)
+    func moveMenuApp(_ k: Int, up: Bool) {
+        menuNote = MenuApps.move(k, up: up)
+        refreshMenuApps()
+    }
+
+    /// k번째 줄을 메뉴에서 뺀다
+    func removeMenuApp(_ k: Int) {
+        let gone = menuApps.indices.contains(k) ? menuApps[k] : nil
+        menuNote = MenuApps.remove(k) ?? gone.map { "‘.\($0.ext)’ 파일의 첫 메뉴에서 ‘\($0.label)’를 뺐어요" }
+        refreshMenuApps()
+    }
+
     /// 늘 보일 곳은 세션에 적힌 순서 그대로 둔다. 알려진 폴더 이름만 대소문자를 가리지 않는다
     static let userPlaces: [(key: String, name: String)] = [
         ("desktop", "데스크탑"), ("downloads", "다운로드"), ("documents", "문서"),
@@ -386,6 +406,7 @@ struct SettingsView: View {
                 cardSection
                 lookSection
                 if model.side != nil { listSection }
+                if model.side != nil { menuSection }
             case .sidebar:
                 sideSection
                 placesSection
@@ -477,6 +498,52 @@ extension SettingsView {
         } footer: {
             Text("끄면 방문 기록을 더 남기지 않고 시작 화면과 명령 메뉴(⌘K)에서 최근 위치를 숨겨요.")
         }
+    }
+
+    /// 우클릭 메뉴 (#179, Windows 설정 › 일반의 '우클릭 메뉴' 카드와 같다): 확장자별로 둔 앱마다 한 줄, 관리 메뉴로 옮기고 뺀다
+    var menuSection: some View {
+        Section {
+            if model.menuApps.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("확장자별로 둔 앱이 없어요")
+                    Text("파일 우클릭 › 다른 앱으로 열기 › 첫 메뉴에 두기에서 앱을 고르면 열기 아래에 보여요")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(Array(model.menuApps.enumerated()), id: \.offset) { k, app in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: ".\(app.ext) · \(app.label)")
+                            Text(verbatim: "\(app.id) · 이 종류의 파일을 우클릭하면 열기 바로 아래에 보여요")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer()
+                        Menu("관리") {
+                            if k > 0 { Button("위로 옮기기") { model.moveMenuApp(k, up: true) } }
+                            if k + 1 < model.menuApps.count { Button("아래로 옮기기") { model.moveMenuApp(k, up: false) } }
+                            if model.menuApps.count > 1 { Divider() }
+                            Button("메뉴에서 빼기") { model.removeMenuApp(k) }
+                        }
+                        .fixedSize()
+                        .accessibilityLabel("\(app.label) 관리")
+                    }
+                }
+            }
+        } header: {
+            Text("우클릭 메뉴")
+        } footer: {
+            if let note = model.menuNote {
+                Text(note)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onAppear { model.refreshMenuApps() }
     }
 
     /// 미리 보기 창은 작업 공간별로, 카드는 모든 공간에 적용한다
