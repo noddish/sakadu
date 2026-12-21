@@ -94,6 +94,8 @@ pub struct Look {
     pub tree_follow: bool,
     /// 최근 위치: 다녀간 폴더를 기록해 시작 화면과 명령 메뉴(Ctrl+K)에 보인다 (#167). 끄면 기록도 멈추고 둘 다에서 숨긴다. 기본은 켬
     pub start_recent: bool,
+    /// Link 함께 보기: 연결된 폴더를 열면 목록 아래에 Link 구역을 붙인다 (#168). 끄면 모든 칸에서 구역을 숨긴다 (Link 기록은 그대로). 기본은 켬
+    pub link_zones: bool,
 }
 
 impl Default for Look {
@@ -113,6 +115,7 @@ impl Default for Look {
             side_common_first: false,
             tree_follow: true,
             start_recent: true,
+            link_zones: true,
         }
     }
 }
@@ -224,6 +227,7 @@ pub(crate) fn write_body(out: &mut String, s: &Session) {
     writeln!(out, "sidefirst={}", if s.look.side_common_first { "common" } else { "pins" }).unwrap();
     writeln!(out, "treefollow={}", s.look.tree_follow as u8).unwrap();
     writeln!(out, "startrecent={}", s.look.start_recent as u8).unwrap();
+    writeln!(out, "linkzones={}", s.look.link_zones as u8).unwrap();
     for r in &s.recent {
         writeln!(out, "recent={r}").unwrap();
     }
@@ -321,6 +325,7 @@ pub(crate) fn parse_body<'a>(lines: impl IntoIterator<Item = &'a str>) -> Sessio
             "widecols" => s.look.wide_cols = value != "0",
             "treefollow" => s.look.tree_follow = value != "0",
             "startrecent" => s.look.start_recent = value != "0",
+            "linkzones" => s.look.link_zones = value != "0",
             // 모르는 값은 고정한 곳이 위
             "sidefirst" => s.look.side_common_first = value.trim() == "common",
             "places" => s.look.places = names(value),
@@ -407,6 +412,7 @@ mod tests {
                 side_common_first: true,
                 tree_follow: false,
                 start_recent: false,
+                link_zones: false,
             },
             panes: vec![
                 PaneState {
@@ -483,6 +489,14 @@ mod tests {
     fn start_recent_defaults_on_for_old_files() {
         assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.start_recent);
         assert!(!parse("sakadu-session 1\nstartrecent=0").unwrap().look.start_recent);
+    }
+
+    /// Link 함께 보기: 이 줄이 없는 예전 파일도 켠 채로 연다 (#168)
+    #[test]
+    fn link_zones_default_on_for_old_files() {
+        assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.link_zones);
+        assert!(!parse("sakadu-session 1\nlinkzones=0").unwrap().look.link_zones);
+        assert!(Look::first_run().link_zones, "a new install shows Link zones");
     }
 
     /// 늘 보일 곳: 예전 파일은 하나도 없이, 빈 줄과 빈 칸은 건너뛴다 (#96)

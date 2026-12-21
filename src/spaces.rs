@@ -678,6 +678,29 @@ mod tests {
         assert_eq!(inside, Err(Problem::PlaceInMember("D:\\업무\\a".into())));
     }
 
+    /// 폴더를 셋 이상 묶을 수 있다 (#168): 처음부터 셋, 뒤에 넷째부터 더하기, MAX_MEMBERS개까지. 넘으면 그 수를 말한다
+    #[test]
+    fn three_or_more_folders_can_share_one_link() {
+        let mut s = Spaces::default();
+        let i = made(&mut s, &["D:\\업무\\가나", "D:\\업무\\다라", "D:\\업무\\마바"], "셋");
+        assert_eq!(s.get(i).unwrap().members.len(), 3);
+        for m in ["D:\\업무\\가나", "D:\\업무\\다라", "D:\\업무\\마바"] {
+            assert_eq!(s.of_member(m), vec![i], "{m}");
+        }
+        assert_eq!(s.add_member(i, "D:\\업무\\사아"), Ok(true));
+        for n in 5..=MAX_MEMBERS {
+            assert_eq!(s.add_member(i, &format!("D:\\업무\\폴더{n}")), Ok(true), "member {n}");
+        }
+        assert_eq!(s.get(i).unwrap().members.len(), MAX_MEMBERS);
+        assert_eq!(s.add_member(i, "D:\\업무\\하나 더"), Err(Problem::TooMany));
+        assert!(Problem::TooMany.text().contains(&MAX_MEMBERS.to_string()));
+        assert_eq!(Spaces::parse(&s.serialize()), Some(s.clone()), "every member is kept in the file");
+        // 처음 만들 때도 같은 한도
+        let many: Vec<String> = (0..=MAX_MEMBERS).map(|n| format!("E:\\일\\{n}")).collect();
+        assert_eq!(Spaces::default().plan_new(&many, "많음", None, &guarded(), none), Err(Problem::TooMany));
+        assert_eq!(Spaces::default().plan_new(&many[..MAX_MEMBERS], "많음", None, &guarded(), none).unwrap().members.len(), MAX_MEMBERS);
+    }
+
     /// 공간끼리 겹치지 않는다: 다른 공간의 공유 폴더를 구성 폴더로 쓰거나 그 안에 새 공유 폴더를 만들 수 없다
     #[test]
     fn spaces_do_not_overlap() {

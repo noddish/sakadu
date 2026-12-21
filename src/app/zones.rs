@@ -70,6 +70,8 @@ impl App {
     /// 지금 보이는 구역 항목은 새로 읽을 때까지 그대로 둔다 (깜박이지 않게)
     pub(super) fn start_zones(&mut self, p: usize, t: usize) {
         let (sort, hidden) = (self.panes[p].sort, self.show_hidden);
+        // Link 함께 보기를 껐으면(#168) 구역을 하나도 두지 않는다: 남은 구역과 그 항목도 아래에서 치운다
+        let on = self.look.link_zones;
         let tab = &mut self.panes[p].tabs[t];
         let dir = match tab.loc.dir() {
             Some(d) if !tab.in_archive => d.to_string(),
@@ -80,7 +82,7 @@ impl App {
         };
         let mut zones = Vec::new();
         let mut reads = Vec::new();
-        for i in self.spaces.of_member(&dir) {
+        for i in if on { self.spaces.of_member(&dir) } else { Vec::new() } {
             let Some(s) = self.spaces.get(i) else { continue };
             let old = tab.zones.iter().find(|z| spaces::same_dir(&z.folder, &s.folder));
             let clash = self.spaces.clashes(i);
@@ -206,6 +208,30 @@ impl App {
         self.invalidate();
     }
 
+    /// Link 함께 보기를 켜거나 끈다 (#168, 보기 방식 메뉴): 모든 칸·탭의 구역을 맞추고 저장한다.
+    /// 끄면 구역 항목과 감시가 함께 빠지고, 켜면 지금 연 폴더의 Link 폴더를 다시 읽는다. Link 기록은 건드리지 않는다
+    pub(super) fn set_link_zones(&mut self, on: bool) {
+        if self.look.link_zones == on {
+            return;
+        }
+        self.look.link_zones = on;
+        // 다 읽은 탭만 맞춘다: 읽는 중인 탭은 목록이 오면 load가 start_zones를 부른다 (되살릴 선택을 빈 목록으로 덮지 않게)
+        for p in 0..self.panes.len() {
+            for t in 0..self.panes[p].tabs.len() {
+                if matches!(self.panes[p].tabs[t].state, LoadState::Ready) {
+                    self.start_zones(p, t);
+                }
+            }
+        }
+        for p in 0..self.layout.count() {
+            self.clamp_scroll(p);
+        }
+        self.sync_watches();
+        self.save_session();
+        self.flash(self.active, if on { "Link 구역을 다시 보여요" } else { "Link 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요" }.to_string());
+        self.invalidate();
+    }
+
     /// Link 폴더를 연다 (#168 구역 머리글 메뉴). 지금 탭이면 뒤로 가기로 돌아온다. 그사이 칸이 줄었으면 지금 칸에서
     pub(super) fn open_link_folder(&mut self, pane: usize, folder: String, new_tab: bool) {
         let p = if pane < self.layout.count() { pane } else { self.active };
@@ -310,10 +336,16 @@ impl App {
         for m in &members {
             self.space_marks.unmark(m);
         }
-        self.space_naming = Some(folder.clone());
-        self.space_fresh = Some(folder.clone());
         // 구성 폴더를 보는 칸(구역이 생긴다)과 공유 폴더가 든 폴더를 보는 칸(새 폴더 줄)을 다시 읽는다. 다 읽으면 이름 상자를 연다
         let parent = util::parent(&folder);
+        // Link 함께 보기를 꺼 두었으면(#168) 구역이 생기지 않는다: 새 폴더 줄이 보일 칸이 없으면 이름 상자를 기다리지 않는다
+        // (기다리면 한참 뒤 폴더를 옮겨 다니다 뜬금없이 열린다). 이름은 설정의 Link에서 바꾼다
+        let shows_parent = (0..self.layout.count()).any(|p| self.panes[p].tab().loc.dir().is_some_and(|d| parent.as_deref().is_some_and(|q| spaces::same_dir(q, d))));
+        let naming = self.look.link_zones || shows_parent;
+        if naming {
+            self.space_naming = Some(folder.clone());
+        }
+        self.space_fresh = Some(folder.clone());
         for p in 0..self.layout.count() {
             let here = self.panes[p].tab().loc.dir().map(String::from);
             if here.is_some_and(|d| members.iter().any(|m| spaces::same_dir(m, &d)) || parent.as_deref().is_some_and(|q| spaces::same_dir(q, &d))) {
@@ -322,7 +354,13 @@ impl App {
         }
         // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
         let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요" };
-        self.flash(pane, format!("Link를 만들었어요 · Link 폴더 ‘{}’{who}", util::file_name(&folder)));
+        // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
+        let hidden = match (self.look.link_zones, naming) {
+            (true, _) => "",
+            (false, true) => " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요",
+            (false, false) => " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요 · 이름은 설정의 Link에서 바꿔요",
+        };
+        self.flash(pane, format!("Link를 만들었어요 · Link 폴더 ‘{}’{who}{hidden}", util::file_name(&folder)));
     }
 
     /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)

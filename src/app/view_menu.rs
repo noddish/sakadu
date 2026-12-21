@@ -5,24 +5,19 @@ use super::*;
 use crate::keys::Action;
 use sakadu::ui::menu::{MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_place, menu_width, paint_menu};
 
+/// 보기 방식 메뉴 맨 아래의 체크 줄 (#168): 끄면 모든 칸에서 Link 구역을 숨긴다
+const LINK_ZONES_LINE: &str = "Link 함께 보기";
+
 const LAYOUT_KEYS: [Action; 5] = [Action::Layout1, Action::Layout2, Action::Layout3, Action::Layout4, Action::Layout5];
 
 /// 어느 메뉴인지
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum MenuKind {
-    /// 보기 방식 여섯 가지 (ViewMode::ALL 순서). 숨김 항목은 도구 막대의 눈 단추로 켜고 끈다
+    /// 보기 방식 여섯 가지 (ViewMode::ALL 순서). 숨김 항목은 도구 막대의 눈 단추로 켜고 끈다.
+    /// Link가 하나라도 있으면 맨 아래에 'Link 함께 보기' 체크 줄 (#168)
     View,
     /// 칸 나누기 다섯 가지 (Layout::ALL 순서)
     Layout,
-}
-
-impl MenuKind {
-    fn len(self) -> usize {
-        match self {
-            MenuKind::View => ViewMode::ALL.len(),
-            MenuKind::Layout => Layout::ALL.len(),
-        }
-    }
 }
 
 /// 열린 메뉴
@@ -47,10 +42,19 @@ impl App {
         match m.kind {
             MenuKind::View => {
                 let current = self.panes[m.pane].view;
-                ViewMode::ALL.iter().map(|v| MenuLine::new(v.label()).icon(MenuIcon::View(*v)).checked(*v == current)).collect()
+                let mut lines: Vec<MenuLine> = ViewMode::ALL.iter().map(|v| MenuLine::new(v.label()).icon(MenuIcon::View(*v)).checked(*v == current)).collect();
+                if self.link_zones_line() {
+                    lines.push(MenuLine::new(LINK_ZONES_LINE).checked(self.look.link_zones).sep(true));
+                }
+                lines
             }
             MenuKind::Layout => Layout::ALL.iter().zip(LAYOUT_KEYS).map(|(l, a)| MenuLine::new(crate::keys::name(a)).icon(MenuIcon::Layout(*l)).checked(*l == self.layout)).collect(),
         }
+    }
+
+    /// 보기 방식 메뉴에 'Link 함께 보기' 줄을 둘지: Link가 하나라도 있을 때만 (없는 사람에게는 쓸 데 없는 줄이다)
+    fn link_zones_line(&self) -> bool {
+        !self.spaces.is_empty()
     }
 
     /// 메뉴 자리: 누른 단추 바로 아래, 오른쪽 끝을 단추에 맞춘다. 창 밖으로 나가지 않게.
@@ -127,6 +131,9 @@ impl App {
                 if let Some(v) = ViewMode::ALL.get(i) {
                     self.set_view(m.pane, *v);
                     self.save_session();
+                } else if i == ViewMode::ALL.len() && self.link_zones_line() {
+                    let on = !self.look.link_zones;
+                    self.set_link_zones(on);
                 }
             }
             MenuKind::Layout => {
@@ -164,8 +171,8 @@ impl App {
             self.view_menu = None;
             return false;
         }
+        let Some(n) = self.view_menu.map(|m| self.view_menu_lines(m).len()) else { return false };
         let Some(m) = self.view_menu.as_mut() else { return false };
-        let n = m.kind.len();
         match vk {
             VK_UP => m.sel = util::wrap_step(m.sel, n, true),
             VK_DOWN => m.sel = util::wrap_step(m.sel, n, false),
