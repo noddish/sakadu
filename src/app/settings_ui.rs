@@ -121,6 +121,8 @@ pub enum Ctl {
     DefView,
     /// 기본 보기를 모든 Workspace의 칸에 걸기 (먼저 묻는다)
     DefApply,
+    /// Link 함께 보기 (#168: 보기 방식 메뉴의 체크 줄과 같은 값)
+    LinkZones,
     Service,
     Global,
     Key(Action),
@@ -331,8 +333,16 @@ impl App {
                             header: "기본".into(),
                             rows: vec![
                                 row("새 탭을 열 위치", "새 탭(+)을 열 때 처음 보여 줄 곳", Widget::Drop(new_tab, Ctl::NewTab)),
-                                row("숨김 항목 보기", "숨김 파일과 폴더도 목록에 보여요", Widget::Toggle(self.show_hidden, Ctl::Hidden)),
-                                row("미리 보기 창", "고른 파일을 오른쪽에서 바로 봐요", Widget::Toggle(self.preview.is_some(), Ctl::Preview)),
+                                row(
+                                    "숨김 항목 보기",
+                                    format!("숨김 파일과 폴더도 목록에 보여요 · 도구 막대의 눈 단추와 같아요 · {}", self.key_label(Action::Hidden)),
+                                    Widget::Toggle(self.show_hidden, Ctl::Hidden),
+                                ),
+                                row(
+                                    "미리 보기 창",
+                                    format!("고른 파일을 오른쪽에서 바로 봐요 · 지금 Workspace에만 걸려요 · {}", self.key_label(Action::Preview)),
+                                    Widget::Toggle(self.preview.is_some(), Ctl::Preview),
+                                ),
                                 row("자동 미리 보기 카드", "그림·글 파일을 고르면 다른 칸 아래쪽에 작게 띄워요", Widget::Toggle(self.auto_card, Ctl::AutoCard)),
                             ],
                         },
@@ -411,7 +421,12 @@ impl App {
                             header: "모양".into(),
                             rows: vec![
                                 row("테마", "시스템은 Windows의 앱 모드를 따라가요", Widget::Seg(opt_labels(&THEMES), theme, Ctl::Theme)),
-                                row_status("강조 색", ACCENTS[accent].1, "", Widget::Swatches(colors, accent)),
+                                row_status(
+                                    "강조 색",
+                                    ACCENTS[accent].1,
+                                    "고른 줄·키보드 초점·켜진 단추에 쓰는 색 · Workspace에 색을 정했으면 그 색이 먼저예요",
+                                    Widget::Swatches(colors, accent),
+                                ),
                                 row("글꼴", "목록·메뉴·검색 창에 쓰는 글꼴", Widget::Drop(font, Ctl::Font)),
                                 row("크기", "화면 전체를 크게 또는 작게 (5%씩)", Widget::Stepper(format!("{}%", self.look.zoom), Ctl::Zoom)),
                             ],
@@ -536,7 +551,10 @@ impl App {
                                 tip("칸 이동", format!("Tab · Shift+Tab, 칸 나누기는 {}", layout_keys(&self.keys))),
                                 tip("되돌리기", format!("{} · 이름 바꾸기·이동·복사·휴지통 삭제·숨기기를 마지막 것부터 · 작업 뒤 알림의 되돌리기 단추로도", k(Action::Undo))),
                                 tip("명령 메뉴", format!("{} · 열린 탭·즐겨찾기·최근 위치로 가고, 명령을 이름이나 초성으로 찾아 실행해요 · Alt+Enter 옆 칸, Ctrl+Enter 새 탭", k(Action::Commands))),
-                                tip("Workspace", "왼쪽 아이콘 줄 · Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · +로 새 Workspace, 우클릭으로 이름·색 바꾸기".into()),
+                                tip(
+                                    "Workspace",
+                                    "Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · Workspace 메뉴의 ‘새 Workspace 만들기’로 지금 화면을 새 Workspace로, 우클릭으로 이름·색 바꾸기 · 보이는 방식은 설정 → 화면".into(),
+                                ),
                                 tip("Link", "폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 이어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · Link 폴더 하나의 파일이 연결된 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → Link에서 관리".into()),
                                 tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
                                 tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
@@ -802,6 +820,10 @@ impl App {
     fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
+            Ctl::LinkZones => {
+                let on = !self.look.link_zones;
+                self.set_link_zones(on);
+            }
             Ctl::Preview => self.toggle_preview(),
             Ctl::AutoCard => self.toggle_auto_card(),
             Ctl::SideNewTab => {
@@ -1668,6 +1690,17 @@ impl App {
     /// 설정의 '공유 공간' 쪽: 공간마다 카드 하나 (공유 폴더, 이름, 구성 폴더들, 더하기, 끝내기), 맨 아래 기록 되돌리기
     fn space_cards(&self, s: &Settings) -> Vec<Card> {
         let mut cards: Vec<Card> = Vec::new();
+        // Link 함께 보기 (#168): 보기 방식 메뉴의 체크 줄과 같은 값. 그 줄처럼 Link가 하나라도 있을 때만
+        if !self.spaces.is_empty() {
+            cards.push(Card {
+                header: String::new(),
+                rows: vec![row(
+                    "Link 함께 보기",
+                    "연결된 폴더를 열면 목록 아래에 Link 파일을 함께 보여요 · 끄면 모든 칸에서 숨겨요 (연결은 그대로) · 보기 방식 메뉴에서도 바꿔요",
+                    Widget::Toggle(self.look.link_zones, Ctl::LinkZones),
+                )],
+            });
+        }
         // 묶을 폴더로 표시해 둔 것 (앱이 켜 있는 동안만): 멀리 있는 폴더끼리 묶는 입구
         if !self.space_marks.is_empty() {
             let marks = self.space_marks.list();
@@ -1705,7 +1738,8 @@ impl App {
             }];
             rows.push(row("이름", "구역 머리글에 보이는 이름 · 폴더 이름은 그대로예요", Widget::Button("이름 바꾸기".into(), Ctl::SpaceRename(id), 0)));
             for (m, member) in sp.members.iter().enumerate() {
-                rows.push(row_status(util::file_name(member), "연결된 폴더", format!("{member} · 이 폴더의 목록 아래에 Link 파일이 보여요"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
+                let shown = if self.look.link_zones { "이 폴더의 목록 아래에 Link 파일이 보여요" } else { "Link 함께 보기를 꺼 두어 목록 아래에 보이지 않아요" };
+                rows.push(row_status(util::file_name(member), "연결된 폴더", format!("{member} · {shown}"), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
             }
             rows.push(row("폴더 더하기", "다른 폴더도 이 Link에 연결해요", Widget::Button("더하기…".into(), Ctl::SpaceAdd(id), 0)));
             rows.push(row("Link 끊기", "연결만 끊어요 · Link 폴더와 그 안의 파일은 그대로 남아요", Widget::Button("끊기…".into(), Ctl::SpaceEnd(id), 0)));

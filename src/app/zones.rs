@@ -228,7 +228,7 @@ impl App {
         }
         self.sync_watches();
         self.save_session();
-        self.flash(self.active, if on { "Link 구역을 다시 보여요" } else { "Link 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요" }.to_string());
+        self.flash(self.active, if on { "Link 구역을 다시 보여요" } else { "Link 구역을 숨겼어요 · 보기 메뉴나 설정 → Link에서 다시 켜요" }.to_string());
         self.invalidate();
     }
 
