@@ -1140,6 +1140,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     var sideDesk: SideDesk {
         SideDesk(get: { [weak self] in self?.store.side($0) ?? false }, set: { [weak self] in self?.setSide($0, $1) },
                  look: { [weak self] in self?.store.look($0) ?? 0 }, setLook: { [weak self] in self?.setLook($0, $1) },
+                 font: { [weak self] in self?.store.font ?? "" }, setFont: { [weak self] in self?.setFont($0) },
                  newTabPlace: { [weak self] in self?.store.newTabPlace ?? PaneTab.startPath },
                  setNewTabPlace: { [weak self] value in
                      guard let self, store.setNewTabPlace(value) else { return }
@@ -1666,10 +1667,26 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         search.redraw()
     }
 
-    /// 강조 색이 바뀌었다: 창 안을 모두 다시 그린다 (색은 그릴 때 읽는다)
+    /// 세션의 글꼴을 화면에 건다 (켤 때와 바꿀 때). 이 맥에 없는 글꼴이면 시스템 글꼴
+    func applyFont() {
+        guard TypeStyle.setFamily(store.font) else { return }
+        FontFollow.apply()
+        redrawAll()
+    }
+
+    /// 설정에서 글꼴을 골랐다 (빈 글자는 기본 = 시스템 글꼴)
+    func setFont(_ name: String) {
+        guard store.setFont(name) else { return }
+        applyFont()
+        saveNow()
+        onSideChange?()
+    }
+
+    /// 강조 색·글꼴이 바뀌었다: 창 안을 모두 다시 재고 그린다 (색·글꼴은 그릴 때 읽는다)
     func redrawAll() {
         func walk(_ v: NSView) {
             v.needsDisplay = true
+            v.needsLayout = true
             v.subviews.forEach(walk)
         }
         if let v = window?.contentView { walk(v) }

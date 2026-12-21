@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if args.contains("--selftest") { WorkspaceStore.useTestingFolder(SelfTest.configFolder) }
         // --snapshot … --config 폴더: 그 폴더의 설정 파일로 찍는다 (그룹 있는 즐겨찾기처럼 꾸민 모습)
         if args.contains("--snapshot"), let i = args.firstIndex(of: "--config"), args.indices.contains(i + 1) { WorkspaceStore.useTestingFolder(args[i + 1]) }
+        // --snapshot … --font 글꼴: 그 글꼴로 찍는다 (그림 찍기는 사용자의 글꼴 설정을 따르지 않는다)
+        if args.contains("--snapshot"), let i = args.firstIndex(of: "--font"), args.indices.contains(i + 1) { TypeStyle.setFamily(args[i + 1]) }
         let w = MainWindowController(persists: !args.contains("--snapshot"))
         main = w
         NSApp.mainMenu = buildMenu(workspaces: w.workspaceList)
@@ -28,7 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { if Pal.systemAccentChanged() { w?.redrawAll() } }
         }
         // 그림 찍기는 사용자의 테마를 따르지 않는다 (찍는 쪽이 밝게·어둡게를 정한다)
-        if !args.contains("--snapshot") { w.applyLook() }
+        if !args.contains("--snapshot") {
+            w.applyLook()
+            w.applyFont()
+        }
         w.showWindow(nil)
         // 확인용 실행(자체 시험, 그림 찍기)은 앞으로 나오지 않는다: 사용자가 하던 일을 가리지 않게.
         // 실제 창을 찍는 --real은 Snapshot이 스스로 앞으로 가져온다
@@ -3552,6 +3557,28 @@ extension SelfTest {
         model.theme = 0
         model.dates = 0
         check("설정의 화면: 처음 값으로 되돌림", NSApp.appearance == nil && !Fmt.fullDates && sessionText().contains("theme=system\n") && sessionText().contains("dates=relative\n"))
+        // 화면: 글꼴 (세션 파일의 font=. Windows와 같은 자리. 기본은 맥 시스템 글꼴)
+        let systemFamily = NSFont.systemFont(ofSize: 14).familyName
+        let field = SingleLineField(frame: .zero)
+        check("설정의 글꼴: 처음은 기본(시스템 글꼴)", model.font == "" && TypeStyle.family == nil && TypeStyle.body.font.familyName == systemFamily
+              && sessionText().contains("font=\n") && SettingsModel.fontFamilies.contains("Apple SD Gothic Neo"))
+        model.font = "Apple SD Gothic Neo"
+        check("설정의 글꼴: 고르면 바로 걸리고 세션 파일에 적힘", TypeStyle.family == "Apple SD Gothic Neo" && sessionText().contains("font=Apple SD Gothic Neo\n")
+              && TypeStyle.body.font.familyName == "Apple SD Gothic Neo" && TypeStyle.body.font.pointSize == TypeStyle.body.size)
+        check("설정의 글꼴: 굵은 단계는 그 글꼴의 굵은 꼴, 날짜 열은 그 글꼴의 고정폭 숫자", TypeStyle.strong.font.familyName == "Apple SD Gothic Neo"
+              && TypeStyle.strong.font.fontName != TypeStyle.body.font.fontName
+              && TypeStyle.meta.font.familyName == "Apple SD Gothic Neo")
+        check("설정의 글꼴: 오래 쓰는 입력 칸도 따라옴, 글 파일 미리 보기는 시스템 고정폭", field.font?.familyName == "Apple SD Gothic Neo"
+              && TypeStyle.mono.font.familyName != "Apple SD Gothic Neo")
+        let fontAgain = MainWindowController(persists: false)
+        check("설정의 글꼴: 다시 켜도 남음", fontAgain.store.font == "Apple SD Gothic Neo")
+        fontAgain.window?.close()
+        _ = w.store.setFont("Sakadu Missing Font")
+        w.applyFont()
+        check("설정의 글꼴: 이 맥에 없는 글꼴(Windows에서 고른 것 따위)이면 시스템 글꼴로 그림", TypeStyle.family == nil && TypeStyle.body.font.familyName == systemFamily
+              && field.font?.familyName == systemFamily)
+        model.font = ""
+        check("설정의 글꼴: 기본으로 되돌림", TypeStyle.family == nil && w.store.font == "" && sessionText().contains("font=\n"))
 
         // 구역 순서: 고정한 곳(이 공간의 것)과 즐겨찾기·위치 가운데 어느 쪽을 위에 둘지
         w.togglePin(nil)

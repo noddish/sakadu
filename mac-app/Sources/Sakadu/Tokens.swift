@@ -100,9 +100,42 @@ struct TypeStyle {
         (self.size, self.line, self.weight, self.mono) = (size, line, weight, mono)
     }
 
+    /// 고른 글꼴(family)이 있으면 그 글꼴, 없거나 그 굵기를 못 찾으면 맥 시스템 글꼴. 고정폭(Mono)은 늘 시스템 고정폭이다 (Windows도 Cascadia Mono 그대로)
     var font: NSFont {
-        mono ? .monospacedSystemFont(ofSize: size, weight: weight)
-            : tnum ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+        if mono { return .monospacedSystemFont(ofSize: size, weight: weight) }
+        if let family = Self.family, let f = Self.picked(family, size: size, weight: weight, tnum: tnum) { return f }
+        return tnum ? .monospacedDigitSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+    }
+
+    /// 설정에서 고른 글꼴 무리 (세션의 font). nil이면 기본 = 맥 시스템 글꼴 (Windows의 기본 맑은 고딕 자리. docs/design-rules.md 3.1)
+    private(set) static var family: String?
+    private static var cache: [String: NSFont] = [:]
+
+    /// 고른 글꼴을 건다: 빈 글자나 이 맥에 없는 글꼴(예: Windows에서 고른 맑은 고딕)은 기본으로. 바뀌었으면 true
+    @discardableResult
+    static func setFamily(_ name: String) -> Bool {
+        let next = name.isEmpty || !installed(name) ? nil : name
+        guard next != family else { return false }
+        family = next
+        cache = [:]
+        return true
+    }
+
+    /// 이 맥에 깔린 글꼴 무리인가
+    static func installed(_ name: String) -> Bool { NSFontManager.shared.availableFontFamilies.contains(name) }
+
+    /// 글꼴 무리에서 그 굵기에 가장 가까운 꼴 (600이 없는 글꼴은 맥이 가까운 굵기를 고른다). 고정폭 숫자는 OpenType tnum. 찾지 못하면 nil
+    private static func picked(_ family: String, size: CGFloat, weight: NSFont.Weight, tnum: Bool) -> NSFont? {
+        let key = "\(size)/\(weight.rawValue)/\(tnum)"
+        if let f = cache[key] { return f }
+        var d = NSFontDescriptor(fontAttributes: [.family: family, .traits: [NSFontDescriptor.TraitKey.weight: weight]])
+        if tnum {
+            d = d.addingAttributes([.featureSettings: [[NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                                                        NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector]]])
+        }
+        guard let f = NSFont(descriptor: d, size: size), f.familyName == family else { return nil }
+        cache[key] = f
+        return f
     }
 
     func attrs(_ color: NSColor, align: NSTextAlignment = .natural, truncate: NSLineBreakMode = .byTruncatingTail) -> [NSAttributedString.Key: Any] {
@@ -120,6 +153,29 @@ struct TypeStyle {
     static let caption = TypeStyle(.caption, line: 16)  // Caption: 썸네일 아래 이름
     static let label = TypeStyle(.label, line: 16)  // Label: 구역 이름 (faint)
     static let mono = TypeStyle(size: 12, line: 18, weight: .regular, mono: true)  // Mono: 글 파일 미리 보기
+}
+
+/// 한 번 만들어 오래 쓰는 입력 칸·이름표의 글꼴. 다른 것은 그릴 때 TypeStyle.font를 읽어 저절로 따라온다.
+/// 설정에서 글꼴을 바꾸면 apply가 여기 적힌 칸에 다시 건다
+enum FontFollow {
+    private final class Item {
+        weak var view: NSControl?
+        let font: () -> NSFont
+        init(_ view: NSControl, _ font: @escaping () -> NSFont) { (self.view, self.font) = (view, font) }
+    }
+    private static var items: [Item] = []
+
+    /// 칸에 글꼴을 걸고, 바뀌면 다시 건다
+    static func add(_ view: NSControl, _ font: @escaping () -> NSFont) {
+        view.font = font()
+        items.removeAll { $0.view == nil }
+        items.append(Item(view, font))
+    }
+
+    static func apply() {
+        items.removeAll { $0.view == nil }
+        for i in items { i.view?.font = i.font() }
+    }
 }
 
 /// 색. 값의 단일 출처는 공용 코드 palette (docs/design-rules.md 2장): 연결부(sakadu_theme)로 밝게·어둡게 두 벌을 받아 두고,

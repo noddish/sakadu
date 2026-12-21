@@ -33,6 +33,9 @@ struct SideDesk {
     /// 고르는 화면 설정: 테마, 날짜 꼴 (번호는 WorkspaceStore.Look)
     var look: (WorkspaceStore.Look) -> Int = { _ in 0 }
     var setLook: (WorkspaceStore.Look, Int) -> Void = { _, _ in }
+    /// 글꼴 무리 이름 (세션의 font, 빈 글자면 기본 = 시스템 글꼴)
+    var font: () -> String = { "" }
+    var setFont: (String) -> Void = { _ in }
     var newTabPlace: () -> String = { PaneTab.startPath }
     var setNewTabPlace: (String) -> Void = { _ in }
     var places: () -> [String] = { [] }
@@ -168,6 +171,10 @@ struct WorkspaceDesk {
 
     /// 테마: 0 맥 설정을 따름, 1 밝게, 2 어둡게
     @Published var theme = 0 { didSet { if theme != oldValue { side?.setLook(.theme, theme) } } }
+    /// 글꼴 무리 이름: 빈 글자는 기본 (맥 시스템 글꼴. Windows의 기본은 맑은 고딕)
+    @Published var font = "" { didSet { if font != oldValue { side?.setFont(font) } } }
+    /// 고를 수 있는 글꼴: 이 맥에 깔린 글꼴 무리 (이름순)
+    static var fontFamilies: [String] { NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.sorted() }
     /// 날짜 꼴: 0 "오늘 오후 2:32", 1 "2026-11-03 09:12"
     @Published var dates = 0 { didSet { if dates != oldValue { side?.setLook(.dates, dates) } } }
     /// Workspace 보기: 0 아이콘 나열(레일), 1 목록, 2 회전판 (SpaceView)
@@ -252,6 +259,8 @@ struct WorkspaceDesk {
             sideReuseTab = side.get(.reuseTab)
             sideCommonFirst = side.get(.commonFirst)
             theme = side.look(.theme)
+            let stored = side.font()
+            font = TypeStyle.installed(stored) ? stored : ""  // 이 맥에 없는 글꼴은 기본으로 보인다 (화면도 기본으로 그린다)
             dates = side.look(.dates)
             spaceView = side.look(.spaces)
             rail = side.look(.rail) == RailEdge.right.rawValue ? RailEdge.right.rawValue : RailEdge.left.rawValue  // 위·아래는 맥에서 왼쪽
@@ -462,13 +471,18 @@ extension SettingsView {
         }
     }
 
-    /// 화면: 테마와 날짜 꼴 (Windows와 같은 설정, 같은 파일)
+    /// 화면: 테마, 글꼴, 날짜 꼴 (Windows와 같은 설정, 같은 파일)
     var lookSection: some View {
         Section {
             Picker("테마", selection: $model.theme) {
                 Text("맥 설정 따르기").tag(0)
                 Text("밝게").tag(1)
                 Text("어둡게").tag(2)
+            }
+            Picker("글꼴", selection: $model.font) {
+                Text("기본 (시스템 글꼴)").tag("")
+                Divider()
+                ForEach(SettingsModel.fontFamilies, id: \.self) { Text($0).tag($0) }
             }
             Picker("날짜", selection: $model.dates) {
                 Text("오늘 오후 2:32").tag(0)

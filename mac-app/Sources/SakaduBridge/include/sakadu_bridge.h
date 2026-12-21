@@ -272,6 +272,8 @@ bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
 uint32_t sakadu_workspaces_look(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_look(SakaduWorkspaces *w, uint32_t which, uint32_t value);
 char *sakadu_workspaces_accent(const SakaduWorkspaces *w);  // 설정의 강조 색 키 (세션의 accent, 없으면 "blue"). sakadu_string_free로 푼다
+char *sakadu_workspaces_font(const SakaduWorkspaces *w);  // 설정의 글꼴 무리 이름 (세션의 font, 빈 글자면 기본 = 시스템 글꼴). sakadu_string_free로 푼다
+bool sakadu_workspaces_set_font(SakaduWorkspaces *w, const char *name);  // 빈 글자는 기본. 바뀌었으면 true, 제어 문자·128자 넘는 이름은 false
 bool sakadu_workspaces_set_places(SakaduWorkspaces *w, const char *const *keys, size_t count);
 bool sakadu_workspaces_set_new_tab(SakaduWorkspaces *w, const char *path);
 char *sakadu_workspaces_places(const SakaduWorkspaces *w);  // 세션의 늘 보일 곳 (places), 한 줄에 하나. sakadu_string_free로 푼다
