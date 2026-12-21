@@ -2802,13 +2802,15 @@ extension SelfTest {
             check("탭을 사이드바에: 그만두면(Esc) 아무것도 넣지 않음", w.panes.tabDrag == nil && !w.sidebar.debugTabDropShown && order() == ["/Library", first, "/System"]
                   && w.sidebar.favoritePaths == favsBefore)
         }
+        // 새 탭은 지금 탭 바로 뒤에 생긴다: 시작 화면 탭의 자리를 찾아 쓴다
         p.newTab(path: PaneTab.startPath)
-        if let pinAt = w.sidebar.debugTabDropPoint(.pin) {
-            w.panes.debugDragTab(pane: 0, tab: p.tabs.count - 1, toWindow: pinAt, hold: true)
-            check("탭을 사이드바에: 시작 화면 탭은 넣을 폴더가 없어 놓을 곳이 아님", w.panes.tabDrag?.side == nil)
+        if let start = p.tabs.firstIndex(where: \.isStart), let pinAt = w.sidebar.debugTabDropPoint(.pin) {
+            w.panes.debugDragTab(pane: 0, tab: start, toWindow: pinAt, hold: true)
+            check("탭을 사이드바에: 시작 화면 탭은 넣을 폴더가 없어 놓을 곳이 아님", w.panes.tabDrag != nil && w.panes.tabDrag?.side == nil)
             w.panes.cancelTabDrag()
         }
-        p.closeTab(p.tabs.count - 1)
+        if let start = p.tabs.firstIndex(where: \.isStart) { p.closeTab(start) }
+        check("탭을 사이드바에: 시험 뒤 탭은 처음대로", order() == ["/Library", first, "/System"])
         p.selectTab(1)
         await wait(0.3)
 

@@ -2056,6 +2056,8 @@ extension SidebarViewController {
     func debugTabDropPoint(_ drop: TabDrop) -> NSPoint? {
         let k = drop == .pin ? "pinned" : "favs"
         guard let r = (0 ..< outline.numberOfRows).last(where: { tabDropKey($0) == k }) else { return nil }
+        // 목록이 길면 그 줄이 스크롤 밖에 있을 수 있다 (밖이면 사이드바 위가 아니다)
+        outline.scrollRowToVisible(r)
         let rect = outline.rect(ofRow: r)
         return outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
     }
