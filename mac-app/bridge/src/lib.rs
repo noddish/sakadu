@@ -2510,6 +2510,17 @@ pub unsafe extern "C" fn sakadu_workspaces_forget_recent(w: *mut SakaduWorkspace
     }
 }
 
+/// 최근 위치를 모두 지운다 (설정 › 일반 › 최근 위치 비우기, Windows와 같다). 세션 파일에는 저장할 때 적힌다. 지운 수를 돌려준다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_clear_recent(w: *mut SakaduWorkspaces) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(base) = (unsafe { w.as_mut() }).and_then(|w| w.base.as_mut()) else { return 0 };
+    std::mem::take(&mut base.recent).len()
+}
+
 /// 최근 위치들 (최근 것이 앞. 줄마다 이름과 경로). sakadu_rows_free로 푼다
 ///
 /// # Safety
@@ -4924,6 +4935,10 @@ mod tests {
             assert_eq!(recent(w), ["/tmp/가", "/tmp/다", "/tmp/나"]);
             sakadu_workspaces_forget_recent(w, c.as_ptr());
             assert_eq!(recent(w), ["/tmp/가", "/tmp/나"]);
+            // 최근 위치 비우기: 지운 수를 돌려주고, 다시 적은 것은 남는다 (아래에서 세션 파일에 남는지 본다)
+            assert_eq!((sakadu_workspaces_clear_recent(w), sakadu_workspaces_clear_recent(w), sakadu_workspaces_clear_recent(ptr::null_mut())), (2, 0, 0));
+            assert!(recent(w).is_empty());
+            assert!(sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
             // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
             let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
             assert_eq!(side(w), [true, true, false, false]);

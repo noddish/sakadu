@@ -47,6 +47,9 @@ struct SideDesk {
     var defaultView: () -> PaneLook = { PaneLook() }
     var setDefaultView: (PaneLook) -> Void = { _ in }
     var applyDefaultView: () -> Void = {}
+    /// 남은 최근 위치 수, 모두 지우기 (Windows 설정 › 일반 › 최근 위치 비우기)
+    var recentCount: () -> Int = { 0 }
+    var clearRecent: () -> Void = {}
 }
 
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
@@ -137,6 +140,12 @@ struct WorkspaceDesk {
     /// 미리 볼 수 있는 파일을 고르면 미리 보기 카드를 띄운다
     @Published var showCard = true { didSet { if !refreshingSide && showCard != oldValue { side?.set(.card, showCard) } } }
     @Published var showPreview = false { didSet { if !refreshingSide && showPreview != oldValue { side?.setPreviewOpen(showPreview) } } }
+    /// 남은 최근 위치 수 (설정 창을 열 때와 비운 뒤에 읽는다)
+    @Published private(set) var recentCount = 0
+    func clearRecent() {
+        side?.clearRecent()
+        recentCount = side?.recentCount() ?? 0
+    }
     @Published var startRecent = true { didSet { if !refreshingSide && startRecent != oldValue { side?.set(.startRecent, startRecent) } } }
     /// 좁은 칸: 켜면 옆으로 밀어 보기(가로 스크롤), 끄면 뒤쪽 열 숨기기 (Windows와 같은 설정)
     @Published var wideCols = true { didSet { if !refreshingSide && wideCols != oldValue { side?.set(.wideCols, wideCols) } } }
@@ -232,6 +241,7 @@ struct WorkspaceDesk {
         showCard = side.get(.card)
         showPreview = side.previewOpen()
         startRecent = side.get(.startRecent)
+        recentCount = side.recentCount()
         treeFollow = side.get(.treeFollow)
         wideCols = side.get(.wideCols)
         newTabPlace = side.newTabPlace()
@@ -496,6 +506,13 @@ extension SettingsView {
                 }
             }
             Toggle("최근 위치 기록하고 보이기", isOn: $model.startRecent)
+            LabeledContent {
+                Button("비우기") { model.clearRecent() }
+                    .disabled(model.recentCount == 0)
+            } label: {
+                Text("최근 위치 비우기")
+                Text(model.recentCount == 0 ? "남은 최근 위치가 없어요" : "남은 최근 위치 \(model.recentCount)곳을 지워요")
+            }
         } header: {
             Text("새 탭")
         } footer: {

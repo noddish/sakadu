@@ -300,6 +300,7 @@ bool sakadu_workspaces_set_side_width(SakaduWorkspaces *w, float width);
 // 최근 위치 (세션 파일에 남는다): 다녀간 폴더를 맨 앞에 (같은 폴더는 한 번만, 20개까지). 맨 앞이 이미 그 폴더면 false
 bool sakadu_workspaces_note_recent(SakaduWorkspaces *w, const char *path);
 void sakadu_workspaces_forget_recent(SakaduWorkspaces *w, const char *path);
+size_t sakadu_workspaces_clear_recent(SakaduWorkspaces *w);  // 최근 위치를 모두 지운다. 지운 수
 SakaduRows *sakadu_workspaces_recent(const SakaduWorkspaces *w);  // 최근 것이 앞. sakadu_rows_free로 푼다
 char *sakadu_workspaces_new_tab(const SakaduWorkspaces *w);  // 새 탭을 열 곳: "::start" 시작 화면, "::same" 같은 폴더, 또는 폴더. sakadu_string_free로 푼다
 bool sakadu_workspaces_save(const SakaduWorkspaces *w, char **error);            // workspaces.txt + session.txt

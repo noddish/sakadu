@@ -3932,6 +3932,15 @@ extension SelfTest {
         model.startRecent = false
         check("설정: 시작 화면 최근 위치 끄기", !w.store.side(.startRecent) && sessionText().contains("startrecent=0\n"))
         model.startRecent = previousRecent
+        // 최근 위치 비우기 (Windows 설정 › 일반과 같다): 남은 수를 보이고, 비우면 기록·세션 파일에서 없어진다
+        let keptRecent = w.store.recent
+        w.store.noteRecent(home)
+        model.refreshSide()
+        check("설정: 남은 최근 위치 수를 보임", model.recentCount == w.store.recent.count && model.recentCount > 0)
+        model.clearRecent()
+        check("설정: 최근 위치 비우기", w.store.recent.isEmpty && model.recentCount == 0 && !sessionText().contains("recent=" + home))
+        for path in keptRecent.reversed() { w.store.noteRecent(path) }
+        w.saveNow()
         model.treeFollow = false
         check("설정: 폴더 따라가기 끄기", !side.treeFollow && sessionText().contains("treefollow=0\n"))
         let restored = MainWindowController(persists: false)

@@ -1228,7 +1228,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
                  },
                  defaultView: { [weak self] in self?.store.defaultView ?? PaneLook() },
                  setDefaultView: { [weak self] in self?.setDefaultView($0) },
-                 applyDefaultView: { [weak self] in self?.applyDefaultViewEverywhere() })
+                 applyDefaultView: { [weak self] in self?.applyDefaultViewEverywhere() },
+                 recentCount: { [weak self] in self?.store.recent.count ?? 0 },
+                 clearRecent: { [weak self] in self?.clearRecent() })
+    }
+
+    /// 최근 위치를 모두 지우고 바로 저장한다 (설정 › 최근 위치 비우기, Windows와 같다): 시작 화면도 다시 그린다
+    func clearRecent() {
+        guard store.clearRecent() > 0 else { return }
+        panes.refreshStart()
+        saveNow()
     }
 
     // ── 기본 보기 (#177) ──

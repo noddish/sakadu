@@ -657,6 +657,9 @@ final class WorkspaceStore {
     @discardableResult
     func noteRecent(_ path: String) -> Bool { sakadu_workspaces_note_recent(raw, path) }
     func forgetRecent(_ path: String) { sakadu_workspaces_forget_recent(raw, path) }
+    /// 최근 위치를 모두 지운다 (설정 › 최근 위치 비우기). 지운 수
+    @discardableResult
+    func clearRecent() -> Int { Int(sakadu_workspaces_clear_recent(raw)) }
     /// 새 탭(⌘T·+)을 열 곳 (세션의 newtab2, Windows와 같은 값): "::start" 시작 화면, "::same" 같은 폴더, 또는 폴더
     var newTabPlace: String {
         guard let s = sakadu_workspaces_new_tab(raw) else { return PaneTab.startPath }
