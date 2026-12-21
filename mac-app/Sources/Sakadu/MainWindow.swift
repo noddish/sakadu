@@ -2085,6 +2085,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     }
     /// 파일 › 맨 위에 고정: 고른 것을 이 폴더의 목록 맨 위에 둔다 (모두 고정돼 있으면 푼다)
     @objc func toggleTop(_ sender: Any?) { panes.active.toggleTop() }
+    /// 파일 › 숨기기·숨김 풀기 ⌃⌘H (#191, Windows Ctrl+Shift+H)
+    @objc func toggleHiddenItems(_ sender: Any?) { panes.active.toggleHiddenSelection() }
 
     /// 보기 › 정렬 기준 (아이콘·간단히 보기에는 열 머리가 없다). 같은 기준을 다시 고르면 차례를 뒤집는다 (열 머리와 같다)
     @objc func sortBy(_ sender: NSMenuItem) {
@@ -2240,6 +2242,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         case #selector(toggleTop(_:)):
             item.title = p.topTitle
             return p.topState != nil
+        case #selector(toggleHiddenItems(_:)):
+            item.title = p.hideTitle
+            // 고른 것이 없어도 폴더에서는 켜 둔다: 누르면 "숨길 항목을 먼저 고르세요" (Windows와 같다)
+            return p.hideState != nil || (p.selectedItems.isEmpty && p.canChangeFiles && !p.inArchive)
         default: return true
         }
     }
