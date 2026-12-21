@@ -78,6 +78,21 @@ impl Drop for ComInit {
     }
 }
 
+/// 현재 스레드의 OLE 초기화 (클립보드에 데이터 객체를 올리는 스레드). drop 시 해제
+pub struct OleInit(bool);
+impl OleInit {
+    pub fn new() -> OleInit {
+        OleInit(unsafe { OleInitialize(None) }.is_ok())
+    }
+}
+impl Drop for OleInit {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { OleUninitialize() };
+        }
+    }
+}
+
 pub fn key_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vk.0 as i32) < 0 }
 }
@@ -837,10 +852,22 @@ pub fn open_with_dialog(hwnd: HWND, path: &str) -> Result<()> {
 
 // ---------- 열기·경로 ----------
 
+/// 기본 프로그램으로 연다. 뒤 스레드에서 부른다 (#189): 셸이 일을 마친 뒤에 돌아오게 해(SEE_MASK_NOASYNC) 스레드가 바로 끝나도 된다
 pub fn open_path(hwnd: HWND, path: &str, dir: Option<&str>) {
     let p = HSTRING::from(path);
     let d = HSTRING::from(dir.unwrap_or(""));
-    unsafe { ShellExecuteW(Some(hwnd), PCWSTR::null(), &p, PCWSTR::null(), &d, SW_SHOWNORMAL) };
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        hwnd,
+        lpFile: PCWSTR(p.as_ptr()),
+        lpDirectory: PCWSTR(d.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        crate::diag::log(|| format!("open: shell execute failed: {e}"));
+    }
 }
 
 /// 셸 항목을 기본 동작('열기')으로 연다. 압축 파일 안의 파일은 셸이 임시 폴더에 풀어 연다 (탐색기와 같다)

@@ -206,7 +206,12 @@ fn run(root: &Root) {
     while !stop.load(Ordering::Relaxed) {
         let mut tree = Tree::new();
         let started = Instant::now();
-        match scan(&root.path, "", stop, &mut tree) {
+        // 기다리는 사람이 없는 긴 읽기라 디스크를 뒤로 양보한다 (#189). 다 읽은 뒤에 잠금을 쥐고 바꾼다
+        let scanned = {
+            let _bg = sakadu::win::BackgroundIo::begin();
+            scan(&root.path, "", stop, &mut tree)
+        };
+        match scanned {
             Ok(()) => {
                 let n = count(&tree);
                 crate::diag::log(|| format!("search folder {}: {n} entries in {:?}", root.path, started.elapsed()));

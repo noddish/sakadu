@@ -69,6 +69,10 @@ pub const WM_APP_NOTIFY: u32 = WM_APP + 0x10;
 pub const WM_APP_FOLDER_MADE: u32 = WM_APP + 0x20;
 /// 오래 걸리는 숨기기의 진행 (shell::OpStep, #191)
 pub const WM_APP_OPSTEP: u32 = WM_APP + 0x21;
+/// 뒤 스레드에서 파일을 연 뒤 칸이 할 일 (app::modal::Opened, #189)
+pub const WM_APP_OPENED: u32 = WM_APP + 0x22;
+/// 뒤 스레드에서 복사·잘라내기를 클립보드에 올린 결과 (app::modal::Clipped, #189)
+pub const WM_APP_CLIPPED: u32 = WM_APP + 0x23;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };

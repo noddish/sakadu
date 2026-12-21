@@ -376,6 +376,8 @@ pub enum LookPart {
 pub enum Deferred {
     Close,
     Open { pane: usize, paths: Vec<String>, dir: Option<String> },
+    /// 압축 파일 안의 파일을 셸의 '열기'로 (뒤 스레드에서 압축 파일 안인 것을 알아낸 뒤)
+    OpenInArchive { pane: usize, path: String },
     /// 칸의 우클릭 메뉴. shift: Shift를 누른 채 오른쪽 단추로 열었다 (사카두 메뉴 대신 탐색기 메뉴를 바로)
     Menu { pane: usize, paths: Vec<String>, dir: Option<String>, pt: POINT, shift: bool },
     FavMenu { row: crate::favorites::Row, pt: POINT },
@@ -396,6 +398,8 @@ pub enum Deferred {
     /// pane: 복사·잘라내기 결과를 알릴 칸
     Verb { paths: Vec<String>, verb: &'static str, pane: usize },
     Paste { pane: usize, dest: String },
+    /// 뒤 스레드에서 클립보드에 올린 뒤: 못 올렸으면 메뉴의 동사로 다시 하고 알린다 (#189)
+    Clipped { paths: Vec<String>, verb: &'static str, pane: usize, ok: bool },
     /// 왼쪽 위 앱 아이콘을 눌렀을 때의 창 메뉴 (복원·이동·크기·닫기). pt는 화면 좌표
     WindowMenu { pt: POINT },
     /// 트레이 대기 중에 창을 닫으면 끝내지 않고 숨긴다
@@ -586,6 +590,10 @@ pub struct App {
     undo: Vec<crate::undo::Undo>,
     /// 진행 중인 잘라내기 붙여넣기 (끝나기 전에 같은 파일을 또 붙여넣지 않게)
     moving: Moving,
+    /// 뒤 스레드에서 클립보드에 올리는 중인 복사·잘라내기 수 (#189)
+    clip_jobs: usize,
+    /// 클립보드에 올리는 동안 누른 붙여넣기: 다 올린 뒤에 한다 (그 전에 하면 앞의 클립보드를 붙여 넣는다)
+    paste_after_clip: Option<(usize, String)>,
     /// 실제로 등록된 전역 검색 단축키
     hotkey: Option<String>,
     /// 화면 설정 (테마·강조 색·글꼴·크기)
@@ -1220,6 +1228,8 @@ impl App {
             pal_gate: PalGate::default(),
             undo: Vec::new(),
             moving: Moving::default(),
+            clip_jobs: 0,
+            paste_after_clip: None,
             hotkey: None,
             look,
             date_w: RefCell::new(None),
