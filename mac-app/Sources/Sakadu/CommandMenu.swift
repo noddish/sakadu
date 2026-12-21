@@ -286,7 +286,7 @@ final class CommandMenuView: NSView, NSTextFieldDelegate, NSTableViewDataSource,
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
-        field.font = .systemFont(ofSize: 15)
+        field.font = TypeStyle.body.font  // Windows처럼 목록 이름과 같은 본문 단계
         field.textColor = Pal.text
         field.placeholderString = ""
         field.lineBreakMode = .byTruncatingTail
