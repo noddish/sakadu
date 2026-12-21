@@ -355,6 +355,8 @@ struct ColWidths: Equatable {
     /// 이름 열에 이만큼은 남아야 한다: 종류 열까지 보일 때(시안: 기본 너비에서 칸이 560보다 좁으면 종류를 숨긴다)와 그보다 줄였을 때
     static let nameWide: CGFloat = 212
     static let nameNarrow: CGFloat = 160
+    /// 이름 열이 이보다 좁아지지 않는다 (열을 다 숨겨도)
+    static let nameMin: CGFloat = 120
 
     /// 좁은 칸에서 숨길 열: 이름 열에 남는 너비가 모자라면 종류 → 크기 → 날짜 차례로 숨긴다
     func hidden(avail: CGFloat) -> Set<String> {
@@ -558,6 +560,8 @@ final class WorkspaceStore {
         case treeFollow = 5
         /// 칸 아래에 Link 구역을 보인다 (세션의 linkzones. Windows #168, 보기 › Link 함께 보기)
         case linkZones = 6
+        /// 자세히(목록) 보기에서 칸이 좁으면 열을 숨기지 않고 옆으로 밀어 본다 (세션의 widecols. Windows 설정 › 화면 › 좁은 칸)
+        case wideCols = 7
     }
     /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
     enum Look: UInt32 {

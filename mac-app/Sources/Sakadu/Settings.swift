@@ -138,6 +138,8 @@ struct WorkspaceDesk {
     @Published var showCard = true { didSet { if !refreshingSide && showCard != oldValue { side?.set(.card, showCard) } } }
     @Published var showPreview = false { didSet { if !refreshingSide && showPreview != oldValue { side?.setPreviewOpen(showPreview) } } }
     @Published var startRecent = true { didSet { if !refreshingSide && startRecent != oldValue { side?.set(.startRecent, startRecent) } } }
+    /// 좁은 칸: 켜면 옆으로 밀어 보기(가로 스크롤), 끄면 뒤쪽 열 숨기기 (Windows와 같은 설정)
+    @Published var wideCols = true { didSet { if !refreshingSide && wideCols != oldValue { side?.set(.wideCols, wideCols) } } }
     @Published var treeFollow = true { didSet { if !refreshingSide && treeFollow != oldValue { side?.set(.treeFollow, treeFollow) } } }
     @Published var newTabPlace = PaneTab.startPath { didSet { if !refreshingSide && newTabPlace != oldValue { side?.setNewTabPlace(newTabPlace) } } }
     @Published private(set) var placeKeys: [String] = []
@@ -231,6 +233,7 @@ struct WorkspaceDesk {
         showPreview = side.previewOpen()
         startRecent = side.get(.startRecent)
         treeFollow = side.get(.treeFollow)
+        wideCols = side.get(.wideCols)
         newTabPlace = side.newTabPlace()
         placeKeys = side.places()
         let def = side.defaultView()
@@ -578,6 +581,14 @@ extension SettingsView {
                 Text("오늘 오후 2:32").tag(0)
                 Text("2026-11-03 09:12").tag(1)
             }
+            Picker(selection: $model.wideCols) {
+                Text("가로 스크롤").tag(true)
+                Text("열 숨기기").tag(false)
+            } label: {
+                Text("좁은 칸")
+                Text("목록 보기에서 칸이 좁을 때 옆으로 밀어 보거나, 뒤쪽 열을 숨겨요")
+            }
+            .pickerStyle(.segmented)
         } header: {
             Text("화면")
         }

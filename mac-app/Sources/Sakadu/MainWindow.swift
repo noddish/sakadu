@@ -306,6 +306,7 @@ final class PanesController: NSViewController, PaneDelegate {
         p.watch = watch
         p.showHidden = showHidden
         p.linkZones = linkZones
+        p.wideCols = wideCols
         p.startData = { [weak self] in self?.startData() ?? StartData() }
         // nil은 '지금 폴더' (설정 ::same)라 시작 화면으로 바꾸지 않는다. 관리자가 없을 때만 시작 화면
         p.newTabPlace = { [weak self] in
@@ -701,6 +702,14 @@ final class PanesController: NSViewController, PaneDelegate {
         syncWatch()
     }
 
+    /// 좁은 칸 (설정 › 화면 › 좁은 칸): 켜면 목록 보기의 열을 숨기지 않고 옆으로 밀어 본다. 모든 칸이 같이 따른다
+    var wideCols = true
+
+    func setWideCols(_ on: Bool) {
+        wideCols = on
+        for p in panes { p.wideCols = on }
+    }
+
     func setShowHidden(_ on: Bool) {
         showHidden = on
         workbar.setHidden(on)
@@ -903,6 +912,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         panes.cardOn = store.side(.card)
         panes.defaultLook = store.defaultView
         panes.setLinkZones(store.side(.linkZones))
+        panes.setWideCols(store.side(.wideCols))
         refreshHasLinks()
         NotificationCenter.default.addObserver(self, selector: #selector(linksChanged), name: .sakaduLinksChanged, object: nil)
         panes.show(store.screen(store.current))
@@ -1742,6 +1752,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         if which == .startRecent { panes.refreshStart() }
         if which == .card { panes.cardOn = on }
         if which == .linkZones { panes.setLinkZones(on) }
+        if which == .wideCols { panes.setWideCols(on) }
         saveNow()
         onSideChange?()
     }

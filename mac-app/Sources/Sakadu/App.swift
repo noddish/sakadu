@@ -1789,6 +1789,31 @@ extension SelfTest {
         p.debugDragColumn("size", to: Tok.sizeColW)
         await wait(0.1)
         w.saveNow()
+
+        // 좁은 칸 (Windows 설정 › 화면 › 좁은 칸, 세션의 widecols): 처음엔 옆으로 밀어 보기, 끄면 뒤쪽 열 숨기기
+        check("좁은 칸: 처음엔 옆으로 밀어 보기 (Windows의 기본)", w.store.side(.wideCols) && w.panes.wideCols && p.wideCols)
+        let layout = w.panes.layout
+        w.panes.setLayout(.twoH)
+        await wait(0.3)
+        // 폴더를 연 첫 칸이 그대로 남아 반쪽 폭이 된다
+        let narrow = p
+        check("좁은 칸: 두 칸으로 나눠도 첫 칸은 그대로", w.panes.panes.contains { $0 === p } && p.tab.stop == .list)
+        narrow.debugDragColumn("date", to: 300)
+        await wait(0.3)
+        check("좁은 칸 › 가로 스크롤: 열을 숨기지 않고 이름 열 폭을 남겨 옆으로 넘침",
+              narrow.debugHiddenColumns.isEmpty && narrow.debugNameWidth >= Tok.nameScrollMin - 0.5 && narrow.debugListOverflows)
+        w.setSide(.wideCols, false)
+        await wait(0.3)
+        check("좁은 칸 › 열 숨기기: 모든 칸이 따르고, 뒤쪽 열을 숨겨 넘치지 않음",
+              w.panes.panes.allSatisfy { !$0.wideCols } && narrow.debugHiddenColumns.contains("kind") && !narrow.debugListOverflows)
+        check("좁은 칸: 세션 파일에 widecols=0", ((try? String(contentsOfFile: SelfTest.configFolder + "/session.txt", encoding: .utf8)) ?? "").contains("widecols=0\n"))
+        w.setSide(.wideCols, true)
+        narrow.debugDragColumn("date", to: Tok.dateColW)
+        await wait(0.1)
+        check("좁은 칸: 다시 켜면 숨긴 열이 돌아옴", narrow.wideCols && narrow.debugHiddenColumns.isEmpty)
+        w.panes.setLayout(layout)
+        await wait(0.2)
+        w.saveNow()
         p.setStop(before)
         await wait(0.2)
     }

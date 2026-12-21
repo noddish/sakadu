@@ -53,6 +53,7 @@ typedef struct SakaduMetrics {
     // 회전판: 전체 높이, 타일 한 변(가운데·첫째 옆·둘째 옆)과 모서리, ‹ › 단추 한 변
     float carousel_h, carousel_tile[3], carousel_tile_r[3], carousel_arrow;
     float switch_icon, ws_compact;  // 목록 단추 안의 공간 아이콘, 사이드바를 접었을 때 남는 지금 공간 단추
+    float name_scroll_min;  // 좁은 칸을 옆으로 밀어 볼 때(widecols) 이름 열에 남기는 폭
 } SakaduMetrics;
 SakaduMetrics sakadu_metrics(void);
 float sakadu_side_common_top(float upper_h, float lower_h, float list_h, float gap);  // 아래 묶음이 시작하는 y (짧으면 바닥에 붙는다)
