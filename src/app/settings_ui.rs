@@ -1625,18 +1625,24 @@ impl App {
     }
 
     /// 설정에서 이름 바꾸기: 설정을 닫고, 그 공간의 구역이 보이는 칸에서 이름 상자를 연다.
-    /// 보이는 칸이 없으면 지금 칸의 새 탭에 첫 구성 폴더를 열고, 구역이 다 읽히면 연다
+    /// 보이는 칸이 없으면 지금 칸의 새 탭에 첫 구성 폴더를 열고, 구역이 다 읽히면 연다.
+    /// Link 함께 보기를 꺼 두었으면(#168) 구성 폴더에 구역이 생기지 않으니 Link 폴더가 든 폴더를 열어 그 폴더 줄에서 연다
     fn rename_space_from_settings(&mut self, k: usize) {
         let Some(sp) = self.spaces.get(k).cloned() else { return };
         self.close_settings();
-        let shown = (0..self.layout.count()).find(|&p| self.panes[p].tab().zones.iter().any(|z| z.state == ZoneState::Ready && sakadu::spaces::same_dir(&z.folder, &sp.folder)));
+        let shown = (0..self.layout.count()).find(|&p| {
+            let tab = self.panes[p].tab();
+            tab.zones.iter().any(|z| z.state == ZoneState::Ready && sakadu::spaces::same_dir(&z.folder, &sp.folder))
+                || (matches!(tab.state, LoadState::Ready) && tab.view_index_of(&sp.folder).is_some())
+        });
         if let Some(p) = shown {
             return self.begin_space_name(p, k);
         }
-        let Some(member) = sp.members.first().cloned() else { return };
+        let open = if self.look.link_zones { sp.members.first().cloned() } else { util::parent(&sp.folder) };
+        let Some(open) = open else { return };
         self.space_naming = Some(sp.folder);
         let p = self.active;
-        self.open_loc(p, Location::Dir(member), true, true);
+        self.open_loc(p, Location::Dir(open), true, true);
     }
 }
 
