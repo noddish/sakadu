@@ -163,6 +163,9 @@ pub enum Undo {
     Across { to: String, items: Vec<Crossed> },
     /// 한 번에 한 일이 여러 기록으로 갈린 것 (끌어다 놓은 것 가운데 일부는 옮기고 일부는 복사했다): 되돌릴 때 함께 되돌린다
     Group(Vec<Undo>),
+    /// dir 안의 항목들(이름, 파일 번호)을 숨겼다(hide) 또는 숨김을 풀었다 (#191). 실제로 바꾼 것만 적는다.
+    /// 되돌리면 그 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다
+    Hidden { dir: String, items: Vec<(String, u64)>, hide: bool },
 }
 
 impl Undo {
@@ -174,6 +177,8 @@ impl Undo {
             Undo::Trash { .. } => "휴지통으로 이동",
             Undo::Copy { .. } => "붙여넣기",
             Undo::Move { .. } | Undo::Across { .. } | Undo::Group(_) => "옮기기",
+            Undo::Hidden { hide: true, .. } => "숨기기",
+            Undo::Hidden { hide: false, .. } => "숨김 풀기",
         }
     }
 
@@ -184,6 +189,7 @@ impl Undo {
             (Undo::Copy { .. }, [(name, why), ..]) => format!("복사본 {}개는 그대로 뒀어요: {name} · {why}", left.len()),
             (Undo::Move { .. }, [(path, why), ..]) => format!("{}개는 옮긴 자리에 그대로 있어요: {} · {why}", left.len(), util::file_name(path)),
             (Undo::Across { .. } | Undo::Group(_), [(name, why), ..]) => format!("{}개는 되돌리지 못했어요: {} · {why}", left.len(), util::file_name(name)),
+            (Undo::Hidden { .. }, [(name, why), ..]) => format!("{}개는 되돌리지 못했어요: {name} · {why}", util::grouped(left.len() as u64)),
             (_, [(name, why)]) => format!("‘{name}’은(는) 휴지통에 그대로 있어요: {why}"),
             (_, [(_, why), ..]) => format!("{}개는 휴지통에 그대로 있어요: {why}", left.len()),
         }
@@ -199,6 +205,8 @@ impl Undo {
             Undo::Move { items, .. } => format!("{}개를 원래 자리로 되돌려 놓았어요", items.len()),
             Undo::Across { items, .. } => format!("{}개를 원래 자리로 되돌려 놓았어요", items.len()),
             Undo::Group(list) => list.iter().map(Undo::label).collect::<Vec<_>>().join(" · "),
+            Undo::Hidden { items, hide: true, .. } => format!("숨기기 {}개 되돌림", util::grouped(items.len() as u64)),
+            Undo::Hidden { items, hide: false, .. } => format!("숨김 풀기 {}개 되돌림", util::grouped(items.len() as u64)),
         }
     }
 }
@@ -269,6 +277,31 @@ pub fn is_mount_point(path: &str) -> bool {
 pub fn inode(path: &str) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
     Ok(std::fs::symlink_metadata(path)?.ino())
+}
+
+/// 맥 Finder의 '숨김' 표시(UF_HIDDEN)가 켜져 있는가. 링크는 목록(listing::list_dir)처럼 가리키는 것을 본다
+#[cfg(target_os = "macos")]
+pub fn finder_hidden(path: &str) -> io::Result<bool> {
+    use std::os::macos::fs::MetadataExt;
+    Ok(std::fs::metadata(path)?.st_flags() & libc::UF_HIDDEN != 0)
+}
+
+/// 맥 Finder의 '숨김' 표시(UF_HIDDEN)만 켜거나 끈다 (#191). 다른 표시(잠금 따위)와 수정한 날짜, 폴더 안의 것은 그대로다.
+/// 이미 그렇게 돼 있으면 바꾸지 않고 Ok(false). 링크는 목록이 읽는 쪽(가리키는 것)을 바꾼다
+#[cfg(target_os = "macos")]
+pub fn set_finder_hidden(path: &str, hide: bool) -> io::Result<bool> {
+    use std::os::macos::fs::MetadataExt;
+    let flags = std::fs::metadata(path)?.st_flags();
+    let want = if hide { flags | libc::UF_HIDDEN } else { flags & !libc::UF_HIDDEN };
+    if want == flags {
+        return Ok(false);
+    }
+    let c = std::ffi::CString::new(path).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // SAFETY: c는 NUL로 끝나는 경로다
+    if unsafe { libc::chflags(c.as_ptr(), want) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(true)
 }
 
 /// 두 경로가 같은 폴더 안의 같은 항목을 가리키는가: 대소문자를 가리지 않는 볼륨에서 대소문자만 다른 두 이름이 그렇다.
