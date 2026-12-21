@@ -215,9 +215,12 @@ impl App {
             return;
         }
         self.look.link_zones = on;
+        // 다 읽은 탭만 맞춘다: 읽는 중인 탭은 목록이 오면 load가 start_zones를 부른다 (되살릴 선택을 빈 목록으로 덮지 않게)
         for p in 0..self.panes.len() {
             for t in 0..self.panes[p].tabs.len() {
-                self.start_zones(p, t);
+                if matches!(self.panes[p].tabs[t].state, LoadState::Ready) {
+                    self.start_zones(p, t);
+                }
             }
         }
         for p in 0..self.layout.count() {
@@ -333,10 +336,16 @@ impl App {
         for m in &members {
             self.space_marks.unmark(m);
         }
-        self.space_naming = Some(folder.clone());
-        self.space_fresh = Some(folder.clone());
         // 구성 폴더를 보는 칸(구역이 생긴다)과 공유 폴더가 든 폴더를 보는 칸(새 폴더 줄)을 다시 읽는다. 다 읽으면 이름 상자를 연다
         let parent = util::parent(&folder);
+        // Link 함께 보기를 꺼 두었으면(#168) 구역이 생기지 않는다: 새 폴더 줄이 보일 칸이 없으면 이름 상자를 기다리지 않는다
+        // (기다리면 한참 뒤 폴더를 옮겨 다니다 뜬금없이 열린다). 이름은 설정의 Link에서 바꾼다
+        let shows_parent = (0..self.layout.count()).any(|p| self.panes[p].tab().loc.dir().is_some_and(|d| parent.as_deref().is_some_and(|q| spaces::same_dir(q, d))));
+        let naming = self.look.link_zones || shows_parent;
+        if naming {
+            self.space_naming = Some(folder.clone());
+        }
+        self.space_fresh = Some(folder.clone());
         for p in 0..self.layout.count() {
             let here = self.panes[p].tab().loc.dir().map(String::from);
             if here.is_some_and(|d| members.iter().any(|m| spaces::same_dir(m, &d)) || parent.as_deref().is_some_and(|q| spaces::same_dir(q, &d))) {
@@ -346,7 +355,11 @@ impl App {
         // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
         let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요" };
         // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
-        let hidden = if self.look.link_zones { "" } else { " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요" };
+        let hidden = match (self.look.link_zones, naming) {
+            (true, _) => "",
+            (false, true) => " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요",
+            (false, false) => " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요 · 이름은 설정의 Link에서 바꿔요",
+        };
         self.flash(pane, format!("Link를 만들었어요 · Link 폴더 ‘{}’{who}{hidden}", util::file_name(&folder)));
     }
 
