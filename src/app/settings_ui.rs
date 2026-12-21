@@ -119,6 +119,8 @@ pub enum Ctl {
     DefSort,
     DefGroup,
     DefView,
+    /// 기본 보기를 모든 Workspace의 칸에 걸기 (먼저 묻는다)
+    DefApply,
     Service,
     Global,
     Key(Action),
@@ -422,6 +424,11 @@ impl App {
                                 row("기본 정렬", DEF_DESC, Widget::Drop(def_sort_label(self.look.def_sort), Ctl::DefSort)),
                                 row("기본 분류", DEF_DESC, Widget::Drop(self.look.def_sort.group.label().to_string(), Ctl::DefGroup)),
                                 row("기본 보기 형태", DEF_DESC, Widget::Drop(self.look.def_view.label().to_string(), Ctl::DefView)),
+                                row(
+                                    "모든 칸에 적용",
+                                    "모든 Workspace의 칸에 기본 정렬·분류·보기 형태를 한 번에 걸어요 · 탭과 열 너비는 그대로예요",
+                                    Widget::Button("적용…".into(), Ctl::DefApply, 0),
+                                ),
                             ],
                         },
                         Card {
@@ -938,7 +945,7 @@ impl App {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
-            Ctl::NewTab | Ctl::Font | Ctl::DefSort | Ctl::DefGroup | Ctl::DefView | Ctl::DefaultFm | Ctl::Service | Ctl::FolderRemove | Ctl::GitHub | Ctl::Releases | Ctl::DataFolder => {
+            Ctl::NewTab | Ctl::Font | Ctl::DefSort | Ctl::DefGroup | Ctl::DefView | Ctl::DefApply | Ctl::DefaultFm | Ctl::Service | Ctl::FolderRemove | Ctl::GitHub | Ctl::Releases | Ctl::DataFolder => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
@@ -1441,6 +1448,7 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::DefSort => def_sort_menu(hwnd, pt),
         Ctl::DefGroup => def_group_menu(hwnd, pt),
         Ctl::DefView => def_view_menu(hwnd, pt),
+        Ctl::DefApply => apply_default_view(hwnd),
         Ctl::DefaultFm => toggle_default_fm(hwnd),
         Ctl::Service => {
             // 서비스 설치·제거는 관리자 권한이 필요하므로 UAC를 거쳐 따로 실행한다
@@ -1530,6 +1538,24 @@ fn def_view_menu(hwnd: HWND, pt: POINT) {
     let items: Vec<(String, bool)> = ViewMode::ALL.iter().map(|v| (v.label().to_string(), *v == view)).collect();
     let Some(v) = pick_menu(hwnd, pt, &items).checked_sub(1).and_then(|i| ViewMode::ALL.get(i)) else { return };
     set_def_view(with_app(|a| a.look.def_sort).unwrap_or_default(), Some(*v));
+}
+
+/// '모든 칸에 적용': 먼저 묻고, 모든 Workspace의 칸에 기본 보기를 건다
+fn apply_default_view(hwnd: HWND) {
+    let Some((sort, view)) = with_app(|a| (a.look.def_sort, a.look.def_view)) else { return };
+    let text = format!(
+        "모든 Workspace의 칸을 기본 보기로 바꿀까요?\n\n정렬: {} · 분류: {} · 보기: {}\n\n칸마다 바꿔 둔 정렬·분류·보기 형태는 되돌릴 수 없어요.\n탭과 열 너비는 그대로예요.",
+        def_sort_label(sort),
+        sort.group.label(),
+        view.label()
+    );
+    if !ask_yes(hwnd, &text) {
+        return;
+    }
+    with_app(|a| {
+        let changed = a.apply_default_view_everywhere();
+        a.settings_note(if changed { "모든 Workspace의 칸에 기본 보기를 걸었어요" } else { "이미 모든 칸이 기본 보기예요" });
+    });
 }
 
 /// 기본 보기를 바꾸고 저장한다 (칸들은 그대로: 칸에 거는 것은 '모든 칸에 적용')
