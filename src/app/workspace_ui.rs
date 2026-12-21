@@ -395,7 +395,8 @@ impl App {
         let kept = kept.filter(|k| k.len() == self.panes.len() && k.iter().all(|p| !p.tabs.is_empty()));
         let restored = kept.is_some();
         let left = std::mem::take(&mut self.panes);
-        self.panes = kept.unwrap_or_else(|| restore_panes(&s.panes, &left, || self.next_tab_id()));
+        let look = self.look.clone();
+        self.panes = kept.unwrap_or_else(|| restore_panes(&s.panes, &left, &look, || self.next_tab_id()));
         // 다른 공간의 화면: 고른 탭은 풀린다 (#159)
         self.tab_pick = tabs::TabPick::default();
         self.layout = Layout::ALL[(s.layout as usize).min(4)];
