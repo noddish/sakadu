@@ -183,10 +183,11 @@ nonisolated final class Listing: @unchecked Sendable {
         sakadu_pin_band_freezes(Float(band), Float(listHeight))
     }
 
-    /// 이 폴더에서 names를 맨 위에 고정하거나 푼다 (바로 저장한다). 바뀌었는지, 알릴 말, 하지 못했는지.
-    /// 목록은 그대로다: 바뀌었으면 이 폴더를 보이는 목록마다 retop을 부른다
-    func setTops(_ names: [String], on: Bool) -> (changed: Bool, note: String?, failed: Bool) {
-        let copies = names.map { strdup($0) }
+    /// 이 목록의 항목 paths(전체 경로)를 맨 위에 고정하거나 푼다 (바로 저장한다). 바뀌었는지, 알릴 말, 하지 못했는지.
+    /// 보는 폴더의 항목은 그 폴더에, 트리 보기에서 펼친 폴더의 하위 항목은 그 폴더에 적는다 (#180, Windows와 같다).
+    /// 목록은 그대로다: 바뀌었으면 그 폴더를 보이는 목록마다(shows) retop을 부른다
+    func setTops(paths: [String], on: Bool) -> (changed: Bool, note: String?, failed: Bool) {
+        let copies = paths.map { strdup($0) }
         defer { copies.forEach { free($0) } }
         var ptrs: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
         var note: UnsafeMutablePointer<CChar>?
@@ -195,6 +196,9 @@ nonisolated final class Listing: @unchecked Sendable {
         defer { sakadu_string_free(note) }
         return (changed, note.map { String(cString: $0) }, failed)
     }
+
+    /// 이 목록이 폴더 dir을 보이고 있는지: 보는 폴더이거나 트리 보기에서 펼쳐 둔 폴더 (그 폴더의 고정이 바뀌면 retop을 부른다)
+    func shows(dir: String) -> Bool { sakadu_listing_shows_dir(raw, dir) }
 
     /// 맨 앞에 모인 고정한 항목 수 (고정한 것은 늘 보이는 목록 맨 앞에 모인다: pane::order)
     var leadingTops: Int {

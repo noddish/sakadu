@@ -101,7 +101,7 @@ final class PaneTab {
     /// 정렬이나 보기 단계가 바뀌었다 (저장할 것이 생겼다)
     func paneDidChangeLook(_ pane: PaneViewController)
     /// 그 폴더의 '맨 위에 고정'이 바뀌었다: 그 폴더를 보이는 모든 칸·탭이 다시 늘어놓는다
-    func paneDidChangeTops(_ pane: PaneViewController, dir: String)
+    func paneDidChangeTops(_ pane: PaneViewController, dirs: Set<String>)
     /// Tab 키로 다음·이전 칸으로. 칸이 하나면 false
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool
     /// 이 칸의 탭을 끈다: 걸음과 마우스 자리 (창 좌표)
@@ -1664,10 +1664,10 @@ final class PaneViewController: NSViewController {
     // ── 맨 위에 고정 (폴더에 붙는다: sakadu::tops) ──
 
     /// 고른 것을 맨 위에 고정하거나 풀 수 있으면 지금 상태: true면 모두 고정돼 있다 (메뉴가 '풀기'를 보인다).
-    /// 고른 것이 없거나, 압축 파일 안이거나, 읽지 못한 폴더면 nil
+    /// 트리 보기에서 펼친 하위 항목은 그 폴더에 고정한다 (#180). 고른 것이 없거나, 압축 파일 안이거나, 읽지 못한 폴더면 nil
     var topState: Bool? {
         let items = selectedItems
-        guard !items.isEmpty, items.allSatisfy({ $0.depth == 0 }), tab.error == nil, tab.listing?.archive == nil else { return nil }
+        guard !items.isEmpty, tab.error == nil, tab.listing?.archive == nil else { return nil }
         return items.allSatisfy(\.isTop)
     }
     var topTitle: String { topState == true ? "맨 위 고정 풀기" : "맨 위에 고정" }
@@ -1675,14 +1675,15 @@ final class PaneViewController: NSViewController {
     /// 고른 것을 맨 위에 고정한다. 모두 고정돼 있으면 푼다
     func toggleTop() {
         guard let l = tab.listing, let state = topState else { return NSSound.beep() }
-        let result = l.setTops(selectedItems.map(\.name), on: !state)
+        let paths = selectedItems.map(\.path)
+        let result = l.setTops(paths: paths, on: !state)
         if let note = result.note { toast.show(note, sticky: result.failed) }
-        if result.changed { delegate?.paneDidChangeTops(self, dir: l.path) }
+        if result.changed { delegate?.paneDidChangeTops(self, dirs: Set(paths.map { ($0 as NSString).deletingLastPathComponent })) }
     }
 
-    /// 그 폴더의 고정이 바뀌었다: 그 폴더를 읽어 둔 탭마다 고정을 다시 읽고 다시 늘어놓는다. 고른 것은 같은 항목에 남는다
-    func topsChanged(in dir: String) {
-        for (i, t) in tabs.enumerated() where t.listing?.path == dir {
+    /// 그 폴더들의 고정이 바뀌었다: 그 폴더를 보이거나 펼쳐 둔 탭마다 고정을 다시 읽고 다시 늘어놓는다. 고른 것은 같은 항목에 남는다
+    func topsChanged(in dirs: Set<String>) {
+        for (i, t) in tabs.enumerated() where t.listing.map({ l in dirs.contains { l.shows(dir: $0) } }) == true {
             if i == current { rememberSelection() }
             t.listing?.retop(t.sort)
             if i == current { showBody() }

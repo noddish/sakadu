@@ -793,7 +793,50 @@ extension SelfTest {
         p.select(rows: [child])
         p.reload()
         await settle()
-        check("트리 보기: 다시 읽어도 하위 파일을 고름", p.selectedItems.map(\.path) == [path] && p.topState == nil)
+        // 하위 파일도 고정할 수 있다 (#180: 전에는 nil로 막았다)
+        check("트리 보기: 다시 읽어도 하위 파일을 고름", p.selectedItems.map(\.path) == [path] && p.topState == false)
+
+        // 펼친 하위 폴더의 맨 위에 고정 (#180, Windows와 같다): 그 폴더에 적고 그 단계 맨 위에 핀과 함께
+        let docs = root + "/문서"
+        func row(_ key: String) -> FileItem? { p.tab.listing.flatMap { l in l.index(of: key).map { l[$0] } } }
+        func pinned(_ items: [FileItem?]) -> [Bool] { items.map { $0?.isTop == true } }
+        let treeTab = p.current
+        p.newTab(path: docs)
+        await settle()
+        let docsTab = p.current
+        p.selectTab(treeTab)
+        await settle()
+        if let r = p.tab.listing?.index(of: path) { p.select(rows: [r]) }
+        p.toggleTop()
+        await wait(0.2)
+        let parentRow = p.tab.listing?.index(of: "문서") ?? -9
+        check("하위 고정: 펼친 폴더의 그 단계 맨 위에 핀과 함께, 같은 이름의 루트 파일은 그대로",
+              p.tab.listing?.index(of: path) == parentRow + 1 && pinned([row(path), row("회의록.md")]) == [true, false]
+                  && p.toast.text == "맨 위에 고정했어요" && p.debugPinMarks.filter { $0 == "회의록.md" }.count == 1)
+        check("하위 고정: 고른 것은 그대로, 메뉴는 풀기", p.selectedItems.map(\.path) == [path] && p.topState == true && p.topTitle == "맨 위 고정 풀기")
+        check("하위 고정: 그 폴더를 직접 연 다른 탭도 함께 바뀜", p.tabs[docsTab].listing.map { $0.count > 0 && $0[0].name == "회의록.md" && $0[0].isTop } == true)
+        check("하위 고정: 위에 남는 고정 줄에는 넣지 않음", p.tab.listing?.leadingTops == 0)
+        if let a = p.tab.listing?.index(of: "회의록.md"), let b = p.tab.listing?.index(of: docs + "/2026 주간보고.xlsx") { p.select(rows: [a, b]) }
+        check("하위 고정: 여러 폴더를 섞어 골라도 고정할 수 있음 (일부만 고정이면 고정)", p.topState == false)
+        p.toggleTop()
+        await wait(0.2)
+        check("하위 고정: 폴더마다 나눠 한 번에", p.toast.text == "2개를 맨 위에 고정했어요"
+                  && pinned([row("회의록.md"), row(docs + "/2026 주간보고.xlsx"), row(path)]) == [true, true, true]
+                  && p.tab.listing?.index(of: "회의록.md") == 0)
+        p.reload()
+        await settle()
+        check("하위 고정: 다시 읽어도 남음", pinned([row("회의록.md"), row(docs + "/2026 주간보고.xlsx"), row(path)]) == [true, true, true])
+        if let l = p.tab.listing { p.select(rows: IndexSet([l.index(of: "회의록.md"), l.index(of: path), l.index(of: docs + "/2026 주간보고.xlsx")].compactMap { $0 })) }
+        check("하위 고정: 모두 고정이면 메뉴는 풀기", p.topState == true)
+        p.toggleTop()
+        await wait(0.2)
+        check("하위 고정: 풀면 그 단계의 이름순으로", p.toast.text == "맨 위 고정을 풀었어요" && pinned([row("회의록.md"), row(docs + "/2026 주간보고.xlsx"), row(path)]) == [false, false, false]
+                  && p.tab.listing?.index(of: docs + "/2026 주간보고.xlsx") == (p.tab.listing?.index(of: "문서") ?? -9) + 1
+                  && p.tabs[docsTab].listing.map { $0.count > 0 && !$0[0].isTop } == true)
+        p.closeTab(docsTab)
+        p.selectTab(docsTab < treeTab ? treeTab - 1 : treeTab)
+        await settle()
+        if let r = p.tab.listing?.index(of: path) { p.select(rows: [r]) }
         p.copySelection()
         check("트리 보기: 복사는 하위 파일의 실제 경로", FileClipboard.read() == [path])
         if let list = p.tab.listing, let rootRow = list.index(of: "회의록.md"), let childRow = list.index(of: path) {
