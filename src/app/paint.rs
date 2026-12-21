@@ -374,6 +374,7 @@ impl App {
         let find_button = self.find_button_rect(p, &g);
         let wide = self.look.wide_cols;
         let find_hot = matches!(self.hover, Hit::FindButton(q) if q == p);
+        let picked_tabs = self.picked_tabs(p);
         let App { gfx, panes, types, thumb_failed, places, .. } = self;
         let pane = &panes[p];
         let scene = PaneScene {
@@ -404,6 +405,7 @@ impl App {
             rename_box,
             dragged_tab: None,
             tab_drop: None,
+            picked_tabs,
             drop_on_pane,
             drop_row,
             drop_zone,

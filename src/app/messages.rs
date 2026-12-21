@@ -33,7 +33,8 @@ impl App {
                 }
                 WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                     let (x, y) = self.dip(lp);
-                    self.on_lbutton_down(x, y, msg == WM_LBUTTONDBLCLK);
+                    // 수식키(MK_CONTROL, MK_SHIFT)는 메시지에 실려 온 것을 함께 넘긴다: 누른 그때의 상태다
+                    self.on_lbutton_down(x, y, msg == WM_LBUTTONDBLCLK, loword(wp.0) as u32);
                 }
                 WM_LBUTTONUP => self.on_lbutton_up(),
                 WM_RBUTTONDOWN => {
@@ -488,7 +489,8 @@ impl App {
         self.invalidate();
     }
 
-    pub(super) fn on_lbutton_down(&mut self, x: f32, y: f32, dbl: bool) {
+    /// keys: 메시지에 실려 온 수식키 (MK_CONTROL 0x8, MK_SHIFT 0x4)
+    pub(super) fn on_lbutton_down(&mut self, x: f32, y: f32, dbl: bool, keys: u32) {
         // 앞 누름이 검색 패널·보기 메뉴·설정을 열거나 닫았으면, 두 번 클릭의 두 번째 누름은 그 아래 다른 것을 누르지 않게 버린다
         if dbl && std::mem::take(&mut self.swallow_dbl) {
             return;
@@ -497,11 +499,11 @@ impl App {
         let before = popups(self);
         // 시작 화면 카드를 눌러 옮겨 갔으면 두 번째 누름이 새 목록의 항목을 열지 않게 버린다
         let start = matches!(self.hit(x, y), Hit::Start(..));
-        self.press(x, y, dbl);
+        self.press(x, y, dbl, keys);
         self.swallow_dbl = popups(self) != before || (start && !dbl);
     }
 
-    pub(super) fn press(&mut self, x: f32, y: f32, dbl: bool) {
+    pub(super) fn press(&mut self, x: f32, y: f32, dbl: bool, keys: u32) {
         let mut hit = self.hit(x, y);
         // 두 번 클릭은 첫 누름이 닿은 쪽의 것이다 (미리 보기 카드는 누름 한 번에 뜨고, 작아지고, 닫혀서 둘째 누름 때는 그 자리에 다른 것이 있다).
         // - 첫 누름이 카드였으면 둘째 누름은 버린다: 카드가 작아지거나 닫혀 드러난 줄을 열지 않는다
@@ -633,9 +635,23 @@ impl App {
             Hit::SplitX => capture(self, Drag::SplitX),
             Hit::SplitY => capture(self, Drag::SplitY),
             Hit::SplitXY => capture(self, Drag::SplitXY),
+            // Ctrl·Shift+클릭은 여러 개 고르기 (#159, 지금 탭은 그대로). 그냥 누르면 그 탭으로 바꾸고 고른 것을 푸는데,
+            // 고른 탭을 누르면 함께 끌 수 있게 고른 것을 두고 끌지 않고 뗄 때 푼다 (release_press)
             Hit::Tab(p, t) => {
-                self.activate_tab(p, t);
-                capture(self, Drag::TabPress { pane: p, tab: t, x, y });
+                let (tab_ctrl, tab_shift) = (keys & 0x0008 != 0, keys & 0x0004 != 0);
+                if tab_ctrl || tab_shift {
+                    let picked = tabs::pick_click(self.panes[p].tabs.len(), self.panes[p].active, &self.picked_tabs(p), t, tab_ctrl, tab_shift);
+                    self.set_tab_pick(p, &picked);
+                    self.invalidate();
+                } else {
+                    let picked = self.picked_tabs(p);
+                    if !(picked.len() > 1 && picked.contains(&t)) {
+                        self.set_tab_pick(p, &[]);
+                        self.activate_tab(p, t);
+                        self.invalidate();
+                    }
+                    capture(self, Drag::TabPress { pane: p, tab: t, x, y });
+                }
             }
             Hit::TabClose(p, t) => self.close_tab(p, t),
             Hit::TabAdd(p) => self.new_tab(p, None, true),
@@ -809,6 +825,12 @@ impl App {
             Drag::TabMove { .. } => self.drop_tab(),
             Drag::RailMove { .. } => self.drop_rail(),
             Drag::RailPress { index, .. } => self.rail_click(index),
+            // 함께 고른 탭을 끌지 않고 뗐다: 그 탭 하나로 (#159)
+            Drag::TabPress { pane, tab, .. } if self.picked_tabs(pane).len() > 1 => {
+                self.set_tab_pick(pane, &[]);
+                self.activate_tab(pane, tab);
+                self.invalidate();
+            }
             _ => {}
         }
         if !matches!(self.drag, Drag::None) {

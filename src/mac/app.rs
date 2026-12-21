@@ -5764,6 +5764,7 @@ impl App {
             rename_box: naming.map(|(_, r)| r),
             dragged_tab: None,
             tab_drop: None,
+            picked_tabs: Vec::new(),
             drop_on_pane: matches!(self.drop, Some(DropAt::Pane(q) | DropAt::Tab(q, _)) if q == p),
             drop_row: match self.drop {
                 Some(DropAt::Row(q, vi)) if q == p => Some(vi),
