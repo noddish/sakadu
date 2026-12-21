@@ -173,7 +173,12 @@ impl App {
     pub(super) fn drop_tab(&mut self) {
         if let (Some(side), Some(d)) = (self.tab_pin_target(), self.tab_drag()) {
             // 함께 끄는 탭이면 그 폴더들을 모두 (폴더가 아닌 탭은 건너뛴다, #159)
-            let dirs: Vec<String> = d.group.iter().filter_map(|&i| self.panes[d.from].tabs.get(i)?.loc.dir().map(String::from)).collect();
+            // 압축 파일 안의 폴더는 고정하지 않는다 (탭 하나를 끌 때·탭 메뉴와 같다)
+            let dirs: Vec<String> = d
+                .group
+                .iter()
+                .filter_map(|&i| self.panes[d.from].tabs.get(i)?.loc.dir().filter(|d| crate::archive::archive_of(d).is_none()).map(String::from))
+                .collect();
             if side == Side::FavEmpty {
                 self.add_favorite_paths(&dirs);
             } else if let [dir] = dirs.as_slice() {

@@ -358,6 +358,7 @@
 | 키보드 포커스 | `focus` 색 1.25px 테두리, 둥글기 그대로 |
 | 끌어 놓을 자리 | `accent` 1.5px 테두리 + `accent` 10% 바탕 |
 | 지금 탭 | 알약 칩, 지금 칸이면 `accent_soft` 바탕에 `chip_text` 글자 |
+| 함께 끄는 탭 수 | 떠서 따라오는 칩 오른쪽 위 귀퉁이에 높이 18 `accent` 알약, `Font::Small` 숫자는 `ink_on(accent)` (칩 위로 8, 오른쪽으로 4 나온다) |
 | 함께 고른 탭 (Ctrl·Shift+클릭) | 알약 칩, `pane`과 `accent_soft`를 반씩 섞은 바탕(`picked_fill`)에 `text` 글자. 고대비는 `pane_border` 1px 테두리 |
 | 탭 사이 | 바탕 없는 두 탭이 붙은 곳에만 `dim` 45% 세로선 (1px, 높이 14) |
 | 켜진 도구 단추 | 단추판 안쪽 3에 `accent_soft` 판 + 강조 색 45% 1px 테두리, 아이콘은 `chip_text` |

@@ -570,8 +570,9 @@ pub(super) fn tab_menu_items(s: &TabMenuState) -> Vec<(u32, String)> {
             items.push((0, String::new()));
         }
     };
-    // 다른 칸으로 옮기기: 칸 번호는 명령 메뉴의 "N번 칸"과 같다. 고른 탭이면 모두 옮긴다
-    if s.panes > 1 {
+    // 다른 칸으로 옮기기: 칸 번호는 명령 메뉴의 "N번 칸"과 같다. 고른 탭이면 모두 옮긴다.
+    // 칸에 하나뿐인 탭은 옮기면 칸이 비니 두지 않는다 (끌면 같은 위치를 새 탭으로 연다)
+    if s.panes > 1 && many {
         sep(&mut items);
         for q in (0..s.panes).filter(|&q| q != s.pane) {
             items.push((MOVE + q as u32, format!("{}번 칸으로 옮기기(&{})", q + 1, q + 1)));
@@ -764,6 +765,8 @@ mod tests {
         assert_eq!(ids(&items), vec![1, 2, 3, 4, 0, 100, 102, 0, 5, 0, 6, 7]);
         assert_eq!(items[5].1, "1번 칸으로 옮기기(&1)");
         assert_eq!(items[6].1, "3번 칸으로 옮기기(&3)");
+        // 칸에 하나뿐인 탭은 옮기기 줄이 없다
+        assert_eq!(ids(&tab_menu_items(&TabMenuState { pane: 1, panes: 3, ..state(1, 0) })), vec![4, 0, 5, 0, 6, 7]);
     }
 
     #[test]
