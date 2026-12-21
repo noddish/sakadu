@@ -424,8 +424,9 @@ impl Budget<'_> {
         self.room()
     }
 
-    /// n바이트를 더 썼다
+    /// n바이트를 더 썼다. 그만두라는지는 쓸 때마다 보고, 디스크에 남은 자리는 CHECK_EVERY마다 본다
     fn wrote(&mut self, n: u64) -> Result<(), String> {
+        self.go_on()?;
         self.bytes += n;
         if self.bytes > self.limits.max_bytes {
             return Err(TOO_BIG.to_string());
@@ -433,7 +434,6 @@ impl Budget<'_> {
         self.since += n;
         if self.since >= CHECK_EVERY {
             self.since = 0;
-            self.go_on()?;
             self.room()?;
         }
         Ok(())
@@ -581,6 +581,8 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path, budget: 
     if let Some(i) = made.iter().position(|m| !m) {
         return Err(format!("압축 파일에서 꺼낼 것을 찾지 못했어요: {}", wants[i].1));
     }
+    // 마지막 파일을 쓰는 사이에 그만두라고 했으면 다 꺼냈어도 그만둔다 (꺼낸 것을 열거나 클립보드에 담지 않게)
+    budget.go_on()?;
     Ok(wants.iter().enumerate().map(|(i, (_, name))| dest.join(places.top(i, name)).to_string_lossy().into_owned()).collect())
 }
 
