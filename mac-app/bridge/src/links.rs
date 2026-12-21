@@ -220,6 +220,87 @@ fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], 
     Ok(link_menu::added_note(&name, added))
 }
 
+/// id의 Link 이름을 바꾼다 (기록의 이름만. Link 폴더 이름은 그대로). 알림 글
+fn rename(spaces: &mut Spaces, id: &str, name: &str) -> Result<String, String> {
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    spaces.rename(k, name).map_err(|p| p.text())?;
+    Ok(format!("이름을 바꿨어요 · {} · 폴더 이름은 그대로예요", spaces.list()[k].name))
+}
+
+/// id의 Link에서 구성 폴더 하나를 뺀다 (마지막 하나는 빼지 않는다). 알림 글
+fn remove_member(spaces: &mut Spaces, id: &str, member: &str) -> Result<String, String> {
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    if spaces.list()[k].members.len() <= 1 {
+        return Err("마지막 폴더는 뺄 수 없어요 · 연결을 끊으려면 ‘Link 끊기’".into());
+    }
+    if !spaces.list()[k].members.iter().any(|m| m == member) || !spaces.remove_member(k, member) {
+        return Err("Link가 바뀌었어요. 다시 골라 주세요".into());
+    }
+    Ok(format!("뺐어요: {member} · Link 폴더의 파일은 그대로예요"))
+}
+
+/// 고치는 일 하나: 잠그고 읽어 고친 뒤 저장한다
+fn edit_saved(change: impl FnOnce(&mut Spaces) -> Result<String, String>) -> Result<String, String> {
+    let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut spaces = Spaces::load();
+    let note = change(&mut spaces)?;
+    save(&spaces).map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e)))?;
+    Ok(note)
+}
+
+/// # Safety
+/// id와 name은 NUL로 끝나는 글자. error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_rename(id: *const c_char, name: *const c_char, error: *mut *mut c_char) -> *mut c_char {
+    let result = match unsafe { (str_of(id), str_of(name)) } {
+        (Some(id), Some(name)) => edit_saved(|s| rename(s, id, name)),
+        _ => Err("이름을 확인해 주세요".into()),
+    };
+    unsafe { note_result(result, error) }
+}
+
+/// # Safety
+/// id와 member는 NUL로 끝나는 글자 (member는 sakadu_links가 준 구성 폴더 그대로). error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_remove_member(id: *const c_char, member: *const c_char, error: *mut *mut c_char) -> *mut c_char {
+    let result = match unsafe { (str_of(id), str_of(member)) } {
+        (Some(id), Some(member)) => edit_saved(|s| remove_member(s, id, member)),
+        _ => Err("폴더 경로를 확인해 주세요".into()),
+    };
+    unsafe { note_result(result, error) }
+}
+
+/// 연결할 폴더로 표시한 폴더들, 줄마다 하나 (경로에는 줄바꿈이 없다: directory가 받지 않는다). sakadu_string_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_link_marks() -> *mut c_char {
+    give_string(&marks().list().join("\n"))
+}
+
+/// 표시를 모두 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_link_marks_clear() {
+    marks().clear();
+}
+
+/// 바로 전 Link 기록이 있는지 (설정의 '전 기록으로 되돌리기')
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_link_has_prev() -> bool {
+    Spaces::load_prev().is_some()
+}
+
+/// Link 기록을 바로 전 것으로 되돌린다. 지금 기록이 다시 전 기록이 되어 한 번 더 하면 돌아온다. 파일과 폴더는 건드리지 않는다
+///
+/// # Safety
+/// error는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_undo(error: *mut *mut c_char) -> *mut c_char {
+    let result = edit_saved(|s| {
+        *s = Spaces::load_prev().ok_or("되돌릴 기록이 없어요")?;
+        Ok("전 기록으로 되돌렸어요".to_string())
+    });
+    unsafe { note_result(result, error) }
+}
+
 /// 'Link' 하위 메뉴의 줄 하나. kind: 0 고른 폴더로 만들기, 1 표시, 2 표시 풀기, 3 표시한 폴더와 만들기, 4 구분선, 5 있는 Link에 더하기.
 /// count는 만들기 줄의 구성 폴더 수, id는 더하기 줄의 Link
 #[repr(C)]
@@ -689,6 +770,28 @@ mod tests {
             assert_eq!(source, from);
             assert!(lock(&marks).moved(&source, &to));
             assert_eq!(lock(&marks).list(), [util::join(&real, "B")]);
+        });
+    }
+
+    /// 설정의 이름 바꾸기·구성 폴더 빼기: 마지막 하나는 빼지 않고, 바뀐 Link는 거절한다
+    #[test]
+    fn settings_rename_and_remove_member() {
+        with_dirs("settings", |parent, members| {
+            let mut spaces = Spaces::default();
+            create(Spaces::default(), "봄", parent, members, |s| {
+                spaces = s.clone();
+                Ok(())
+            }).unwrap();
+            let id = key(&spaces.list()[0]);
+            assert_eq!(rename(&mut spaces, &id, "  여름  ").unwrap(), "이름을 바꿨어요 · 여름 · 폴더 이름은 그대로예요");
+            assert!(rename(&mut spaces, &id, "  ").is_err());
+            assert!(rename(&mut spaces, "stale", "가을").is_err());
+            assert_eq!(spaces.list()[0].name, "여름");
+            assert!(remove_member(&mut spaces, &id, &util::join(parent, "없음")).is_err());
+            assert_eq!(remove_member(&mut spaces, &id, &members[0]).unwrap(), format!("뺐어요: {} · Link 폴더의 파일은 그대로예요", members[0]));
+            assert!(remove_member(&mut spaces, &id, &members[1]).unwrap_err().starts_with("마지막 폴더는"));
+            assert_eq!(spaces.list()[0].members, [members[1].clone()]);
+            assert!(std::path::Path::new(&util::join(parent, "Link - 봄")).is_dir(), "폴더 이름은 그대로");
         });
     }
 

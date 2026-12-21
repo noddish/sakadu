@@ -796,6 +796,32 @@ extension SelfTest {
             check("Link 메뉴: 있는 Link에 더하기", note == "‘함께’에 묶었어요" && FolderLink.list(member: extra).first?.members.count == 3)
         } else { check("Link 메뉴: 있는 Link에 더하기", false) }
         check("Link 메뉴: Link 폴더 자체에는 더할 수 없음", FolderLink.menuLines(targets: [path], siblings: false).last?.enabled == false)
+
+        // 설정 › Link (Windows 설정 › Link): Link마다 카드, 구성 폴더 빼기, 전 기록으로 되돌리기, 이름 바꾸기, 표시 모두 풀기
+        let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
+                                  places: SearchPlaces(icloud: { false }, setICloud: { _ in true }, folders: { [] }, add: { _ in true }, remove: { _ in true }, pick: { [] }),
+                                  onPlaces: {}, side: w.sideDesk)
+        model.refreshLinks()
+        for _ in 0..<60 where model.links.count != 1 { await wait(0.05) }
+        check("설정 › Link: Link 카드와 구성 폴더", model.links.first?.id == link.id && model.links.first?.members.count == 3 && model.linkZones)
+        if let card = model.links.first, let last = card.members.last {
+            await model.removeLinkMember(card, last)
+            for _ in 0..<60 where model.links.first?.members.count != 2 { await wait(0.05) }
+            check("설정 › Link: 구성 폴더 빼기", model.links.first?.members.count == 2 && model.linkNote?.text.hasPrefix("뺐어요: ") == true && model.linkHasPrev)
+            await model.undoLinks()
+            for _ in 0..<60 where model.links.first?.members.count != 3 { await wait(0.05) }
+            check("설정 › Link: 전 기록으로 되돌리기", model.links.first?.members.count == 3 && model.linkNote?.text == "전 기록으로 되돌렸어요")
+            await model.renameLink(card, to: "같이")
+            for _ in 0..<60 where model.links.first?.name != "같이" { await wait(0.05) }
+            check("설정 › Link: 이름 바꾸기 (폴더 이름은 그대로)", model.links.first?.name == "같이" && model.links.first?.path == path && fm.fileExists(atPath: path))
+        } else { check("설정 › Link: 구성 폴더 빼기", false) }
+        _ = FolderLink.mark([root + "/업무"], on: true)
+        model.refreshLinks()
+        for _ in 0..<60 where model.linkMarks.count != 1 { await wait(0.05) }
+        check("설정 › Link: 연결할 준비에 표시한 폴더", model.linkMarks.count == 1)
+        await model.clearLinkMarks()
+        for _ in 0..<60 where !model.linkMarks.isEmpty { await wait(0.05) }
+        check("설정 › Link: 표시 모두 풀기", model.linkMarks.isEmpty && FolderLink.marks().isEmpty)
         let shared = path + "/공유.txt"
         fm.createFile(atPath: shared, contents: Data("shared".utf8))
         check("Link: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)

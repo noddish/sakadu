@@ -891,6 +891,14 @@ Windows의 설정 › 화면 › 좁은 칸(세션 `widecols=`)을 맥에 맞춘
 - 확인: 공용 시험 `lines_follow_marks_and_spaces`(리눅스에서 돌림), 연결부 시험 `menu_marks_then_adds_to_a_link`(맥 대상으로 컴파일만), `--selftest`의 Link 메뉴 줄 새로. Swift 빌드와 시험, Windows 시험은 PR의 자동 빌드로 본다.
 - 직접 해 보지 못한 것: 실제 맥에서 하위 메뉴 모습, 체크·흐린 줄, 심볼릭 링크로 들어간 폴더에서 표시 줄이 '풀기'로 바뀌는지 (메뉴는 경로 그대로 보므로 실제 경로와 다르면 '표시'로 남을 수 있다. 눌러도 겹쳐 표시되지는 않는다).
 
+### 2026-12-21 맥 앱 설정 › Link (`claude/project-thread-yl1kib` 브랜치, PR 237 뒤)
+
+- 설정 창에 'Link' 쪽을 새로 둔다 (Windows `space_cards`와 같은 카드와 말): 함께 보기, 연결할 준비, Link마다 열기·이름·구성 폴더(관리 메뉴: 새 탭에서 열기·빼기)·더하기·끊기, 기록(전 기록으로 되돌리기).
+- 연결부: `sakadu_link_rename`, `sakadu_link_remove_member`, `sakadu_link_marks`·`_clear`, `sakadu_link_has_prev`, `sakadu_link_undo`. 고치는 일은 모두 `EDIT` 잠금 안에서 읽고 고쳐 저장한다 (`edit_saved`).
+- 설정 창이 폴더를 열 때는 `SideDesk.openFolder` (메인 창 지금 칸의 새 탭).
+- **두지 않은 것**: 사라진 Link 폴더 '다시 고르기'. 맥은 Link 폴더를 파일 번호로 확인하므로(`available`), 고른 폴더를 믿을지 규칙을 정해야 한다. 그때까지는 끊고 다시 만든다.
+- 확인: 연결부 시험 `settings_rename_and_remove_member`(맥 대상 컴파일만), `--selftest`에 설정 › Link 6개. Swift 빌드와 시험은 PR의 자동 빌드로 본다.
+
 ### 남은 일
 
 - 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계" (창을 여럿 열기 …).

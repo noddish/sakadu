@@ -1346,6 +1346,33 @@ nonisolated struct FolderLink: Sendable {
         withPaths(targets) { paths, n in note { sakadu_link_add(id, paths, n, &$0) } }
     }
 
+    /// 기록의 이름만 바꾼다 (Link 폴더 이름은 그대로). 알림 글
+    func rename(_ name: String) -> Result<String, CoreError> {
+        Self.note { sakadu_link_rename(id, name, &$0) }
+    }
+
+    /// 구성 폴더 하나를 뺀다 (마지막 하나는 빼지 않는다). member는 members의 것 그대로. 알림 글
+    func removeMember(_ member: String) -> Result<String, CoreError> {
+        Self.note { sakadu_link_remove_member(id, member, &$0) }
+    }
+
+    /// 연결할 폴더로 표시한 폴더들 (앱이 켜져 있는 동안만)
+    static func marks() -> [String] {
+        guard let text = sakadu_link_marks() else { return [] }
+        defer { sakadu_string_free(text) }
+        return String(cString: text).split(separator: "\n").map(String.init)
+    }
+
+    static func clearMarks() { sakadu_link_marks_clear() }
+
+    /// 바로 전 Link 기록이 있는지
+    static func hasPrevious() -> Bool { sakadu_link_has_prev() }
+
+    /// Link 기록을 바로 전 것으로 (한 번 더 하면 돌아온다). 알림 글
+    static func undo() -> Result<String, CoreError> {
+        note { sakadu_link_undo(&$0) }
+    }
+
     private static func withPaths<T>(_ list: [String], _ body: ([UnsafePointer<CChar>?], Int) -> T) -> T {
         let copies = list.map { strdup($0) }
         defer { copies.forEach { free($0) } }

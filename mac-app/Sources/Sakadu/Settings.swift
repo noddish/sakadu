@@ -50,6 +50,8 @@ struct SideDesk {
     /// 남은 최근 위치 수, 모두 지우기 (Windows 설정 › 일반 › 최근 위치 비우기)
     var recentCount: () -> Int = { 0 }
     var clearRecent: () -> Void = {}
+    /// 폴더를 메인 창의 새 탭에 연다 (설정 › Link의 열기)
+    var openFolder: (String) -> Void = { _ in }
 }
 
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
@@ -149,6 +151,15 @@ struct WorkspaceDesk {
     @Published var startRecent = true { didSet { if !refreshingSide && startRecent != oldValue { side?.set(.startRecent, startRecent) } } }
     /// 좁은 칸: 켜면 옆으로 밀어 보기(가로 스크롤), 끄면 뒤쪽 열 숨기기 (Windows와 같은 설정)
     @Published var wideCols = true { didSet { if !refreshingSide && wideCols != oldValue { side?.set(.wideCols, wideCols) } } }
+    // Link (Windows 설정 › Link와 같은 일): 고치는 길은 Links.swift
+    @Published var linkZones = true { didSet { if !refreshingSide && linkZones != oldValue { side?.set(.linkZones, linkZones) } } }
+    @Published var links: [FolderLink] = []
+    @Published var linkMarks: [String] = []
+    @Published var linkHasPrev = false
+    /// 마지막으로 한 일의 알림 (안 된 까닭이면 failed)
+    @Published var linkNote: (text: String, failed: Bool)?
+    /// 다시 읽기 차례 (늦게 끝난 옛 읽기가 새 결과를 덮지 않게)
+    var linkRefresh = 0
     @Published var treeFollow = true { didSet { if !refreshingSide && treeFollow != oldValue { side?.set(.treeFollow, treeFollow) } } }
     @Published var newTabPlace = PaneTab.startPath { didSet { if !refreshingSide && newTabPlace != oldValue { side?.setNewTabPlace(newTabPlace) } } }
     @Published private(set) var placeKeys: [String] = []
@@ -244,6 +255,7 @@ struct WorkspaceDesk {
         recentCount = side.recentCount()
         treeFollow = side.get(.treeFollow)
         wideCols = side.get(.wideCols)
+        linkZones = side.get(.linkZones)
         newTabPlace = side.newTabPlace()
         placeKeys = side.places()
         let def = side.defaultView()
@@ -369,7 +381,7 @@ private struct SettingsHeightKey: PreferenceKey {
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
     private enum Page: String {
-        case general = "일반", sidebar = "사이드바", workspace = "Workspace", search = "찾기"
+        case general = "일반", sidebar = "사이드바", workspace = "Workspace", links = "Link", search = "찾기"
     }
     @State private var selected: Page = .general
     @State private var disks: [String] = []
@@ -377,6 +389,7 @@ struct SettingsView: View {
     private var pages: [Page] {
         var result: [Page] = model.side == nil ? [] : [.general, .sidebar]
         if model.side != nil || !model.spaces.isEmpty { result.append(.workspace) }
+        if model.side != nil { result.append(.links) }
         return result + [.search]
     }
 
@@ -426,6 +439,8 @@ struct SettingsView: View {
             case .workspace:
                 if model.side != nil { workspaceLookSection }
                 if !model.spaces.isEmpty { spacesSection }
+            case .links:
+                linkSections
             case .search:
                 searchSections
             }
