@@ -62,6 +62,9 @@ pub struct SakaduListing {
     hidden: Vec<String>,
     /// 숨김이라 목록에서 뺀 폴더들: 사이드바 폴더 트리가 이 폴더의 하위 폴더를 고칠 때(sakadu_tree_observe) 함께 본다
     hidden_dirs: Vec<Entry>,
+    /// 트리 보기에서 펼친 폴더마다 숨김이라 뺀 하위 항목의 이름 (pane::tree_key(폴더) → pane::top_key 꼴):
+    /// 그 폴더의 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다 (#180)
+    sub_hidden: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl SakaduListing {
@@ -78,6 +81,7 @@ impl SakaduListing {
             sections: Vec::new(),
             hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
             hidden_dirs: gone.iter().filter(|e| e.is_dir()).cloned().collect(),
+            sub_hidden: std::collections::HashMap::new(),
         };
         l.read_tops();
         l
@@ -88,10 +92,23 @@ impl SakaduListing {
         if self.tab.in_archive { None } else { self.tab.loc.dir() }
     }
 
-    /// 이 폴더의 고정을 파일에서 읽어 표시한다. 다시 늘어놓아야 차례에 보인다
+    /// 이 폴더와 펼쳐 둔 하위 폴더들의 고정을 파일에서 읽어 표시한다 (하위 폴더: #180). 다시 늘어놓아야 차례에 보인다
     fn read_tops(&mut self) {
-        let tops = self.dir().map(|d| sakadu::tops::Tops::load().keys(d)).unwrap_or_default();
-        self.tab.set_tops(tops);
+        let Some(d) = self.dir() else {
+            self.tab.set_tops(Default::default());
+            self.tab.set_sub_tops(Default::default());
+            return;
+        };
+        let all = sakadu::tops::Tops::load();
+        self.tab.set_tops(all.keys(d));
+        self.tab.set_sub_tops(sub_tops(&all, &self.tab, None));
+    }
+
+    /// 펼쳐 읽어 둔 하위 폴더 dir에 지금 있는 이름들 (숨김이라 뺀 것도). 읽지 않은 폴더면 None
+    fn sub_present(&self, dir: &str) -> Option<std::collections::HashSet<String>> {
+        let mut names = self.tab.children_names(dir)?;
+        names.extend(self.sub_hidden.get(&pane::tree_key(dir)).into_iter().flatten().cloned());
+        Some(names)
     }
 
     /// 지금 이 폴더에 있는 이름들 (숨김이라 뺀 것도): 고정을 손댈 때 없어진 이름을 치우는 데 쓴다
@@ -117,6 +134,16 @@ impl SakaduListing {
         }));
         self.sections = tab.sections.iter().map(|s| (s.start, s.len, c_string(&s.label))).collect();
     }
+}
+
+/// 탭이 펼쳐 둔 폴더마다 고정한 이름 (Tab::set_sub_tops에 넣는다, #180. Windows의 sub_tops_for와 같다).
+/// extra는 곧 펼칠 폴더: 하위 항목이 들어오며 그 단계 맨 위에 놓이게 먼저 넣는다. 고정이 없는 폴더는 넣지 않는다
+fn sub_tops(all: &sakadu::tops::Tops, tab: &pane::Tab, extra: Option<&str>) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+    if tab.in_archive {
+        return Default::default();
+    }
+    let dirs = tab.expanded.iter().map(|(k, d)| (k.clone(), d.as_str())).chain(extra.map(|d| (pane::tree_key(d), d)));
+    dirs.map(|(k, d)| (k, all.keys(d))).filter(|(_, names)| !names.is_empty()).collect()
 }
 
 fn c_entry(e: &Entry, name: &CString, target: Option<&CString>, expanded: bool) -> SakaduEntry {
@@ -971,11 +998,28 @@ pub unsafe extern "C" fn sakadu_listing_expand(l: *mut SakaduListing, dir: *cons
         return false;
     }
     let Some(l) = (unsafe { l.as_mut() }) else { return false };
+    // 그 폴더에 고정한 것을 먼저 넣어 두면 하위 항목이 들어오며 그 단계 맨 위에 놓인다 (#180)
+    let all = sakadu::tops::Tops::load();
+    l.tab.set_sub_tops(sub_tops(&all, &l.tab, Some(path)));
     if !l.tab.expand_loaded(path, &children.tab.entries, sort_of(sort, desc)) {
+        l.tab.set_sub_tops(sub_tops(&all, &l.tab, None));
         return false;
     }
+    l.sub_hidden.insert(pane::tree_key(path), children.hidden.clone());
     l.sync_view();
     true
+}
+
+/// 이 목록이 폴더 dir을 보이고 있는지: 보는 폴더이거나 트리 보기에서 펼쳐 둔 폴더. 그 폴더의 고정이 바뀌면 sakadu_listing_retop을 부른다 (#180)
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음, `dir`은 null이거나 NUL로 끝나는 UTF-8 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_shows_dir(l: *const SakaduListing, dir: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 묶음과 경로를 넘긴다
+    let (Some(l), Some(dir)) = (unsafe { l.as_ref() }, unsafe { str_of(dir) }) else { return false };
+    let Some(root) = l.dir() else { return false };
+    sakadu::tops::dir_key(root) == sakadu::tops::dir_key(dir) || l.tab.expanded.contains_key(&pane::tree_key(dir))
 }
 
 /// 묶음을 다시 정렬한다. 앞서 빌린 항목 배열 포인터는 더 쓰지 않는다 (sakadu_listing_entries로 다시 받는다)
@@ -1046,15 +1090,18 @@ pub extern "C" fn sakadu_pin_band_freezes(band: f32, list_h: f32) -> bool {
     sakadu::ui::sections::freezes(band, list_h)
 }
 
-/// 폴더별 '맨 위에 고정'을 바꾼다 (sakadu::tops): 묶음 l이 읽은 폴더에서 names를 고정하거나(on) 풀고 바로 저장한다.
+/// 폴더별 '맨 위에 고정'을 바꾼다 (sakadu::tops): 묶음 l의 항목 paths(전체 경로)를 고정하거나(on) 풀고 바로 저장한다.
+/// 보는 폴더의 항목은 그 폴더에, 트리 보기에서 펼쳐 읽어 둔 폴더의 하위 항목은 그 폴더에 적는다 (#180, Windows와 같다).
+/// 여러 폴더의 항목이면 폴더마다 나눠 바꾸고 한 번에 저장한다. 한 폴더라도 자리가 모자라면 아무것도 바꾸지 않는다.
 /// 바뀌었으면 true. `note`가 null이 아니면 알릴 말을 담는다 (없으면 null. sakadu_string_free로 푼다):
 /// 고정했거나 풀었다는 말, 자리가 모자라거나 저장하지 못했다는 말 (그때 `failed`가 true).
-/// 압축 파일 안이면 아무것도 하지 않는다. 목록 자체는 바꾸지 않는다: 그 폴더를 보이는 목록마다 sakadu_listing_retop을 부른다
+/// 압축 파일 안이거나 적을 폴더를 찾지 못한 경로가 섞였으면 아무것도 하지 않는다.
+/// 목록 자체는 바꾸지 않는다: 그 폴더를 보이는 목록마다(sakadu_listing_shows_dir) sakadu_listing_retop을 부른다
 ///
 /// # Safety
-/// `l`은 풀지 않은 묶음, `names`는 n개의 NUL로 끝나는 UTF-8 글자, `note`·`failed`는 null이거나 쓸 수 있는 포인터
+/// `l`은 풀지 않은 묶음, `paths`는 n개의 NUL로 끝나는 UTF-8 경로, `note`·`failed`는 null이거나 쓸 수 있는 포인터
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, names: *const *const c_char, n: usize, on: bool, note: *mut *mut c_char, failed: *mut bool) -> bool {
+pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, paths: *const *const c_char, n: usize, on: bool, note: *mut *mut c_char, failed: *mut bool) -> bool {
     use sakadu::tops;
     let tell = |msg: Option<String>, fail: bool| {
         // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
@@ -1070,21 +1117,46 @@ pub unsafe extern "C" fn sakadu_tops_change(l: *const SakaduListing, names: *con
     tell(None, false);
     // SAFETY: 부르는 쪽이 유효한 묶음과 n개의 글자를 넘긴다
     let Some(l) = (unsafe { l.as_ref() }) else { return false };
-    let Some(dir) = l.dir() else { return false };
+    let Some(root) = l.dir() else { return false };
+    let root_key = tops::dir_key(root);
+    // (폴더, 그 폴더의 이름들, 그 폴더에 지금 있는 이름들): 고른 차례대로. 지금 없는 이름은 뺀다
+    let mut groups: Vec<(String, Vec<String>, Option<std::collections::HashSet<String>>)> = Vec::new();
     // SAFETY: 위와 같다
-    let present = l.present();
-    let names: Vec<String> = unsafe { texts(names, n) }.into_iter().filter(|name| present.contains(&pane::top_key(name))).collect();
-    if names.is_empty() {
+    for path in unsafe { texts(paths, n) } {
+        let Some(parent) = sakadu::util::parent(&path) else { return false };
+        let key = tops::dir_key(&parent);
+        let at = match groups.iter().position(|(d, _, _)| tops::dir_key(d) == key) {
+            Some(at) => at,
+            None => {
+                let (dir, present) = if key == root_key {
+                    (root.to_string(), l.present())
+                } else {
+                    let Some(dir) = l.tab.open_dir_of(&path) else { return false };
+                    let Some(present) = l.sub_present(&dir) else { return false };
+                    (dir, present)
+                };
+                groups.push((dir, Vec::new(), Some(present)));
+                groups.len() - 1
+            }
+        };
+        let name = sakadu::util::file_name(&path).to_string();
+        if groups[at].2.as_ref().is_some_and(|p| p.contains(&pane::top_key(&name))) {
+            groups[at].1.push(name);
+        }
+    }
+    groups.retain(|(_, names, _)| !names.is_empty());
+    let count: usize = groups.iter().map(|(_, names, _)| names.len()).sum();
+    if count == 0 {
         return false;
     }
     let _one = tops_lock();
     let mut all = tops::Tops::load();
-    match all.change(dir, &names, on, Some(&present)) {
+    match all.change_many(&groups, on) {
         Err(tops::Refused::Full) => tell(Some(tops::full_note()), true),
         Ok(false) => {}
         Ok(true) => match all.save() {
             Ok(()) => {
-                tell(Some(tops::note(on, names.len())), false);
+                tell(Some(tops::note(on, count)), false);
                 return true;
             }
             Err(e) => tell(Some(format!("고정을 저장하지 못했어요: {}", sakadu::fileops::reason(&e))), true),
@@ -4765,9 +4837,10 @@ mod tests {
             };
             let l = sakadu_list_dir(work_c.as_ptr(), false, 0, false, ptr::null_mut());
             assert_eq!(shown(l), "z-folder a.txt b.txt");
-            let (b, hidden) = (c_string("b.txt"), c_string(".hidden"));
+            let (b, hidden) = (c_string("b.txt"), c_string(work.join(".hidden").to_str().unwrap()));
+            let bp = c_string(work.join("b.txt").to_str().unwrap());
             let (mut note, mut failed) = (ptr::null_mut(), true);
-            assert!(sakadu_tops_change(l, [b.as_ptr(), hidden.as_ptr()].as_ptr(), 2, true, &mut note, &mut failed) && !failed);
+            assert!(sakadu_tops_change(l, [bp.as_ptr(), hidden.as_ptr()].as_ptr(), 2, true, &mut note, &mut failed) && !failed);
             assert_eq!(CStr::from_ptr(note).to_str().unwrap(), "2개를 맨 위에 고정했어요");
             sakadu_string_free(note);
             assert_eq!(shown(l), "z-folder a.txt b.txt", "the list changes when it is told to read the tops again");
@@ -4778,7 +4851,7 @@ mod tests {
             // 분류를 켜면 고정한 것은 '고정됨' 한 묶음
             sakadu_listing_sort(l, 3 << 4, false);
             assert_eq!(CStr::from_ptr(sakadu_listing_section(l, 0, ptr::null_mut(), ptr::null_mut())).to_str().unwrap(), "고정됨");
-            assert!(!sakadu_tops_change(l, [b.as_ptr()].as_ptr(), 1, true, &mut note, &mut failed) && note.is_null(), "already pinned: nothing to say");
+            assert!(!sakadu_tops_change(l, [bp.as_ptr()].as_ptr(), 1, true, &mut note, &mut failed) && note.is_null(), "already pinned: nothing to say");
             sakadu_listing_free(l);
             // 이름을 바꾸면 고정이 새 이름을 따라가고, 되돌리면 돌아온다. 숨김이라 안 보이는 것의 고정도 남아 있다
             let desk = sakadu_desk_new();
@@ -4793,13 +4866,128 @@ mod tests {
             sakadu_listing_free(l);
             let l = sakadu_list_dir(work_c.as_ptr(), false, 0, false, ptr::null_mut());
             assert_eq!(shown(l), "*b.txt z-folder a.txt");
-            assert!(sakadu_tops_change(l, [b.as_ptr()].as_ptr(), 1, false, &mut note, &mut failed));
+            assert!(sakadu_tops_change(l, [bp.as_ptr()].as_ptr(), 1, false, &mut note, &mut failed));
             assert_eq!(CStr::from_ptr(note).to_str().unwrap(), "맨 위 고정을 풀었어요");
             sakadu_string_free(note);
             sakadu_listing_free(l);
             let text = std::fs::read_to_string(dir.join("folder-tops.txt")).unwrap();
             assert!(text.contains("top=.hidden") && !text.contains("b.txt"), "{text}");
             sakadu_desk_free(desk);
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 트리 보기의 펼친 하위 폴더에도 맨 위에 고정 (#180, Windows와 같다): 그 폴더에 적고, 그 단계 맨 위에 핀과 함께
+    #[test]
+    fn expanded_folders_show_and_change_their_own_pins() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-subtops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        for (folder, names) in [("sub", &["a.txt", "b.txt", "c.txt", ".secret"][..]), ("y-folder", &["m.txt", "n.txt"][..]), ("", &["x.txt"][..])] {
+            std::fs::create_dir_all(work.join(folder)).unwrap();
+            for name in names {
+                std::fs::write(work.join(folder).join(name), b"x").unwrap();
+            }
+        }
+        let big = dir.join("big");
+        std::fs::create_dir_all(big.join("many")).unwrap();
+        std::fs::create_dir_all(big.join("s")).unwrap();
+        std::fs::write(big.join("s/q.txt"), b"x").unwrap();
+        for i in 0..=sakadu::tops::MAX_PER_FOLDER {
+            std::fs::write(big.join(format!("many/f{i:03}.txt")), b"x").unwrap();
+        }
+        let config = c_string(dir.join("config").to_str().unwrap());
+        let path = |p: &std::path::Path| c_string(p.to_str().unwrap());
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(config.as_ptr());
+            // 하위 항목은 '>'를 붙이고 고정한 것은 '*'
+            let shown = |l: *const SakaduListing| -> String {
+                let items = std::slice::from_raw_parts(sakadu_listing_entries(l), sakadu_listing_count(l));
+                let mark = |e: &SakaduEntry| {
+                    format!("{}{}{}", ">".repeat(e.depth as usize), if e.flags & SAKADU_ENTRY_TOP != 0 { "*" } else { "" }, CStr::from_ptr(e.name).to_str().unwrap())
+                };
+                items.iter().map(mark).collect::<Vec<_>>().join(" ")
+            };
+            let change = |l: *const SakaduListing, paths: &[&std::path::Path], on: bool| -> (bool, Option<String>, bool) {
+                let owned: Vec<CString> = paths.iter().map(|p| path(p)).collect();
+                let ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+                let (mut note, mut failed) = (ptr::null_mut(), false);
+                let changed = sakadu_tops_change(l, ptrs.as_ptr(), ptrs.len(), on, &mut note, &mut failed);
+                let text = (!note.is_null()).then(|| CStr::from_ptr(note).to_str().unwrap().to_string());
+                sakadu_string_free(note);
+                (changed, text, failed)
+            };
+            let (work_c, sub_c, y_c) = (path(&work), path(&work.join("sub")), path(&work.join("y-folder")));
+            // 하위 폴더를 직접 열어 숨김 항목을 고정해 둔다 (트리에서 다른 것을 고치거나 풀어도 지우지 않아야 한다)
+            let sub = sakadu_list_dir(sub_c.as_ptr(), false, 0, false, ptr::null_mut());
+            assert!(change(sub, &[&work.join("sub/.secret")], true).0);
+
+            // 펼치기: 그 폴더의 고정이 그 단계 맨 위에 (다시 늘어놓지 않아도)
+            let open = |l: *mut SakaduListing| {
+                for (c, folder) in [(&sub_c, "sub"), (&y_c, "y-folder")] {
+                    let child = sakadu_list_dir(c.as_ptr(), false, 0, false, ptr::null_mut());
+                    assert!(sakadu_listing_expand(l, c.as_ptr(), child, 0, false), "{folder}");
+                    sakadu_listing_free(child);
+                }
+            };
+            let l = sakadu_list_dir(work_c.as_ptr(), false, 0, false, ptr::null_mut());
+            open(l);
+            assert_eq!(shown(l), "sub >a.txt >b.txt >c.txt y-folder >m.txt >n.txt x.txt");
+            assert!(sakadu_listing_shows_dir(l, work_c.as_ptr()) && sakadu_listing_shows_dir(l, sub_c.as_ptr()) && sakadu_listing_shows_dir(l, y_c.as_ptr()));
+            assert!(!sakadu_listing_shows_dir(sub, y_c.as_ptr()) && !sakadu_listing_shows_dir(l, path(&dir).as_ptr()));
+
+            // 하위 항목 하나: 그 폴더에 적고, 다시 읽으면 그 단계 맨 위
+            assert_eq!(change(l, &[&work.join("sub/c.txt")], true), (true, Some("맨 위에 고정했어요".into()), false));
+            sakadu_listing_retop(l, 0, false);
+            assert_eq!(shown(l), "sub >*c.txt >a.txt >b.txt y-folder >m.txt >n.txt x.txt");
+            sakadu_listing_retop(sub, 0, false);
+            assert_eq!(shown(sub), "*c.txt a.txt b.txt", "the folder itself sees the same pin");
+
+            // 여러 폴더의 항목을 함께: 폴더마다 나눠 적고 한 번에 저장
+            assert_eq!(
+                change(l, &[&work.join("y-folder/n.txt"), &work.join("x.txt"), &work.join("sub/a.txt")], true),
+                (true, Some("3개를 맨 위에 고정했어요".into()), false)
+            );
+            sakadu_listing_retop(l, 0, false);
+            assert_eq!(shown(l), "*x.txt sub >*a.txt >*c.txt >b.txt y-folder >*n.txt >m.txt");
+            sakadu_listing_free(l);
+            let l = sakadu_list_dir(work_c.as_ptr(), false, 0, false, ptr::null_mut());
+            open(l);
+            assert_eq!(shown(l), "*x.txt sub >*a.txt >*c.txt >b.txt y-folder >*n.txt >m.txt", "read again from the file");
+
+            // 적을 폴더를 찾지 못한 경로가 섞이면 아무것도 하지 않는다
+            assert_eq!(change(l, &[&work.join("sub/b.txt"), &dir.join("elsewhere/q.txt")], true), (false, None, false));
+            assert_eq!(change(l, &[&work.join("sub/gone.txt")], true), (false, None, false), "a name that is not there");
+
+            // 풀기: 하위 항목만 풀고, 숨김이라 안 보이는 고정은 남는다
+            assert_eq!(change(l, &[&work.join("sub/a.txt"), &work.join("sub/c.txt")], false), (true, Some("맨 위 고정을 풀었어요".into()), false));
+            sakadu_listing_retop(l, 0, false);
+            assert_eq!(shown(l), "*x.txt sub >a.txt >b.txt >c.txt y-folder >*n.txt >m.txt");
+            let text = std::fs::read_to_string(dir.join("config/folder-tops.txt")).unwrap();
+            assert!(text.contains("top=.secret") && text.contains("top=n.txt") && !text.contains("top=c.txt"), "{text}");
+            sakadu_listing_free(l);
+            sakadu_listing_free(sub);
+
+            // 한 폴더라도 꽉 차면 아무것도 바꾸지 않는다
+            let many = sakadu_list_dir(path(&big.join("many")).as_ptr(), false, 0, false, ptr::null_mut());
+            let full: Vec<std::path::PathBuf> = (0..sakadu::tops::MAX_PER_FOLDER).map(|i| big.join(format!("many/f{i:03}.txt"))).collect();
+            assert!(change(many, &full.iter().map(|p| p.as_path()).collect::<Vec<_>>(), true).0);
+            sakadu_listing_free(many);
+            let b = sakadu_list_dir(path(&big).as_ptr(), false, 0, false, ptr::null_mut());
+            for folder in ["many", "s"] {
+                let c = path(&big.join(folder));
+                let child = sakadu_list_dir(c.as_ptr(), false, 0, false, ptr::null_mut());
+                assert!(sakadu_listing_expand(b, c.as_ptr(), child, 0, false));
+                sakadu_listing_free(child);
+            }
+            let last = big.join(format!("many/f{:03}.txt", sakadu::tops::MAX_PER_FOLDER));
+            assert_eq!(change(b, &[&big.join("s/q.txt"), &last], true), (false, Some(sakadu::tops::full_note()), true));
+            sakadu_listing_retop(b, 0, false);
+            assert!(shown(b).contains(">q.txt") && !shown(b).contains("*q.txt"), "the other folder did not change either");
+            sakadu_listing_free(b);
             sakadu_config_dir_testing(ptr::null());
         }
         let _ = std::fs::remove_dir_all(&dir);
