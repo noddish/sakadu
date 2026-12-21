@@ -304,7 +304,7 @@ impl App {
         self.invalidate();
     }
 
-    fn settings_note(&mut self, note: impl Into<String>) {
+    pub(super) fn settings_note(&mut self, note: impl Into<String>) {
         if let Some(s) = &mut self.settings {
             s.note = Some(note.into());
         }
@@ -312,6 +312,11 @@ impl App {
     }
 
     // ---------- 쪽마다 줄 ----------
+
+    /// 설명 끝에 붙일 단축키 (" · Ctrl+H"). 키를 지웠으면 빈 글
+    fn key_hint(&self, a: Action) -> String {
+        self.keys.get(a).map(|c| format!(" · {}", c.label())).unwrap_or_default()
+    }
 
     fn key_label(&self, a: Action) -> String {
         self.keys.get(a).map(Combo::label).unwrap_or_else(|| "없음".to_string())
@@ -335,12 +340,12 @@ impl App {
                                 row("새 탭을 열 위치", "새 탭(+)을 열 때 처음 보여 줄 곳", Widget::Drop(new_tab, Ctl::NewTab)),
                                 row(
                                     "숨김 항목 보기",
-                                    format!("숨김 파일과 폴더도 목록에 보여요 · 도구 막대의 눈 단추와 같아요 · {}", self.key_label(Action::Hidden)),
+                                    format!("숨김 파일과 폴더도 목록에 보여요 · 도구 막대의 눈 단추와 같아요{}", self.key_hint(Action::Hidden)),
                                     Widget::Toggle(self.show_hidden, Ctl::Hidden),
                                 ),
                                 row(
                                     "미리 보기 창",
-                                    format!("고른 파일을 오른쪽에서 바로 봐요 · 지금 Workspace에만 걸려요 · {}", self.key_label(Action::Preview)),
+                                    format!("고른 파일을 오른쪽에서 바로 봐요 · 지금 Workspace에만 걸려요{}", self.key_hint(Action::Preview)),
                                     Widget::Toggle(self.preview.is_some(), Ctl::Preview),
                                 ),
                                 row("자동 미리 보기 카드", "그림·글 파일을 고르면 다른 칸 아래쪽에 작게 띄워요", Widget::Toggle(self.auto_card, Ctl::AutoCard)),
@@ -1523,34 +1528,42 @@ fn def_sort_menu(hwnd: HWND, pt: POINT) {
     items.push((String::new(), false));
     items.push(("오름차순".to_string(), !sort.desc));
     items.push(("내림차순".to_string(), sort.desc));
+    let Some(picked) = def_sort_pick(sort, pick_menu(hwnd, pt, &items)) else { return };
+    set_def_view(picked, None);
+}
+
+/// 기본 정렬 메뉴에서 고른 줄 번호(1부터, 0은 고르지 않음)대로 바꾼 정렬. 줄: 기준들, 구분선, 오름차순, 내림차순
+fn def_sort_pick(sort: Arrange, n: usize) -> Option<Arrange> {
     let keys = OrderKey::ALL.len();
-    let picked = match pick_menu(hwnd, pt, &items) {
-        0 => return,
+    match n {
+        0 => None,
         n if n <= keys => {
             let key = OrderKey::ALL[n - 1];
-            if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc(), ..sort } }
+            Some(if key == sort.key { sort } else { Arrange { key, desc: key.starts_desc(), ..sort } })
         }
-        n if n == keys + 2 => Arrange { desc: false, ..sort },
-        n if n == keys + 3 => Arrange { desc: true, ..sort },
-        _ => return,
-    };
-    set_def_view(picked, None);
+        n if n == keys + 2 => Some(Arrange { desc: false, ..sort }),
+        n if n == keys + 3 => Some(Arrange { desc: true, ..sort }),
+        _ => None,
+    }
+}
+
+/// 기본 분류 메뉴의 줄: 없음, 구분선, 나머지 기준들
+fn def_group_lines() -> Vec<Option<GroupKey>> {
+    let mut lines = vec![Some(GroupKey::None), None];
+    lines.extend(GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).map(Some));
+    lines
+}
+
+/// 기본 분류 메뉴에서 고른 줄 번호(1부터)의 분류. 구분선과 0은 None
+fn def_group_pick(n: usize) -> Option<GroupKey> {
+    def_group_lines().get(n.checked_sub(1)?).copied().flatten()
 }
 
 /// 기본 분류 메뉴: 없음, 구분선, 기준들
 fn def_group_menu(hwnd: HWND, pt: POINT) {
     let Some(sort) = with_app(|a| a.look.def_sort) else { return };
-    let others: Vec<GroupKey> = GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).collect();
-    let mut items = vec![(GroupKey::None.label().to_string(), sort.group == GroupKey::None), (String::new(), false)];
-    items.extend(others.iter().map(|k| (k.label().to_string(), *k == sort.group)));
-    let group = match pick_menu(hwnd, pt, &items) {
-        1 => GroupKey::None,
-        n if n >= 3 => match others.get(n - 3) {
-            Some(k) => *k,
-            None => return,
-        },
-        _ => return,
-    };
+    let items: Vec<(String, bool)> = def_group_lines().into_iter().map(|k| k.map_or((String::new(), false), |k| (k.label().to_string(), k == sort.group))).collect();
+    let Some(group) = def_group_pick(pick_menu(hwnd, pt, &items)) else { return };
     set_def_view(Arrange { group, ..sort }, None);
 }
 
@@ -1876,4 +1889,38 @@ fn undo_spaces(hwnd: HWND) {
         let before = std::mem::replace(&mut a.spaces, prev);
         a.spaces_changed(before, "전 기록으로 되돌렸어요");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 기본 정렬 메뉴 (#177): 줄 번호가 기준·구분선·방향에 맞고, 다른 기준은 그 기준의 처음 방향으로
+    #[test]
+    fn default_sort_menu_lines_map_to_arrange() {
+        let now = Arrange { key: OrderKey::Name, desc: false, group: GroupKey::Type };
+        let keys = OrderKey::ALL.len();
+        assert_eq!(def_sort_pick(now, 0), None);
+        for (i, k) in OrderKey::ALL.iter().enumerate() {
+            let got = def_sort_pick(now, i + 1).unwrap();
+            assert_eq!((got.key, got.group), (*k, GroupKey::Type));
+            assert_eq!(got.desc, if *k == now.key { now.desc } else { k.starts_desc() });
+        }
+        assert_eq!(def_sort_pick(now, keys + 1), None, "the separator picks nothing");
+        assert_eq!(def_sort_pick(now, keys + 2), Some(Arrange { desc: false, ..now }));
+        assert_eq!(def_sort_pick(now, keys + 3), Some(Arrange { desc: true, ..now }));
+        assert_eq!(def_sort_pick(now, keys + 4), None);
+    }
+
+    /// 기본 분류 메뉴: 없음, 구분선, 나머지 기준들이 하나씩
+    #[test]
+    fn default_group_menu_lines_map_to_group() {
+        assert_eq!(def_group_pick(0), None);
+        assert_eq!(def_group_pick(1), Some(GroupKey::None));
+        assert_eq!(def_group_pick(2), None, "the separator picks nothing");
+        let picked: Vec<GroupKey> = (3..3 + GroupKey::ALL.len() - 1).filter_map(def_group_pick).collect();
+        let others: Vec<GroupKey> = GroupKey::ALL.into_iter().filter(|k| *k != GroupKey::None).collect();
+        assert_eq!(picked, others);
+        assert_eq!(def_group_pick(2 + GroupKey::ALL.len()), None);
+    }
 }

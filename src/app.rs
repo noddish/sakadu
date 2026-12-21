@@ -1479,6 +1479,11 @@ mod tests {
         assert_eq!(start[2].tab().id, 4);
         assert_eq!(start[2].cols, [60.0, 200.0, 400.0]);
         let switched = restore_panes(&saved, &start, &session::Look::default(), || ids.next().unwrap());
+        // 저장된 칸도 이어받을 칸도 없으면 설정의 기본 보기로 연다 (#177)
+        let look = session::Look { def_sort: Arrange { key: OrderKey::Size, desc: true, group: GroupKey::Type }, def_view: ViewMode::Tree, ..session::Look::default() };
+        let fresh = restore_panes(&saved[..1], &[], &look, || ids.next().unwrap());
+        assert_eq!((fresh[0].sort, fresh[0].view), (Arrange::default(), ViewMode::Details), "a saved pane keeps its own view");
+        assert!(fresh[1..].iter().all(|p| (p.sort, p.view) == (look.def_sort, look.def_view)), "new panes use the default view");
         assert_eq!(switched[0].tab().loc, Location::Start);
         assert_eq!(switched[0].tab().id, 6);
     }

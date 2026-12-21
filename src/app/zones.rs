@@ -228,7 +228,13 @@ impl App {
         }
         self.sync_watches();
         self.save_session();
-        self.flash(self.active, if on { "Link 구역을 다시 보여요" } else { "Link 구역을 숨겼어요 · 보기 메뉴나 설정 → Link에서 다시 켜요" }.to_string());
+        let note = if on { "Link 구역을 다시 보여요" } else { "Link 구역을 숨겼어요 · 보기 메뉴나 설정 → Link에서 다시 켜요" };
+        // 설정 창에서 바꿨으면 칸 대신 설정 창의 안내 자리에 (칸은 설정 창에 가려 있다)
+        if self.settings.is_some() {
+            self.settings_note(note);
+        } else {
+            self.flash(self.active, note.to_string());
+        }
         self.invalidate();
     }
 
