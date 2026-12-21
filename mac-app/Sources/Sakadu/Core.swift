@@ -243,6 +243,14 @@ nonisolated enum Archive {
     static var readOnly: String { String(cString: sakadu_archive_note(0)) }
     static var extracting: String { String(cString: sakadu_archive_note(1)) }
     static var noLook: String { String(cString: sakadu_archive_note(2)) }
+    static var cancelled: String { String(cString: sakadu_archive_note(3)) }
+
+    /// 지금 꺼내는 것과 기다리는 꺼내기를 모두 그만두게 한다 (Esc)
+    static func cancel() { sakadu_archive_cancel() }
+    /// 그만두라는 표시를 내린다 (맡긴 꺼내기가 다 끝났을 때)
+    static func resetCancel() { sakadu_archive_reset_cancel() }
+    /// 앞서 끈 사카두가 남긴 꺼낸 폴더를 치운다 (하루 지난 것만). 디스크를 본다: 뒷줄에서 부른다
+    static func cleanOld() { sakadu_archive_clean_old() }
 
     /// 경로가 압축 파일 자체나 그 안이면 그 압축 파일
     static func of(_ path: String) -> String? {
