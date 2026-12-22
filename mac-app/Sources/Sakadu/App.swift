@@ -4192,7 +4192,8 @@ extension SelfTest {
                 let k = item.keyEquivalent.lowercased() + "|\(mods.rawValue)"
                 if let other = keys[k] {
                     // AppKit이 같은 받아쓰기 명령을 여러 메뉴에 넣기도 한다. 앱이 정한 키와 겹치면 여전히 실패한다.
-                    if other.action == Selector(("startDictation:")) && other.action == item.action && other.title == item.title { continue }
+                    // && 대신 쉼표로 잇는다: &&의 오른쪽은 클로저라 release 빌드(-O)의 동시성 검사가 MenuItem을 넘기는 것으로 보고 막는다
+                    if other.action == Selector(("startDictation:")), other.action == item.action, other.title == item.title { continue }
                     clash.append("\(other.title) · \(item.title)")
                 } else { keys[k] = item }
             }
