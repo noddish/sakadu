@@ -7,6 +7,10 @@ on:
 
 permissions:
   contents: write
+# 맥 앱 자체 시험: 결과를 바로 찍고, 전체 화면 시험도 한다 (mac-swift.yml과 같다)
+env:
+  NSUnbufferedIO: "YES"
+  SAKADU_SELFTEST_FULLSCREEN: "1"
 
 jobs:
   windows:
@@ -42,7 +46,8 @@ jobs:
           path: dist/*.zip*
           if-no-files-found: error
 
-  # 맥 앱 (mac-app/). Apple 칩 전용, 애드혹 서명만 한다 (Apple 공증 없음: 처음 열 때 맥이 경고한다)
+  # 맥 앱 (mac-app/). 파일 하나로 Apple 칩과 Intel 맥에서 모두 돈다 (유니버설).
+  # 애드혹 서명만 한다 (Apple 공증 없음: 처음 열 때 맥이 경고한다)
   mac:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -56,12 +61,14 @@ jobs:
       - name: Test Rust bridge
         run: cargo test --locked -p sakadu-bridge
       - name: Build
-        run: mac-app/scripts/build.sh release
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          mac-app/scripts/build.sh release --universal
       - name: Test the app with temporary settings
         run: target/mac-app/release/Sakadu.app/Contents/MacOS/Sakadu --selftest
       - name: Package
         run: |
-          name="Sakadu-${{ github.ref_name }}-macos-arm64"
+          name="Sakadu-${{ github.ref_name }}-macos-universal"
           mkdir -p "dist/$name"
           cp -R target/mac-app/release/Sakadu.app "dist/$name/"
           cp README.md LICENSE "dist/$name/"
@@ -74,8 +81,34 @@ jobs:
           path: dist/*.zip*
           if-no-files-found: error
 
+  # 올릴 맥 파일을 그대로 풀어 Intel 쪽을 돌려 본다: 진짜 Intel 맥(macOS 15)과 최신 macOS의 Rosetta (mac-swift.yml의 intel과 같다)
+  mac-intel:
+    needs: mac
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mac
+          path: dist
+      - name: Test the Intel side of the packaged app
+        timeout-minutes: 20
+        run: |
+          name="Sakadu-${{ github.ref_name }}-macos-universal"
+          cd dist
+          shasum -a 256 -c "$name.zip.sha256"
+          ditto -x -k "$name.zip" app
+          arch -x86_64 "app/$name/Sakadu.app/Contents/MacOS/Sakadu" --selftest
+
   release:
-    needs: [windows, mac]
+    needs: [windows, mac, mac-intel]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8

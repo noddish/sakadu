@@ -488,6 +488,8 @@ enum SelfTest {
 
             p.go("/Applications")
             await wait()
+            // 막 켠 느린 맥에서는 읽는 데 걸린다: 그동안은 앞 폴더의 목록이 남아 있다
+            for _ in 0..<50 where p.tab.loading { await wait(0.1) }
             check("응용 프로그램으로 이동", p.tab.path == "/Applications" && (p.tab.listing?.count ?? 0) > 0)
             check("창 제목이 따라감", w.window?.title == Fmt.displayName("/Applications"))
             check("앱은 파일로 다룸 (.app)", p.tab.listing.map { l in (0..<l.count).contains { l[$0].isPackage } } ?? false)
@@ -735,6 +737,7 @@ enum SelfTest {
             await sidebarWidthChecks(w, check: check, wait: wait)
             await workspaceViewChecks(w, check: check, wait: wait)
             await panelChecks(w, check: check, wait: wait)
+            await fullScreenChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -743,7 +746,48 @@ enum SelfTest {
     }
 }
 
+/// 확인용: 맥의 알림을 받았는지 적는다
+private final class SelfTestFlag {
+    var on = false
+}
+
 extension SelfTest {
+    /// 전체 화면에서도 작업 막대가 눌리는지. 화면을 통째로 차지하므로 SAKADU_SELFTEST_FULLSCREEN=1일 때만 돈다 (자동 빌드)
+    static func fullScreenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        guard ProcessInfo.processInfo.environment["SAKADU_SELFTEST_FULLSCREEN"] == "1", let win = w.window else { return }
+        let button = w.panes.workbar.hiddenButton
+        /// 단추 자리를 누르면 맥이 마우스를 보낼 창. 맥이 도구 막대를 따로 된 창(NSToolbarFullScreenWindow)으로 띄우면 그 창이 받는다
+        func receiver() -> String {
+            let r = win.convertToScreen(button.convert(button.bounds, to: nil))
+            let number = NSWindow.windowNumber(at: NSPoint(x: r.midX, y: r.midY), belowWindowWithWindowNumber: 0)
+            return NSApp.window(withWindowNumber: number).map { String(describing: type(of: $0)) } ?? "다른 앱의 창"
+        }
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<200 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        /// 전체 화면을 켜거나 끄고, 맥이 다 바꿨다고 알릴 때까지 기다린다 (바뀌는 도중에 또 바꾸라고 하면 맥이 듣지 않는다)
+        func toggle(until name: Notification.Name) async -> Bool {
+            let done = SelfTestFlag()
+            let seen = NotificationCenter.default.addObserver(forName: name, object: win, queue: nil) { _ in MainActor.assumeIsolated { done.on = true } }
+            defer { NotificationCenter.default.removeObserver(seen) }
+            win.toggleFullScreen(nil)
+            let ok = await until { done.on }
+            await wait(1)
+            return ok
+        }
+        let entered = await toggle(until: NSWindow.didEnterFullScreenNotification)
+        // 막 들어갔을 때는 맥이 그 창을 잠시 띄우기도 한다: 물러나는지 본다
+        let clear = await until { !receiver().contains("Toolbar") }
+        check("전체 화면: 작업 막대를 누르면 도구 막대 창이 가로채지 않음 (받는 창 \(receiver()))", entered && clear)
+        let left = await toggle(until: NSWindow.didExitFullScreenNotification)
+        let mid = win.standardWindowButton(.closeButton).map { win.frame.height - $0.convert($0.bounds, to: nil).midY } ?? 0
+        check("전체 화면: 나오면 신호등 단추가 다시 막대 높이의 가운데 (\(mid))", left && abs(mid - Tok.bar / 2) < 1.5)
+    }
+
     static func linkChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let root = makeDemoFolder("link"), p = w.panes.active
         let fm = FileManager.default
@@ -2190,7 +2234,8 @@ extension SelfTest {
         check("접기: 세션에 Windows와 같은 말로 바로 저장", sessionText().contains("\nside=none\n") && !w.debugSavePending)
         let railEnd = rail.convert(rail.bounds, to: nil).maxX
         let paneStart = w.panes.view.convert(w.panes.view.bounds, to: nil).minX
-        check("접기: 칸이 레일 바로 옆까지 넓어짐 (\(railEnd), \(paneStart))", abs(paneStart - railEnd) < 1)
+        // macOS 15까지는 사이드바와 칸 사이에 맥의 나눔 줄 1pt가 있다
+        check("접기: 칸이 레일 바로 옆까지 넓어짐 (\(railEnd), \(paneStart))", abs(paneStart - railEnd) <= 1)
         check("접기: 레일 보기에서는 지금 공간 단추가 없음", w.panes.workbar.compact.isHidden)
         let menu = NSMenuItem(title: "", action: #selector(MainWindowController.togglePanel(_:)), keyEquivalent: "")
         _ = w.validateMenuItem(menu)
@@ -3679,10 +3724,26 @@ extension SelfTest {
             func hits(_ v: NSView) -> Bool {
                 guard let theme else { return false }
                 let c = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
-                return theme.hitTest(theme.convert(c, from: nil)).map { $0 === v || $0.isDescendant(of: v) } ?? false
+                return ((win as? MainWindow)?.coveredTarget(at: c) ?? theme.hitTest(theme.convert(c, from: nil))).map { $0 === v || $0.isDescendant(of: v) } ?? false
             }
             let searchButton = w.search.box.subviews.first { $0 is IconButton && !$0.isHidden }
             check("작업 막대: 누르면 막대의 단추가 받음", hits(bar.layoutButton) && hits(bar.newFolderButton) && hits(bar.hiddenButton) && searchButton.map(hits) == true)
+            // 진짜 누르기처럼 창에 마우스 사건을 넘긴다: 창이 단추까지 보내야 숨김 파일 보기가 바뀐다
+            func click(_ v: NSView) {
+                let c = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
+                func mouse(_ type: NSEvent.EventType) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
+                NSApp.postEvent(up, atStart: false)
+                win.sendEvent(down)
+            }
+            let hidden = w.showHidden
+            click(bar.hiddenButton)
+            let turned = w.showHidden != hidden
+            click(bar.hiddenButton)
+            check("작업 막대: 숨김 파일 단추를 마우스로 누르면 바뀌고, 다시 누르면 돌아옴", turned && w.showHidden == hidden)
         } else {
             check("작업 막대: 신호등 단추가 막대 높이의 가운데", false)
         }
@@ -5174,6 +5235,8 @@ extension SelfTest {
         let home = await pick("~")
         check("명령 메뉴: ~는 홈", home && p.tab.path == NSHomeDirectory())
         let file = await pick("/usr/bin/true")
+        // 큰 폴더라 느린 맥에서는 읽는 데 걸린다: 다 읽은 뒤에 고른다
+        for _ in 0..<30 where p.selectedItems.isEmpty { await wait(0.1) }
         check("명령 메뉴: 파일 경로는 그 폴더에서 고름", file && p.tab.path == "/usr/bin" && p.selectedItems.map(\.name) == ["true"])
         let missing = await pick("/없는/곳")
         check("명령 메뉴: 없는 경로는 알림", missing && p.tab.path == "/usr/bin" && p.toast.text.contains("찾을 수 없어요"))

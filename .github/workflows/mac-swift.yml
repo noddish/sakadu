@@ -6,6 +6,10 @@ on:
       - '.github/workflows/mac-swift.yml'
 permissions:
   contents: read
+# 자체 시험: 결과를 바로 찍고(멈춰도 어디까지 했는지 보인다), 전체 화면 시험도 한다
+env:
+  NSUnbufferedIO: "YES"
+  SAKADU_SELFTEST_FULLSCREEN: "1"
 
 concurrency:
   group: mac-swift-${{ github.event.pull_request.number }}
@@ -30,14 +34,76 @@ jobs:
         run: cargo test --locked -p sakadu-bridge 2>&1 | tee "$RUNNER_TEMP/bridge.log"
       - name: Test the app with temporary settings
         run: target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
-      # 릴리스(release.yml)는 -O로 빌드한다. 최적화 빌드에서만 나는 Swift 동시성 오류를 PR에서 미리 잡는다
-      - name: Build Swift app (release)
-        run: mac-app/scripts/build.sh release 2>&1 | tee "$RUNNER_TEMP/release.log"
       - name: Show build and test failures in the PR
         if: failure()
         run: |
-          for log in "$RUNNER_TEMP"/{build,bridge,app,release}.log; do
+          for log in "$RUNNER_TEMP"/{build,bridge,app}.log; do
             if [[ -f "$log" ]]; then
               LC_ALL=C awk '/error:|^실패 |FAILED|panicked at|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$log"
+            fi
+          done
+
+  # 릴리스(release.yml)와 똑같이 묶어 본다: Apple 칩과 Intel을 함께 담은 앱 하나.
+  # 릴리스는 -O로 빌드한다. 최적화 빌드에서만 나는 Swift 동시성 오류도 여기서 미리 잡는다
+  universal:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build Swift app (release, universal)
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          mac-app/scripts/build.sh release --universal 2>&1 | tee "$RUNNER_TEMP/release.log"
+          ditto -c -k --keepParent target/mac-app/release/Sakadu.app Sakadu-universal.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Sakadu-universal
+          path: Sakadu-universal.zip
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show build failures in the PR
+        if: failure()
+        run: |
+          LC_ALL=C awk '/error:|error\[|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$RUNNER_TEMP/release.log"
+
+  # 위에서 묶은 앱의 Intel 쪽을 돌려 본다: 진짜 Intel 맥(macOS 15)과, 최신 macOS의 Rosetta.
+  # macos-26-intel은 쓰지 않는다: 그 러너는 맥의 아이콘 서비스가 답하지 않아, 아이콘을 묻는 앱은 무엇이든 멈춘다 (2026-12-22에 확인)
+  intel:
+    needs: universal
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: Sakadu-universal
+      - name: Test the Intel side of the app
+        timeout-minutes: 20
+        run: |
+          ditto -x -k Sakadu-universal.zip app
+          arch -x86_64 app/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
+      - name: Test Rust code on Intel
+        if: ${{ !cancelled() && matrix.os == 'macos-15-intel' }}
+        run: cargo test --locked --lib -p sakadu -p sakadu-bridge 2>&1 | tee "$RUNNER_TEMP/rust.log"
+      - name: Show test failures in the PR
+        if: failure()
+        run: |
+          for log in "$RUNNER_TEMP"/{app,rust}.log; do
+            if [[ -f "$log" ]]; then
+              LC_ALL=C awk '/error:|^실패 |FAILED|panicked at|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$log"
             fi
           done

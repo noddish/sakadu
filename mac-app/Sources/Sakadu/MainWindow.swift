@@ -747,6 +747,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 처음 너비를 놓은 뒤부터 너비가 바뀌면 사용자가 끈 것으로 읽는다 (그 전의 자리 잡기는 읽지 않는다)
     private var sideReady = false
     private var sideResize: NSObjectProtocol?
+    private var fullScreen: [NSObjectProtocol] = []
 
     /// 앱이 다시 앞에 왔을 때: 칸마다 연 폴더를 다시 읽는다 (압축 파일 안은 디스크에서 바뀌지 않는다)
     func refreshAfterAway() {
@@ -755,9 +756,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     init(persists: Bool = true) {
         self.persists = persists
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
-                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                           backing: .buffered, defer: false)
+        let win = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
         win.minSize = NSSize(width: 720, height: 420)
         win.toolbarStyle = .unified
         // 제목은 그리지 않는다 (작업 막대가 그 자리를 쓴다. 창 메뉴·미션 컨트롤에는 제목이 그대로 보인다)
@@ -797,7 +798,16 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         tb.autosavesConfiguration = false
         if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
+        // 전체 화면에서는 이 도구 막대가 따로 된 창이 되어 작업 막대를 덮는다 (macOS 15·26에서 확인). 전체 화면에는 신호등이 없으니 그동안 뗀다
+        // (다 나온 뒤에 다시 붙인다: 나오는 도중에 붙이면 macOS 15에서 신호등이 가운데로 돌아오지 않는다)
+        let swaps: [(Notification.Name, NSToolbar?)] = [(NSWindow.willEnterFullScreenNotification, nil), (NSWindow.didExitFullScreenNotification, tb)]
+        for (name, bar) in swaps {
+            fullScreen.append(NotificationCenter.default.addObserver(forName: name, object: win, queue: nil) { [weak win] _ in
+                MainActor.assumeIsolated { win?.toolbar = bar }
+            })
+        }
         let bar = panes.workbar
+        win.workbar = bar
         bar.layoutButton.target = self
         bar.layoutButton.action = #selector(showLayoutMenu(_:))
         bar.newFolderButton.target = self
