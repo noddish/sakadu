@@ -14,7 +14,7 @@ concurrency:
 jobs:
   appkit:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -30,10 +30,13 @@ jobs:
         run: cargo test --locked -p sakadu-bridge 2>&1 | tee "$RUNNER_TEMP/bridge.log"
       - name: Test the app with temporary settings
         run: target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
+      # 릴리스(release.yml)는 -O로 빌드한다. 최적화 빌드에서만 나는 Swift 동시성 오류를 PR에서 미리 잡는다
+      - name: Build Swift app (release)
+        run: mac-app/scripts/build.sh release 2>&1 | tee "$RUNNER_TEMP/release.log"
       - name: Show build and test failures in the PR
         if: failure()
         run: |
-          for log in "$RUNNER_TEMP"/{build,bridge,app}.log; do
+          for log in "$RUNNER_TEMP"/{build,bridge,app,release}.log; do
             if [[ -f "$log" ]]; then
               LC_ALL=C awk '/error:|^실패 |FAILED|panicked at|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$log"
             fi
