@@ -470,7 +470,9 @@ enum SelfTest {
                 print("\(ok ? "통과" : "실패")  \(name)")
                 if !ok { failed += 1 }
             }
-            func wait(_ s: Double = 0.6) async { try? await Task.sleep(for: .seconds(s)) }
+            // 느린 기계(자동 빌드의 Intel 맥)에서는 정해 둔 기다림이 모자라 멀쩡한 동작도 실패로 보인다: SAKADU_SELFTEST_WAIT=2면 두 배로 기다린다
+            let slow = max(1, ProcessInfo.processInfo.environment["SAKADU_SELFTEST_WAIT"].flatMap(Double.init) ?? 1)
+            func wait(_ s: Double = 0.6) async { try? await Task.sleep(for: .seconds(s * slow)) }
             let p = w.panes.active
             await wait()
             let home = NSHomeDirectory()
