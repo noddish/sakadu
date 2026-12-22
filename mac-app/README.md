@@ -46,18 +46,25 @@ Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공�
 
 ## 빌드와 실행
 
-필요한 것: Xcode 27 이상(Swift 6.2 이상), rustup의 `aarch64-apple-darwin`. 따로 설치할 도구는 없다.
+필요한 것: Xcode 27 이상(Swift 6.2 이상), rustup. 따로 설치할 도구는 없다.
 
 ```bash
 mac-app/scripts/build.sh debug --open
 ```
 
 - 결과: `target/mac-app/debug/Sakadu.app` (`release`면 `target/mac-app/release/`)
-- 최소 macOS: 14
+- 최소 macOS: 14 (Apple 칩과 Intel)
+- 보통은 이 맥의 칩용만 빌드한다. `--universal`을 더하면 Apple 칩과 Intel에서 모두 도는 앱 하나로 묶는다 (릴리스가 쓴다):
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+mac-app/scripts/build.sh release --universal
+```
 
 ## 확인
 
 `mac-app/`이나 `.github/workflows/mac-swift.yml`이 바뀐 PR에서는 GitHub Actions의 **Mac Swift**가 macOS에서 앱 빌드, Rust 연결부 시험, 아래 자체 시험을 차례로 실행한다.
+릴리스와 똑같이 묶은 유니버설 앱도 만들어, 진짜 Intel 맥(macOS 15·26)에서 자체 시험을 돌린다.
 
 ```bash
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest
@@ -348,4 +355,3 @@ Windows v0.22와 같은 짜임과 말이다 (Workspace·Pinned·Global). 저장�
 - 명령 메뉴 더하기: 다른 이름(폴더 이름)으로 맞은 줄의 표시, 최근에 쓴 명령을 껐다 켜도 기억하기 (저장 형식을 넓혀야 한다)
 - 미리 보기 카드 더하기: 큰 카드에서 PDF 쪽 넘기기, 글 읽기 규칙을 Windows와 한 곳으로 합치기 (지금은 같은 규칙을 Swift로 따로 적었다)
 - 직접 확인: VoiceOver·전체 키보드 접근, 대비 높이기 모습, 실제 마우스 끌기와 디스크 꺼내기
-- Intel 맥까지 한 파일로(유니버설) 묶기
