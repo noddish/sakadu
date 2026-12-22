@@ -920,6 +920,13 @@ Windows의 설정 › 화면 › 좁은 칸(세션 `widecols=`)을 맥에 맞춘
 - **Windows와 다른 것**: 드롭박스형의 접힌 단추에 놓기는 두지 않았다 (맥의 목록·회전판 보기에는 접힌 단추가 따로 없다).
 - 확인: `--selftest`에 3개 새로 (지금 공간 아이콘 위·놓으면 고정·다른 공간 아이콘). Swift 빌드와 시험은 PR의 자동 빌드로 본다.
 
+### 2026-12-22 맥 앱 Intel 맥 지원: 유니버설 앱 하나 (`claude/project-thread-cyrh62` 브랜치, PR 245)
+
+- 릴리스의 맥 파일은 **Apple 칩과 Intel을 함께 담은 앱 하나**다: `Sakadu-<태그>-macos-universal.zip` (v0.28.0까지는 `-macos-arm64`). 받는 사람이 제 맥의 칩을 몰라도 되게 파일을 나누지 않았다. 최소 macOS는 14 그대로.
+- `build.sh --universal`이 칩마다 Rust와 Swift를 따로 빌드해 `lipo`로 합친다 (중간 파일은 `mac-app/.build/universal-<칩>`). 옵션이 없으면 그 맥의 칩용만 빌드한다.
+- 앱에 따로 넣는 라이브러리나 도우미는 없다: Rust 연결부는 정적 라이브러리이고, 압축 읽기(libarchive)는 맥에 든 것을 부른다. 새로 넣는 것이 생기면 두 칩을 다 담아야 한다.
+- 확인: PR(`mac-swift.yml`)과 릴리스(`release.yml`)가 묶은 파일을 진짜 Intel 맥(`macos-15-intel`, `macos-26-intel`)에서 `--selftest`로 돌린다. 릴리스는 이것까지 통과해야 초안이 만들어진다.
+
 ### 남은 일
 
 - 맥 앱 다음 단계: `mac-app/README.md`의 "다음 단계". Windows v0.27.1까지의 기능은 맥에 다 옮겼다 (2026-12-22, PR 236~241).
