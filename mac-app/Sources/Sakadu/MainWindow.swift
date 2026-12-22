@@ -798,15 +798,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         tb.autosavesConfiguration = false
         if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
-        // macOS 15까지는 전체 화면에서 이 도구 막대가 따로 된 창이 되어 작업 막대를 덮는다. 전체 화면에는 신호등이 없으니 그동안 뗀다
+        // 전체 화면에서는 이 도구 막대가 따로 된 창이 되어 작업 막대를 덮는다. 전체 화면에는 신호등이 없으니 그동안 뗀다
         // (다 나온 뒤에 다시 붙인다: 나오는 도중에 붙이면 신호등이 가운데로 돌아오지 않는다)
-        if #unavailable(macOS 26.0) {
-            let swaps: [(Notification.Name, NSToolbar?)] = [(NSWindow.willEnterFullScreenNotification, nil), (NSWindow.didExitFullScreenNotification, tb)]
-            for (name, bar) in swaps {
-                fullScreen.append(NotificationCenter.default.addObserver(forName: name, object: win, queue: nil) { [weak win] _ in
-                    MainActor.assumeIsolated { win?.toolbar = bar }
-                })
-            }
+        let swaps: [(Notification.Name, NSToolbar?)] = [(NSWindow.willEnterFullScreenNotification, nil), (NSWindow.didExitFullScreenNotification, tb)]
+        for (name, bar) in swaps {
+            fullScreen.append(NotificationCenter.default.addObserver(forName: name, object: win, queue: nil) { [weak win] _ in
+                MainActor.assumeIsolated { win?.toolbar = bar }
+            })
         }
         let bar = panes.workbar
         win.workbar = bar
