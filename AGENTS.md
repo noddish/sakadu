@@ -9,7 +9,7 @@
   - 영역(해당하는 것 모두, 없으면 안 단다): `ui`, `design`, `files`, `search`, `preview`, `speed`, `security`. 영역은 크게만 나눈다.
   - 상태(필요할 때만): `later`, `won't do`, `duplicate`.
   - 앱 라벨은 바뀐 파일로 정한다. `mac-app/`, `src/mac/`, 맥 전용 엔진(아래)은 `Mac`이다. `src/app/`, `src/main.rs`, Windows 실행 파일 전용 모듈, `office/`는 `Win`이다.
-  - 공용 코드만 바꾼 PR에는 둘 다 단다. 버전만 올린 릴리스 PR에는 `Win`을 단다 (번호 붙은 릴리스는 Windows 앱이다).
+  - 공용 코드만 바꾼 PR에는 둘 다 단다. 버전만 올린 릴리스 PR에는 `Win`과 `Mac`을 단다 (v0.28.0부터 번호 붙은 릴리스에 Windows·맥 앱이 함께 들어간다).
   - 라벨의 색과 설명은 사용자가 정한다. 바꾸지 않는다.
 - Windows 앱은 `src/`(Rust, Win32)에 있다. 공통 코드 `src/lib.rs`는 다른 OS에서도 빌드·테스트된다.
 - Windows 디자인 규칙과 값: `docs/design-rules.md` (한 파일).
