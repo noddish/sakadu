@@ -488,10 +488,10 @@ enum SelfTest {
 
             p.go("/Applications")
             await wait()
+            // 막 켠 느린 맥에서는 읽는 데 걸린다: 그동안은 앞 폴더의 목록이 남아 있다
+            for _ in 0..<50 where p.tab.loading { await wait(0.1) }
             check("응용 프로그램으로 이동", p.tab.path == "/Applications" && (p.tab.listing?.count ?? 0) > 0)
             check("창 제목이 따라감", w.window?.title == Fmt.displayName("/Applications"))
-            // 막 켠 맥은 확장자의 종류(앱은 패키지)를 늦게 알려 주기도 한다
-            for _ in 0..<30 where !Kinds.isPackageExt("app") { await wait(0.1) }
             check("앱은 파일로 다룸 (.app)", p.tab.listing.map { l in (0..<l.count).contains { l[$0].isPackage } } ?? false)
 
             p.goBack()
@@ -746,6 +746,11 @@ enum SelfTest {
     }
 }
 
+/// 확인용: 맥의 알림을 받았는지 적는다
+private final class SelfTestFlag {
+    var on = false
+}
+
 extension SelfTest {
     /// 전체 화면에서도 작업 막대가 눌리는지. 화면을 통째로 차지하므로 SAKADU_SELFTEST_FULLSCREEN=1일 때만 돈다 (자동 빌드)
     static func fullScreenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
@@ -757,22 +762,27 @@ extension SelfTest {
             return NSApp.windows.filter { $0 !== win && $0.isVisible && $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) }.map { String(describing: type(of: $0)) }
         }
         func until(_ ok: () -> Bool) async -> Bool {
-            for _ in 0..<100 {
+            for _ in 0..<200 {
                 if ok() { return true }
                 await wait(0.1)
             }
             return ok()
         }
-        win.toggleFullScreen(nil)
-        let entered = await until { win.styleMask.contains(.fullScreen) }
+        /// 전체 화면을 켜거나 끄고, 맥이 다 바꿨다고 알릴 때까지 기다린다 (바뀌는 도중에 또 바꾸라고 하면 맥이 듣지 않는다)
+        func toggle(until name: Notification.Name) async -> Bool {
+            let done = SelfTestFlag()
+            let seen = NotificationCenter.default.addObserver(forName: name, object: win, queue: nil) { _ in MainActor.assumeIsolated { done.on = true } }
+            defer { NotificationCenter.default.removeObserver(seen) }
+            win.toggleFullScreen(nil)
+            let ok = await until { done.on }
+            await wait(1)
+            return ok
+        }
+        let entered = await toggle(until: NSWindow.didEnterFullScreenNotification)
         // 들어가는 도중에는 맥이 그 창을 잠시 띄우기도 한다: 다 들어간 뒤에 남아 있는지 본다
-        await wait(2)
-        let start = Date()
         let clear = await until { !others().contains { $0.contains("Toolbar") } }
-        check("전체 화면: 맥의 도구 막대가 작업 막대를 덮지 않음 (\(String(format: "%.1f", Date().timeIntervalSince(start)))초, \(others().joined(separator: ", ")))", entered && clear)
-        win.toggleFullScreen(nil)
-        let left = await until { !win.styleMask.contains(.fullScreen) }
-        await wait(2)
+        check("전체 화면: 맥의 도구 막대가 작업 막대를 덮지 않음 (\(others().joined(separator: ", ")))", entered && clear)
+        let left = await toggle(until: NSWindow.didExitFullScreenNotification)
         let mid = win.standardWindowButton(.closeButton).map { win.frame.height - $0.convert($0.bounds, to: nil).midY } ?? 0
         check("전체 화면: 나오면 신호등 단추가 다시 막대 높이의 가운데 (\(mid))", left && abs(mid - Tok.bar / 2) < 1.5)
     }
