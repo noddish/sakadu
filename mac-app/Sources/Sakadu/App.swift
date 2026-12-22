@@ -765,9 +765,11 @@ extension SelfTest {
         }
         win.toggleFullScreen(nil)
         let entered = await until { win.styleMask.contains(.fullScreen) }
+        // 들어가는 도중에는 맥이 그 창을 잠시 띄우기도 한다: 다 들어간 뒤에 남아 있는지 본다
         await wait(2)
-        let over = others()
-        check("전체 화면: 맥의 도구 막대가 작업 막대를 덮지 않음 (\(over.joined(separator: ", ")))", entered && !over.contains { $0.contains("Toolbar") })
+        let start = Date()
+        let clear = await until { !others().contains { $0.contains("Toolbar") } }
+        check("전체 화면: 맥의 도구 막대가 작업 막대를 덮지 않음 (\(String(format: "%.1f", Date().timeIntervalSince(start)))초, \(others().joined(separator: ", ")))", entered && clear)
         win.toggleFullScreen(nil)
         let left = await until { !win.styleMask.contains(.fullScreen) }
         await wait(2)
@@ -5222,6 +5224,8 @@ extension SelfTest {
         let home = await pick("~")
         check("명령 메뉴: ~는 홈", home && p.tab.path == NSHomeDirectory())
         let file = await pick("/usr/bin/true")
+        // 큰 폴더라 느린 맥에서는 읽는 데 걸린다: 다 읽은 뒤에 고른다
+        for _ in 0..<30 where p.selectedItems.isEmpty { await wait(0.1) }
         check("명령 메뉴: 파일 경로는 그 폴더에서 고름", file && p.tab.path == "/usr/bin" && p.selectedItems.map(\.name) == ["true"])
         let missing = await pick("/없는/곳")
         check("명령 메뉴: 없는 경로는 알림", missing && p.tab.path == "/usr/bin" && p.toast.text.contains("찾을 수 없어요"))
