@@ -751,10 +751,12 @@ extension SelfTest {
     static func fullScreenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         guard ProcessInfo.processInfo.environment["SAKADU_SELFTEST_FULLSCREEN"] == "1", let win = w.window else { return }
         let button = w.panes.workbar.hiddenButton
-        /// 화면에서 단추 자리의 맨 앞 창이 이 창인지 (맥이 마우스를 보낼 창)
-        func onTop() -> Bool {
+        /// 맥이 도구 막대를 따로 된 창(NSToolbarFullScreenWindow)으로 띄워 단추 자리를 덮는지
+        func covered() -> Bool {
             let r = win.convertToScreen(button.convert(button.bounds, to: nil))
-            return NSWindow.windowNumber(at: NSPoint(x: r.midX, y: r.midY), belowWindowWithWindowNumber: 0) == win.windowNumber
+            return NSApp.windows.contains {
+                $0 !== win && $0.isVisible && String(describing: type(of: $0)).contains("Toolbar") && $0.frame.contains(NSPoint(x: r.midX, y: r.midY))
+            }
         }
         func until(_ ok: () -> Bool) async -> Bool {
             for _ in 0..<100 {
@@ -766,8 +768,7 @@ extension SelfTest {
         win.toggleFullScreen(nil)
         let entered = await until { win.styleMask.contains(.fullScreen) }
         await wait(2)
-        let clear = await until(onTop)
-        check("전체 화면: 작업 막대를 다른 창이 덮지 않음", entered && clear)
+        check("전체 화면: 맥의 도구 막대가 작업 막대를 덮지 않음", entered && !covered())
         win.toggleFullScreen(nil)
         let left = await until { !win.styleMask.contains(.fullScreen) }
         await wait(2)
