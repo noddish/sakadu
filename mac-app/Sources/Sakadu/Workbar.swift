@@ -154,3 +154,44 @@ final class Workbar: NSView {
     /// 확인용: 단추 자리 (폭 0은 없는 단추)
     var debugGeom: Geom.Toolbar { layoutSubtreeIfNeeded(); return geom }
 }
+
+/// 메인 창. macOS 15까지는 신호등 자리를 잡으려고 비워 둔 시스템 도구 막대가 그 밑의 작업 막대를 덮어 누르기를 가로챈다
+/// (macOS 26부터는 밑으로 지나간다). 그 자리의 누르기를 작업 막대의 단추에 직접 넘긴다. 신호등 단추와 사이드바 위쪽은 맥에 맡긴다
+final class MainWindow: NSWindow {
+    weak var workbar: Workbar?
+    /// 누르기를 직접 넘겨받은 것: 단추를 뗄 때까지 끌기와 떼기도 여기로 보낸다
+    private weak var pressed: NSView?
+
+    /// 도구 막대가 가로챈 자리(창 좌표)면 그 밑의 작업 막대에서 누르기를 받을 것. 맥이 알아서 넘기는 자리면 없음
+    func coveredTarget(at p: NSPoint) -> NSView? {
+        guard let bar = workbar, bar.window === self, let sup = bar.superview, let content = contentView, let theme = content.superview,
+              let front = theme.hitTest(theme.convert(p, from: nil)), !front.isDescendant(of: content), !(front is NSControl) else { return nil }
+        return bar.hitTest(sup.convert(p, from: nil))
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            pressed = nil
+            guard attachedSheet == nil, let v = coveredTarget(at: event.locationInWindow) else { break }
+            // 뒤에 있던 창의 첫 누르기는 창을 앞으로 가져오기만 한다 (맥의 다른 단추와 같다)
+            let wasKey = isKeyWindow
+            if !wasKey { makeKeyAndOrderFront(nil) }
+            guard wasKey || v.acceptsFirstMouse(for: event) else { return }
+            if v.acceptsFirstResponder, firstResponder !== v { makeFirstResponder(v) }
+            pressed = v
+            return v.mouseDown(with: event)
+        case .leftMouseDragged:
+            if let v = pressed { return v.mouseDragged(with: event) }
+        case .leftMouseUp:
+            if let v = pressed {
+                pressed = nil
+                return v.mouseUp(with: event)
+            }
+        case .rightMouseDown:
+            if attachedSheet == nil, let v = coveredTarget(at: event.locationInWindow) { return v.rightMouseDown(with: event) }
+        default: break
+        }
+        super.sendEvent(event)
+    }
+}

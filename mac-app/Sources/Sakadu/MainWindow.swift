@@ -755,9 +755,9 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     init(persists: Bool = true) {
         self.persists = persists
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
-                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                           backing: .buffered, defer: false)
+        let win = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
         win.minSize = NSSize(width: 720, height: 420)
         win.toolbarStyle = .unified
         // 제목은 그리지 않는다 (작업 막대가 그 자리를 쓴다. 창 메뉴·미션 컨트롤에는 제목이 그대로 보인다)
@@ -798,6 +798,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
         let bar = panes.workbar
+        win.workbar = bar
         bar.layoutButton.target = self
         bar.layoutButton.action = #selector(showLayoutMenu(_:))
         bar.newFolderButton.target = self

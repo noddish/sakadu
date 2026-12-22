@@ -68,6 +68,38 @@ jobs:
           LC_ALL=C awk '/error:|error\[|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$RUNNER_TEMP/release.log"
 
   # 위에서 묶은 앱을 진짜 Intel 맥에서 돌려 본다 (Rosetta가 아니다)
+  diag26:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: 진단 멈춤
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NSUnbufferedIO: "YES"
+        run: |
+          mkdir d && cd d
+          gh run download 50986910846 -R "$GITHUB_REPOSITORY" -n Sakadu-universal
+          ditto -x -k Sakadu-universal.zip app
+          sysctl machdep.cpu.brand_string hw.model hw.ncpu; system_profiler SPDisplaysDataType | head -40
+          app/Sakadu.app/Contents/MacOS/Sakadu --selftest > out.log 2>&1 &
+          pid=$!
+          for t in 20 60 120; do
+            sleep $((t==20?20:t/2))
+            echo "=== $t"; wc -l out.log; tail -2 out.log; ps -o pid,stat,%cpu,time,command -p $pid || true
+            sample $pid 3 -file s$t.txt >/dev/null 2>&1 || true
+            sed -n '/Call graph/,/Total number/p' s$t.txt | grep -v '^$' | cut -c1-190 | head -90
+          done
+          screencapture -x screen.png || true
+          kill -9 $pid || true
+          ps axo %cpu,time,command | sort -rn | head -12
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: diag26
+          path: d/*.*g
   intel:
     needs: universal
     strategy:
@@ -94,6 +126,11 @@ jobs:
           uname -m
           ditto -x -k Sakadu-universal.zip app
           app/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
+      - name: 진단 qlmanage
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          ls -l /tmp/diag.mov && qlmanage -t -s 288 -o /tmp /tmp/diag.mov; ls -l /tmp/diag.mov.png || true
       - name: Test Rust code on Intel
         if: ${{ !cancelled() }}
         run: cargo test --locked --lib -p sakadu -p sakadu-bridge 2>&1 | tee "$RUNNER_TEMP/rust.log"

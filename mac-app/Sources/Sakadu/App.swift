@@ -3683,7 +3683,7 @@ extension SelfTest {
             func hits(_ v: NSView) -> Bool {
                 guard let theme else { return false }
                 let c = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
-                return theme.hitTest(theme.convert(c, from: nil)).map { $0 === v || $0.isDescendant(of: v) } ?? false
+                return ((win as? MainWindow)?.coveredTarget(at: c) ?? theme.hitTest(theme.convert(c, from: nil))).map { $0 === v || $0.isDescendant(of: v) } ?? false
             }
             let searchButton = w.search.box.subviews.first { $0 is IconButton && !$0.isHidden }
             func chain(_ v: NSView?) -> String {
@@ -3705,7 +3705,14 @@ extension SelfTest {
                 NSApp.postEvent(up, atStart: false)
                 win.sendEvent(down)
             }
-            print("진단 실제 누르기: 숨김 항목이 바뀜 \(w.showHidden != was)")
+            print("진단 실제 누르기: 숨김 항목이 바뀜 \(w.showHidden != was) key=\(win.isKeyWindow) active=\(NSApp.isActive)")
+            win.toggleFullScreen(nil)
+            await wait(4)
+            print("진단 전체 화면: \(win.styleMask.contains(.fullScreen)) 창 \(NSApp.windows.filter(\.isVisible).map { "\(type(of: $0))\($0.frame) level=\($0.level.rawValue)" })")
+            print("진단 전체 화면 누르기: \(hits(bar.hiddenButton)) \(chain(theme))")
+            for x in NSApp.windows where x.isVisible && x !== win { print("진단 다른 창: \(chain(x.contentView)) 밑=\((x.contentView?.superview?.subviews ?? []).map { "\(type(of: $0))\($0.frame)" })") }
+            win.toggleFullScreen(nil)
+            await wait(4)
             if w.showHidden != was { w.toggleHidden(nil) }
             check("작업 막대: 누르면 막대의 단추가 받음", hits(bar.layoutButton) && hits(bar.newFolderButton) && hits(bar.hiddenButton) && searchButton.map(hits) == true)
         } else {
@@ -5030,7 +5037,11 @@ extension SelfTest {
             check("카드: 동영상은 재생 단추와 첫 장면 그림", !card.isHidden && card.kind == .video && card.debugPlayShown)
             let t0 = Date()
             check("카드: 동영상의 첫 장면 그림이 그려짐", await until { card.hasImage })
-            for _ in 0..<200 where !card.hasImage { await wait(0.1) }
+            let mov = (p.tab.path as NSString).appendingPathComponent("영상.mov")
+            try? fm.removeItem(atPath: "/tmp/diag.mov"); try? fm.copyItem(atPath: mov, toPath: "/tmp/diag.mov")
+            let rq = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: mov), size: CGSize(width: 288, height: 184), scale: 2, representationTypes: .thumbnail)
+            do { let r = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: rq); print("진단 QL: 됨 \(r.type.rawValue)") } catch { print("진단 QL: \(error)") }
+            do { let g = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: mov))); let i = try await g.image(at: .zero).image; print("진단 AV: 됨 \(i.width)x\(i.height)") } catch { print("진단 AV: \(error)") }
             print("진단 동영상 그림: \(card.hasImage) \(Date().timeIntervalSince(t0))초")
             card.debugPressPlay()
             check("카드: 동영상이 실제로 재생됨", await until { card.debugPlaying })
