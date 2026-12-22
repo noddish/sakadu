@@ -372,7 +372,7 @@ pub struct Seen {
     pub cursor: String,
     /// 고른 줄의 이름 (보이는 순서)
     pub selected: Vec<String>,
-    /// 다 읽었는지
+    /// 다 읽었는지 (같은 폴더를 다시 읽는 중이면 아니다: 읽은 뒤 커서와 고른 것이 바뀔 수 있다)
     pub ready: bool,
     /// 이름을 고치는 중인 항목
     pub editing: Option<String>,
@@ -1485,7 +1485,7 @@ impl App {
             names: rows().map(Entry::name_string).collect(),
             cursor: tab.cursor_entry().map(Entry::name_string).unwrap_or_default(),
             selected: rows().filter(|e| e.selected).map(Entry::name_string).collect(),
-            ready: tab.state == LoadState::Ready,
+            ready: tab.state == LoadState::Ready && !self.reading.contains(&tab.id),
             editing: match &self.edit {
                 Editing::Item(e) => Some(e.name.clone()),
                 _ => None,

@@ -1623,8 +1623,9 @@ extension SelfTest {
         right.go("/Library")
         right.sort(by: .size)
         w.panes.setShowHidden(true)
-        await wait(0.5)
+        // 모으는 시간(1초)이 지나기 전에 본다
         check("저장: 화면이 바뀌면 잠깐 모아서 저장함", w.debugSavePending)
+        await wait(0.5)
         w.saveNow()
         check("저장: Workspace 파일과 세션 파일이 생김", !w.debugSavePending && FileManager.default.fileExists(atPath: config + "/workspaces.txt") && FileManager.default.fileExists(atPath: config + "/session.txt"))
         let saved = w.panes.screen
@@ -2262,7 +2263,8 @@ extension SelfTest {
         await wait(0.7)
         check("띄우기: 레일 위에 있어도 그대로", w.floating)
         mouse = NSPoint(x: (w.window?.frame.width ?? 900) - 40, y: 60)
-        await wait(0.2)
+        // 아직 닫히지 않았는지 보는 것이라 wait처럼 늘리지 않는다
+        try? await Task.sleep(for: .seconds(0.2))
         check("띄우기: 나간 직후에는 아직", w.floating)
         await wait(0.6)
         check("띄우기: 나가고 0.4초 뒤에 닫힘", !w.floating && card.superview == nil && !w.sidebar.panelInWindow)
