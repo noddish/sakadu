@@ -756,10 +756,11 @@ extension SelfTest {
     static func fullScreenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         guard ProcessInfo.processInfo.environment["SAKADU_SELFTEST_FULLSCREEN"] == "1", let win = w.window else { return }
         let button = w.panes.workbar.hiddenButton
-        /// 단추 자리에 있는 다른 창들. 맥이 도구 막대를 따로 된 창(NSToolbarFullScreenWindow)으로 띄우면 단추를 덮는다
-        func others() -> [String] {
+        /// 단추 자리를 누르면 맥이 마우스를 보낼 창. 맥이 도구 막대를 따로 된 창(NSToolbarFullScreenWindow)으로 띄우면 그 창이 받는다
+        func receiver() -> String {
             let r = win.convertToScreen(button.convert(button.bounds, to: nil))
-            return NSApp.windows.filter { $0 !== win && $0.isVisible && $0.frame.contains(NSPoint(x: r.midX, y: r.midY)) }.map { String(describing: type(of: $0)) }
+            let number = NSWindow.windowNumber(at: NSPoint(x: r.midX, y: r.midY), belowWindowWithWindowNumber: 0)
+            return NSApp.window(withWindowNumber: number).map { String(describing: type(of: $0)) } ?? "다른 앱의 창"
         }
         func until(_ ok: () -> Bool) async -> Bool {
             for _ in 0..<200 {
@@ -779,9 +780,9 @@ extension SelfTest {
             return ok
         }
         let entered = await toggle(until: NSWindow.didEnterFullScreenNotification)
-        // 들어가는 도중에는 맥이 그 창을 잠시 띄우기도 한다: 다 들어간 뒤에 남아 있는지 본다
-        let clear = await until { !others().contains { $0.contains("Toolbar") } }
-        check("전체 화면: 맥의 도구 막대가 작업 막대를 덮지 않음 (\(others().joined(separator: ", ")))", entered && clear)
+        // 막 들어갔을 때는 맥이 그 창을 잠시 띄우기도 한다: 물러나는지 본다
+        let clear = await until { !receiver().contains("Toolbar") }
+        check("전체 화면: 작업 막대를 누르면 도구 막대 창이 가로채지 않음 (받는 창 \(receiver()))", entered && clear)
         let left = await toggle(until: NSWindow.didExitFullScreenNotification)
         let mid = win.standardWindowButton(.closeButton).map { win.frame.height - $0.convert($0.bounds, to: nil).midY } ?? 0
         check("전체 화면: 나오면 신호등 단추가 다시 막대 높이의 가운데 (\(mid))", left && abs(mid - Tok.bar / 2) < 1.5)
