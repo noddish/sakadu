@@ -66,6 +66,7 @@ mac-app/scripts/build.sh release --universal
 `mac-app/`이나 `.github/workflows/mac-swift.yml`이 바뀐 PR에서는 GitHub Actions의 **Mac Swift**가 macOS에서 앱 빌드, Rust 연결부 시험, 아래 자체 시험을 차례로 실행한다.
 릴리스와 똑같이 묶은 유니버설 앱도 만들어, 그 Intel 쪽을 진짜 Intel 맥(macOS 15)과 최신 macOS의 Rosetta에서 자체 시험으로 돌린다.
 `SAKADU_SELFTEST_FULLSCREEN=1`을 주면 전체 화면 시험도 한다 (화면을 통째로 차지해서 자동 빌드에서만 켠다).
+`SAKADU_SELFTEST_WAIT=2`를 주면 시험이 동작을 기다리는 시간을 두 배로 늘린다 (느린 Intel 러너용).
 
 ```bash
 target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest

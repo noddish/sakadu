@@ -90,6 +90,9 @@ jobs:
         os: [macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # Intel 러너는 느려서 시험의 기다림을 두 배로 둔다
+      SAKADU_SELFTEST_WAIT: ${{ matrix.os == 'macos-15-intel' && '2' || '1' }}
     defaults:
       run:
         shell: bash
