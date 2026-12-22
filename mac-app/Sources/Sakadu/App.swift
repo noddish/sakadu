@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import Quartz
-import QuickLookThumbnailing
 import ScreenCaptureKit
 
 /// 앱 시작과 메뉴 막대. 메뉴 동작은 대상 없이(응답 사슬) 보내 메인 창(MainWindowController)이 받는다.
@@ -491,10 +490,8 @@ enum SelfTest {
             await wait()
             check("응용 프로그램으로 이동", p.tab.path == "/Applications" && (p.tab.listing?.count ?? 0) > 0)
             check("창 제목이 따라감", w.window?.title == Fmt.displayName("/Applications"))
-            if let l = p.tab.listing {
-                let all = (0..<l.count).map { l[$0] }
-                print("진단 앱: app=\(Kinds.isPackageExt("app")) \(all.prefix(40).map { "\($0.name)|\($0.ext)|\($0.isDir)" })")
-            }
+            // 막 켠 맥은 확장자의 종류(앱은 패키지)를 늦게 알려 주기도 한다
+            for _ in 0..<30 where !Kinds.isPackageExt("app") { await wait(0.1) }
             check("앱은 파일로 다룸 (.app)", p.tab.listing.map { l in (0..<l.count).contains { l[$0].isPackage } } ?? false)
 
             p.goBack()
@@ -740,6 +737,7 @@ enum SelfTest {
             await sidebarWidthChecks(w, check: check, wait: wait)
             await workspaceViewChecks(w, check: check, wait: wait)
             await panelChecks(w, check: check, wait: wait)
+            await fullScreenChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
@@ -749,6 +747,34 @@ enum SelfTest {
 }
 
 extension SelfTest {
+    /// 전체 화면에서도 작업 막대가 눌리는지. 화면을 통째로 차지하므로 SAKADU_SELFTEST_FULLSCREEN=1일 때만 돈다 (자동 빌드)
+    static func fullScreenChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        guard ProcessInfo.processInfo.environment["SAKADU_SELFTEST_FULLSCREEN"] == "1", let win = w.window else { return }
+        let button = w.panes.workbar.hiddenButton
+        /// 화면에서 단추 자리의 맨 앞 창이 이 창인지 (맥이 마우스를 보낼 창)
+        func onTop() -> Bool {
+            let r = win.convertToScreen(button.convert(button.bounds, to: nil))
+            return NSWindow.windowNumber(at: NSPoint(x: r.midX, y: r.midY), belowWindowWithWindowNumber: 0) == win.windowNumber
+        }
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<100 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        win.toggleFullScreen(nil)
+        let entered = await until { win.styleMask.contains(.fullScreen) }
+        await wait(2)
+        let clear = await until(onTop)
+        check("전체 화면: 작업 막대를 다른 창이 덮지 않음", entered && clear)
+        win.toggleFullScreen(nil)
+        let left = await until { !win.styleMask.contains(.fullScreen) }
+        await wait(2)
+        let mid = win.standardWindowButton(.closeButton).map { win.frame.height - $0.convert($0.bounds, to: nil).midY } ?? 0
+        check("전체 화면: 나오면 신호등 단추가 다시 막대 높이의 가운데 (\(mid))", left && abs(mid - Tok.bar / 2) < 1.5)
+    }
+
     static func linkChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let root = makeDemoFolder("link"), p = w.panes.active
         let fm = FileManager.default
@@ -2195,7 +2221,8 @@ extension SelfTest {
         check("접기: 세션에 Windows와 같은 말로 바로 저장", sessionText().contains("\nside=none\n") && !w.debugSavePending)
         let railEnd = rail.convert(rail.bounds, to: nil).maxX
         let paneStart = w.panes.view.convert(w.panes.view.bounds, to: nil).minX
-        check("접기: 칸이 레일 바로 옆까지 넓어짐 (\(railEnd), \(paneStart))", abs(paneStart - railEnd) < 1)
+        // macOS 15까지는 사이드바와 칸 사이에 맥의 나눔 줄 1pt가 있다
+        check("접기: 칸이 레일 바로 옆까지 넓어짐 (\(railEnd), \(paneStart))", abs(paneStart - railEnd) <= 1)
         check("접기: 레일 보기에서는 지금 공간 단추가 없음", w.panes.workbar.compact.isHidden)
         let menu = NSMenuItem(title: "", action: #selector(MainWindowController.togglePanel(_:)), keyEquivalent: "")
         _ = w.validateMenuItem(menu)
@@ -3687,35 +3714,23 @@ extension SelfTest {
                 return ((win as? MainWindow)?.coveredTarget(at: c) ?? theme.hitTest(theme.convert(c, from: nil))).map { $0 === v || $0.isDescendant(of: v) } ?? false
             }
             let searchButton = w.search.box.subviews.first { $0 is IconButton && !$0.isHidden }
-            func chain(_ v: NSView?) -> String {
-                var out: [String] = [], x = v
-                while let y = x { out.append("\(type(of: y))\(y.frame)"); x = y.superview }
-                return out.joined(separator: " < ")
-            }
-            print("진단 맥: \(ProcessInfo.processInfo.operatingSystemVersionString)")
-            for (n, v) in [("나누기", bar.layoutButton as NSView), ("새 폴더", bar.newFolderButton), ("숨김", bar.hiddenButton)] + (searchButton.map { [("찾기", $0)] } ?? []) {
+            check("작업 막대: 누르면 막대의 단추가 받음", hits(bar.layoutButton) && hits(bar.newFolderButton) && hits(bar.hiddenButton) && searchButton.map(hits) == true)
+            // 진짜 누르기처럼 창에 마우스 사건을 넘긴다: 창이 단추까지 보내야 숨김 파일 보기가 바뀐다
+            func click(_ v: NSView) {
                 let c = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
-                print("진단 누르기 \(n) \(hits(v)) \(c): \(chain(theme.flatMap { $0.hitTest($0.convert(c, from: nil)) }))")
-            }
-            let was = w.showHidden
-            let at = bar.hiddenButton.convert(NSPoint(x: bar.hiddenButton.bounds.midX, y: bar.hiddenButton.bounds.midY), to: nil)
-            func mouse(_ t: NSEvent.EventType) -> NSEvent? {
-                NSEvent.mouseEvent(with: t, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
-            }
-            if let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) {
+                func mouse(_ type: NSEvent.EventType) -> NSEvent? {
+                    NSEvent.mouseEvent(with: type, location: c, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return }
                 NSApp.postEvent(up, atStart: false)
                 win.sendEvent(down)
             }
-            print("진단 실제 누르기: 숨김 항목이 바뀜 \(w.showHidden != was) key=\(win.isKeyWindow) active=\(NSApp.isActive)")
-            win.toggleFullScreen(nil)
-            await wait(4)
-            print("진단 전체 화면: \(win.styleMask.contains(.fullScreen)) 창 \(NSApp.windows.filter(\.isVisible).map { "\(type(of: $0))\($0.frame) level=\($0.level.rawValue)" })")
-            print("진단 전체 화면 누르기: \(hits(bar.hiddenButton)) \(chain(theme))")
-            for x in NSApp.windows where x.isVisible && x !== win { print("진단 다른 창: \(chain(x.contentView)) 밑=\((x.contentView?.superview?.subviews ?? []).map { "\(type(of: $0))\($0.frame)" })") }
-            win.toggleFullScreen(nil)
-            await wait(4)
-            if w.showHidden != was { w.toggleHidden(nil) }
-            check("작업 막대: 누르면 막대의 단추가 받음", hits(bar.layoutButton) && hits(bar.newFolderButton) && hits(bar.hiddenButton) && searchButton.map(hits) == true)
+            let hidden = w.showHidden
+            click(bar.hiddenButton)
+            let turned = w.showHidden != hidden
+            click(bar.hiddenButton)
+            check("작업 막대: 숨김 파일 단추를 마우스로 누르면 바뀌고, 다시 누르면 돌아옴", turned && w.showHidden == hidden)
         } else {
             check("작업 막대: 신호등 단추가 막대 높이의 가운데", false)
         }
@@ -5036,14 +5051,7 @@ extension SelfTest {
             _ = await until { pick("영상.mov", in: p) }
             await wait(0.3)
             check("카드: 동영상은 재생 단추와 첫 장면 그림", !card.isHidden && card.kind == .video && card.debugPlayShown)
-            let t0 = Date()
             check("카드: 동영상의 첫 장면 그림이 그려짐", await until { card.hasImage })
-            let mov = (p.tab.path as NSString).appendingPathComponent("영상.mov")
-            try? fm.removeItem(atPath: "/tmp/diag.mov"); try? fm.copyItem(atPath: mov, toPath: "/tmp/diag.mov")
-            let rq = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: mov), size: CGSize(width: 288, height: 184), scale: 2, representationTypes: .thumbnail)
-            do { let r = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: rq); print("진단 QL: 됨 \(r.type.rawValue)") } catch { print("진단 QL: \(error)") }
-            do { let g = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: mov))); let i = try await g.image(at: .zero).image; print("진단 AV: 됨 \(i.width)x\(i.height)") } catch { print("진단 AV: \(error)") }
-            print("진단 동영상 그림: \(card.hasImage) \(Date().timeIntervalSince(t0))초")
             card.debugPressPlay()
             check("카드: 동영상이 실제로 재생됨", await until { card.debugPlaying })
             card.debugPressMedia()

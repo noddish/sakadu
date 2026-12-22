@@ -156,7 +156,8 @@ final class Workbar: NSView {
 }
 
 /// 메인 창. macOS 15까지는 신호등 자리를 잡으려고 비워 둔 시스템 도구 막대가 그 밑의 작업 막대를 덮어 누르기를 가로챈다
-/// (macOS 26부터는 밑으로 지나간다). 그 자리의 누르기를 작업 막대의 단추에 직접 넘긴다. 신호등 단추와 사이드바 위쪽은 맥에 맡긴다
+/// (macOS 26부터는 밑으로 지나간다). 그 자리의 누르기를 작업 막대의 단추에 직접 넘긴다.
+/// 막대의 빈 곳(끌어서 창 옮기기, 두 번 누르기), 신호등 단추, 사이드바 위쪽은 맥에 맡긴다
 final class MainWindow: NSWindow {
     weak var workbar: Workbar?
     /// 누르기를 직접 넘겨받은 것: 단추를 뗄 때까지 끌기와 떼기도 여기로 보낸다
@@ -166,7 +167,8 @@ final class MainWindow: NSWindow {
     func coveredTarget(at p: NSPoint) -> NSView? {
         guard let bar = workbar, bar.window === self, let sup = bar.superview, let content = contentView, let theme = content.superview,
               let front = theme.hitTest(theme.convert(p, from: nil)), !front.isDescendant(of: content), !(front is NSControl) else { return nil }
-        return bar.hitTest(sup.convert(p, from: nil))
+        let v = bar.hitTest(sup.convert(p, from: nil))
+        return v === bar ? nil : v
     }
 
     override func sendEvent(_ event: NSEvent) {

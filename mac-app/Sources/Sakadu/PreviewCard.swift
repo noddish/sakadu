@@ -252,14 +252,26 @@ final class PreviewCardView: NSView {
         let types: QLThumbnailGenerator.Request.RepresentationTypes = kind == .audio ? [.thumbnail, .icon] : .thumbnail
         let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size, scale: scale, representationTypes: types)
         media.layer?.contentsGravity = cover ? .resizeAspectFill : .resizeAspect
+        let video = kind == .video
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
-            let image = rep?.cgImage
+            let made = rep?.cgImage
             Task { @MainActor in
-                guard let self, self.gen == my, let image else { return }
+                guard let self, self.gen == my else { return }
+                var image = made
+                // 맥이 동영상의 미리 보기 그림을 만들지 못할 때가 있다 (Intel 맥에서 보았다): 첫 장면을 직접 뽑는다
+                if image == nil, video { image = await Self.firstFrame(path, within: CGSize(width: size.width * scale, height: size.height * scale)) }
+                guard self.gen == my, let image else { return }
                 self.media.layer?.contents = image
                 self.hasImage = true
             }
         }
+    }
+
+    private static func firstFrame(_ path: String, within size: CGSize) async -> CGImage? {
+        let maker = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
+        maker.appliesPreferredTrackTransform = true
+        maker.maximumSize = size
+        return try? await maker.image(at: .zero).image
     }
 
     // ── 확인용 (--selftest) ──

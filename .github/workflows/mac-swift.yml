@@ -6,6 +6,10 @@ on:
       - '.github/workflows/mac-swift.yml'
 permissions:
   contents: read
+# 자체 시험: 결과를 바로 찍고(멈춰도 어디까지 했는지 보인다), 전체 화면 시험도 한다
+env:
+  NSUnbufferedIO: "YES"
+  SAKADU_SELFTEST_FULLSCREEN: "1"
 
 concurrency:
   group: mac-swift-${{ github.event.pull_request.number }}
@@ -67,44 +71,14 @@ jobs:
         run: |
           LC_ALL=C awk '/error:|error\[|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$RUNNER_TEMP/release.log"
 
-  # 위에서 묶은 앱을 진짜 Intel 맥에서 돌려 본다 (Rosetta가 아니다)
-  diag26:
-    runs-on: macos-26-intel
-    timeout-minutes: 15
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: 진단 멈춤
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NSUnbufferedIO: "YES"
-        run: |
-          mkdir d && cd d
-          gh run download 50986910846 -R "$GITHUB_REPOSITORY" -n Sakadu-universal
-          ditto -x -k Sakadu-universal.zip app
-          printf 'import AppKit\nlet t = Date()\nlet i = NSWorkspace.shared.icon(forFile: "/")\nprint("icon", i.size, Date().timeIntervalSince(t))\n' > icon.swift
-          swiftc icon.swift -o icon
-          try() { echo "--- $1"; shift; "$@" & local p=$!; for i in $(seq 1 25); do kill -0 $p 2>/dev/null || { wait $p; echo "끝 $?"; return; }; sleep 1; done; echo "25초 넘게 멈춤"; kill -9 $p; }
-          agents() { ps axo pid,user,stat,etime,command | grep -i 'iconserv' | grep -v grep || echo 'icon 서비스 없음'; }
-          agents
-          try "작은 프로그램" ./icon
-          agents
-          log show --last 5m --predicate 'process CONTAINS "iconservices"' --style compact 2>/dev/null | tail -15 | cut -c1-300 || true
-          ls -ld /Library/Caches/com.apple.iconservices.store || true
-          echo "=== 다시 띄우기"
-          sudo killall -9 iconservicesd iconservicesagent || true
-          sleep 3
-          agents
-          try "작은 프로그램 2" ./icon
-          app/Sakadu.app/Contents/MacOS/Sakadu --selftest > out.log 2>&1 &
-          sleep 40; wc -l out.log; tail -2 out.log; killall -9 Sakadu || true
+  # 위에서 묶은 앱의 Intel 쪽을 돌려 본다: 진짜 Intel 맥(macOS 15)과, 최신 macOS의 Rosetta.
+  # macos-26-intel은 쓰지 않는다: 그 러너는 맥의 아이콘 서비스가 답하지 않아, 아이콘을 묻는 앱은 무엇이든 멈춘다 (2026-12-22에 확인)
   intel:
     needs: universal
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel, macos-15]
+        os: [macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -117,21 +91,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: Sakadu-universal
-      - name: Test the app on Intel
-        timeout-minutes: 12
-        env:
-          NSUnbufferedIO: "YES"
+      - name: Test the Intel side of the app
+        timeout-minutes: 20
         run: |
-          uname -m
           ditto -x -k Sakadu-universal.zip app
-          app/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
-      - name: 진단 qlmanage
-        if: ${{ !cancelled() }}
-        timeout-minutes: 2
-        run: |
-          ls -l /tmp/diag.mov && qlmanage -t -s 288 -o /tmp /tmp/diag.mov; ls -l /tmp/diag.mov.png || true
+          arch -x86_64 app/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
       - name: Test Rust code on Intel
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.os == 'macos-15-intel' }}
         run: cargo test --locked --lib -p sakadu -p sakadu-bridge 2>&1 | tee "$RUNNER_TEMP/rust.log"
       - name: Show test failures in the PR
         if: failure()

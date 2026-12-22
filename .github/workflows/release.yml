@@ -7,6 +7,10 @@ on:
 
 permissions:
   contents: write
+# 맥 앱 자체 시험: 결과를 바로 찍고, 전체 화면 시험도 한다 (mac-swift.yml과 같다)
+env:
+  NSUnbufferedIO: "YES"
+  SAKADU_SELFTEST_FULLSCREEN: "1"
 
 jobs:
   windows:
@@ -77,13 +81,13 @@ jobs:
           path: dist/*.zip*
           if-no-files-found: error
 
-  # 올릴 맥 파일을 그대로 풀어 진짜 Intel 맥에서 돌려 본다
+  # 올릴 맥 파일을 그대로 풀어 Intel 쪽을 돌려 본다: 진짜 Intel 맥(macOS 15)과 최신 macOS의 Rosetta (mac-swift.yml의 intel과 같다)
   mac-intel:
     needs: mac
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel]
+        os: [macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -94,14 +98,14 @@ jobs:
         with:
           name: mac
           path: dist
-      - name: Test the packaged app on Intel
+      - name: Test the Intel side of the packaged app
+        timeout-minutes: 20
         run: |
-          test "$(uname -m)" = x86_64
           name="Sakadu-${{ github.ref_name }}-macos-universal"
           cd dist
           shasum -a 256 -c "$name.zip.sha256"
           ditto -x -k "$name.zip" app
-          "app/$name/Sakadu.app/Contents/MacOS/Sakadu" --selftest
+          arch -x86_64 "app/$name/Sakadu.app/Contents/MacOS/Sakadu" --selftest
 
   release:
     needs: [windows, mac, mac-intel]

@@ -747,6 +747,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 처음 너비를 놓은 뒤부터 너비가 바뀌면 사용자가 끈 것으로 읽는다 (그 전의 자리 잡기는 읽지 않는다)
     private var sideReady = false
     private var sideResize: NSObjectProtocol?
+    private var fullScreen: [NSObjectProtocol] = []
 
     /// 앱이 다시 앞에 왔을 때: 칸마다 연 폴더를 다시 읽는다 (압축 파일 안은 디스크에서 바뀌지 않는다)
     func refreshAfterAway() {
@@ -797,6 +798,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         tb.autosavesConfiguration = false
         if #available(macOS 15.0, *) { tb.allowsDisplayModeCustomization = false }
         win.toolbar = tb
+        // macOS 15까지는 전체 화면에서 이 도구 막대가 따로 된 창이 되어 작업 막대를 덮는다. 전체 화면에는 신호등이 없으니 그동안 숨긴다
+        if #unavailable(macOS 26.0) {
+            for (name, shown) in [(NSWindow.willEnterFullScreenNotification, false), (NSWindow.willExitFullScreenNotification, true)] {
+                fullScreen.append(NotificationCenter.default.addObserver(forName: name, object: win, queue: nil) { [weak tb] _ in
+                    MainActor.assumeIsolated { tb?.isVisible = shown }
+                })
+            }
+        }
         let bar = panes.workbar
         win.workbar = bar
         bar.layoutButton.target = self
