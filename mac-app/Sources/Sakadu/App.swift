@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Quartz
+import QuickLookThumbnailing
 import ScreenCaptureKit
 
 /// 앱 시작과 메뉴 막대. 메뉴 동작은 대상 없이(응답 사슬) 보내 메인 창(MainWindowController)이 받는다.
