@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel]
+        os: [macos-15-intel, macos-26-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -87,8 +87,11 @@ jobs:
         with:
           name: Sakadu-universal
       - name: Test the app on Intel
+        timeout-minutes: 12
+        env:
+          NSUnbufferedIO: "YES"
         run: |
-          test "$(uname -m)" = x86_64
+          uname -m
           ditto -x -k Sakadu-universal.zip app
           app/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
       - name: Test Rust code on Intel
