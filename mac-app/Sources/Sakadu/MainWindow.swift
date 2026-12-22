@@ -906,8 +906,18 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.canPin = { paths in !paths.isEmpty && paths.allSatisfy { Archive.of($0) == nil } }
         sidebar.addPins = { [weak self] paths in self?.pinPaths(paths) ?? false }
         // 탭을 사이드바에 놓으면 그 폴더를 고정하거나 즐겨찾기에 넣는다 (탭은 그대로, Windows #181)
-        panes.sideTabDrop = { [weak self] point in self?.sidebar.tabDrop(atWindow: point) }
-        panes.showSideTabDrop = { [weak self] drop in self?.sidebar.showTabDrop(drop) }
+        // 레일의 지금 공간 아이콘도 고정 자리다 (Windows tab_pin_target). 다른 공간 아이콘 위면 놓을 곳이 아니다
+        panes.sideTabDrop = { [weak self] point in
+            guard let self else { return nil }
+            tabDropOnRail = rail.tabDropHit(atWindow: point)
+            return tabDropOnRail ? .pin : sidebar.tabDrop(atWindow: point)
+        }
+        panes.showSideTabDrop = { [weak self] drop in
+            guard let self else { return }
+            let onRail = drop != nil && tabDropOnRail
+            rail.showTabDrop(onRail)
+            sidebar.showTabDrop(onRail ? nil : drop)
+        }
         panes.dropTabsOnSide = { [weak self] drop, dirs in
             guard let self else { return }
             switch drop {
@@ -1307,6 +1317,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// Workspace 레일 (레일 보기일 때만 보인다. 왼쪽이면 유리 사이드바 안의 왼쪽 줄, 아니면 칸 쪽의 그 변)
     let rail = WorkspaceRail()
+    /// 끄는 탭이 레일의 지금 공간 아이콘 위인지 (그 아이콘에 놓을 자리를 보인다)
+    private var tabDropOnRail = false
 
     var spaceView: SpaceView { SpaceView(rawValue: store.look(.spaces)) ?? .rail }
     /// 레일을 둘 변: 맥은 왼쪽·오른쪽만 둔다 (사용자 결정. 위·아래는 칸 쪽에만 띠가 생겨 떠 보인다).

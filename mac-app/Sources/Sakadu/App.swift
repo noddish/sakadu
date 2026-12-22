@@ -2821,6 +2821,21 @@ extension SelfTest {
             check("탭을 사이드바에: 그만두면(Esc) 아무것도 넣지 않음", w.panes.tabDrag == nil && !w.sidebar.debugTabDropShown && order() == ["/Library", first, "/System"]
                   && w.sidebar.favoritePaths == favsBefore)
         }
+        // 레일의 지금 공간 아이콘 (Windows tab_pin_target): 놓으면 고정하고 그 아이콘에 놓을 자리를 보인다. 다른 공간 아이콘은 놓을 곳이 아니다
+        if w.spaceView == .rail, let railAt = w.rail.debugCurrentPoint {
+            w.panes.debugDragTab(pane: 0, tab: 0, toWindow: railAt, hold: true)
+            check("탭을 레일에: 지금 공간 아이콘 위면 고정 자리 (사이드바 테두리는 없음)",
+                  w.panes.tabDrag?.side == .pin && w.rail.debugDropLit && !w.sidebar.debugTabDropShown)
+            w.panes.debugDropTab()
+            check("탭을 레일에: 놓으면 고정, 탭은 그대로", w.store.isPinned("/Library") && order() == ["/Library", first, "/System"]
+                  && w.panes.tabCard.isHidden && !w.rail.debugDropLit)
+            w.sidebar.onUnpin?("/Library")
+            if let otherAt = w.rail.debugOtherPoint {
+                w.panes.debugDragTab(pane: 0, tab: 0, toWindow: otherAt, hold: true)
+                check("탭을 레일에: 다른 공간 아이콘은 놓을 곳이 아님", w.panes.tabDrag != nil && w.panes.tabDrag?.side == nil && !w.rail.debugDropLit)
+                w.panes.cancelTabDrag()
+            }
+        } else { check("탭을 레일에: 레일이 보임", false) }
         // 새 탭은 지금 탭 바로 뒤에 생긴다: 시작 화면 탭의 자리를 찾아 쓴다
         p.newTab(path: PaneTab.startPath)
         if let start = p.tabs.firstIndex(where: \.isStart), let pinAt = w.sidebar.debugTabDropPoint(.pin) {

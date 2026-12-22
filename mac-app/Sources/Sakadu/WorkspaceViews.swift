@@ -394,6 +394,17 @@ final class WorkspaceRail: NSView {
         return addPins?(paths(sender)) ?? false
     }
 
+    // ── 탭 끌기 (Windows #181 tab_pin_target): 끄는 탭을 지금 공간 아이콘에 놓으면 그 폴더를 이 공간에 고정한다 ──
+
+    /// 창 좌표 point가 지금 공간 아이콘 위인지 (보이는 레일에서만)
+    func tabDropHit(atWindow point: NSPoint) -> Bool {
+        guard window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+        return hit(convert(point, from: nil)) == .space(current)
+    }
+
+    /// 탭을 놓을 수 있으면 지금 공간 아이콘에 놓을 자리 표시 (파일을 끌어 올 때와 같다)
+    func showTabDrop(_ on: Bool) { dropLit = on }
+
     // ── 손쉬운 사용: 아이콘마다 누를 수 있는 요소 ──
 
     override func accessibilityChildren() -> [Any]? {
@@ -413,6 +424,16 @@ final class WorkspaceRail: NSView {
     var debugHover: Hit { hover }
     func debugSetHover(_ p: NSPoint) { hover = hit(p) }
     var debugDropLit: Bool { dropLit }
+    /// 확인용: 지금 공간 아이콘의 가운데 (창 좌표)
+    var debugCurrentPoint: NSPoint? {
+        guard let r = geom.spaces.first(where: { $0.0 == current })?.1 else { return nil }
+        return convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+    }
+    /// 확인용: 다른 공간 아이콘의 가운데 (창 좌표)
+    var debugOtherPoint: NSPoint? {
+        guard let r = geom.spaces.first(where: { $0.0 != current })?.1 else { return nil }
+        return convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+    }
     /// 공간 i를 늘어선 방향으로 by만큼 끈 것처럼 하고 놓는다. 옮겼으면 true
     func debugDrag(_ i: Int, by: CGFloat) -> Bool {
         guard let r = geom.spaces.first(where: { $0.0 == i })?.1 else { return false }
