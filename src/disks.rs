@@ -52,8 +52,34 @@ pub fn mounts() -> Vec<Mount> {
 
 /// path가 네트워크 디스크 위에 있는가 (가장 가까운 붙은 자리로 본다). 모르면 false
 pub fn on_network(path: &str) -> bool {
+    mount_of(&mounts(), path).is_some_and(|m| !m.local)
+}
+
+/// path에 가장 가까운 붙은 자리
+fn mount_of<'a>(all: &'a [Mount], path: &str) -> Option<&'a Mount> {
     let p = std::path::Path::new(path);
-    mounts().into_iter().filter(|m| p.starts_with(&m.on)).max_by_key(|m| m.on.len()).is_some_and(|m| !m.local)
+    all.iter().filter(|m| p.starts_with(&m.on)).max_by_key(|m| m.on.len())
+}
+
+/// opened를 열 때 other를 저절로 읽어도 되는가: 이 맥의 디스크이거나 opened와 같은 서버에 있다.
+/// `spaces::auto_read`(Windows)와 같은 규칙이고, 맥의 경로에는 서버 이름이 없어 붙은 자리로 본다. 서버에 묻지 않는다
+pub fn auto_read(opened: &str, other: &str) -> bool {
+    same_side(&mounts(), opened, other)
+}
+
+fn same_side(all: &[Mount], opened: &str, other: &str) -> bool {
+    let server = |path: &str| mount_of(all, path).filter(|m| !m.local).map(|m| server_of(&m.from));
+    server(other).is_none_or(|s| server(opened) == Some(s))
+}
+
+/// 출처의 서버 이름 (소문자): 공유 "//hong@NAS.local/사진", 주소 "https://dav.example/a", NFS "nas:/export". 그 밖은 출처 그대로
+fn server_of(from: &str) -> String {
+    let rest = from.strip_prefix("//").or_else(|| from.split_once("://").map(|(_, r)| r));
+    let host = match rest {
+        Some(r) => r.split('/').next().unwrap_or(r).rsplit('@').next().unwrap_or(r),
+        None => from.split_once(":/").map_or(from, |(h, _)| h),
+    };
+    host.to_lowercase()
 }
 
 #[cfg(test)]
@@ -67,5 +93,29 @@ mod tests {
         assert!(all.iter().any(|m| m.on == "/" && m.local && m.total > 0), "{:?}", all.iter().map(|m| &m.on).collect::<Vec<_>>());
         assert!(!on_network("/"));
         assert!(!on_network(&std::env::temp_dir().to_string_lossy()));
+    }
+
+    /// 다른 서버에 있는 폴더는 저절로 읽지 않는다. 이 맥의 디스크, 같은 서버의 다른 공유, 붙어 있지 않은 자리는 읽는다
+    #[test]
+    fn folders_on_another_server_wait_to_be_asked() {
+        let at = |on: &str, from: &str, local| Mount { on: on.into(), from: from.into(), free: 0, total: 0, local };
+        let all = [
+            at("/", "/dev/disk3s1", true),
+            at("/Volumes/USB", "/dev/disk4s1", true),
+            at("/Volumes/사진", "//hong@NAS.local/사진", false),
+            at("/Volumes/문서", "//GUEST:@nas.local/문서", false),
+            at("/Volumes/dav", "https://dav.example/a", false),
+            at("/Volumes/dav2", "https://other.example/a", false),
+            at("/Volumes/nfs", "nas:/export", false),
+        ];
+        let reads = |opened: &str, other: &str| same_side(&all, opened, other);
+        assert!(reads("/Users/a/Link - x", "/Users/a/업무"));
+        assert!(reads("/Users/a/Link - x", "/Volumes/USB/업무"));
+        assert!(reads("/Volumes/사진/Link - x", "/Users/a/업무"));
+        assert!(reads("/Volumes/사진/Link - x", "/Volumes/문서/업무"), "another share of the same server");
+        assert!(reads("/Users/a/Link - x", "/Volumes/꺼진 NAS/업무"), "not mounted: only a missing folder on this Mac");
+        assert!(!reads("/Users/a/Link - x", "/Volumes/사진/업무"));
+        assert!(!reads("/Volumes/사진/Link - x", "/Volumes/nfs/업무"));
+        assert!(!reads("/Volumes/dav/Link - x", "/Volumes/dav2/업무"), "the scheme is not the server");
     }
 }

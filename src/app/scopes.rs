@@ -6,7 +6,7 @@ use crate::popup::Entry as MenuEntry;
 use crate::space_probe::{Probe, probe};
 use sakadu::link_scopes;
 use sakadu::spaces::{self, Space};
-use sakadu::ui::link_menu::{self, ScopeLine};
+use sakadu::ui::link_menu::{self, ScopeLine, scope_places};
 
 /// '함께 볼 폴더' 하위 메뉴: 어느 Link의 파일들인지, 줄들, 메뉴를 만든 때의 묶인 폴더들(줄이 그 번호로 가리킨다).
 /// 줄이 없으면 하위 메뉴를 두지 않는다
@@ -104,28 +104,6 @@ pub(super) fn show_scope_menu(hwnd: HWND, pane: usize, paths: &[String], pt: POI
     let Some(menu) = with_app(|a| a.scope_menu(pane, paths)).filter(|m| !m.is_empty()) else { return };
     let id = crate::popup::show(hwnd, pt, &menu.entries(), true);
     menu.run(hwnd, pane, paths, pt, id);
-}
-
-/// 고른 것이 모두 한 Link의 파일이면 (Link 번호, 파일마다의 자리: None = 모두, Some = 범위 번호).
-/// 범위 폴더 자체가 섞였으면 None (범위 폴더를 다른 범위 안으로 옮기지 않는다)
-fn scope_places(spaces: &spaces::Spaces, paths: &[String]) -> Option<(usize, Vec<Option<usize>>)> {
-    let mut link = None;
-    let mut places = Vec::with_capacity(paths.len());
-    // 고른 것은 보통 한두 폴더에 있다: 앞의 것과 같은 폴더면 다시 찾지 않는다
-    let mut last: Option<(String, (usize, Option<usize>))> = None;
-    for p in paths {
-        let dir = util::parent(p)?;
-        let at = match &last {
-            Some((d, at)) if *d == dir => *at,
-            _ => spaces.part_at(&dir)?,
-        };
-        if *link.get_or_insert(at.0) != at.0 || (at.1.is_none() && spaces.get(at.0)?.scope_at(p).is_some()) {
-            return None;
-        }
-        places.push(at.1);
-        last = Some((dir, at));
-    }
-    link.map(|i| (i, places))
 }
 
 /// Link 폴더 dir 바로 아래의 범위 폴더 name을 읽어도 되는지: 연결(정션)이 아니고 적어 둔 번호의 폴더일 때만 지금 경로와 번호.
@@ -388,21 +366,6 @@ mod tests {
         let plan = spaces.plan_new(&dirs, "봄", None, &[], |_| false).unwrap();
         spaces.add(plan, None);
         spaces
-    }
-
-    fn at(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| format!("D:\\업무\\Link - 봄\\{n}")).collect()
-    }
-
-    /// 고른 것이 모두 한 Link의 파일일 때만 자리를 안다. 범위 폴더 자체, 다른 폴더의 파일, 더 깊은 파일이 섞이면 메뉴가 없다
-    #[test]
-    fn places_are_known_only_for_files_of_one_link() {
-        let mut s = link(&["가나", "봄", "여름"]);
-        s.edit(0, |s| s.add_scope("가나·봄", None, &[0, 1])).unwrap();
-        assert_eq!(scope_places(&s, &at(&["a.txt", "가나·봄\\b.txt", "보통 폴더"])), Some((0, vec![None, Some(0), None])));
-        for bad in [at(&["가나·봄"]), at(&["a.txt", "보통 폴더\\c.txt"]), vec!["D:\\업무\\가나\\x.txt".to_string()], Vec::new()] {
-            assert_eq!(scope_places(&s, &bad), None, "{bad:?}");
-        }
     }
 
     /// 어디에도 안 보이는 항목은 사카두가 만든 범위 폴더 안의 것만 센다. 그 자리에 다른 폴더나 연결(정션)이 있으면 세지 않는다

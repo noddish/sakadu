@@ -16,9 +16,14 @@ typedef struct {
     const char *const *members;
     size_t count;
     bool available;
+    ptrdiff_t here;   // 물어본 폴더가 members에서 몇 번째인지. 모두를 물었거나 Link 폴더를 물었으면 -1
+    size_t unseen;    // 어느 폴더에도 보이지 않는 항목 수. 모두를 물었을 때만 센다
 } SakaduLink;
 
 SakaduLinks *sakadu_links(const char *member); // NULL이면 모든 Link
+SakaduLinks *sakadu_links_of_folder(const char *folder); // folder가 Link 폴더인 Link
+bool sakadu_link_auto_read(const char *folder, const char *member); // Link 폴더를 열 때 member를 저절로 읽어도 되는지 (다른 서버면 false). 서버에 묻지 않는다
+char *sakadu_link_unseen_folder(const char *id); // 어디에도 안 보이는 항목이 있는 폴더. 없으면 NULL. sakadu_string_free로 푼다
 size_t sakadu_links_count(const SakaduLinks *links);
 const SakaduLink *sakadu_link_at(const SakaduLinks *links, size_t i);
 void sakadu_links_free(SakaduLinks *links);
@@ -48,6 +53,25 @@ void sakadu_link_lines_free(SakaduLinkLines *lines);
 // 알림 글 또는 NULL(error에 까닭)을 돌려준다. 둘 다 sakadu_string_free로 푼다. 표시는 앱이 켜져 있는 동안만 남는다.
 char *sakadu_link_mark(const char *const *targets, size_t n, bool on, char **error);
 char *sakadu_link_add(const char *id, const char *const *targets, size_t n, char **error); // 더하면 그 폴더의 표시를 푼다
+
+// '함께 볼 폴더' 하위 메뉴: 고른 Link 파일을 어느 묶인 폴더에서 볼지 (Windows와 같은 줄과 말). 디스크에 묻지 않는다.
+// 고를 것이 없으면 NULL. here는 지금 보는 묶인 폴더 (sakadu_link_at의 members 그대로, Link 폴더를 직접 열었으면 NULL).
+// kind: 0 모두, 1 그 폴더들에서만, 2 여럿 고르기. dirs는 그 줄을 고르면 함께 볼 폴더들 (줄바꿈으로 나눈다).
+// 고른 폴더들은 sakadu_desk_link_scope에 넘긴다. 글은 sakadu_scope_menu_free 전까지 유효하다.
+typedef struct SakaduScopeMenu SakaduScopeMenu;
+typedef struct {
+    unsigned char kind;
+    const char *label, *dirs;
+    bool checked;
+} SakaduScopeLine;
+
+SakaduScopeMenu *sakadu_link_scope_menu(const char *const *paths, size_t n, const char *here);
+const SakaduScopeLine *sakadu_scope_menu_line(const SakaduScopeMenu *menu, size_t i); // 넘으면 NULL
+const char *sakadu_scope_menu_text(const SakaduScopeMenu *menu, unsigned char which); // 0 Link의 id, 1 묶인 폴더들, 2 그 짧은 이름 (줄바꿈으로 나눈다)
+ptrdiff_t sakadu_scope_menu_here(const SakaduScopeMenu *menu); // 지금 폴더가 묶인 폴더들에서 몇 번째인지, 아니면 -1
+void sakadu_scope_menu_free(SakaduScopeMenu *menu);
+// 끌고 있는 파일을 묶인 폴더 here의 Link 구역에 놓으면: 0 보통 놓기, 1 이미 보여 할 일이 없다, 2 모두가 보게 넓힌다
+unsigned char sakadu_link_drop_within(const char *id, const char *const *paths, size_t n, const char *here);
 
 // 설정의 Link 쪽 (Windows 설정 › Link와 같은 일). 알림 글 또는 NULL(error에 까닭), 둘 다 sakadu_string_free로 푼다.
 char *sakadu_link_rename(const char *id, const char *name, char **error); // 기록의 이름만. 폴더 이름은 그대로

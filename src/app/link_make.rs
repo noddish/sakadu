@@ -4,8 +4,7 @@
 use super::settings_ui::{Ctl, Page};
 use super::*;
 
-/// 이름 칸에 처음 들어 있는 이름. 그대로 두고 만들면 같은 이름의 폴더가 있을 때 뒤에 번호를 붙인다
-pub(super) const NEW_NAME: &str = "새 Link";
+pub(super) use sakadu::spaces::NEW_NAME;
 
 /// 적은 이름을 받아 둘 이름과, 쓸 수 없는 이름이면 그 까닭. 빈 이름이면 처음 이름으로.
 /// 쓸 수 없는 이름도 적은 그대로 둔다: 앞의 이름으로 몰래 바꾸면 바로 '만들기'를 눌렀을 때 딴 이름으로 만들어진다 (만들 때 다시 막는다)

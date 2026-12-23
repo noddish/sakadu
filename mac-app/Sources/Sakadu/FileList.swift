@@ -369,6 +369,33 @@ final class FileCell: NSTableCellView {
 
     @objc private func toggleFolder() { onToggle?() }
 
+    /// 이름 칸 오른쪽 끝의 흐린 글 (Link 구역에서: 누구와 함께 보는 파일인지 "봄과", 연결된 폴더의 항목 수). 처음 쓸 때 만든다
+    private(set) var mark: String?
+    private var markLabel: NSTextField?
+
+    func setMark(_ text: String?) {
+        mark = text
+        guard text != nil || markLabel != nil else { return }
+        if markLabel == nil {
+            let l = NSTextField(labelWithString: "")
+            l.translatesAutoresizingMaskIntoConstraints = false
+            l.lineBreakMode = .byTruncatingTail
+            // 좁으면 이름이 먼저 준다. 이 글도 칸의 절반을 넘지 않는다
+            l.setContentCompressionResistancePriority(.init(NSLayoutConstraint.Priority.defaultLow.rawValue + 1), for: .horizontal)
+            l.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            addSubview(l)
+            NSLayoutConstraint.activate([
+                l.leadingAnchor.constraint(greaterThanOrEqualTo: pin.trailingAnchor, constant: Tok.spS),
+                l.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spL),
+                l.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.5),
+                l.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            markLabel = l
+        }
+        markLabel?.isHidden = text == nil
+        restyle()
+    }
+
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet { restyle() }
     }
@@ -382,6 +409,7 @@ final class FileCell: NSTableCellView {
         if role != .name { a[.font] = NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: style.weight) }
         label.attributedStringValue = NSAttributedString(string: text, attributes: a)
         if pinned { pin.image = PinMark.image(Pal.dim, size: Self.pinSize) }
+        markLabel?.attributedStringValue = NSAttributedString(string: mark ?? "", attributes: TypeStyle.small.attrs(selected ? Pal.selText : Pal.dim, truncate: .byTruncatingTail))
     }
 }
 

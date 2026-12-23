@@ -27,6 +27,8 @@ pub const MAX_SPACES: usize = 200;
 pub const MAX_MEMBERS: usize = 32;
 /// 공간 이름의 최대 글자 수
 pub const NAME_MAX: usize = 60;
+/// 만들기 판의 이름 칸에 처음 들어 있는 이름. 그대로 두고 만들면 같은 이름의 폴더가 있을 때 뒤에 번호를 붙인다 (plan_named)
+pub const NEW_NAME: &str = "새 Link";
 /// 새 공유 폴더 이름의 앞말
 pub const FOLDER_PREFIX: &str = "Link - ";
 
@@ -417,6 +419,20 @@ impl Spaces {
         Ok(NewSpace { name, folder, members: list })
     }
 
+    /// 만들기 판에서 만들 계획 (plan_new와 같은 규칙). 이름을 정하지 않아 처음 이름(NEW_NAME) 그대로인데 같은 이름의 폴더가
+    /// 이미 있으면 "새 Link 2", "3" … 으로 짓는다
+    pub fn plan_named(&self, members: &[String], name: &str, place: Option<&str>, guarded: &[String], exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
+        let mut last = Problem::Full;
+        for n in 1..=if name == NEW_NAME { 20 } else { 1 } {
+            let name = if n == 1 { name.to_string() } else { format!("{name} {n}") };
+            match self.plan_new(members, &name, place, guarded, &exists) {
+                Err(Problem::Exists(f)) => last = Problem::Exists(f),
+                other => return other,
+            }
+        }
+        Err(last)
+    }
+
     /// 계획대로 만든 공유 폴더를 기록에 넣는다 (폴더는 부르는 쪽이 먼저 만든다). 넣은 공간의 번호
     pub fn add(&mut self, plan: NewSpace, folder_id: FolderId) -> usize {
         let space = Space { name: plan.name, folder: plan.folder, folder_id, members: plan.members, scopes: Vec::new() };
@@ -767,6 +783,20 @@ mod tests {
         // 고른 자리가 구성 폴더 안이면 막는다
         let inside = s.plan_new(&dirs(&["D:\\업무\\a", "E:\\b"]), "x", Some("D:\\업무\\a\\속"), &guarded(), none);
         assert_eq!(inside, Err(Problem::PlaceInMember("D:\\업무\\a".into())));
+    }
+
+    /// 처음 이름을 그대로 두면 번호를 붙여 비켜 가고, 스스로 적은 이름이면 이미 있다고 알린다 (#168)
+    #[test]
+    fn only_the_first_name_gets_a_number() {
+        let s = Spaces::default();
+        let taken = |p: &str| ["D:\\업무\\Link - 새 Link", "D:\\업무\\Link - 새 Link 2", "D:\\업무\\Link - 봄"].contains(&p);
+        let plan = |name: &str| s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), name, None, &guarded(), taken);
+        let made = plan(NEW_NAME).unwrap();
+        assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 Link 3", "D:\\업무\\Link - 새 Link 3"));
+        assert_eq!(plan("봄"), Err(Problem::Exists("D:\\업무\\Link - 봄".into())));
+        assert_eq!(plan("여름").unwrap().name, "여름");
+        let full = s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), NEW_NAME, None, &guarded(), |_| true);
+        assert!(matches!(full, Err(Problem::Exists(_))));
     }
 
     /// 폴더를 셋 이상 묶을 수 있다 (#168): 처음부터 셋, 뒤에 넷째부터 더하기, MAX_MEMBERS개까지. 넘으면 그 수를 말한다

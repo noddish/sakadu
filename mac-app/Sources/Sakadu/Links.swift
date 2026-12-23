@@ -39,7 +39,7 @@ extension PaneViewController {
         for line in FolderLink.menuLines(targets: targets, siblings: items.count >= 2) {
             switch line.kind {
             case .separator: sub.addItem(.separator())
-            // 이름과 위치를 묻는 창이 뜬다
+            // 설정 › Link의 만들기 판이 열린다
             case .newFromPicked, .fromMarks: add(line.label + "…", line)
             default: add(line.label, line)
             }
@@ -50,7 +50,7 @@ extension PaneViewController {
     @objc private func linkMenuPicked(_ sender: NSMenuItem) {
         guard let window = view.window, window.attachedSheet == nil else { return }
         if let pick = sender.representedObject as? LinkPick {
-            linkLinePicked(pick, in: window)
+            linkLinePicked(pick)
             return
         }
         guard let paths = sender.representedObject as? [String], let first = paths.first else { return }
@@ -67,13 +67,22 @@ extension PaneViewController {
         }
     }
 
-    private func linkLinePicked(_ pick: LinkPick, in window: NSWindow) {
+    private func linkLinePicked(_ pick: LinkPick) {
         let line = pick.line, targets = pick.targets
         switch line.kind {
-        case .newFromPicked:
-            Task { await createLink(members: targets, in: window) }
-        case .fromMarks:
-            Task { await createLink(members: targets, total: line.count, marked: true, in: window) }
+        case .newFromPicked, .fromMarks:
+            // 대상 폴더를 연결할 폴더로 넣고 만들기 판을 연다. 고른 폴더로 만드는 줄이었으면, 전에 표시해 둔 폴더도 함께 묶이니 알린다
+            let picked = line.kind == .newFromPicked
+            Task { [weak self] in
+                let (result, others) = await Task.detached(priority: .userInitiated) { () -> (Result<String, CoreError>, Int) in
+                    let result = FolderLink.mark(targets, on: true)
+                    return (result, FolderLink.marks().count - targets.count)
+                }.value
+                if case .failure(let error) = result { self?.toast.show(error.message); return }
+                NotificationCenter.default.post(name: .sakaduLinkMarksChanged, object: nil)
+                guard let self else { return }
+                delegate?.paneNewLink(self, note: picked && others > 0 ? "전에 표시해 둔 폴더 \(others)개도 아래에 있어요 · 함께 연결하지 않으려면 빼세요" : nil)
+            }
         case .mark, .unmark:
             let on = line.kind == .mark
             Task { [weak self] in
@@ -97,43 +106,6 @@ extension PaneViewController {
                 }
             }
         case .separator: break
-        }
-    }
-
-    /// marked면 연결할 폴더로 표시한 폴더와 이어 만든다 (total은 모두 몇 개인지)
-    private func createLink(members: [String], total: Int? = nil, marked: Bool = false, in window: NSWindow) async {
-        let alert = NSAlert()
-        alert.messageText = "새 Link 만들기"
-        let which = marked ? "표시한 폴더까지 모두 \(total ?? members.count)개" : "고른 폴더 \(members.count)개"
-        alert.informativeText = "\(which)에서 같은 Link 폴더를 볼 수 있어요. Link 이름을 적어 주세요."
-        let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
-        nameField.setAccessibilityLabel("Link 이름")
-        alert.accessoryView = nameField
-        alert.addButton(withTitle: "위치 고르기…")
-        alert.addButton(withTitle: "취소")
-        alert.window.initialFirstResponder = nameField
-        guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
-        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { toast.show("Link 이름을 적어 주세요"); return }
-
-        let panel = NSOpenPanel()
-        panel.message = "‘Link - \(name)’ 폴더를 만들 곳을 골라 주세요. 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요."
-        panel.prompt = "Link 만들기"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = URL(fileURLWithPath: tab.path, isDirectory: true)
-        guard await panel.beginSheetModal(for: window) == .OK, let parent = panel.url?.path else { return }
-        let result = await Task.detached(priority: .userInitiated) {
-            FolderLink.create(name: name, parent: parent, members: members, marked: marked)
-        }.value
-        switch result {
-        case .success(let path):
-            NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
-            // Link 함께 보기를 꺼 두었으면 연결한 폴더에 구역이 보이지 않는다고 알린다 (Windows와 같은 말)
-            toast.show("Link를 만들었어요 · \(path)" + (linkZones ? "" : " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요"))
-        case .failure(let error):
-            toast.show(error.message, sticky: true)
         }
     }
 
@@ -163,7 +135,8 @@ extension PaneViewController {
     }
 
     /// 경로만 같고 다른 폴더로 바뀌어 있을 수 있다. 열기 직전에 기록과 파일 번호를 다시 확인한다.
-    func openLink(_ link: FolderLink, selecting name: String? = nil) {
+    /// folder: Link 폴더 안에서 갈 곳 (몇 폴더에서만 보는 파일이 든 범위 폴더). 없으면 Link 폴더
+    func openLink(_ link: FolderLink, at folder: String? = nil, selecting name: String? = nil) {
         focus()
         let source = tab, dir = tab.path
         Task { [weak self] in
@@ -173,7 +146,7 @@ extension PaneViewController {
                 self.toast.show("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
                 return
             }
-            self.go(link.path, select: name)
+            self.go(folder ?? link.path, select: name)
             self.focus()
         }
     }
@@ -220,8 +193,9 @@ extension SettingsModel {
         }
     }
 
-    /// 한 일을 뒷줄에서 하고 알림을 남긴다. 되면 Link가 바뀌었다고 알리고 다시 읽는다
-    func linkWork(_ work: @escaping @Sendable () -> Result<String, CoreError>) async {
+    /// 한 일을 뒷줄에서 하고 알림을 남긴다. 되면 Link가 바뀌었다고 알리고 다시 읽는다. 됐으면 true
+    @discardableResult
+    func linkWork(_ work: @escaping @Sendable () -> Result<String, CoreError>) async -> Bool {
         let result = await Task.detached(priority: .userInitiated) { work() }.value
         switch result {
         case .success(let note):
@@ -231,6 +205,8 @@ extension SettingsModel {
             linkNote = (error.message, true)
         }
         refreshLinks()
+        if case .success = result { return true }
+        return false
     }
 
     func openLinkFolder(_ path: String) { side?.openFolder(path) }
@@ -246,6 +222,20 @@ extension SettingsModel {
                 return
             }
             side?.openFolder(link.path)
+        }
+    }
+
+    /// 어디에도 안 보이는 항목이 있는 폴더를 연다
+    func openUnseen(_ link: FolderLink) {
+        Task { [weak self] in
+            let folder = await Task.detached(priority: .userInitiated) { link.unseenFolder() }.value
+            guard let self else { return }
+            guard let folder else {
+                linkNote = ("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", true)
+                refreshLinks()
+                return
+            }
+            side?.openFolder(folder)
         }
     }
 
@@ -274,8 +264,34 @@ extension SettingsModel {
         }
     }
 
-    func makeLinkFromMarks(name: String, parent: String) async {
-        await linkWork { FolderLink.create(name: name, parent: parent, members: [], marked: true).map { "Link를 만들었어요 · \($0)" } }
+    /// 만들기 판에 연결할 폴더를 더한다 (우클릭의 '연결할 폴더로 표시'와 같은 목록)
+    func addLinkMarks(_ dirs: [String]) async {
+        guard !dirs.isEmpty else { return }
+        let result = await Task.detached(priority: .userInitiated) {
+            let before = FolderLink.marks().count
+            return FolderLink.mark(dirs, on: true).map { _ in FolderLink.marks().count > before }
+        }.value
+        switch result {
+        case .success(true): linkNote = nil
+        case .success(false): linkNote = ("이미 넣은 폴더예요: \(dirs.joined(separator: ", "))", false)
+        case .failure(let error): linkNote = (error.message, true)
+        }
+        refreshLinks()
+    }
+
+    /// 만들 이름: 비워 두었으면 처음 이름
+    var linkNameToMake: String {
+        let typed = linkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return typed.isEmpty ? FolderLink.newName : typed
+    }
+
+    /// 만들기 판의 이름과 폴더들로 parent 안에 Link를 만든다
+    func makeLink(parent: String) async {
+        let name = linkNameToMake
+        // Link 함께 보기를 꺼 두었으면 연결한 폴더에 구역이 보이지 않는다고 알린다 (Windows와 같은 말)
+        let tail = linkZones ? "" : " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요"
+        let made = await linkWork { FolderLink.create(name: name, parent: parent, members: [], marked: true).map { "Link를 만들었어요 · \($0)" + tail } }
+        if made { linkName = FolderLink.newName }
     }
 
     func undoLinks() async { await linkWork { FolderLink.undo() } }
@@ -337,21 +353,26 @@ extension SettingsModel {
         Task { await unlinkFromSettings(link) }
     }
 
-    func promptMakeFromMarks() {
-        let alert = NSAlert()
-        alert.messageText = "새 Link 만들기"
-        alert.informativeText = "표시한 폴더 \(linkMarks.count)개에서 같은 Link 폴더를 볼 수 있어요. Link 이름을 적어 주세요."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        field.setAccessibilityLabel("Link 이름")
-        alert.accessoryView = field
-        alert.addButton(withTitle: "위치 고르기…")
-        alert.addButton(withTitle: "취소")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { linkNote = ("Link 이름을 적어 주세요", true); return }
+    /// 만들기 판의 폴더 더하기…
+    func promptAddMarks() {
         let panel = NSOpenPanel()
-        panel.message = "‘Link - \(name)’ 폴더를 만들 곳을 골라 주세요. 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요."
+        panel.message = "새 Link에 연결할 폴더를 골라 주세요."
+        panel.prompt = "더하기"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        if let last = linkMarks.last {
+            panel.directoryURL = URL(fileURLWithPath: (last as NSString).deletingLastPathComponent, isDirectory: true)
+        }
+        guard panel.runModal() == .OK else { return }
+        let dirs = panel.urls.map(\.path)
+        Task { await addLinkMarks(dirs) }
+    }
+
+    /// 만들기…: Link 폴더를 둘 곳을 고르고 만든다
+    func promptMakeLink() {
+        let panel = NSOpenPanel()
+        panel.message = "‘Link - \(linkNameToMake)’ 폴더를 만들 곳을 골라 주세요. 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요."
         panel.prompt = "Link 만들기"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -360,7 +381,7 @@ extension SettingsModel {
             panel.directoryURL = URL(fileURLWithPath: (first as NSString).deletingLastPathComponent, isDirectory: true)
         }
         guard panel.runModal() == .OK, let parent = panel.url?.path else { return }
-        Task { await makeLinkFromMarks(name: name, parent: parent) }
+        Task { await makeLink(parent: parent) }
     }
 
     func promptUndo() {
@@ -375,14 +396,14 @@ extension SettingsModel {
 }
 
 extension SettingsView {
-    /// 설정 › Link: 함께 보기, 연결할 준비(표시한 폴더), Link마다 카드, 전 기록으로 되돌리기
+    /// 설정 › Link: 함께 보기, 새 Link 만들기 판, Link마다 카드, 전 기록으로 되돌리기
     var linkSections: some View {
         Group {
             Section {
                 Toggle("Link 함께 보기", isOn: $model.linkZones)
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("연결된 폴더를 열면 목록 아래에 Link 파일을 함께 보여요. 끄면 모든 칸에서 숨겨요 (연결은 그대로). 보기 메뉴에서도 바꿔요.")
+                    Text("목록 아래에 Link 파일과 연결된 폴더의 파일을 함께 보여요. 끄면 모든 칸에서 숨겨요 (연결은 그대로). 보기 메뉴에서도 바꿔요.")
                     if let note = model.linkNote {
                         Text(note.text).foregroundStyle(note.failed ? .red : .secondary)
                     }
@@ -391,17 +412,7 @@ extension SettingsView {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if !model.linkMarks.isEmpty { linkMarksSection }
-            if model.links.isEmpty {
-                Section {
-                    LabeledContent {
-                        EmptyView()
-                    } label: {
-                        Text("Link가 없어요")
-                        Text("폴더를 우클릭 → ‘Link’에서 연결할 폴더를 표시하고, 다른 폴더에서 이어 만들어요")
-                    }
-                }
-            }
+            LinkMakeSection(model: model)
             ForEach(model.links, id: \.id) { link in linkCard(link) }
             if model.linkHasPrev {
                 Section {
@@ -421,38 +432,6 @@ extension SettingsView {
         .onReceive(NotificationCenter.default.publisher(for: .sakaduLinkMarksChanged)) { _ in model.refreshLinks() }
     }
 
-    private var linkMarksSection: some View {
-        Section {
-            ForEach(model.linkMarks, id: \.self) { path in
-                LabeledContent {
-                    Button("빼기") { Task { await model.unmarkLinkFolder(path) } }
-                } label: {
-                    Text((path as NSString).lastPathComponent)
-                    Text(path)
-                }
-            }
-            LabeledContent {
-                if model.linkMarks.count >= 2 { Button("만들기…") { model.promptMakeFromMarks() } }
-            } label: {
-                if model.linkMarks.count >= 2 {
-                    Text("Link 만들기")
-                    Text("표시한 폴더 \(model.linkMarks.count)개를 한꺼번에 연결해요 · Link 폴더를 둘 곳을 골라요")
-                } else {
-                    Text("폴더를 하나 더 표시해 주세요")
-                    Text("다른 폴더에서 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’")
-                }
-            }
-            LabeledContent {
-                Button("모두 풀기") { Task { await model.clearLinkMarks() } }
-            } label: {
-                Text("표시 모두 풀기")
-                Text("표시만 없어져요 · 폴더는 그대로예요 · 표시는 사카두를 끄면 사라져요")
-            }
-        } header: {
-            Text("연결할 준비")
-        }
-    }
-
     private func linkCard(_ link: FolderLink) -> some View {
         Section {
             LabeledContent {
@@ -464,6 +443,15 @@ extension SettingsView {
             } label: {
                 Text((link.path as NSString).lastPathComponent)
                 Text(link.available ? "\(link.path) · 파일은 모두 여기 한 곳에 있어요" : "\(link.path) · 찾을 수 없어요 · 옮겨졌거나 지워졌어요 · 옮긴 곳을 고르면 다시 이어져요")
+            }
+            // 함께 볼 폴더가 모두 빠져 구역에서 볼 수 없게 된 파일: 어디 있는지 알려 준다
+            if link.unseen > 0 {
+                LabeledContent {
+                    Button("열기") { model.openUnseen(link) }
+                } label: {
+                    Text("어디에도 안 보이는 항목 \(link.unseen)개")
+                    Text("함께 보던 폴더가 모두 이 Link에서 빠졌어요 · 그 폴더를 다시 더하면 돌아와요 · 열어서 우클릭 → ‘함께 볼 폴더’로 바꿀 수도 있어요")
+                }
             }
             LabeledContent {
                 Button("이름 바꾸기") { model.promptRename(link) }
@@ -497,6 +485,63 @@ extension SettingsView {
             }
         } header: {
             Text("Link · \(link.name)")
+        }
+    }
+}
+
+/// 새 Link 만들기 판 (#168, Windows와 같은 판): 이름, 연결할 폴더들(표시해 둔 폴더. 앱이 켜 있는 동안만), 더하기, 만들기
+private struct LinkMakeSection: View {
+    @ObservedObject var model: SettingsModel
+    @FocusState private var naming: Bool
+
+    var body: some View {
+        Section {
+            LabeledContent {
+                TextField("Link 이름", text: $model.linkName)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                    .focused($naming)
+                    // 사이드바의 +나 우클릭 메뉴로 열었으면 이름 칸에 커서를 둔다
+                    .task(id: model.namingLink) {
+                        guard model.namingLink else { return }
+                        model.namingLink = false
+                        naming = true
+                    }
+            } label: {
+                Text("이름")
+                Text("구역 머리글과 사이드바에 보이는 이름 · Link 폴더의 이름은 ‘Link - 이름’이 돼요")
+            }
+            ForEach(model.linkMarks, id: \.self) { path in
+                LabeledContent {
+                    Button("빼기") { Task { await model.unmarkLinkFolder(path) } }
+                } label: {
+                    Text((path as NSString).lastPathComponent)
+                    Text(path)
+                }
+            }
+            LabeledContent {
+                Button("더하기…") { model.promptAddMarks() }
+            } label: {
+                Text("폴더 더하기")
+                Text("목록에서 폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’로도 여기에 들어와요")
+            }
+            LabeledContent {
+                if model.linkMarks.count >= 2 { Button("만들기…") { model.promptMakeLink() } }
+            } label: {
+                Text("Link 만들기")
+                Text(model.linkMarks.count >= 2 ? "Link 폴더를 둘 곳을 골라요" : model.linkMarks.isEmpty ? "함께 볼 폴더를 둘 이상 더해 주세요" : "폴더를 하나 더 더해 주세요")
+            }
+            if !model.linkMarks.isEmpty {
+                LabeledContent {
+                    Button("모두 빼기") { Task { await model.clearLinkMarks() } }
+                } label: {
+                    Text("모두 빼기")
+                    Text("이 목록에서만 없어져요 · 폴더는 그대로예요 · 목록은 사카두를 끄면 비워져요")
+                }
+            }
+        } header: {
+            Text("새 Link 만들기")
         }
     }
 }

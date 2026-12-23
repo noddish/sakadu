@@ -393,20 +393,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
         return;
     }
     let guarded = guarded_places();
-    let plan = |place: Option<&str>| {
-        with_app(|a| {
-            // 이름을 정하지 않았고 같은 이름의 폴더가 이미 있으면 "새 Link 2", "3" …
-            let mut last = None;
-            for n in 1..=if name == link_make::NEW_NAME { 20 } else { 1 } {
-                let name = if n == 1 { name.to_string() } else { format!("{name} {n}") };
-                match a.spaces.plan_new(&members, &name, place, &guarded, |p| std::path::Path::new(p).exists()) {
-                    Err(spaces::Problem::Exists(f)) => last = Some(Err(spaces::Problem::Exists(f))),
-                    other => return other,
-                }
-            }
-            last.unwrap_or(Err(spaces::Problem::Full))
-        })
-    };
+    let plan = |place: Option<&str>| with_app(|a| a.spaces.plan_named(&members, name, place, &guarded, |p| std::path::Path::new(p).exists()));
     let mut result = plan(None);
     if matches!(result, Some(Err(spaces::Problem::PickPlace))) {
         let start = members.first().and_then(|m| util::parent(m));

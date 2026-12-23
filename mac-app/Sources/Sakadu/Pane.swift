@@ -134,6 +134,8 @@ final class PaneTab {
     func paneSlot(_ pane: PaneViewController) -> (index: Int, count: Int)?
     /// 이 칸의 탭들(번호, 작은 것부터)을 q번 칸의 맨 뒤로 옮긴다 (#159)
     func paneMoveTabs(_ pane: PaneViewController, _ group: [Int], toPane q: Int)
+    /// 우클릭 'Link'의 새 Link 만들기…: 설정 › Link의 만들기 판을 연다 (note: 판에 보일 말, #168)
+    func paneNewLink(_ pane: PaneViewController, note: String?)
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
@@ -394,6 +396,7 @@ final class PaneViewController: NSViewController {
                 s.bottomAnchor.constraint(equalTo: linkShelf.topAnchor, constant: -Tok.spS),
             ])
         }
+        linkShelf.cap = linkShelf.heightAnchor.constraint(lessThanOrEqualTo: root.heightAnchor, multiplier: LinkShelf.maxShare)
         showActive()
         refreshChrome()
         loadCurrent()
@@ -403,7 +406,11 @@ final class PaneViewController: NSViewController {
         view.onSpace = { [weak self] in self?.toggleQuickLook() }
         view.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         view.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
-        view.onFocus = { [weak self] in self?.becameActive() }
+        view.onFocus = { [weak self] in
+            self?.becameActive()
+            // 목록의 빈 곳을 눌렀어도 구역에서 고른 것은 푼다: 붙여넣기가 다시 이 폴더로 간다
+            self?.linkShelf.clearSelection()
+        }
         view.onOpen = { [weak self] in self?.openSelection() }
         view.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
         view.onMiddle = { [weak self] in self?.openInTab(row: $0) }
@@ -1153,7 +1160,7 @@ final class PaneViewController: NSViewController {
 
     /// 폴더 dir이 바뀌었다 (폴더 감시): 그 폴더를 연 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
     func folderChanged(_ dir: String) {
-        if linkShelf.current?.path == dir { refreshLinks(force: true) }
+        linkShelf.folderChanged(dir)
         for (i, t) in tabs.enumerated() where t.path == dir || (t.treeActive && t.expanded.contains(dir)) {
             if i == current && renaming != nil {
                 reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
@@ -1213,7 +1220,7 @@ final class PaneViewController: NSViewController {
         let gen = t.gen
         t.loading = true
         let path = t.path, hidden = showHidden, sort = t.sort
-        if t.listing?.path != path { linkShelf.load(member: nil, showHidden: hidden, order: sort) }
+        if t.listing?.path != path { linkShelf.load(place: nil, showHidden: hidden, order: sort) }
         let branches: Set<String> = t.treeActive ? t.expanded : []
         refreshChrome()
         delegate?.paneWillLoad(self)
@@ -1263,7 +1270,7 @@ final class PaneViewController: NSViewController {
     func syncLinkWatch() { delegate?.paneWillLoad(self) }
 
     func refreshLinks(force: Bool = false) {
-        linkShelf.load(member: linkZones && canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
+        linkShelf.load(place: linkZones && canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
     }
 
     /// Link 함께 보기를 켜거나 끈다 (#168): 지금 탭은 바로 맞추고, 숨은 탭은 고를 때 맞춘다 (showBody가 refreshLinks를 부른다)
@@ -1672,6 +1679,7 @@ final class PaneViewController: NSViewController {
         let idx = keys.isEmpty ? IndexSet() : IndexSet((0..<l.count).filter { keys.contains(l.key(at: $0)) })
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
+            takeSelection()
             // 맨 앞이 고정한 항목이면 맨 위로 (따라오는 항목으로 가라고 하면 스크롤하지 않는다)
             if let first = idx.first {
                 if first < grid.pinCount { grid.scrollToTop() } else { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
@@ -1693,26 +1701,36 @@ final class PaneViewController: NSViewController {
     func select(rows: IndexSet) {
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(rows.map { grid.indexPath(row: $0) })
+            takeSelection()
         } else {
             table.selectRowIndexes(rows, byExtendingSelection: false)
         }
     }
 
     func selectFirstRows(_ n: Int) {
-        let count = tab.listing?.count ?? 0
-        let idx = IndexSet(0..<min(n, count))
-        if tab.stop.isIcons {
-            grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
-        } else {
-            table.selectRowIndexes(idx, byExtendingSelection: false)
-        }
+        select(rows: IndexSet(0..<min(n, tab.listing?.count ?? 0)))
         focus()
     }
 
     /// 파일 목록 자리 (탭 줄과 경로 막대 사이. 칸의 좌표)
     var bodyRect: NSRect { tableScroll.frame }
 
+    /// 고른 것은 목록과 아래 Link 구역 가운데 한쪽에만 있다: 구역에서 고른 채 누른 ⌘⌫가 목록에 남은 파일을 지우지 않게 (#168).
+    /// 목록에서 골랐으면 구역에서 고른 것을 푼다. 아이콘 보기는 코드로 고르면 알림이 없어 고른 곳에서 부른다
+    func takeSelection() {
+        if !selectedRows.isEmpty { linkShelf.clearSelection() }
+    }
+
+    /// Link 구역에서 골랐다: 이 칸이 지금 칸이 되고 (⌘⌫는 지금 칸의 파일을 지운다), 목록에서 고른 것을 푼다
+    func yieldSelection() {
+        becameActive()
+        guard !selectedRows.isEmpty else { return }
+        select(rows: [])
+        selectionChanged()
+    }
+
     func selectionChanged() {
+        takeSelection()
         guard !restoring else { return }
         updateStatus()
         delegate?.paneDidSelect(self)
@@ -2009,7 +2027,8 @@ final class PaneViewController: NSViewController {
         view.window?.makeFirstResponder(tab.isStart ? startView : tab.stop.isIcons ? grid as NSView : table)
     }
 
-    private func becameActive() {
+    /// 키보드가 이 칸으로 왔다: 지금 칸이 된다 (키보드는 옮기지 않는다)
+    func becameActive() {
         delegate?.paneDidActivate(self)
     }
 

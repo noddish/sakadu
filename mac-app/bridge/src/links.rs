@@ -2,13 +2,15 @@
 
 use super::{c_string, give_string, str_of, texts};
 use sakadu::spaces::{FolderId, MAX_MEMBERS, Marks, Space, Spaces};
-use sakadu::ui::link_menu::{self, LinkLine};
+use sakadu::ui::link_menu::{self, LinkLine, ScopeLine};
 use sakadu::{errtext, util};
 use std::ffi::{CString, c_char};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::ptr;
 use std::sync::{LazyLock, Mutex, MutexGuard};
+
+pub(super) mod scopes;
 
 // 두 창이 동시에 읽고 덮어써서 한쪽의 연결이 사라지지 않게 한다. 둘 다 잡을 때는 EDIT 다음에 MARKS.
 static EDIT: Mutex<()> = Mutex::new(());
@@ -99,6 +101,7 @@ fn follow_one(spaces: &mut Spaces, from: &str, to: &str) -> bool {
             && folder_id(&to).is_some_and(|id| id.0 == now.0)
         {
             spaces.set_folder_id(i, Some(now));
+            scopes::renumber(spaces, i);
         }
     }
     changed
@@ -151,7 +154,7 @@ fn create(mut spaces: Spaces, name: &str, parent: &str, members: &[String], save
     if dirs.iter().any(|p| p == "/") {
         return Err("디스크 전체는 연결할 수 없어요".into());
     }
-    let plan = spaces.plan_new(&dirs, name, Some(&parent), &[], |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
+    let plan = spaces.plan_named(&dirs, name, Some(&parent), &[], |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
     if plan.members.len() != dirs.len() {
         return Err("같은 이름으로 인식되는 폴더가 있어요".into());
     }
@@ -217,7 +220,8 @@ fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], 
             marks.unmark(d);
         }
     }
-    Ok(link_menu::added_note(&name, added))
+    let more = if added > 0 { link_menu::joined_note(&spaces.list()[k]) } else { "" };
+    Ok(format!("{}{more}", link_menu::added_note(&name, added)))
 }
 
 /// id의 Link 이름을 바꾼다 (기록의 이름만. Link 폴더 이름은 그대로). 알림 글
@@ -319,6 +323,7 @@ fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Resul
         return Err("그 폴더는 쓸 수 없어요 · 연결된 폴더나 다른 Link와 겹쳐요".into());
     }
     spaces.set_folder_id(k, dir_id);
+    scopes::renumber(spaces, k);
     Ok(format!("다시 이었어요: {dir}"))
 }
 
@@ -464,6 +469,126 @@ pub unsafe extern "C" fn sakadu_link_add(id: *const c_char, targets: *const *con
     unsafe { note_result(result, error) }
 }
 
+/// '함께 볼 폴더' 하위 메뉴의 줄 하나 (#168). kind: 0 모두, 1 그 폴더들에서만, 2 여럿 고르기.
+/// dirs는 그 줄을 고르면 함께 볼 묶인 폴더들 (줄바꿈으로 나눈다. 여럿 고르기는 빈 글자)
+#[repr(C)]
+pub struct SakaduScopeLine {
+    pub kind: u8,
+    pub label: *const c_char,
+    pub dirs: *const c_char,
+    pub checked: bool,
+}
+
+pub struct SakaduScopeMenu {
+    /// 줄이 가리키는 글자들 (줄마다 이름과 폴더들)
+    _strings: Vec<CString>,
+    rows: Vec<SakaduScopeLine>,
+    id: CString,
+    members: CString,
+    names: CString,
+    here: isize,
+}
+
+impl SakaduScopeMenu {
+    fn new(menu: scopes::ScopeMenu) -> Self {
+        let mut strings = Vec::new();
+        let mut keep = |s: &str| {
+            strings.push(c_string(s));
+            strings.last().map_or(ptr::null(), |s| s.as_ptr())
+        };
+        let dirs = |seen: &[usize]| seen.iter().filter_map(|&i| menu.members.get(i)).map(String::as_str).collect::<Vec<_>>().join("\n");
+        let all: Vec<usize> = (0..menu.members.len()).collect();
+        let rows = menu.lines.iter().map(|l| {
+            let (kind, seen, checked) = match l {
+                ScopeLine::All { on } => (0, all.as_slice(), *on),
+                ScopeLine::Only { seen, on, .. } => (1, seen.as_slice(), *on),
+                ScopeLine::Pick => (2, &[][..], false),
+            };
+            SakaduScopeLine { kind, label: keep(l.label()), dirs: keep(&dirs(seen)), checked }
+        }).collect();
+        Self {
+            rows,
+            id: c_string(&menu.id),
+            members: c_string(&menu.members.join("\n")),
+            names: c_string(&menu.names.join("\n")),
+            here: menu.here.map_or(-1, |h| h as isize),
+            _strings: strings,
+        }
+    }
+}
+
+/// 고른 파일들의 '함께 볼 폴더' 메뉴. 고를 것이 없으면(한 Link의 파일이 아니거나 묶인 폴더가 둘) null. 디스크에 묻지 않는다.
+/// here는 지금 보는 묶인 폴더 (sakadu_link_at의 members 그대로. Link 폴더를 직접 열었으면 null)
+///
+/// # Safety
+/// paths에는 NUL로 끝나는 경로가 n개 있다. here는 null이거나 NUL로 끝나는 경로.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_scope_menu(paths: *const *const c_char, n: usize, here: *const c_char) -> *mut SakaduScopeMenu {
+    let (paths, here) = unsafe { (texts(paths, n), str_of(here)) };
+    if paths.len() != n || n == 0 {
+        return ptr::null_mut();
+    }
+    scopes::menu(&Spaces::load(), &paths, here).map_or(ptr::null_mut(), |m| Box::into_raw(Box::new(SakaduScopeMenu::new(m))))
+}
+
+/// # Safety
+/// menu는 null이거나 아직 풀지 않은 메뉴. 줄 번호가 넘치면 null. 돌려준 줄은 메뉴와 수명이 같다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_scope_menu_line(menu: *const SakaduScopeMenu, i: usize) -> *const SakaduScopeLine {
+    unsafe { menu.as_ref() }.and_then(|m| m.rows.get(i)).map_or(ptr::null(), ptr::from_ref)
+}
+
+/// which: 0 Link의 id, 1 묶인 폴더들, 2 그 폴더들을 짧게 부르는 이름 (1과 2는 줄바꿈으로 나눈다). 메뉴와 수명이 같다
+///
+/// # Safety
+/// menu는 null이거나 아직 풀지 않은 메뉴.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_scope_menu_text(menu: *const SakaduScopeMenu, which: u8) -> *const c_char {
+    let Some(m) = (unsafe { menu.as_ref() }) else { return ptr::null() };
+    match which {
+        0 => m.id.as_ptr(),
+        1 => m.members.as_ptr(),
+        _ => m.names.as_ptr(),
+    }
+}
+
+/// 지금 보는 폴더가 묶인 폴더들에서 몇 번째인지 (Link 폴더를 직접 열었으면 -1)
+///
+/// # Safety
+/// menu는 null이거나 아직 풀지 않은 메뉴.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_scope_menu_here(menu: *const SakaduScopeMenu) -> isize {
+    unsafe { menu.as_ref() }.map_or(-1, |m| m.here)
+}
+
+/// # Safety
+/// menu는 null이거나 sakadu_link_scope_menu의 결과를 한 번만 넘긴다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_scope_menu_free(menu: *mut SakaduScopeMenu) {
+    if !menu.is_null() {
+        drop(unsafe { Box::from_raw(menu) });
+    }
+}
+
+/// 끌고 있는 파일들을 묶인 폴더 here의 Link 구역(id)에 놓으면: 0 이 Link의 파일이 아니라 보통 놓기,
+/// 1 이미 보여 할 일이 없다, 2 모두가 보게 넓힌다 (sakadu_desk_link_scope). 디스크에 묻지 않는다
+///
+/// # Safety
+/// id와 here는 NUL로 끝나는 글자, paths에는 NUL로 끝나는 경로가 n개 있다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_drop_within(id: *const c_char, paths: *const *const c_char, n: usize, here: *const c_char) -> u8 {
+    let (paths, id, here) = unsafe { (texts(paths, n), str_of(id), str_of(here)) };
+    let (Some(id), Some(here)) = (id, here) else { return 0 };
+    if paths.len() != n {
+        return 0;
+    }
+    match scopes::within(&Spaces::load(), id, &paths, here) {
+        scopes::Within::No => 0,
+        scopes::Within::Seen => 1,
+        scopes::Within::Widen => 2,
+    }
+}
+
 #[repr(C)]
 pub struct SakaduLink {
     pub name: *const c_char,
@@ -472,6 +597,20 @@ pub struct SakaduLink {
     pub members: *const *const c_char,
     pub count: usize,
     pub available: bool,
+    /// 물어본 폴더가 members에서 몇 번째인지 (모두를 물었거나 Link 폴더를 물었으면 -1)
+    pub here: isize,
+    /// 어느 폴더에도 보이지 않는 항목 수 (함께 볼 폴더가 모두 빠진 범위, #168). 모두를 물었을 때만 센다
+    pub unseen: usize,
+}
+
+/// 어느 Link를 줄지
+#[derive(Clone, Copy)]
+enum Which<'a> {
+    All,
+    /// 이 폴더가 묶인 Link
+    Member(&'a str),
+    /// 이 폴더가 Link 폴더인 Link
+    Folder(&'a str),
 }
 
 #[derive(Default)]
@@ -489,18 +628,28 @@ impl SakaduLinks {
         p
     }
 
-    fn read(spaces: &Spaces, member: Option<&str>) -> Self {
+    fn read(spaces: &Spaces, which: Which) -> Self {
         let mut links = Self::default();
         if spaces.is_empty() {
             return links;
         }
-        let dir = match member.map(directory).transpose() {
+        let dir = match which {
+            Which::All => None,
+            Which::Member(d) | Which::Folder(d) => Some(directory(d)),
+        };
+        let dir = match dir.transpose() {
             Ok(d) => d,
             Err(_) => return links,
         };
         for s in spaces.list() {
             // 대소문자를 가리는 디스크에서는 /A와 /a가 서로 다른 폴더다.
-            if dir.as_ref().is_some_and(|d| !s.members.contains(d)) {
+            let here = dir.as_ref().and_then(|d| s.members.iter().position(|m| m == d));
+            let wanted = match which {
+                Which::All => true,
+                Which::Member(_) => here.is_some(),
+                Which::Folder(_) => dir.as_ref() == Some(&s.folder),
+            };
+            if !wanted {
                 continue;
             }
             let members: Vec<_> = s.members.iter().map(|m| links.keep(m)).collect();
@@ -511,6 +660,8 @@ impl SakaduLinks {
                 members: members.as_ptr(),
                 count: members.len(),
                 available: available(s),
+                here: here.map_or(-1, |h| h as isize),
+                unseen: if matches!(which, Which::All) { scopes::unseen_items(s) } else { 0 },
             };
             links.members.push(members);
             links.rows.push(row);
@@ -523,8 +674,42 @@ impl SakaduLinks {
 /// member는 null(모두)이거나 NUL로 끝나는 구성 폴더 경로.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sakadu_links(member: *const c_char) -> *mut SakaduLinks {
-    let dir = if member.is_null() { None } else { Some(unsafe { str_of(member) }.unwrap_or("")) };
-    Box::into_raw(Box::new(SakaduLinks::read(&Spaces::load(), dir)))
+    let which = if member.is_null() { Which::All } else { Which::Member(unsafe { str_of(member) }.unwrap_or("")) };
+    Box::into_raw(Box::new(SakaduLinks::read(&Spaces::load(), which)))
+}
+
+/// 그 폴더가 Link 폴더인 Link (없으면 빈 묶음, 많아야 하나)
+///
+/// # Safety
+/// folder는 null이거나 NUL로 끝나는 경로.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_links_of_folder(folder: *const c_char) -> *mut SakaduLinks {
+    let dir = unsafe { str_of(folder) }.unwrap_or("");
+    Box::into_raw(Box::new(SakaduLinks::read(&Spaces::load(), Which::Folder(dir))))
+}
+
+/// Link 폴더 folder를 열 때 연결된 폴더 member를 저절로 읽어도 되는지. 다른 서버에 있으면 false: 누를 때만 읽는다 (Windows와 같다). 서버에 묻지 않는다
+///
+/// # Safety
+/// folder와 member는 null이거나 NUL로 끝나는 경로.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_auto_read(folder: *const c_char, member: *const c_char) -> bool {
+    match unsafe { (str_of(folder), str_of(member)) } {
+        (Some(folder), Some(member)) => sakadu::disks::auto_read(folder, member),
+        _ => false,
+    }
+}
+
+/// 어디에도 안 보이는 항목이 있는 폴더 (설정의 '열기'). Link가 바뀌었으면 null. sakadu_string_free로 푼다
+///
+/// # Safety
+/// id는 null이거나 NUL로 끝나는 글자.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_unseen_folder(id: *const c_char) -> *mut c_char {
+    let Some(id) = (unsafe { str_of(id) }) else { return ptr::null_mut() };
+    let spaces = Spaces::load();
+    let found = spaces.list().iter().find(|s| key(s) == id && available(s));
+    found.map_or(ptr::null_mut(), |s| give_string(&scopes::unseen_place(s)))
 }
 
 /// # Safety
@@ -607,12 +792,12 @@ pub unsafe extern "C" fn sakadu_link_remove(id: *const c_char, error: *mut *mut 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::ffi::CStr;
     use std::os::unix::fs::symlink;
 
-    fn with_dirs(label: &str, test: impl FnOnce(&str, &[String])) {
+    pub(in crate::links) fn with_dirs(label: &str, test: impl FnOnce(&str, &[String])) {
         let dir = std::env::temp_dir().join(format!("sakadu-links-{}-{label}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let parent = directory(dir.to_str().unwrap()).unwrap();
@@ -653,9 +838,9 @@ mod tests {
             }).unwrap();
             assert_eq!(path, util::join(parent, "Link - 봄"));
             let id = key(&spaces.list()[0]);
-            assert!(SakaduLinks::read(&spaces, Some(parent)).rows.is_empty());
+            assert!(SakaduLinks::read(&spaces, Which::Member(parent)).rows.is_empty());
             for member in members {
-                let links = SakaduLinks::read(&spaces, Some(member));
+                let links = SakaduLinks::read(&spaces, Which::Member(member));
                 assert_eq!(links.rows.len(), 1);
                 let row = &links.rows[0];
                 assert!(row.available);
@@ -690,7 +875,7 @@ mod tests {
                 assert!(!follow_one(&mut spaces, &util::join(parent, other), &next));
             }
             assert!(follow_one(&mut spaces, &members[0], &next));
-            assert_eq!(SakaduLinks::read(&spaces, Some(&next)).rows.len(), 1);
+            assert_eq!(SakaduLinks::read(&spaces, Which::Member(&next)).rows.len(), 1);
             let outer = util::join(parent, "outer");
             let renamed = util::join(parent, "renamed");
             fs::create_dir(&outer).unwrap();

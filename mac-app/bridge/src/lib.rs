@@ -66,6 +66,8 @@ pub struct SakaduListing {
     /// 트리 보기에서 펼친 폴더마다 숨김이라 뺀 하위 항목의 이름 (pane::tree_key(폴더) → pane::top_key 꼴):
     /// 그 폴더의 고정을 손댈 때 '지금 있는 이름'에 함께 넣는다 (#180)
     sub_hidden: std::collections::HashMap<String, Vec<String>>,
+    /// 묶인 폴더에서 본 Link 파일 목록에 섞은 범위 폴더들 (#168, Entry.part = 번호 + 1): 경로와 이름표
+    parts: Vec<(CString, Option<CString>)>,
 }
 
 impl SakaduListing {
@@ -83,6 +85,7 @@ impl SakaduListing {
             hidden: gone.iter().map(|e| pane::top_key(&e.name_string())).collect(),
             hidden_dirs: gone.iter().filter(|e| e.is_dir()).cloned().collect(),
             sub_hidden: std::collections::HashMap::new(),
+            parts: Vec::new(),
         };
         l.read_tops();
         l
@@ -985,6 +988,84 @@ pub unsafe extern "C" fn sakadu_list_dir(path: *const c_char, show_hidden: bool,
         // 화면에 보일 말로 푼다 (시스템의 영어 글 대신. 규칙은 공용 코드 listing::explain)
         Err(e) => fail(&sakadu::listing::explain(&e)),
     }
+}
+
+/// 읽은 목록을 늘어놓아 넘긴다. 못 읽었으면 null이고 error에 까닭
+///
+/// # Safety
+/// `error`는 null이거나 쓸 수 있는 포인터
+unsafe fn give_listing(made: Result<SakaduListing, String>, sort: Arrange, error: *mut *mut c_char) -> *mut SakaduListing {
+    match made {
+        Ok(mut l) => {
+            l.sort(sort);
+            Box::into_raw(Box::new(l))
+        }
+        Err(e) => {
+            // SAFETY: 부르는 쪽이 쓸 수 있는 포인터를 넘긴다
+            if let Some(error) = unsafe { error.as_mut() } {
+                *error = give_string(&e);
+            }
+            ptr::null_mut()
+        }
+    }
+}
+
+/// id의 Link 파일을 묶인 폴더 member에서 본 목록 (#168): 이 폴더가 함께 보는 좁힌 파일을 섞고(이름표는 sakadu_listing_tag),
+/// 범위 폴더의 줄은 감춘다. 섞은 파일의 target은 전체 경로다. 오래 걸릴 수 있어 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `id`와 `member`는 NUL로 끝나는 UTF-8, `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_listing(id: *const c_char, member: *const c_char, show_hidden: bool, sort_key: u8, sort_desc: bool, error: *mut *mut c_char) -> *mut SakaduListing {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let made = match unsafe { (str_of(id), str_of(member)) } {
+        (Some(id), Some(member)) => links::scopes::zone(id, member).map(|z| {
+            let mut l = SakaduListing::new(&z.folder, z.items, show_hidden);
+            l.parts = z.parts.iter().map(|(path, tag)| (c_string(path), tag.as_deref().map(c_string))).collect();
+            l
+        }),
+        _ => Err("경로가 올바르지 않아요".to_string()),
+    };
+    // SAFETY: 위와 같다
+    unsafe { give_listing(made, sort_of(sort_key, sort_desc), error) }
+}
+
+/// id의 Link에 묶인 폴더 member의 목록 (Link 폴더를 열었을 때 그 아래에 보인다, #168). 묶이지 않은 폴더이거나
+/// 심볼릭 링크로 바뀌었으면 읽지 않는다. 오래 걸릴 수 있어 메인 줄이 아닌 곳에서 부른다
+///
+/// # Safety
+/// `id`와 `member`는 NUL로 끝나는 UTF-8 (member는 sakadu_link_at의 members 그대로), `error`는 null이거나 쓸 수 있는 포인터
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_member_listing(id: *const c_char, member: *const c_char, show_hidden: bool, sort_key: u8, sort_desc: bool, error: *mut *mut c_char) -> *mut SakaduListing {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    let made = match unsafe { (str_of(id), str_of(member)) } {
+        (Some(id), Some(member)) => links::scopes::member_items(id, member).map(|items| SakaduListing::new(member, items, show_hidden)),
+        _ => Err("경로가 올바르지 않아요".to_string()),
+    };
+    // SAFETY: 위와 같다
+    unsafe { give_listing(made, sort_of(sort_key, sort_desc), error) }
+}
+
+/// i번째 줄의 이름표: 몇 폴더에서만 보이는 Link 파일이면 누구와 함께 보는지 ("봄과"). 없으면 null. 묶음을 풀 때까지 유효
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_tag(l: *const SakaduListing, i: usize) -> *const c_char {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    let Some(l) = (unsafe { l.as_ref() }) else { return ptr::null() };
+    let part = l.tab.view.get(i).and_then(|&e| (l.tab.entries[e as usize].part as usize).checked_sub(1));
+    part.and_then(|p| l.parts.get(p)?.1.as_ref()).map_or(ptr::null(), |t| t.as_ptr())
+}
+
+/// 섞은 범위 폴더의 경로 (폴더 감시에 넣는다). 번호가 넘치면 null. 묶음을 풀 때까지 유효
+///
+/// # Safety
+/// `l`은 null이거나 풀지 않은 묶음
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_part(l: *const SakaduListing, i: usize) -> *const c_char {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    unsafe { l.as_ref() }.and_then(|l| l.parts.get(i)).map_or(ptr::null(), |p| p.0.as_ptr())
 }
 
 /// 트리 보기에서 폴더 dir을 펴고 이미 읽은 하위 목록을 복사한다. 디스크를 다시 읽지 않는다.
@@ -2211,7 +2292,10 @@ fn session_flag(s: &mut Session, which: u32) -> Option<&mut bool> {
     }
 }
 
-/// 세션의 설정 하나를 읽는다 (which는 session_flag의 번호). 모르는 번호면 false
+/// 사이드바의 Link 구역을 접었는지 (세션의 fold=links, #168. Windows와 같은 자리)
+const FOLD_LINKS: &str = "links";
+
+/// 세션의 설정 하나를 읽는다 (which는 session_flag의 번호, 8은 사이드바의 Link 구역을 접었는지). 모르는 번호면 false
 ///
 /// # Safety
 /// `w`는 null이거나 풀지 않은 작업 공간 목록
@@ -2222,6 +2306,9 @@ pub unsafe extern "C" fn sakadu_workspaces_side(w: *const SakaduWorkspaces, whic
     if which == 3 {
         // 세션 파일이 아직 없으면 켜져 있다
         return base.is_none_or(|b| b.auto_preview);
+    }
+    if which == 8 {
+        return base.is_some_and(|b| b.folded.iter().any(|f| f == FOLD_LINKS));
     }
     let mut look = base.map(|b| b.look.clone()).unwrap_or_default();
     side_flag(&mut look, which).is_some_and(|f| *f)
@@ -2235,6 +2322,15 @@ pub unsafe extern "C" fn sakadu_workspaces_side(w: *const SakaduWorkspaces, whic
 pub unsafe extern "C" fn sakadu_workspaces_set_side(w: *mut SakaduWorkspaces, which: u32, on: bool) -> bool {
     // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
     let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    if which == 8 {
+        let Some(b) = w.session_mut() else { return false };
+        let was = b.folded.iter().any(|f| f == FOLD_LINKS);
+        b.folded.retain(|f| f != FOLD_LINKS);
+        if on {
+            b.folded.push(FOLD_LINKS.to_string());
+        }
+        return was != on;
+    }
     let Some(flag) = w.session_mut().and_then(|b| session_flag(b, which)) else { return false };
     let changed = *flag != on;
     *flag = on;
@@ -3923,6 +4019,42 @@ pub unsafe extern "C" fn sakadu_desk_drop(d: *const SakaduDesk, dir: *const c_ch
     unsafe { with_desk(d, |desk| Some(desk.paste(str_of(dir)?, pairs(paths, ids, n), Paste::Drop))) }
 }
 
+/// id의 Link 파일 n개(전체 경로)를 묶인 폴더 dirs(sakadu_link_at의 members 그대로)에서만 보이게 옮긴다 (#168. 모두면 Link 폴더
+/// 바로 아래로, 아니면 범위 폴더로). 다 옮기면 누구와 보는지 알린다. here는 지금 보는 묶인 폴더 (Link 폴더를 직접 열었으면 null)
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `id`는 NUL로 끝나는 UTF-8, `paths`는 n개, `dirs`는 count개, `here`는 null이거나 NUL로 끝나는 UTF-8
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_link_scope(d: *const SakaduDesk, id: *const c_char, paths: *const *const c_char, n: usize, dirs: *const *const c_char, count: usize, here: *const c_char) -> *mut SakaduOutcome {
+    use sakadu::jobs::desk::{Outcome, Paste};
+    // SAFETY: 위와 같다
+    let (id, paths, dirs, here) = unsafe { (str_of(id), texts(paths, n), texts(dirs, count), str_of(here)) };
+    let place = match id {
+        Some(id) if paths.len() == n && dirs.len() == count => links::scopes::prepare(id, &paths, &dirs, here),
+        _ => Err("경로가 올바르지 않아요".to_string()),
+    };
+    // SAFETY: 위와 같다
+    unsafe {
+        with_desk(d, |desk| {
+            let place = match place {
+                Ok(place) => place,
+                Err(why) => return Some(Outcome { note: Some(why), failed: true, ..Outcome::default() }),
+            };
+            if place.items.is_empty() {
+                return Some(Outcome::default());
+            }
+            let n = place.items.len();
+            let mut o = desk.paste(&place.dest, place.items.clone(), Paste::Move);
+            // 다 옮겼고 번호를 붙인 것도 없으면 '옮겼어요' 대신 누구와 보는지를. 하지 못한 것이 있으면 그 까닭을 그대로 둔다
+            let kept_names = place.items.iter().zip(&o.moved).all(|((from, _), (_, to))| sakadu::util::file_name(from) == sakadu::util::file_name(to));
+            if !o.failed && o.moved.len() == n && kept_names {
+                o.note = Some(place.note(n));
+            }
+            Some(o)
+        })
+    }
+}
+
 /// dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로)
 ///
 /// # Safety
@@ -5026,6 +5158,9 @@ mod tests {
             // 좁은 칸: 세션 파일이 없으면 옆으로 밀어 보기(Windows의 기본), 끄면 widecols=0 (열 숨기기)
             assert!(sakadu_workspaces_side(w, 7));
             assert!(sakadu_workspaces_set_side(w, 7, false) && !sakadu_workspaces_set_side(w, 7, false));
+            // 사이드바의 Link 구역: 처음엔 펼쳐져 있고, 접으면 Windows와 같은 fold=links
+            assert!(!sakadu_workspaces_side(w, 8) && !sakadu_workspaces_set_side(w, 8, false));
+            assert!(sakadu_workspaces_set_side(w, 8, true) && !sakadu_workspaces_set_side(w, 8, true));
             let keys = [c"documents".as_ptr(), c"/Volumes/Disk".as_ptr()];
             assert!(sakadu_workspaces_set_places(w, keys.as_ptr(), keys.len()));
             assert!(!sakadu_workspaces_set_places(w, [c"bad,key".as_ptr()].as_ptr(), 1));
@@ -5055,6 +5190,7 @@ mod tests {
             assert!(text.contains("sidew=300\n") && text.contains("places=documents,/Volumes/Disk\n"), "{text}");
             assert!(sakadu_workspaces_side(w, 5));
             assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "Link 함께 보기도 남는다: {text}");
+            assert!(text.contains("fold=links\n") && sakadu_workspaces_side(w, 8), "접은 Link 구역도 남는다: {text}");
             assert!(text.contains("widecols=0\n") && !sakadu_workspaces_side(w, 7), "좁은 칸도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
             assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));
