@@ -1013,6 +1013,14 @@ extension SelfTest {
         check("함께 볼 폴더: 고르지 않은 폴더에서는 보이지 않음", await settle { !p.tab.loading && p.linkShelf.current?.here == third && p.linkShelf.current?.id == link.id && p.linkShelf.count == 0 })
         p.go(other)
         await expect("함께 볼 폴더: 고른 폴더에서는 그쪽에서 본 이름표로 보임", { p.linkShelf.debugLines }) { p.linkShelf.debugLines == ["공유.txt [문서와]"] }
+        // 밖에서 범위 폴더에 넣은 파일: 처음 읽자마자 넣어도 놓치지 않는다
+        if let scope = p.linkShelf.watchDirs.first(where: { $0 != link.path }) {
+            let outside = scope + "/밖에서.txt"
+            fm.createFile(atPath: outside, contents: Data("out".utf8))
+            await expect("함께 볼 폴더: 밖에서 그 자리에 넣은 파일도 보임", { p.linkShelf.debugLines }) { p.linkShelf.debugLines.contains("밖에서.txt [문서와]") }
+            try? fm.removeItem(atPath: outside)
+            await expect("함께 볼 폴더: 밖에서 지우면 사라짐", { p.linkShelf.debugLines }) { p.linkShelf.debugLines == ["공유.txt [문서와]"] }
+        } else { check("함께 볼 폴더: 밖에서 그 자리에 넣은 파일도 보임", false) }
         p.undoFileOp()
         await expect("함께 볼 폴더: 실행 취소하면 다시 모두가 봄", { (p.linkShelf.debugLines, p.toast.text) }) { p.linkShelf.debugLines == ["공유.txt"] && fm.fileExists(atPath: file) }
         // 고르는 창: 지금 폴더는 줄이 없고, 하나는 더 골라야 누를 수 있다

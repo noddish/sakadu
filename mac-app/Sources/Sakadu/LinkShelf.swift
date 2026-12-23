@@ -184,18 +184,25 @@ final class LinkShelf: NSView {
             return
         }
         guard let link = current, link.available else { return }
-        let request = generation, show = hiddenFiles, order = sort, watch = pane?.watch, here = link.here ?? place
+        readShared(link)
+    }
+
+    /// 묶인 폴더에서 보는 Link의 파일을 읽는다
+    private func readShared(_ link: FolderLink) {
+        let request = generation, show = hiddenFiles, order = sort, watch = pane?.watch, here = link.here ?? place, dirs = watchDirs
         Task { [weak self] in
             let result = await Task.detached { () -> Listing? in
-                watch?.wait(link.path)
+                dirs.forEach { watch?.wait($0) }
                 return try? Listing.loadLink(link, member: here, showHidden: show, sort: order).get()
             }.value
             guard let self, request == generation else { return }
-            let watched = watchDirs
             listing = result
             refill()
             // 섞은 범위 폴더의 바뀜도 지켜본다
-            if watchDirs != watched { pane?.syncLinkWatch() }
+            let now = watchDirs
+            if now != dirs { pane?.syncLinkWatch() }
+            // 범위 폴더는 읽어야 알 수 있다: 새로 지켜보는 것이 있으면, 지켜보기 전에 바뀐 것을 놓치지 않게 한 번 더 읽는다
+            if now.contains(where: { !dirs.contains($0) }) { readShared(link) }
         }
     }
 
