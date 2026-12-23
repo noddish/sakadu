@@ -17,6 +17,9 @@ nonisolated enum UpdateWork {
         let folder: URL
     }
 
+    /// 시험: 알림이 뜨면 사람이 누른 것처럼 바로 업데이트한다
+    static let pressForTest = "SAKADU_UPDATE_PRESS"
+
     /// 지금 돌고 있는 앱
     static var here: URL { Bundle.main.bundleURL }
 
@@ -202,6 +205,8 @@ nonisolated enum UpdateWork {
             while /bin/kill -0 "$1" 2>/dev/null && [ $n -lt 300 ]; do n=$((n + 1)); /bin/sleep 0.2; done
             for again in 1 2 3 4 5; do /usr/bin/open "$2" && exit 0; /bin/sleep 1; done
             """, "sh", String(ProcessInfo.processInfo.processIdentifier), here.path]
+        // open은 받은 환경 변수를 새 앱에 넘긴다: 시험에서 새 앱이 또 업데이트하지 않게 뺀다 (Windows와 같다)
+        p.environment = ProcessInfo.processInfo.environment.filter { $0.key != pressForTest }
         return (try? p.run()) != nil
     }
 }

@@ -55,7 +55,7 @@ final class Updater: ObservableObject {
             guard found.version.mayTell else { return }
             set(.ready(found.version))
             // 시험: 알림을 스스로 누른다 (시험용 서버를 쓸 때만)
-            if UpdateRule.times.test, ProcessInfo.processInfo.environment["SAKADU_UPDATE_PRESS"] != nil { press() }
+            if UpdateRule.times.test, ProcessInfo.processInfo.environment[UpdateWork.pressForTest] != nil { press() }
         }
     }
 

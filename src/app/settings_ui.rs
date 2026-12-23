@@ -625,7 +625,7 @@ impl App {
         use sakadu::update::Stage;
         let releases = || Widget::Button("릴리스 열기".into(), Ctl::Releases, 0);
         match self.update_info() {
-            (Some(s @ (Stage::Getting(_) | Stage::Installing)), _) => row_body("새 버전", &s.text(), Widget::None),
+            (Some(s @ (Stage::Getting(_) | Stage::Installing)), _) => row_body("새 버전", s.text(), Widget::None),
             (Some(Stage::Failed), _) => row_body("새 버전", "업데이트하지 못했어요 · 릴리스 페이지에서 직접 받을 수 있어요", releases()),
             (_, Some(v)) => row_body(format!("새 버전 {v}"), "받아서 바꾸고 다시 켜요 · 화면은 그대로 돌아와요", Widget::Button("업데이트".into(), Ctl::Update, 0)),
             _ => row_body("새 버전", "새 버전이 나왔는지 릴리스 페이지에서 확인해요", releases()),

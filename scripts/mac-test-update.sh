@@ -84,10 +84,11 @@ until_ok "앱이 켜짐" one_running
 OLD=$(pids)
 until_ok "앱이 새 버전으로 바뀜" updated
 until_ok "예전 앱이 꺼지고 새 앱이 켜짐" replaced
-sleep 2
+sleep 5
 until_ok "새 앱이 계속 돎" replaced
 codesign --verify --strict "$APP"
 echo "통과 새 앱의 서명이 온전함"
 [ "$(ls "$(dirname "$APP")")" = Sakadu.app ] || { echo "실패 앱 옆에 남은 것이 있음"; exit 1; }
+[ "$(grep -c "GET /blob" "$WORK/server-good.log")" -eq 1 ] || { echo "실패 새 앱이 다시 업데이트함"; exit 1; }
 echo "통과 업데이트 전체"
 echo "서버가 받은 요청:"; cat "$WORK/server-good.log"
