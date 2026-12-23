@@ -154,6 +154,64 @@ pub(super) fn unseen_items(s: &Space) -> usize {
     unseen_folders(s).into_iter().filter_map(|f| std::fs::read_dir(f).ok()).map(|d| d.count()).sum()
 }
 
+/// 메뉴가 떠 있거나 폴더를 준비하는 사이 Link가 바뀌었다
+const LINK_CHANGED: &str = "그사이 Link가 바뀌었어요 · 다시 골라 주세요";
+
+/// 옮겨 넣을 폴더 (뒤 스레드가 준비한다)
+struct Place {
+    dest: String,
+    /// 범위 폴더면 기록에 적을 것. Link 폴더 바로 아래로 옮기면 None
+    scope: Option<PlaceScope>,
+    /// 방금 만든 폴더다: 적지 못하면 치운다
+    made: bool,
+}
+
+struct PlaceScope {
+    /// 이미 적어 둔 범위면 그 이름
+    was: Option<String>,
+    id: spaces::FolderId,
+}
+
+/// 범위 폴더를 준비한 결과 (뒤 스레드 → 창)
+pub struct ScopeReady {
+    pane: usize,
+    tab: u64,
+    link: String,
+    paths: Vec<String>,
+    dirs: Vec<String>,
+    place: Result<Place, String>,
+}
+
+/// Link s에서 묶인 폴더 seen만 보는 자리를 준비한다: 모두면 Link 폴더, 아니면 범위 폴더 (있으면 확인하고 쓰고, 없으면 만든다).
+/// 디스크를 기다릴 수 있어 뒤 스레드에서 부른다
+fn prepare_place(s: &Space, seen: &[usize]) -> Result<Place, String> {
+    // 연결(정션)이나 다른 폴더로 바뀌었으면 옮기지 않는다
+    if !matches!(probe(&s.folder, s.folder_id), Probe::Ready(_)) {
+        return Err("Link 폴더를 찾을 수 없어요 · 설정 → Link에서 확인해 주세요".to_string());
+    }
+    if seen.len() == s.members.len() {
+        return Ok(Place { dest: s.folder.clone(), scope: None, made: false });
+    }
+    let old = s.scope_for(seen).map(|k| &s.scopes[k]);
+    // 있던 범위 폴더: 제자리에 있거나, 밖에서 이름만 바꿨으면 그대로 쓴다. 없어졌거나 다른 것으로 바뀌었으면 새로 만든다
+    if let Some(o) = old
+        && let Some((dest, id)) = real_scope(&s.folder, &o.name, o.id)
+    {
+        return Ok(Place { dest, scope: Some(PlaceScope { was: Some(o.name.clone()), id }), made: false });
+    }
+    let labels = link_scopes::labels(&s.members);
+    let names: Vec<String> = seen.iter().filter_map(|&k| labels.get(k).cloned()).collect();
+    let own = old.map(|o| o.name.as_str());
+    let name = link_scopes::folder_name(&names, |n| {
+        let at = util::join(&s.folder, n);
+        shell::exists(&at) || s.scope_at(&at).is_some_and(|k| own != Some(s.scopes[k].name.as_str()))
+    });
+    let dest = util::join(&s.folder, &name);
+    std::fs::create_dir(&dest).map_err(|e| format!("범위 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e)))?;
+    let id = crate::undo::attrs_and_id(&dest).map(|(_, id)| id);
+    Ok(Place { dest, scope: Some(PlaceScope { was: own.map(String::from), id }), made: true })
+}
+
 impl App {
     /// Link i의 범위 폴더들의 파일 번호를 새로 읽는다: Link 폴더를 다른 드라이브로 옮겼거나 다시 골라 번호가 모두 바뀌었다
     pub(super) fn renumber_scopes(&mut self, i: usize) {
@@ -192,27 +250,55 @@ impl App {
         s.member_at(self.panes.get(p)?.tab().loc.dir()?)
     }
 
-    /// Link 파일 paths를 묶인 폴더 dirs에서만 보이게 한다 (모두면 Link 폴더 바로 아래로). 범위 폴더가 없으면 만들고 거기로 옮긴다.
-    /// 끝나면 on_file_op이 알린다 (scope_done_text)
+    /// Link 파일 paths를 묶인 폴더 dirs에서만 보이게 한다 (모두면 Link 폴더 바로 아래로). 옮겨 넣을 폴더를 확인하고 만드는 일은
+    /// 뒤 스레드가 한다: Link 폴더가 꺼진 NAS에 있으면 그것만으로 한참 멈출 수 있다. 준비되면 on_scope_ready가 옮긴다
     fn set_scope(&mut self, p: usize, link: &str, paths: &[String], dirs: &[String]) {
-        let found = self.spaces.of_folder(link).and_then(|i| {
-            let s = self.spaces.get(i)?;
-            let mut seen: Vec<usize> = dirs.iter().filter_map(|d| s.member_at(d)).collect();
-            seen.sort();
-            (seen.len() == dirs.len() && !seen.is_empty()).then_some((i, seen))
-        });
-        let Some((i, seen)) = found else { return self.flash(p, "그사이 Link가 바뀌었어요 · 다시 골라 주세요") };
-        let all = self.spaces.get(i).is_some_and(|s| s.members.len() == seen.len());
-        let dest = match if all { self.link_ready(i) } else { self.scope_folder(i, &seen) } {
-            Ok(dest) => dest,
+        let Some((i, seen)) = self.link_part(link, dirs) else { return self.flash(p, LINK_CHANGED) };
+        let Some(s) = self.spaces.get(i).cloned() else { return };
+        // 같은 Link에서 앞의 것이 아직 준비 중이면 같은 범위 폴더를 두 번 만들 수 있다
+        if self.scope_busy.iter().any(|l| spaces::same_dir(l, link)) {
+            return self.flash(p, "앞에서 고른 것을 아직 옮기는 중이에요 · 잠시 뒤에 다시 골라 주세요");
+        }
+        self.scope_busy.push(link.to_string());
+        let (tab, link, paths, dirs) = (self.panes[p].tab().id, link.to_string(), paths.to_vec(), dirs.to_vec());
+        shell::spawn_post(self.hwnd, crate::WM_APP_SCOPE, false, move || Some(ScopeReady { pane: p, tab, place: prepare_place(&s, &seen), link, paths, dirs }));
+    }
+
+    /// Link 폴더 link의 번호와, 묶인 폴더 dirs의 번호들 (작은 것부터). 그 사이 Link가 바뀌어 하나라도 없으면 None
+    fn link_part(&self, link: &str, dirs: &[String]) -> Option<(usize, Vec<usize>)> {
+        let i = self.spaces.of_folder(link)?;
+        let s = self.spaces.get(i)?;
+        let mut seen: Vec<usize> = dirs.iter().filter_map(|d| s.member_at(d)).collect();
+        seen.sort();
+        (seen.len() == dirs.len() && !seen.is_empty()).then_some((i, seen))
+    }
+
+    /// 옮겨 넣을 폴더가 준비됐다: 새 범위 폴더면 적고 옮긴다. 끝나면 on_file_op이 알린다 (scope_done_text)
+    pub(super) fn on_scope_ready(&mut self, r: ScopeReady) {
+        self.scope_busy.retain(|l| !spaces::same_dir(l, &r.link));
+        let p = r.pane.min(self.layout.count().saturating_sub(1));
+        let place = match r.place {
+            Ok(place) => place,
             Err(why) => return self.flash(p, why),
         };
-        let paths: Vec<String> = paths.iter().filter(|x| util::parent(x).is_some_and(|d| !spaces::same_dir(&d, &dest))).cloned().collect();
+        let noted = match self.link_part(&r.link, &r.dirs) {
+            Some((i, seen)) => self.note_place(i, &place, &seen),
+            None => Err(LINK_CHANGED.to_string()),
+        };
+        if let Err(why) = noted {
+            // 방금 만든 빈 폴더만 치운다 (비어 있지 않으면 지워지지 않는다)
+            if place.made {
+                std::thread::spawn(move || std::fs::remove_dir(&place.dest));
+            }
+            return self.flash(p, why);
+        }
+        let dest = place.dest;
+        let paths: Vec<String> = r.paths.into_iter().filter(|x| util::parent(x).is_some_and(|d| !spaces::same_dir(&d, &dest))).collect();
         if paths.is_empty() {
             return;
         }
-        // 옮긴 뒤 다시 읽을 때 같은 파일들을 고른 채로 둔다 (자리가 바뀌어 경로로는 찾지 못한다)
-        if let Some(tab) = self.panes.get_mut(p).map(|x| x.tab_mut()) {
+        // 옮긴 뒤 다시 읽을 때 같은 파일들을 고른 채로 둔다 (자리가 바뀌어 경로로는 찾지 못한다). 그 사이 다른 탭으로 갔으면 두지 않는다
+        if let Some(tab) = self.panes.get_mut(p).map(|x| x.tab_mut()).filter(|t| t.id == r.tab) {
             let now: Vec<String> = paths.iter().map(|x| util::join(&dest, util::file_name(x))).collect();
             let keys: Vec<String> = now.iter().zip(&paths).map(|(to, from)| if tab.loc.dir().is_some_and(|d| util::parent(from).is_some_and(|q| util::eq_path(d, &q))) { util::file_name(to).to_string() } else { to.clone() }).collect();
             tab.restore = Some(Restore { cursor: keys.first().cloned(), selected: keys, scroll: tab.scroll, cursor_index: tab.cursor, ..Default::default() });
@@ -220,71 +306,23 @@ impl App {
         shell::spawn_file_op(self.hwnd, FileOp::Move { paths, dest });
     }
 
-    /// Link i의 Link 폴더가 제자리에 있으면 그 경로 (연결(정션)이나 다른 폴더로 바뀌었으면 옮기지 않는다)
-    fn link_ready(&self, i: usize) -> Result<String, String> {
-        let s = self.spaces.get(i).ok_or("Link를 찾지 못했어요")?;
-        match probe(&s.folder, s.folder_id) {
-            Probe::Ready(_) => Ok(s.folder.clone()),
-            _ => Err("Link 폴더를 찾을 수 없어요 · 설정 → Link에서 확인해 주세요".to_string()),
-        }
-    }
-
-    /// Link i에서 묶인 폴더 seen만 보는 범위 폴더의 경로. 있으면 확인하고 쓰고, 없으면 만들어 기록한다
-    fn scope_folder(&mut self, i: usize, seen: &[usize]) -> Result<String, String> {
-        let link = self.link_ready(i)?;
+    /// 준비한 범위 폴더를 Link i에 적는다: 있던 범위면 지금 이름과 번호를, 새로 만들었으면 새 범위로. 바뀐 것이 없으면 저장하지 않는다
+    fn note_place(&mut self, i: usize, place: &Place, seen: &[usize]) -> Result<(), String> {
+        let Some(scope) = &place.scope else { return Ok(()) };
         let before = self.spaces.clone();
-        let s = self.spaces.get(i).ok_or("Link를 찾지 못했어요")?;
-        let old = s.scope_for(seen).map(|k| s.scopes[k].clone());
-        // 있던 범위 폴더: 제자리에 있거나, 밖에서 이름만 바꿨으면 그대로 쓴다. 없어졌거나 다른 것으로 바뀌었으면 새로 만든다
-        if let Some(o) = &old {
-            let at = util::join(&link, &o.name);
-            let found = match probe(&at, o.id) {
-                Probe::Ready(id) => Some((at, id)),
-                Probe::Moved(to) if util::parent(&to).is_some_and(|q| spaces::same_dir(&q, &link)) => Some((to, o.id)),
-                _ => None,
-            };
-            if let Some((at, id)) = found {
-                self.note_scope(i, &o.name, &at, id, before)?;
-                return Ok(at);
+        let name = util::file_name(&place.dest).to_string();
+        match &scope.was {
+            Some(was) => {
+                if self.spaces.edit(i, |s| s.scope_found(was, &name, scope.id).then_some(())).is_none() {
+                    return Ok(());
+                }
+            }
+            None => {
+                if self.spaces.edit(i, |s| s.add_scope(&name, scope.id, seen)).is_none() {
+                    return Err(format!("한 Link에서 폴더를 {}가지까지 골라 묶을 수 있어요", link_scopes::MAX_SCOPES));
+                }
             }
         }
-        let names: Vec<String> = {
-            let labels = link_scopes::labels(&s.members);
-            seen.iter().filter_map(|&k| labels.get(k).cloned()).collect()
-        };
-        let own = old.as_ref().map(|o| o.name.as_str());
-        let name = link_scopes::folder_name(&names, |n| {
-            let at = util::join(&link, n);
-            shell::exists(&at) || s.scope_at(&at).is_some_and(|k| own != Some(s.scopes[k].name.as_str()))
-        });
-        let at = util::join(&link, &name);
-        std::fs::create_dir(&at).map_err(|e| format!("범위 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e)))?;
-        let id = crate::undo::attrs_and_id(&at).map(|(_, id)| id);
-        let saved = match old {
-            Some(o) => self.note_scope(i, &o.name, &at, id, before),
-            None if self.spaces.edit(i, |s| s.add_scope(&name, id, seen)).is_none() => Err(format!("한 Link에서 폴더를 {}가지까지 골라 묶을 수 있어요", link_scopes::MAX_SCOPES)),
-            None => self.save_scopes(before),
-        };
-        match saved {
-            Ok(()) => Ok(at),
-            Err(why) => {
-                // 방금 만든 빈 폴더만 치운다 (비어 있지 않으면 지워지지 않는다)
-                let _ = std::fs::remove_dir(&at);
-                Err(why)
-            }
-        }
-    }
-
-    /// 범위 폴더 was가 지금 at에 있다고 적는다. 바뀐 것이 없으면 저장하지 않는다
-    fn note_scope(&mut self, i: usize, was: &str, at: &str, id: spaces::FolderId, before: spaces::Spaces) -> Result<(), String> {
-        let name = util::file_name(at).to_string();
-        match self.spaces.edit(i, |s| s.scope_found(was, &name, id).then_some(())) {
-            Some(()) => self.save_scopes(before),
-            None => Ok(()),
-        }
-    }
-
-    fn save_scopes(&mut self, before: spaces::Spaces) -> Result<(), String> {
         self.spaces.save().map_err(|e| {
             self.spaces = before;
             format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e))
@@ -405,6 +443,36 @@ mod tests {
             });
             assert_eq!(unseen_items(spaces.get(0).unwrap()), 0, "a junction");
         }
+    }
+
+    /// 함께 볼 자리: 모두면 Link 폴더, 아니면 범위 폴더. 없으면 만들고, 밖에서 이름을 바꿨으면 번호로 찾아 쓰고, 다른 폴더로 바뀌었으면 새로 만든다
+    #[test]
+    fn the_place_is_the_link_folder_or_its_own_scope_folder() {
+        let d = crate::testutil::fresh_dir("scope-place");
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let mut spaces = link(&["가나", "봄", "여름"]);
+        spaces.edit(0, |s| {
+            s.folder = path(&d);
+            s.folder_id = crate::undo::attrs_and_id(&path(&d)).map(|(_, id)| id);
+            Some(())
+        });
+        let all = prepare_place(spaces.get(0).unwrap(), &[0, 1, 2]).unwrap();
+        assert!(all.dest == path(&d) && all.scope.is_none() && !all.made);
+        // 처음: 이름을 지어 만든다
+        let new = prepare_place(spaces.get(0).unwrap(), &[0, 1]).unwrap();
+        let scope = new.scope.unwrap();
+        assert!(new.made && scope.was.is_none() && new.dest == path(&d.join("가나·봄")));
+        spaces.edit(0, |s| s.add_scope("가나·봄", scope.id, &[0, 1]));
+        assert!(!prepare_place(spaces.get(0).unwrap(), &[0, 1]).unwrap().made, "the same folder is used again");
+        // 다른 폴더가 그 이름을 차지했다: 섞지 않고 번호를 붙여 새로 만든다 (지우기 전에 만들어, 지운 폴더의 번호를 물려받지 않게)
+        std::fs::create_dir(d.join("다른 폴더")).unwrap();
+        std::fs::remove_dir(d.join("가나·봄")).unwrap();
+        std::fs::rename(d.join("다른 폴더"), d.join("가나·봄")).unwrap();
+        let again = prepare_place(spaces.get(0).unwrap(), &[0, 1]).unwrap();
+        assert!(again.made && again.dest == path(&d.join("가나·봄 (2)")) && again.scope.unwrap().was.as_deref() == Some("가나·봄"));
+        // Link 폴더가 없어졌으면 만들지 않는다
+        std::fs::remove_dir_all(&d).unwrap();
+        assert!(prepare_place(spaces.get(0).unwrap(), &[0, 1]).is_err() && !d.exists());
     }
 
     /// 메뉴 줄의 번호는 차례대로이고, 폴더 이름의 &는 글자 그대로 보인다

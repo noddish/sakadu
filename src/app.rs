@@ -693,6 +693,8 @@ pub struct App {
     toast_undo: Option<(usize, u64)>,
     /// 되돌리기 알림에 '범위 바꾸기'를 함께 보일 때, 방금 Link 폴더에 넣은 항목들 (#168)
     toast_scope: Vec<String>,
+    /// 옮겨 넣을 범위 폴더를 뒤 스레드가 준비하는 중인 Link 폴더들 (#168, scopes)
+    scope_busy: Vec<String>,
     /// 새 버전 알림 (update_ui.rs)
     update: update_ui::UpdateState,
     /// 되돌리기 기록이 바뀔 때마다(넣기·꺼내기) 하나씩 오른다
@@ -1282,6 +1284,7 @@ impl App {
             side_anim: None,
             toast_undo: None,
             toast_scope: Vec::new(),
+            scope_busy: Vec::new(),
             update: update_ui::UpdateState::load(),
             undo_rev: 0,
             wheel: None,
