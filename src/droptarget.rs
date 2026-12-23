@@ -27,6 +27,8 @@ struct State {
     /// 끌어온 파일 경로 (파일이 아닌 데이터면 None)
     files: Option<Vec<String>>,
     dir: Option<String>,
+    /// dir이 사이드바의 Link 줄이면 적어 둔 폴더 번호 (#168): 그 폴더가 그대로일 때만 넣는다
+    link: Option<sakadu::spaces::FolderId>,
     /// 사이드바 목록 위: 놓으면 즐겨찾기에 넣거나 이 작업 공간에 고정한다 (파일은 그대로)
     favorites: bool,
     /// 그 가운데 고정 목록 쪽 (놓으면 이 작업 공간에 고정)
@@ -143,8 +145,9 @@ impl DropTarget {
             crate::diag::log(|| "drop: app busy, cannot resolve folder".to_string());
         }
         let pins = matches!(found, Some(DropAt::Pins));
+        let link = if let Some(DropAt::Link(_, id)) = &found { Some(*id) } else { None };
         let (dir, favorites) = match found {
-            Some(DropAt::Dir(d)) => (Some(d), false),
+            Some(DropAt::Dir(d) | DropAt::Link(d, _)) => (Some(d), false),
             Some(DropAt::Favorites | DropAt::Pins) => (None, true),
             _ => (None, false),
         };
@@ -152,6 +155,8 @@ impl DropTarget {
         st.own = handle_ourselves(&st.files, keys);
         st.favorites = favorites;
         st.pins = pins;
+        let moved = dir != st.dir || link != st.link;
+        st.link = link;
         unsafe {
             if st.own {
                 if let Some(t) = st.target.take() {
@@ -168,12 +173,14 @@ impl DropTarget {
                 };
                 return;
             }
-            if dir != st.dir || st.target.is_none() {
+            if moved || st.target.is_none() {
                 if let Some(t) = st.target.take() {
                     let _ = t.DragLeave();
                 }
                 st.dir = dir.clone();
-                if let (Some(d), Some(data)) = (dir, st.data.clone()) {
+                if let (Some(d), Some(data)) = (dir, st.data.clone())
+                    && link.is_none_or(|id| crate::app::drop_ready(&d, id))
+                {
                     match shell::folder_drop_target(self.hwnd, &d) {
                         Ok(t) => {
                             let r = t.DragEnter(&data, keys, *pt, effect);
@@ -202,6 +209,7 @@ impl DropTarget {
             st.data = None;
             st.files = None;
             st.dir = None;
+            st.link = None;
             st.favorites = false;
             st.pins = false;
             st.target = None;
@@ -265,9 +273,9 @@ impl IDropTarget_Impl for DropTarget_Impl {
     /// 놓을 때는 버튼이 이미 떼어져 키 상태로 방식을 다시 정할 수 없으므로 마지막 DragOver의 결정을 따른다
     fn Drop(&self, pdataobj: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         let data = pdataobj.ok()?.clone();
-        let (own, target, helper, dir, files, favorites, pins, from_shared) = {
+        let (own, target, helper, dir, link, files, favorites, pins, from_shared) = {
             let mut st = self.state.borrow_mut();
-            (st.own, st.target.take(), st.helper.clone(), st.dir.clone(), st.files.take(), st.favorites, st.pins, st.from_shared)
+            (st.own, st.target.take(), st.helper.clone(), st.dir.clone(), st.link, st.files.take(), st.favorites, st.pins, st.from_shared)
         };
         unsafe {
             if own {
@@ -284,15 +292,24 @@ impl IDropTarget_Impl for DropTarget_Impl {
                 (true, Some(dest), Some(paths), _) => {
                     let e = *effect;
                     crate::diag::log(|| format!("drop: own {} {} item(s) -> {dest}", if e == DROPEFFECT_MOVE { "move" } else { "copy" }, paths.len()));
-                    if e == DROPEFFECT_COPY {
-                        shell::spawn_file_op(self.hwnd, FileOp::Copy { paths, dest: dest.clone() });
-                    } else if e == DROPEFFECT_MOVE {
-                        shell::spawn_file_op(self.hwnd, FileOp::Move { paths, dest: dest.clone() });
-                        // 이미 옮겼으므로 끌어온 쪽이 원본을 지우지 않도록 NONE으로 알린다 (최적화된 이동)
+                    let op = match e {
+                        DROPEFFECT_COPY => Some(FileOp::Copy { paths, dest: dest.clone() }),
+                        DROPEFFECT_MOVE => Some(FileOp::Move { paths, dest: dest.clone() }),
+                        _ => None,
+                    };
+                    if e == DROPEFFECT_MOVE {
+                        // 앱이 옮기므로 끌어온 쪽이 원본을 지우지 않도록 NONE으로 알린다 (최적화된 이동)
                         *effect = DROPEFFECT_NONE;
                     }
-                    if e == DROPEFFECT_COPY || e == DROPEFFECT_MOVE {
-                        with_app(|app| app.note_shared_drop(&dest));
+                    match (op, link) {
+                        (Some(op), Some(id)) => {
+                            with_app(|app| app.drop_on_link(op, dest, id));
+                        }
+                        (Some(op), None) => {
+                            shell::spawn_file_op(self.hwnd, op);
+                            with_app(|app| app.note_shared_drop(&dest));
+                        }
+                        (None, _) => {}
                     }
                 }
                 // 즐겨찾기에 넣거나 이 작업 공간에 고정하기만 하고 파일은 건드리지 않는다

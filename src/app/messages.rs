@@ -303,6 +303,7 @@ impl App {
                 crate::WM_APP_FOLDER_MADE => self.on_folder_made(*Box::from_raw(lp.0 as *mut file_ops::FolderMade)),
                 crate::WM_APP_OPENED => self.on_opened(*Box::from_raw(lp.0 as *mut modal::Opened)),
                 crate::WM_APP_SCOPE => self.on_scope_ready(*Box::from_raw(lp.0 as *mut scopes::ScopeReady)),
+                crate::WM_APP_LINK_DROP => self.on_link_drop(*Box::from_raw(lp.0 as *mut link_side::LinkDrop)),
                 crate::WM_APP_UPDATE => self.on_update(*Box::from_raw(lp.0 as *mut update_ui::UpdateMsg)),
                 crate::WM_APP_CLIPPED => self.on_clipped(*Box::from_raw(lp.0 as *mut modal::Clipped)),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + shell::WATCH_SLOTS as u32).contains(&m) => {

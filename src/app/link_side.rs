@@ -3,6 +3,7 @@
 
 use super::sidebar::Side;
 use super::*;
+use crate::space_probe::{Probe, probe};
 
 /// 세션의 접어 둔 구역 이름 (fold=)
 pub(super) const FOLD_KEY: &str = "links";
@@ -59,7 +60,33 @@ pub(super) fn show_menu(hwnd: HWND, side: Side, pt: POINT) {
     }
 }
 
+/// 사이드바의 Link 줄에 놓은 파일과, 그 Link 폴더를 확인한 결과 (뒤 스레드 → 창)
+pub struct LinkDrop {
+    op: shell::FileOp,
+    folder: String,
+    ready: bool,
+}
+
+/// 그 자리의 폴더가 적어 둔 Link 폴더 그대로인지. 연결(정션)이나 다른 폴더로 바뀌었으면 놓은 파일이 엉뚱한 곳(다른 서버 포함)으로 간다
+pub(crate) fn drop_ready(folder: &str, id: sakadu::spaces::FolderId) -> bool {
+    matches!(probe(folder, id), Probe::Ready(_))
+}
+
 impl App {
+    /// 사이드바의 Link 줄에 놓았다. Link 폴더가 그대로인지는 뒤 스레드가 본다: 꺼진 NAS에 있으면 그것만으로 한참 멈출 수 있다
+    pub fn drop_on_link(&mut self, op: shell::FileOp, folder: String, id: sakadu::spaces::FolderId) {
+        shell::spawn_post(self.hwnd, crate::WM_APP_LINK_DROP, false, move || Some(LinkDrop { ready: drop_ready(&folder, id), op, folder }));
+    }
+
+    /// 확인이 끝났다: 그대로면 넣고, 아니면 알린다 (파일은 제자리에 있다)
+    pub(super) fn on_link_drop(&mut self, d: LinkDrop) {
+        if !d.ready {
+            return self.flash(self.active, "Link 폴더를 찾을 수 없어 넣지 않았어요 · 설정 → Link에서 확인해 주세요");
+        }
+        shell::spawn_file_op(self.hwnd, d.op);
+        self.note_shared_drop(&d.folder);
+    }
+
     /// 사이드바의 Link 줄들
     pub(super) fn link_rows(&self) -> Vec<Side> {
         rows(self.spaces.list().len(), self.links_folded)
@@ -94,6 +121,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 그 자리에 다른 폴더가 생겼으면 놓지 않는다
+    #[test]
+    fn a_drop_waits_for_the_recorded_folder() {
+        let d = crate::testutil::fresh_dir("link-drop");
+        let link = d.join("Link - 봄");
+        std::fs::create_dir(&link).unwrap();
+        let at = link.to_string_lossy().into_owned();
+        let id = match probe(&at, None) {
+            Probe::Ready(id) => id,
+            other => panic!("{other:?}"),
+        };
+        assert!(drop_ready(&at, id));
+        std::fs::rename(&link, d.join("옮긴 곳")).unwrap();
+        assert!(!drop_ready(&at, id), "gone");
+        std::fs::create_dir(&link).unwrap();
+        assert!(!drop_ready(&at, id), "another folder at the same path");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// Link가 없으면 구역도 없고, 접으면 머리글만 남는다
     #[test]

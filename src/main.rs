@@ -78,6 +78,8 @@ pub const WM_APP_CLIPPED: u32 = WM_APP + 0x23;
 pub const WM_APP_UPDATE: u32 = WM_APP + 0x24;
 /// 파일을 옮겨 넣을 범위 폴더가 준비됐다 (#168, scopes)
 pub const WM_APP_SCOPE: u32 = WM_APP + 0x25;
+/// 사이드바의 Link 줄에 놓은 파일: Link 폴더를 확인했다 (LPARAM: Box<LinkDrop>)
+pub const WM_APP_LINK_DROP: u32 = WM_APP + 0x26;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };

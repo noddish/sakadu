@@ -33,7 +33,7 @@ impl App {
             }
             return match side {
                 Some(Side::FavEmpty) => DropAt::Favorites,
-                Some(Side::Link(i)) => self.spaces.get(i).map_or(DropAt::None, |s| DropAt::Dir(s.folder.clone())),
+                Some(Side::Link(i)) => self.spaces.get(i).map_or(DropAt::None, |s| DropAt::Link(s.folder.clone(), s.folder_id)),
                 Some(_) => DropAt::Pins,
                 None => DropAt::None,
             };

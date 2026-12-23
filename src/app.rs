@@ -77,6 +77,7 @@ use preview::{Preview, TIMER_PREVIEW, thumb_key};
 pub use palette::SearchDone;
 pub use preview::{PreviewMsg, unload_handler};
 pub use modal::{edit_ctl_color, execute};
+pub(crate) use link_side::drop_ready;
 use modal::*;
 
 
@@ -452,6 +453,8 @@ pub enum Deferred {
 pub enum DropAt {
     None,
     Dir(String),
+    /// 사이드바의 Link 줄 (#168): Link 폴더와 적어 둔 폴더 번호. 그 폴더가 그대로인지 확인한 뒤에 넣는다
+    Link(String, sakadu::spaces::FolderId),
     /// 사이드바의 '모든 공간': 놓으면 즐겨찾기에 넣는다
     Favorites,
     /// 사이드바의 고정 목록이나 레일의 지금 공간 아이콘: 놓으면 이 작업 공간에 고정한다
