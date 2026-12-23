@@ -123,6 +123,35 @@ nonisolated final class Listing: @unchecked Sendable {
         return .success(Listing(raw: raw, path: path, archive: Archive.of(path)))
     }
 
+    /// Link의 파일을 묶인 폴더 member에서 본 목록 (#168): 그 폴더가 함께 보는 좁힌 파일을 섞는다 (이름표는 tag). 뒷줄에서 부른다
+    static func loadLink(_ link: FolderLink, member: String, showHidden: Bool, sort: SortOrder) -> Result<Listing, CoreError> {
+        fromLink(path: link.path) { sakadu_link_listing(link.id, member, showHidden, sort.code, sort.desc, &$0) }
+    }
+
+    /// Link에 묶인 폴더 member의 목록 (Link 폴더를 열었을 때 그 아래에 보인다). 심볼릭 링크로 바뀐 폴더는 읽지 않는다. 뒷줄에서 부른다
+    static func loadMember(_ member: String, of link: FolderLink, showHidden: Bool, sort: SortOrder) -> Result<Listing, CoreError> {
+        fromLink(path: member) { sakadu_link_member_listing(link.id, member, showHidden, sort.code, sort.desc, &$0) }
+    }
+
+    private static func fromLink(path: String, _ read: (inout UnsafeMutablePointer<CChar>?) -> OpaquePointer?) -> Result<Listing, CoreError> {
+        var err: UnsafeMutablePointer<CChar>?
+        defer { sakadu_string_free(err) }
+        guard let raw = read(&err) else {
+            return .failure(CoreError(message: err.map { String(cString: $0) } ?? "폴더를 읽지 못했어요"))
+        }
+        return .success(Listing(raw: raw, path: path, archive: nil))
+    }
+
+    /// i번째 줄의 이름표: 몇 폴더에서만 보이는 Link 파일이면 누구와 함께 보는지 ("봄과")
+    func tag(at i: Int) -> String? { sakadu_listing_tag(raw, i).map { String(cString: $0) } }
+
+    /// 섞은 범위 폴더들 (폴더 감시에 넣는다)
+    var parts: [String] {
+        var out: [String] = []
+        while let p = sakadu_listing_part(raw, out.count) { out.append(String(cString: p)) }
+        return out
+    }
+
     /// 펼친 곳만 부모부터 읽는다. 새 목록에서 사라졌거나 패키지가 된 폴더는 따라가지 않는다.
     /// 읽는 줄에서만 실행하고, 끝난 묶음 하나를 화면에 넘긴다.
     private(set) var opened: Set<String> = []
@@ -562,6 +591,8 @@ final class WorkspaceStore {
         case linkZones = 6
         /// 자세히(목록) 보기에서 칸이 좁으면 열을 숨기지 않고 옆으로 밀어 본다 (세션의 widecols. Windows 설정 › 화면 › 좁은 칸)
         case wideCols = 7
+        /// 사이드바의 Link 구역을 접었다 (세션의 fold=links. Windows #168)
+        case linksFolded = 8
     }
     /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
     enum Look: UInt32 {
@@ -1387,22 +1418,65 @@ nonisolated final class FolderWatch: @unchecked Sendable {
 }
 
 /// Link 목록은 Rust의 문자열을 복사해 둔다. 디스크 확인과 설정 파일 읽기는 모두 뒷줄에서 한다.
-nonisolated struct FolderLink: Sendable {
+nonisolated struct FolderLink: Equatable, Sendable {
     let name: String
     let path: String
     let id: String
     let members: [String]
     let available: Bool
+    /// 물어본 폴더 (members의 것 그대로). 모두를 물었거나 Link 폴더를 물었으면 nil
+    let here: String?
+    /// 어느 폴더에도 보이지 않는 항목 수 (함께 볼 폴더가 모두 빠졌다). 모두를 물었을 때만 센다
+    let unseen: Int
 
-    static func list(member: String?) -> [FolderLink] {
-        let links = sakadu_links(member)
+    /// 새 Link 만들기 판의 이름 칸에 처음 들어 있는 이름 (공용 spaces::NEW_NAME). 그대로 두고 만들면 같은 이름의 폴더가 있을 때 뒤에 번호가 붙는다
+    static let newName = "새 Link"
+
+    /// member가 묶인 Link들. nil이면 모두
+    static func list(member: String?) -> [FolderLink] { take(sakadu_links(member)) }
+
+    /// folder가 Link 폴더인 Link
+    static func of(folder: String) -> FolderLink? { take(sakadu_links_of_folder(folder)).first }
+
+    private static func take(_ links: OpaquePointer?) -> [FolderLink] {
         defer { sakadu_links_free(links) }
         return (0..<sakadu_links_count(links)).compactMap { i in
             guard let row = sakadu_link_at(links, i)?.pointee else { return nil }
             let dirs = (0..<row.count).map { String(cString: row.members[$0]!) }
             return FolderLink(name: String(cString: row.name), path: String(cString: row.path), id: String(cString: row.id),
-                              members: dirs, available: row.available)
+                              members: dirs, available: row.available, here: dirs.indices.contains(row.here) ? dirs[row.here] : nil, unseen: row.unseen)
         }
+    }
+
+    /// 어디에도 안 보이는 항목이 있는 폴더 (하나면 그 범위 폴더, 여럿이면 Link 폴더)
+    func unseenFolder() -> String? {
+        guard let text = sakadu_link_unseen_folder(id) else { return nil }
+        defer { sakadu_string_free(text) }
+        return String(cString: text)
+    }
+
+    /// 고른 Link 파일들의 '함께 볼 폴더' 메뉴 (#168). 고를 것이 없으면 nil: 한 Link의 파일이 아니거나 묶인 폴더가 둘.
+    /// here는 지금 보는 묶인 폴더 (Link 폴더를 직접 열었으면 nil). 폴더에는 묻지 않는다 (Link 기록 파일만 읽는다)
+    static func scopeMenu(paths: [String], here: String?) -> ScopeMenu? {
+        withPaths(paths) { ptrs, n in
+            guard let menu = sakadu_link_scope_menu(ptrs, n, here) else { return nil }
+            defer { sakadu_scope_menu_free(menu) }
+            func texts(_ p: UnsafePointer<CChar>?) -> [String] { p.map { String(cString: $0).split(separator: "\n").map(String.init) } ?? [] }
+            var lines: [ScopeMenu.Line] = []
+            while let row = sakadu_scope_menu_line(menu, lines.count)?.pointee {
+                lines.append(.init(label: String(cString: row.label), dirs: texts(row.dirs), checked: row.checked, picks: row.kind == 2))
+            }
+            let at = sakadu_scope_menu_here(menu)
+            return ScopeMenu(id: sakadu_scope_menu_text(menu, 0).map { String(cString: $0) } ?? "", members: texts(sakadu_scope_menu_text(menu, 1)),
+                             names: texts(sakadu_scope_menu_text(menu, 2)), here: at < 0 ? nil : at, lines: lines)
+        }
+    }
+
+    /// 끌고 있는 파일을 묶인 폴더 here의 이 Link 구역에 놓으면 할 일
+    enum DropWithin: UInt8 { case copy = 0, nothing, widen }
+
+    func dropWithin(paths: [String], here: String) -> DropWithin {
+        Self.withPaths(paths) { ptrs, n in DropWithin(rawValue: sakadu_link_drop_within(id, ptrs, n, here)) ?? .copy }
     }
 
     /// marked면 연결할 폴더로 표시한 폴더와 이어 만든다. 만들면 구성 폴더의 표시가 풀린다
@@ -1500,6 +1574,23 @@ nonisolated struct FolderLink: Sendable {
         }
         return .success(())
     }
+}
+
+/// '함께 볼 폴더' 하위 메뉴 (sakadu_link_scope_menu): Link와 묶인 폴더들, 그 폴더를 짧게 부르는 이름, 지금 보는 폴더의 번호, 줄들
+nonisolated struct ScopeMenu: Sendable, Equatable {
+    struct Line: Sendable, Equatable {
+        let label: String
+        /// 이 줄을 고르면 함께 볼 묶인 폴더들
+        let dirs: [String]
+        let checked: Bool
+        /// '여럿 고르기…'
+        let picks: Bool
+    }
+    let id: String
+    let members: [String]
+    let names: [String]
+    let here: Int?
+    let lines: [Line]
 }
 
 /// 'Link' 하위 메뉴의 줄 하나 (sakadu_link_lines). count는 만들기 줄의 구성 폴더 수, id는 더하기 줄의 Link

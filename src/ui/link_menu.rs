@@ -2,6 +2,7 @@
 //! 메뉴 번호, 밑줄 글자(Windows의 &), 실제 메뉴 만들기는 앱마다 한다
 
 use crate::spaces::{Marks, Problem, Space, Spaces, same_dir};
+use crate::util;
 
 /// 'Link' 하위 메뉴의 줄 하나
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +169,28 @@ pub fn scope_lines(space: &Space, here: Option<usize>, now: &[Option<usize>]) ->
     out
 }
 
+/// 고른 것이 모두 한 Link의 파일이면 (Link 번호, 파일마다의 자리: None = 모두, Some = 범위 번호).
+/// 범위 폴더 자체가 섞였으면 None (범위 폴더를 다른 범위 안으로 옮기지 않는다)
+pub fn scope_places(spaces: &Spaces, paths: &[String]) -> Option<(usize, Vec<Option<usize>>)> {
+    let mut link = None;
+    let mut places = Vec::with_capacity(paths.len());
+    // 고른 것은 보통 한두 폴더에 있다: 앞의 것과 같은 폴더면 다시 찾지 않는다
+    let mut last: Option<(String, (usize, Option<usize>))> = None;
+    for p in paths {
+        let dir = util::parent(p)?;
+        let at = match &last {
+            Some((d, at)) if *d == dir => *at,
+            _ => spaces.part_at(&dir)?,
+        };
+        if *link.get_or_insert(at.0) != at.0 || (at.1.is_none() && spaces.get(at.0)?.scope_at(p).is_some()) {
+            return None;
+        }
+        places.push(at.1);
+        last = Some((dir, at));
+    }
+    link.map(|i| (i, places))
+}
+
 /// 함께 볼 폴더를 바꾼 뒤의 알림. n은 옮긴 항목 수
 pub fn scoped_note(space: &Space, seen: &[usize], here: Option<usize>, n: usize) -> String {
     match space.tag(seen, here) {
@@ -226,6 +249,22 @@ mod tests {
         let before = spaces.clone();
         assert!(add_all(&mut spaces, 0, &[p("y"), p("업무/Link - 봄")]).is_err());
         assert_eq!(spaces, before, "하나라도 안 되면 그대로");
+    }
+
+    /// 고른 것이 모두 한 Link의 파일일 때만 자리를 안다. 범위 폴더 자체, 다른 폴더의 파일, 더 깊은 파일이 섞이면 메뉴가 없다
+    #[test]
+    fn places_are_known_only_for_files_of_one_link() {
+        let root = if cfg!(windows) { "D:\\" } else { "/d/" };
+        let p = |s: &str| format!("{root}{}", s.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let at = |names: &[&str]| -> Vec<String> { names.iter().map(|n| p(&format!("업무/Link - 봄/{n}"))).collect() };
+        let mut s = Spaces::default();
+        let plan = s.plan_new(&["가나", "봄", "여름"].map(|m| p(&format!("업무/{m}"))), "봄", None, &[], |_| false).unwrap();
+        s.add(plan, None);
+        s.edit(0, |s| s.add_scope("가나·봄", None, &[0, 1])).unwrap();
+        assert_eq!(scope_places(&s, &at(&["a.txt", "가나·봄/b.txt", "보통 폴더"])), Some((0, vec![None, Some(0), None])));
+        for bad in [at(&["가나·봄"]), at(&["a.txt", "보통 폴더/c.txt"]), vec![p("업무/가나/x.txt")], Vec::new()] {
+            assert_eq!(scope_places(&s, &bad), None, "{bad:?}");
+        }
     }
 
     fn scope_labels(lines: &[ScopeLine]) -> Vec<String> {

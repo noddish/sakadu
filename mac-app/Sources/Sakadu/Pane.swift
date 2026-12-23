@@ -134,6 +134,8 @@ final class PaneTab {
     func paneSlot(_ pane: PaneViewController) -> (index: Int, count: Int)?
     /// 이 칸의 탭들(번호, 작은 것부터)을 q번 칸의 맨 뒤로 옮긴다 (#159)
     func paneMoveTabs(_ pane: PaneViewController, _ group: [Int], toPane q: Int)
+    /// 우클릭 'Link'의 새 Link 만들기…: 설정 › Link의 만들기 판을 연다 (note: 판에 보일 말, #168)
+    func paneNewLink(_ pane: PaneViewController, note: String?)
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
@@ -394,6 +396,7 @@ final class PaneViewController: NSViewController {
                 s.bottomAnchor.constraint(equalTo: linkShelf.topAnchor, constant: -Tok.spS),
             ])
         }
+        linkShelf.cap = linkShelf.heightAnchor.constraint(lessThanOrEqualTo: root.heightAnchor, multiplier: LinkShelf.maxShare)
         showActive()
         refreshChrome()
         loadCurrent()
@@ -1153,7 +1156,7 @@ final class PaneViewController: NSViewController {
 
     /// 폴더 dir이 바뀌었다 (폴더 감시): 그 폴더를 연 지금 탭은 다시 읽고, 숨은 탭은 고를 때 다시 읽는다
     func folderChanged(_ dir: String) {
-        if linkShelf.current?.path == dir { refreshLinks(force: true) }
+        linkShelf.folderChanged(dir)
         for (i, t) in tabs.enumerated() where t.path == dir || (t.treeActive && t.expanded.contains(dir)) {
             if i == current && renaming != nil {
                 reloadAfterRename = true  // 고치는 칸이 흔들리지 않게 끝난 뒤에 읽는다
@@ -1213,7 +1216,7 @@ final class PaneViewController: NSViewController {
         let gen = t.gen
         t.loading = true
         let path = t.path, hidden = showHidden, sort = t.sort
-        if t.listing?.path != path { linkShelf.load(member: nil, showHidden: hidden, order: sort) }
+        if t.listing?.path != path { linkShelf.load(place: nil, showHidden: hidden, order: sort) }
         let branches: Set<String> = t.treeActive ? t.expanded : []
         refreshChrome()
         delegate?.paneWillLoad(self)
@@ -1263,7 +1266,7 @@ final class PaneViewController: NSViewController {
     func syncLinkWatch() { delegate?.paneWillLoad(self) }
 
     func refreshLinks(force: Bool = false) {
-        linkShelf.load(member: linkZones && canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
+        linkShelf.load(place: linkZones && canChangeFiles && !tab.isStart ? tab.path : nil, showHidden: showHidden, order: tab.sort, force: force)
     }
 
     /// Link 함께 보기를 켜거나 끈다 (#168): 지금 탭은 바로 맞추고, 숨은 탭은 고를 때 맞춘다 (showBody가 refreshLinks를 부른다)

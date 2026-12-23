@@ -160,6 +160,12 @@ struct WorkspaceDesk {
     @Published var linkNote: (text: String, failed: Bool)?
     /// 다시 읽기 차례 (늦게 끝난 옛 읽기가 새 결과를 덮지 않게)
     var linkRefresh = 0
+    /// 새 Link 만들기 판의 이름 칸
+    @Published var linkName = FolderLink.newName
+    /// 만들기 판의 이름 칸에 커서를 둘 차례인가 (판이 커서를 두고 끈다)
+    @Published var namingLink = false
+    /// 보고 있는 구역
+    @Published var page = SettingsPage.general
     @Published var treeFollow = true { didSet { if !refreshingSide && treeFollow != oldValue { side?.set(.treeFollow, treeFollow) } } }
     @Published var newTabPlace = PaneTab.startPath { didSet { if !refreshingSide && newTabPlace != oldValue { side?.setNewTabPlace(newTabPlace) } } }
     @Published private(set) var placeKeys: [String] = []
@@ -377,23 +383,24 @@ private struct SettingsHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+/// 설정 창의 구역
+enum SettingsPage: String {
+    case general = "일반", sidebar = "사이드바", workspace = "Workspace", links = "Link", search = "찾기"
+}
+
 /// 설정 화면 (SwiftUI: 단순한 화면이라 맥의 설정 꼴을 그대로 쓴다)
 struct SettingsView: View {
     @ObservedObject var model: SettingsModel
-    private enum Page: String {
-        case general = "일반", sidebar = "사이드바", workspace = "Workspace", links = "Link", search = "찾기"
-    }
-    @State private var selected: Page = .general
     @State private var disks: [String] = []
 
-    private var pages: [Page] {
-        var result: [Page] = model.side == nil ? [] : [.general, .sidebar]
+    private var pages: [SettingsPage] {
+        var result: [SettingsPage] = model.side == nil ? [] : [.general, .sidebar]
         if model.side != nil || !model.spaces.isEmpty { result.append(.workspace) }
         if model.side != nil { result.append(.links) }
         return result + [.search]
     }
 
-    private var page: Page { pages.contains(selected) ? selected : (pages.first ?? .search) }
+    private var page: SettingsPage { pages.contains(model.page) ? model.page : (pages.first ?? .search) }
 
     /// 창이 쓸 수 있는 가장 큰 높이: 화면의 쓸 수 있는 높이에서 제목 줄과 여백을 뺀다 (작은 화면에서 아래쪽이 화면 밖으로 나가지 않게)
     static var heightCap: CGFloat { max(320, (NSScreen.main?.visibleFrame.height ?? 800) - 60) }
@@ -402,7 +409,7 @@ struct SettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             if pages.count > 1 {
-                Picker("설정 구역", selection: Binding(get: { page }, set: { selected = $0 })) {
+                Picker("설정 구역", selection: Binding(get: { page }, set: { model.page = $0 })) {
                     ForEach(pages, id: \.self) { p in Text(p.rawValue).tag(p) }
                 }
                 .pickerStyle(.segmented)

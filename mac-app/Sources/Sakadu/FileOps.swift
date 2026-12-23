@@ -142,6 +142,14 @@ nonisolated final class FileDesk: @unchecked Sendable {
         return run(offersUndo: true, { d in Self.withCStrings(paths) { sakadu_desk_drop(d, dir, $0, ids, paths.count) } }, done: done)
     }
 
+    /// Link 파일 paths를 묶인 폴더 dirs에서만 보이게 옮긴다 (#168. 모두면 Link 폴더 바로 아래로). here는 지금 보는 묶인 폴더
+    @MainActor @discardableResult
+    func linkScope(id: String, paths: [String], dirs: [String], here: String?, done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
+        run(offersUndo: true, { d in
+            Self.withCStrings(paths) { p in Self.withCStrings(dirs) { sakadu_desk_link_scope(d, id, p, paths.count, $0, dirs.count, here) } }
+        }, done: done)
+    }
+
     /// dir 안의 항목들을 그 폴더에 복제한다 (번호를 붙인 이름으로)
     @MainActor @discardableResult
     func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
@@ -204,7 +212,15 @@ final class ToastView: NSView {
     private let label = NSTextField(labelWithString: "")
     private let closeMark = NSImageView()
     /// 되돌리기 단추: 되돌릴 수 있는 일을 알릴 때만 (Windows와 같다)
-    let undoButton = ToastUndoButton()
+    let undoButton = ToastButton("되돌리기")
+    /// 알린 것을 이어서 고치는 단추 (Link에 넣은 뒤의 '범위 바꾸기'). 되돌리기 앞에 놓인다
+    struct Action {
+        let title: String
+        /// 누른 단추를 받는다 (메뉴를 띄울 자리)
+        let run: (NSView) -> Void
+    }
+    let actionButton = ToastButton("")
+    private var action: Action?
     /// 글자·단추·× 자리 (알림마다 있는 것에 맞춰 바꾼다)
     private var trailing: [NSLayoutConstraint] = []
     private var timer: Timer?
@@ -227,15 +243,18 @@ final class ToastView: NSView {
         closeMark.contentTintColor = NSColor.white.withAlphaComponent(0.7)
         closeMark.isHidden = true
         addSubview(closeMark)
-        undoButton.translatesAutoresizingMaskIntoConstraints = false
-        undoButton.isHidden = true
+        for b in [actionButton, undoButton] {
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.isHidden = true
+            addSubview(b)
+            NSLayoutConstraint.activate([
+                b.centerYAnchor.constraint(equalTo: centerYAnchor),
+                b.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+            ])
+        }
         undoButton.onPress = { [weak self] in self?.pressUndo() }
-        addSubview(undoButton)
-        NSLayoutConstraint.activate([
-            undoButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            undoButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
-        ])
-        placeTrailing(undo: false, sticky: false)
+        actionButton.onPress = { [weak self] in self?.pressAction() }
+        placeTrailing(sticky: false)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spM),
             label.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS + 2),
@@ -251,19 +270,33 @@ final class ToastView: NSView {
     private(set) var isProgress = false
     private var onStop: (() -> Void)?
 
-    /// 글자 뒤에 되돌리기 단추, 그 뒤에 × (있는 것만)
-    private func placeTrailing(undo: Bool, sticky: Bool) {
+    /// 글자 뒤에 고치기 단추, 되돌리기 단추, 그 뒤에 × (있는 것만). 오른쪽 끝에서부터 놓는다
+    private func placeTrailing(sticky: Bool) {
         NSLayoutConstraint.deactivate(trailing)
-        let end = sticky ? closeMark.leadingAnchor : trailingAnchor
-        let gap = sticky ? -Tok.spS : -Tok.spM
-        if undo {
-            trailing = [undoButton.trailingAnchor.constraint(equalTo: end, constant: sticky ? -Tok.spS : -6),
-                        label.trailingAnchor.constraint(equalTo: undoButton.leadingAnchor, constant: -Tok.spS)]
-        } else {
-            trailing = [label.trailingAnchor.constraint(equalTo: end, constant: gap)]
+        trailing = []
+        let buttons = [undoButton, actionButton].filter { !$0.isHidden }
+        var end = sticky ? closeMark.leadingAnchor : trailingAnchor
+        var gap: CGFloat = sticky ? -Tok.spS : buttons.isEmpty ? -Tok.spM : -6
+        for b in buttons {
+            trailing.append(b.trailingAnchor.constraint(equalTo: end, constant: gap))
+            end = b.leadingAnchor
+            gap = -Tok.spS
         }
+        trailing.append(label.trailingAnchor.constraint(equalTo: end, constant: gap))
         NSLayoutConstraint.activate(trailing)
     }
+
+    /// 메뉴는 단추 자리에 뜬다: 고르거나 닫은 뒤에 알림을 내린다 (그 사이 새 알림이 떴으면 그것은 둔다)
+    private func pressAction() {
+        guard let action else { return }
+        let was = text
+        timer?.invalidate()
+        action.run(actionButton)
+        if text == was { hide() }
+    }
+
+    /// 확인용: 고치기 단추의 글 (보일 때만)
+    var debugAction: String? { isHidden || actionButton.isHidden ? nil : actionButton.title }
 
     private var onUndo: (() -> Void)?
 
@@ -318,8 +351,8 @@ final class ToastView: NSView {
         layer?.backgroundColor = Pal.tip.resolved(in: effectiveAppearance).cgColor
     }
 
-    /// undo가 있으면 되돌리기 단추를 붙이고 조금 더 오래 둔다 (Windows와 같다: 7초)
-    func show(_ note: String, sticky: Bool = false, undo: (() -> Void)? = nil) {
+    /// undo가 있으면 되돌리기 단추를, action이 있으면 그 단추를 붙이고 조금 더 오래 둔다 (Windows와 같다: 7초)
+    func show(_ note: String, sticky: Bool = false, undo: (() -> Void)? = nil, action: Action? = nil) {
         if isProgress {
             isProgress = false
             onStop = nil
@@ -331,7 +364,10 @@ final class ToastView: NSView {
         closeMark.isHidden = !sticky
         onUndo = undo
         undoButton.isHidden = undo == nil
-        placeTrailing(undo: undo != nil, sticky: sticky)
+        self.action = action
+        actionButton.isHidden = action == nil
+        actionButton.title = action?.title ?? ""
+        placeTrailing(sticky: sticky)
         label.attributedStringValue = NSAttributedString(string: note, attributes: TypeStyle.small.attrs(.white, align: .center, truncate: .byTruncatingMiddle))
         setAccessibilityLabel(note)
         isHidden = false
@@ -342,7 +378,7 @@ final class ToastView: NSView {
         // 하지 못했다는 알림은 읽기 전에 사라지지 않게 남긴다
         if sticky { return }
         // 긴 말과 되돌리기 단추가 있는 알림은 조금 더 오래 둔다
-        let time: TimeInterval = undo != nil ? 7 : note.count > 40 ? 6 : 4
+        let time: TimeInterval = undo != nil || action != nil ? 7 : note.count > 40 ? 6 : 4
         timer = Timer.scheduledTimer(withTimeInterval: time, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.hide() }
         }
@@ -354,6 +390,7 @@ final class ToastView: NSView {
         isProgress = false
         onStop = nil
         onUndo = nil
+        action = nil
         NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; animator().alphaValue = 0 }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.alphaValue == 0 else { return }
@@ -364,14 +401,21 @@ final class ToastView: NSView {
     }
 }
 
-/// 알림 안의 되돌리기 단추: 알림 바탕 위의 옅은 알약 (마우스를 올리면 조금 진하게. Windows와 같은 모양)
-final class ToastUndoButton: NSView {
+/// 알림 안의 단추 (되돌리기, 범위 바꾸기): 알림 바탕 위의 옅은 알약 (마우스를 올리면 조금 진하게. Windows와 같은 모양)
+final class ToastButton: NSView {
     var onPress: (() -> Void)?
     private var hot = false { didSet { needsDisplay = true } }
-    private let title = "되돌리기"
+    var title: String {
+        didSet {
+            setAccessibilityLabel(title)
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    init(_ title: String) {
+        self.title = title
+        super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
@@ -777,7 +821,7 @@ extension PaneViewController {
         endRename()
         let dir = tab.path
         let paths = FileClipboard.read()
-        watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dir, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in self?.apply(o, in: dir) }
+        watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dir, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in self?.apply(o, in: dir, into: dir) }
     }
 
     func undoFileOp() {
@@ -786,10 +830,12 @@ extension PaneViewController {
         FileDesk.shared.undo { [weak self] o in self?.applyHistory(o, in: dir) }
     }
 
-    /// 작업 결과 알림: 되돌릴 수 있는 일이면 되돌리기 단추를 붙인다 (Windows와 같다)
-    func notify(_ o: JobOutcome) {
+    /// 작업 결과 알림: 되돌릴 수 있는 일이면 되돌리기 단추를 붙인다 (Windows와 같다).
+    /// into: 파일을 넣은 폴더. Link 폴더면 묶인 폴더 모두에서 보인다고 알리고 '범위 바꾸기' 단추를 붙인다 (#168)
+    func notify(_ o: JobOutcome, into dest: String? = nil) {
         guard let note = o.note else { return }
-        toast.show(note, sticky: o.failed, undo: o.undoRev.map { rev in { [weak self] in self?.undoFromToast(rev) } })
+        let offer = dest.flatMap { scopeOffer(o, into: $0) }
+        toast.show(offer?.note ?? note, sticky: o.failed, undo: o.undoRev.map { rev in { [weak self] in self?.undoFromToast(rev) } }, action: offer?.action)
     }
 
     /// 알림의 되돌리기: 알린 뒤로 다른 일·되돌리기가 없었을 때만 되돌린다 (그 일이 기록 맨 위에 있다. Windows와 같다).
@@ -815,8 +861,8 @@ extension PaneViewController {
     }
 
     /// 작업 결과대로 알리고, 그 폴더를 아직 보고 있으면 다시 읽어 고른다
-    func apply(_ o: JobOutcome, in dir: String, parent: String? = nil) {
-        notify(o)
+    func apply(_ o: JobOutcome, in dir: String, parent: String? = nil, into: String? = nil) {
+        notify(o, into: into)
         guard tab.path == dir else { return }
         if !o.select.isEmpty {
             if let parent, parent != dir {
@@ -998,9 +1044,10 @@ extension PaneViewController {
         performDrop(paths: FileDrag.paths(info), copyOnly: FileDrag.copyOnly(info), to: dest)
     }
 
-    func performDrop(paths: [String], copyOnly: Bool, to dest: String) -> Bool {
+    /// note: 다 넣었으면 대신 알릴 말 (Link 폴더에서 연결된 폴더 하나에 놓았을 때: 어디에 들어갔는지)
+    func performDrop(paths: [String], copyOnly: Bool, to dest: String, note: String? = nil) -> Bool {
         guard let plan = Self.dropPlan(paths: paths, to: dest, copyOnly: copyOnly) else { return false }
-        drop(paths: plan.paths, to: dest, move: plan.move)
+        drop(paths: plan.paths, to: dest, move: plan.move, note: note)
         return true
     }
 
@@ -1017,18 +1064,20 @@ extension PaneViewController {
         }
     }
 
-    func drop(paths: [String], to dest: String, move: Bool) {
+    func drop(paths: [String], to dest: String, move: Bool, note: String? = nil) {
         endRename()
         // 옮기기는 끌어다 놓기의 길로: 여러 디스크의 것을 함께 끌어 왔으면 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다)
         watch(move ? "옮기는 중" : "복사하는 중") {
             move ? FileDesk.shared.drop(into: dest, paths: paths, done: $0) : FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: false, done: $0)
         } then: { [weak self] o in
             guard let self else { return }
+            var o = o
+            if let note, !o.failed, o.undoRev != nil { o.note = note }
             // 폴더 줄 위에 놓았으면 보고 있는 폴더는 그대로다: 알리기만 하고 다시 읽는다
             if dest == self.tab.path {
-                self.apply(o, in: dest)
+                self.apply(o, in: dest, into: dest)
             } else {
-                self.notify(o)
+                self.notify(o, into: dest)
                 self.reload()
             }
         }
@@ -1099,6 +1148,8 @@ extension PaneViewController {
             if hideState != nil { add(hideTitle, #selector(menuHide(_:))) }
             addPin()
             addLinkMenu(to: menu)
+            // Link 폴더(나 그 안의 범위 폴더)를 직접 열었다: 고른 파일을 함께 볼 폴더 (#168)
+            if canChangeFiles, let scope = scopeItem(paths: selectedItems.map(\.path), here: nil) { menu.addItem(scope) }
             menu.addItem(.separator())
             add("휴지통으로 이동", #selector(menuTrash(_:)), on: canChange)
         } else {

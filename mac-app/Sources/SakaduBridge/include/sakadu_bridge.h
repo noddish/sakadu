@@ -138,6 +138,12 @@ typedef struct SakaduListing SakaduListing;
 
 // 오래 걸릴 수 있다: 메인 줄이 아닌 곳에서 부른다. 압축 파일 자체나 그 안이면 압축 파일 안을 읽는다. 실패하면 NULL, error에 까닭 (sakadu_string_free)
 SakaduListing *sakadu_list_dir(const char *path, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
+// Link id의 파일을 묶인 폴더 member에서 본 목록: 그 폴더가 함께 보는 좁힌 파일을 섞는다 (target이 전체 경로, 이름표는 sakadu_listing_tag).
+SakaduListing *sakadu_link_listing(const char *id, const char *member, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
+// Link id에 묶인 폴더 member의 목록. 묶이지 않은 폴더이거나 심볼릭 링크로 바뀌었으면 읽지 않는다.
+SakaduListing *sakadu_link_member_listing(const char *id, const char *member, bool show_hidden, uint8_t sort_key, bool sort_desc, char **error);
+const char *sakadu_listing_tag(const SakaduListing *l, size_t i);   // i번째 줄의 이름표 ("봄과"). 없으면 NULL
+const char *sakadu_listing_part(const SakaduListing *l, size_t i);  // 섞은 범위 폴더의 경로 (폴더 감시용). 넘으면 NULL
 // 트리 보기에서 dir을 펴고 이미 읽은 children의 바로 아래 항목을 복사한다. 부모부터 차례로 부른다.
 // 성공하면 앞서 빌린 배열·경로·머리글을 다시 받는다. 압축 파일 안과 이미 펼친 폴더는 받지 않는다.
 bool sakadu_listing_expand(SakaduListing *listing, const char *dir, const SakaduListing *children, uint8_t sort, bool desc);
@@ -270,7 +276,8 @@ bool sakadu_workspace_split(const SakaduWorkspaces *w, size_t i, float *x, float
 char *sakadu_workspace_preview(const SakaduWorkspaces *w, size_t i, bool *on);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에,
-// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기, 5 폴더 따라가기, 6 Link 함께 보기.
+// 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기, 5 폴더 따라가기, 6 Link 함께 보기,
+// 7 좁은 칸을 옆으로 밀어 보기, 8 사이드바의 Link 구역 접기.
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
@@ -480,6 +487,8 @@ SakaduOutcome *sakadu_desk_hide(const SakaduDesk *d, const char *dir, const char
 SakaduOutcome *sakadu_desk_paste(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n, bool move_items);
 // 끌어다 놓아 옮기기: 같은 디스크의 것은 옮기고 다른 디스크의 것은 복사만 한다 (원본은 그대로)
 SakaduOutcome *sakadu_desk_drop(const SakaduDesk *d, const char *dir, const char *const *paths, const uint64_t *ids, size_t n);
+// Link id의 파일 paths를 묶인 폴더 dirs에서만 보이게 옮긴다 (모두면 Link 폴더 바로 아래로). here는 지금 보는 묶인 폴더 (없으면 NULL)
+SakaduOutcome *sakadu_desk_link_scope(const SakaduDesk *d, const char *id, const char *const *paths, size_t n, const char *const *dirs, size_t count, const char *here);
 // dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로: "사진 2")
 SakaduOutcome *sakadu_desk_duplicate(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
 SakaduOutcome *sakadu_desk_undo(const SakaduDesk *d);
