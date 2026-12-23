@@ -149,20 +149,26 @@ pub fn copy_self() -> Result<PathBuf, String> {
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {}", dir.display(), sakadu::errtext::io(&e)))?;
     }
+    put(&me, &target)?;
+    copy_helper(&me, &target);
+    Ok(target)
+}
+
+/// src의 사본을 target 자리에 넣는다. 실행 중인 target도 비켜 두고 바꾼다
+pub fn put(src: &Path, target: &Path) -> Result<(), String> {
     let new = target.with_extension("new.exe");
-    if let Err(e) = std::fs::copy(&me, &new) {
+    if let Err(e) = std::fs::copy(src, &new) {
         let _ = std::fs::remove_file(&new);
         return Err(format!("{}: {}", new.display(), sakadu::errtext::io(&e)));
     }
     // 백신 검사나 방금 끝난 이전 프로세스 때문에 잠깐 잠겨 있을 수 있어 몇 번 다시 해 본다
     let mut tries = 0;
     loop {
-        match replace_file(&new, &target) {
+        match replace_file(&new, target) {
             Ok(()) => {
                 // 지난번에 비켜 둔 파일. 아직 실행 중이면 지워지지 않고 다음에 다시 지운다
                 let _ = std::fs::remove_file(target.with_extension("old.exe"));
-                copy_helper(&me, &target);
-                return Ok(target);
+                return Ok(());
             }
             Err(_) if tries < 10 => {
                 tries += 1;

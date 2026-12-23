@@ -131,6 +131,9 @@ pub enum Ctl {
     FolderAdd,
     GitHub,
     Releases,
+    /// 새 버전 알리기를 켜고 끄기, 찾아 둔 새 버전으로 업데이트
+    UpdateCheck,
+    Update,
     DataFolder,
     /// 공유 공간(#145) 번호마다: 공유 폴더 열기, 이름 바꾸기, 구성 폴더(index: 몇 번째) 메뉴, 폴더 더하기, 공유 끝내기, 사라진 공유 폴더 다시 고르기
     SpaceOpen(u8),
@@ -603,12 +606,29 @@ impl App {
                     header: String::new(),
                     rows: vec![
                         row_body(format!("Sakadu {}", env!("CARGO_PKG_VERSION")), "가볍고 빠른 Windows 멀티뷰 파일 관리자", Widget::Button("GitHub".into(), Ctl::GitHub, 0)),
-                        row_body("새 버전", "새 버전이 나왔는지 릴리스 페이지에서 확인해요", Widget::Button("릴리스 열기".into(), Ctl::Releases, 0)),
+                        self.update_row(),
+                        row_body(
+                            "새 버전 알리기",
+                            "하루에 몇 번 GitHub에 새 버전이 있는지 확인해요 · 파일 이름이나 검색어는 보내지 않아요",
+                            Widget::Toggle(self.update.check, Ctl::UpdateCheck),
+                        ),
                         row_body("설정 파일", "%APPDATA%\\Sakadu · 세션·즐겨찾기·단축키", Widget::Button("폴더 열기".into(), Ctl::DataFolder, 0)),
                         row_body("라이선스", "GPL-3.0-or-later", Widget::None),
                     ],
                 }],
             ),
+        }
+    }
+
+    /// 정보의 '새 버전' 줄: 찾아 둔 새 버전이 있으면 그 자리에서 업데이트한다 ('나중에'를 눌러 알림이 없을 때도)
+    fn update_row(&self) -> Row {
+        use sakadu::update::Stage;
+        let releases = || Widget::Button("릴리스 열기".into(), Ctl::Releases, 0);
+        match self.update_info() {
+            (Some(s @ (Stage::Getting(_) | Stage::Installing)), _) => row_body("새 버전", s.text(), Widget::None),
+            (Some(Stage::Failed), _) => row_body("새 버전", "업데이트하지 못했어요 · 릴리스 페이지에서 직접 받을 수 있어요", releases()),
+            (_, Some(v)) => row_body(format!("새 버전 {v}"), "받아서 바꾸고 다시 켜요 · 화면은 그대로 돌아와요", Widget::Button("업데이트".into(), Ctl::Update, 0)),
+            _ => row_body("새 버전", "새 버전이 나왔는지 릴리스 페이지에서 확인해요", releases()),
         }
     }
 
@@ -844,6 +864,8 @@ impl App {
     fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
+            Ctl::UpdateCheck => self.set_update_check(!self.update.check),
+            Ctl::Update => self.update_press(),
             Ctl::LinkZones => {
                 let on = !self.look.link_zones;
                 self.set_link_zones(on);

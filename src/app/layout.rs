@@ -238,7 +238,7 @@ impl App {
                 (m.hidden, Hit::HiddenButton),
                 (m.search, Hit::SearchButton),
             ];
-            return hits.into_iter().find(|(r, _)| r.contains(x, y)).map_or(Hit::None, |(_, h)| h);
+            return hits.into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, h)| h).or_else(|| self.update_hit(x, y)).unwrap_or(Hit::None);
         }
         // 자동 미리 보기 카드는 칸 위에 떠 있다
         if card

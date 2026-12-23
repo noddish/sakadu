@@ -23,6 +23,7 @@ mod theme;
 mod thumbs;
 mod tray;
 mod undo;
+mod updater;
 
 // 공통 코드(src/lib.rs). 다른 모듈은 지금처럼 crate::listing 등으로 쓴다
 use sakadu::{diag, favorites, index, keys, listing, pane, session, util, workspaces};
@@ -73,6 +74,8 @@ pub const WM_APP_OPSTEP: u32 = WM_APP + 0x21;
 pub const WM_APP_OPENED: u32 = WM_APP + 0x22;
 /// 뒤 스레드에서 복사·잘라내기를 클립보드에 올린 결과 (app::modal::Clipped, #189)
 pub const WM_APP_CLIPPED: u32 = WM_APP + 0x23;
+/// 새 버전을 확인하거나 받는 뒤 스레드가 알리는 것 (app::update_ui::UpdateMsg)
+pub const WM_APP_UPDATE: u32 = WM_APP + 0x24;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };
@@ -694,6 +697,8 @@ fn main() -> Result<()> {
     let open_path = path_arg();
     let isolated = isolated();
     diag::log(|| format!("isolated: {isolated}"));
+    // 업데이트하고 새로 뜬 것이면 예전 버전이 화면을 저장하고 끝나기를 먼저 기다린다
+    updater::wait_for_old(&command_args());
     let mut lock = if isolated { StartupLock::none() } else { StartupLock::acquire() };
     // 이어받는 동안 다른 Sakadu가 떴을 수 있어, 창이 하나도 없을 때까지 다시 살핀다
     while let Some(existing) = running_window().filter(|_| !isolated) {
@@ -721,6 +726,9 @@ fn main() -> Result<()> {
     // 로그인할 때는 그 사본이 실행되고, 디버그 빌드는 콘솔 창이 붙어 있어 사본으로 쓰지 않는다
     let sync = if background || isolated || cfg!(debug_assertions) { Ok(false) } else { defaultfm::sync_install_copy() };
     diag::log(|| format!("install copy sync -> {sync:?}"));
+    if !(isolated || cfg!(debug_assertions)) {
+        updater::remember_home();
+    }
     unsafe {
         // 매니페스트로 이미 설정돼 있으면 실패하지만 무해하다
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

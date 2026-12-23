@@ -45,8 +45,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.openExternal(pendingOpen)
             pendingOpen = []
         }
+        startUpdates(w)
         Snapshot.runIfAsked(window: w)
         SelfTest.runIfAsked(window: w)
+    }
+
+    /// 새 버전 알림을 작업 막대의 칩과 잇고, 확인을 시작한다
+    private func startUpdates(_ w: MainWindowController) {
+        let chip = w.panes.workbar.updateChip
+        chip.press.onPress = { Updater.shared.press() }
+        chip.close.onPress = { Updater.shared.later() }
+        Updater.shared.onStage = { [weak chip] in chip?.show($0) }
+        // 설정 창이 떠 있으면 그 안에 보인다 (Windows와 같다)
+        Updater.shared.onNote = { [weak self, weak w] text in
+            if self?.settings.isVisible != true { w?.panes.active.toast.show(text, sticky: true) }
+        }
+        Updater.shared.start()
     }
 
     /// 창이 생기기 전에 넘어온 경로 (꺼져 있을 때 Dock 아이콘에 놓거나 `open -a`로 켠 경우: 맥은 켜기를 마치기 전에 넘긴다)
@@ -375,6 +389,11 @@ enum Snapshot {
             }
             // --note 말 [--undo]: 알림 (--undo면 되돌리기 단추를 붙인 모습)
             if let note = value("--note") { w.panes.active.toast.show(note, undo: CommandLine.arguments.contains("--undo") ? {} : nil) }
+            // --update 단계(ready·getting·failed): 새 버전 알림이 떠 있는 모습
+            if let stage = value("--update"), let v = UpdateVersion(newerIn: UpdateRule.latestURL.replacingOccurrences(of: "latest", with: "tag/v99.0.0")) {
+                let offer = UpdateWork.Offer(version: v, sum: "")
+                Updater.shared.debugShow(stage == "getting" ? .getting(42) : stage == "failed" ? .failed : .ready(v), offer: offer)
+            }
             // --rename-space: 작업 공간 이름을 고치는 모습
             if args.contains("--rename-space") { w.renameWorkspace(nil) }
             // 접어 둔 패널을 잠시 띄운 모습 (세션에 side=none이 적힌 설정으로)
@@ -502,6 +521,7 @@ enum SelfTest {
             check("뒤로 가면 홈", p.tab.path == home)
             check("앞으로 갈 수 있음", p.canGoForward)
             await workbarChecks(w, check: check, wait: wait)
+            updateChecks(w, check: check)
 
             p.newTab()
             await wait(0.3)
@@ -3830,6 +3850,59 @@ extension SelfTest {
             check("작업 막대: 신호등 단추가 막대 높이의 가운데", false)
         }
         check("작업 막대: 손쉬운 사용 (막대와 단추 넷)", bar.accessibilityRole() == .toolbar && (bar.accessibilityChildren()?.count ?? 0) == 4)
+    }
+
+    /// 새 버전 알림: 작업 막대의 칩(자리·글자·누르기·내일 다시), 설정 스위치, 받은 파일 검사. 인터넷에는 묻지 않는다
+    /// (묻고 받아 바꿔 넣는 것까지는 scripts/mac-test-update.sh)
+    static func updateChecks(_ w: MainWindowController, check: (String, Bool) -> Void) {
+        let bar = w.panes.workbar, chip = bar.updateChip, up = Updater.shared
+        let tag = "https://github.com/noddish/sakadu/releases/tag/v"
+        check("새 버전: 알릴 것이 없으면 칩이 없음", chip.isHidden && up.stage == nil && up.check)
+        check("새 버전: 지금 버전은 새 버전이 아님", UpdateVersion(newerIn: tag + Core.version) == nil && UpdateVersion(newerIn: "https://github.com/login") == nil)
+        guard let v = UpdateVersion(newerIn: tag + "99.0.0") else { return check("새 버전: 주소에서 버전을 읽음", false) }
+        let offer = UpdateWork.Offer(version: v, sum: "")
+        func shown(_ s: UpdateStage) -> Bool { !chip.isHidden && [s.text, s.short].contains(chip.press.label.text) && chip.press.accessibilityLabel() == s.text }
+
+        up.debugShow(.ready(v), offer: offer)
+        let g = bar.debugGeom
+        check("새 버전: 칩이 칸 나누기 단추 바로 왼쪽에 (사이 8)", shown(.ready(v)) && abs(chip.frame.maxX - (g.layout.minX - 8)) < 0.5
+              && chip.frame.minY == g.layout.minY && chip.frame.height == g.layout.height)
+        check("새 버전: 칩의 글자와 ×가 겹치지 않음", !chip.close.isHidden && chip.press.frame.maxX <= chip.close.frame.minX && chip.close.frame.maxX <= chip.bounds.width + 0.5)
+        check("새 버전: 손쉬운 사용 (칩의 두 단추가 더해짐)", (bar.accessibilityChildren()?.count ?? 0) == 6 && chip.press.accessibilityRole() == .button)
+        if let win = w.window as? MainWindow, let theme = win.contentView?.superview {
+            func hit(_ v: NSView) -> Bool {
+                let c = v.convert(NSPoint(x: v.bounds.midX, y: v.bounds.midY), to: nil)
+                return (win.coveredTarget(at: c) ?? theme.hitTest(theme.convert(c, from: nil))) === v
+            }
+            check("새 버전: 누르면 칩이 받음", hit(chip.press) && hit(chip.close))
+        }
+        up.debugShow(.getting(42), offer: offer)
+        _ = bar.debugGeom
+        check("새 버전: 받는 동안은 누르거나 닫을 수 없음", shown(.getting(42)) && chip.close.isHidden && !chip.press.accessibilityPerformPress())
+        up.debugShow(.failed, offer: offer)
+        _ = bar.debugGeom
+        check("새 버전: 하지 못하면 직접 받기", shown(.failed) && !chip.close.isHidden)
+
+        up.debugShow(.ready(v), offer: offer)
+        Extracting.running += 1
+        up.press()
+        check("새 버전: 압축 파일에서 꺼내는 동안에는 바꾸지 않고 기다리게 함", up.stage == .ready(v) && up.note == UpdateTrouble.busy.text)
+        Extracting.finished()
+        w.panes.active.toast.hide()
+
+        check("새 버전: ×를 누르면 하루 동안 알리지 않음 (설정에는 남음)", v.mayTell && chip.close.accessibilityPerformPress() && up.stage == nil && !v.mayTell && up.offer == offer)
+        _ = bar.debugGeom
+        check("새 버전: 닫으면 칩이 사라짐", chip.isHidden && (bar.accessibilityChildren()?.count ?? 0) == 4)
+        up.setCheck(false)
+        check("새 버전: 설정에서 끄면 저장하고 알리지 않음", !up.check && !UpdateRule.check && !v.mayTell && up.offer == nil)
+        up.setCheck(true)
+        check("새 버전: 다시 켜면 알림", up.check && UpdateRule.check && v.mayTell)
+
+        let file = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sakadu-sum-\(getpid())")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try? Data("abc".utf8).write(to: file)
+        check("새 버전: 받은 파일의 검사값", UpdateWork.sha256(file) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        check("새 버전: 이 맥에서 열 수 있는 앱인지", UpdateWork.runs(on: "14.0") && UpdateWork.runs(on: "") && !UpdateWork.runs(on: "99.0"))
     }
 
     /// 걸러 보기 (이 폴더에서 거르기 ⇧⌘F): 경로 막대 자리의 입력 칸, 이름에 든 글자로 거르기, Esc로 풀기, 폴더를 옮기면 풀림

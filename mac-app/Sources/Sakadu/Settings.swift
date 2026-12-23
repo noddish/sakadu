@@ -433,6 +433,7 @@ struct SettingsView: View {
                 lookSection
                 if model.side != nil { listSection }
                 if model.side != nil { menuSection }
+                UpdateSection(updater: .shared)
             case .sidebar:
                 sideSection
                 placesSection

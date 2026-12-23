@@ -9,6 +9,7 @@
 //! 머리 파일: `mac-app/Sources/SakaduBridge/include/sakadu_bridge.h` (함수를 더하거나 바꾸면 함께 고친다)
 
 mod links;
+mod update;
 
 use sakadu::favorites::{self, Favorite, Row};
 use sakadu::listing::Entry;
@@ -5264,6 +5265,13 @@ mod tests {
             assert_eq!((CStr::from_ptr(row.name).to_str().unwrap(), CStr::from_ptr(row.path).to_str().unwrap()), ("사진", "/Volumes/NAS/사진"));
             sakadu_rows_free(r);
             assert!(sakadu_search_wanted() && sakadu_search_icloud());
+
+            // 새 버전 알리기: 처음엔 켜져 있다. '나중에'는 그 버전만 하루 미루고, 껐다 켜면 풀린다
+            let (v, newer) = (update::SakaduVersion { major: 999, minor: 0, patch: 0 }, update::SakaduVersion { major: 999, minor: 0, patch: 1 });
+            assert!(update::sakadu_update_check() && update::sakadu_update_may_tell(v));
+            assert!(update::sakadu_update_put_off(v) && !update::sakadu_update_may_tell(v) && update::sakadu_update_may_tell(newer));
+            assert!(update::sakadu_update_set_check(false) && !update::sakadu_update_check() && !update::sakadu_update_may_tell(newer));
+            assert!(update::sakadu_update_set_check(true) && update::sakadu_update_may_tell(v));
 
             // 걸러 보기: 이름에 든 글자로 (대소문자·풀린 한글을 가리지 않는다), 고정·분류는 남은 것끼리, 풀면 그대로
             let sift = dir.join("sift");

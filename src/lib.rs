@@ -29,6 +29,7 @@ pub mod spaces;
 pub mod tops;
 pub mod typo;
 pub mod ui;
+pub mod update;
 pub mod util;
 #[cfg(windows)]
 pub mod win;

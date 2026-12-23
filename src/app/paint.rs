@@ -153,6 +153,7 @@ impl App {
                 hover,
             },
         );
+        self.paint_update();
     }
 
     /// 단추에 잠시 올려 두면 보여 줄 (버튼 자리, 이름과 단축키)
@@ -180,6 +181,8 @@ impl App {
             Hit::FindButton(p) => (self.find_button_rect(p, &geom(self.pane_rect(p)?))?, "이 폴더에서 찾기 · 목록에서 바로 글자를 쳐도 돼요".to_string()),
             Hit::HiddenButton => (self.toolbar().hidden, (if self.show_hidden { "숨김 항목 감추기" } else { "숨김 항목 보기" }).to_string()),
             Hit::NewFolderButton => (self.toolbar().new_folder, "새 폴더".to_string()),
+            Hit::Update => return self.update_chip_tip(false),
+            Hit::UpdateClose => return self.update_chip_tip(true),
             Hit::Back(p) => (geom(self.pane_rect(p)?).back, "뒤로".to_string()),
             Hit::Fwd(p) => (geom(self.pane_rect(p)?).fwd, "앞으로".to_string()),
             Hit::Up(p) => (geom(self.pane_rect(p)?).up, "위로".to_string()),
