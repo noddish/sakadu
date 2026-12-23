@@ -254,7 +254,7 @@ impl App {
         self.rebuild_tree();
         self.side_clamp_scroll();
         self.tree_try_reveal();
-        if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
+        if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_)) {
             self.layout_edits();
         }
         self.refresh_hover();

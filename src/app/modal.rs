@@ -432,10 +432,10 @@ pub(super) fn space_lines(targets: &[String], siblings: bool, marks: &sakadu::sp
     lines(targets, siblings, marks, spaces, SPACE_MENU_MAX)
         .into_iter()
         .map(|line| match line {
-            LinkLine::NewFromPicked => SpaceLine::Item(ID_NEW_SPACE, format!("{}(&N)", line.label()), false),
+            LinkLine::NewFromPicked => SpaceLine::Item(ID_NEW_SPACE, format!("{}…(&N)", line.label()), false),
             LinkLine::Mark => SpaceLine::Item(ID_SPACE_MARK, format!("{}(&M)", line.label()), false),
             LinkLine::Unmark => SpaceLine::Item(ID_SPACE_UNMARK, format!("{}(&U)", line.label()), false),
-            LinkLine::FromMarks { .. } => SpaceLine::Item(ID_SPACE_FROM_MARKS, format!("{}(&C)", line.label()), false),
+            LinkLine::FromMarks { .. } => SpaceLine::Item(ID_SPACE_FROM_MARKS, format!("{}…(&C)", line.label()), false),
             LinkLine::Sep => SpaceLine::Sep,
             LinkLine::Add { k, ref name, joined, can } => {
                 let id = ID_SPACE_ADD + k as u32;
@@ -905,16 +905,17 @@ fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String
             }
         }
         ID_NEW_SPACE => {
-            // 메뉴가 닫힌 뒤라 App 빌림 밖이다: 자리를 고르는 창도 여기서 띄운다
-            zones::make_space(hwnd, pane, paths.to_vec());
+            with_app(|a| a.new_link_with(pane, paths, true));
         }
         ID_SPACE_MARK | ID_SPACE_UNMARK => {
             with_app(|a| a.mark_for_space(pane, paths, id == ID_SPACE_MARK));
         }
         ID_SPACE_FROM_MARKS => {
-            // 표시한 폴더들 + 이 메뉴의 대상: 서로 멀리 있으면 공유 폴더를 둘 곳을 고르는 창이 뜬다
-            let members = with_app(|a| a.space_marks.with(&a.space_targets(pane, paths))).unwrap_or_default();
-            zones::make_space(hwnd, pane, members);
+            // 표시한 폴더들 + 이 메뉴의 대상
+            with_app(|a| {
+                let targets = a.space_targets(pane, paths);
+                a.new_link_with(pane, &targets, false);
+            });
         }
         _ if (ID_SPACE_ADD..ID_SPACE_ADD + SPACE_MENU_MAX as u32).contains(&id) => {
             with_app(|a| a.add_to_space(pane, (id - ID_SPACE_ADD) as usize, paths));
@@ -1037,13 +1038,13 @@ mod space_menu_tests {
         assert!(space_lines(&[], true, &marks, &spaces).is_empty());
         // 처음: 표시만 (한 폴더 안의 여럿이면 바로 만들기도)
         assert_eq!(labels(&space_lines(&dirs(&["D:\\a"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)"]);
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더로 새 Link 만들기(&N)");
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더로 새 Link 만들기…(&N)");
         // 하나를 표시한 뒤: 그 폴더에서는 풀기만, 다른 폴더에서는 묶어 만들기
         marks.mark("D:\\a", &spaces).unwrap();
         assert_eq!(labels(&space_lines(&dirs(&["d:\\A\\"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)"]);
-        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "표시한 폴더 1개와 이어 새 Link 만들기(&C)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "표시한 폴더 1개와 이어 새 Link 만들기…(&C)"]);
         marks.mark("E:\\먼 곳", &spaces).unwrap();
-        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)", "표시한 폴더 2개로 새 Link 만들기(&C)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)", "표시한 폴더 2개로 새 Link 만들기…(&C)"]);
         // 있는 공간: 이미 묶였으면 체크, 공유 폴더 자체에서는 흐리게, 이름의 &는 글자 그대로
         let plan = spaces.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "봄 & 여름", None, &[], |_| false).unwrap();
         spaces.add(plan, None);

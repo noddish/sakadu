@@ -33,7 +33,9 @@ pub(super) fn flow_kind(s: Side) -> FlowKind {
         Side::PinEmpty => FlowKind::PinHint,
         Side::Fav(row) => FlowKind::Fav(row),
         Side::Computer | Side::Place(_) | Side::Tree(_) => FlowKind::FavAnchor,
-        Side::CommonHead | Side::FavEmpty => FlowKind::Other,
+        // Link 구역(#168)은 즐겨찾기 바로 아래라 즐겨찾기가 늘고 줄면 함께 밀린다
+        Side::LinkHead | Side::Link(_) => FlowKind::FavTail,
+        Side::CommonHead | Side::FavEmpty | Side::LinkAdd => FlowKind::Other,
     }
 }
 
@@ -133,6 +135,7 @@ impl App {
             Side::Fav(Row::Group(g)) => group_flow_key(&self.favs, g),
             // 폴더 트리 줄은 번호가 펼칠 때마다 밀리니 (뿌리, 경로)로 (#149). 안내 줄은 그 부모 경로에 표시를 붙인다
             Side::Tree(i) => self.tree_rows.get(i).map(|r| format!("t|{}|{}{}", r.root, r.path.to_lowercase(), if r.note.is_some() { "|note" } else { "" })).unwrap_or_default(),
+            Side::Link(i) => format!("l|{}", self.spaces.get(i).map(|s| s.folder.to_lowercase()).unwrap_or_default()),
             other => format!("{other:?}"),
         }
     }

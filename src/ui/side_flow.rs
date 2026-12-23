@@ -32,6 +32,8 @@ pub enum FlowKind {
     Fav(Row),
     /// 즐겨찾기 바로 위의 줄 (Windows는 내 PC, 맥은 마지막 바로가기): 즐겨찾기가 하나도 없으면 그 아래가 즐겨찾기 구역의 시작
     FavAnchor,
+    /// 즐겨찾기 바로 아래에 이어지는 줄 (Windows의 Link 구역, #168): 즐겨찾기 쪽 줄 수가 달라지면 함께 밀린다
+    FavTail,
     /// 그 밖의 줄 (구역 이름, 바로가기): 끌기에서 자리가 바뀌지 않는다
     Other,
 }
@@ -95,6 +97,7 @@ pub fn drop_plan(slots: &[FlowSlot], dragged: FlowKind, card_t: f32, row_h: f32,
     // 끄는 줄은 감춘다 (카드로 그린다). 그룹을 끌면 그 안 줄도 함께 끌린다
     let hidden = |s: FlowKind| s == dragged || matches!((dragged, s), (FlowKind::Fav(Row::Group(g)), FlowKind::Fav(Row::Item { group: Some(h), .. })) if g == h);
     let mut targets: Vec<Option<f32>> = slots.iter().map(|s| (!hidden(s.kind)).then_some(s.t)).collect();
+    let fav_all = slots.iter().filter(|s| matches!(s.kind, FlowKind::Fav(_))).count();
     let pins: Vec<usize> = (0..slots.len()).filter(|&i| matches!(slots[i].kind, FlowKind::Pin(_))).collect();
     let fav_idx: Vec<usize> = (0..slots.len()).filter(|&i| matches!(slots[i].kind, FlowKind::Fav(_))).collect();
     // 구역의 첫 자리: 고정한 것은 맨 위(안내 자리 포함), 즐겨찾기는 그 바로 위 줄의 아래
@@ -146,6 +149,14 @@ pub fn drop_plan(slots: &[FlowSlot], dragged: FlowKind, card_t: f32, row_h: f32,
             }
         }
     };
+    // 즐겨찾기 아래 줄(Link 구역)은 즐겨찾기 쪽 줄 수가 달라진 만큼 함께 밀리거나 당겨진다
+    let fav_now = fav_idx.iter().filter(|&&i| targets[i].is_some()).count() + usize::from(!matches!(to, DropTo::Pin(_)));
+    let by = (fav_now as f32 - fav_all as f32) * row_h;
+    for (s, y) in slots.iter().zip(&mut targets) {
+        if s.kind == FlowKind::FavTail {
+            *y = Some(s.t + by);
+        }
+    }
     DropPlan { to, card_t, card_h: row_h, targets, gap_t, gap_group }
 }
 
@@ -454,6 +465,28 @@ mod tests {
         let anchor = s.iter().find(|x| x.kind == FlowKind::FavAnchor).unwrap().b;
         let p = drop_plan(&s, FlowKind::Pin(0), anchor, H, Some(false), &none);
         assert_eq!((p.to, p.gap_t), (DropTo::FavItem(None, 0), anchor));
+    }
+
+    /// 즐겨찾기 아래의 Link 줄은 빈자리만큼 밀리고, 즐겨찾기가 하나 빠지면 당겨진다. 그 안에서 옮길 때는 그대로다
+    #[test]
+    fn rows_below_the_favorites_make_room() {
+        let favs = Favorites { items: vec![fav("a"), fav("b")], groups: Vec::new() };
+        let mut s = slots(2, &favs.rows());
+        let end = s.last().unwrap().b;
+        s.push(FlowSlot { t: end + 8.0, b: end + 8.0 + H, kind: FlowKind::FavTail });
+        let tail = |p: DropPlan| p.targets.last().copied().flatten().unwrap() - (end + 8.0);
+        let item = FlowKind::Fav(Row::Item { group: None, index: 0 });
+        assert_eq!(tail(drop_plan(&s, FlowKind::Pin(0), end - H, H, Some(false), &favs)), H, "a pin comes in");
+        assert_eq!(tail(drop_plan(&s, item, end - H, H, Some(false), &favs)), 0.0, "within the favorites");
+        assert_eq!(tail(drop_plan(&s, item, 0.0, H, Some(true), &favs)), -H, "a favorite leaves");
+        // 그룹을 끌면 그 안 줄까지 한 줄(머리)로 끈다
+        let favs = sample();
+        let mut s = slots(1, &favs.rows());
+        let end = s.last().unwrap().b;
+        s.push(FlowSlot { t: end, b: end + H, kind: FlowKind::FavTail });
+        let p = drop_plan(&s, FlowKind::Fav(Row::Group(0)), end, H, Some(false), &favs);
+        let hidden = p.targets.iter().filter(|y| y.is_none()).count() as f32;
+        assert_eq!(p.targets.last().copied().flatten(), Some(end - (hidden - 1.0) * H));
     }
 
     /// 그룹 판은 그 그룹의 보이는 줄과 빈자리를 덮는다

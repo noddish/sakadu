@@ -133,8 +133,7 @@ impl App {
             ws: self.workspaces.current_name().map(str::to_string),
             query: edit_text(self.search_edit),
             scope_here: self.pal_here,
-            // 접는 구역이 있던 바로가기 패널은 없어졌다 (예전 빌드가 읽는 값이라 자리만 남긴다)
-            folded: Vec::new(),
+            folded: self.links_folded.then(|| link_side::FOLD_KEY.to_string()).into_iter().collect(),
             look: self.look.clone(),
             panes: self
                 .panes

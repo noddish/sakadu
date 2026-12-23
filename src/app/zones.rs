@@ -6,15 +6,13 @@ use crate::space_probe::{Probe, probe};
 use sakadu::spaces;
 
 /// 한 칸에서 감시하는 공유 폴더 수 (shell::WATCH_SLOTS와 맞춘다: 칸마다 자기 폴더 하나 + 이만큼)
-pub(super) const ZONE_WATCH: usize = 3;
+pub(super) use sakadu::pane::ZONE_WATCH;
 const _: () = assert!(shell::WATCH_SLOTS == 4 * (1 + ZONE_WATCH));
 
-/// Link 구역 머리글 메뉴의 줄 (#168): (id, 글)
-const ZONE_MENU: [(u32, &str); 2] = [(1, "Link 폴더 열기(&O)"), (2, "새 탭에서 열기(&B)")];
-
-/// Link 구역 머리글의 오른쪽 버튼 메뉴 (#168): 그 Link 폴더를 지금 탭이나 새 탭에서 연다
+/// 구역 머리글의 오른쪽 버튼 메뉴 (#168): 그 Link 폴더(Link 폴더를 연 탭이면 연결된 폴더)를 지금 탭이나 새 탭에서 연다
 pub(super) fn show_zone_menu(hwnd: HWND, pane: usize, folder: String, pt: POINT) {
-    let cmd = fav_ui::popup_menu(hwnd, pt, &ZONE_MENU);
+    let link = with_app(|a| a.spaces.of_folder(&folder).is_some()).unwrap_or(false);
+    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, if link { "Link 폴더 열기(&O)" } else { "열기(&O)" }), (2, "새 탭에서 열기(&B)")]);
     if cmd == 1 || cmd == 2 {
         with_app(|a| a.open_link_folder(pane, folder, cmd == 2));
     }
@@ -137,8 +135,14 @@ fn zone_ask(s: &spaces::Space, dir: &str) -> ZoneAsk {
     ZoneAsk { folder: s.folder.clone(), want: s.folder_id, scopes }
 }
 
+/// Link 폴더를 연 탭의 구역(#168)을 읽을 몫: 묶인 폴더 바로 아래 항목만 (번호는 적어 두지 않아 견주지 않는다)
+fn member_ask(folder: &str) -> ZoneAsk {
+    ZoneAsk { folder: folder.to_string(), want: None, scopes: Vec::new() }
+}
+
 impl App {
     /// 폴더 목록이 왔다: 이 폴더가 묶인 공유 공간마다 구역을 두고 공유 폴더를 따로 읽는다.
+    /// 이 폴더가 어느 Link의 Link 폴더면(#168) 거기에 묶인 폴더마다 구역을 둔다.
     /// 지금 보이는 구역 항목은 새로 읽을 때까지 그대로 둔다 (깜박이지 않게)
     pub(super) fn start_zones(&mut self, p: usize, t: usize) {
         let (sort, hidden) = (self.panes[p].sort, self.show_hidden);
@@ -173,6 +177,26 @@ impl App {
             }
             zones.push(Zone { collapsed, parts: old.map(|z| z.parts.clone()).unwrap_or_default(), ..Zone::new(&s.name, &s.folder, state) });
         }
+        // Link 폴더를 직접 열었다: 묶인 폴더들을 아래에 (거꾸로 된 구역). 겹쳐서 읽지 않는 Link면 두지 않는다
+        let link = self.spaces.of_folder(&dir).filter(|&i| on && !self.spaces.clashes(i)).and_then(|i| self.spaces.get(i));
+        for (member, name) in link.iter().flat_map(|s| s.members.iter().zip(sakadu::link_scopes::labels(&s.members))) {
+            let old = tab.zones.iter().find(|z| spaces::same_dir(&z.folder, member));
+            // 다른 서버의 폴더는 눌러야 읽는다 (auto_read의 까닭과 같다)
+            let auto = spaces::auto_read(&dir, member) || old.is_some_and(|z| z.state != ZoneState::Ask);
+            let state = match (auto, old) {
+                (false, _) => ZoneState::Ask,
+                (true, Some(z)) if z.state == ZoneState::Ready => ZoneState::Ready,
+                _ => ZoneState::Loading,
+            };
+            let collapsed = old.is_some_and(|z| z.collapsed) && state == ZoneState::Ready;
+            if zones.len() >= u8::MAX as usize - 1 {
+                break;
+            }
+            if auto && !collapsed {
+                reads.push(((zones.len() + 1) as u8, member_ask(member)));
+            }
+            zones.push(Zone { collapsed, ..Zone::of_member(&name, member, state) });
+        }
         if zones.is_empty() && tab.zones.is_empty() {
             return;
         }
@@ -201,6 +225,9 @@ impl App {
     fn read_zone(&self, p: usize, zone: u8) {
         let tab = self.panes[p].tab();
         let (Some(dir), Some(z)) = (tab.loc.dir(), tab.zones.get(zone as usize - 1)) else { return };
+        if z.member {
+            return spawn_zone(self.hwnd, tab.id, tab.generation, zone, member_ask(&z.folder));
+        }
         if let Some(s) = self.spaces.of_folder(&z.folder).and_then(|i| self.spaces.get(i)) {
             spawn_zone(self.hwnd, tab.id, tab.generation, zone, zone_ask(s, dir));
         }
@@ -210,11 +237,9 @@ impl App {
         let Some((p, t)) = self.find_tab(r.tab) else { return };
         let (sort, hidden) = (self.panes[p].sort, self.show_hidden);
         let tab = &mut self.panes[p].tabs[t];
-        if tab.generation != r.generation || tab.zones.get(r.zone as usize - 1).is_none_or(|z| !spaces::same_dir(&z.folder, &r.folder)) {
-            return;
-        }
-        // 기록을 따라가게 한다: 처음 본 파일 번호를 적고, 사카두 밖에서 옮겨졌으면 새 경로로
-        let space = self.spaces.of_folder(&r.folder);
+        let Some(z) = tab.zones.get(r.zone as usize - 1).filter(|z| tab.generation == r.generation && spaces::same_dir(&z.folder, &r.folder)) else { return };
+        // 기록을 따라가게 한다: 처음 본 파일 번호를 적고, 사카두 밖에서 옮겨졌으면 새 경로로 (묶인 폴더의 구역은 적어 둘 것이 없다)
+        let space = if z.member { None } else { self.spaces.of_folder(&r.folder) };
         let mut changed = false;
         let state = match (&r.probe, &r.result) {
             (Probe::Ready(_), Ok(_)) if space.is_some_and(|i| self.spaces.clashes(i)) => ZoneState::Error(spaces::moved_into_text(&r.folder)),
@@ -338,8 +363,7 @@ impl App {
 
     /// 칸 p의 지금 탭에서 감시할 공유 폴더 (읽은 구역만)와, 그 안까지 볼지: 범위 폴더(#168)를 섞어 보이는 구역만 안까지 본다
     pub(super) fn zone_watches(&self, p: usize) -> [Option<(String, bool)>; ZONE_WATCH] {
-        let tab = self.panes[p].tab();
-        let mut ready = tab.zones.iter().filter(|z| z.state == ZoneState::Ready && !z.collapsed).map(|z| (z.folder.clone(), !z.parts.is_empty()));
+        let mut ready = self.panes[p].tab().watched_zones().map(|z| (z.folder.clone(), !z.parts.is_empty()));
         std::array::from_fn(|_| ready.next())
     }
 }
@@ -358,27 +382,23 @@ fn guarded_places() -> Vec<String> {
     out
 }
 
-/// 새 공간의 처음 이름 (만든 뒤 바로 이름 상자가 열린다)
-const NEW_SPACE_NAME: &str = "새 Link";
-
-/// 공유 공간 만들기 (메뉴 → 모달 실행). 자리를 골라야 하면 폴더 고르기 창을 띄운다 (App 빌림 밖에서)
-pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
+/// 공유 공간 만들기 (만들기 판 → 모달 실행, link_make). 자리를 골라야 하면 폴더 고르기 창을 띄운다 (App 빌림 밖에서)
+pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &str) {
     // 표시해 둔 뒤 밖에서 지우거나 옮긴 폴더는 묶지 않는다 (없는 폴더가 구성 폴더로 남는다): 표시에서 빼고 알린다
     if let Some(gone) = members.iter().find(|m| !std::path::Path::new(m).is_dir()).cloned() {
         with_app(|a| {
             a.space_marks.unmark(&gone);
-            a.flash(pane, format!("폴더를 찾을 수 없어 표시에서 뺐어요: {}", util::file_name(&gone)));
-            a.refresh_settings();
+            a.make_failed(pane, format!("폴더를 찾을 수 없어 뺐어요: {}", util::file_name(&gone)));
         });
         return;
     }
     let guarded = guarded_places();
     let plan = |place: Option<&str>| {
         with_app(|a| {
-            // 같은 이름의 폴더가 이미 있으면 "새 공유 공간 2", "3" …
+            // 이름을 정하지 않았고 같은 이름의 폴더가 이미 있으면 "새 Link 2", "3" …
             let mut last = None;
-            for n in 1..=20 {
-                let name = if n == 1 { NEW_SPACE_NAME.to_string() } else { format!("{NEW_SPACE_NAME} {n}") };
+            for n in 1..=if name == link_make::NEW_NAME { 20 } else { 1 } {
+                let name = if n == 1 { name.to_string() } else { format!("{name} {n}") };
                 match a.spaces.plan_new(&members, &name, place, &guarded, |p| std::path::Path::new(p).exists()) {
                     Err(spaces::Problem::Exists(f)) => last = Some(Err(spaces::Problem::Exists(f))),
                     other => return other,
@@ -396,13 +416,13 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
     let plan = match result {
         Some(Ok(plan)) => plan,
         Some(Err(problem)) => {
-            with_app(|a| a.flash(pane, problem.text()));
+            with_app(|a| a.make_failed(pane, problem.text()));
             return;
         }
         None => return,
     };
     if let Err(e) = std::fs::create_dir(&plan.folder) {
-        with_app(|a| a.flash(pane, format!("Link 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
+        with_app(|a| a.make_failed(pane, format!("Link 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
         return;
     }
     let id = crate::undo::attrs_and_id(&plan.folder).map(|(_, id)| id);
@@ -411,7 +431,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>) {
 
 impl App {
     /// 공유 폴더를 만들었다: 기록에 넣고 저장한다. 저장하지 못하면 만든 빈 폴더를 치운다.
-    /// 구성 폴더를 보고 있는 칸을 다시 읽고, 구역이 보이면 이름 상자를 연다
+    /// 만들기 판(설정)을 닫고, 구성 폴더를 보고 있는 칸을 다시 읽는다
     fn space_made(&mut self, pane: usize, plan: spaces::NewSpace, id: spaces::FolderId) {
         let folder = plan.folder.clone();
         let members = plan.members.clone();
@@ -419,23 +439,17 @@ impl App {
         if let Err(e) = self.spaces.save() {
             self.spaces.remove(i);
             let _ = std::fs::remove_dir(&folder);
-            self.flash(pane, format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.make_failed(pane, format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
+        self.close_settings();
+        self.link_name = link_make::NEW_NAME.to_string();
         // 묶은 폴더는 표시를 푼다 (표시한 폴더로 만든 것이든, 한 폴더 안에서 고른 것이든)
         for m in &members {
             self.space_marks.unmark(m);
         }
-        // 구성 폴더를 보는 칸(구역이 생긴다)과 공유 폴더가 든 폴더를 보는 칸(새 폴더 줄)을 다시 읽는다. 다 읽으면 이름 상자를 연다
+        // 구성 폴더를 보는 칸(구역이 생긴다)과 공유 폴더가 든 폴더를 보는 칸(새 폴더 줄)을 다시 읽는다
         let parent = util::parent(&folder);
-        // Link 함께 보기를 꺼 두었으면(#168) 구역이 생기지 않는다: 새 폴더 줄이 보일 칸이 없으면 이름 상자를 기다리지 않는다
-        // (기다리면 한참 뒤 폴더를 옮겨 다니다 뜬금없이 열린다). 이름은 설정의 Link에서 바꾼다
-        let shows_parent = (0..self.layout.count()).any(|p| self.panes[p].tab().loc.dir().is_some_and(|d| parent.as_deref().is_some_and(|q| spaces::same_dir(q, d))));
-        let naming = self.look.link_zones || shows_parent;
-        if naming {
-            self.space_naming = Some(folder.clone());
-        }
-        self.space_fresh = Some(folder.clone());
         for p in 0..self.layout.count() {
             let here = self.panes[p].tab().loc.dir().map(String::from);
             if here.is_some_and(|d| members.iter().any(|m| spaces::same_dir(m, &d)) || parent.as_deref().is_some_and(|q| spaces::same_dir(q, &d))) {
@@ -445,12 +459,9 @@ impl App {
         // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
         let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요" };
         // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
-        let hidden = match (self.look.link_zones, naming) {
-            (true, _) => "",
-            (false, true) => " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요",
-            (false, false) => " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요 · 이름은 설정의 Link에서 바꿔요",
-        };
+        let hidden = if self.look.link_zones { "" } else { " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요" };
         self.flash(pane, format!("Link를 만들었어요 · Link 폴더 ‘{}’{who}{hidden}", util::file_name(&folder)));
+        self.side_rows_moved();
     }
 
     /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)
@@ -528,10 +539,11 @@ impl App {
         for t in &targets {
             self.space_marks.unmark(t);
         }
-        // 더한 폴더를 보는 칸은 다시 읽는다 (목록 아래에 공유 구역이 생긴다)
+        // 더한 폴더를 보는 칸과 그 Link 폴더를 보는 칸은 다시 읽는다 (목록 아래에 구역이 생긴다)
+        let folder = self.spaces.get(k).map(|s| s.folder.clone());
         for p in 0..self.layout.count() {
             let here = self.panes[p].tab().loc.dir().map(String::from);
-            if here.is_some_and(|d| targets.iter().any(|t| spaces::same_dir(t, &d))) && matches!(self.panes[p].tab().state, LoadState::Ready) {
+            if here.is_some_and(|d| targets.iter().chain(&folder).any(|t| spaces::same_dir(t, &d))) && matches!(self.panes[p].tab().state, LoadState::Ready) {
                 self.load(p, true);
             }
         }
@@ -572,7 +584,7 @@ impl App {
         (h.t >= g.list.t && h.b <= g.list.b).then(|| R::new(h.l, h.t, (h.l + 320.0).min(h.r), h.b))
     }
 
-    /// 막 만든 공유 공간의 이름 상자를 열 수 있으면 연다: 보이는 칸 가운데 그 구역(구성 폴더를 볼 때)이나
+    /// 설정에서 이름을 바꾸려는 공유 공간의 이름 상자를 열 수 있으면 연다: 보이는 칸 가운데 그 구역(구성 폴더를 볼 때)이나
     /// 공유 폴더 줄(구성 폴더들의 위 폴더를 볼 때)이 있는 칸에서. 지금 칸을 먼저 본다
     pub(super) fn try_space_naming(&mut self) {
         let Some(folder) = self.space_naming.clone() else { return };
@@ -645,11 +657,10 @@ impl App {
         }
     }
 
-    /// 공유 공간 이름 확정. 막 만든 공간이면 공유 폴더 이름("Link - 이름")도 함께 바꾼다 (비어 있고 처음 이름 그대로일 때만)
+    /// 공유 공간 이름 확정 (공유 폴더의 이름은 그대로 둔다)
     pub(super) fn commit_space_name(&mut self, p: usize, space: usize) {
         let text = edit_text(self.rename_edit);
         self.close_edit();
-        let Some(old) = self.spaces.get(space).cloned() else { return };
         let before = self.spaces.clone();
         match self.spaces.rename(space, &text) {
             Ok(false) => return,
@@ -666,13 +677,6 @@ impl App {
             return;
         }
         let Some(new) = self.spaces.get(space).cloned() else { return };
-        let fresh = self.space_fresh.as_deref().is_some_and(|f| spaces::same_dir(f, &old.folder));
-        self.space_fresh = None;
-        let empty = std::fs::read_dir(&old.folder).is_ok_and(|mut d| d.next().is_none());
-        if fresh && empty && util::file_name(&old.folder) == spaces::folder_name(&old.name) {
-            // 이름을 바꾼 뒤 spaces_follow가 기록의 경로를 따라 고친다
-            shell::spawn_file_op(self.hwnd, FileOp::Rename { path: old.folder.clone(), name: spaces::folder_name(&new.name) });
-        }
         for q in 0..self.layout.count() {
             let tab = self.panes[q].tab_mut();
             for z in &mut tab.zones {

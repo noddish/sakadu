@@ -47,6 +47,8 @@ mod caption;
 mod sidebar;
 mod side_flow;
 mod side_tree;
+mod link_make;
+mod link_side;
 mod strip_drag;
 mod start;
 mod workspace_ui;
@@ -75,6 +77,7 @@ use preview::{Preview, TIMER_PREVIEW, thumb_key};
 pub use palette::SearchDone;
 pub use preview::{PreviewMsg, unload_handler};
 pub use modal::{edit_ctl_color, execute};
+pub(crate) use link_side::drop_ready;
 use modal::*;
 
 
@@ -336,6 +339,10 @@ enum EditMode {
     FavRename(crate::favorites::Row),
     /// 이 공간에 고정한 줄의 표시 이름 바꾸기 (pins 번호)
     PinRename(usize),
+    /// 사이드바 Link 줄의 이름 바꾸기 (spaces 번호) (#168)
+    LinkRename(usize),
+    /// 설정 › Link의 새 Link 이름 칸 (#168)
+    LinkName,
     /// 사이드바 패널 머리의 작업 공간 이름
     WorkspaceRename,
     /// 공유 공간(#145)의 이름: 칸, 공간 번호 (구역 머리글 위에 상자를 둔다)
@@ -446,6 +453,8 @@ pub enum Deferred {
 pub enum DropAt {
     None,
     Dir(String),
+    /// 사이드바의 Link 줄 (#168): Link 폴더와 적어 둔 폴더 번호. 그 폴더가 그대로인지 확인한 뒤에 넣는다
+    Link(String, sakadu::spaces::FolderId),
     /// 사이드바의 '모든 공간': 놓으면 즐겨찾기에 넣는다
     Favorites,
     /// 사이드바의 고정 목록이나 레일의 지금 공간 아이콘: 놓으면 이 작업 공간에 고정한다
@@ -534,6 +543,8 @@ pub struct App {
     side_scroll_memo: [f32; Panel::ALL.len()],
     /// 고정한 패널 (칸을 밀어낸다). 세션에 저장
     side_pinned: Option<Panel>,
+    /// 사이드바의 Link 구역을 접어 두었는지 (#168)
+    links_folded: bool,
     /// 아이콘에 머물러 칸 위에 떠 있는 패널 (마우스가 떠나거나 위치를 고르면 닫힌다)
     side_peek: Option<Panel>,
     /// 패널 너비 (DIP)
@@ -723,10 +734,10 @@ pub struct App {
     pal_outside: Option<String>,
     /// 공유 공간 (#145, spaces.txt)
     spaces: sakadu::spaces::Spaces,
-    /// 막 만든 공유 공간의 공유 폴더: 그 구역이 보이면 이름 상자를 연다
+    /// 설정에서 이름을 바꾸려는 공유 공간의 공유 폴더: 그 구역이 보이면 이름 상자를 연다
     space_naming: Option<String>,
-    /// 막 만든 공유 공간의 공유 폴더: 처음 이름을 정할 때 폴더 이름도 함께 바꾼다
-    space_fresh: Option<String>,
+    /// 만들기 판(설정 › Link)에 적어 둔 새 Link의 이름 (#168)
+    link_name: String,
     /// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만)
     space_marks: sakadu::spaces::Marks,
 }
@@ -1208,6 +1219,7 @@ impl App {
             side_scroll: 0.0,
             side_scroll_memo: [0.0; Panel::ALL.len()],
             side_pinned,
+            links_folded: sess.as_ref().is_some_and(|s| s.folded.iter().any(|f| f == link_side::FOLD_KEY)),
             side_peek: None,
             side_w,
             bar_arm: None,
@@ -1313,7 +1325,7 @@ impl App {
             pal_outside: None,
             spaces: sakadu::spaces::Spaces::load(),
             space_naming: None,
-            space_fresh: None,
+            link_name: link_make::NEW_NAME.to_string(),
             space_marks: Default::default(),
         };
         set_cue(filter_edit, "이 폴더에서 찾기");
@@ -1429,16 +1441,16 @@ impl App {
     }
 
     fn focus_target(&self) -> HWND {
-        // 설정 창에서는 글자가 필터 상자로 들어가지 않게 메인 창이 키를 받는다
+        // 설정 창에서는 글자가 필터 상자로 들어가지 않게 메인 창이 키를 받는다. 새 Link의 이름 칸을 쓰는 동안만 입력 상자가 받는다
         if self.settings.is_some() {
-            return self.hwnd;
+            return if self.edit_mode == EditMode::LinkName { self.rename_edit } else { self.hwnd };
         }
         if self.cmd.is_some() {
             return self.cmd_edit;
         }
         match self.edit_mode {
             EditMode::Address(_) => self.addr_edit,
-            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename => self.rename_edit,
+            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkName | EditMode::WorkspaceRename => self.rename_edit,
             EditMode::None if self.pal_focus && self.pal_shown() => self.search_edit,
             // 즐겨찾기에 키보드가 있으면 메인 창이 키를 받는다 (필터 상자에 커서가 깜박이지 않게)
             EditMode::None if self.fav_focus => self.hwnd,

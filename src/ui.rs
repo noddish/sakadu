@@ -177,6 +177,8 @@ pub const SIDE_ROW_PAD: f32 = SP_S;
 pub const SIDE_HINT_H: f32 = 40.0;
 /// 고정 목록과 '모든 공간' 사이의 구분 줄: 위아래 간격(8)과 그 가운데의 가는 선(1). 글자는 없다
 pub const SIDE_DIVIDER_H: f32 = SP_S + 1.0 + SP_S;
+/// 사이드바 Link 구역(#168)의 머리글 위 간격: 바로 위 즐겨찾기 줄과 떨어뜨린다
+pub const SIDE_SECTION_GAP: f32 = SP_S;
 /// 늘 보이는 드라이브 줄의 용량 막대 (오른쪽 끝)
 pub const SIDE_GAUGE_W: f32 = 40.0;
 pub const SIDE_GAUGE_H: f32 = 4.0;
