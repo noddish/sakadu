@@ -67,6 +67,7 @@ mod messages;
 mod paint;
 mod modal;
 mod zones;
+mod update_ui;
 use palette::{G_SEARCH, PalGate, PalStatus, TIMER_SEARCH, TIMER_SEARCH_READY};
 use sidebar::{BAR_W, Panel, Side, TIMER_BAR_HOVER, TIMER_SIDE_ANIM, TIMER_SIDE_CLOSE};
 use preview::{Preview, TIMER_PREVIEW, thumb_key};
@@ -168,6 +169,9 @@ enum Hit {
     HiddenButton,
     /// 도구 막대의 새 폴더 단추 (지금 칸에 만든다)
     NewFolderButton,
+    /// 도구 막대의 새 버전 알림과 그 닫기 단추
+    Update,
+    UpdateClose,
     SplitX,
     SplitY,
     /// 두 나눔선이 만나는 곳 (4칸 가운데, 3칸 T자): 두 선을 함께 끈다
@@ -677,6 +681,8 @@ pub struct App {
     side_anim: Option<std::time::Instant>,
     /// 되돌리기 단추가 달린 알림: (칸, 알릴 때의 기록 번호). 그 뒤로 기록이 바뀌면 단추를 감춘다
     toast_undo: Option<(usize, u64)>,
+    /// 새 버전 알림 (update_ui.rs)
+    update: update_ui::UpdateState,
     /// 되돌리기 기록이 바뀔 때마다(넣기·꺼내기) 하나씩 오른다
     undo_rev: u64,
     wheel: Option<Wheel>,
@@ -1263,6 +1269,7 @@ impl App {
             workspaces,
             side_anim: None,
             toast_undo: None,
+            update: update_ui::UpdateState::load(),
             undo_rev: 0,
             wheel: None,
             net_cache: HashMap::new(),
@@ -1326,6 +1333,7 @@ impl App {
             let _ = crate::service::status();
         });
         self.register_global_hotkey();
+        self.update_start();
         for p in 0..self.layout.count() {
             self.load(p, false);
         }

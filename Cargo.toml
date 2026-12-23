@@ -34,8 +34,12 @@ windows = { version = "0.62.2", features = [
     # 훑어보기에서 동영상·소리를 트는 Media Foundation 미디어 엔진
     "Win32_Media_MediaFoundation",
     "Win32_NetworkManagement_WNet",
+    # 새 버전 확인과 받기 (updater.rs)
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # 받은 새 버전의 검사값(SHA-256) (updater.rs)
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",

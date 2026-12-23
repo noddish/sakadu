@@ -269,6 +269,67 @@ pub fn paint_toolbar(g: &impl Canvas, t: &Theme, s: &ToolbarScene) {
     }
 }
 
+/// 새 버전 알림: 도구 막대의 비어 있는 가운데, 칸 나누기 단추 바로 왼쪽에 놓는 칩 (sakadu::update).
+/// 도구 막대의 단추 자리는 건드리지 않는다. 자리가 모자라면 짧은 글자로, 그래도 모자라면 두지 않는다 (설정에서는 늘 보인다)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UpdateChip {
+    pub chip: R,
+    pub text: R,
+    /// 닫기(×) 단추. 받고 바꾸는 동안은 없다 (폭 0)
+    pub close: R,
+    /// 짧은 글자로 그린다
+    pub short: bool,
+}
+
+/// 글자 앞뒤 여백과 닫기 단추의 폭
+const CHIP_PAD: f32 = 12.0;
+const CHIP_CLOSE_W: f32 = 28.0;
+
+/// left: 쓸 수 있는 왼쪽 끝(ToolbarSpec.left), full·short: 두 글자의 폭, closable: 닫기 단추를 둔다
+pub fn update_chip(left: f32, m: &ToolbarGeom, full: f32, short: f32, closable: bool) -> Option<UpdateChip> {
+    let right = m.layout.l - TOOL_GAP;
+    let close_w = if closable { CHIP_CLOSE_W } else { 0.0 };
+    // 글자가 끝에서 잘려 보이지 않게 폭은 올림한다
+    let width = |text: f32| CHIP_PAD + text.ceil() + if closable { 4.0 + close_w } else { CHIP_PAD };
+    let is_short = right - width(full) < left;
+    let w = width(if is_short { short } else { full });
+    if right - w < left {
+        return None;
+    }
+    let chip = R::new(right - w, m.layout.t, right, m.layout.b);
+    let close = R::new(chip.r - close_w, chip.t, chip.r, chip.b);
+    let text = R::new(chip.l + CHIP_PAD, chip.t, if closable { close.l } else { chip.r - 4.0 }, chip.b);
+    Some(UpdateChip { chip, text, close, short: is_short })
+}
+
+/// 새 버전 알림에서 마우스가 올라간 곳
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ChipHover {
+    None,
+    Text,
+    Close,
+}
+
+pub fn paint_update_chip(g: &impl Canvas, t: &Theme, c: &UpdateChip, stage: crate::update::Stage, hover: ChipHover) {
+    // 옅은 강조 색 바탕에 강조 색 글자 (지금 탭과 같은 짝). 하지 못했을 때는 단추판의 무채색
+    let calm = stage == crate::update::Stage::Failed;
+    let (bg, fg) = if calm { (seg_track(t), t.text) } else { (t.accent_soft, t.chip_text) };
+    g.fill_round(c.chip, TOOL_R, bg);
+    if t.high_contrast {
+        g.stroke_round(c.chip.inset(0.5, 0.5), TOOL_R, t.border, 1.0);
+    }
+    if hover == ChipHover::Text {
+        g.fill_round(R::new(c.chip.l, c.chip.t, c.close.l, c.chip.b).inset(3.0, 3.0), TOOL_R - 3.0, hover_fill(t));
+    }
+    g.text(&if c.short { stage.short() } else { stage.text() }, c.text, Font::Normal, fg);
+    if c.close.w() > 0.0 {
+        if hover == ChipHover::Close {
+            g.fill_round(c.close.inset(3.0, 3.0), TOOL_R - 3.0, hover_fill(t));
+        }
+        g.glyph(G_CLOSE, c.close, true, fg);
+    }
+}
+
 /// 보기 방식 그림 (16×16, r 가운데). 아이콘 글꼴에 여섯 가지가 한 벌로 없어서 직접 그린다
 pub fn draw_view_icon(g: &impl Canvas, r: R, view: ViewMode, c: Color) {
     let (x, y) = (r.cx() - 8.0, r.cy() - 8.0);
@@ -450,6 +511,27 @@ mod tests {
             assert!(kept.windows(2).all(|p| p[0].r <= p[1].l), "w={w}");
             assert!(kept.iter().all(|r| r.l >= 100.0 && r.r <= 100.0 + w), "w={w}");
         }
+    }
+
+    /// 새 버전 알림: 칸 나누기 단추 왼쪽에 붙고, 좁으면 짧은 글자로, 더 좁으면 없다. 도구 막대의 단추와 겹치지 않는다
+    #[test]
+    fn update_chip_sits_left_of_the_buttons_and_shrinks_before_it_disappears() {
+        let win = |left: f32, right: f32| ToolbarSpec { nav: false, up: false, refresh: false, new_folder: true, preview: false, ..spec(left, right) };
+        let need = toolbar_need(&win(0.0, 0.0));
+        let at = |free: f32, closable: bool| {
+            let m = toolbar_geom(&win(100.0, 100.0 + need + free));
+            (update_chip(100.0, &m, 150.3, 50.0, closable), m.layout.l)
+        };
+        let (c, layout) = at(600.0, true);
+        let c = c.unwrap();
+        assert!(!c.short && c.chip.r < layout && c.text.w() >= 150.3 && c.text.r <= c.close.l && c.close.r == c.chip.r);
+        assert_eq!((c.chip.h(), c.chip.t), (TOOL_H, (WORKBAR_H - TOOL_H) / 2.0));
+        let c = at(120.0, true).0.unwrap();
+        assert!(c.short && c.chip.l >= 100.0 && c.text.w() >= 50.0);
+        assert_eq!(at(40.0, true).0, None);
+        // 받는 동안: 닫기 단추가 없다
+        let c = at(600.0, false).0.unwrap();
+        assert!(c.close.w() == 0.0 && c.text.w() >= 150.3 && c.text.r <= c.chip.r);
     }
 
     #[test]

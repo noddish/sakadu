@@ -31,7 +31,7 @@ while IFS= read -r f; do
     src/main.rs | src/app.rs | src/app/* | src/win.rs | src/win/* \
       | src/acl.rs | src/archive.rs | src/defaultfm.rs | src/droptarget.rs | src/folders.rs | src/gfx.rs \
       | src/logo.rs | src/office.rs | src/origin.rs | src/page.rs | src/popup.rs | src/service.rs | src/shell.rs \
-      | src/space_probe.rs | src/stall.rs | src/testutil.rs | src/theme.rs | src/thumbs.rs | src/tray.rs | src/undo.rs)
+      | src/space_probe.rs | src/stall.rs | src/testutil.rs | src/theme.rs | src/thumbs.rs | src/tray.rs | src/undo.rs | src/updater.rs)
       windows=true ;;
     # 그 밖(공용 코드, Cargo.toml·Cargo.lock, 다른 설정): 둘 다
     *)

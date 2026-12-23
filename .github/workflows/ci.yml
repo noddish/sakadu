@@ -53,6 +53,13 @@ jobs:
         run: cargo test --locked
       - name: Build release
         run: cargo build --release --locked
+      # 업데이트를 실제 앱으로: 가짜 릴리스 서버에서 새 버전을 받아 바꾸고 다시 켜지는지, 진짜 GitHub의 답도 읽는지
+      - name: Update from a fake release
+        shell: pwsh
+        timeout-minutes: 5
+        run: ./scripts/test-update.ps1
+      - name: Ask GitHub for the latest release
+        run: cargo test --locked --bin sakadu asks_github -- --ignored
 
   # 훑어보기의 Office 도우미 (office/, sakadu-office.exe): Craft로 Word·PowerPoint 문서의 쪽을 그린다.
   # 본체와 따로 된 작업 공간이라 따로 시험·빌드하고, 릴리스 묶음에 넣는 라이선스 고지도 만들어 본다.

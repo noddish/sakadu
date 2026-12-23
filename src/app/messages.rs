@@ -144,6 +144,8 @@ impl App {
                         self.start_card();
                     } else if id == gif::TIMER_GIF {
                         self.on_gif_timer();
+                    } else if id == update_ui::TIMER_UPDATE {
+                        self.on_update_timer();
                     } else if id == TIMER_PROBE {
                         self.on_probe_timer();
                     } else if id == TIMER_REDRAW {
@@ -300,6 +302,7 @@ impl App {
                 crate::WM_APP_ZONE => self.on_zone(*Box::from_raw(lp.0 as *mut zones::ZoneRead)),
                 crate::WM_APP_FOLDER_MADE => self.on_folder_made(*Box::from_raw(lp.0 as *mut file_ops::FolderMade)),
                 crate::WM_APP_OPENED => self.on_opened(*Box::from_raw(lp.0 as *mut modal::Opened)),
+                crate::WM_APP_UPDATE => self.on_update(*Box::from_raw(lp.0 as *mut update_ui::UpdateMsg)),
                 crate::WM_APP_CLIPPED => self.on_clipped(*Box::from_raw(lp.0 as *mut modal::Clipped)),
                 m if (WM_APP_NOTIFY..WM_APP_NOTIFY + shell::WATCH_SLOTS as u32).contains(&m) => {
                     shell::ack_notify(wp, lp);
@@ -559,7 +562,7 @@ impl App {
             && matches!(
                 hit,
                 Hit::Rail(_) | Hit::RailAdd | Hit::WsSwitch | Hit::WsCompact | Hit::WsCarousel(CarouselHit::Tile(_) | CarouselHit::Name) | Hit::SidePin | Hit::SearchButton | Hit::PalClose | Hit::PalScope(_) | Hit::PalInstall | Hit::PalAddFolder
-                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
+                    | Hit::PreviewPin | Hit::PreviewOpen | Hit::HiddenButton | Hit::NewFolderButton | Hit::Update | Hit::UpdateClose | Hit::FindButton(_) | Hit::CardExpand | Hit::CardClose | Hit::Card
             )
         {
             return;
@@ -617,6 +620,8 @@ impl App {
             Hit::HiddenButton => self.toggle_hidden(),
             // 지금 칸에 만들고 이름 상자를 연다 (Ctrl+Shift+N과 같다)
             Hit::NewFolderButton => self.new_folder(self.active),
+            Hit::Update => self.update_press(),
+            Hit::UpdateClose => self.update_later(),
             Hit::CardExpand | Hit::Card => self.toggle_card_large(),
             Hit::CardClose => self.close_card(),
             Hit::PreviewPin => self.toggle_preview_pin(),
