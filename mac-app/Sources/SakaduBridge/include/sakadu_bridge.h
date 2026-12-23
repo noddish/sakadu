@@ -519,6 +519,48 @@ void sakadu_tree_finish(SakaduTree *t, const char *path, SakaduTreeKids *kids); 
 bool sakadu_tree_observe(SakaduTree *t, const SakaduListing *l);  // 칸이 읽은 목록으로 고친다. 바뀌었으면 true
 SakaduRows *sakadu_tree_follow(SakaduTree *t, const char *const *places, size_t np, const char *const *disk_paths, size_t nd, const char *dir, int32_t *root_out);  // 지금 폴더까지 펼친다. 읽을 경로들 (없으면 NULL)
 
+// ── 새 버전 (공용 sakadu::update. Windows와 같은 규칙과 말) ──
+// 인터넷에 묻고 받는 일과 앱을 바꿔 넣는 일은 Updater.swift가 한다. 돌려준 글(char *)은 sakadu_string_free로 푼다
+typedef struct {
+    uint32_t major, minor, patch;
+} SakaduVersion;
+
+typedef struct {
+    uint64_t first_secs, every_secs;  // 켠 뒤 처음 물을 때까지, 다시 묻는 간격
+    uint64_t max_zip;                 // 이보다 크면 받지 않는다 (바이트)
+    bool test;                        // 이 맥 안의 시험용 서버를 쓴다 (SAKADU_UPDATE_BASE)
+} SakaduUpdateRules;
+
+typedef struct {
+    uint8_t kind;     // 1 새 버전이 있다, 2 받는 중, 3 바꾸는 중, 4 하지 못했다
+    uint8_t percent;  // 받는 중일 때 0~100
+    SakaduVersion version;  // 새 버전이 있을 때
+} SakaduUpdateStage;
+
+typedef struct {
+    SakaduRect chip, text, close;  // close 폭 0은 닫기 단추가 없는 것
+    bool short_text;
+} SakaduUpdateChip;
+
+SakaduUpdateRules sakadu_update_rules(void);
+char *sakadu_update_latest_url(void);  // 최신 릴리스로 넘겨주는 주소
+char *sakadu_update_user_agent(void);
+bool sakadu_update_newer(const char *url, SakaduVersion *out);  // 넘겨준 주소의 버전이 지금보다 새것인지
+char *sakadu_update_version_text(SakaduVersion v);
+char *sakadu_update_zip_url(SakaduVersion v);
+char *sakadu_update_sum_url(SakaduVersion v);
+char *sakadu_update_sum(const char *text, SakaduVersion v);  // 검사값 파일의 내용에서 그 압축 파일의 검사값. 없으면 NULL
+uint8_t sakadu_update_percent(uint64_t got, uint64_t total);
+bool sakadu_update_check(void);  // 확인하고 알릴지 (update.txt)
+bool sakadu_update_set_check(bool on);
+bool sakadu_update_may_tell(SakaduVersion v);
+bool sakadu_update_put_off(SakaduVersion v);  // 하루 동안 알리지 않는다
+char *sakadu_update_text(SakaduUpdateStage stage, bool short_text);
+char *sakadu_update_tip(SakaduUpdateStage stage);  // 누를 수 없는 단계면 NULL
+char *sakadu_update_note(uint8_t which);  // 0 받지 못함, 1 온전하지 않음, 2 쓸 수 없음, 3 하던 작업, 4 옮긴 뒤 다시, 5 macOS가 예전 판, 6 내일 다시 알리기, 7 직접 다시 켜기
+void sakadu_update_log(SakaduUpdateStage stage);
+bool sakadu_update_chip(float left, SakaduRect layout, float full, float short_w, bool closable, SakaduUpdateChip *out);  // 둘 자리가 없으면 false
+
 #ifdef __cplusplus
 }
 #endif

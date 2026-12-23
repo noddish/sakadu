@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'mac-app/**'
+      - 'src/update.rs'
+      - 'scripts/update-server.py'
+      - 'scripts/mac-test-update.sh'
       - '.github/workflows/mac-swift.yml'
 permissions:
   contents: read
@@ -60,16 +63,24 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           mac-app/scripts/build.sh release --universal 2>&1 | tee "$RUNNER_TEMP/release.log"
           ditto -c -k --keepParent target/mac-app/release/Sakadu.app Sakadu-universal.zip
+      # 가짜 릴리스로 업데이트를 처음부터 끝까지: 찾고, 받고, 자신을 바꾸고, 다시 켜기
+      - name: Update from a fake release
+        timeout-minutes: 10
+        run: scripts/mac-test-update.sh 2>&1 | tee "$RUNNER_TEMP/update.log"
       - uses: actions/upload-artifact@v7
         with:
           name: Sakadu-universal
           path: Sakadu-universal.zip
           if-no-files-found: error
           retention-days: 14
-      - name: Show build failures in the PR
+      - name: Show build and update failures in the PR
         if: failure()
         run: |
-          LC_ALL=C awk '/error:|error\[|실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$RUNNER_TEMP/release.log"
+          for log in "$RUNNER_TEMP"/{release,update}.log; do
+            if [[ -f "$log" ]]; then
+              LC_ALL=C awk '/error:|error\[|^실패 |실행 파일의 SDK 판|No such file|not found/ && !seen[$0]++ && count++ < 30 { print "::error::" substr($0,1,500) }' "$log"
+            fi
+          done
 
   # 위에서 묶은 앱의 Intel 쪽을 돌려 본다: 진짜 Intel 맥(macOS 15)과, 최신 macOS의 Rosetta.
   # macos-26-intel은 쓰지 않는다: 그 러너는 맥의 아이콘 서비스가 답하지 않아, 아이콘을 묻는 앱은 무엇이든 멈춘다 (2026-12-22에 확인)

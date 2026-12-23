@@ -35,6 +35,8 @@ final class Workbar: NSView {
             needsLayout = true
         }
     }
+    /// 새 버전 알림 (칸 나누기 단추 왼쪽의 빈 자리. 알릴 것이 없으면 숨어 있다)
+    let updateChip = UpdateChip()
     /// 칸 나누기 메뉴가 열려 있다 (단추를 옅은 강조 색으로)
     var layoutOpen = false { didSet { layoutButton.isOn = layoutOpen; needsDisplay = true } }
 
@@ -54,6 +56,7 @@ final class Workbar: NSView {
         hiddenButton.onRing = true
         compact.isHidden = true
         addSubview(compact)
+        addSubview(updateChip)
         setAccessibilityElement(true)
         setAccessibilityRole(.toolbar)
         setAccessibilityLabel("작업 막대")
@@ -103,6 +106,7 @@ final class Workbar: NSView {
             s.isHidden = geom.search.width <= 0
             if geom.search.width > 0 { s.frame = geom.search }
         }
+        updateChip.place(left: from, layout: geom.layout)
         needsDisplay = true
     }
 
@@ -148,7 +152,7 @@ final class Workbar: NSView {
     }
 
     override func accessibilityChildren() -> [Any]? {
-        ((showsCompact ? [compact] : []) + [layoutButton, newFolderButton, hiddenButton] as [NSView] + (search.map { [$0] } ?? [])).filter { !$0.isHidden }
+        ((showsCompact ? [compact] : []) + (updateChip.isHidden ? [] : [updateChip.press, updateChip.close]) + [layoutButton, newFolderButton, hiddenButton] as [NSView] + (search.map { [$0] } ?? [])).filter { !$0.isHidden }
     }
 
     /// 확인용: 단추 자리 (폭 0은 없는 단추)

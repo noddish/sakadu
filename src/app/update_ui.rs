@@ -205,7 +205,7 @@ impl App {
     pub(super) fn update_chip(&self) -> Option<UpdateChip> {
         let stage = self.update.stage?;
         let w = |s: String| self.gfx.measure(&s, Font::Normal);
-        update_chip(self.toolbar_spec().left, &self.toolbar(), w(stage.text()), w(stage.short()), stage.is_idle())
+        update_chip(self.toolbar_spec().left, self.toolbar().layout, w(stage.text()), w(stage.short()), stage.is_idle())
     }
 
     pub(super) fn update_hit(&self, x: f32, y: f32) -> Option<Hit> {

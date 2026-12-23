@@ -285,9 +285,9 @@ pub struct UpdateChip {
 const CHIP_PAD: f32 = 12.0;
 const CHIP_CLOSE_W: f32 = 28.0;
 
-/// left: 쓸 수 있는 왼쪽 끝(ToolbarSpec.left), full·short: 두 글자의 폭, closable: 닫기 단추를 둔다
-pub fn update_chip(left: f32, m: &ToolbarGeom, full: f32, short: f32, closable: bool) -> Option<UpdateChip> {
-    let right = m.layout.l - TOOL_GAP;
+/// left: 쓸 수 있는 왼쪽 끝(ToolbarSpec.left), layout: 칸 나누기 단추(ToolbarGeom.layout), full·short: 두 글자의 폭, closable: 닫기 단추를 둔다
+pub fn update_chip(left: f32, layout: R, full: f32, short: f32, closable: bool) -> Option<UpdateChip> {
+    let right = layout.l - TOOL_GAP;
     let close_w = if closable { CHIP_CLOSE_W } else { 0.0 };
     // 글자가 끝에서 잘려 보이지 않게 폭은 올림한다
     let width = |text: f32| CHIP_PAD + text.ceil() + if closable { 4.0 + close_w } else { CHIP_PAD };
@@ -296,7 +296,7 @@ pub fn update_chip(left: f32, m: &ToolbarGeom, full: f32, short: f32, closable: 
     if right - w < left {
         return None;
     }
-    let chip = R::new(right - w, m.layout.t, right, m.layout.b);
+    let chip = R::new(right - w, layout.t, right, layout.b);
     let close = R::new(chip.r - close_w, chip.t, chip.r, chip.b);
     let text = R::new(chip.l + CHIP_PAD, chip.t, if closable { close.l } else { chip.r - 4.0 }, chip.b);
     Some(UpdateChip { chip, text, close, short: is_short })
@@ -520,7 +520,7 @@ mod tests {
         let need = toolbar_need(&win(0.0, 0.0));
         let at = |free: f32, closable: bool| {
             let m = toolbar_geom(&win(100.0, 100.0 + need + free));
-            (update_chip(100.0, &m, 150.3, 50.0, closable), m.layout.l)
+            (update_chip(100.0, m.layout, 150.3, 50.0, closable), m.layout.l)
         };
         let (c, layout) = at(600.0, true);
         let c = c.unwrap();

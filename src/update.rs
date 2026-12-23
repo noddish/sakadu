@@ -282,6 +282,8 @@ pub enum Trouble {
     Busy,
     /// 맥: 내려받은 자리에서 바로 열어, 맥이 앱을 바꿀 수 없는 곳에서 돌리고 있다
     Moved,
+    /// 맥: 새 버전이 이 맥의 macOS보다 새 판에서만 돈다 (바꾸면 열 수 없게 된다)
+    OldSystem,
 }
 
 impl Trouble {
@@ -292,6 +294,7 @@ impl Trouble {
             Trouble::NoWrite => "사카두가 있는 폴더에 쓸 수 없어 업데이트하지 못했어요",
             Trouble::Busy => "하던 파일 작업이 끝나면 다시 눌러 주세요",
             Trouble::Moved => "사카두를 응용 프로그램 폴더로 옮긴 뒤 다시 열면 업데이트할 수 있어요",
+            Trouble::OldSystem => "새 버전은 더 새로운 macOS가 필요해 설치하지 않았어요",
         }
     }
 }

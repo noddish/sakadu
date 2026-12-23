@@ -815,6 +815,102 @@ nonisolated enum Geom {
         let g = sakadu_toolbar_geom(spec)
         return Toolbar(layout: rect(g.layout), tools: rect(g.tools), newFolder: rect(g.new_folder), hidden: rect(g.hidden), search: rect(g.search))
     }
+
+    /// 작업 막대의 새 버전 칩 (막대 안의 좌표). close 폭 0은 닫기 단추가 없는 것, isShort면 짧은 글자로
+    struct UpdateSpot {
+        var chip, text, close: CGRect
+        var isShort: Bool
+    }
+
+    /// 칸 나누기 단추(layout) 바로 왼쪽. full·short: 두 글자의 폭. 둘 자리가 없으면 nil
+    static func updateChip(left: CGFloat, layout: CGRect, full: CGFloat, short: CGFloat, closable: Bool) -> UpdateSpot? {
+        var c = SakaduUpdateChip()
+        guard sakadu_update_chip(Float(left), sakadu(layout), Float(full), Float(short), closable, &c) else { return nil }
+        return UpdateSpot(chip: rect(c.chip), text: rect(c.text), close: rect(c.close), isShort: c.short_text)
+    }
+}
+
+// ── 새 버전 ──
+
+/// 릴리스 번호 (0.29.0)와 그 버전의 맥용 파일 (규칙은 Rust: sakadu::update)
+nonisolated struct UpdateVersion: Sendable, Equatable {
+    fileprivate let raw: SakaduVersion
+
+    static func == (a: UpdateVersion, b: UpdateVersion) -> Bool {
+        (a.raw.major, a.raw.minor, a.raw.patch) == (b.raw.major, b.raw.minor, b.raw.patch)
+    }
+
+    /// 최신 릴리스 주소가 넘겨준 주소에서 읽는다. 지금보다 새것이 아니면 nil
+    init?(newerIn url: String) {
+        var v = SakaduVersion()
+        guard sakadu_update_newer(url, &v) else { return nil }
+        raw = v
+    }
+
+    var text: String { UpdateRule.take(sakadu_update_version_text(raw)) ?? "" }
+    var zipURL: String { UpdateRule.take(sakadu_update_zip_url(raw)) ?? "" }
+    var sumURL: String { UpdateRule.take(sakadu_update_sum_url(raw)) ?? "" }
+    /// 검사값 파일의 내용에서 이 버전 압축 파일의 검사값 (소문자 16진수)
+    func sum(in text: String) -> String? { UpdateRule.take(sakadu_update_sum(text, raw)) }
+    /// 지금 알려도 되는지 (꺼 두었거나 '나중에'를 누른 지 얼마 안 됐으면 아니다)
+    var mayTell: Bool { sakadu_update_may_tell(raw) }
+    /// 하루 동안 알리지 않는다
+    func putOff() { _ = sakadu_update_put_off(raw) }
+}
+
+/// 새 버전 알림의 단계 (글자는 Rust: sakadu::update::Stage. Windows와 같다)
+nonisolated enum UpdateStage: Sendable, Equatable {
+    case ready(UpdateVersion), getting(UInt8), installing, failed
+
+    private var raw: SakaduUpdateStage {
+        var s = SakaduUpdateStage()
+        switch self {
+        case .ready(let v): (s.kind, s.version) = (1, v.raw)
+        case .getting(let p): (s.kind, s.percent) = (2, p)
+        case .installing: s.kind = 3
+        case .failed: s.kind = 4
+        }
+        return s
+    }
+
+    var text: String { UpdateRule.take(sakadu_update_text(raw, false)) ?? "" }
+    var short: String { UpdateRule.take(sakadu_update_text(raw, true)) ?? "" }
+    /// 누르면 무슨 일이 있는지. 누를 수 없는 동안은 nil
+    var tip: String? { UpdateRule.take(sakadu_update_tip(raw)) }
+    /// 누르거나 닫을 수 있는지 (받고 바꾸는 동안은 아니다)
+    var isIdle: Bool {
+        switch self {
+        case .ready, .failed: true
+        case .getting, .installing: false
+        }
+    }
+    func log() { sakadu_update_log(raw) }
+}
+
+/// 업데이트하지 못한 까닭 (sakadu_update_note의 번호)
+nonisolated enum UpdateTrouble: UInt8, Error {
+    case network, broken, noWrite, busy, moved, oldSystem
+    var text: String { UpdateRule.note(rawValue) }
+}
+
+/// 새 버전 확인의 규칙과 설정 (Rust: sakadu::update)
+nonisolated enum UpdateRule {
+    static let times = sakadu_update_rules()
+    static var latestURL: String { take(sakadu_update_latest_url()) ?? "" }
+    static var userAgent: String { take(sakadu_update_user_agent()) ?? "" }
+    static var laterTip: String { note(6) }
+    static var restartYourself: String { note(7) }
+    /// 확인하고 알릴지 (설정 폴더의 update.txt)
+    static var check: Bool { sakadu_update_check() }
+    /// 적지 못하면 false
+    static func setCheck(_ on: Bool) -> Bool { sakadu_update_set_check(on) }
+    static func percent(_ got: Int64, of total: Int64) -> UInt8 { sakadu_update_percent(UInt64(max(0, got)), UInt64(max(0, total))) }
+
+    fileprivate static func note(_ which: UInt8) -> String { take(sakadu_update_note(which)) ?? "" }
+    fileprivate static func take(_ s: UnsafeMutablePointer<CChar>?) -> String? {
+        defer { sakadu_string_free(s) }
+        return s.map { String(cString: $0) }
+    }
 }
 
 enum Core {

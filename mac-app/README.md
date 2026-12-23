@@ -40,6 +40,8 @@ Rust 공용 코드 (src/lib.rs)              폴더 읽기·정렬, 작업 공�
 | `Sources/Sakadu/PreviewPane.swift` | 오른쪽 미리 보기 창 `⌥P` (맥의 훑어보기 화면, 고정) |
 | `Sources/Sakadu/StartScreen.swift` | 새 탭 시작 화면 (배치·이웃 규칙은 Rust `ui::start`) |
 | `Sources/Sakadu/Settings.swift` | 설정 창 `⌘,` (SwiftUI) |
+| `Sources/Sakadu/Updater.swift` | 새 버전 알림: 언제 묻고 무엇을 보일지, 작업 막대의 칩, 설정의 줄 (규칙과 말은 Rust `update`) |
+| `Sources/Sakadu/UpdateWork.swift` | 새 버전을 묻고, 받아 검사하고, 앱을 바꿔 넣고, 다시 켜기 (화면 없이 뒷줄에서) |
 | `Sources/Sakadu/App.swift` | 시작, 메뉴 막대, 확인용 `--snapshot`·`--selftest` |
 | `Info.plist` | 앱 묶음 정보 (판 번호는 Cargo.toml에서 넣는다) |
 | `scripts/build.sh` | Rust → Swift → `Sakadu.app` 묶기, 애드혹 서명 |
@@ -65,6 +67,7 @@ mac-app/scripts/build.sh release --universal
 
 `mac-app/`이나 `.github/workflows/mac-swift.yml`이 바뀐 PR에서는 GitHub Actions의 **Mac Swift**가 macOS에서 앱 빌드, Rust 연결부 시험, 아래 자체 시험을 차례로 실행한다.
 릴리스와 똑같이 묶은 유니버설 앱도 만들어, 그 Intel 쪽을 진짜 Intel 맥(macOS 15)과 최신 macOS의 Rosetta에서 자체 시험으로 돌린다.
+그 앱으로 업데이트도 처음부터 끝까지 해 본다 (`scripts/mac-test-update.sh`: 가짜 릴리스 서버에서 받아 자신을 바꾸고 다시 켜기).
 `SAKADU_SELFTEST_FULLSCREEN=1`을 주면 전체 화면 시험도 한다 (화면을 통째로 차지해서 자동 빌드에서만 켠다).
 `SAKADU_SELFTEST_WAIT=2`를 주면 시험이 동작을 기다리는 시간을 두 배로 늘린다 (느린 Intel 러너용).
 
