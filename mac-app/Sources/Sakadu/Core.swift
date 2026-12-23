@@ -1435,6 +1435,9 @@ nonisolated struct FolderLink: Equatable, Sendable {
     /// member가 묶인 Link들. nil이면 모두
     static func list(member: String?) -> [FolderLink] { take(sakadu_links(member)) }
 
+    /// 다른 서버에 있어 이 Link 폴더를 열어도 저절로 읽지 않는 연결된 폴더 (누르면 읽는다). 서버에 묻지 않는다
+    var remoteMembers: Set<String> { Set(members.filter { !sakadu_link_auto_read(path, $0) }) }
+
     /// folder가 Link 폴더인 Link
     static func of(folder: String) -> FolderLink? { take(sakadu_links_of_folder(folder)).first }
 

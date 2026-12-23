@@ -688,6 +688,18 @@ pub unsafe extern "C" fn sakadu_links_of_folder(folder: *const c_char) -> *mut S
     Box::into_raw(Box::new(SakaduLinks::read(&Spaces::load(), Which::Folder(dir))))
 }
 
+/// Link 폴더 folder를 열 때 연결된 폴더 member를 저절로 읽어도 되는지. 다른 서버에 있으면 false: 누를 때만 읽는다 (Windows와 같다). 서버에 묻지 않는다
+///
+/// # Safety
+/// folder와 member는 null이거나 NUL로 끝나는 경로.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_auto_read(folder: *const c_char, member: *const c_char) -> bool {
+    match unsafe { (str_of(folder), str_of(member)) } {
+        (Some(folder), Some(member)) => sakadu::disks::auto_read(folder, member),
+        _ => false,
+    }
+}
+
 /// 어디에도 안 보이는 항목이 있는 폴더 (설정의 '열기'). Link가 바뀌었으면 null. sakadu_string_free로 푼다
 ///
 /// # Safety

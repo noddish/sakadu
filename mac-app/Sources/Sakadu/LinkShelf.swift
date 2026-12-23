@@ -44,6 +44,12 @@ final class LinkShelf: NSView {
     private var parts: [Part] = []
     /// 접은 연결된 폴더 (칸이 살아 있는 동안)
     private var closed: Set<String> = []
+    /// 다른 서버에 있는 연결된 폴더: 누르기 전에는 읽지도 지켜보지도 않는다 (Windows와 같다. 꺼진 서버를 기다리지 않게)
+    private var remote: Set<String> = []
+    /// 그 가운데 이 폴더를 연 뒤로 누른 것
+    private var pressed: Set<String> = []
+    /// 확인용: 다른 서버에 있는 것으로 볼 연결된 폴더
+    var debugRemote: Set<String>?
     private enum Line: Equatable { case head(Int), item(Int, Int), note(Int) }
     private var lines: [Line] = []
     /// 끌어 온 것을 놓을 연결된 폴더 (머리글을 강조한다)
@@ -139,16 +145,19 @@ final class LinkShelf: NSView {
             listing = nil
             hub = nil
             parts = []
+            pressed = []
             place = path ?? ""
             refill()
         }
         guard let path else { return }
         Task { [weak self] in
-            let (found, folder) = await Task.detached { () -> ([FolderLink], FolderLink?) in
+            let (found, folder, far) = await Task.detached { () -> ([FolderLink], FolderLink?, Set<String>) in
                 let found = FolderLink.list(member: path)
-                return (found, found.isEmpty ? FolderLink.of(folder: path) : nil)
+                let folder = found.isEmpty ? FolderLink.of(folder: path) : nil
+                return (found, folder, folder?.remoteMembers ?? [])
             }.value
             guard let self, request == generation else { return }
+            remote = debugRemote ?? far
             links = found
             picker.removeAllItems()
             for link in found {
@@ -208,9 +217,15 @@ final class LinkShelf: NSView {
         return ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent + "/" + name
     }
 
-    /// 연결된 폴더 하나를 읽는다 (접었으면 읽지 않는다)
+    /// 다른 서버에 있어 누르기를 기다린다
+    private func waits(_ path: String) -> Bool { remote.contains(path) && !pressed.contains(path) }
+
+    /// 머리글만 보인다: 접었거나, 누르기를 기다린다
+    private func shut(_ path: String) -> Bool { closed.contains(path) || waits(path) }
+
+    /// 연결된 폴더 하나를 읽는다 (머리글만 보이면 읽지 않는다)
     private func read(_ i: Int) {
-        guard let link = hub, parts.indices.contains(i), !closed.contains(parts[i].path) else { return }
+        guard let link = hub, parts.indices.contains(i), !shut(parts[i].path) else { return }
         parts[i].turn += 1
         let turn = parts[i].turn, path = parts[i].path, show = hiddenFiles, order = sort, watch = pane?.watch
         Task { [weak self] in
@@ -229,7 +244,7 @@ final class LinkShelf: NSView {
 
     /// 지켜볼 폴더: 묶인 폴더에서는 Link 폴더와 섞은 범위 폴더, Link 폴더에서는 펼친 연결된 폴더
     var watchDirs: [String] {
-        if hub != nil { return parts.map(\.path).filter { !closed.contains($0) } }
+        if hub != nil { return parts.map(\.path).filter { !shut($0) } }
         guard let link = current, link.available else { return [] }
         return [link.path] + (listing?.parts ?? [])
     }
@@ -244,7 +259,7 @@ final class LinkShelf: NSView {
 
     private func refill() {
         lines = hub == nil ? [] : parts.indices.flatMap { i -> [Line] in
-            guard !closed.contains(parts[i].path) else { return [.head(i)] }
+            guard !shut(parts[i].path) else { return [.head(i)] }
             guard let l = parts[i].listing, l.count > 0 else { return [.head(i), .note(i)] }
             return [Line.head(i)] + (0..<l.count).map { Line.item(i, $0) }
         }
@@ -278,7 +293,12 @@ final class LinkShelf: NSView {
 
     private func toggle(_ i: Int) {
         let path = parts[i].path
-        if closed.remove(path) == nil { closed.insert(path) }
+        if shut(path) {
+            closed.remove(path)
+            pressed.insert(path)
+        } else {
+            closed.insert(path)
+        }
         refill()
         pane?.syncLinkWatch()
         read(i)
@@ -331,7 +351,7 @@ final class LinkShelf: NSView {
             add("열기", #selector(menuOpen(_:)), path)
             add("새 탭에서 열기", #selector(menuOpenTab(_:)), path)
             menu.addItem(.separator())
-            add(closed.contains(path) ? "펼치기" : "접기", #selector(menuToggle(_:)), path)
+            add(shut(path) ? "펼치기" : "접기", #selector(menuToggle(_:)), path)
             return menu
         }
         guard let (list, k) = item(at: row) else { return nil }
@@ -478,7 +498,7 @@ final class LinkShelf: NSView {
         guard hub != nil else { return (0..<count).map { i in listing!.name(at: i) + (listing!.tag(at: i).map { " [\($0)]" } ?? "") } }
         return lines.map { line in
             switch line {
-            case .head(let i): (closed.contains(parts[i].path) ? "▸ " : "▾ ") + parts[i].name
+            case .head(let i): (shut(parts[i].path) ? "▸ " : "▾ ") + parts[i].name + (waits(parts[i].path) ? " (\(Self.elsewhere))" : "")
             case .item(let i, let k): parts[i].listing?.name(at: k) ?? ""
             case .note(let i): "(\(note(i)))"
             }
@@ -501,6 +521,9 @@ final class LinkShelf: NSView {
 extension LinkShelf: NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int { hub == nil ? count : lines.count }
 
+    /// 누르기를 기다리는 머리글의 말 (Windows와 같다: pane::ZoneState::Ask)
+    private static let elsewhere = "다른 서버에 있어요 · 눌러서 열기"
+
     /// 연결된 폴더의 안내 줄 (읽는 중, 비어 있음, 읽지 못한 까닭)
     private func note(_ i: Int) -> String { parts[i].error ?? (parts[i].listing == nil ? "읽는 중…" : "비어 있음") }
 
@@ -520,11 +543,11 @@ extension LinkShelf: NSTableViewDataSource, NSTableViewDelegate {
         switch lines[row] {
         case .head(let i):
             let path = parts[i].path
-            cell.set(text: parts[i].name, image: Icons.folder, treeDepth: 0, expanded: !closed.contains(path)) { [weak self] in
+            cell.set(text: parts[i].name, image: Icons.folder, treeDepth: 0, expanded: !shut(path)) { [weak self] in
                 guard let self, let i = parts.firstIndex(where: { $0.path == path }) else { return }
                 toggle(i)
             }
-            cell.setMark(parts[i].listing.map { "\($0.count)개" })
+            cell.setMark(waits(path) ? Self.elsewhere : parts[i].listing.map { "\($0.count)개" })
             cell.toolTip = path
         case .note(let i):
             cell.set(text: "", treeDepth: 1)

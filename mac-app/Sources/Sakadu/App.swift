@@ -1115,6 +1115,21 @@ extension SelfTest {
             p.toast.text == "‘음악’ 폴더에만 넣었어요" && fm.fileExists(atPath: empty + "/혼자.txt") && !fm.fileExists(atPath: link.path + "/혼자.txt")
         }
         await expect("Link 폴더: 넣은 파일이 그 구역에 보임", { shelf.debugLines }) { shelf.debugLines.contains("혼자.txt") }
+        // 다른 서버에 있는 연결된 폴더는 누를 때만 읽는다
+        shelf.debugRemote = [empty]
+        p.go(root)
+        _ = await settle { !p.tab.loading && p.tab.path == root }
+        p.go(link.path)
+        let far = "▸ 음악 (다른 서버에 있어요 · 눌러서 열기)"
+        await expect("Link 폴더: 다른 서버의 폴더는 저절로 읽지도 지켜보지도 않음", { (shelf.debugLines, shelf.watchDirs) }) {
+            shelf.debugLines.contains(far) && shelf.debugLines.contains("회의록.md") && !shelf.debugLines.contains("혼자.txt") && shelf.watchDirs.count == 2 && !shelf.watchDirs.contains(empty)
+        }
+        shelf.debugPress(far)
+        await expect("Link 폴더: 누르면 읽음", { shelf.debugLines }) { shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("혼자.txt") && shelf.watchDirs.contains(empty) }
+        p.refreshLinks(force: true)
+        await wait(0.3)
+        check("Link 폴더: 누른 뒤에는 다시 읽어도 펼친 채", shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("혼자.txt"))
+        shelf.debugRemote = nil
 
         // 사이드바 (D)
         await expect("사이드바 Link: 머리글과 Link마다 한 줄, 연 Link는 지금 위치로", { side.debugLinks }) { side.debugLinks == ["Link", "같이"] && side.debugIsCurrent(path: link.path) }

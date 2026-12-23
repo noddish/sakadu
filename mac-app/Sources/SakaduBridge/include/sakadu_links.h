@@ -22,6 +22,7 @@ typedef struct {
 
 SakaduLinks *sakadu_links(const char *member); // NULL이면 모든 Link
 SakaduLinks *sakadu_links_of_folder(const char *folder); // folder가 Link 폴더인 Link
+bool sakadu_link_auto_read(const char *folder, const char *member); // Link 폴더를 열 때 member를 저절로 읽어도 되는지 (다른 서버면 false). 서버에 묻지 않는다
 char *sakadu_link_unseen_folder(const char *id); // 어디에도 안 보이는 항목이 있는 폴더. 없으면 NULL. sakadu_string_free로 푼다
 size_t sakadu_links_count(const SakaduLinks *links);
 const SakaduLink *sakadu_link_at(const SakaduLinks *links, size_t i);
