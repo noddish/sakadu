@@ -1,0 +1,58 @@
+# 버릴 것: 새 버전 알림의 모습을 찍어 기록에 남긴다 (합치기 전에 지운다)
+name: tmp update shots
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: cargo build --locked
+      - shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $w = "$env:RUNNER_TEMP/shot"; New-Item -ItemType Directory $w, "$w/r", "$w/l" | Out-Null
+          Set-Content "$w/Sakadu-v99.0.0-windows-x64.zip" "x"
+          $env:APPDATA = "$w/r"; $env:LOCALAPPDATA = "$w/l"
+          function Shot($name) {
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $img = New-Object Drawing.Bitmap $b.Width, $b.Height
+            $g = [Drawing.Graphics]::FromImage($img); $g.CopyFromScreen(0, 0, 0, 0, $img.Size)
+            $f = "$w/$name.jpg"; $img.Save($f, [Drawing.Imaging.ImageFormat]::Jpeg)
+            $t = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f))
+            Write-Host "SHOT-BEGIN $name"
+            for ($i = 0; $i -lt $t.Length; $i += 4000) { Write-Host ("SHOT " + $t.Substring($i, [Math]::Min(4000, $t.Length - $i))) }
+            Write-Host "SHOT-END $name"
+          }
+          $s = Start-Process python -ArgumentList "scripts/update-server.py", "`"$w/Sakadu-v99.0.0-windows-x64.zip`"", "99.0.0", "--bad-sum" -RedirectStandardOutput "$w/url.txt" -PassThru -NoNewWindow
+          Start-Sleep 3
+          $env:SAKADU_UPDATE_BASE = (Get-Content "$w/url.txt" -TotalCount 1).Trim()
+          $p = Start-Process target/debug/sakadu.exe -ArgumentList "C:\Windows" -PassThru; Start-Sleep 12; Shot "win-ready"
+          Stop-Process -Id $p.Id; Start-Sleep 1
+          $env:SAKADU_UPDATE_PRESS = "1"
+          $p = Start-Process target/debug/sakadu.exe -ArgumentList "C:\Windows" -PassThru; Start-Sleep 12; Shot "win-failed"
+          Stop-Process -Id $p.Id; Stop-Process -Id $s.Id
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - run: mac-app/scripts/build.sh debug
+      - run: |
+          mkdir -p "$RUNNER_TEMP/cfg"
+          app=target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu
+          shot() {
+            local name=$1; shift
+            "$app" --snapshot "$RUNNER_TEMP/$name.png" --config "$RUNNER_TEMP/cfg" "$@" 2>/dev/null || true
+            sips -s format jpeg -s formatOptions 70 "$RUNNER_TEMP/$name.png" --out "$RUNNER_TEMP/$name.jpg" >/dev/null
+            echo "SHOT-BEGIN $name"; base64 -i "$RUNNER_TEMP/$name.jpg" | fold -w 4000 | sed 's/^/SHOT /'; echo; echo "SHOT-END $name"
+          }
+          shot mac-ready --update ready
+          shot mac-getting --update getting --dark
+          shot mac-failed --update failed
+          shot mac-settings --update ready --settings
