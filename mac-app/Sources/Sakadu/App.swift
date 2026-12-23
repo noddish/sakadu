@@ -2069,6 +2069,63 @@ extension SelfTest {
         check("기본 보기: 처음 값으로 돌려 둠", w.store.defaultView == PaneLook() && session().contains("defview=0\n"))
     }
 
+    /// 회전판 위의 스크롤: 진짜 스크롤처럼 창에 사건을 넘겨 회전판까지 가는지, 몇 칸 가는지 본다
+    static func carouselScrollChecks(_ w: MainWindowController, check: (String, Bool) -> Void) {
+        let wheel = w.sidebar.carousel
+        // 둘뿐이면 이전과 다음이 같은 공간이라 방향을 볼 수 없다: 하나 더 두고 끝나면 지운다
+        w.debugAddWorkspace()
+        let n = w.store.count, start = w.currentWorkspaceIndex
+        defer { w.switchWorkspace(start); w.debugRemoveLastWorkspace() }
+        guard let win = w.window, let tall = NSScreen.screens.first?.frame.height, n >= 3 else { return check("회전판 스크롤: 준비 (공간 \(n)개)", false) }
+        let at = wheel.convert(NSPoint(x: wheel.bounds.midX, y: wheel.bounds.midY), to: nil)
+        /// 스크롤 한 조각. phase는 손가락(1 시작, 2 움직임, 4 뗌), glide는 손을 뗀 뒤의 관성(1 시작, 2 움직임, 3 끝). 마우스 휠은 둘 다 0
+        func send(dx: Int32 = 0, dy: Int32 = 0, smooth: Bool = true, phase: Int64 = 0, glide: Int64 = 0) {
+            guard let cg = CGEvent(scrollWheelEvent2Source: nil, units: smooth ? .pixel : .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return }
+            // 창이 적히지 않은 사건은 화면 자리를 창 자리로 읽는다: 창 자리를 그대로 넣는다 (위아래만 뒤집는다)
+            cg.location = CGPoint(x: at.x, y: tall - at.y)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: glide)
+            if let e = NSEvent(cgEvent: cg) { win.sendEvent(e) }
+        }
+        /// 트랙패드로 한 번 쓸기: 손가락 여섯 조각, 뗀 뒤 관성 여섯 조각
+        func swipe(dx: Int32 = 0, dy: Int32 = 0) {
+            for i in 0..<6 { send(dx: dx, dy: dy, phase: i == 0 ? 1 : 2) }
+            send(phase: 4)
+            for i in 0..<6 { send(dx: dx, dy: dy, glide: i == 0 ? 1 : 2) }
+            send(glide: 3)
+        }
+        func went(_ by: Int) -> Bool { w.currentWorkspaceIndex == (start + by + n) % n }
+        wheel.debugNoMotion = true
+        defer { wheel.debugNoMotion = false }
+
+        send(dy: -1, smooth: false)
+        check("회전판 스크롤: 마우스 휠을 아래로 한 번이면 다음 공간", went(1))
+        send(dy: 1, smooth: false)
+        check("회전판 스크롤: 마우스 휠을 위로 한 번이면 이전 공간", went(0))
+        swipe(dy: -30)
+        check("회전판 스크롤: 트랙패드로 한 번 쓸면 다음 공간 (관성까지 한 칸만)", went(1))
+        swipe(dy: 30)
+        check("회전판 스크롤: 트랙패드로 반대로 쓸면 이전 공간", went(0))
+        swipe(dx: -30)
+        check("회전판 스크롤: 트랙패드로 옆으로 쓸어도 다음 공간", went(1))
+        swipe(dx: 30, dy: 4)
+        check("회전판 스크롤: 옆으로 쓸 때 조금 비스듬해도 옆으로 본다", went(0))
+        swipe(dy: -1)
+        check("회전판 스크롤: 살짝 스친 것은 넘기지 않음", went(0))
+
+        // 휠을 부드럽게 바꿔 주는 마우스 프로그램: 시작·끝 표시 없이 잘게 온다. 시간을 정해 넣어 본다
+        var step = ScrollStep()
+        /// from초부터 1/60초마다 조각 count개. 넘어간 칸들
+        func roll(_ dy: CGFloat, count: Int, from: TimeInterval) -> [Int] {
+            (0..<count).map { step.take(dx: 0, dy: dy, smooth: true, phase: [], glide: [], at: from + Double($0) / 60) }.filter { $0 != 0 }
+        }
+        check("회전판 스크롤: 부드러운 휠 한 번(0.3초)은 한 칸", roll(-8, count: 18, from: 10) == [1])
+        check("회전판 스크롤: 부드러운 휠을 다시 굴리면 또 한 칸", roll(8, count: 18, from: 11) == [-1])
+        check("회전판 스크롤: 부드러운 휠을 계속 굴리면(1초) 천천히 이어 감", (2...3).contains(roll(-8, count: 60, from: 12).count))
+        // 다른 곳에서 시작한 쓸기의 뒷부분만 오면 넘기지 않는다
+        check("회전판 스크롤: 시작을 보지 못한 쓸기는 세지 않음", step.take(dx: 0, dy: -90, smooth: true, phase: .changed, glide: [], at: 20) == 0)
+    }
+
     /// 사이드바 너비: 끌어 바꾸면 세션에 적고(Windows와 같은 sidew), 다시 켜면 그 너비로. 작업 공간과는 상관없다
     /// Workspace 보기 셋 (Windows와 같은 설정 spaces=·rail=): 레일(사이드바 안 왼쪽 줄, 칸 쪽 변), 목록, 회전판과 공간 메뉴
     static func workspaceViewChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
@@ -2210,6 +2267,7 @@ extension SelfTest {
         }
         await wait(0.4)
         check("회전판: 220ms 뒤에 멈춤", !wheel.debugSliding && wheel.shift == 0 && w.currentWorkspaceIndex == start)
+        carouselScrollChecks(w, check: check)
 
         // 레일을 칸 쪽 변에
         w.setLook(.spaces, SpaceView.rail.rawValue)
