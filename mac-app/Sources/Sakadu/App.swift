@@ -1030,6 +1030,25 @@ extension SelfTest {
             p.toast.debugAction == "범위 바꾸기" && p.toast.text.hasSuffix("모두 함께 봐요") && fm.fileExists(atPath: fresh)
         }
         check("함께 볼 폴더: 넣은 파일이 구역에 보임", await settle { p.linkShelf.count == 2 })
+        // 고른 것은 목록과 구역 가운데 한쪽에만: 구역에서 고른 채 ⌘⌫를 눌러도 목록의 파일은 그대로다
+        p.go(here)
+        await expect("Link 구역: 묶인 폴더로 돌아옴", { (p.tab.path, p.linkShelf.count) }) {
+            !p.tab.loading && p.tab.path == here && p.linkShelf.current?.here == here && p.linkShelf.count == 2 && (p.tab.listing?.count ?? 0) > 0
+        }
+        for stop in [ViewStop.list, .iconM] {
+            p.setStop(stop)
+            p.selectFirstRows(1)
+            let kept = p.selectedItems.map(\.path)
+            p.linkShelf.debugSelect(2)
+            let moved = p.selectedItems.isEmpty && p.linkShelf.debugSelected == 2
+            w.moveToTrash(nil)
+            await wait(0.2)
+            let safe = kept.count == 1 && kept.allSatisfy { fm.fileExists(atPath: $0) }
+            p.selectFirstRows(1)
+            check("Link 구역: 고른 것은 목록과 구역 가운데 한쪽에만 (\(stop))", moved && safe && p.linkShelf.debugSelected == 0 && p.selectedItems.count == 1)
+        }
+        p.select(rows: [])
+        p.setStop(.list)
     }
 
     /// Link 폴더에서 한 목록으로 보기, 사이드바의 Link, 새 Link 만들기 판 (#168)

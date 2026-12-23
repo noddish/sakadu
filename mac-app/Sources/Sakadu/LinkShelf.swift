@@ -365,6 +365,11 @@ final class LinkShelf: NSView {
         if let row = (0..<rows).first(where: { item(at: $0).map { $0.list[$0.index].path } == path }) { reveal(row) }
     }
 
+    /// 고른 것을 푼다 (칸의 목록에서 골랐다)
+    func clearSelection() {
+        if table.numberOfSelectedRows > 0 { table.deselectAll(nil) }
+    }
+
     // ── 끌어 놓기 ──
 
     private enum Drop {
@@ -478,6 +483,9 @@ final class LinkShelf: NSView {
             }
         }
     }
+    /// 확인용: 앞의 줄 n개를 고른 것처럼 (0이면 푼다)과, 고른 줄 수
+    func debugSelect(_ n: Int) { table.selectRowIndexes(IndexSet(0..<min(n, table.numberOfRows)), byExtendingSelection: false) }
+    var debugSelected: Int { table.numberOfSelectedRows }
     func debugPress(_ line: String) { if let row = debugLines.firstIndex(of: line) { press(row) } }
     func debugMenu(_ line: String) -> NSMenu? { debugLines.firstIndex(of: line).flatMap { contextMenu(row: $0) } }
     /// 파일을 그 이름의 연결된 폴더 구역(nil이면 Link 구역)에 놓은 것처럼
@@ -524,6 +532,11 @@ extension LinkShelf: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { item(at: row) != nil }
+
+    /// 여기서 골랐으면 칸의 목록에서 고른 것을 푼다 (takeSelection의 반대쪽)
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if table.numberOfSelectedRows > 0 { pane?.yieldSelection() }
+    }
 }
 
 /// 우클릭한 줄을 알려 주는 목록

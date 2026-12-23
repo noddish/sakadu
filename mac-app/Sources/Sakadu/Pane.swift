@@ -1675,6 +1675,7 @@ final class PaneViewController: NSViewController {
         let idx = keys.isEmpty ? IndexSet() : IndexSet((0..<l.count).filter { keys.contains(l.key(at: $0)) })
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
+            takeSelection()
             // 맨 앞이 고정한 항목이면 맨 위로 (따라오는 항목으로 가라고 하면 스크롤하지 않는다)
             if let first = idx.first {
                 if first < grid.pinCount { grid.scrollToTop() } else { grid.scrollToItems(at: [grid.indexPath(row: first)], scrollPosition: .nearestHorizontalEdge) }
@@ -1696,26 +1697,35 @@ final class PaneViewController: NSViewController {
     func select(rows: IndexSet) {
         if tab.stop.isIcons {
             grid.selectionIndexPaths = Set(rows.map { grid.indexPath(row: $0) })
+            takeSelection()
         } else {
             table.selectRowIndexes(rows, byExtendingSelection: false)
         }
     }
 
     func selectFirstRows(_ n: Int) {
-        let count = tab.listing?.count ?? 0
-        let idx = IndexSet(0..<min(n, count))
-        if tab.stop.isIcons {
-            grid.selectionIndexPaths = Set(idx.map { grid.indexPath(row: $0) })
-        } else {
-            table.selectRowIndexes(idx, byExtendingSelection: false)
-        }
+        select(rows: IndexSet(0..<min(n, tab.listing?.count ?? 0)))
         focus()
     }
 
     /// 파일 목록 자리 (탭 줄과 경로 막대 사이. 칸의 좌표)
     var bodyRect: NSRect { tableScroll.frame }
 
+    /// 고른 것은 목록과 아래 Link 구역 가운데 한쪽에만 있다: 구역에서 고른 채 누른 ⌘⌫가 목록에 남은 파일을 지우지 않게 (#168).
+    /// 목록에서 골랐으면 구역에서 고른 것을 푼다. 아이콘 보기는 코드로 고르면 알림이 없어 고른 곳에서 부른다
+    func takeSelection() {
+        if !selectedRows.isEmpty { linkShelf.clearSelection() }
+    }
+
+    /// Link 구역에서 골랐다: 목록에서 고른 것을 푼다
+    func yieldSelection() {
+        guard !selectedRows.isEmpty else { return }
+        select(rows: [])
+        selectionChanged()
+    }
+
     func selectionChanged() {
+        takeSelection()
         guard !restoring else { return }
         updateStatus()
         delegate?.paneDidSelect(self)

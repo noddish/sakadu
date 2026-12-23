@@ -902,6 +902,7 @@ extension PaneViewController {
         if tab.stop.isIcons {
             let path = grid.indexPath(row: row)
             grid.selectionIndexPaths = [path]
+            takeSelection()
             grid.scrollToItems(at: [path], scrollPosition: .nearestHorizontalEdge)
             grid.layoutSubtreeIfNeeded()
             guard let cell = grid.item(at: path) as? IconItem else { return }
