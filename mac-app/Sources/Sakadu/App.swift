@@ -1049,6 +1049,32 @@ extension SelfTest {
         }
         p.select(rows: [])
         p.setStop(.list)
+        // 두 칸: 지금 칸이 아닌 칸의 구역을 누르거나 고르면 그 칸이 지금 칸이 된다 (⌘⌫가 옆 칸에서 고른 파일을 지우지 않게)
+        func layout(_ l: PaneLayout) {
+            let item = NSMenuItem()
+            item.tag = l.rawValue
+            w.setLayout(item)
+        }
+        layout(.twoH)
+        let side = w.panes.panes[1], was = side.tab.path
+        side.go(here)
+        await expect("Link 구역: 두 칸이면 옆 칸에도 보임", { (side.tab.path, side.linkShelf.count) }) { !side.tab.loading && side.tab.path == here && side.linkShelf.count == 2 }
+        w.panes.paneDidActivate(p)
+        p.selectFirstRows(1)
+        let kept = p.selectedItems.map(\.path)
+        let focused = side.linkShelf.debugFocus()
+        check("Link 구역: 옆 칸의 구역을 누르면 그 칸이 지금 칸", focused && w.panes.active === side && side.view.window?.firstResponder !== side.debugListView)
+        w.panes.paneDidActivate(p)
+        side.linkShelf.debugSelect(1)
+        let picked = w.panes.active === side && side.linkShelf.debugSelected == 1
+        w.moveToTrash(nil)
+        await wait(0.2)
+        check("Link 구역: 옆 칸의 구역에서 고르고 지워도 앞 칸에서 고른 파일은 그대로", picked && kept.count == 1 && kept.allSatisfy { fm.fileExists(atPath: $0) } && p.selectedItems.map(\.path) == kept)
+        side.go(was)
+        w.panes.paneDidActivate(p)
+        layout(.one)
+        p.select(rows: [])
+        check("Link 구역: 한 칸으로 돌아옴", w.panes.active === p)
     }
 
     /// Link 폴더에서 한 목록으로 보기, 사이드바의 Link, 새 Link 만들기 판 (#168)
@@ -1119,6 +1145,7 @@ extension SelfTest {
         // 만들기 판 (F)
         guard let app = NSApp.delegate as? AppDelegate else { check("새 Link 만들기 판", false); return }
         app.settings.forget()
+        check("사이드바 Link: 머리글의 +에 그림이 있음", side.debugAddButton?.image != nil)
         side.debugAddLink()
         check("새 Link 만들기 판: 사이드바의 +로 설정 › Link가 열림", app.settings.isVisible && app.settings.model?.page == .links && app.settings.model?.linkName == "새 Link")
         guard let model = app.settings.model else { return }

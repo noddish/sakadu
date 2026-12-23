@@ -1399,9 +1399,9 @@ final class SidebarViewController: NSViewController {
     func debugClickLink(_ name: String?) {
         if let r = name.map({ debugLinkRow($0) }) ?? favoriteRow(in: "links", where: { $0.linkHead }) { openRow(r) }
     }
-    func debugAddLink() {
-        guard let r = favoriteRow(in: "links", where: { $0.linkHead }) else { return }
-        (outline.view(atColumn: 0, row: r, makeIfNecessary: true) as? SidebarRowView)?.addButton?.performClick(nil)
+    func debugAddLink() { debugAddButton?.performClick(nil) }
+    var debugAddButton: IconButton? {
+        favoriteRow(in: "links", where: { $0.linkHead }).flatMap { (outline.view(atColumn: 0, row: $0, makeIfNecessary: true) as? SidebarRowView)?.addButton }
     }
     /// 확인용: 이 Mac 구역의 줄 (경로, 이름, 깊이, 접기 표시 0 없음·1 접힘·2 펼침, 안내 줄인지)
     var debugTree: [(path: String, title: String, depth: Int, twist: Int, note: Bool)] {
@@ -1880,7 +1880,7 @@ final class SidebarRowView: NSView {
     private(set) var addButton: IconButton?
 
     func showAddButton(target: AnyObject, action: Selector) {
-        let b = IconButton(icon: "plus", tip: "새 Link 만들기", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rRow)
+        let b = IconButton(icon: "add", tip: "새 Link 만들기", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rRow)
         b.target = target
         b.action = action
         addSubview(b)

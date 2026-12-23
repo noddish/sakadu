@@ -1717,8 +1717,9 @@ final class PaneViewController: NSViewController {
         if !selectedRows.isEmpty { linkShelf.clearSelection() }
     }
 
-    /// Link 구역에서 골랐다: 목록에서 고른 것을 푼다
+    /// Link 구역에서 골랐다: 이 칸이 지금 칸이 되고 (⌘⌫는 지금 칸의 파일을 지운다), 목록에서 고른 것을 푼다
     func yieldSelection() {
+        becameActive()
         guard !selectedRows.isEmpty else { return }
         select(rows: [])
         selectionChanged()
@@ -2022,7 +2023,8 @@ final class PaneViewController: NSViewController {
         view.window?.makeFirstResponder(tab.isStart ? startView : tab.stop.isIcons ? grid as NSView : table)
     }
 
-    private func becameActive() {
+    /// 키보드가 이 칸으로 왔다: 지금 칸이 된다 (키보드는 옮기지 않는다)
+    func becameActive() {
         delegate?.paneDidActivate(self)
     }
 

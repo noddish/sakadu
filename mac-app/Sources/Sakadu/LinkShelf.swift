@@ -85,6 +85,7 @@ final class LinkShelf: NSView {
         table.dataSource = self
         table.delegate = self
         table.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+        table.onFocus = { [weak self] in self?.pane?.becameActive() }
         table.setAccessibilityLabel("Link 파일")
         scroll.documentView = table
         scroll.hasVerticalScroller = true
@@ -486,6 +487,9 @@ final class LinkShelf: NSView {
     /// 확인용: 앞의 줄 n개를 고른 것처럼 (0이면 푼다)과, 고른 줄 수
     func debugSelect(_ n: Int) { table.selectRowIndexes(IndexSet(0..<min(n, table.numberOfRows)), byExtendingSelection: false) }
     var debugSelected: Int { table.numberOfSelectedRows }
+    /// 확인용: 구역을 누른 것처럼 키보드를 준다
+    @discardableResult
+    func debugFocus() -> Bool { window?.makeFirstResponder(table) == true && window?.firstResponder === table }
     func debugPress(_ line: String) { if let row = debugLines.firstIndex(of: line) { press(row) } }
     func debugMenu(_ line: String) -> NSMenu? { debugLines.firstIndex(of: line).flatMap { contextMenu(row: $0) } }
     /// 파일을 그 이름의 연결된 폴더 구역(nil이면 Link 구역)에 놓은 것처럼
@@ -539,9 +543,16 @@ extension LinkShelf: NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-/// 우클릭한 줄을 알려 주는 목록
+/// 우클릭한 줄과 키보드를 얻은 것을 알려 주는 목록
 final class LinkShelfTable: NSTableView {
     var onMenu: ((Int) -> NSMenu?)?
+    var onFocus: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocus?() }
+        return ok
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let r = row(at: convert(event.locationInWindow, from: nil))
