@@ -1826,6 +1826,13 @@ final class SidebarRowView: NSView {
 
 /// 줄 뷰 뒤: 키보드로 고른 줄의 포커스 테두리와 놓을 줄의 강조. 지금 위치·올림 바탕은 목록(SidebarOutline)이 그린다 (그림자가 줄 밖으로 번지게)
 final class SidebarRowBackground: NSTableRowView {
+    /// 줄이 넓어지면 안의 칸 뷰도 함께: 창을 띄우며 사이드바가 기억한 너비로 넓어질 때 표는 줄만 넓히고 칸 뷰는 처음 너비로 둔다 (글자가 일찍 잘린다)
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard numberOfColumns > 0, let cell = view(atColumn: 0) as? NSView, cell.frame.maxX != newSize.width else { return }
+        cell.setFrameSize(NSSize(width: max(0, newSize.width - cell.frame.minX), height: cell.frame.height))
+    }
+
     override var isSelected: Bool { didSet { needsDisplay = true } }
     /// 놓을 줄: 목록의 놓을 줄과 같은 선택 색 바탕, 글자는 밝게
     override var isTargetForDropOperation: Bool {
