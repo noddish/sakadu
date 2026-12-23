@@ -3884,6 +3884,12 @@ extension SelfTest {
         check("새 버전: 하지 못하면 직접 받기", shown(.failed) && !chip.close.isHidden)
 
         up.debugShow(.ready(v), offer: offer)
+        Extracting.running += 1
+        up.press()
+        check("새 버전: 압축 파일에서 꺼내는 동안에는 바꾸지 않고 기다리게 함", up.stage == .ready(v) && up.note == UpdateTrouble.busy.text)
+        Extracting.finished()
+        w.panes.active.toast.hide()
+
         check("새 버전: ×를 누르면 하루 동안 알리지 않음 (설정에는 남음)", v.mayTell && chip.close.accessibilityPerformPress() && up.stage == nil && !v.mayTell && up.offer == offer)
         _ = bar.debugGeom
         check("새 버전: 닫으면 칩이 사라짐", chip.isHidden && (bar.accessibilityChildren()?.count ?? 0) == 4)

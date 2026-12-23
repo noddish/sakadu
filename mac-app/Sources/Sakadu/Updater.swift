@@ -59,6 +59,9 @@ final class Updater: ObservableObject {
         }
     }
 
+    /// 지금 끄면 하던 일을 잃는지: 파일 작업이나 압축 파일에서 꺼내기가 남아 있다
+    private var isBusy: Bool { FileDesk.shared.busy > 0 || Extracting.running > 0 }
+
     /// 칩이나 설정의 '업데이트'를 눌렀다
     func press() {
         if let stage, !stage.isIdle { return }
@@ -68,7 +71,7 @@ final class Updater: ObservableObject {
         }
         note = nil
         if let t = UpdateWork.blocked { return trouble(t) }
-        if FileDesk.shared.busy > 0 { return trouble(.busy) }
+        if isBusy { return trouble(.busy) }
         set(.getting(0))
         Task {
             let got = await Task.detached(priority: .userInitiated) {
@@ -78,7 +81,7 @@ final class Updater: ObservableObject {
             case .failure(let t): trouble(t)
             case .success(let staged):
                 // 받는 동안 시작한 파일 작업이 있으면 바꾸지 않고 다시 누르게 한다
-                if FileDesk.shared.busy > 0 {
+                if isBusy {
                     UpdateWork.discard(staged.folder)
                     return trouble(.busy)
                 }
@@ -95,7 +98,7 @@ final class Updater: ObservableObject {
 
     /// 새 버전으로 다시 켠다. 바꾸는 사이에 시작한 파일 작업이나 열린 확인 창이 있으면 끝날 때까지 1초마다 다시 본다
     private func restart() {
-        if FileDesk.shared.busy > 0 || NSApp.modalWindow != nil || NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
+        if isBusy || NSApp.modalWindow != nil || NSApp.windows.contains(where: { $0.attachedSheet != nil }) {
             return after(1) { $0.restart() }
         }
         if UpdateWork.openAfterQuit() { return NSApp.terminate(nil) }

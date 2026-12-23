@@ -224,12 +224,19 @@ pub fn install(dir: &Path) -> Result<PathBuf, Trouble> {
     let home = defaultfm::is_install_copy(&me).then(|| Prefs::load().home).flatten().map(PathBuf::from);
     // 그 자리의 파일이 지금 이 버전과 같을 때만 (사용자가 다른 버전을 둔 것이면 건드리지 않는다). 이쪽을 바꾸기 전에 견준다
     let home = home.filter(|h| defaultfm::same_build(h, &me));
-    install_at(dir, &me)?;
-    if let Some(h) = home {
-        let r = install_at(dir, &h);
-        diag::log(|| format!("update original at {} -> {r:?}", h.display()));
-    }
+    install_both(dir, &me, home.as_deref())?;
     Ok(me)
+}
+
+/// 원래 파일(home)을 먼저 바꾼다. 바꾸지 못하면 이쪽(me)도 그대로 두고 실패로 알린다: 이쪽만 바꾸면 예전 원래 파일을
+/// 다시 실행할 때 설치 사본이 말없이 예전 버전으로 돌아간다. 원래 파일만 바뀐 것은 괜찮다 (그것을 실행하면 사본이 따라온다)
+fn install_both(dir: &Path, me: &Path, home: Option<&Path>) -> Result<(), Trouble> {
+    if let Some(h) = home {
+        let r = install_at(dir, h);
+        diag::log(|| format!("update original at {} -> {r:?}", h.display()));
+        r?;
+    }
+    install_at(dir, me)
 }
 
 fn install_at(dir: &Path, exe: &Path) -> Result<(), Trouble> {
@@ -396,6 +403,16 @@ mod tests {
         assert_eq!(names, ["README.md", "sakadu-office-notices.txt", "sakadu-office.exe", "사카두.exe"], "no leftovers");
         // 쓸 수 없는 자리 (없는 폴더)
         assert_eq!(install_at(&stage, &home.join("없음").join("sakadu.exe")), Err(Trouble::NoWrite));
+        // 설치 사본으로 떠 있을 때: 원래 파일을 바꾸지 못하면 사본도 그대로, 바꾸면 둘 다
+        let (me, original) = (home.join("copy.exe"), home.join("original.exe"));
+        std::fs::write(&me, b"MZ old build").unwrap();
+        std::fs::write(&original, b"MZ old build").unwrap();
+        std::fs::create_dir(home.join("original.new.exe")).unwrap();
+        assert_eq!(install_both(&stage, &me, Some(&original)), Err(Trouble::NoWrite));
+        assert_eq!(std::fs::read(&me).unwrap(), b"MZ old build", "the copy must not get ahead of the original");
+        std::fs::remove_dir(home.join("original.new.exe")).unwrap();
+        install_both(&stage, &me, Some(&original)).unwrap();
+        assert!([&me, &original].iter().all(|p| std::fs::read(p).unwrap() == b"MZ new build"));
         discard(&stage);
         assert!(!stage.exists());
 
