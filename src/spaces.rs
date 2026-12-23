@@ -400,6 +400,10 @@ impl Spaces {
         }
         // 다른 공간의 공유 폴더·구성 폴더와 겹치면 안 된다: 구역이 구역 안에 보이거나 공유 폴더째 다른 구역에 걸린다
         for s in &self.list {
+            // 같은 이름의 Link를 같은 곳에 또 만들려 했다: 겹친 게 아니라 이름이 있는 것이다
+            if same_dir(&s.folder, &folder) {
+                return Err(Problem::Exists(folder));
+            }
             if overlaps(&s.folder, &folder) || s.members.iter().any(|m| overlaps(m, &folder)) {
                 return Err(Problem::OtherSpace(s.folder.clone()));
             }
@@ -798,6 +802,9 @@ mod tests {
         assert!(matches!(r, Err(Problem::OtherSpace(_))), "a shared folder cannot be a member: {r:?}");
         let r = s.plan_new(&dirs(&["E:\\x", "F:\\y"]), "둘째", Some(&shared), &guarded(), none);
         assert!(matches!(r, Err(Problem::OtherSpace(_))), "no shared folder inside another: {r:?}");
+        // 같은 곳에 같은 이름으로 또 만들면 겹쳤다고 하지 않고 이름이 이미 있다고 한다 (만들기 판의 처음 이름은 그때 뒤에 번호를 붙인다)
+        let again = s.plan_new(&dirs(&["D:\\업무\\c", "D:\\업무\\d"]), "첫째", None, &guarded(), none);
+        assert_eq!(again, Err(Problem::Exists(shared.clone())));
         // 다른 공간의 구성 폴더를 또 묶는 것은 된다 (한 폴더가 여러 공간에 든다)
         let ok = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\c"]), "둘째", None, &guarded(), none).unwrap();
         s.add(ok, None);

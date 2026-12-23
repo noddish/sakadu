@@ -29,6 +29,8 @@ const ZOOM_RANGE: (u32, u32) = (80, 200);
 /// − 숫자 + 조작: 단추 폭, 숫자 자리 폭
 const STEP_BTN_W: f32 = 32.0;
 const STEP_VALUE_W: f32 = 64.0;
+/// 글자 입력 칸의 폭
+const TEXT_W: f32 = 240.0;
 const THEMES: [(&str, &str); 3] = [("system", "시스템"), ("light", "밝게"), ("dark", "어둡게")];
 const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full", "날짜와 시각")];
 /// 좁은 칸에서 자세히 보기의 열: 가로 스크롤(켜짐) 또는 열 숨기기
@@ -146,7 +148,9 @@ pub enum Ctl {
     SpaceUnseen(u8),
     /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌리기
     SpacesUndo,
-    /// 묶을 폴더로 표시해 둔 것: 몇 번째 표시 빼기, 표시한 폴더로 만들기, 모두 풀기
+    /// 새 Link 만들기 판 (#168, link_make): 이름 칸, 묶을 폴더(표시해 둔 것) 더하기와 몇 번째 빼기, 만들기, 모두 빼기
+    LinkName,
+    MarkAdd,
     MarkRemove(u8),
     MarksMake,
     MarksClear,
@@ -205,6 +209,8 @@ enum Item {
     /// − 숫자 + 조작의 가운데 숫자 (누를 수 없다)
     Value(R, String),
     Key { r: R, label: String, capturing: bool, empty: bool, hit: SetHit },
+    /// 글자 입력 칸. 누르면 그 자리에 입력 상자가 열린다 (editing: 열려 있는 동안)
+    Text { r: R, text: String, editing: bool, hit: SetHit },
     Note(R, String),
 }
 
@@ -217,6 +223,8 @@ enum Widget {
     Drop(String, Ctl),
     Button(String, Ctl, usize),
     Key(String, bool, Ctl),
+    /// 글자 입력 칸 (지금 글자)
+    Text(String, Ctl),
     /// − 숫자 + : 0번은 줄이기, 1번은 늘리기 (키보드 ←→도 같다)
     Stepper(String, Ctl),
 }
@@ -319,7 +327,39 @@ impl App {
         if let Some(s) = &mut self.settings {
             s.note = Some(note.into());
         }
+        self.place_link_name();
         self.invalidate();
+    }
+
+    pub(super) fn clear_settings_note(&mut self) {
+        if let Some(s) = &mut self.settings {
+            s.note = None;
+        }
+        self.place_link_name();
+        self.invalidate();
+    }
+
+    /// 키보드 초점을 그 조작에 둔다
+    pub(super) fn focus_setting(&mut self, ctl: Ctl) {
+        if let Some(s) = &mut self.settings {
+            s.focus = Some(SetHit::Ctl(ctl, 0));
+        }
+    }
+
+    /// 새 Link의 이름 칸 자리 (#168). 그 칸이 없거나 창 밖으로 밀려났으면 None
+    pub(super) fn link_name_rect(&self) -> Option<R> {
+        let (items, _) = self.settings_items();
+        items.iter().find_map(|item| match item {
+            Item::Text { r, hit: SetHit::Ctl(Ctl::LinkName, _), .. } if r.t >= 0.0 && r.b <= self.h => Some(*r),
+            _ => None,
+        })
+    }
+
+    /// 이름 칸을 쓰는 동안 줄이 밀리면(스크롤, 안내가 뜸) 입력 상자도 따라간다
+    fn place_link_name(&mut self) {
+        if self.edit_mode == EditMode::LinkName {
+            self.layout_edits();
+        }
     }
 
     // ---------- 쪽마다 줄 ----------
@@ -588,7 +628,7 @@ impl App {
                                     "Workspace",
                                     "Workspace마다 화면(칸·탭·패널·미리 보기·검색어)과 Pinned, 색을 따로 기억해요 · Workspace 메뉴의 ‘새 Workspace 만들기’로 지금 화면을 새 Workspace로, 우클릭으로 이름·색 바꾸기 · 보이는 방식은 설정 → 화면".into(),
                                 ),
-                                tip("Link", "폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’ 하고, 멀리 있는 다른 폴더에서 같은 메뉴로 이어 만들어요 · 한 폴더 안의 폴더들은 함께 골라 바로 만들 수 있어요 · Link 폴더 하나의 파일이 연결된 폴더들의 목록 아래에 함께 보여요 · 지우면 모든 곳에서 함께 지워져요 · 설정 → Link에서 관리".into()),
+                                tip("Link", "폴더 둘 이상을 이어 Link 폴더 하나의 파일을 함께 봐요 · 폴더들을 골라 우클릭 → ‘Link’ → ‘고른 폴더로 새 Link 만들기’ · 멀리 있는 폴더는 ‘연결할 폴더로 표시’ 하거나 설정 → Link에서 더해요 · Link 폴더를 열면 연결된 폴더의 파일도 아래에 보여요 · Link 파일은 지우면 모든 곳에서 함께 지워져요".into()),
                                 tip("훑어보기", "Space · 고른 파일을 큰 창으로 봐요 · ↑↓로 다른 파일, Space·Esc로 닫기".into()),
                                 tip("자동 미리 보기 카드", format!("설정 → 일반에서 켜면 그림이나 글 파일을 고를 때 다른 칸 아래쪽에 카드로 보여요 · PDF·Office 문서는 미리 보기 창({})에서", k(Action::Preview))),
                                 tip("미리 보기 고정", format!("{}로 연 미리 보기의 핀 · 다른 파일을 골라도 그 파일을 계속 보고, 같은 드라이브 안에서 이름이 바뀌거나 옮겨져도 따라가요", k(Action::Preview))),
@@ -735,6 +775,11 @@ impl App {
                         wl = br.l;
                         parts.push(Item::Key { r: br, label: shown, capturing, empty: label == "없음", hit: SetHit::Ctl(ctl, 0) });
                     }
+                    Widget::Text(text, ctl) => {
+                        let br = R::new((cr - ww).max(tl), cy - half, cr, cy + half);
+                        wl = br.l;
+                        parts.push(Item::Text { r: br, text, editing: self.edit_mode == EditMode::LinkName, hit: SetHit::Ctl(ctl, 0) });
+                    }
                     Widget::Stepper(value, ctl) => {
                         let l = cr - ww;
                         wl = l;
@@ -771,7 +816,8 @@ impl App {
                 | Item::Seg { r, hit, .. }
                 | Item::Swatch { r, hit, .. }
                 | Item::Button { r, hit, .. }
-                | Item::Key { r, hit, .. } => (*r, *hit),
+                | Item::Key { r, hit, .. }
+                | Item::Text { r, hit, .. } => (*r, *hit),
                 Item::Back(r) => (*r, SetHit::Back),
                 _ => continue,
             };
@@ -796,7 +842,8 @@ impl App {
     /// 줄에 마우스를 올리면(키보드 초점이 그 줄의 조작에 있어도) 보여 줄 설명: (줄 이름 자리, 설명)
     pub(super) fn settings_tip(&self) -> Option<(R, String)> {
         let s = self.settings.as_ref()?;
-        if s.capture.is_some() {
+        // 키를 받거나 이름을 적는 동안에는 말풍선이 아래 줄을 가리지 않게
+        if s.capture.is_some() || self.edit_mode == EditMode::LinkName {
             return None;
         }
         let (items, _) = self.settings_items();
@@ -807,7 +854,7 @@ impl App {
         };
         let at = items.iter().find_map(|item| match item {
             Item::Label { row, index, .. } if target == SetHit::Row(*index) => Some(*row),
-            Item::Toggle { r, hit, .. } | Item::Seg { r, hit, .. } | Item::Swatch { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } if *hit == target => Some(*r),
+            Item::Toggle { r, hit, .. } | Item::Seg { r, hit, .. } | Item::Swatch { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } | Item::Text { r, hit, .. } if *hit == target => Some(*r),
             _ => None,
         })?;
         let (cx, cy) = (at.cx(), at.cy());
@@ -830,12 +877,17 @@ impl App {
         if let Some(s) = &mut self.settings {
             s.scroll = (s.scroll + dy).clamp(0.0, max);
         }
+        self.place_link_name();
         self.invalidate();
     }
 
     // ---------- 누르기 ----------
 
     pub(super) fn settings_click(&mut self, hit: SetHit, x: f32, y: f32) {
+        // 이름 칸을 쓰다가 다른 곳을 누르면 그 글자를 받아 둔다
+        if self.edit_mode == EditMode::LinkName {
+            self.commit_rename();
+        }
         let Some(s) = &mut self.settings else { return };
         s.focus = None;
         // 단축키를 받는 중에 다른 곳을 누르면 그만둔다
@@ -1008,15 +1060,16 @@ impl App {
                 let Some(dir) = self.space_marks.list().get(m as usize).cloned() else { return };
                 self.space_marks.unmark(&dir);
                 self.refresh_settings();
-                self.settings_note(format!("표시를 풀었어요: {dir}"));
+                self.settings_note(format!("뺐어요: {dir}"));
             }
             Ctl::MarksClear => {
                 self.space_marks.clear();
                 self.refresh_settings();
-                self.settings_note("표시를 모두 풀었어요");
+                self.settings_note("폴더를 모두 뺐어요");
             }
+            Ctl::LinkName => self.begin_link_name(),
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
-            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarksMake | Ctl::MenuLine(_) => {
+            Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarkAdd | Ctl::MarksMake | Ctl::MenuLine(_) => {
                 let pt = self.to_screen(x, y);
                 self.pending.push(Deferred::Settings { ctl, index: i, pt });
             }
@@ -1272,6 +1325,17 @@ impl App {
                     }
                     g.text(label, *r, Font::Hint, if *capturing { t.accent } else if *empty { t.faint } else { t.text });
                 }
+                // 입력 칸: 들어간 바탕. 입력 상자가 열려 있으면 그 상자와 같은 바탕에 글자는 상자가 그린다
+                Item::Text { r, text, editing, hit } => {
+                    g.fill_round(*r, R_CTRL, if *editing { t.pane } else { t.field });
+                    if hot(*hit) && !*editing {
+                        g.fill_round(*r, R_CTRL, hover_bg);
+                    }
+                    g.stroke_round(r.inset(0.5, 0.5), R_CTRL, t.border, 1.0);
+                    if !*editing {
+                        g.text(text, R::new(r.l + 12.0, r.t, r.r - 12.0, r.b), Font::Normal, t.text);
+                    }
+                }
                 Item::Nav { .. } | Item::Back(_) => {}
             }
         }
@@ -1340,7 +1404,7 @@ impl App {
         for item in &items {
             match item {
                 Item::Back(r) => stops.push((SetHit::Back, *r)),
-                Item::Nav { r, hit, .. } | Item::Toggle { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } => stops.push((*hit, *r)),
+                Item::Nav { r, hit, .. } | Item::Toggle { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } | Item::Text { r, hit, .. } => stops.push((*hit, *r)),
                 _ => {
                     let Some((ctl, ..)) = group(item) else { continue };
                     if seen.contains(&ctl) {
@@ -1510,6 +1574,7 @@ fn widget_size(g: &Gfx, w: &Widget) -> (f32, f32) {
             let shown = if *capturing { "키를 누르세요…" } else { label.as_str() };
             ((g.measure(shown, Font::Normal) + 28.0).max(96.0), CTL_H)
         }
+        Widget::Text(..) => (TEXT_W, CTL_H),
         Widget::Stepper(..) => (2.0 * STEP_BTN_W + STEP_VALUE_W, CTL_H),
     }
 }
@@ -1540,16 +1605,8 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::SpaceEnd(k) => end_space(hwnd, k as usize),
         Ctl::SpacePick(k) => repick_space_folder(hwnd, k as usize),
         Ctl::SpacesUndo => undo_spaces(hwnd),
-        Ctl::MarksMake => {
-            // 설정을 닫고 지금 칸에서 만든다: 알림과 이름 상자가 그 칸에 뜬다
-            let Some((pane, members)) = with_app(|a| {
-                a.close_settings();
-                (a.active, a.space_marks.list().to_vec())
-            }) else {
-                return;
-            };
-            zones::make_space(hwnd, pane, members);
-        }
+        Ctl::MarkAdd => link_make::add_folder(hwnd),
+        Ctl::MarksMake => link_make::make(hwnd),
         Ctl::GitHub => open_url(hwnd, "https://github.com/noddish/sakadu"),
         Ctl::Releases => open_url(hwnd, "https://github.com/noddish/sakadu/releases/latest"),
         Ctl::DataFolder => {
@@ -1802,38 +1859,12 @@ impl App {
                 header: String::new(),
                 rows: vec![row(
                     "Link 함께 보기",
-                    "연결된 폴더를 열면 목록 아래에 Link 파일을 함께 보여요 · 끄면 모든 칸에서 숨겨요 (연결은 그대로) · 보기 방식 메뉴에서도 바꿔요",
+                    "목록 아래에 Link 파일과 연결된 폴더의 파일을 함께 보여요 · 끄면 모든 칸에서 숨겨요 (연결은 그대로) · 보기 방식 메뉴에서도 바꿔요",
                     Widget::Toggle(self.look.link_zones, Ctl::LinkZones),
                 )],
             });
         }
-        // 묶을 폴더로 표시해 둔 것 (앱이 켜 있는 동안만): 멀리 있는 폴더끼리 묶는 입구
-        if !self.space_marks.is_empty() {
-            let marks = self.space_marks.list();
-            let mut rows: Vec<Row> = marks
-                .iter()
-                .enumerate()
-                .take(u8::MAX as usize)
-                .map(|(i, m)| row_status(util::file_name(m), "표시함", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0)))
-                .collect();
-            rows.push(if marks.len() >= 2 {
-                row("Link 만들기", format!("표시한 폴더 {}개를 한꺼번에 연결해요 · 멀리 있으면 Link 폴더를 둘 곳을 골라요", marks.len()), Widget::Button("만들기…".into(), Ctl::MarksMake, 0))
-            } else {
-                row_body("폴더를 하나 더 표시해 주세요", "다른 폴더에서 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’", Widget::None)
-            });
-            rows.push(row("표시 모두 풀기", "표시만 없어져요 · 폴더는 그대로예요 · 표시는 사카두를 끄면 사라져요", Widget::Button("모두 풀기".into(), Ctl::MarksClear, 0)));
-            cards.push(Card { header: "연결할 준비".into(), rows });
-        }
-        if self.spaces.is_empty() {
-            cards.push(Card {
-                header: String::new(),
-                rows: vec![row_body(
-                    "Link가 없어요",
-                    "폴더를 우클릭 → ‘Link’에서 연결할 폴더를 표시하고, 다른 폴더에서 이어 만들어요",
-                    Widget::None,
-                )],
-            });
-        }
+        cards.push(self.make_card());
         for (k, sp) in self.spaces.list().iter().enumerate().take(u8::MAX as usize) {
             let id = k as u8;
             let gone = s.space_gone.get(k).copied().unwrap_or(false);
@@ -1869,6 +1900,23 @@ impl App {
         cards
     }
 
+    /// 새 Link 만들기 판 (#168): 이름, 묶을 폴더들(표시해 둔 폴더. 앱이 켜 있는 동안만), 더하기, 만들기
+    fn make_card(&self) -> Card {
+        let marks = self.space_marks.list();
+        let mut rows = vec![row("이름", "구역 머리글과 사이드바에 보이는 이름 · Link 폴더의 이름은 ‘Link - 이름’이 돼요", Widget::Text(self.link_name.clone(), Ctl::LinkName))];
+        rows.extend(marks.iter().enumerate().take(u8::MAX as usize).map(|(i, m)| row_status(util::file_name(m), "연결할 폴더", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0))));
+        rows.push(row("폴더 더하기", "목록에서 폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’로도 여기에 들어와요", Widget::Button("더하기…".into(), Ctl::MarkAdd, 0)));
+        if marks.len() >= 2 {
+            rows.push(row("Link 만들기", "폴더들이 든 곳에 Link 폴더를 만들어요 · 서로 멀리 있으면 둘 곳을 골라요", Widget::Button("만들기".into(), Ctl::MarksMake, 0)));
+        } else {
+            rows.push(row_body("Link 만들기", if marks.is_empty() { "함께 볼 폴더를 둘 이상 더해 주세요" } else { "폴더를 하나 더 더해 주세요" }, Widget::None));
+        }
+        if !marks.is_empty() {
+            rows.push(row("모두 빼기", "이 목록에서만 없어져요 · 폴더는 그대로예요 · 목록은 사카두를 끄면 비워져요", Widget::Button("모두 빼기".into(), Ctl::MarksClear, 0)));
+        }
+        Card { header: "새 Link 만들기".into(), rows }
+    }
+
     /// 공유 공간 기록이 바뀌었다: 저장한다. 저장하지 못하면 before로 되돌리고 알린다.
     /// 공유 구역이 보이거나 생길 수 있는 칸을 다시 읽는다
     pub(super) fn spaces_changed(&mut self, before: sakadu::spaces::Spaces, done: impl Into<String>) {
@@ -1879,11 +1927,13 @@ impl App {
         }
         for p in 0..self.layout.count() {
             let tab = self.panes[p].tab();
-            let touched = !tab.zones.is_empty() || tab.loc.dir().is_some_and(|d| !self.spaces.of_member(d).is_empty());
+            let touched = !tab.zones.is_empty() || tab.loc.dir().is_some_and(|d| !self.spaces.of_member(d).is_empty() || self.spaces.of_folder(d).is_some());
             if touched && matches!(tab.state, LoadState::Ready) {
                 self.load(p, true);
             }
         }
+        // 사이드바의 Link 줄(#168)이 늘거나 줄었을 수 있다
+        self.side_rows_moved();
         self.refresh_settings();
         self.settings_note(done);
     }

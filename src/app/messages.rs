@@ -1018,7 +1018,7 @@ impl App {
             return;
         }
         match self.hit(x, y) {
-            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Pin(_))) => self.side_open(s, true),
+            Hit::Side(s @ (Side::Fav(crate::favorites::Row::Item { .. }) | Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Pin(_) | Side::Link(_))) => self.side_open(s, true),
             Hit::Tab(p, t) | Hit::TabClose(p, t) => self.close_tab_or_picked(p, t),
             Hit::Start(..) => {
                 if let Some((p, loc)) = start_target {
@@ -1376,7 +1376,12 @@ impl App {
                     true
                 }
                 VK_TAB => {
+                    // 새 Link의 이름 칸(설정 창)에서는 다음 조작으로 옮겨 간다
+                    let in_settings = self.edit_mode == EditMode::LinkName;
                     self.commit_rename();
+                    if in_settings {
+                        self.settings_key(vk);
+                    }
                     true
                 }
                 // 파일 이름 상자에서 ↑·↓: 저장하고 위·아래 항목의 이름 바꾸기로 (#144)
@@ -1408,7 +1413,7 @@ impl App {
     /// 입력 상자가 포커스를 잃으면: 이름 바꾸기는 확정, 주소 입력은 취소
     pub fn on_edit_blur(&mut self, id: i32) {
         match (id, self.edit_mode) {
-            (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename) => self.commit_rename(),
+            (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkName | EditMode::WorkspaceRename) => self.commit_rename(),
             (ID_ADDR, EditMode::Address(_)) => self.cancel_edit(),
             _ => {}
         }

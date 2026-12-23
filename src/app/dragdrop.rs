@@ -26,13 +26,14 @@ impl App {
             return if side.is_some() { DropAt::Pins } else { DropAt::None };
         }
         if self.settings.is_none() && self.side_panel_rect().is_some_and(|r| r.contains(x, y)) {
-            let side = self.side_drop_at(x, y);
+            let side = self.side_file_drop_at(x, y);
             if self.drop_hover.take().is_some() | self.drop_zone.take().is_some() || side != self.side_drop {
                 self.side_drop = side;
                 self.invalidate();
             }
             return match side {
                 Some(Side::FavEmpty) => DropAt::Favorites,
+                Some(Side::Link(i)) => self.spaces.get(i).map_or(DropAt::None, |s| DropAt::Dir(s.folder.clone())),
                 Some(_) => DropAt::Pins,
                 None => DropAt::None,
             };
@@ -127,6 +128,13 @@ impl App {
         if let Some(name) = self.shared_space_of(dest) {
             let folder = util::file_name(dest).to_string();
             self.flash(self.active, format!("Link 폴더 ‘{folder}’에 넣었어요 · ‘{name}’에 연결된 폴더에서 모두 보여요"));
+            return;
+        }
+        // Link 폴더를 연 탭의 연결된 폴더 구역(#168): Link가 아니라 그 폴더 하나에만 들어간다. 그 폴더를 그대로 연 칸이 있으면 알리지 않는다 (보인다)
+        let same = |d: &str| sakadu::spaces::same_dir(d, dest);
+        let tabs = || (0..self.layout.count()).map(|p| self.panes[p].tab());
+        if tabs().any(|t| t.zones.iter().any(|z| z.member && same(&z.folder))) && !tabs().any(|t| t.loc.dir().is_some_and(same)) {
+            self.flash(self.active, format!("‘{}’ 폴더에만 넣었어요", util::file_name(dest)));
         }
     }
 

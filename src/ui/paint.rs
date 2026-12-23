@@ -533,10 +533,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.text(&section.label, tr, Font::Strong, t.text);
         let lw = gfx.measure(&section.label, Font::Strong);
         // 공유 구역(#145)은 개수 대신 그 상태를 (읽는 중, 접힘, 찾을 수 없음 …)
-        let count = match tab.zones.get((section.zone as usize).wrapping_sub(1)) {
-            Some(z) => z.status(if z.collapsed { tab.zone_total(section.zone) } else { section.len }),
-            None => section.len.to_string(),
-        };
+        let count = tab.zone_status(section.zone, section.len).unwrap_or_else(|| section.len.to_string());
         gfx.text(&count, R::new(tr.l + lw + SP_S, tr.t, h.r, h.b), Font::Normal, t.faint);
         let line_l = tr.l + lw + SP_S + gfx.measure(&count, Font::Normal) + SP_M;
         let mid = (tr.t + h.b) / 2.0;
@@ -735,7 +732,12 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     gfx.unclip();
 
     if let Some(h) = &s.hint {
-        gfx.text(h, R::new(g.list.l + SP_XL, g.list.t + SP_XL, g.list.r - SP_XL, g.list.t + 110.0), Font::Hint, t.faint);
+        // 항목이 없어도 Link 구역의 머리글은 있다: 그 아래에
+        let top = match sections.len() {
+            n if n > 0 && !tab.zones.is_empty() => grid.header(n - 1, tab.scroll).b,
+            _ => g.list.t,
+        };
+        gfx.text(h, R::new(g.list.l + SP_XL, top + SP_XL, g.list.r - SP_XL, top + 110.0), Font::Hint, t.faint);
     }
     // 로그인·다시 연결: 이 칸의 할 일 하나뿐이라 강조 색 단추
     if let Some((b, label)) = s.net_button {

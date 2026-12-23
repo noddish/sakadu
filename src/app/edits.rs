@@ -127,8 +127,10 @@ impl App {
         let lost = match self.edit_mode {
             EditMode::Rename(p) => self.rename_rect(p).is_none(),
             EditMode::FavRename(row) => self.fav_rename_rect(row).is_none(),
-            EditMode::PinRename(i) => self.pin_rename_rect(i).is_none(),
+            EditMode::PinRename(i) => self.row_rename_rect(Side::Pin(i)).is_none(),
+            EditMode::LinkRename(i) => self.row_rename_rect(Side::Link(i)).is_none(),
             EditMode::SpaceName(p, i) => self.space_name_rect(p, i).is_none(),
+            EditMode::LinkName => self.link_name_rect().is_none(),
             _ => false,
         };
         if lost {
@@ -175,8 +177,10 @@ impl App {
         let ren = match self.edit_mode {
             EditMode::Rename(p) => self.rename_box(p).map(|r| center(r, 4.0, 4.0)),
             EditMode::FavRename(row) => self.fav_rename_rect(row).map(|r| center(r, 4.0, 4.0)),
-            EditMode::PinRename(i) => self.pin_rename_rect(i).map(|r| center(r, 4.0, 4.0)),
+            EditMode::PinRename(i) => self.row_rename_rect(Side::Pin(i)).map(|r| center(r, 4.0, 4.0)),
+            EditMode::LinkRename(i) => self.row_rename_rect(Side::Link(i)).map(|r| center(r, 4.0, 4.0)),
             EditMode::SpaceName(p, i) => self.space_name_rect(p, i).map(|r| center(r, 4.0, 4.0)),
+            EditMode::LinkName => self.link_name_rect().map(|r| center(r, 10.0, 10.0)),
             EditMode::WorkspaceRename => Some(center(self.workspace_rename_rect(), 4.0, 4.0)),
             _ => None,
         };
@@ -357,6 +361,14 @@ impl App {
         }
         if let EditMode::SpaceName(p, i) = self.edit_mode {
             self.commit_space_name(p, i);
+            return RenameEnd::Other;
+        }
+        if let EditMode::LinkRename(i) = self.edit_mode {
+            self.commit_space_name(self.active, i);
+            return RenameEnd::Other;
+        }
+        if self.edit_mode == EditMode::LinkName {
+            self.commit_link_name();
             return RenameEnd::Other;
         }
         if self.edit_mode == EditMode::WorkspaceRename {
@@ -638,7 +650,7 @@ impl App {
     /// 목록을 클릭하면 이름 바꾸기는 확정, 주소 입력은 취소 (탐색기와 같음)
     pub(super) fn end_edits_for_click(&mut self) {
         match self.edit_mode {
-            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::SpaceName(..) | EditMode::WorkspaceRename => self.commit_rename(),
+            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkName | EditMode::WorkspaceRename => self.commit_rename(),
             EditMode::Address(_) => self.cancel_edit(),
             EditMode::None => {}
         }

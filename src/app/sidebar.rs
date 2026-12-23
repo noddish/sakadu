@@ -19,7 +19,7 @@ use sakadu::ui::rail::RailSide;
 use sakadu::ui::ws_switch::WsView;
 use sakadu::ui::side_flow::{group_span, paint_drag_card, paint_drop_area, paint_group_plate};
 use sakadu::ui::start::{drive_used, paint_gauge};
-use sakadu::ui::{SIDE_HEADER_H, side_common_top, side_row_bg};
+use sakadu::ui::{SIDE_HEADER_H, SIDE_LABEL_H, SIDE_SECTION_GAP, side_common_top, side_row_bg};
 
 pub(super) use sakadu::ui::{BAR_W, SIDE_ROW_H, draw_pin, hover_fill, seg_on, seg_track, well};
 /// 패널 접기 (Segoe 아이콘 글꼴의 OpenPane: 왼쪽으로 밀어 넣는 화살표). 오른쪽에 열린 패널은 거울상(ClosePane)
@@ -53,6 +53,8 @@ pub(super) const TIMER_SIDE_ANIM: usize = 48;
 const SIDE_ANIM_SECS: f32 = 0.18;
 const G_TWIST_OPEN: u16 = 0xE70D;
 const G_TWIST_CLOSED: u16 = 0xE76C;
+/// Link 구역의 머리글 (#168)
+const LINK_HEAD: &str = "Link";
 
 /// 레일 옆에 여는 패널
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,6 +102,12 @@ pub enum Side {
     Place(usize),
     /// 내 PC·늘 보이는 곳 아래에 펼친 폴더 트리의 줄 (tree_rows 번호) (#149)
     Tree(usize),
+    /// Link 구역의 머리글 (누르면 접고 펼친다) (#168)
+    LinkHead,
+    /// 그 머리글 오른쪽 끝의 +: 새 Link 만들기 (목록의 자리는 머리글과 같다)
+    LinkAdd,
+    /// Link 하나 (spaces 번호): 누르면 Link 폴더를 연다. 파일을 놓으면 Link 폴더로
+    Link(usize),
 }
 
 /// 가운데 목록의 한 자리 (스크롤 전, 목록 맨 위·왼쪽이 0인 좌표)
@@ -336,19 +344,24 @@ impl App {
             common.extend(tree_of(&side_tree::root_key_of(&d.path)));
         }
         common.extend(self.favs.rows().into_iter().map(|r| (SIDE_ROW_H, Side::Fav(r))));
+        common.extend(self.link_rows().into_iter().map(|s| (if s == Side::LinkHead { SIDE_LABEL_H } else { SIDE_ROW_H }, s)));
+        // Link 머리글 위에는 간격을 둔다
+        let gap = |s: Side| if s == Side::LinkHead { SIDE_SECTION_GAP } else { 0.0 };
         // 어느 묶음이 위인지는 화면 설정 (기본은 고정한 것이 위). 둘 사이에는 구분 줄.
         // 위 묶음이 짧으면 아래 묶음은 목록 아래 끝에 붙고, 길면 그 아래에 이어져 함께 스크롤된다
         let (upper, lower) = if self.look.side_common_first { (common, pins) } else { (pins, common) };
         let mut y = 0.0;
         for (h, s) in upper {
+            y += gap(s);
             out.push((row(y, h), Slot::Item(s)));
             y += h;
         }
-        let lower_h = DIVIDER_H + lower.iter().map(|(h, _)| h).sum::<f32>() + 4.0;
+        let lower_h = DIVIDER_H + lower.iter().map(|(h, s)| h + gap(*s)).sum::<f32>() + 4.0;
         y = side_common_top(y, lower_h, self.side_list().h(), 0.0);
         out.push((row(y, DIVIDER_H), Slot::Item(Side::CommonHead)));
         y += DIVIDER_H;
         for (h, s) in lower {
+            y += gap(s);
             out.push((row(y, h), Slot::Item(s)));
             y += h;
         }
@@ -399,7 +412,7 @@ impl App {
     pub(super) fn side_wheel(&mut self, dy: f32) {
         self.side_scroll += dy;
         self.side_clamp_scroll();
-        if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
+        if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_)) {
             self.layout_edits();
         }
         // 줄이 밀렸으니 강조·말풍선은 마우스 아래 새 줄로
@@ -418,9 +431,9 @@ impl App {
         Some(rename_box(r, r.l + label_x(row)))
     }
 
-    /// 고정한 줄의 이름 바꾸기 입력 상자 자리 (그 줄의 이름 칸). 줄이 목록 밖이면 None
-    pub(super) fn pin_rename_rect(&self, i: usize) -> Option<R> {
-        let r = self.side_item_rect(Side::Pin(i))?;
+    /// 고정한 줄·Link 줄(side)의 이름 바꾸기 입력 상자 자리 (그 줄의 이름 칸). 줄이 목록 밖이면 None
+    pub(super) fn row_rename_rect(&self, side: Side) -> Option<R> {
+        let r = self.side_item_rect(side)?;
         let list = self.side_list();
         if r.t < list.t - 1.0 || r.b > list.b + 1.0 {
             return None;
@@ -511,7 +524,7 @@ impl App {
         }
         if self.side_panel() != Some(Panel::Main) {
             // 즐겨찾기 줄과 작업 공간 이름이 사라지면 그 이름 입력은 확정하고 키보드는 칸으로
-            if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::WorkspaceRename) {
+            if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::WorkspaceRename) {
                 self.commit_rename();
             }
             self.fav_blur();
@@ -585,7 +598,7 @@ impl App {
         kill_timer(self.hwnd, TIMER_SIDE_CLOSE);
         self.peek_leaving = false;
         // 끌거나 이름을 바꾸는 중, 키보드가 즐겨찾기에 있을 때, 패널의 메뉴가 떠 있을 때는 닫지 않는다
-        if !self.side_floating() || !matches!(self.drag, Drag::None) || matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) || self.fav_focus || self.menu_open {
+        if !self.side_floating() || !matches!(self.drag, Drag::None) || matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_)) || self.fav_focus || self.menu_open {
             return;
         }
         // 그 사이 돌아왔으면 그대로 둔다
@@ -626,12 +639,23 @@ impl App {
         if self.side_list().contains(x, y) {
             let (slots, _) = self.side_slots();
             for (r, Slot::Item(side)) in slots {
-                if self.side_at(r).contains(x, y) {
-                    return Hit::Side(side);
+                let at = self.side_at(r);
+                if at.contains(x, y) {
+                    let add = side == Side::LinkHead && link_side::add_rect(at).contains(x, y);
+                    return Hit::Side(if add { Side::LinkAdd } else { side });
                 }
             }
         }
         Hit::SidePanel
+    }
+
+    /// 파일을 끌어 놓을 자리: Link 줄 위면 그 Link(Link 폴더에 넣는다, #168), Link 머리글 위면 없음, 나머지는 side_drop_at
+    pub(super) fn side_file_drop_at(&self, x: f32, y: f32) -> Option<Side> {
+        match self.sidebar_hit(x, y) {
+            Hit::Side(s @ Side::Link(_)) => Some(s),
+            Hit::Side(Side::LinkHead | Side::LinkAdd) => None,
+            _ => self.side_drop_at(x, y),
+        }
     }
 
     /// 끌어 놓기 대상: 구분선에서 '모든 공간' 쪽이면 즐겨찾기에 넣기(FavEmpty), 고정한 쪽이면 이 공간에 고정(PinEmpty)
@@ -647,12 +671,13 @@ impl App {
         self.places.visible(&self.look.places)
     }
 
-    /// 내 PC·늘 보이는 곳 줄의 위치
+    /// 내 PC·늘 보이는 곳·Link 줄의 위치
     fn side_path(&self, s: Side) -> Option<Location> {
         match s {
             Side::Computer => Some(Location::Computer),
             Side::Place(i) => self.side_places().get(i).map(|d| Location::Dir(util::normalize(&d.path))),
             Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none()).map(|r| Location::Dir(util::normalize(&r.path))),
+            Side::Link(i) => self.spaces.get(i).map(|s| Location::Dir(s.folder.clone())),
             _ => None,
         }
     }
@@ -675,7 +700,7 @@ impl App {
     /// 사이드바 줄이 여는 폴더 (파일·그룹 줄은 None: 파일은 실행하고 그룹은 접고 펼친다)
     fn side_target(&self, s: Side) -> Option<Location> {
         let f = match s {
-            Side::Computer | Side::Place(_) | Side::Tree(_) => return self.side_path(s),
+            Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Link(_) => return self.side_path(s),
             Side::Pin(i) => self.pins().get(i)?,
             Side::Fav(Row::Item { group, index }) => self.favs.item(group, index)?,
             _ => return None,
@@ -701,6 +726,7 @@ impl App {
         match s {
             Side::Fav(row) => return self.fav_open_row(row, new_tab),
             Side::Pin(i) => return self.pin_open(i, new_tab),
+            Side::LinkHead => return self.fold_links(!self.links_folded),
             _ => {}
         }
         let Some(loc) = self.side_path(s) else { return };
@@ -720,12 +746,16 @@ impl App {
             Side::Fav(row) => self.fav_mouse_down(row, y, dbl),
             Side::FavEmpty | Side::PinEmpty | Side::CommonHead => {}
             Side::Pin(i) => self.pin_mouse_down(i, y),
-            Side::Computer | Side::Place(_) | Side::Tree(_) => self.side_click_open(s, key_down(VK_CONTROL)),
+            Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Link(_) | Side::LinkHead => self.side_click_open(s, key_down(VK_CONTROL)),
+            Side::LinkAdd => self.new_link(),
         }
     }
 
     /// 그 줄·단추의 화면 자리
     pub(super) fn side_item_rect(&self, s: Side) -> Option<R> {
+        if s == Side::LinkAdd {
+            return self.side_item_rect(Side::LinkHead).map(link_side::add_rect);
+        }
         let (slots, _) = self.side_slots();
         slots.into_iter().find(|(_, x)| matches!(x, Slot::Item(v) if *v == s)).map(|(r, _)| self.side_at(r))
     }
@@ -741,7 +771,8 @@ impl App {
                 self.pending.push(Deferred::FavMenu { row, pt });
             }
             Side::Pin(index) => self.pending.push(Deferred::PinMenu { index, pt }),
-            Side::Computer | Side::Place(_) | Side::Tree(_) => self.pending.push(Deferred::SideMenu { side: s, pt }),
+            Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Link(_) | Side::LinkHead => self.pending.push(Deferred::SideMenu { side: s, pt }),
+            Side::LinkAdd => self.pending.push(Deferred::SideMenu { side: Side::LinkHead, pt }),
             _ => {}
         }
         self.invalidate();
@@ -758,6 +789,8 @@ impl App {
                 if d.total > 0 { format!("{} · {}", d.path, sakadu::ui::paint::drive_capacity(d.free, d.total)) } else { d.path.clone() }
             }
             Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none())?.path.clone(),
+            Side::Link(i) => self.spaces.get(i)?.folder.clone(),
+            Side::LinkAdd => "새 Link 만들기".to_string(),
             _ => return None,
         };
         let r = self.side_item_rect(s)?;
@@ -870,7 +903,7 @@ impl App {
         self.tree_followed = None;
         self.tree_follow();
         self.start_changed();
-        if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_)) {
+        if matches!(self.edit_mode, EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_)) {
             self.layout_edits();
         }
         self.invalidate();
@@ -929,6 +962,10 @@ impl App {
             EditMode::PinRename(i) => Some(i),
             _ => None,
         };
+        let editing_link = match self.edit_mode {
+            EditMode::LinkRename(i) => Some(i),
+            _ => None,
+        };
         let renaming_space = self.edit_mode == EditMode::WorkspaceRename;
         // 끄는 중: 놓일 빈자리와 줄마다 보일 자리 (side_flow.rs). 줄은 지금 자리에서 그 자리로 미끄러져 간다
         let plan = self.side_drop_plan(&slots);
@@ -963,13 +1000,13 @@ impl App {
         let cur_dir = tab.loc.dir();
         let at_computer = tab.loc == Location::Computer;
         let is_current = |path: &str| cur_dir.is_some_and(|d| util::eq_path(d, path));
-        let App { gfx: g, favs, places, tree_rows, workspaces, types, .. } = self;
+        let App { gfx: g, favs, places, tree_rows, workspaces, types, spaces, .. } = self;
         let name = workspaces.current_name().unwrap_or_default();
         let pins = current_pins(workspaces);
         let side_places = places.visible(&self.look.places);
         // 화면에 보이거나 끄는 줄만, 해당 항목에서 직접 아이콘을 구한다
         let folder_icon = types.folder().1;
-        let mut icon = |f: &crate::favorites::Favorite| types.for_path(&f.path, f.is_dir).1;
+        let mut icon = |path: &str, is_dir: bool| types.for_path(path, is_dir).1;
         // 접기 표시 (› 접힘, ⌄ 펼침)
         let twisty = |g: &Gfx, r: R, tw: Twisty| match tw {
             Twisty::None => {}
@@ -1030,7 +1067,7 @@ impl App {
                 Side::Pin(i) => {
                     let Some(f) = pins.get(i) else { continue };
                     side_row_bg(g, &t, r, f.is_dir && is_current(&f.path), hover == Hit::Side(s));
-                    g.icon(icon(f), icon_at(r, r.l + ROW_PAD));
+                    g.icon(icon(&f.path, f.is_dir), icon_at(r, r.l + ROW_PAD));
                     if editing_pin == Some(i) {
                         // 이름을 바꾸는 중: 입력 상자 테두리만 (글자는 입력 상자가 그린다)
                         let er = rename_box(r, r.l + LABEL_L);
@@ -1078,7 +1115,7 @@ impl App {
                                 g.fill_round(r, R_ROW, t.accent_soft);
                                 accent_ring(g, &t, r);
                             }
-                            g.icon(icon(f), icon_at(r, lx - SP_S - ICON));
+                            g.icon(icon(&f.path, f.is_dir), icon_at(r, lx - SP_S - ICON));
                             if editing != Some(row) {
                                 g.text(&f.name, R::new(lx, r.t, r.r - SP_S, r.b), Font::Normal, fg);
                             }
@@ -1147,6 +1184,37 @@ impl App {
                         focus_ring(g, &t, r, R_ROW);
                     }
                 }
+                // Link 구역 (#168): 옅은 머리글(접기 표시, +)과 Link 줄
+                Side::LinkHead => {
+                    side_row_bg(g, &t, r, false, hover == Hit::Side(s));
+                    let add = link_side::add_rect(r);
+                    let l = r.l + ROW_PAD;
+                    let w = g.measure(LINK_HEAD, Font::Label).ceil();
+                    g.text(LINK_HEAD, R::new(l, r.t, add.l, r.b), Font::Label, t.faint);
+                    twisty(g, R::new(l + w + SP_XS, r.t, l + w + SP_XS + ICON, r.b), if self.links_folded { Twisty::Closed } else { Twisty::Open });
+                    if hover == Hit::Side(Side::LinkAdd) {
+                        g.fill_round(add, R_ROW, hover_fill(&t));
+                    }
+                    g.glyph(sakadu::ui::glyph::G_ADD, add, true, if hover == Hit::Side(Side::LinkAdd) { t.text } else { t.dim });
+                    if sel_top == Some(fav_ui::TopSel::LinkHead) {
+                        focus_ring(g, &t, r, R_ROW);
+                    }
+                }
+                Side::Link(i) => {
+                    let Some(link) = spaces.get(i) else { continue };
+                    side_row_bg(g, &t, r, is_current(&link.folder), hover == Hit::Side(s));
+                    g.icon(icon(&link.folder, true), icon_at(r, r.l + ROW_PAD));
+                    if editing_link == Some(i) {
+                        edit_frame(g, &t, rename_box(r, r.l + LABEL_L));
+                    } else {
+                        g.text(&link.name, R::new(r.l + LABEL_L, r.t, r.r - SP_S, r.b), Font::Normal, t.text);
+                        if sel_top == Some(fav_ui::TopSel::Link(i)) {
+                            focus_ring(g, &t, r, R_ROW);
+                        }
+                    }
+                }
+                // +는 머리글과 함께 그린다
+                Side::LinkAdd => {}
             }
         }
         // 파일을 끌어 놓으려 할 때: 놓일 쪽(이 공간에 고정하는 위쪽, 또는 '모든 공간')의 줄 전체를 강조
@@ -1159,6 +1227,8 @@ impl App {
         let drop_area = match side_drop {
             Some(Side::PinEmpty) => area_of(|s| matches!(s, Side::Pin(_) | Side::PinEmpty)),
             Some(Side::FavEmpty) => area_of(|s| matches!(s, Side::Computer | Side::Place(_) | Side::Tree(_) | Side::Fav(_))),
+            // Link 줄: 그 줄만
+            Some(link @ Side::Link(_)) => slots.iter().find(|(_, Slot::Item(s))| *s == link).map(|(r, _)| R::new(r.l + dx, r.t + dy, r.r + dx, r.b + dy)),
             _ => None,
         };
         if let Some(area) = drop_area {
@@ -1181,7 +1251,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(f) = item {
-                    g.icon(icon(f), icon_at(cr, cr.l + ROW_PAD));
+                    g.icon(icon(&f.path, f.is_dir), icon_at(cr, cr.l + ROW_PAD));
                     g.text(&f.name, text_r, Font::Normal, t.text);
                 }
             }
@@ -1196,8 +1266,11 @@ impl App {
     }
 }
 
-/// 내 PC·늘 보이는 곳 줄의 오른쪽 버튼 메뉴
+/// 내 PC·늘 보이는 곳·Link 줄의 오른쪽 버튼 메뉴
 pub(super) fn show_side_menu(hwnd: HWND, side: Side, pt: POINT) {
+    if matches!(side, Side::Link(_) | Side::LinkHead) {
+        return link_side::show_menu(hwnd, side, pt);
+    }
     // 메뉴가 떠 있는 동안 뒤에서 읽기가 끝나 줄 번호가 밀릴 수 있다: 대상은 메뉴를 열기 전에 경로로 잡아 둔다
     let Some((loc, tw, target)) = with_app(|a| a.side_path(side).map(|l| (l, a.side_twisty(side), a.tree_target(side)))).flatten() else { return };
     let mut items = vec![(1, "열기(&O)"), (2, "새 탭에서 열기(&B)")];

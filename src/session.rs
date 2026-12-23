@@ -44,7 +44,7 @@ pub struct Session {
     /// 검색 패널의 검색어와 범위 (true: 현재 폴더)
     pub query: String,
     pub scope_here: bool,
-    /// 접어 둔 바로가기 패널 구역 ("drives"·"folders")
+    /// 접어 둔 사이드바 구역 ("links": Link 구역, #168. 예전 바로가기 패널의 "drives"·"folders"는 이제 없다)
     pub folded: Vec<String>,
     pub look: Look,
     pub panes: Vec<PaneState>,

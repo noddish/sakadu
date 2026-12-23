@@ -309,13 +309,16 @@ pub struct Tab {
     pub zone_restore: Option<Restore>,
 }
 
-/// 공유 구역 하나: 공유 폴더를 목록 맨 아래 머리글 아래에 보여 준다
+/// 공유 구역 하나: 공유 폴더를 목록 맨 아래 머리글 아래에 보여 준다.
+/// Link 폴더를 직접 열었을 때는 거꾸로, 그 Link에 묶인 폴더마다 구역 하나다 (member, #168)
 #[derive(Debug, Clone, PartialEq)]
 pub struct Zone {
-    /// 공유 공간 이름
+    /// 공유 공간 이름 (member면 묶인 폴더의 이름)
     pub name: String,
-    /// 공유 폴더 (읽은 경로)
+    /// 공유 폴더 (읽은 경로. member면 묶인 폴더)
     pub folder: String,
+    /// 묶인 폴더를 보이는 구역인지 (Link 폴더를 연 탭)
+    pub member: bool,
     pub state: ZoneState,
     /// 접어 두면 항목을 보이지 않고 머리글만 둔다 (탭이 열려 있는 동안 기억한다)
     pub collapsed: bool,
@@ -332,6 +335,12 @@ pub struct ZonePart {
     /// 그 안의 줄마다 붙일 이름표: 이 폴더 말고 누구와 함께 보는지 ("봄과"). 모두가 보면 None
     pub tag: Option<String>,
 }
+
+/// 한 탭에서 바뀌는 것을 지켜보는 구역 수 (펼친 것 가운데 앞에서부터). 그 뒤의 구역은 새로 고쳐야 바뀐 것이 보인다
+pub const ZONE_WATCH: usize = 3;
+
+/// 지켜보지 않는 구역의 머리글에 붙일 말
+const STILL: &str = "바뀌면 새로 고침(F5)해야 보여요";
 
 /// 공유 구역 하나에 보이는 항목 수 (그보다 많으면 공유 폴더를 열어서 본다)
 pub const ZONE_SHOW: usize = 500;
@@ -355,7 +364,12 @@ pub enum ZoneState {
 
 impl Zone {
     pub fn new(name: &str, folder: &str, state: ZoneState) -> Zone {
-        Zone { name: name.to_string(), folder: folder.to_string(), state, collapsed: false, cut: 0, parts: Vec::new() }
+        Zone { name: name.to_string(), folder: folder.to_string(), member: false, state, collapsed: false, cut: 0, parts: Vec::new() }
+    }
+
+    /// 묶인 폴더를 보이는 구역
+    pub fn of_member(name: &str, folder: &str, state: ZoneState) -> Zone {
+        Zone { member: true, ..Zone::new(name, folder, state) }
     }
 
     /// dir이 이 구역이 읽어 보이는 폴더(공유 폴더나 섞어 보이는 범위 폴더)인지
@@ -365,12 +379,17 @@ impl Zone {
 
     /// 머리글 이름
     pub fn title(&self) -> String {
-        format!("Link · {}", self.name)
+        if self.member { self.name.clone() } else { format!("Link · {}", self.name) }
     }
 
-    /// 머리글 메뉴로 Link 폴더를 열어도 되는지 (#168). 찾지 못했거나 그 자리에 다른 것(연결·다른 폴더)이 있으면 열지 않는다
+    /// 머리글 메뉴로 그 폴더를 열어도 되는지 (#168). 찾지 못했거나, Link 폴더 자리에 다른 것(연결·다른 폴더)이 있으면 열지 않는다.
+    /// 묶인 폴더는 사용자가 고른 폴더 그대로라, 연결(정션)이어도 눌러서 여는 것은 막지 않는다
     pub fn openable(&self) -> bool {
-        !matches!(self.state, ZoneState::Missing | ZoneState::Replaced)
+        match self.state {
+            ZoneState::Missing => false,
+            ZoneState::Replaced => self.member,
+            _ => true,
+        }
     }
 
     /// 머리글의 개수 자리에 대신 보일 말 (n: 그 구역의 항목 수). Ready면 개수, 접었으면 "접힘"을 붙인다
@@ -382,8 +401,10 @@ impl Zone {
             ZoneState::Ready if n == 0 => "비어 있어요 · 파일을 여기에 끌어 놓으세요".to_string(),
             ZoneState::Ready => n.to_string(),
             ZoneState::Ask => "다른 서버에 있어요 · 눌러서 열기".to_string(),
+            ZoneState::Missing if self.member => "폴더를 찾을 수 없어요".to_string(),
             ZoneState::Missing => "Link 폴더를 찾을 수 없어요".to_string(),
             ZoneState::Unreachable => "연결되지 않았어요".to_string(),
+            ZoneState::Replaced if self.member => "다른 곳으로 이어진 폴더라 여기서는 읽지 않았어요".to_string(),
             ZoneState::Replaced => "Link 폴더 자리에 다른 것이 있어 열지 않았어요".to_string(),
             ZoneState::Error(why) => why.clone(),
         }
@@ -738,15 +759,45 @@ impl Tab {
         if shared == 0 || own == 0 {
             return None;
         }
+        // Link 폴더를 연 탭(#168): 구역의 파일은 Link 파일이 아니라 묶인 폴더에 있는 그 폴더의 파일이다
+        let member = self.zones.iter().any(|z| z.member);
+        if cut && member {
+            return Some(format!("연결된 폴더의 파일 {shared}개도 함께 잘라낼까요?\n\n다른 곳에 붙여 넣으면 원래 있던 폴더에서 빠져요."));
+        }
         if cut {
             return Some(format!("Link 파일 {shared}개도 함께 잘라낼까요?\n\n다른 곳에 붙여 넣으면 Link 폴더에서 빠져, 연결된 다른 폴더에서도 사라져요."));
         }
-        let mut text = format!("Link 파일 {shared}개도 함께 지울까요?\n\nLink 폴더에 있는 파일이라 연결된 다른 폴더에서도 사라져요.");
+        let mut text = if member {
+            format!("연결된 폴더의 파일 {shared}개도 함께 지울까요?\n\nLink 폴더가 아니라 원래 폴더에 있는 파일이에요.")
+        } else {
+            format!("Link 파일 {shared}개도 함께 지울까요?\n\nLink 폴더에 있는 파일이라 연결된 다른 폴더에서도 사라져요.")
+        };
         let away = self.selected_iter().filter(|e| e.zone > 0).filter_map(|e| self.zones.get(e.zone as usize - 1)).any(|z| !local(&z.folder));
         if permanent || away {
             text.push_str("\n휴지통을 거치지 않고 바로 지워져요.");
         }
         Some(text)
+    }
+
+    /// 바뀌는 것을 지켜볼 구역들: 읽어서 펼쳐 둔 것 가운데 앞에서부터 ZONE_WATCH개
+    pub fn watched_zones(&self) -> impl Iterator<Item = &Zone> {
+        self.zones.iter().filter(|z| z.state == ZoneState::Ready && !z.collapsed).take(ZONE_WATCH)
+    }
+
+    /// 구역 머리글의 이름 뒤에 보일 말. shown: 보이는 항목 수. 지켜보지 않는 구역이면 저절로 새로 고쳐지지 않는다고 붙인다
+    pub fn zone_status(&self, zone: u8, shown: usize) -> Option<String> {
+        let z = self.zones.get((zone as usize).checked_sub(1)?)?;
+        // 파일은 있는데 걸러 보기나 숨김으로 하나도 안 보이면 비었다고 하지 않는다
+        if z.state == ZoneState::Ready && !z.collapsed && shown == 0 && self.zone_total(zone) > 0 {
+            return Some(if self.filter.is_empty() { "숨김 항목만 있어요" } else { "맞는 항목이 없어요" }.to_string());
+        }
+        let text = z.status(if z.collapsed { self.zone_total(zone) } else { shown });
+        let still = z.state == ZoneState::Ready && !z.collapsed && !self.watched_zones().any(|w| std::ptr::eq(w, z));
+        Some(match (still, shown) {
+            (false, _) => text,
+            (true, 0) => format!("비어 있어요 · {STILL}"),
+            (true, _) => format!("{text} · {STILL}"),
+        })
     }
 
     /// 읽은 공유 구역의 공유 폴더 (놓기·붙여넣기의 목적지). 읽지 못한 구역은 None
@@ -758,6 +809,11 @@ impl Tab {
     /// 고른 것 가운데 공유 구역의 항목 수
     pub fn selected_shared(&self) -> usize {
         self.selected_iter().filter(|e| e.zone > 0).count()
+    }
+
+    /// 고른 구역 항목을 부르는 말 (칸 아래의 선택 글자): Link 파일이거나, Link 폴더를 연 탭이면 연결된 폴더의 파일
+    pub fn shared_word(&self) -> &'static str {
+        if self.zones.iter().any(|z| z.member) { "연결된 폴더에서" } else { "Link" }
     }
 
     /// 공유 구역의 항목 수 (걸러 보기·숨김과 상관없이 읽은 것 모두)
@@ -1215,6 +1271,52 @@ mod tests {
             z.state = state.clone();
             assert!(!z.openable(), "{state:?}");
         }
+    }
+
+    /// Link 폴더를 연 탭(#168): 구역은 묶인 폴더다. 머리글은 폴더 이름만, 알림은 Link 파일이 아니라 그 폴더의 파일이라고 한다
+    #[test]
+    fn linked_folders_show_below_the_link_folder() {
+        use Kind::*;
+        let mut t = tab_with(&[("포스터.png", File)]);
+        t.zones = (1..=ZONE_WATCH + 1).map(|n| Zone::of_member(&format!("폴더 {n}"), &format!("C:\\폴더 {n}"), ZoneState::Loading)).collect();
+        let entries = t.entries.clone();
+        t.set_entries(entries, Sort::default(), false);
+        for z in 1..=t.zones.len() as u8 {
+            let folder = t.zones[z as usize - 1].folder.clone();
+            t.set_zone(z, ZoneState::Ready, shared(&folder, &[("계약서.pdf", File)]), Sort::default(), false);
+        }
+        assert_eq!(t.zones[0].title(), "폴더 1");
+        assert_eq!((t.own_len(), t.view.len()), (1, ZONE_WATCH + 2));
+        // 앞의 ZONE_WATCH개만 지켜본다: 그 뒤의 구역은 저절로 바뀌지 않는다고 머리글에 적는다. 하나를 접으면 다음 구역이 그 자리를 받는다
+        let last = t.zones.len() as u8;
+        assert_eq!(t.zone_status(1, 1).as_deref(), Some("1"));
+        assert_eq!(t.zone_status(last, 1).as_deref(), Some("1 · 바뀌면 새로 고침(F5)해야 보여요"));
+        // 걸러 보기로 하나도 안 남은 구역은 비었다고 하지 않는다. 정말 빈 구역만 비었다고 한다
+        t.filter = "없는 이름".into();
+        assert_eq!(t.zone_status(1, 0).as_deref(), Some("맞는 항목이 없어요"));
+        t.filter.clear();
+        assert_eq!(t.zone_status(1, 0).as_deref(), Some("숨김 항목만 있어요"));
+        t.set_zone(last, ZoneState::Ready, Vec::new(), Sort::default(), false);
+        assert_eq!(t.zone_status(last, 0).as_deref(), Some("비어 있어요 · 바뀌면 새로 고침(F5)해야 보여요"));
+        t.set_zone(last, ZoneState::Ready, shared(&format!("C:\\폴더 {last}"), &[("계약서.pdf", File)]), Sort::default(), false);
+        assert!(t.toggle_zone(1, Sort::default(), false));
+        assert_eq!(t.zone_status(last, 1).as_deref(), Some("1"));
+        assert_eq!(t.zone_status(1, 0).as_deref(), Some("1 · 접힘"));
+        assert_eq!(t.zone_status(0, 1), None, "the folder's own items have no zone status");
+        // 자기 파일과 묶인 폴더의 파일을 함께 지우면 어느 파일인지 바르게 묻는다
+        t.select_only(0);
+        for vi in 1..t.view.len() {
+            t.toggle(vi);
+        }
+        assert_eq!(t.shared_word(), "연결된 폴더에서");
+        let ask = t.shared_ask(false, false, |_| true).unwrap();
+        assert!(ask.contains("연결된 폴더의 파일 3개") && !ask.contains("Link 파일"), "{ask}");
+        assert!(t.shared_ask(true, false, |_| true).unwrap().contains("원래 있던 폴더"));
+        // 묶인 폴더가 연결(정션)이면 읽지 않지만, 눌러서 여는 것은 막지 않는다. 없는 폴더는 열지 않는다
+        t.zones[0].state = ZoneState::Replaced;
+        assert!(t.zones[0].openable());
+        t.zones[0].state = ZoneState::Missing;
+        assert!(!t.zones[0].openable() && !t.zones[0].status(0).contains("Link"));
     }
 
     fn shared(folder: &str, names: &[(&str, Kind)]) -> Vec<Entry> {

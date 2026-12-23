@@ -74,7 +74,7 @@ impl App {
                     (0, _) => format!("{}개", util::grouped(n as u64)),
                     (s, b) if shared > 0 => {
                         let size = if b > 0 { format!(" · {}", format_size(b)) } else { String::new() };
-                        format!("{}개 선택 (Link {}개 포함){size}", util::grouped(s as u64), util::grouped(shared as u64))
+                        format!("{}개 선택 ({} {}개 포함){size}", util::grouped(s as u64), tab.shared_word(), util::grouped(shared as u64))
                     }
                     (s, 0) => format!("{}개 중 {}개 선택", util::grouped(n as u64), util::grouped(s as u64)),
                     (s, b) => format!("{}개 중 {}개 선택 · {}", util::grouped(n as u64), util::grouped(s as u64), format_size(b)),
