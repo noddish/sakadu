@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - run: cargo build --locked
+      - run: cargo build --locked --release
       - shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -31,10 +31,10 @@ jobs:
           $s = Start-Process python -ArgumentList "scripts/update-server.py", "`"$w/Sakadu-v99.0.0-windows-x64.zip`"", "99.0.0", "--bad-sum" -RedirectStandardOutput "$w/url.txt" -PassThru -NoNewWindow
           Start-Sleep 3
           $env:SAKADU_UPDATE_BASE = (Get-Content "$w/url.txt" -TotalCount 1).Trim()
-          $p = Start-Process target/debug/sakadu.exe -ArgumentList "C:\Windows" -PassThru; Start-Sleep 12; Shot "win-ready"
+          $p = Start-Process target/release/sakadu.exe -ArgumentList "C:\Windows" -PassThru; Start-Sleep 12; Shot "win-ready"
           Stop-Process -Id $p.Id; Start-Sleep 1
           $env:SAKADU_UPDATE_PRESS = "1"
-          $p = Start-Process target/debug/sakadu.exe -ArgumentList "C:\Windows" -PassThru; Start-Sleep 12; Shot "win-failed"
+          $p = Start-Process target/release/sakadu.exe -ArgumentList "C:\Windows" -PassThru; Start-Sleep 12; Shot "win-failed"
           Stop-Process -Id $p.Id; Stop-Process -Id $s.Id
   mac:
     runs-on: macos-latest
@@ -42,7 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
-      - run: mac-app/scripts/build.sh debug
+      - run: |
+          perl -0pi -e 's/                startSection\n/                UpdateSection(updater: .shared)\n                startSection\n/' mac-app/Sources/Sakadu/Settings.swift
+          mac-app/scripts/build.sh debug
       - run: |
           mkdir -p "$RUNNER_TEMP/cfg"
           app=target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu
