@@ -137,7 +137,7 @@ pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     }
     if changed {
         // 옮긴 곳이 다른 Link나 구성 폴더와 겹치면 다시 읽을 때 기록이 빠질 수 있다.
-        if Spaces::parse(&spaces.serialize()).as_ref() != Some(&spaces) {
+        if !spaces.reads_back() {
             return Err(std::io::Error::other("옮긴 곳이 다른 Link나 연결된 폴더와 겹쳐요"));
         }
         save(&spaces)?;

@@ -571,6 +571,8 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         // 맨 위에 고정한 항목의 핀 (이름 오른쪽 끝, 타일은 오른쪽 위). 핀 자리만큼 이름이 줄어든다
         let pin_c = if e.selected && active { fg } else { t.dim };
         let pin_w = if e.top { ICON + SP_XS } else { 0.0 };
+        // 몇 폴더에서만 보이는 Link 파일의 이름표 (#168): 이름 바로 뒤 (타일은 오른쪽 위). 이름표 자리만큼 이름이 줄어든다
+        let tag = tab.scope_tag(e);
         // 항목 바탕과 테두리: 고른 것·마우스가 올라간 것은 바탕, 끌어 놓을 곳이면 강조 테두리, 아니면 키보드 초점 테두리
         let item_bg = |gfx: &G, r: R| {
             if e.selected {
@@ -593,7 +595,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             if !renaming_here {
                 let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
                 let nr = icon_name_rect(it);
-                gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+                name_and_tag(gfx, &t, e, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), tag, fg, pin_c);
             }
             if e.top {
                 draw_pin(gfx, R::new(cell.r - SP_XS - ICON, iy, cell.r - SP_XS, iy + ICON), true, pin_c);
@@ -620,6 +622,13 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             if e.top {
                 draw_pin(gfx, R::new(tile.r - SP_HAIR - ICON, tile.t + SP_HAIR, tile.r - SP_HAIR, tile.t + SP_HAIR + ICON), true, pin_c);
             }
+            if let Some(tag) = tag {
+                let w = tag_width(gfx, tag).min(tile.w() - SP_XS * 2.0);
+                let at = R::new(tile.r - SP_XS - w, tile.t + SP_XS, tile.r - SP_XS, tile.t + SP_XS + TAG_H);
+                // 그림 위에 놓이므로 칸 면을 먼저 깐다
+                gfx.fill_round(at, TAG_H / 2.0, t.pane);
+                draw_tag(gfx, &t, at, tag, t.dim);
+            }
             continue;
         }
         let y = it.t;
@@ -644,7 +653,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         art.icon(gfx, tab, e, R::new(ncol.0 + ROW_ICON_L, y + (ROW_H - ICON) / 2.0, ncol.0 + ROW_ICON_L + ICON, y + (ROW_H + ICON) / 2.0));
         let fg = if e.is_hidden() && !(e.selected && active) { t.faint } else { fg };
         let nr = row_name_rect(ncol, it);
-        gfx.text(&gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK - pin_w).0, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), Font::Name, fg);
+        name_and_tag(gfx, &t, e, R::new(nr.l, nr.t, nr.r - pin_w, nr.b), tag, fg, pin_c);
         if e.top {
             draw_pin(gfx, R::new(nr.r - ICON, y + (ROW_H - ICON) / 2.0, nr.r, y + (ROW_H + ICON) / 2.0), true, pin_c);
         }
@@ -771,6 +780,46 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         gfx.clip(track);
         gfx.fill_round(R::new(x, track.t, x + seg, track.b), 1.0, t.accent);
         gfx.unclip();
+    }
+}
+
+/// 이름표(#168)의 높이와 양옆 여백
+const TAG_H: f32 = 20.0;
+const TAG_PAD: f32 = SP_S;
+/// 이름표가 차지할 수 있는 이름 자리의 몫: 좁은 칸에서도 파일 이름이 먼저 보인다
+const TAG_SHARE: f32 = 0.5;
+/// 이름표 바탕의 진하기
+const TAG_FILL: f32 = 0.08;
+
+fn tag_width(gfx: &impl Canvas, tag: &str) -> f32 {
+    gfx.measure(tag, Font::Small).ceil() + TAG_PAD * 2.0
+}
+
+/// 이름표 하나: 옅은 알약에 작은 글자. 바탕은 글자 색을 비쳐 깔아 고른 줄·마우스를 올린 줄 위에서도 보인다
+fn draw_tag(gfx: &impl Canvas, t: &Theme, r: R, tag: &str, fg: Color) {
+    if t.high_contrast {
+        gfx.stroke_round(r.inset(0.5, 0.5), TAG_H / 2.0, fg, 1.0);
+    } else {
+        gfx.fill_round(r, TAG_H / 2.0, alpha(t.text, TAG_FILL));
+    }
+    gfx.text(tag, R::new(r.l + TAG_PAD, r.t, r.r - TAG_PAD + 1.0, r.b), Font::Small, fg);
+}
+
+/// 이름 자리 nr에 이름이 들어갈 폭 (이름표가 있으면 그만큼 줄어든다)
+pub fn name_room(gfx: &impl Canvas, nr: R, tag: Option<&str>) -> f32 {
+    let tag = tag.map_or(0.0, |tag| tag_width(gfx, tag).min(nr.w() * TAG_SHARE) + SP_S);
+    nr.w() - NAME_FIT_SLACK - tag
+}
+
+/// 파일 이름과 그 바로 뒤의 이름표 (자세히 보기·아이콘 보기의 줄)
+fn name_and_tag(gfx: &impl Canvas, t: &Theme, e: &Entry, nr: R, tag: Option<&str>, fg: Color, tag_c: Color) {
+    let name = gfx.fit_name(e.name(), name_room(gfx, nr, tag)).0;
+    gfx.text(&name, nr, Font::Name, fg);
+    if let Some(tag) = tag {
+        let l = nr.l + gfx.measure(&name, Font::Name).ceil() + SP_S;
+        let w = tag_width(gfx, tag).min(nr.w() * TAG_SHARE);
+        let y = nr.cy() - TAG_H / 2.0;
+        draw_tag(gfx, t, R::new(l, y, (l + w).min(nr.r), y + TAG_H), tag, tag_c);
     }
 }
 
@@ -1210,7 +1259,7 @@ mod tests {
         use crate::pane::{Zone, ZoneState};
         let mut p = tabs(2);
         for name in ["봄", "가을"] {
-            p[0].zones.push(Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false, cut: 0 });
+            p[0].zones.push(Zone::new(name, &format!("C:\\{name}"), ZoneState::Loading));
         }
         let entries = p[0].entries.clone();
         p[0].set_entries(entries, Sort::default(), false);
@@ -1240,7 +1289,7 @@ mod tests {
     fn a_drop_on_a_long_zone_rings_what_is_seen_of_it() {
         use crate::pane::{Zone, ZoneState};
         let mut p = tabs(2);
-        p[0].zones.push(Zone { name: "봄".into(), folder: "C:\\봄".into(), state: ZoneState::Loading, collapsed: false, cut: 0 });
+        p[0].zones.push(Zone::new("봄", "C:\\봄", ZoneState::Loading));
         let entries = p[0].entries.clone();
         p[0].set_entries(entries, Sort::default(), false);
         let many: Vec<Entry> = (0..200)

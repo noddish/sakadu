@@ -378,7 +378,7 @@ mod tests {
         use crate::listing::{Entry, Kind};
         use crate::pane::{Location, Sort, Zone, ZoneState};
         let mut t = Tab::new(1, Location::Dir("C:\\t".into()));
-        t.zones = vec![Zone { name: "봄".into(), folder: "C:\\봄".into(), state: ZoneState::Ask, collapsed: false, cut: 0 }];
+        t.zones = vec![Zone::new("봄", "C:\\봄", ZoneState::Ask)];
         t.set_entries(vec![Entry::from_str("a.txt", Kind::File)], Sort::default(), false);
         let grid = Sectioned::of_tab(Grid::of(list(), ViewMode::List), &t, list());
         assert!(!grid.horiz && grid.grouped(), "the zone header has a place");

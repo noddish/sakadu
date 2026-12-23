@@ -1,7 +1,7 @@
 //! 우클릭 메뉴의 'Link' 하위 메뉴 줄 (#145). Windows와 맥 앱이 함께 쓴다: 어떤 줄을 어떤 차례로 둘지와 그 말.
 //! 메뉴 번호, 밑줄 글자(Windows의 &), 실제 메뉴 만들기는 앱마다 한다
 
-use crate::spaces::{Marks, Problem, Spaces, same_dir};
+use crate::spaces::{Marks, Problem, Space, Spaces, same_dir};
 
 /// 'Link' 하위 메뉴의 줄 하나
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +105,78 @@ pub fn added_note(name: &str, added: usize) -> String {
     if added == 0 { format!("이미 ‘{name}’에 묶여 있어요") } else { format!("‘{name}’에 묶었어요") }
 }
 
+/// 폴더를 더한 뒤 덧붙일 말 (#168): 좁혀 둔 파일이 있는 Link면, 새로 들어온 폴더에는 그 파일이 보이지 않는다고 알린다
+pub fn joined_note(space: &Space) -> &'static str {
+    let narrow = (0..space.scopes.len()).any(|k| space.seen_by(Some(k)).len() < space.members.len());
+    if narrow { " · 몇 폴더에서만 보기로 한 파일은 여기에 보이지 않아요" } else { "" }
+}
+
+/// '함께 볼 폴더' 하위 메뉴의 줄 하나 (#168)
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScopeLine {
+    /// 묶인 폴더 모두 (Link 폴더 바로 아래로)
+    All { on: bool },
+    /// 그 폴더들(묶인 폴더의 번호)에서만
+    Only { label: String, seen: Vec<usize>, on: bool },
+    /// 폴더를 하나씩 켜고 끄며 고르기
+    Pick,
+}
+
+impl ScopeLine {
+    /// 메뉴에 보일 말 (밑줄 글자 없이)
+    pub fn label(&self) -> &str {
+        match self {
+            ScopeLine::All { .. } => "모두",
+            ScopeLine::Only { label, .. } => label,
+            ScopeLine::Pick => "여럿 고르기…",
+        }
+    }
+}
+
+/// '함께 볼 폴더' 하위 메뉴의 줄. here: 메뉴를 연 묶인 폴더의 번호 (Link 폴더를 직접 열었으면 None),
+/// now: 고른 파일마다 지금 있는 자리 (None = 모두, Some = 범위 번호).
+/// 묶인 폴더가 셋이면 모두 / B와만 / C와만, 넷부터 '여럿 고르기…'가 붙는다. 둘뿐이면 고를 것이 없어 줄이 없지만,
+/// 고른 것 가운데 이미 좁힌 파일이 있으면 되돌릴 수 있게 둔다. 지금 자리가 위 줄에 없으면(여럿 고른 것) 그 줄을 체크해 더한다
+pub fn scope_lines(space: &Space, here: Option<usize>, now: &[Option<usize>]) -> Vec<ScopeLine> {
+    let n = space.members.len();
+    let mut seen: Vec<Vec<usize>> = now.iter().map(|&k| space.seen_by(k)).collect();
+    let narrowed = seen.iter().any(|s| s.len() < n);
+    if now.is_empty() || (n < 3 && !narrowed) {
+        return Vec::new();
+    }
+    seen.dedup();
+    let current = if let [one] = seen.as_slice() { Some(one.clone()) } else { None };
+    let names = crate::link_scopes::labels(&space.members);
+    let mut out = vec![ScopeLine::All { on: current.as_ref().is_some_and(|s| s.len() == n) }];
+    if let Some(h) = here.filter(|_| n >= 3) {
+        for m in (0..n).filter(|&m| m != h) {
+            let mut pair = vec![h, m];
+            pair.sort();
+            let on = current.as_ref() == Some(&pair);
+            out.push(ScopeLine::Only { label: format!("{}{}만", names[m], crate::hangul::and_after(&names[m])), seen: pair, on });
+        }
+    }
+    let shown = out.iter().any(|l| matches!(l, ScopeLine::All { on: true } | ScopeLine::Only { on: true, .. }));
+    if let Some(now) = current.filter(|_| !shown) {
+        let tag = space.tag(&now, here).unwrap_or_default();
+        let label = if tag.ends_with('만') || now.is_empty() { tag } else { format!("{tag}만") };
+        out.push(ScopeLine::Only { label, seen: now, on: true });
+    }
+    if n >= 4 || (n == 3 && here.is_none()) {
+        out.push(ScopeLine::Pick);
+    }
+    out
+}
+
+/// 함께 볼 폴더를 바꾼 뒤의 알림. n은 옮긴 항목 수
+pub fn scoped_note(space: &Space, seen: &[usize], here: Option<usize>, n: usize) -> String {
+    match space.tag(seen, here) {
+        None => format!("{n}개를 연결된 폴더 모두에서 봐요"),
+        Some(tag) if tag.ends_with('만') => format!("{n}개를 {}에서만 봐요", tag.trim_end_matches('만')),
+        Some(tag) => format!("{n}개를 {tag}만 함께 봐요"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +226,37 @@ mod tests {
         let before = spaces.clone();
         assert!(add_all(&mut spaces, 0, &[p("y"), p("업무/Link - 봄")]).is_err());
         assert_eq!(spaces, before, "하나라도 안 되면 그대로");
+    }
+
+    fn scope_labels(lines: &[ScopeLine]) -> Vec<String> {
+        lines.iter().map(|l| if matches!(l, ScopeLine::All { on: true } | ScopeLine::Only { on: true, .. }) { format!("[v] {}", l.label()) } else { l.label().to_string() }).collect()
+    }
+
+    /// 함께 볼 폴더 (#168): 둘이면 줄이 없고, 셋이면 모두 / 하나씩, 넷부터 여럿 고르기. 지금 자리는 체크한다
+    #[test]
+    fn scope_lines_depend_on_how_many_folders_are_linked() {
+        let root = if cfg!(windows) { "D:\\" } else { "/d/" };
+        let mut s = Space { name: "봄".into(), folder: format!("{root}L"), folder_id: None, members: ["가나", "봄"].map(|n| format!("{root}{n}")).to_vec(), scopes: Vec::new() };
+        assert!(scope_lines(&s, Some(0), &[None]).is_empty());
+        s.members.push(format!("{root}여름"));
+        assert_eq!(scope_labels(&scope_lines(&s, Some(0), &[None, None])), ["[v] 모두", "봄과만", "여름과만"]);
+        assert_eq!(scope_labels(&scope_lines(&s, None, &[None])), ["[v] 모두", "여럿 고르기…"]);
+        assert!(scope_lines(&s, Some(0), &[]).is_empty());
+        s.add_scope("가나·봄", None, &[0, 1]).unwrap();
+        assert_eq!(scope_labels(&scope_lines(&s, Some(1), &[Some(0)])), ["모두", "[v] 가나와만", "여름과만"]);
+        assert_eq!(scope_labels(&scope_lines(&s, Some(1), &[Some(0), None])), ["모두", "가나와만", "여름과만"], "섞이면 체크 없음");
+        assert_eq!(scope_labels(&scope_lines(&s, None, &[Some(0)])), ["모두", "[v] 가나·봄만", "여럿 고르기…"]);
+        s.members.push(format!("{root}가을"));
+        s.add_scope("셋", None, &[0, 1, 2]).unwrap();
+        assert_eq!(scope_labels(&scope_lines(&s, Some(0), &[Some(1)])), ["모두", "봄과만", "여름과만", "가을과만", "[v] 봄·여름과만", "여럿 고르기…"]);
+        assert_eq!(scoped_note(&s, &[0, 1, 2], Some(0), 2), "2개를 봄·여름과만 함께 봐요");
+        assert_eq!(scoped_note(&s, &[0, 1], None, 1), "1개를 가나·봄에서만 봐요");
+        assert_eq!(scoped_note(&s, &[0], Some(0), 1), "1개를 여기에서만 봐요");
+        assert_eq!(scoped_note(&s, &[0, 1, 2, 3], Some(0), 1), "1개를 연결된 폴더 모두에서 봐요");
+        // 둘만 남았는데 좁힌 파일이면 되돌릴 수 있다
+        s.members.truncate(2);
+        s.scopes = Vec::new();
+        s.add_scope("가나", None, &[0]).unwrap();
+        assert_eq!(scope_labels(&scope_lines(&s, Some(0), &[Some(0)])), ["모두", "[v] 여기만"]);
     }
 }

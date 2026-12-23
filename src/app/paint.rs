@@ -90,7 +90,7 @@ impl App {
         let t = self.theme;
         let g = &self.gfx;
         for (p, _) in self.pane_rects() {
-            let (Some(m), Some((tr, btn))) = (&self.panes[p].tab().message, self.toast_rects(p)) else { continue };
+            let (Some(m), Some(file_ops::ToastRects { pill: tr, undo, scope })) = (&self.panes[p].tab().message, self.toast_rects(p)) else { continue };
             let pushed = anim_progress(self.toast_at, TOAST_FADE_MS).is_some_and(|f| g.push_fade(f, 0.0, (1.0 - f) * 8.0));
             let (bg, fg) = if t.high_contrast {
                 (t.sel, t.sel_text)
@@ -107,12 +107,12 @@ impl App {
             if t.high_contrast {
                 g.stroke_round(tr.inset(0.5, 0.5), radius, t.border, 1.0);
             }
-            g.text(m, R::new(tr.l + 16.0, tr.t, btn.map_or(tr.r - 14.0, |b| b.l - 8.0), tr.b), Font::Normal, fg);
-            if let Some(b) = btn {
-                let hot = self.hover == Hit::ToastUndo(p);
-                g.fill_round(b, b.h() / 2.0, alpha(fg, if hot { 0.26 } else { 0.14 }));
-                let w = g.measure(TOAST_UNDO, Font::Normal);
-                g.text(TOAST_UNDO, R::new(b.l + (b.w() - w) / 2.0, b.t, b.r, b.b), Font::Normal, fg);
+            g.text(m, R::new(tr.l + 16.0, tr.t, scope.or(undo).map_or(tr.r - 14.0, |b| b.l - 8.0), tr.b), Font::Normal, fg);
+            for (b, label, hit) in [(scope, TOAST_SCOPE, Hit::ToastScope(p)), (undo, TOAST_UNDO, Hit::ToastUndo(p))] {
+                let Some(b) = b else { continue };
+                g.fill_round(b, b.h() / 2.0, alpha(fg, if self.hover == hit { 0.26 } else { 0.14 }));
+                let w = g.measure(label, Font::Normal);
+                g.text(label, R::new(b.l + (b.w() - w) / 2.0, b.t, b.r, b.b), Font::Normal, fg);
             }
             if pushed {
                 g.pop_fade();
@@ -228,7 +228,7 @@ impl App {
         // 그리기와 같은 배치로 (분류 방법의 묶음 머리글만큼 밀린 자리)
         let (_, grid) = self.grid(p)?;
         let nr = name_rect_in(grid.cell, tree_name_col(cols.name, tab, vi), grid.item(vi, tab.scroll))?;
-        let (_, cut) = self.gfx.fit_name(e.name(), nr.w() - NAME_FIT_SLACK);
+        let (_, cut) = self.gfx.fit_name(e.name(), sakadu::ui::paint::name_room(&self.gfx, nr, tab.scope_tag(e)));
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
         let size_cell = if pane.view.has_columns() { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
         row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))

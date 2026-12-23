@@ -199,11 +199,14 @@ impl App {
             return h;
         }
         for (p, _) in self.pane_rects() {
-            if let Some((pill, btn)) = self.toast_rects(p) {
-                if btn.is_some_and(|b| b.contains(x, y)) {
+            if let Some(t) = self.toast_rects(p) {
+                if t.undo.is_some_and(|b| b.contains(x, y)) {
                     return Hit::ToastUndo(p);
                 }
-                if pill.contains(x, y) {
+                if t.scope.is_some_and(|b| b.contains(x, y)) {
+                    return Hit::ToastScope(p);
+                }
+                if t.pill.contains(x, y) {
                     return Hit::Toast(p);
                 }
             }

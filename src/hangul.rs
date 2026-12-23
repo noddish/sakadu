@@ -71,6 +71,27 @@ pub fn initial_index(syllable: u32) -> usize {
 }
 
 /// 완성된 글자를 자모로 나눈다 (맥이 저장하는 꼴). 시험에서 나뉜 이름을 만들 때 쓴다
+/// 이름 뒤에 붙일 '와'나 '과' (소리로 고른다): "가나와", "봄과", "2026과", "Design과".
+/// 뒤에 붙은 괄호·기호는 건너뛰고 마지막 글자를 본다. 소리를 알 수 없는 글자(한자·가나 등)는 '와'
+pub fn and_after(name: &str) -> &'static str {
+    let name = compose(name);
+    let mut tail = name.chars().rev().filter(|c| c.is_alphanumeric());
+    let Some(last) = tail.next() else { return "와" };
+    let before = tail.next();
+    let closed = match last {
+        '가'..='힣' => !(last as u32 - S_BASE).is_multiple_of(T_COUNT),
+        // 영 일 삼 육 칠 팔
+        '0' | '1' | '3' | '6' | '7' | '8' => true,
+        // 글자 이름으로 읽는 줄임말 (엘 엠 엔 알)
+        'L' | 'M' | 'N' | 'R' => true,
+        // 낱말로 읽는 이름: 받침으로 끝나는 소리만 (project는 "프로젝트", summer는 "서머")
+        'l' | 'm' | 'n' => true,
+        'g' => before == Some('n'),
+        _ => false,
+    };
+    if closed { "과" } else { "와" }
+}
+
 #[cfg(test)]
 pub(crate) fn decompose(s: &str) -> String {
     let mut out = String::new();
@@ -131,5 +152,13 @@ mod tests {
         assert_eq!(compose("\u{1100}"), "\u{1100}");
         assert_eq!(compose("a\u{1161}b"), "a\u{1161}b");
         assert_eq!(compose("\u{1100}\u{1100}\u{1161}"), "\u{1100}가");
+    }
+
+    /// 받침이 있으면 '과', 없으면 '와'. 숫자와 영문은 읽는 소리로, 자모로 나뉜 한글도 같게
+    #[test]
+    fn and_follows_the_last_sound() {
+        for (name, want) in [("가나", "와"), ("봄", "과"), ("\u{1107}\u{1169}\u{11B7}", "과"), ("2026", "과"), ("2025", "와"), ("Design", "과"), ("Spring", "과"), ("Bag", "와"), ("Project", "와"), ("Summer", "와"), ("CRM", "과"), ("NAS", "와"), ("봄 (2026)", "과"), ("가나 ★", "와"), ("", "와"), ("資料", "와")] {
+            assert_eq!(and_after(name), want, "{name}");
+        }
     }
 }

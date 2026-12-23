@@ -76,6 +76,8 @@ pub const WM_APP_OPENED: u32 = WM_APP + 0x22;
 pub const WM_APP_CLIPPED: u32 = WM_APP + 0x23;
 /// 새 버전을 확인하거나 받는 뒤 스레드가 알리는 것 (app::update_ui::UpdateMsg)
 pub const WM_APP_UPDATE: u32 = WM_APP + 0x24;
+/// 파일을 옮겨 넣을 범위 폴더가 준비됐다 (#168, scopes)
+pub const WM_APP_SCOPE: u32 = WM_APP + 0x25;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };
