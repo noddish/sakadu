@@ -478,6 +478,52 @@ extension NSMenuItem {
 
 // ── 회전판 ──
 
+/// 스크롤 조각들을 옆 공간으로 가는 걸음으로 바꾼다 (-1 이전, 1 다음, 0 그대로)
+/// - 마우스 휠: 한 번 굴리면 한 칸 (Windows와 같다)
+/// - 트랙패드·매직 마우스: 한 번 쓸면 한 칸. 손을 뗀 뒤 저절로 더 가는 것(관성)은 세지 않는다
+/// - 휠을 부드럽게 바꿔 주는 마우스 프로그램(Logi Options+ 따위): 휠 한 번이 시작·끝 표시 없이 잘게 나뉘어 온다. 한 칸 가면 잠시 쉰다
+struct ScrollStep {
+    /// 이만큼은 쓸어야 한 칸이다 (스친 것은 세지 않는다)
+    static let travel: CGFloat = 24
+    /// 시작·끝 표시가 없는 스크롤: 이만큼 끊기면 새로 굴린 것, 한 칸 간 뒤에는 이만큼 쉰다
+    static let gap: TimeInterval = 0.15
+    static let rest: TimeInterval = 0.4
+
+    private var moved = CGSize.zero
+    /// 쓸기가 시작됐고 아직 넘기지 않았다
+    private var armed = false
+    private var last: TimeInterval = 0
+    private var restUntil: TimeInterval = 0
+
+    mutating func take(dx: CGFloat, dy: CGFloat, smooth: Bool, phase: NSEvent.Phase, glide: NSEvent.Phase, at now: TimeInterval) -> Int {
+        guard smooth else { return Self.way(CGSize(width: dx, height: dy)) }
+        guard glide.isEmpty else { return 0 }
+        if phase.isEmpty {
+            if now - last > Self.gap { moved = .zero }
+            last = now
+            guard now >= restUntil else { return 0 }
+        } else {
+            if phase.contains(.began) { moved = .zero; armed = true }
+            if !phase.isDisjoint(with: [.ended, .cancelled]) { armed = false }
+            guard armed else { return 0 }
+        }
+        moved.width += dx
+        moved.height += dy
+        guard max(abs(moved.width), abs(moved.height)) >= Self.travel else { return 0 }
+        let by = Self.way(moved)
+        moved = .zero
+        armed = false
+        if phase.isEmpty { restUntil = now + Self.rest }
+        return by
+    }
+
+    /// 더 많이 간 쪽(옆이나 위아래)의 방향: 내용이 오른쪽·아래로 밀리면 이전
+    private static func way(_ d: CGSize) -> Int {
+        let v = abs(d.width) > abs(d.height) ? d.width : d.height
+        return v == 0 ? 0 : v > 0 ? -1 : 1
+    }
+}
+
 /// 사이드바 머리의 Workspace 회전판 (Windows와 같은 자리·동작): 지금 공간 타일을 가운데, 양옆에 다른 공간 타일, 아래에 이름과 점, 양 끝에 ‹ ›.
 /// 옆 타일을 누르면 그 공간으로 미끄러지고(220ms), 가운데 타일이나 이름을 누르면 바꾸기 판이 뜬다
 final class WorkspaceCarousel: NSView {
@@ -692,10 +738,14 @@ final class WorkspaceCarousel: NSView {
         }
     }
 
-    /// 마우스 휠: 위로 굴리면 이전, 아래로 굴리면 다음 공간 (Windows와 같다). 트랙패드는 조금만 쓸어도 여러 번 넘어가서 받지 않는다
+    private var scroll = ScrollStep()
+
+    /// 스크롤: 위로 굴리면 이전, 아래로 굴리면 다음 공간 (Windows와 같다). 트랙패드는 옆으로 쓸어도 된다
     override func scrollWheel(with event: NSEvent) {
-        guard !event.hasPreciseScrollingDeltas, event.scrollingDeltaY != 0, spaces.count > 1 else { return super.scrollWheel(with: event) }
-        activate(event.scrollingDeltaY > 0 ? .prev : .next)
+        guard spaces.count > 1 else { return super.scrollWheel(with: event) }
+        let by = scroll.take(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, smooth: event.hasPreciseScrollingDeltas,
+                             phase: event.phase, glide: event.momentumPhase, at: event.timestamp)
+        if by != 0 { activate(by < 0 ? .prev : .next) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
