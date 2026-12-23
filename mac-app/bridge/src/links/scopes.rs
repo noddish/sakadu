@@ -98,8 +98,9 @@ fn read(s: &Space, member: &str) -> Result<(Zone, Found), String> {
         }
         found.push((scope.name.clone(), util::file_name(&path).to_string(), id));
     }
-    let hidden: std::collections::HashSet<String> = found.iter().map(|(_, now, _)| pane::top_key(now)).collect();
-    items.retain(|e| e.part > 0 || !e.is_dir() || !hidden.contains(&pane::top_key(&e.name_string())));
+    // 이름만 보면 대소문자를 가리는 디스크에서 확인하지 않은 다른 폴더까지 감춘다: 번호도 같아야 그 폴더다
+    let hidden: std::collections::HashSet<(String, u64)> = found.iter().filter_map(|(_, now, id)| Some((pane::top_key(now), (*id)?.1))).collect();
+    items.retain(|e| e.part > 0 || !e.is_dir() || !hidden.contains(&(pane::top_key(&e.name_string()), e.file_id)));
     Ok((Zone { folder: s.folder.clone(), items, parts }, found))
 }
 
@@ -366,6 +367,21 @@ mod tests {
             assert!(prepare_in(&mut spaces, &id, &[other], &m[..2], None, ok).is_err());
             assert!(prepare_in(&mut spaces, "stale", std::slice::from_ref(&b), &m[..2], None, ok).is_err());
             assert!(prepare_in(&mut spaces, &id, std::slice::from_ref(&b), &[parent.to_string()], None, ok).is_err());
+        });
+    }
+
+    /// 대소문자를 가리는 디스크: 범위 폴더와 대소문자만 다른 보통 폴더는 그대로 보인다 (가리지 않는 디스크에서는 둘을 만들 수 없다)
+    #[test]
+    fn only_the_verified_folder_row_is_hidden() {
+        with_dirs("scope-case", |parent, members| {
+            let (mut spaces, id, link, m) = linked(parent, members);
+            let a = util::join(&link, "a.txt");
+            let dest = prepare_in(&mut spaces, &id, std::slice::from_ref(&a), &m[..2], None, ok).unwrap().dest;
+            fs::rename(&a, util::join(&dest, "a.txt")).unwrap();
+            if fs::create_dir(util::join(&link, "a·b")).is_ok() {
+                assert_eq!(names(&read(&spaces.list()[0], &m[0]).unwrap().0), ["a.txt [B와]", "a·b", "b.txt", "c.txt"]);
+                assert_eq!(names(&read(&spaces.list()[0], &m[2]).unwrap().0), ["a·b", "b.txt", "c.txt"]);
+            }
         });
     }
 
