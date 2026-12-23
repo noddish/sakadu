@@ -1123,6 +1123,24 @@ extension SelfTest {
             p.toast.text == "‘음악’ 폴더에만 넣었어요" && fm.fileExists(atPath: empty + "/혼자.txt") && !fm.fileExists(atPath: link.path + "/혼자.txt")
         }
         await expect("Link 폴더: 넣은 파일이 그 구역에 보임", { shelf.debugLines }) { shelf.debugLines.contains("혼자.txt") }
+        // 구역에서 고른 채 붙여 넣으면 그 폴더에만. 다시 읽은 뒤에도 고른 채라 거듭 붙여 넣어도 같다
+        if let docs = link.members.first(where: { $0.hasSuffix("/문서") }) {
+            func pasted(_ dir: String) -> [String] { ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasPrefix("혼자") } }
+            FileClipboard.write([URL(fileURLWithPath: only)])
+            shelf.debugPick("회의록.md")
+            let holds = shelf.debugSelected == 1
+            p.paste(nil)
+            await expect("Link 폴더: 구역에서 고른 채 붙여 넣으면 그 폴더에만", { (holds, p.toast.text, pasted(docs), pasted(link.path)) }) {
+                holds && p.toast.text == "‘문서’ 폴더에만 넣었어요" && pasted(docs).count == 1 && pasted(link.path).isEmpty && shelf.debugLines.filter { $0.hasPrefix("혼자") }.count == 2
+            }
+            let still = shelf.debugSelected == 1
+            p.paste(nil)
+            await expect("Link 폴더: 거듭 붙여 넣어도 같은 폴더로", { (still, pasted(docs), pasted(link.path)) }) { still && pasted(docs).count == 2 && pasted(link.path).isEmpty }
+            p.focus()
+            check("Link 폴더: 목록을 누르면 구역에서 고른 것이 풀림", shelf.debugSelected == 0)
+            for f in pasted(docs) { try? fm.removeItem(atPath: docs + "/" + f) }
+            _ = await settle { shelf.debugLines.filter { $0.hasPrefix("혼자") }.count == 1 }
+        } else { check("Link 폴더: 구역에서 고른 채 붙여 넣으면 그 폴더에만", false) }
         // 다른 서버에 있는 연결된 폴더는 누를 때만 읽는다
         shelf.debugRemote = [empty]
         p.go(root)

@@ -406,7 +406,11 @@ final class PaneViewController: NSViewController {
         view.onSpace = { [weak self] in self?.toggleQuickLook() }
         view.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         view.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
-        view.onFocus = { [weak self] in self?.becameActive() }
+        view.onFocus = { [weak self] in
+            self?.becameActive()
+            // 목록의 빈 곳을 눌렀어도 구역에서 고른 것은 푼다: 붙여넣기가 다시 이 폴더로 간다
+            self?.linkShelf.clearSelection()
+        }
         view.onOpen = { [weak self] in self?.openSelection() }
         view.onOpenTabs = { [weak self] in self?.openSelectionInTabs() }
         view.onMiddle = { [weak self] in self?.openInTab(row: $0) }

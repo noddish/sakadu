@@ -819,9 +819,16 @@ extension PaneViewController {
             return
         }
         endRename()
-        let dir = tab.path
         let paths = FileClipboard.read()
+        // 아래 Link 구역에서 고른 채면 그 구역의 폴더로 (#168)
+        if linkShelf.paste(then: { pane, dest, note in pane.paste(paths, into: dest, move: move, note: note) }) { return }
+        let dir = tab.path
         watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dir, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in self?.apply(o, in: dir, into: dir) }
+    }
+
+    /// 보고 있는 폴더가 아닌 곳(Link 구역의 폴더)에 붙여 넣는다
+    private func paste(_ paths: [String], into dest: String, move: Bool, note: String?) {
+        watch(move ? "옮기는 중" : "복사하는 중") { FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: move, done: $0) } then: { [weak self] o in self?.placed(o, in: dest, note: note) }
     }
 
     func undoFileOp() {
@@ -1070,17 +1077,19 @@ extension PaneViewController {
         // 옮기기는 끌어다 놓기의 길로: 여러 디스크의 것을 함께 끌어 왔으면 다른 디스크의 것은 복사만 한다 (원본을 휴지통으로 보내지 않는다)
         watch(move ? "옮기는 중" : "복사하는 중") {
             move ? FileDesk.shared.drop(into: dest, paths: paths, done: $0) : FileDesk.shared.paste(into: dest, paths: paths, ids: paths.map { _ in 0 }, move: false, done: $0)
-        } then: { [weak self] o in
-            guard let self else { return }
-            var o = o
-            if let note, !o.failed, o.undoRev != nil { o.note = note }
-            // 폴더 줄 위에 놓았으면 보고 있는 폴더는 그대로다: 알리기만 하고 다시 읽는다
-            if dest == self.tab.path {
-                self.apply(o, in: dest, into: dest)
-            } else {
-                self.notify(o, into: dest)
-                self.reload()
-            }
+        } then: { [weak self] o in self?.placed(o, in: dest, note: note) }
+    }
+
+    /// 폴더 dest에 넣는 일이 끝났다. note: 다 넣었으면 대신 알릴 말
+    private func placed(_ outcome: JobOutcome, in dest: String, note: String?) {
+        var o = outcome
+        if let note, !o.failed, o.undoRev != nil { o.note = note }
+        // 폴더 줄 위에 놓았으면 보고 있는 폴더는 그대로다: 알리기만 하고 다시 읽는다
+        if dest == tab.path {
+            apply(o, in: dest, into: dest)
+        } else {
+            notify(o, into: dest)
+            reload()
         }
     }
 

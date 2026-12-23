@@ -52,6 +52,9 @@ final class LinkShelf: NSView {
     var debugRemote: Set<String>?
     private enum Line: Equatable { case head(Int), item(Int, Int), note(Int) }
     private var lines: [Line] = []
+    /// 고른 것의 경로와, 줄을 다시 채우는 중인지 (사용자가 고른 것이 아니다)
+    private var picked: Set<String> = []
+    private var refilling = false
     /// 끌어 온 것을 놓을 연결된 폴더 (머리글을 강조한다)
     private var hot: Int? {
         didSet {
@@ -283,10 +286,18 @@ final class LinkShelf: NSView {
         let rows = hub == nil ? min(count, Self.memberRows) : lines.count
         height.constant = isHidden ? 0 : Tok.spS + Tok.row * CGFloat(1 + rows)
         table.backgroundColor = Pal.pane
+        // 다시 읽어도 고른 것은 그대로 (고른 채 거듭 붙여 넣어도 같은 구역으로 가게)
+        refilling = true
         table.reloadData()
-        table.deselectAll(nil)
+        let keep = picked.isEmpty ? [] : (0..<table.numberOfRows).filter { r in item(at: r).map { picked.contains($0.list[$0.index].path) } ?? false }
+        table.selectRowIndexes(IndexSet(keep), byExtendingSelection: false)
+        refilling = false
+        notePicked()
         table.sizeLastColumnToFit()
     }
+
+    /// 고른 줄의 경로를 적어 둔다
+    private func notePicked() { picked = Set(table.selectedRowIndexes.compactMap { item(at: $0).map { $0.list[$0.index].path } }) }
 
     /// 그 줄의 항목과 그것이 든 목록
     private func item(at row: Int) -> (list: Listing, index: Int)? {
@@ -474,28 +485,44 @@ final class LinkShelf: NSView {
     }
 
     private func drop(_ paths: [String], _ drop: Drop) {
-        switch drop {
+        if case .widen = drop {
+            guard let link = current else { return }
+            pane?.setScope(id: link.id, paths: paths, dirs: link.members, here: link.here)
+        } else {
+            confirm(drop) { pane, dest, note in _ = pane.performDrop(paths: paths, copyOnly: true, to: dest, note: note) }
+        }
+    }
+
+    /// 넣을 폴더가 그대로인지 뒤에서 확인한 뒤 put(칸, 폴더, 다 넣고 알릴 말)을 부른다: 읽은 뒤에 심볼릭 링크로 바뀌었을 수 있다
+    private func confirm(_ into: Drop, then put: @escaping @MainActor (PaneViewController, String, String?) -> Void) {
+        switch into {
         case .link:
             guard let link = current else { return }
             Task { [weak self] in
                 let valid = await Task.detached { link.valid() }.value
                 guard let self, current?.id == link.id, let pane else { return }
                 guard valid else { pane.toast.show("Link 폴더를 확인할 수 없어요"); return }
-                _ = pane.performDrop(paths: paths, copyOnly: true, to: link.path)
+                put(pane, link.path, nil)
             }
-        case .widen:
-            guard let link = current else { return }
-            pane?.setScope(id: link.id, paths: paths, dirs: link.members, here: link.here)
         case .part(let i):
             let path = parts[i].path, name = parts[i].name
             Task { [weak self] in
-                // 읽은 뒤에 심볼릭 링크로 바뀌었을 수 있다: 그 너머에는 넣지 않는다
                 let real = await Task.detached { ((try? FileManager.default.attributesOfItem(atPath: path))?[.type] as? FileAttributeType) == .typeDirectory }.value
                 guard let self, let pane else { return }
                 guard real else { pane.toast.show("‘\(name)’ 폴더를 확인할 수 없어요"); return }
-                _ = pane.performDrop(paths: paths, copyOnly: true, to: path, note: "‘\(name)’ 폴더에만 넣었어요")
+                put(pane, path, "‘\(name)’ 폴더에만 넣었어요")
             }
+        case .widen: break
         }
+    }
+
+    /// 여기서 고른 채 붙여 넣으면 고른 줄이 든 구역의 폴더로 간다 (Windows와 같다: Link 구역이면 Link 폴더, 연결된 폴더의 구역이면 그 폴더에만).
+    /// 고른 것이 없으면 false: 칸이 연 폴더에 넣는다
+    func paste(then put: @escaping @MainActor (PaneViewController, String, String?) -> Void) -> Bool {
+        let row = table.selectedRow
+        guard item(at: row) != nil else { return false }
+        if hub == nil { confirm(.link, then: put) } else if case .item(let i, _) = lines[row] { confirm(.part(i), then: put) }
+        return true
     }
 
     // ── 확인용 ──
@@ -514,6 +541,12 @@ final class LinkShelf: NSView {
     /// 확인용: 앞의 줄 n개를 고른 것처럼 (0이면 푼다)과, 고른 줄 수
     func debugSelect(_ n: Int) { table.selectRowIndexes(IndexSet(0..<min(n, table.numberOfRows)), byExtendingSelection: false) }
     var debugSelected: Int { table.numberOfSelectedRows }
+    /// 확인용: 그 이름의 항목을 ⌘로 누른 것처럼 고른다
+    func debugPick(_ name: String) {
+        guard let row = debugLines.firstIndex(of: name) else { return }
+        debugFocus()
+        table.selectRowIndexes([row], byExtendingSelection: false)
+    }
     /// 확인용: 구역을 누른 것처럼 키보드를 준다
     @discardableResult
     func debugFocus() -> Bool { window?.makeFirstResponder(table) == true && window?.firstResponder === table }
@@ -569,7 +602,9 @@ extension LinkShelf: NSTableViewDataSource, NSTableViewDelegate {
 
     /// 여기서 골랐으면 칸의 목록에서 고른 것을 푼다 (takeSelection의 반대쪽)
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if table.numberOfSelectedRows > 0 { pane?.yieldSelection() }
+        guard !refilling else { return }
+        notePicked()
+        if !picked.isEmpty { pane?.yieldSelection() }
     }
 }
 
