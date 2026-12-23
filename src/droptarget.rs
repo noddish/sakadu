@@ -7,7 +7,9 @@
 use crate::app::DropAt;
 use crate::shell::{self, FileOp};
 use crate::{util, with_app};
+use sakadu::spaces::FolderId;
 use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject};
 use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, MK_ALT};
@@ -28,7 +30,9 @@ struct State {
     files: Option<Vec<String>>,
     dir: Option<String>,
     /// dir이 사이드바의 Link 줄이면 적어 둔 폴더 번호 (#168): 그 폴더가 그대로일 때만 넣는다
-    link: Option<sakadu::spaces::FolderId>,
+    link: Option<FolderId>,
+    /// 셸에 맡길 때, 그 Link 폴더가 그대로인지 뒤 스레드에 물어본 것
+    link_check: Option<LinkCheck>,
     /// 사이드바 목록 위: 놓으면 즐겨찾기에 넣거나 이 작업 공간에 고정한다 (파일은 그대로)
     favorites: bool,
     /// 그 가운데 고정 목록 쪽 (놓으면 이 작업 공간에 고정)
@@ -39,6 +43,31 @@ struct State {
     from_shared: bool,
     target: Option<IDropTarget>,
     helper: Option<IDropTargetHelper>,
+}
+
+/// 사이드바의 Link 줄 위에 머무는 동안, 그 폴더가 적어 둔 그대로인지 뒤 스레드에 물어본 것 (#168).
+/// 셸에 맡기려면 놓기 전에 대상을 정해야 하는데, 꺼진 NAS의 폴더를 여기서 열어 보면 창과 끌기가 한참 멈춘다
+struct LinkCheck {
+    dir: String,
+    id: FolderId,
+    answer: Arc<OnceLock<bool>>,
+}
+
+/// dir에 넣어도 되는지. 아직 모르면 뒤에서 look으로 알아보게 하고 아니라고 답한다: 끄는 동안 DragOver가 계속 와서 다시 묻는다.
+/// fresh: 줄에 새로 들어왔으니 전에 받은 답을 쓰지 않는다 (묻는 중이던 것은 기다린다: 드나들 때마다 스레드가 늘지 않게)
+fn link_ready(slot: &mut Option<LinkCheck>, dir: &str, id: FolderId, fresh: bool, look: fn(&str, FolderId) -> bool) -> bool {
+    let known = slot.as_ref().filter(|c| c.dir == dir && c.id == id).map(|c| c.answer.get().copied());
+    match known {
+        Some(None) => false,
+        Some(Some(ready)) if !fresh => ready,
+        _ => {
+            let answer = Arc::new(OnceLock::new());
+            *slot = Some(LinkCheck { dir: dir.to_string(), id, answer: answer.clone() });
+            let dir = dir.to_string();
+            std::thread::spawn(move || answer.set(look(&dir, id)));
+            false
+        }
+    }
 }
 
 /// 앱이 직접 처리할지: 파일 목록이고, 바로 가기(Alt, Ctrl+Shift)나 오른쪽 버튼 끌기(셸 메뉴)가 아닐 때
@@ -152,7 +181,8 @@ impl DropTarget {
             _ => (None, false),
         };
         let mut st = self.state.borrow_mut();
-        st.own = handle_ourselves(&st.files, keys);
+        let own = handle_ourselves(&st.files, keys);
+        let was_own = std::mem::replace(&mut st.own, own);
         st.favorites = favorites;
         st.pins = pins;
         let moved = dir != st.dir || link != st.link;
@@ -179,7 +209,7 @@ impl DropTarget {
                 }
                 st.dir = dir.clone();
                 if let (Some(d), Some(data)) = (dir, st.data.clone())
-                    && link.is_none_or(|id| crate::app::drop_ready(&d, id))
+                    && link.is_none_or(|id| link_ready(&mut st.link_check, &d, id, moved || was_own, crate::app::drop_ready))
                 {
                     match shell::folder_drop_target(self.hwnd, &d) {
                         Ok(t) => {
@@ -421,5 +451,43 @@ mod tests {
         assert!(!handle_ourselves(&Some(f.clone()), MK_RBUTTON));
         assert!(!handle_ourselves(&None, MODIFIERKEYS_FLAGS(0)));
         assert!(handle_ourselves(&Some(f), MODIFIERKEYS_FLAGS(0)));
+    }
+
+    /// 셸에 맡기는 끌기(Alt·오른쪽 버튼)도 Link 폴더를 창 스레드에서 열어 보지 않는다: 답이 올 때까지는 놓을 수 없고, 줄을 떠났다 오면 다시 묻는다
+    #[test]
+    fn a_link_row_waits_for_its_check() {
+        static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        fn slow_yes(_: &str, _: FolderId) -> bool {
+            drop(GATE.lock());
+            true
+        }
+        fn no(_: &str, _: FolderId) -> bool {
+            false
+        }
+        fn answered(slot: &Option<LinkCheck>) {
+            for _ in 0..500 {
+                if slot.as_ref().unwrap().answer.get().is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no answer");
+        }
+        let (a, b) = (Some((1, 2)), Some((1, 3)));
+        let mut slot = None;
+        let hold = GATE.lock().unwrap();
+        assert!(!link_ready(&mut slot, "Z:\\Link", a, true, slow_yes), "asks first");
+        let asked = slot.as_ref().unwrap().answer.clone();
+        assert!(!link_ready(&mut slot, "Z:\\Link", a, true, slow_yes), "left and came back while asking");
+        assert!(Arc::ptr_eq(&asked, &slot.as_ref().unwrap().answer), "still the same question");
+        drop(hold);
+        answered(&slot);
+        assert!(link_ready(&mut slot, "Z:\\Link", a, false, no), "the answer is kept while over the row");
+        assert!(!link_ready(&mut slot, "Z:\\Link", b, false, no), "another folder is another question");
+        answered(&slot);
+        assert!(!link_ready(&mut slot, "Z:\\Link", b, false, slow_yes), "refused");
+        assert!(!link_ready(&mut slot, "Z:\\Link", b, true, slow_yes), "asks again after coming back");
+        answered(&slot);
+        assert!(link_ready(&mut slot, "Z:\\Link", b, false, no));
     }
 }
