@@ -1638,13 +1638,14 @@ impl SakaduWorkspaces {
 }
 
 /// 작업 공간과 지난번 화면을 읽는다 (~/Library/Application Support/Sakadu/workspaces.txt, session.txt). 없으면 빈 목록.
-/// 지난번 화면이 지금 공간의 것이면 그 화면이 지금 공간의 화면이 된다 (workspaces::opening)
+/// 지난번 화면이 지금 공간의 것이면 그 화면이 지금 공간의 화면이 된다 (workspaces::opening).
+/// 세션 파일이 없으면 새로 설치한 것으로 보고 설정은 session::mac_first_run
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_workspaces_load() -> *mut SakaduWorkspaces {
     let mut list = workspaces::load();
     let base = session::load();
     list.opening(base.as_ref());
-    Box::into_raw(Box::new(SakaduWorkspaces::new(list, base)))
+    Box::into_raw(Box::new(SakaduWorkspaces::new(list, Some(base.unwrap_or_else(session::mac_first_run)))))
 }
 
 /// # Safety
@@ -2187,7 +2188,7 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
 /// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
 /// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent), 5 폴더 따라가기(treefollow),
 /// 6 Link 함께 보기(linkzones, #168: 끄면 모든 칸에서 Link 구역을 숨긴다), 7 좁은 칸을 옆으로 밀어 보기(widecols: 끄면 뒤쪽 열을 숨긴다).
-/// 세션 파일이 아직 없으면 기본값 (새 탭 켬, 열린 탭 켬, 고정한 곳이 위, 최근 위치 켬, Link 함께 보기 켬, 옆으로 밀어 보기 켬)
+/// 세션 파일이 아직 없으면 session::mac_first_run (새 탭 켬, 열린 탭 켬, Global이 위, 최근 위치 켬, 폴더 따라가기 끔, Link 함께 보기 켬, 옆으로 밀어 보기 켬)
 fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     match which {
         0 => Some(&mut look.side_new_tab),
@@ -4896,6 +4897,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 새로 설치한 맥(세션 파일 없음)은 2026-12-23에 정한 기본값으로 열고, 저장해도 그대로 남는다. 이미 쓰던 파일의 값은 바꾸지 않는다
+    #[test]
+    fn a_new_install_opens_with_the_mac_defaults_and_old_files_keep_theirs() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-first-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir_c = c_string(dir.to_str().unwrap());
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let settings = |w: *const SakaduWorkspaces| {
+            // SAFETY: 시험에서 만든 목록
+            unsafe {
+                let place = sakadu_workspaces_new_tab(w);
+                let new_tab = CStr::from_ptr(place).to_str().unwrap().to_string();
+                sakadu_string_free(place);
+                // 새 탭에서 열기, 열린 탭으로, Global 먼저, 미리 보기 카드, 최근 위치, 트리 펼치기 / Workspace 표시 (0 아이콘 나열, 1 목록, 2 회전판)
+                (new_tab, [0, 1, 2, 3, 4, 5].map(|k| sakadu_workspaces_side(w, k)), sakadu_workspaces_look(w, 2))
+            }
+        };
+        let mac = ("::start".to_string(), [true, true, true, true, true, false], 2);
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(dir_c.as_ptr());
+            let w = sakadu_workspaces_load();
+            assert_eq!(settings(w), mac);
+            let s = sakadu_screen_new(0, 0, false);
+            sakadu_screen_pane(s, [c"/tmp".as_ptr()].as_ptr(), 1, 0, 0, false, 0);
+            sakadu_workspaces_follow(w, s);
+            sakadu_screen_free(s);
+            assert_eq!(settings(w), mac, "화면을 적은 뒤에도 그대로");
+            let mut error = ptr::null_mut();
+            assert!(sakadu_workspaces_save(w, &mut error) && error.is_null());
+            sakadu_workspaces_free(w);
+            let w = sakadu_workspaces_load();
+            assert_eq!(settings(w), mac, "저장하고 다시 켜도 그대로");
+            sakadu_workspaces_free(w);
+
+            // 이미 쓰던 사람: 적힌 값 그대로, 줄이 빠진 예전 파일도 예전 기본값 그대로 연다
+            let old = ("::start".to_string(), [true, true, false, true, true, true], 0);
+            for text in ["sakadu-session 1\nlayout=0\nspaces=rail\nsidefirst=pins\ntreefollow=1\n", "sakadu-session 1\nlayout=0\n"] {
+                std::fs::write(dir.join("session.txt"), text).unwrap();
+                let w = sakadu_workspaces_load();
+                assert_eq!(settings(w), old, "{text}");
+                sakadu_workspaces_free(w);
+            }
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 화면을 적어 저장하고 다시 읽으면 같다. 설정 폴더는 임시 폴더로 돌린다 (사용자의 파일을 건드리지 않는다)
     #[test]
     fn the_screen_is_saved_and_read_back() {
@@ -4941,7 +4990,7 @@ mod tests {
             assert!(sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
             // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
             let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
-            assert_eq!(side(w), [true, true, false, false]);
+            assert_eq!(side(w), [true, true, true, false]);
             // 테마와 날짜 꼴: 기본값은 0, 바꾸면 세션 파일에 Windows와 같은 말로 적힌다
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1), sakadu_workspaces_look(w, 9)), (0, 0, 0));
             assert!(sakadu_workspaces_set_look(w, 0, 2) && !sakadu_workspaces_set_look(w, 0, 2) && sakadu_workspaces_set_look(w, 1, 1));
@@ -4966,10 +5015,10 @@ mod tests {
             let places = sakadu_workspaces_places(w);
             assert_eq!(CStr::from_ptr(places).to_str(), Ok(""));
             sakadu_string_free(places);
-            assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, true) && !sakadu_workspaces_set_side(w, 9, true));
+            assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, false) && !sakadu_workspaces_set_side(w, 9, true));
             assert!(sakadu_workspaces_set_new_tab(w, c"::same".as_ptr()));
             assert!(!sakadu_workspaces_set_new_tab(w, c"/bad\nside=none".as_ptr()));
-            assert!(sakadu_workspaces_set_side(w, 5, false));
+            assert!(sakadu_workspaces_set_side(w, 5, true));
             // Link 함께 보기 (#168): 세션 파일이 없으면 켜져 있고, 끄면 Windows와 같은 linkzones=0으로 적힌다
             assert!(sakadu_workspaces_side(w, 6));
             assert!(sakadu_workspaces_set_side(w, 6, false) && !sakadu_workspaces_set_side(w, 6, false));
@@ -4994,16 +5043,16 @@ mod tests {
             sakadu_workspaces_free(w);
             assert!(dir.join("workspaces.txt").exists() && dir.join("session.txt").exists());
             let text = std::fs::read_to_string(dir.join("session.txt")).unwrap();
-            assert!(text.contains("sidenewtab=0\nreusetab=1\n") && text.contains("sidefirst=common"), "{text}");
+            assert!(text.contains("sidenewtab=0\nreusetab=1\n") && text.contains("sidefirst=pins"), "{text}");
             assert!(!dir.join("workspaces.before-mac-app.txt").exists(), "전에 없던 파일은 사본도 없다");
 
             let w = sakadu_workspaces_load();
             assert_eq!(recent(w), ["/tmp/가", "/tmp/나"], "최근 위치는 세션 파일에 남는다");
-            assert_eq!(side(w), [false, true, true, false], "사이드바 설정도 세션 파일에 남는다");
+            assert_eq!(side(w), [false, true, false, false], "사이드바 설정도 세션 파일에 남는다");
             assert!(text.contains("theme=dark\n") && text.contains("dates=full\n"), "{text}");
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
             assert!(text.contains("sidew=300\n") && text.contains("places=documents,/Volumes/Disk\n"), "{text}");
-            assert!(!sakadu_workspaces_side(w, 5));
+            assert!(sakadu_workspaces_side(w, 5));
             assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "Link 함께 보기도 남는다: {text}");
             assert!(text.contains("widecols=0\n") && !sakadu_workspaces_side(w, 7), "좁은 칸도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
@@ -5011,14 +5060,14 @@ mod tests {
             sakadu_string_free(new_tab);
             assert!(sakadu_workspaces_set_places(w, ptr::null(), 0));
             assert!(sakadu_workspaces_set_new_tab(w, c"::start".as_ptr()));
-            assert!(sakadu_workspaces_set_side(w, 5, true));
+            assert!(sakadu_workspaces_set_side(w, 5, false));
             assert_eq!(sakadu_workspaces_side_width(w), 300.0, "사이드바 너비도 남는다");
             assert!(text.contains("side=none\n") && !sakadu_workspaces_panel_open(w), "접은 사이드바도 남는다");
             assert!(sakadu_workspaces_set_panel_open(w, true) && sakadu_workspaces_panel_open(w));
             assert!(sakadu_workspaces_save(w, &mut error));
             sakadu_workspaces_free(w);
             let text = std::fs::read_to_string(dir.join("session.txt")).unwrap();
-            assert!(text.contains("places=\n") && text.contains("newtab2=::start\n") && text.contains("treefollow=1\n"));
+            assert!(text.contains("places=\n") && text.contains("newtab2=::start\n") && text.contains("treefollow=0\n"));
             // 늘 보일 곳 (Windows가 적은 세션의 places=): 적힌 차례 그대로 줄마다 하나
             std::fs::write(dir.join("session.txt"), text.replace("places=\n", "places=downloads,documents,/Volumes/백업\n")).unwrap();
             let w = sakadu_workspaces_load();

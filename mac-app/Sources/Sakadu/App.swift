@@ -475,6 +475,7 @@ enum SelfTest {
             func wait(_ s: Double = 0.6) async { try? await Task.sleep(for: .seconds(s * slow)) }
             let p = w.panes.active
             await wait()
+            firstRunChecks(w, check: check)
             let home = NSHomeDirectory()
             check("처음 폴더는 홈", p.tab.path == home)
             check("홈을 Rust로 읽음", (p.tab.listing?.count ?? 0) > 0)
@@ -745,6 +746,25 @@ enum SelfTest {
             print(failed == 0 ? "모두 통과" : "실패 \(failed)개")
             exit(failed == 0 ? 0 : 1)
         }
+    }
+}
+
+extension SelfTest {
+    /// 새로 설치했을 때의 기본값 (session::mac_first_run, 2026-12-23 사용자 결정): 설정 파일이 없는 시험 폴더로 켠 첫 창을 본다.
+    /// 뒤의 시험들은 레일, Pinned 먼저, 폴더 따라가기를 켠 모습에서 하나씩 바꿔 보므로, 본 뒤에 그렇게 맞춰 둔다
+    static func firstRunChecks(_ w: MainWindowController, check: (String, Bool) -> Void) {
+        let side = w.sidebar, titles = side.debugTitles
+        check("처음 켬: 새 탭은 시작 화면, 숨김 항목·미리 보기 창 끔, 미리 보기 카드 켬", w.store.newTabPlace == PaneTab.startPath
+              && !w.panes.showHidden && !w.panes.previewOpen && w.panes.cardOn && w.store.side(.card))
+        check("처음 켬: 최근 위치, 폴더를 새 탭에서, 열려 있는 폴더는 그 탭으로 켬", w.store.side(.startRecent) && w.store.side(.newTab) && w.store.side(.reuseTab))
+        check("처음 켬: Workspace는 회전판", w.spaceView == .carousel && side.debugHeader.wheel && !side.carousel.isHidden && w.rail.superview == nil)
+        check("처음 켬: 사이드바는 Global 먼저", w.store.side(.commonFirst) && titles.firstIndex(of: "이 Mac").map { at in
+            titles.firstIndex(of: SidebarViewController.pinHint.title).map { at < $0 } == true } == true)
+        check("처음 켬: 이 Mac은 접혀 있음 (지금 폴더까지 펼치지 않음)", !w.store.side(.treeFollow) && !side.treeFollow && !side.computerOpen && side.treeReads == 0)
+        check("처음 켬: 사이드바 줄이 목록 너비를 채움 (안내 글이 잘리지 않고 이 Mac의 접기 표시가 오른쪽 끝에)", side.debugCellsFill)
+        w.setLook(.spaces, SpaceView.rail.rawValue)
+        w.setSide(.commonFirst, false)
+        w.setSide(.treeFollow, true)
     }
 }
 
@@ -2113,7 +2133,7 @@ extension SelfTest {
         func sessionText() -> String { (try? String(contentsOfFile: config + "/session.txt", encoding: .utf8)) ?? "" }
         func names() -> [String] { w.workspaceNames.map(\.0) }
         let rail = w.rail
-        check("Workspace 보기: 처음은 레일, 왼쪽", w.spaceView == .rail && w.railEdge == .left)
+        check("Workspace 보기: 레일, 왼쪽 (firstRunChecks가 맞춰 둔 것)", w.spaceView == .rail && w.railEdge == .left)
         w.window?.contentView?.layoutSubtreeIfNeeded()
         let head = w.sidebar.debugHeader
         check("레일: 유리 사이드바 안 왼쪽 줄 (작업 막대 아래, 폭 BAR_W)",

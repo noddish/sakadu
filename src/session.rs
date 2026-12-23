@@ -128,7 +128,7 @@ impl Default for Look {
 
 impl Look {
     /// 설정 파일(session.txt)이 아직 없을 때, 곧 새로 설치했을 때의 Windows 화면 설정 (#186).
-    /// 이미 쓰는 사람의 파일은 줄이 빠져도 `Default`(예전 기본값)로 읽어 지금 모습 그대로 연다. 맥 앱은 `Default`를 쓴다
+    /// 이미 쓰는 사람의 파일은 줄이 빠져도 `Default`(예전 기본값)로 읽어 지금 모습 그대로 연다. 맥 앱은 `mac_first_run`을 쓴다
     pub fn first_run() -> Look {
         Look {
             theme: "light".into(),
@@ -142,6 +142,15 @@ impl Look {
             ..Look::default()
         }
     }
+}
+
+/// 설정 파일이 아직 없을 때, 곧 새로 설치했을 때의 맥 앱 세션 (2026-12-23 사용자가 정한 기본값).
+/// 회전판, Global 먼저, 열린 폴더까지 펼치기 끔. 나머지(시작 화면, 숨김 항목·미리 보기 창 끔, 카드·최근 위치·새 탭에서·그 탭으로 켬)는 빈 세션의 값과 같다.
+/// Windows와 같이, 이미 쓰는 사람의 파일은 줄이 빠져도 예전 기본값으로 읽는다
+pub fn mac_first_run() -> Session {
+    let mut s = parse_body([]);
+    s.look = Look { spaces: "carousel".into(), side_common_first: true, tree_follow: false, ..Look::default() };
+    s
 }
 
 /// 새로 설치했을 때 Windows의 자동 미리 보기 카드: 켬 (#186)
@@ -622,6 +631,20 @@ mod tests {
         assert_eq!(look.places, vec!["downloads".to_string()]);
         // 기본: 자동 미리 보기 카드 켬 (새 탭 위치·숨김 항목·미리 보기 창은 App::new가 세션이 없을 때 시작 화면·끔·끔으로 연다)
         assert!(auto_card_or_first_run(None));
+    }
+
+    /// 새로 설치한 맥 앱의 기본값은 2026-12-23에 정한 설정 화면과 같다 (고르지 않은 테마·크기 따위는 예전 그대로)
+    #[test]
+    fn mac_first_run_matches_the_chosen_settings() {
+        let s = mac_first_run();
+        // 기본: 시작 화면, 숨김 항목 끔, 미리 보기 창 끔, 자동 미리 보기 카드 켬
+        assert_eq!((s.new_tab.as_str(), s.show_hidden, s.preview, s.auto_preview), (NEW_TAB_START, false, false, true));
+        // 최근 위치 켬. 사이드바: 새 탭에서 켬, 그 탭으로 켬, 열린 폴더까지 펼치기 끔, Global 먼저. Workspace: 회전판
+        assert!(s.look.start_recent && s.look.side_new_tab && s.look.reuse_tab && !s.look.tree_follow && s.look.side_common_first);
+        assert_eq!(s.look.spaces, "carousel");
+        let same = Look { spaces: "rail".into(), side_common_first: false, tree_follow: true, ..s.look.clone() };
+        assert_eq!(same, Look::default(), "나머지 화면 설정은 그대로");
+        assert_eq!(parse(&serialize(&s)), Some(s));
     }
 
     /// 이미 쓰는 사람의 파일은 그대로: v0.22.0이 적은 모양(모든 줄이 예전 기본값)을 읽으면 하나도 바뀌지 않는다 (#186)
