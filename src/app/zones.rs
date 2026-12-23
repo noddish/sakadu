@@ -61,14 +61,9 @@ pub struct ZoneRead {
     scopes: Vec<ScopeSeen>,
 }
 
-/// 공유 폴더 dir 바로 아래의 범위 폴더를 읽어도 되는지: 연결(정션)이 아니고 적어 둔 번호의 폴더일 때만 지금 이름과 번호.
-/// 이름이 바뀌었으면 번호로 찾되, 공유 폴더 바로 아래에 있을 때만 (밖으로 나간 것은 범위 폴더가 아니다)
+/// 읽어도 되는 범위 폴더면 지금 이름과 번호 (scopes::real_scope)
 fn scope_seen(dir: &str, s: &ScopeAsk) -> Option<ScopeSeen> {
-    let (path, id) = match probe(&util::join(dir, &s.name), s.want) {
-        Probe::Ready(id) => (util::join(dir, &s.name), id),
-        Probe::Moved(to) if util::parent(&to).is_some_and(|p| spaces::same_dir(&p, dir)) => (to, s.want),
-        _ => return None,
-    };
+    let (path, id) = scopes::real_scope(dir, &s.name, s.want)?;
     Some(ScopeSeen { was: s.name.clone(), now: util::file_name(&path).to_string(), id })
 }
 

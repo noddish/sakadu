@@ -128,10 +128,30 @@ fn scope_places(spaces: &spaces::Spaces, paths: &[String]) -> Option<(usize, Vec
     link.map(|i| (i, places))
 }
 
-/// Link s에서 어느 폴더에도 보이지 않는 항목의 수 (함께 볼 폴더가 모두 빠진 범위 폴더 안). 이 PC의 디스크만 본다 (꺼진 NAS를 기다리지 않게)
+/// Link 폴더 dir 바로 아래의 범위 폴더 name을 읽어도 되는지: 연결(정션)이 아니고 적어 둔 번호의 폴더일 때만 지금 경로와 번호.
+/// 이름이 바뀌었으면 번호로 찾되, Link 폴더 바로 아래에 있을 때만 (밖으로 나간 것은 범위 폴더가 아니다)
+pub(super) fn real_scope(dir: &str, name: &str, want: spaces::FolderId) -> Option<(String, spaces::FolderId)> {
+    let at = util::join(dir, name);
+    match probe(&at, want) {
+        Probe::Ready(id) => Some((at, id)),
+        Probe::Moved(to) if util::parent(&to).is_some_and(|p| spaces::same_dir(&p, dir)) => Some((to, want)),
+        _ => None,
+    }
+}
+
+/// Link s에서 어느 폴더에도 보이지 않는 범위 폴더들 (함께 볼 폴더가 모두 빠졌다). 그 자리에 다른 폴더나 연결(정션)이 있으면 뺀다:
+/// 남의 파일을 Link 파일로 세거나, 먼 곳으로 이어진 폴더를 읽느라 창이 멈추지 않게. 이 PC의 디스크만 본다 (꺼진 NAS를 기다리지 않게)
+fn unseen_folders(s: &Space) -> Vec<String> {
+    let unseen = s.unseen();
+    if unseen.is_empty() || !is_local_path(&s.folder) || !matches!(probe(&s.folder, s.folder_id), Probe::Ready(_)) {
+        return Vec::new();
+    }
+    unseen.into_iter().filter_map(|k| real_scope(&s.folder, &s.scopes[k].name, s.scopes[k].id)).map(|(at, _)| at).collect()
+}
+
+/// 어느 폴더에도 보이지 않는 항목의 수
 pub(super) fn unseen_items(s: &Space) -> usize {
-    let folders = s.unseen().into_iter().filter_map(|k| s.scope_path(k)).filter(|f| is_local_path(f));
-    folders.filter_map(|f| std::fs::read_dir(f).ok()).map(|d| d.count()).sum()
+    unseen_folders(s).into_iter().filter_map(|f| std::fs::read_dir(f).ok()).map(|d| d.count()).sum()
 }
 
 impl App {
@@ -151,11 +171,10 @@ impl App {
     /// 설정의 '어디에도 안 보이는 항목 › 열기': 그 범위 폴더를 새 탭에 연다. 둘 이상이면 Link 폴더를
     pub(super) fn open_unseen(&mut self, i: usize) {
         let Some(s) = self.spaces.get(i) else { return };
-        let folder = match s.unseen().as_slice() {
-            [k] => s.scope_path(*k),
-            _ => None,
+        let folder = match unseen_folders(s).as_slice() {
+            [one] => one.clone(),
+            _ => s.folder.clone(),
         };
-        let folder = folder.unwrap_or_else(|| s.folder.clone());
         self.close_settings();
         self.open_loc(self.active, Location::Dir(folder), true, true);
     }
@@ -345,6 +364,46 @@ mod tests {
         assert_eq!(scope_places(&s, &at(&["a.txt", "가나·봄\\b.txt", "보통 폴더"])), Some((0, vec![None, Some(0), None])));
         for bad in [at(&["가나·봄"]), at(&["a.txt", "보통 폴더\\c.txt"]), vec!["D:\\업무\\가나\\x.txt".to_string()], Vec::new()] {
             assert_eq!(scope_places(&s, &bad), None, "{bad:?}");
+        }
+    }
+
+    /// 어디에도 안 보이는 항목은 사카두가 만든 범위 폴더 안의 것만 센다. 그 자리에 다른 폴더나 연결(정션)이 있으면 세지 않는다
+    #[test]
+    fn unseen_items_are_counted_only_in_the_real_scope_folder() {
+        let d = crate::testutil::fresh_dir("scope-unseen");
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let (scope, other) = (d.join("가나·봄"), d.join("다른 폴더"));
+        std::fs::create_dir(&scope).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        for f in [scope.join("a.txt"), scope.join("b.txt"), other.join("비밀.txt")] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let id = |p: &std::path::Path| crate::undo::attrs_and_id(&path(p)).map(|(_, id)| id);
+        let mut spaces = link(&["가나", "봄", "여름", "가을"]);
+        spaces.edit(0, |s| {
+            s.folder = path(&d);
+            s.folder_id = None;
+            s.add_scope("가나·봄", id(&scope), &[0, 1])
+        });
+        assert_eq!(unseen_items(spaces.get(0).unwrap()), 0, "both folders are still linked");
+        for m in ["D:\\업무\\가나", "D:\\업무\\봄"] {
+            assert!(spaces.remove_member(0, m));
+        }
+        assert_eq!(unseen_items(spaces.get(0).unwrap()), 2);
+        // 범위 폴더를 치우고 같은 이름으로 다른 폴더를 두었다
+        std::fs::remove_dir_all(&scope).unwrap();
+        std::fs::rename(&other, &scope).unwrap();
+        assert_eq!(unseen_items(spaces.get(0).unwrap()), 0, "another folder with the same name");
+        // 연결(정션)로 바꾸었다: 번호를 모르던 때(None)에도 너머를 읽지 않는다
+        let secret = crate::testutil::fresh_dir("scope-unseen-secret");
+        std::fs::rename(&scope, secret.join("속")).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&scope).arg(&secret).output().is_ok_and(|o| o.status.success());
+        if made {
+            spaces.edit(0, |s| {
+                s.scopes[0].id = None;
+                Some(())
+            });
+            assert_eq!(unseen_items(spaces.get(0).unwrap()), 0, "a junction");
         }
     }
 
