@@ -67,6 +67,7 @@ mod messages;
 mod paint;
 mod modal;
 mod zones;
+mod scopes;
 mod update_ui;
 use palette::{G_SEARCH, PalGate, PalStatus, TIMER_SEARCH, TIMER_SEARCH_READY};
 use sidebar::{BAR_W, Panel, Side, TIMER_BAR_HOVER, TIMER_SIDE_ANIM, TIMER_SIDE_CLOSE};
@@ -111,6 +112,9 @@ const ID_PIN_HERE: u32 = shell::MENU_CUSTOM + 10;
 /// 항목 메뉴의 '숨기기' / '숨김 풀기' (#191)
 const ID_HIDE_ON: u32 = shell::MENU_CUSTOM + 11;
 const ID_HIDE_OFF: u32 = shell::MENU_CUSTOM + 12;
+/// Link 파일의 '함께 볼 폴더' 하위 메뉴와 그 줄 (#168. ID_SCOPE + scopes::ScopeMenu의 줄 차례)
+const ID_SCOPE_MENU: u32 = shell::MENU_CUSTOM + 13;
+const ID_SCOPE: u32 = shell::MENU_CUSTOM + 0x140;
 const ID_SPACE_ADD: u32 = shell::MENU_CUSTOM + 0x100;
 /// '공유 공간' 하위 메뉴에 보일 있는 공간의 수 (넘으면 설정에서 더한다)
 const SPACE_MENU_MAX: usize = 30;
@@ -153,6 +157,8 @@ const FLASH_MS: u32 = 5000;
 /// 되돌리기 단추가 달린 알림은 조금 더 오래 (누를 시간)
 const UNDO_TOAST_MS: u32 = 7000;
 const TOAST_UNDO: &str = "되돌리기";
+/// Link 폴더에 넣은 뒤 알림의 둘째 단추 (#168): 넣은 파일을 몇 폴더에서만 보게 좁힌다
+const TOAST_SCOPE: &str = "범위 바꾸기";
 /// 이미 있는 즐겨찾기를 다시 넣으려 할 때 그 줄을 잠깐 강조하는 시간
 const TIMER_FAV_FLASH: usize = 45;
 /// 휠 한 칸에 자세히 보기를 옆으로 넘기는 양 (DIP)
@@ -222,6 +228,8 @@ enum Hit {
     CmdScrim,
     /// 알림의 되돌리기 단추
     ToastUndo(usize),
+    /// 알림의 '범위 바꾸기' (#168)
+    ToastScope(usize),
     Pane(usize),
     /// 왼쪽 패널 안의 줄·단추 (고정한 것·내 PC·즐겨찾기)
     Side(Side),
@@ -397,6 +405,8 @@ pub enum Deferred {
     WsDropMenu { pt: POINT },
     /// Link 구역 머리글의 메뉴 (#168). folder: 그 구역의 Link 폴더 (메뉴가 떠 있는 사이 구역이 바뀌어도 이 폴더를 연다)
     ZoneMenu { pane: usize, folder: String, pt: POINT },
+    /// 옮긴 뒤 알림의 '범위 바꾸기' (#168): 방금 Link 폴더에 넣은 것들의 '함께 볼 폴더' 메뉴
+    ScopeMenu { pane: usize, paths: Vec<String>, pt: POINT },
     /// 끌어 내보내기. 둘째 값: 공유 폴더의 파일이 있어 기본을 복사로 한다 (#145)
     DragOut(Vec<String>, bool),
     /// pane: 복사·잘라내기 결과를 알릴 칸
@@ -681,6 +691,8 @@ pub struct App {
     side_anim: Option<std::time::Instant>,
     /// 되돌리기 단추가 달린 알림: (칸, 알릴 때의 기록 번호). 그 뒤로 기록이 바뀌면 단추를 감춘다
     toast_undo: Option<(usize, u64)>,
+    /// 되돌리기 알림에 '범위 바꾸기'를 함께 보일 때, 방금 Link 폴더에 넣은 항목들 (#168)
+    toast_scope: Vec<String>,
     /// 새 버전 알림 (update_ui.rs)
     update: update_ui::UpdateState,
     /// 되돌리기 기록이 바뀔 때마다(넣기·꺼내기) 하나씩 오른다
@@ -1269,6 +1281,7 @@ impl App {
             workspaces,
             side_anim: None,
             toast_undo: None,
+            toast_scope: Vec::new(),
             update: update_ui::UpdateState::load(),
             undo_rev: 0,
             wheel: None,

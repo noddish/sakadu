@@ -232,8 +232,8 @@ struct RowInfo {
     count: usize,
     rect: UiaRect,
     offscreen: bool,
-    /// 맨 위에 고정한 항목인가 (#122). 상태(ItemStatus)로 "고정됨"을 알린다
-    top: bool,
+    /// 상태(ItemStatus)로 알릴 말: 맨 위에 고정한 항목(#122)은 "고정됨", 몇 폴더에서만 보이는 Link 파일(#168)은 그 이름표
+    status: Option<String>,
     /// 트리 보기의 단계 (보는 폴더의 항목이 1). 다른 보기는 None
     level: Option<i32>,
 }
@@ -270,13 +270,14 @@ impl App {
     fn a11y_row(&self, k: RowKey, hint: usize) -> Option<RowInfo> {
         let (tab, vi) = self.a11y_find(k, hint)?;
         let entry = tab.entry_at(vi)?;
-        let (name, top) = (entry.name_string(), entry.top);
+        let name = entry.name_string();
+        let status = if entry.top { Some(sakadu::group::TOP_LABEL.to_string()) } else { tab.scope_tag(entry).map(String::from) };
         let count = tab.view.len();
         let (list, grid) = self.grid(k.pane)?;
         let seen = seen_part(&grid, list, vi, tab.scroll);
         let offscreen = seen.r <= seen.l || seen.b <= seen.t;
         let level = tab.tree_rows.get(vi).map(|r| r.depth as i32 + 1);
-        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, top, level })
+        Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, status, level })
     }
 
     fn a11y_list_name(&self, p: usize) -> Option<String> {
@@ -629,8 +630,8 @@ impl IRawElementProviderSimple_Impl for Row_Impl {
             // 화면 읽기 프로그램이 "3/120"처럼 읽는다
             UIA_PositionInSetPropertyId => (self.info()?.vi as i32 + 1).into(),
             UIA_SizeOfSetPropertyId => (self.info()?.count as i32).into(),
-            // 맨 위에 고정한 항목: 이름은 그대로 두고 상태로 알린다 (분류 묶음 머리글과 같은 말)
-            UIA_ItemStatusPropertyId if self.info()?.top => sakadu::group::TOP_LABEL.into(),
+            // 맨 위에 고정한 항목과 몇 폴더에서만 보이는 Link 파일: 이름은 그대로 두고 상태로 알린다 (화면에 보이는 것과 같은 말)
+            UIA_ItemStatusPropertyId => self.info()?.status.map_or_else(VARIANT::default, |s| s.as_str().into()),
             // 트리 보기에서 펼친 하위 항목은 몇 단계 아래인지 (화면 읽기 프로그램이 "2단계"처럼 읽는다)
             UIA_LevelPropertyId => self.info()?.level.map_or_else(VARIANT::default, VARIANT::from),
             _ => VARIANT::default(),

@@ -15,6 +15,7 @@ pub mod hangul;
 pub mod icons;
 pub mod index;
 pub mod keys;
+pub mod link_scopes;
 pub mod listing;
 pub mod menus;
 pub mod nametree;

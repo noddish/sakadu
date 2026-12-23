@@ -68,10 +68,39 @@ fn fav_effect(allowed: DROPEFFECT) -> DROPEFFECT {
     }
 }
 
+/// 끌어온 것이 Link 파일(#145)인지, 놓을 곳이 같은 Link 안인지 (#168)
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FromLink {
+    No,
+    /// Link 파일을 Link 밖으로 (섞여 있어도)
+    Out,
+    /// 같은 Link 안에서
+    Within,
+    /// 같은 Link 안에서, 놓은 구역의 폴더에서 이미 보이는 파일들
+    Seen,
+}
+
+/// 끌어온 파일 files를 dest에 놓을 때의 FromLink. shared: 끌어온 것에 Link 파일이 있다
+fn from_link(files: &[String], dest: &str, shared: bool) -> FromLink {
+    if !shared {
+        return FromLink::No;
+    }
+    match with_app(|app| app.drop_within_link(files, dest)).flatten() {
+        Some(true) => FromLink::Seen,
+        Some(false) => FromLink::Within,
+        None => FromLink::Out,
+    }
+}
+
 /// 직접 처리할 때의 동작 (탐색기와 같은 규칙): 수정 키가 없으면 같은 드라이브·공유 안은 이동, 다른 곳으로는 복사.
 /// Shift는 이동, Ctrl은 복사. 자기 자신·하위 폴더에 놓기와 같은 폴더로 이동은 막는다
-fn own_effect(files: &[String], dest: &str, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, from_shared: bool) -> DROPEFFECT {
+fn own_effect(files: &[String], dest: &str, keys: MODIFIERKEYS_FLAGS, allowed: DROPEFFECT, link: FromLink) -> DROPEFFECT {
     if files.iter().any(|f| util::eq_path(f, dest) || is_inside(f, dest)) {
+        return DROPEFFECT_NONE;
+    }
+    // 같은 Link 안(#168): 옮기는 것이 기본이다 (끌어낼 때처럼 복사하면 사본이 생긴다). 놓은 곳에서 이미 보이면 할 일이 없다
+    let from_shared = link == FromLink::Out;
+    if link == FromLink::Seen && keys.0 & MK_CONTROL.0 == 0 {
         return DROPEFFECT_NONE;
     }
     let (shift, ctrl) = (keys.0 & MK_SHIFT.0 != 0, keys.0 & MK_CONTROL.0 != 0);
@@ -133,7 +162,7 @@ impl DropTarget {
                 }
                 st.dir = dir;
                 *effect = match (&st.dir, &st.files) {
-                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect, st.from_shared),
+                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect, from_link(f, d, st.from_shared)),
                     (None, Some(_)) if favorites => fav_effect(*effect),
                     _ => DROPEFFECT_NONE,
                 };
@@ -243,7 +272,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
         unsafe {
             if own {
                 *effect = match (&dir, &files) {
-                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect, from_shared),
+                    (Some(d), Some(f)) => own_effect(f, d, keys, *effect, from_link(f, d, from_shared)),
                     (None, Some(_)) if favorites => fav_effect(*effect),
                     _ => DROPEFFECT_NONE,
                 };
@@ -294,10 +323,23 @@ mod tests {
     fn files_from_a_shared_folder_copy_by_default() {
         let none = MODIFIERKEYS_FLAGS(0);
         let f = vec!["C:\\일\\공유 - 봄\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "C:\\일\\거래처", none, ALL, true), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&f, "C:\\일\\거래처", MK_SHIFT, ALL, true), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "C:\\일\\거래처", none, ALL, false), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "C:\\일\\공유 - 봄", none, ALL, true), DROPEFFECT_NONE, "back onto its own zone");
+        assert_eq!(own_effect(&f, "C:\\일\\거래처", none, ALL, FromLink::Out), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\일\\거래처", MK_SHIFT, ALL, FromLink::Out), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "C:\\일\\거래처", none, ALL, FromLink::No), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "C:\\일\\공유 - 봄", none, ALL, FromLink::Out), DROPEFFECT_NONE, "back onto its own zone");
+    }
+
+    /// 같은 Link 안(#168)에서는 옮긴다: 좁힌 파일을 다른 폴더의 구역에 놓으면 모두에게 보인다. 이미 보이는 구역이면 아무 일도 없다
+    #[test]
+    fn files_move_within_their_own_link() {
+        let none = MODIFIERKEYS_FLAGS(0);
+        let f = vec!["C:\\일\\Link - 봄\\가나·봄\\x.txt".to_string()];
+        let link = "C:\\일\\Link - 봄";
+        assert_eq!(own_effect(&f, link, none, ALL, FromLink::Within), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, link, MK_CONTROL, ALL, FromLink::Within), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, link, none, ALL, FromLink::Seen), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&f, link, MK_SHIFT, ALL, FromLink::Seen), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&f, link, MK_CONTROL, ALL, FromLink::Seen), DROPEFFECT_COPY);
     }
 
     /// 탐색기 규칙: 같은 드라이브·공유 안은 이동, 다른 곳은 복사. Shift는 이동, Ctrl은 복사
@@ -305,19 +347,19 @@ mod tests {
     fn moves_within_a_volume_and_copies_across() {
         let none = MODIFIERKEYS_FLAGS(0);
         let f = vec!["C:\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "C:\\b", none, ALL, false), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "c:\\b", none, ALL, false), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "D:\\b", none, ALL, false), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&f, "\\\\nas\\share\\b", none, ALL, false), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, ALL, false), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&f, "C:\\b", MK_CONTROL, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\b", none, ALL, FromLink::No), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "c:\\b", none, ALL, FromLink::No), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "D:\\b", none, ALL, FromLink::No), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "\\\\nas\\share\\b", none, ALL, FromLink::No), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, ALL, FromLink::No), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&f, "C:\\b", MK_CONTROL, ALL, FromLink::No), DROPEFFECT_COPY);
         let n = vec!["\\\\nas\\share\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&n, "\\\\NAS\\Share\\b", none, ALL, false), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&n, "\\\\nas\\other\\b", none, ALL, false), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&n, "C:\\b", none, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&n, "\\\\NAS\\Share\\b", none, ALL, FromLink::No), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&n, "\\\\nas\\other\\b", none, ALL, FromLink::No), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&n, "C:\\b", none, ALL, FromLink::No), DROPEFFECT_COPY);
         // 다른 드라이브에서 섞여 온 파일은 복사
         let mixed = vec!["C:\\a\\x.txt".to_string(), "D:\\y.txt".to_string()];
-        assert_eq!(own_effect(&mixed, "C:\\b", none, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&mixed, "C:\\b", none, ALL, FromLink::No), DROPEFFECT_COPY);
     }
 
     /// 압축 파일 안에서 꺼내는 것은 복사, 압축 파일 자체는 다른 파일처럼 같은 드라이브면 이동
@@ -330,32 +372,32 @@ mod tests {
         let z = zip.to_string_lossy().into_owned();
         let dest = format!("{}\\다른 곳", &z[..2]);
         let none = MODIFIERKEYS_FLAGS(0);
-        assert_eq!(own_effect(std::slice::from_ref(&z), &dest, none, ALL, false), DROPEFFECT_MOVE);
-        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, none, ALL, false), DROPEFFECT_COPY);
-        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, MK_SHIFT, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(std::slice::from_ref(&z), &dest, none, ALL, FromLink::No), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, none, ALL, FromLink::No), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&[format!("{z}\\a.txt")], &dest, MK_SHIFT, ALL, FromLink::No), DROPEFFECT_COPY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn refuses_into_itself_or_same_folder_move() {
         let dir = vec!["C:\\a\\폴더".to_string()];
-        assert_eq!(own_effect(&dir, "C:\\a\\폴더", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_NONE);
-        assert_eq!(own_effect(&dir, "C:\\a\\폴더\\하위", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&dir, "C:\\a\\폴더", MODIFIERKEYS_FLAGS(0), ALL, FromLink::No), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&dir, "C:\\a\\폴더\\하위", MODIFIERKEYS_FLAGS(0), ALL, FromLink::No), DROPEFFECT_NONE);
         // 이름이 앞부분만 같은 다른 폴더는 허용 (같은 드라이브라 이동)
-        assert_eq!(own_effect(&dir, "C:\\a\\폴더2", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_MOVE);
+        assert_eq!(own_effect(&dir, "C:\\a\\폴더2", MODIFIERKEYS_FLAGS(0), ALL, FromLink::No), DROPEFFECT_MOVE);
         let f = vec!["C:\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "C:\\a", MK_SHIFT, ALL, false), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&f, "C:\\a", MK_SHIFT, ALL, FromLink::No), DROPEFFECT_NONE);
         // 같은 폴더에 그냥 놓으면 아무 일도 없고, Ctrl을 누르고 놓아야 "- 복사본"을 만든다
-        assert_eq!(own_effect(&f, "C:\\a", MODIFIERKEYS_FLAGS(0), ALL, false), DROPEFFECT_NONE);
-        assert_eq!(own_effect(&f, "C:\\a", MK_CONTROL, ALL, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\a", MODIFIERKEYS_FLAGS(0), ALL, FromLink::No), DROPEFFECT_NONE);
+        assert_eq!(own_effect(&f, "C:\\a", MK_CONTROL, ALL, FromLink::No), DROPEFFECT_COPY);
     }
 
     #[test]
     fn respects_allowed_effects_and_modes() {
         let f = vec!["C:\\a\\x.txt".to_string()];
-        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, DROPEFFECT_COPY, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "D:\\b", MK_SHIFT, DROPEFFECT_COPY, FromLink::No), DROPEFFECT_COPY);
         // 원본이 이동을 허락하지 않으면(읽기 전용 원본 등) 같은 드라이브여도 복사
-        assert_eq!(own_effect(&f, "C:\\b", MODIFIERKEYS_FLAGS(0), DROPEFFECT_COPY, false), DROPEFFECT_COPY);
+        assert_eq!(own_effect(&f, "C:\\b", MODIFIERKEYS_FLAGS(0), DROPEFFECT_COPY, FromLink::No), DROPEFFECT_COPY);
         // Ctrl+Shift는 바로 가기라 셸에 맡긴다
         assert!(!handle_ourselves(&Some(f.clone()), MODIFIERKEYS_FLAGS(MK_CONTROL.0 | MK_SHIFT.0)));
         assert!(!handle_ourselves(&Some(f.clone()), MODIFIERKEYS_FLAGS(MK_ALT)));

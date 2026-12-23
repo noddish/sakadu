@@ -321,6 +321,16 @@ pub struct Zone {
     pub collapsed: bool,
     /// 너무 많아 보이지 않은 항목 수 (ZONE_SHOW를 넘은 것. rebuild_view가 적는다)
     pub cut: usize,
+    /// 함께 읽어 섞어 보이는 범위 폴더들 (#168: 몇 폴더에서만 보이는 파일. Entry.part = 번호 + 1)
+    pub parts: Vec<ZonePart>,
+}
+
+/// 공유 구역에 섞어 보이는 범위 폴더 하나 (#168)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZonePart {
+    pub folder: String,
+    /// 그 안의 줄마다 붙일 이름표: 이 폴더 말고 누구와 함께 보는지 ("봄과"). 모두가 보면 None
+    pub tag: Option<String>,
 }
 
 /// 공유 구역 하나에 보이는 항목 수 (그보다 많으면 공유 폴더를 열어서 본다)
@@ -344,6 +354,15 @@ pub enum ZoneState {
 }
 
 impl Zone {
+    pub fn new(name: &str, folder: &str, state: ZoneState) -> Zone {
+        Zone { name: name.to_string(), folder: folder.to_string(), state, collapsed: false, cut: 0, parts: Vec::new() }
+    }
+
+    /// dir이 이 구역이 읽어 보이는 폴더(공유 폴더나 섞어 보이는 범위 폴더)인지
+    pub fn shows(&self, dir: &str) -> bool {
+        self.state == ZoneState::Ready && (util::eq_path(&self.folder, dir) || self.parts.iter().any(|p| util::eq_path(&p.folder, dir)))
+    }
+
     /// 머리글 이름
     pub fn title(&self) -> String {
         format!("Link · {}", self.name)
@@ -531,9 +550,15 @@ impl Tab {
         }
     }
 
-    /// 그 폴더가 이 탭이 보이는 곳인지: 탭의 폴더나 읽은 공유 구역의 공유 폴더
+    /// 그 폴더가 이 탭이 보이는 곳인지: 탭의 폴더나 읽은 공유 구역의 공유 폴더(섞어 보이는 범위 폴더까지)
     pub fn shows_dir(&self, dir: &str) -> bool {
-        self.loc.dir().is_some_and(|d| util::eq_path(d, dir)) || self.zones.iter().any(|z| z.state == ZoneState::Ready && util::eq_path(&z.folder, dir))
+        self.loc.dir().is_some_and(|d| util::eq_path(d, dir)) || self.zones.iter().any(|z| z.shows(dir))
+    }
+
+    /// 공유 구역의 항목에 붙일 이름표 (#168): 몇 폴더에서만 보이는 파일이면 누구와 함께 보는지. 없으면 None
+    pub fn scope_tag(&self, e: &Entry) -> Option<&str> {
+        let z = self.zones.get((e.zone as usize).checked_sub(1)?)?;
+        z.parts.get((e.part as usize).checked_sub(1)?)?.tag.as_deref()
     }
 
     pub fn is_selected(&self, vi: usize) -> bool {
@@ -1175,7 +1200,7 @@ mod tests {
     }
 
     fn zone(name: &str) -> Zone {
-        Zone { name: name.into(), folder: format!("C:\\{name}"), state: ZoneState::Loading, collapsed: false, cut: 0 }
+        Zone::new(name, &format!("C:\\{name}"), ZoneState::Loading)
     }
 
     #[test]

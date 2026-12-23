@@ -133,6 +133,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::RailMenu { index, pt } => with_menu(|| ws_rail::show_rail_menu(hwnd, index, pt)),
         Deferred::TabMenu { pane, tab, pt } => with_menu(|| tabs::show_tab_menu(hwnd, pane, tab, pt)),
         Deferred::WsDropMenu { pt } => with_menu(|| ws_drop::show_drop_menu(hwnd, pt)),
+        Deferred::ScopeMenu { pane, paths, pt } => with_menu(|| scopes::show_scope_menu(hwnd, pane, &paths, pt)),
         Deferred::ZoneMenu { pane, folder, pt } => with_menu(|| zones::show_zone_menu(hwnd, pane, folder, pt)),
         Deferred::PreviewSync => preview::sync_handler(),
         Deferred::Settings { ctl, index, pt } => settings_ui::run_deferred(hwnd, ctl, index, pt),
@@ -345,6 +346,8 @@ pub(super) struct MenuState {
     shared: bool,
     /// 고른 것이 모두 한 Link 구역의 항목이면 그 Link 폴더: 'Link 폴더에서 보기' 줄을 넣는다 (#168)
     link_folder: Option<String>,
+    /// '함께 볼 폴더' 하위 메뉴 (#168): 고른 것이 모두 한 Link의 파일이고 고를 것이 있을 때만 줄이 있다
+    scopes: scopes::ScopeMenu,
     /// 확장자별 메뉴 줄 (#179): 고른 파일 모두에 둔 앱들 (menus::Menus::for_files). 고른 것이 모두 목록의 파일이고 MANY_ITEMS개 이하일 때만
     apps: Vec<sakadu::menus::OpenApp>,
     /// 파일 하나를 골랐으면 그 확장자에 둔 앱들: '연결 프로그램 › 첫 메뉴에 두기'의 체크
@@ -369,7 +372,8 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
             hidden: a.hide_state(pane, paths),
             spaces: space_lines(&targets, a.can_make_space(pane, paths), &a.space_marks, &a.spaces),
             shared: paths.iter().any(|p| a.in_shared_folder(p)),
-            link_folder: zones::link_folder_of(paths, here, |d| a.spaces.of_folder(d).is_some()),
+            link_folder: zones::link_folder_of(paths, here, |d| a.spaces.part_at(d).is_some()),
+            scopes: a.scope_menu(pane, paths),
             apps: if files { menu_apps(&a.menus, paths) } else { Vec::new() },
             pinned: ext.map(|e| a.menus.entries().filter(|m| m.ext == e).cloned().collect()).unwrap_or_default(),
         }
@@ -415,7 +419,7 @@ pub(super) enum SpaceLine {
 }
 
 /// 메뉴 글에서 '&'가 밑줄 글자로 읽히지 않게 한다 (공간 이름은 사용자가 지은 것)
-fn menu_text(s: &str) -> String {
+pub(super) fn menu_text(s: &str) -> String {
     s.replace('&', "&&")
 }
 
@@ -457,6 +461,7 @@ fn menu_in_archive(dir: Option<&str>, paths: &[String]) -> bool {
 const MANY_ITEMS: usize = 100;
 
 const LINK_LABEL: &str = "Link(&L)";
+const SCOPE_LABEL: &str = "함께 볼 폴더(&W)";
 
 /// 사카두 메뉴의 맨 아래 줄: 탐색기 메뉴(다른 프로그램의 줄까지)를 만들어 그 자리에 띄운다. 고르는 글자는 X:
 /// E는 빈 곳 메뉴의 '새로 고침'이다 (탐색기와 같은 글자)
@@ -593,7 +598,7 @@ fn show_folder_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState, dir: &str)
         }
         ID_ITEM_PROPERTIES => open_properties(hwnd, pane, &[dir.to_string()]),
         _ => {
-            run_sakadu_line(hwnd, pane, &[], Some(dir.to_string()), state, id);
+            run_sakadu_line(hwnd, pane, &[], Some(dir.to_string()), state, req.pt, id);
         }
     }
     false
@@ -611,6 +616,9 @@ fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
     let mut out = Vec::new();
     if let Some((id, label)) = state.link_line() {
         out.push(Entry::item(id, label));
+    }
+    if !state.scopes.is_empty() {
+        out.push(Entry::sub(SCOPE_LABEL, state.scopes.entries()));
     }
     if m.count == 1 {
         if m.single_dir {
@@ -771,7 +779,7 @@ fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
             with_app(|a| a.properties(pane));
         }
         _ => {
-            run_sakadu_line(hwnd, pane, &req.paths, req.dir.clone(), state, id);
+            run_sakadu_line(hwnd, pane, &req.paths, req.dir.clone(), state, req.pt, id);
         }
     }
     false
@@ -821,6 +829,11 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
     if let Some((id, label)) = state.link_line() {
         custom.push(Custom::Item(id, label));
     }
+    let scopes = state.scopes.labels();
+    if !scopes.is_empty() {
+        let lines = scopes.iter().map(|(id, label, on)| shell::CustomLine::Item(*id, label.as_str(), *on)).collect();
+        custom.push(Custom::Sub(ID_SCOPE_MENU, SCOPE_LABEL, lines));
+    }
     // 폴더 하나, 빈 곳이면 지금 폴더 (#181). 압축 파일 안은 고정하지 않는다
     if paths.len() == 1 {
         if single_dir {
@@ -868,7 +881,10 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
 
 /// 사카두가 메뉴에 넣은 줄(새 탭에서 열기, 고정, Global, Link, 맨 위 고정, 숨기기, 정렬·분류)을 한다. 그런 줄이 아니면 false.
 /// 탐색기 메뉴와 사카두 항목 메뉴(item_lines)가 함께 쓴다
-fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String>, state: &MenuState, id: u32) -> bool {
+fn run_sakadu_line(hwnd: HWND, pane: usize, paths: &[String], dir: Option<String>, state: &MenuState, pt: POINT, id: u32) -> bool {
+    if state.scopes.run(hwnd, pane, paths, pt, id) {
+        return true;
+    }
     match id {
         ID_SHOW_IN_LINK => {
             if let Some(folder) = state.link_folder.clone() {
@@ -942,7 +958,7 @@ pub(super) fn show_menu(hwnd: HWND, req: MenuRequest) {
     let Some((mut menu, single_dir)) = build_menu(hwnd, &req.paths, req.dir.as_deref(), extended, &state) else { return };
     let MenuRequest { pane, paths, dir, pt, .. } = req;
     let Some(picked) = menu.track(hwnd, pt) else { return };
-    if run_sakadu_line(hwnd, pane, &paths, dir.clone(), &state, picked.id) {
+    if run_sakadu_line(hwnd, pane, &paths, dir.clone(), &state, pt, picked.id) {
         return;
     }
     // 폴더 열기·이름 바꾸기는 탐색기 창 대신 이 앱 안에서 처리
@@ -1204,6 +1220,14 @@ mod item_menu_tests {
     fn item_menu_inside_an_archive_only_reads() {
         let lines = few_lines(&MenuState::default(), 1, true, true, true);
         assert_eq!(lines, ["0 새 탭에서 열기(B)", "1 Global에 추가(F)", "-", "69 열기(O)", "-", "65 복사(C)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+    }
+
+    /// Link 구역의 파일 (#168): 'Link 폴더에서 보기' 바로 아래에 '함께 볼 폴더' 하위 메뉴
+    #[test]
+    fn item_menu_for_a_link_file_offers_who_sees_it() {
+        let state = MenuState { link_folder: Some("D:\\Link".into()), scopes: scopes::ScopeMenu::sample(), ..MenuState::default() };
+        let lines = few_lines(&state, 1, false, false, true);
+        assert_eq!(lines[..2], ["9 Link 폴더에서 보기(V)".to_string(), format!("함께 볼 폴더 > [v] {} 모두(A)", ID_SCOPE - shell::MENU_CUSTOM)]);
     }
 
     /// 여럿: 하나일 때만 쓰는 줄(새 탭에서 열기·고정·Global·이름 바꾸기·붙여넣기)이 없다. 사카두 줄은 그대로 맨 위에

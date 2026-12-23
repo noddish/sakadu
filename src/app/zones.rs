@@ -30,6 +30,23 @@ pub(super) fn link_folder_of(paths: &[String], here: Option<&str>, is_link: impl
     paths.iter().all(|p| util::parent(p).is_some_and(|d| spaces::same_dir(&d, &folder))).then_some(folder)
 }
 
+/// 공유 폴더와 함께 볼 범위 폴더(#168) 하나: 뒤 스레드가 확인하고, show면 읽어 섞는다
+#[derive(Clone)]
+struct ScopeAsk {
+    name: String,
+    want: spaces::FolderId,
+    /// 이 폴더가 그 범위에 든다: 안의 파일을 섞어 보인다. 아니면 범위 폴더 줄만 감춘다
+    show: bool,
+    tag: Option<String>,
+}
+
+/// 범위 폴더 하나를 확인한 결과: 적어 둔 이름, 지금 이름과 파일 번호
+struct ScopeSeen {
+    was: String,
+    now: String,
+    id: spaces::FolderId,
+}
+
 /// 공유 폴더를 읽은 결과 (뒤 스레드 → 창)
 pub struct ZoneRead {
     tab: u64,
@@ -39,10 +56,48 @@ pub struct ZoneRead {
     folder: String,
     probe: Probe,
     result: Result<Vec<Entry>, String>,
+    /// 섞어 보인 범위 폴더들 (Entry.part의 차례)와, 확인한 범위 폴더 모두
+    parts: Vec<ZonePart>,
+    scopes: Vec<ScopeSeen>,
+}
+
+/// 공유 폴더 dir 바로 아래의 범위 폴더를 읽어도 되는지: 연결(정션)이 아니고 적어 둔 번호의 폴더일 때만 지금 이름과 번호.
+/// 이름이 바뀌었으면 번호로 찾되, 공유 폴더 바로 아래에 있을 때만 (밖으로 나간 것은 범위 폴더가 아니다)
+fn scope_seen(dir: &str, s: &ScopeAsk) -> Option<ScopeSeen> {
+    let (path, id) = match probe(&util::join(dir, &s.name), s.want) {
+        Probe::Ready(id) => (util::join(dir, &s.name), id),
+        Probe::Moved(to) if util::parent(&to).is_some_and(|p| spaces::same_dir(&p, dir)) => (to, s.want),
+        _ => return None,
+    };
+    Some(ScopeSeen { was: s.name.clone(), now: util::file_name(&path).to_string(), id })
+}
+
+/// 공유 폴더의 목록에 범위 폴더(#168)를 섞는다: 확인된 범위 폴더의 줄은 감추고, 이 폴더가 든 범위의 파일을 함께 넣는다.
+/// 확인하지 못했거나 읽지 못한 범위 폴더는 보통 폴더 줄로 남긴다: 파일이 없어진 것처럼 보이지 않게
+fn mix_scopes(dir: &str, items: &mut Vec<Entry>, asks: &[ScopeAsk]) -> (Vec<ZonePart>, Vec<ScopeSeen>) {
+    let (mut parts, mut seen) = (Vec::new(), Vec::new());
+    for ask in asks {
+        let Some(s) = scope_seen(dir, ask) else { continue };
+        if ask.show && parts.len() < u8::MAX as usize {
+            let folder = util::join(dir, &s.now);
+            let Ok(mut inner) = list_dir(&folder) else { continue };
+            parts.push(ZonePart { folder: folder.clone(), tag: ask.tag.clone() });
+            for e in &mut inner {
+                e.target = Some(util::join(&folder, &e.name_string()).into());
+                e.part = parts.len() as u8;
+            }
+            items.append(&mut inner);
+        }
+        seen.push(s);
+    }
+    let hidden: HashSet<String> = seen.iter().map(|s| sakadu::pane::top_key(&s.now)).collect();
+    items.retain(|e| e.part > 0 || !e.is_dir() || !hidden.contains(&sakadu::pane::top_key(&e.name_string())));
+    (parts, seen)
 }
 
 /// 공유 폴더를 확인하고 읽는다. 옮겨졌으면 옮겨 간 곳을 읽는다
-fn spawn_zone(hwnd: HWND, tab: u64, generation: u64, zone: u8, folder: String, want: spaces::FolderId) {
+fn spawn_zone(hwnd: HWND, tab: u64, generation: u64, zone: u8, ask: ZoneAsk) {
+    let ZoneAsk { folder, want, scopes } = ask;
     let owner = shell::SendHwnd(hwnd);
     std::thread::spawn(move || {
         let _com = shell::ComInit::sta();
@@ -52,17 +107,39 @@ fn spawn_zone(hwnd: HWND, tab: u64, generation: u64, zone: u8, folder: String, w
             Probe::Moved(to) => Some(to.clone()),
             _ => None,
         };
+        let (mut parts, mut seen) = (Vec::new(), Vec::new());
         let result = match at {
             Some(dir) => list_dir(&dir).map(|mut items| {
                 for e in &mut items {
                     e.target = Some(util::join(&dir, &e.name_string()).into());
                 }
+                (parts, seen) = mix_scopes(&dir, &mut items, &scopes);
                 items
             }),
             None => Ok(Vec::new()),
         };
-        shell::post_box(owner.get(), crate::WM_APP_ZONE, Box::new(ZoneRead { tab, generation, zone, folder, probe, result }));
+        shell::post_box(owner.get(), crate::WM_APP_ZONE, Box::new(ZoneRead { tab, generation, zone, folder, probe, result, parts, scopes: seen }));
     });
+}
+
+/// 공유 폴더 하나를 읽을 때 뒤 스레드에 넘길 것
+struct ZoneAsk {
+    folder: String,
+    want: spaces::FolderId,
+    scopes: Vec<ScopeAsk>,
+}
+
+/// 묶인 폴더 dir에서 본 공유 공간 s를 읽을 몫. 범위(#168)마다 dir이 들어 있는지와 이름표를 정해 둔다
+fn zone_ask(s: &spaces::Space, dir: &str) -> ZoneAsk {
+    let here = s.member_at(dir);
+    let scopes = (0..s.scopes.len())
+        .map(|k| {
+            let seen = s.seen_by(Some(k));
+            let show = here.is_some_and(|h| seen.contains(&h));
+            ScopeAsk { name: s.scopes[k].name.clone(), want: s.scopes[k].id, show, tag: if show { s.tag(&seen, here) } else { None } }
+        })
+        .collect();
+    ZoneAsk { folder: s.folder.clone(), want: s.folder_id, scopes }
 }
 
 impl App {
@@ -97,9 +174,9 @@ impl App {
             // 접어 둔 구역은 다시 읽지 않는다 (큰 공유 폴더를 칸을 새로 읽을 때마다 훑지 않게). 펼칠 때 읽는다
             let collapsed = old.is_some_and(|z| z.collapsed) && state == ZoneState::Ready;
             if auto && !collapsed && zones.len() < u8::MAX as usize - 1 {
-                reads.push(((zones.len() + 1) as u8, s.folder.clone(), s.folder_id));
+                reads.push(((zones.len() + 1) as u8, zone_ask(s, &dir)));
             }
-            zones.push(Zone { name: s.name.clone(), folder: s.folder.clone(), state, collapsed, cut: 0 });
+            zones.push(Zone { collapsed, parts: old.map(|z| z.parts.clone()).unwrap_or_default(), ..Zone::new(&s.name, &s.folder, state) });
         }
         if zones.is_empty() && tab.zones.is_empty() {
             return;
@@ -120,8 +197,17 @@ impl App {
         tab.restore = Some(keep);
         tab.set_entries(entries, sort, hidden);
         let (id, generation) = (tab.id, tab.generation);
-        for (zone, folder, want) in reads {
-            spawn_zone(self.hwnd, id, generation, zone, folder, want);
+        for (zone, ask) in reads {
+            spawn_zone(self.hwnd, id, generation, zone, ask);
+        }
+    }
+
+    /// 탭의 구역 하나를 (다시) 읽는다. 그 공유 폴더가 기록에 없으면 읽지 않는다
+    fn read_zone(&self, p: usize, zone: u8) {
+        let tab = self.panes[p].tab();
+        let (Some(dir), Some(z)) = (tab.loc.dir(), tab.zones.get(zone as usize - 1)) else { return };
+        if let Some(s) = self.spaces.of_folder(&z.folder).and_then(|i| self.spaces.get(i)) {
+            spawn_zone(self.hwnd, tab.id, tab.generation, zone, zone_ask(s, dir));
         }
     }
 
@@ -157,6 +243,12 @@ impl App {
             (Probe::Unreachable, _) => ZoneState::Unreachable,
             (Probe::Replaced, _) => ZoneState::Replaced,
         };
+        // 범위 폴더(#168)의 이름이 밖에서 바뀌었거나 번호를 처음 알았으면 적어 둔다
+        if let Some(i) = space {
+            for s in &r.scopes {
+                changed |= self.spaces.edit(i, |space| space.scope_found(&s.was, &s.now, s.id).then_some(())).is_some();
+            }
+        }
         if changed && let Err(e) = self.spaces.save() {
             crate::diag::log(|| format!("spaces: save failed: {e}"));
         }
@@ -164,6 +256,9 @@ impl App {
         let ready = state == ZoneState::Ready;
         if ready && let (Probe::Moved(to), Some(z)) = (&r.probe, tab.zones.get_mut(r.zone as usize - 1)) {
             z.folder = to.clone();
+        }
+        if ready && let Some(z) = tab.zones.get_mut(r.zone as usize - 1) {
+            z.parts = r.parts;
         }
         let items = if ready { r.result.unwrap_or_default() } else { Vec::new() };
         tab.set_zone(r.zone, state, items, sort, hidden);
@@ -185,20 +280,14 @@ impl App {
         match z.state {
             ZoneState::Ask | ZoneState::Missing | ZoneState::Unreachable | ZoneState::Error(_) => {
                 z.state = ZoneState::Loading;
-                let folder = z.folder.clone();
-                let want = self.spaces.of_folder(&folder).and_then(|i| self.spaces.get(i)).and_then(|s| s.folder_id);
-                let (id, generation) = (tab.id, tab.generation);
-                spawn_zone(self.hwnd, id, generation, zone, folder, want);
+                self.read_zone(p, zone);
             }
             ZoneState::Ready => {
                 let opening = z.collapsed;
-                let folder = z.folder.clone();
                 tab.toggle_zone(zone, sort, hidden);
                 // 접혀 있는 동안은 읽지 않았다: 펼치면 새로 읽는다
                 if opening {
-                    let want = self.spaces.of_folder(&folder).and_then(|i| self.spaces.get(i)).and_then(|s| s.folder_id);
-                    let (id, generation) = (tab.id, tab.generation);
-                    spawn_zone(self.hwnd, id, generation, zone, folder, want);
+                    self.read_zone(p, zone);
                 }
                 self.clamp_scroll(p);
                 self.sync_watches();
@@ -252,10 +341,10 @@ impl App {
         self.panes[p].tab_mut().restore = Some(Restore { cursor: names.first().cloned(), selected: names, reveal: true, ..Default::default() });
     }
 
-    /// 칸 p의 지금 탭에서 감시할 공유 폴더 (읽은 구역만)
-    pub(super) fn zone_watches(&self, p: usize) -> [Option<String>; ZONE_WATCH] {
+    /// 칸 p의 지금 탭에서 감시할 공유 폴더 (읽은 구역만)와, 그 안까지 볼지: 범위 폴더(#168)를 섞어 보이는 구역만 안까지 본다
+    pub(super) fn zone_watches(&self, p: usize) -> [Option<(String, bool)>; ZONE_WATCH] {
         let tab = self.panes[p].tab();
-        let mut ready = tab.zones.iter().filter(|z| z.state == ZoneState::Ready && !z.collapsed).map(|z| z.folder.clone());
+        let mut ready = tab.zones.iter().filter(|z| z.state == ZoneState::Ready && !z.collapsed).map(|z| (z.folder.clone(), !z.parts.is_empty()));
         std::array::from_fn(|_| ready.next())
     }
 }
@@ -451,7 +540,8 @@ impl App {
                 self.load(p, true);
             }
         }
-        self.flash(pane, sakadu::ui::link_menu::added_note(&name, added));
+        let more = self.spaces.get(k).map(sakadu::ui::link_menu::joined_note).unwrap_or_default();
+        self.flash(pane, format!("{}{more}", sakadu::ui::link_menu::added_note(&name, added)));
         self.refresh_settings();
     }
 
@@ -602,7 +692,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::link_folder_of;
+    use super::*;
 
     fn paths(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -629,5 +719,82 @@ mod tests {
         assert_eq!(link_folder_of(&spring, Some("d:\\업무\\link - 봄\\"), is_link), None);
         // 고른 것이 없으면 아니다
         assert_eq!(link_folder_of(&[], here, is_link), None);
+    }
+
+    /// 섞은 뒤의 목록: 이름과 몇 번째 범위에서 왔는지 (이름순)
+    fn rows(items: &[Entry]) -> Vec<(String, u8)> {
+        let mut v: Vec<(String, u8)> = items.iter().map(|e| (e.name_string(), e.part)).collect();
+        v.sort();
+        v
+    }
+
+    fn ask(name: &str, want: spaces::FolderId, show: bool) -> ScopeAsk {
+        ScopeAsk { name: name.into(), want, show, tag: show.then(|| "봄과".to_string()) }
+    }
+
+    /// 이 폴더가 든 범위의 파일은 섞이고, 범위 폴더 줄은 (든 것도 들지 않은 것도) 보이지 않는다.
+    /// 적어 둔 번호가 아니거나 연결(정션)이거나 없어진 범위는 읽지 않고, 있던 폴더 줄은 그대로 둔다
+    #[test]
+    fn scopes_mix_in_only_after_the_folder_is_confirmed() {
+        let d = crate::testutil::fresh_dir("zone-scopes");
+        let dir = d.to_string_lossy().into_owned();
+        for f in ["가나·봄", "봄·여름", "다른 폴더로 바뀜", "보통"] {
+            std::fs::create_dir(d.join(f)).unwrap();
+            std::fs::write(d.join(f).join(format!("{f} 파일.txt")), b"x").unwrap();
+        }
+        std::fs::write(d.join("모두.txt"), b"x").unwrap();
+        let id = |n: &str| crate::undo::attrs_and_id(&util::join(&dir, n)).map(|(_, id)| id);
+        let (a, b) = (id("가나·봄"), id("봄·여름"));
+        assert!(a.is_some() && a != b);
+
+        let mut items = list_dir(&dir).unwrap();
+        // '없음'은 폴더가 없다. '다른 폴더로 바뀜'은 적어 둔 번호의 폴더가 이미 Link 폴더 밖에 있다
+        let gone = crate::testutil::fresh_dir("zone-scopes-gone");
+        let gone = crate::undo::attrs_and_id(&gone.to_string_lossy()).map(|(_, id)| id);
+        let asks = [ask("가나·봄", a, true), ask("봄·여름", b, false), ask("없음", None, true), ask("다른 폴더로 바뀜", gone, true)];
+        let (parts, seen) = mix_scopes(&dir, &mut items, &asks);
+        assert_eq!(rows(&items), [("가나·봄 파일.txt".to_string(), 1), ("다른 폴더로 바뀜".into(), 0), ("모두.txt".into(), 0), ("보통".into(), 0)]);
+        assert_eq!(parts.iter().map(|p| (p.folder.clone(), p.tag.clone())).collect::<Vec<_>>(), [(util::join(&dir, "가나·봄"), Some("봄과".to_string()))]);
+        assert_eq!(seen.iter().map(|s| (s.now.as_str(), s.id)).collect::<Vec<_>>(), [("가나·봄", a), ("봄·여름", b)]);
+        // 섞인 파일은 진짜 자리를 가리킨다 (열기·지우기·끌기가 그 경로로 간다)
+        let mixed = items.iter().find(|e| e.part == 1).unwrap();
+        assert_eq!(mixed.target.as_deref(), Some(util::join(&util::join(&dir, "가나·봄"), "가나·봄 파일.txt").as_str()));
+
+        // 밖에서 이름을 바꾸면 번호로 따라가고, 새 이름의 줄도 감춘다
+        std::fs::rename(d.join("봄·여름"), d.join("새 이름")).unwrap();
+        let mut items = list_dir(&dir).unwrap();
+        let (_, seen) = mix_scopes(&dir, &mut items, &[ask("봄·여름", b, false)]);
+        if let Some(s) = seen.first() {
+            assert_eq!((s.was.as_str(), s.now.as_str()), ("봄·여름", "새 이름"));
+            assert!(!rows(&items).iter().any(|(n, _)| n == "새 이름"));
+        } else {
+            // 번호로 찾을 수 없는 디스크(FAT 등)에서는 보통 폴더로 남는다
+            assert!(rows(&items).iter().any(|(n, _)| n == "새 이름"));
+        }
+
+        // Link 폴더 밖으로 나간 범위 폴더는 읽지 않는다
+        let out = crate::testutil::fresh_dir("zone-scopes-out");
+        std::fs::rename(d.join("가나·봄"), out.join("가나·봄")).unwrap();
+        let mut items = list_dir(&dir).unwrap();
+        let (parts, seen) = mix_scopes(&dir, &mut items, &[ask("가나·봄", a, true)]);
+        assert!(parts.is_empty() && seen.is_empty() && items.iter().all(|e| e.part == 0));
+    }
+
+    /// 범위 폴더 자리에 연결(정션)이 있으면 그 너머를 읽지 않는다: 남의 폴더가 Link 파일처럼 보이지 않게
+    #[test]
+    fn a_junction_in_place_of_a_scope_is_not_read() {
+        let d = crate::testutil::fresh_dir("zone-scope-junction");
+        let secret = crate::testutil::fresh_dir("zone-scope-secret");
+        std::fs::write(secret.join("비밀.txt"), b"x").unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(d.join("가나·봄")).arg(&secret).output().is_ok_and(|o| o.status.success());
+        if !made {
+            return; // 정션을 만들 수 없는 디스크
+        }
+        let dir = d.to_string_lossy().into_owned();
+        let mut items = list_dir(&dir).unwrap();
+        let before = rows(&items);
+        let (parts, seen) = mix_scopes(&dir, &mut items, &[ask("가나·봄", None, true)]);
+        assert!(parts.is_empty() && seen.is_empty());
+        assert_eq!(rows(&items), before);
     }
 }

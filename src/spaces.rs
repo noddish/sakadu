@@ -15,6 +15,7 @@
 //! - 공유 폴더가 구성 폴더 안이나 위, 다른 공간의 공유 폴더 안에 생기는 것. 공유 폴더를 다른 공간의 구성 폴더로 쓰는 것
 //! - 드라이브·공유의 맨 위, 사용자 폴더들의 위처럼 넓은 곳에 저절로 만드는 것 (그 자리를 보는 모두에게 보일 수 있다)
 
+use crate::link_scopes::{self, Kept, Scope};
 use crate::tops::{dir_key, rest_under};
 use crate::util;
 
@@ -40,11 +41,22 @@ pub struct Space {
     pub folder_id: FolderId,
     /// 구성 폴더들 (정규화한 경로, 적은 순서)
     pub members: Vec<String>,
+    /// 몇 폴더에서만 보이는 파일이 든 범위 폴더들 (#168, link_scopes). spaces.txt가 아니라 link-scopes.txt에 적는다
+    pub scopes: Vec<Scope>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Spaces {
     list: Vec<Space>,
+    /// 지금 없는 Link의 범위 (연결을 끝냈거나 전 기록에만 있다). 그 Link가 돌아오면 다시 붙인다
+    kept: Vec<Kept>,
+}
+
+/// 남겨 둔 범위(kept)는 견주지 않는다: 지금 Link들이 같으면 같은 기록이다
+impl PartialEq for Spaces {
+    fn eq(&self, other: &Spaces) -> bool {
+        self.list == other.list
+    }
 }
 
 /// 공간을 만들거나 고치지 못한 까닭. 사용자에게는 text()로 알린다
@@ -182,13 +194,48 @@ pub struct NewSpace {
 impl Spaces {
     /// 저장된 공간을 읽는다. 파일이 없으면 빈 것, 형식이 다르면 사본을 남기고 빈 것
     pub fn load() -> Spaces {
-        util::load_config(FILE, Spaces::parse).unwrap_or_default()
+        let mut spaces = util::load_config(FILE, Spaces::parse).unwrap_or_default();
+        spaces.attach(util::load_config(link_scopes::FILE, link_scopes::parse).unwrap_or_default());
+        spaces
     }
 
-    /// 저장한다. 바로 앞의 파일을 spaces.prev.txt로 남긴 뒤 새로 쓴다 (임시 파일에 쓰고 바꿔 넣는다)
+    /// 읽은 범위를 제 Link에 붙인다. 지금 없는 Link의 것은 남겨 둔다
+    fn attach(&mut self, scopes: Vec<Kept>) {
+        for k in scopes {
+            match self.list.iter_mut().find(|s| s.scopes.is_empty() && k.is_for(s)) {
+                Some(s) => s.scopes = k.scopes,
+                None => self.kept.push(k),
+            }
+        }
+    }
+
+    /// link-scopes.txt에 적을 글. 적을 범위가 하나도 없으면 None
+    fn scopes_text(&self) -> Option<String> {
+        let own = self.list.iter().filter(|s| !s.scopes.is_empty()).map(|s| Kept { folder: s.folder.clone(), id: s.folder_id, scopes: s.scopes.clone() });
+        let all: Vec<Kept> = own.chain(self.kept.iter().cloned()).collect();
+        (!all.is_empty()).then(|| link_scopes::serialize(&all))
+    }
+
+    /// 범위를 path에 적는다. 바뀐 것이 없거나, 범위를 쓴 적이 없으면 파일을 만들지 않는다
+    fn save_scopes_at(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let old = util::read_config(path);
+        match self.scopes_text() {
+            None if old.is_none() => Ok(()),
+            text => {
+                let text = text.unwrap_or_else(|| link_scopes::serialize(&[]));
+                if old.as_deref() == Some(text.as_str()) { Ok(()) } else { util::write_config(path, &text) }
+            }
+        }
+    }
+
+    /// 저장한다. 바로 앞의 파일을 spaces.prev.txt로 남긴 뒤 새로 쓴다 (임시 파일에 쓰고 바꿔 넣는다).
+    /// 범위를 먼저 적는다: 그 뒤에 멈춰도 파일 번호로 제 Link에 붙는다
     pub fn save(&self) -> std::io::Result<()> {
-        match (util::config_file(FILE), util::config_file(PREV_FILE)) {
-            (Some(path), Some(prev)) => self.save_at(&path, &prev),
+        match (util::config_file(FILE), util::config_file(PREV_FILE), util::config_file(link_scopes::FILE)) {
+            (Some(path), Some(prev), Some(scopes)) => {
+                self.save_scopes_at(&scopes)?;
+                self.save_at(&path, &prev)
+            }
             _ => Err(std::io::Error::other("APPDATA 없음")),
         }
     }
@@ -206,9 +253,18 @@ impl Spaces {
         util::write_config(path, &text)
     }
 
-    /// 바로 앞에 저장했던 기록 (없거나 읽지 못하면 None)
+    /// 바로 앞에 저장했던 기록 (없거나 읽지 못하면 None). 범위는 지금 것을 붙인다 (범위 폴더는 디스크에 있는 그대로다)
     pub fn load_prev() -> Option<Spaces> {
-        Spaces::read_at(&util::config_file(PREV_FILE)?)
+        let mut spaces = Spaces::read_at(&util::config_file(PREV_FILE)?)?;
+        let scopes = util::config_file(link_scopes::FILE).and_then(|p| util::read_config(&p)).and_then(|t| link_scopes::parse(&t));
+        spaces.attach(scopes.unwrap_or_default());
+        Some(spaces)
+    }
+
+    /// 적은 글을 다시 읽어도 같은 Link들인지 (겹치는 폴더가 생기면 다시 읽을 때 그 줄이 빠진다). 범위는 따로 적으니 견주지 않는다
+    pub fn reads_back(&self) -> bool {
+        let strip = |s: &Space| Space { scopes: Vec::new(), ..s.clone() };
+        Spaces::parse(&self.serialize()).is_some_and(|back| back.list.iter().eq(self.list.iter().map(strip).collect::<Vec<_>>().iter()))
     }
 
     fn read_at(path: &std::path::Path) -> Option<Spaces> {
@@ -221,7 +277,7 @@ impl Spaces {
         for s in &self.list {
             out.push_str(&format!("space={}\nfolder={}\n", s.name, s.folder));
             if let Some((vol, id)) = s.folder_id {
-                out.push_str(&format!("id={vol:08x}:{id:016x}\n"));
+                out.push_str(&format!("id={}\n", id_text((vol, id))));
             }
             for m in &s.members {
                 out.push_str(&format!("member={m}\n"));
@@ -242,7 +298,7 @@ impl Spaces {
                 continue;
             }
             match key {
-                "space" => raw.push(Space { name: value.trim().to_string(), folder: String::new(), folder_id: None, members: Vec::new() }),
+                "space" => raw.push(Space { name: value.trim().to_string(), folder: String::new(), folder_id: None, members: Vec::new(), scopes: Vec::new() }),
                 "folder" if !value.trim().is_empty() => {
                     if let Some(s) = raw.last_mut() {
                         s.folder = util::normalize(value);
@@ -359,13 +415,34 @@ impl Spaces {
 
     /// 계획대로 만든 공유 폴더를 기록에 넣는다 (폴더는 부르는 쪽이 먼저 만든다). 넣은 공간의 번호
     pub fn add(&mut self, plan: NewSpace, folder_id: FolderId) -> usize {
-        self.list.push(Space { name: plan.name, folder: plan.folder, folder_id, members: plan.members });
+        let space = Space { name: plan.name, folder: plan.folder, folder_id, members: plan.members, scopes: Vec::new() };
+        // 같은 자리에 있던 예전 Link의 범위가 새 Link에 붙지 않게
+        self.kept.retain(|k| !k.is_for(&space));
+        self.list.push(space);
         self.list.len() - 1
     }
 
     /// 공간을 기록에서 뺀다 (공유를 끝낸다). 공유 폴더와 그 안의 파일은 건드리지 않는다: 빼낸 공간을 돌려준다
     pub fn remove(&mut self, i: usize) -> Option<Space> {
-        (i < self.list.len()).then(|| self.list.remove(i))
+        let space = (i < self.list.len()).then(|| self.list.remove(i))?;
+        if !space.scopes.is_empty() {
+            self.kept.retain(|k| !k.is_for(&space));
+            self.kept.push(Kept { folder: space.folder.clone(), id: space.folder_id, scopes: space.scopes.clone() });
+        }
+        Some(space)
+    }
+
+    /// 공간 i의 범위를 고친다 (f). f가 돌려준 것. 없는 공간이면 None
+    pub fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Space) -> Option<T>) -> Option<T> {
+        f(self.list.get_mut(i)?)
+    }
+
+    /// dir이 어느 공간의 공유 폴더(None)나 범위 폴더(Some(k))인지
+    pub fn part_at(&self, dir: &str) -> Option<(usize, Option<usize>)> {
+        if let Some(i) = self.of_folder(dir) {
+            return Some((i, None));
+        }
+        self.list.iter().enumerate().find_map(|(i, s)| s.scope_at(dir).map(|k| (i, Some(k))))
     }
 
     /// 빼낸 공간을 그 자리에 다시 넣는다 (되돌리기). 그사이 겹치는 공간이 생겼으면 넣지 않고 false
@@ -373,6 +450,7 @@ impl Spaces {
         if self.list.len() >= MAX_SPACES || self.list.iter().any(|o| overlaps(&o.folder, &space.folder) || o.members.iter().any(|m| overlaps(m, &space.folder))) {
             return false;
         }
+        self.kept.retain(|k| !k.is_for(&space));
         self.list.insert(i.min(self.list.len()), space);
         true
     }
@@ -478,7 +556,7 @@ impl Spaces {
     /// 사카두가 항목을 from에서 to로 옮겼거나 이름을 바꿨다 (전체 경로). from과 같거나 그 아래인 공유 폴더·구성 폴더가
     /// 새 경로를 따라간다. 바뀐 것이 있으면 true
     pub fn moved(&mut self, from: &str, to: &str) -> bool {
-        if self.list.is_empty() {
+        if self.list.is_empty() && self.kept.is_empty() {
             return false;
         }
         let from_key = dir_key(from);
@@ -490,21 +568,32 @@ impl Spaces {
     pub fn moved_with(&mut self, mut update: impl FnMut(&mut String) -> bool) -> bool {
         let mut changed = false;
         for s in &mut self.list {
+            let link = s.folder.clone();
             changed |= update(&mut s.folder);
             for m in &mut s.members {
                 changed |= update(m);
             }
             // 옮긴 결과 같은 폴더가 둘이 되면 하나만 남긴다
-            let mut seen: Vec<String> = Vec::new();
-            s.members.retain(|m| {
-                let k = dir_key(m);
-                let fresh = !seen.contains(&k);
-                seen.push(k);
-                fresh
-            });
+            keep_first_of_same(&mut s.members);
+            changed |= s.scopes_moved(&link, &mut update);
+        }
+        for k in &mut self.kept {
+            changed |= update(&mut k.folder);
+            changed |= link_scopes::members_moved(&mut k.scopes, &mut update);
         }
         changed
     }
+}
+
+/// 같은 폴더가 여럿이면 먼저 적은 하나만 남긴다
+pub(crate) fn keep_first_of_same(dirs: &mut Vec<String>) {
+    let mut seen: Vec<String> = Vec::new();
+    dirs.retain(|m| {
+        let k = dir_key(m);
+        let fresh = !seen.contains(&k);
+        seen.push(k);
+        fresh
+    });
 }
 
 /// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만 기억한다. 저장하지 않는다).
@@ -573,13 +662,7 @@ impl Marks {
         for m in &mut self.list {
             changed |= carry(m, &from_key, &to_dir);
         }
-        let mut seen: Vec<String> = Vec::new();
-        self.list.retain(|m| {
-            let k = dir_key(m);
-            let fresh = !seen.contains(&k);
-            seen.push(k);
-            fresh
-        });
+        keep_first_of_same(&mut self.list);
         changed
     }
 
@@ -603,7 +686,11 @@ fn carry(path: &mut String, from_key: &str, to_dir: &str) -> bool {
     true
 }
 
-fn parse_id(value: &str) -> FolderId {
+pub(crate) fn id_text((vol, id): (u32, u64)) -> String {
+    format!("{vol:08x}:{id:016x}")
+}
+
+pub(crate) fn parse_id(value: &str) -> FolderId {
     let (vol, id) = value.trim().split_once(':')?;
     Some((u32::from_str_radix(vol, 16).ok()?, u64::from_str_radix(id, 16).ok()?))
 }
@@ -897,6 +984,63 @@ mod tests {
         std::fs::write(&path, "깨진 파일").unwrap();
         Spaces::default().save_at(&path, &prev).unwrap();
         assert_eq!(Spaces::read_at(&prev).map(|p| p.list().len()), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 범위(#168)는 따로 적고 읽을 때 제 Link에 붙는다. 연결을 끝내도 남아 있다가 되돌리면 다시 붙고, 같은 자리의 새 Link에는 붙지 않는다
+    #[test]
+    fn scopes_are_kept_apart_and_come_back_with_their_link() {
+        let mut s = Spaces::default();
+        let i = made(&mut s, &["D:\\업무\\가나", "D:\\업무\\봄", "D:\\업무\\여름"], "봄");
+        assert_eq!(s.scopes_text(), None, "범위가 없으면 적을 것도 없다");
+        s.edit(i, |s| s.add_scope("가나·봄", Some((7, 50)), &[0, 1])).unwrap();
+        assert!(!s.serialize().contains("scope"), "spaces.txt의 꼴은 그대로");
+        assert!(s.reads_back());
+        let read = |text: &str, scopes: &Option<String>| {
+            let mut r = Spaces::parse(text).unwrap();
+            r.attach(link_scopes::parse(scopes.as_deref().unwrap()).unwrap());
+            r
+        };
+        let (text, scopes) = (s.serialize(), s.scopes_text());
+        assert_eq!(read(&text, &scopes), s);
+        assert_eq!(s.part_at("d:\\업무\\link - 봄\\가나·봄"), Some((0, Some(0))));
+        assert_eq!(s.part_at("D:\\업무\\Link - 봄"), Some((0, None)));
+        assert_eq!(s.part_at("D:\\업무\\Link - 봄\\보통 폴더"), None);
+        // 밖에서 옮긴 Link: 경로가 달라도 파일 번호로 붙는다
+        assert_eq!(read(&text.replace("folder=D:\\업무\\Link - 봄", "folder=D:\\업무\\옮긴 곳"), &scopes).list[0].scopes.len(), 1);
+        // 끝냈다가 되돌리기, 전 기록으로 되돌리기
+        let gone = s.remove(0).unwrap();
+        assert_eq!(s.scopes_text(), scopes, "끝낸 Link의 범위도 남는다");
+        assert_eq!(read(&text, &s.scopes_text()).list[0].scopes.len(), 1);
+        assert!(s.restore(0, gone));
+        assert_eq!((s.scopes_text(), s.kept.len()), (scopes, 0));
+        // 같은 자리에 새로 만든 Link(번호가 다르다)에는 붙지 않는다
+        s.remove(0);
+        let plan = s.plan_new(&dirs(&["D:\\업무\\가나", "D:\\업무\\봄"]), "봄", None, &guarded(), none).unwrap();
+        s.add(plan, Some((7, 99)));
+        assert_eq!(read(&s.serialize(), &s.scopes_text()).list[0].scopes, []);
+    }
+
+    /// 범위를 쓴 적이 없으면 파일을 만들지 않고, 쓰던 범위가 없어지면 빈 기록으로 바꾼다
+    #[test]
+    fn the_scope_file_appears_only_when_needed() {
+        let dir = std::env::temp_dir().join(format!("sakadu-scopes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("link-scopes.txt");
+        let mut s = Spaces::default();
+        let i = made(&mut s, &["D:\\업무\\가나", "D:\\업무\\봄", "D:\\업무\\여름"], "봄");
+        s.save_scopes_at(&path).unwrap();
+        assert!(!path.exists());
+        s.edit(i, |s| s.add_scope("가나", None, &[0])).unwrap();
+        s.save_scopes_at(&path).unwrap();
+        assert_eq!(util::read_config(&path), s.scopes_text());
+        s.edit(i, |s| {
+            s.scopes.clear();
+            Some(())
+        });
+        s.save_scopes_at(&path).unwrap();
+        assert_eq!(util::read_config(&path).as_deref(), Some("sakadu-link-scopes 1\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

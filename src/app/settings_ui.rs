@@ -142,6 +142,8 @@ pub enum Ctl {
     SpaceAdd(u8),
     SpaceEnd(u8),
     SpacePick(u8),
+    /// 어디에도 안 보이는 항목이 든 범위 폴더 열기 (#168)
+    SpaceUnseen(u8),
     /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌리기
     SpacesUndo,
     /// 묶을 폴더로 표시해 둔 것: 몇 번째 표시 빼기, 표시한 폴더로 만들기, 모두 풀기
@@ -179,6 +181,8 @@ pub struct Settings {
     candidates: Vec<String>,
     /// 공유 공간마다 공유 폴더가 이 PC 디스크에서 사라졌는지 (네트워크 폴더는 보지 않는다: false)
     space_gone: Vec<bool>,
+    /// 공간마다 어느 연결된 폴더에서도 보이지 않는 항목의 수 (#168: 함께 볼 폴더가 모두 그 Link에서 빠졌다)
+    space_unseen: Vec<usize>,
     /// 되돌릴 앞 기록(spaces.prev.txt)이 있는지
     space_prev: bool,
 }
@@ -272,6 +276,7 @@ impl App {
             service: false,
             candidates: Vec::new(),
             space_gone: Vec::new(),
+            space_unseen: Vec::new(),
             space_prev: false,
         };
         self.settings = Some(s);
@@ -301,10 +306,11 @@ impl App {
         let candidates: Vec<String> =
             self.visible_dirs().into_iter().filter(|d| self.folders.covering(d).is_none() && crate::folders::outside_disk_index(d)).collect();
         let space_gone = self.spaces.list().iter().map(|sp| is_local_path(&sp.folder) && !std::path::Path::new(&sp.folder).is_dir()).collect();
+        let space_unseen = self.spaces.list().iter().map(scopes::unseen_items).collect();
         let space_prev = sakadu::spaces::Spaces::load_prev().is_some_and(|prev| prev != self.spaces);
         if let Some(s) = &mut self.settings {
             (s.default_fm, s.tray, s.service, s.candidates) = (default_fm, tray, service, candidates);
-            (s.space_gone, s.space_prev) = (space_gone, space_prev);
+            (s.space_gone, s.space_unseen, s.space_prev) = (space_gone, space_unseen, space_prev);
         }
         self.invalidate();
     }
@@ -996,6 +1002,7 @@ impl App {
                 let p = self.active;
                 self.open_loc(p, Location::Dir(folder), true, true);
             }
+            Ctl::SpaceUnseen(k) => self.open_unseen(k as usize),
             Ctl::SpaceRename(k) => self.rename_space_from_settings(k as usize),
             Ctl::MarkRemove(m) => {
                 let Some(dir) = self.space_marks.list().get(m as usize).cloned() else { return };
@@ -1835,6 +1842,15 @@ impl App {
             } else {
                 row_status(util::file_name(&sp.folder), "Link 폴더", format!("{} · 파일은 모두 여기 한 곳에 있어요", sp.folder), Widget::Button("열기".into(), Ctl::SpaceOpen(id), 0))
             }];
+            // 함께 볼 폴더(#168)가 모두 빠져 구역에서 볼 수 없게 된 파일: 어디 있는지 알려 준다
+            if let Some(n) = s.space_unseen.get(k).copied().filter(|n| *n > 0) {
+                rows.push(row_status(
+                    format!("어디에도 안 보이는 항목 {n}개"),
+                    "확인해 주세요",
+                    "함께 보던 폴더가 모두 이 Link에서 빠졌어요 · 그 폴더를 다시 더하면 돌아와요 · 열어서 우클릭 → ‘함께 볼 폴더’로 바꿀 수도 있어요",
+                    Widget::Button("열기".into(), Ctl::SpaceUnseen(id), 0),
+                ));
+            }
             rows.push(row("이름", "구역 머리글에 보이는 이름 · 폴더 이름은 그대로예요", Widget::Button("이름 바꾸기".into(), Ctl::SpaceRename(id), 0)));
             for (m, member) in sp.members.iter().enumerate() {
                 let shown = if self.look.link_zones { "이 폴더의 목록 아래에 Link 파일이 보여요" } else { "Link 함께 보기를 꺼 두어 목록 아래에 보이지 않아요" };
@@ -1923,7 +1939,10 @@ fn add_space_member(hwnd: HWND, k: usize) {
     with_app(|a| {
         let before = a.spaces.clone();
         match a.spaces.add_member(k, &dir) {
-            Ok(true) => a.spaces_changed(before, format!("묶었어요: {dir}")),
+            Ok(true) => {
+                let note = a.spaces.get(k).map(|s| sakadu::ui::link_menu::joined_note(s)).unwrap_or_default();
+                a.spaces_changed(before, format!("묶었어요: {dir}{note}"));
+            }
             Ok(false) => {}
             Err(problem) => a.settings_note(problem.text()),
         }
@@ -1958,6 +1977,7 @@ fn repick_space_folder(hwnd: HWND, k: usize) {
         let before = a.spaces.clone();
         if a.spaces.relocate(k, &dir) {
             a.spaces.set_folder_id(k, id);
+            a.renumber_scopes(k);
             a.spaces_changed(before, format!("다시 이었어요: {dir}"));
         } else {
             a.settings_note("그 폴더는 쓸 수 없어요 · 연결된 폴더나 다른 Link와 겹쳐요");

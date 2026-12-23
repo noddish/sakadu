@@ -117,9 +117,9 @@ impl App {
         self.spaces.of_folder(dir).and_then(|i| self.spaces.get(i)).map(|s| s.name.clone())
     }
 
-    /// 그 경로가 공유 폴더 안에 있는지 (공유 파일)
+    /// 그 경로가 공유 폴더 안에 있는지 (공유 파일). 범위 폴더(#168) 안의 파일도 친다
     pub fn in_shared_folder(&self, path: &str) -> bool {
-        util::parent(path).is_some_and(|d| self.spaces.of_folder(&d).is_some())
+        util::parent(path).is_some_and(|d| self.spaces.part_at(&d).is_some())
     }
 
     /// 공유 폴더에 놓았다: 어느 폴더에 들어갔는지 알린다 (구역에서는 폴더가 보이지 않아 어디에 갔는지 모를 수 있다)

@@ -430,7 +430,7 @@ impl App {
             Drag::None => {
                 let h = self.hit(x, y);
                 if h != self.hover {
-                    let on_toast = |h: Hit| matches!(h, Hit::Toast(_) | Hit::ToastUndo(_));
+                    let on_toast = |h: Hit| matches!(h, Hit::Toast(_) | Hit::ToastUndo(_) | Hit::ToastScope(_));
                     match (on_toast(self.hover), on_toast(h)) {
                         (false, true) => kill_timer(self.hwnd, TIMER_FLASH),
                         (true, false) => set_timer(self.hwnd, TIMER_FLASH, 3000),
@@ -774,6 +774,7 @@ impl App {
             Hit::FilterClear(_) => self.clear_filter(),
             Hit::FindButton(p) => self.open_find(p),
             Hit::ToastUndo(p) => self.toast_undo_click(p),
+            Hit::ToastScope(p) => self.toast_scope_click(p),
             Hit::NetFix(p) => self.net_fix_click(p),
             Hit::Toast(_) => {}
             // 한 번 누르면 연다 (Ctrl이면 새 탭에서)

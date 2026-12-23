@@ -423,8 +423,8 @@ impl App {
                 .flatten()
         });
         // 그 뒤 자리: 칸마다 읽은 공유 폴더 (자리 s는 칸 s % 4)
-        let zones: Vec<[Option<String>; zones::ZONE_WATCH]> = (0..4).map(|p| if p < self.layout.count() { self.zone_watches(p) } else { Default::default() }).collect();
-        let want: [Option<(String, bool)>; shell::WATCH_SLOTS] = std::array::from_fn(|s| if s < 4 { own[s].clone() } else { zones[s % 4][s / 4 - 1].clone().map(|d| (d, false)) });
+        let zones: Vec<[Option<(String, bool)>; zones::ZONE_WATCH]> = (0..4).map(|p| if p < self.layout.count() { self.zone_watches(p) } else { Default::default() }).collect();
+        let want: [Option<(String, bool)>; shell::WATCH_SLOTS] = std::array::from_fn(|s| if s < 4 { own[s].clone() } else { zones[s % 4][s / 4 - 1].clone() });
         let pane_retry = std::mem::take(&mut self.watch_retry);
         let retry: [bool; shell::WATCH_SLOTS] = std::array::from_fn(|s| pane_retry[s % 4]);
         if want == self.watches && !retry.contains(&true) {

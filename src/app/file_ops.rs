@@ -216,7 +216,10 @@ impl App {
         let note = r.note.take();
         if let Some(u) = r.undo {
             // 옮기기·복사·휴지통·숨기기: 무엇을 했는지와 되돌리기 단추를 알림으로 (Ctrl+Z와 같은 기록을 쓴다)
-            let text = self.done_text(&u, note.as_deref());
+            let (text, scope) = match self.scope_done_text(&u) {
+                Some((text, paths)) => (Some(note.map_or(text.clone(), |n| format!("{text} · {n}"))), paths),
+                None => (self.done_text(&u, note.as_deref()), Vec::new()),
+            };
             let hid = matches!(u, crate::undo::Undo::Hidden { .. });
             self.push_undo(u);
             if let Some(text) = text {
@@ -227,6 +230,7 @@ impl App {
                 let p = self.active;
                 self.flash(p, text);
                 self.toast_undo = Some((p, self.undo_rev));
+                self.toast_scope = scope;
                 set_timer(self.hwnd, TIMER_FLASH, UNDO_TOAST_MS);
             }
         } else if let Some(note) = note {
@@ -444,6 +448,7 @@ impl App {
                 let followed = moved.iter().any(|(_, to)| sakadu::spaces::same_dir(&folder, to) || sakadu::spaces::is_inside(&folder, to));
                 if followed && let Some((_, id)) = crate::undo::attrs_and_id(&folder) {
                     self.spaces.set_folder_id(i, Some(id));
+                    self.renumber_scopes(i);
                 }
             }
             if let Err(e) = self.spaces.save() {
@@ -504,6 +509,10 @@ impl App {
 
     /// dirs 가운데 하나를 보이는 칸을 다시 읽는다. 트레이에 숨어 있으면 다시 보일 때 읽는다
     pub(super) fn reload_dirs(&mut self, dirs: &[String]) {
+        // 범위 폴더(#168)가 바뀌면 그 Link를 보이는 칸 모두: 이 작업으로 새로 보이게 된 폴더의 칸은 그 범위 폴더를 아직 모른다
+        let links: Vec<String> = dirs.iter().filter_map(|d| self.spaces.part_at(d)).filter(|(_, k)| k.is_some()).filter_map(|(i, _)| self.spaces.get(i)).map(|s| s.folder.clone()).collect();
+        let with_links = [dirs, &links].concat();
+        let dirs = if links.is_empty() { dirs } else { &with_links };
         let visible = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
         for p in 0..self.layout.count() {
             if !self.shows_dir(p, dirs) {
@@ -561,21 +570,23 @@ impl App {
         self.invalidate();
     }
 
-    /// 칸 p의 알림 자리: (알약, 되돌리기 단추)
-    pub(super) fn toast_rects(&self, p: usize) -> Option<(R, Option<R>)> {
+    /// 칸 p의 알림 자리: 알약과 그 안의 단추들
+    pub(super) fn toast_rects(&self, p: usize) -> Option<ToastRects> {
         let r = self.pane_rect(p)?;
         let m = self.panes[p].tab().message.as_ref()?;
         let g = &self.gfx;
         let list = geom(r).list;
         let undo = self.toast_undo.is_some_and(|(tp, rev)| tp == p && rev == self.undo_rev);
-        let bw = if undo { g.measure(TOAST_UNDO, Font::Normal) + 24.0 } else { 0.0 };
-        let extra = if undo { bw + 8.0 } else { 0.0 };
+        let bw = |label: &str| g.measure(label, Font::Normal) + 24.0;
+        let undo_w = if undo { bw(TOAST_UNDO) + 8.0 } else { 0.0 };
+        let scope_w = if undo && !self.toast_scope.is_empty() { bw(TOAST_SCOPE) + 8.0 } else { 0.0 };
+        let extra = undo_w + scope_w;
         let tw = g.measure(m, Font::Normal).min((r.w() - 80.0 - extra).max(40.0));
         let cx = r.cx();
         let w = tw + 30.0 + extra;
         let pill = R::new(cx - w / 2.0, list.b - 52.0, cx + w / 2.0, list.b - 16.0);
-        let btn = undo.then(|| R::new(pill.r - 6.0 - bw, pill.t + 5.0, pill.r - 6.0, pill.b - 5.0));
-        Some((pill, btn))
+        let btn = |r: f32, w: f32| (w > 0.0).then(|| R::new(r - (w - 8.0), pill.t + 5.0, r, pill.b - 5.0));
+        Some(ToastRects { pill, undo: btn(pill.r - 6.0, undo_w), scope: btn(pill.r - 6.0 - undo_w, scope_w) })
     }
 
     /// 잘라내기 붙여넣기가 끝나면 클립보드를 정리한다. 다 옮겼으면 비우고, 남은 파일이 있으면 그것만 다시 잘라 둔다.
@@ -624,6 +635,15 @@ impl App {
         // 키보드 메뉴는 Shift+F10으로도 연다: Shift를 탐색기 메뉴로 읽지 않는다
         self.pending.push(Deferred::Menu { pane: p, paths, dir, pt, shift: false });
     }
+}
+
+/// 알림의 자리 (toast_rects)
+pub(super) struct ToastRects {
+    pub(super) pill: R,
+    /// 되돌리기 단추
+    pub(super) undo: Option<R>,
+    /// 그 왼쪽의 '범위 바꾸기' 단추 (Link 폴더에 넣었을 때, #168)
+    pub(super) scope: Option<R>,
 }
 
 /// 뒤 스레드에서 새 폴더를 만든 결과 (WM_APP_FOLDER_MADE)
