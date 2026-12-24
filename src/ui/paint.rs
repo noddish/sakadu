@@ -521,11 +521,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     }
 
     // 행·칸: 보이는 부분만 그린다. 맨 위에 고정한 항목이 따라오면(#122) 그 아래로 지나가는 것을 먼저 묶음 아래로 잘라 그리고,
-    // 고정한 항목을 그 위 묶음 자리에 그린다 (스크롤하지 않았으면 두 자리가 겹치지 않아 예전 그대로다)
+    // 고정한 항목을 그 위 묶음 자리에 그린다 (스크롤하지 않았으면 두 자리가 겹치지 않아 예전 그대로다).
+    // 트리 보기에서 위에 붙은 폴더 줄(#225)도 같다: 다른 줄은 그 아래로 잘라 그리고, 붙은 줄은 저마다 보이는 부분만큼 잘라 그린다
     let sections = tab.shown_sections();
     let grid = Sectioned::of_tab(Grid::of(dl, s.view), tab, g.list);
     let band = grid.band(g.list);
-    gfx.clip(grid.below_band(g.list));
+    let stuck = grid.stuck(&tab.tree_rows, g.list, tab.scroll);
+    let below = grid.uncovered(&stuck, g.list);
+    gfx.clip(below);
     // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선
     let head = |gfx: &G, k: usize| {
         let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
@@ -548,7 +551,13 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     let many_selected = tab.selection_stats().0 > 1;
     let frozen = grid.frozen_items();
     let pins = tab.pinned();
-    for vi in grid.visible(dl, tab.scroll, tab.view.len()).chain(frozen.clone()) {
+    let passing = grid.visible(R::new(dl.l, below.t, dl.r, dl.b), tab.scroll, tab.view.len());
+    let rows = passing.map(|vi| (vi, None)).chain(stuck.iter().map(|k| (k.vi, Some(k)))).chain(frozen.clone().map(|vi| (vi, None)));
+    for (vi, stuck) in rows {
+        if let Some(k) = stuck {
+            gfx.unclip();
+            gfx.clip(R::new(g.list.l, k.seen.t, g.list.r, k.seen.b));
+        }
         if vi == frozen.start
             && let Some(b) = band
         {
@@ -560,7 +569,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
             }
         }
         let e = &tab.entries[tab.view[vi] as usize];
-        let it = grid.item(vi, tab.scroll);
+        let it = stuck.map_or_else(|| grid.item(vi, tab.scroll), |k| k.r);
         // 선택(바탕)과 키보드 포커스(테두리)는 따로 보인다. 포커스는 활성 칸에만, 선택한 하나와 겹치면 바탕만으로
         let focused = keyboard_here && vi == tab.cursor && (!e.selected || many_selected);
         let fg = if e.selected && active { t.sel_text } else { t.text };
@@ -701,14 +710,16 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         }
     }
     // 고정 묶음 아래 경계선: 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때와, 타일·아이콘 보기에서 고정한 항목이 제 줄을 쓸 때.
-    // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다)
-    if let Some(y) = grid.pin_line(tab.scroll) {
+    // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다). 붙은 폴더 줄 아래에도 같은 선
+    gfx.unclip();
+    gfx.clip(g.list);
+    for y in grid.pin_line(tab.scroll).into_iter().chain((!stuck.is_empty()).then_some(below.t)) {
         gfx.fill(R::new(dl.l + SP_S, y, dl.r - LIST_R_INSET, y + 1.0), t.border);
     }
     // 공유 구역(#145)에 끌어 놓는 중: 그 구역 머리글에 강조 테두리. 머리글이 스크롤로 가려졌으면 그 구역의 보이는 자리에
     // (구역이 길면 머리글 없이 파일 줄만 보인다). 항목 바탕에 덮이지 않게 항목 뒤에 그린다
     if let Some(k) = s.drop_zone.and_then(|z| sections.iter().position(|sec| sec.zone == z)) {
-        let view = grid.below_band(g.list);
+        let view = below;
         let h = grid.header(k, tab.scroll);
         let ring = if h.t >= view.t - 0.5 && h.b <= view.b + 0.5 {
             h
@@ -1050,6 +1061,56 @@ mod tests {
         let rest: Vec<&(String, R)> = scrolled.iter().filter(|(s, _)| s != "파일000.txt" && s != "파일001.txt").collect();
         assert!(!rest.is_empty() && rest.iter().all(|(_, q)| q.b > band), "only rows that show below the band: {rest:?}");
         assert!(scrolled.iter().filter(|(s, _)| s == "파일000.txt").count() == 1);
+    }
+
+    /// 트리 보기에서 펼친 폴더 안을 스크롤하면 폴더 줄이 위에 붙어 그려지고(#225), 파일 줄은 그 아래에만 그려진다
+    #[test]
+    fn open_folder_rows_are_drawn_over_the_scrolled_tree() {
+        let mut t = Tab::new(1, Location::Dir("C:\\자료".into()));
+        t.tree = true;
+        t.set_entries(vec![Entry::from_str("거래처", Kind::Dir), Entry::from_str("메모.txt", Kind::File)], Sort::default(), false);
+        t.state = LoadState::Ready;
+        assert!(t.expand("C:\\자료\\거래처"));
+        assert!(t.set_children("C:\\자료\\거래처", vec![Entry::from_str("2026", Kind::Dir)]));
+        assert!(t.expand("C:\\자료\\거래처\\2026"));
+        assert!(t.set_children("C:\\자료\\거래처\\2026", (0..40).map(|i| Entry::from_str(&format!("파일{i:03}.txt"), Kind::File)).collect()));
+        let mut p = vec![t];
+        let r = R::new(0.0, 0.0, 800.0, 500.0);
+        let list = geom(r).list;
+        let draw = |p: &[Tab]| {
+            let mut g = Rec::default();
+            let mut s = scene(p, r, Vec::new());
+            s.view = ViewMode::Tree;
+            paint_pane_list(&mut g, &mut Art::default(), &Theme::LIGHT, &s);
+            g
+        };
+        // (이름, 자리, 그릴 수 있던 자리)
+        let rows = |g: &Rec| -> Vec<(String, R, R)> {
+            let (texts, rects, clips) = (g.texts.borrow(), g.text_rects.borrow(), g.text_clips.borrow());
+            (0..texts.len()).filter(|&i| texts[i] == "거래처" || texts[i] == "2026" || texts[i].starts_with("파일")).map(|i| (texts[i].clone(), rects[i], clips[i].expect("rows are clipped"))).collect()
+        };
+        let top = |rows: &[(String, R, R)], name: &str| rows.iter().filter(|q| q.0 == name).map(|q| q.1.t - list.t).collect::<Vec<f32>>();
+        let line = |g: &Rec, y: f32| g.flats.borrow().iter().any(|f| f.t == y && f.b == y + 1.0 && f.w() > 300.0);
+        // 스크롤하지 않았으면 제자리에 한 번씩만, 선도 없다
+        let g = draw(&p);
+        let at_rest = rows(&g);
+        assert_eq!((top(&at_rest, "거래처"), top(&at_rest, "2026")), (vec![0.0], vec![ROW_H]));
+        assert!(!line(&g, list.t + 2.0 * ROW_H));
+        // 스크롤하면 두 폴더 줄이 위에, 파일은 그 아래에만
+        p[0].scroll = 10.5 * ROW_H;
+        let g = draw(&p);
+        let scrolled = rows(&g);
+        assert_eq!((top(&scrolled, "거래처"), top(&scrolled, "2026")), (vec![0.0], vec![ROW_H]));
+        let edge = list.t + 2.0 * ROW_H;
+        let files: Vec<_> = scrolled.iter().filter(|q| q.0.starts_with("파일")).collect();
+        assert!(!files.is_empty() && files.iter().all(|q| q.1.b > edge && q.2.t == edge), "{files:?}");
+        assert!(line(&g, edge), "a crisp line where the rows pass under");
+        // 폴더가 끝나 2026이 반 줄 밀리면 거래처 아래로 들어간 부분은 그리지 않는다
+        p[0].scroll = 40.5 * ROW_H;
+        let pushed = rows(&draw(&p));
+        assert_eq!((top(&pushed, "거래처"), top(&pushed, "2026")), (vec![0.0], vec![0.5 * ROW_H]));
+        let year = pushed.iter().find(|q| q.0 == "2026").unwrap();
+        assert_eq!((year.2.t, year.2.b), (list.t + ROW_H, list.t + 1.5 * ROW_H));
     }
 
     const GB: u64 = 1 << 30;

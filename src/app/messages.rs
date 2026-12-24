@@ -412,7 +412,7 @@ impl App {
             Drag::MarqueeArm { pane, x: x0, y: y0, additive } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
                     self.marquee_area = self.marquee_area_at(pane, x0, y0);
-                    let grid = self.grid(pane).map(|(_, g)| g);
+                    let (grid, stuck) = (self.grid(pane), self.stuck(pane));
                     let tab = self.panes[pane].tab_mut();
                     if !additive {
                         tab.clear_selection();
@@ -421,8 +421,8 @@ impl App {
                     // 시작점은 스크롤 0 기준으로 둔다 (목록 보기는 가로 스크롤). 따라오는 고정 묶음 위에서 시작했으면 그 자리 그대로
                     let scroll = tab.scroll;
                     let (x0, y0) = match &grid {
-                        Some(g) if g.horiz => (x0 + scroll, y0),
-                        Some(g) => (x0, g.unscrolled_y(y0, scroll)),
+                        Some((_, g)) if g.horiz => (x0 + scroll, y0),
+                        Some((list, g)) => (x0, g.unscrolled_y(g.marquee_y(&stuck, *list, y0), scroll)),
                         None => (x0, y0 + scroll),
                     };
                     self.update_marquee(pane, x0, y0, x, y);
@@ -468,7 +468,6 @@ impl App {
     }
 
     pub(super) fn update_marquee(&mut self, p: usize, x0: f32, y0: f32, x: f32, y: f32) {
-        self.drag = Drag::Marquee { pane: p, x0, y0, x, y };
         let Some((list, grid)) = self.grid(p) else { return };
         // 목록 밖으로 벗어나면 그쪽으로 스크롤 (목록 보기는 왼쪽·오른쪽, 나머지는 위·아래)
         let (pos, lo, hi) = if grid.horiz { (x, list.l, list.r) } else { (y, list.t, list.b) };
@@ -477,6 +476,8 @@ impl App {
         } else if pos > hi {
             self.scroll_by(p, (pos - hi).min(40.0));
         }
+        let y = if grid.horiz { y } else { grid.marquee_y(&self.stuck(p), list, y) };
+        self.drag = Drag::Marquee { pane: p, x0, y0, x, y };
         let tab = self.panes[p].tab_mut();
         // 끝점도 스크롤 0 기준으로 (따라오는 고정 묶음 위면 그 자리 그대로: 묶음까지 끌면 그 사이가 모두 들어간다)
         let (cx, cy) = if grid.horiz { (x + tab.scroll, y) } else { (x, grid.unscrolled_y(y, tab.scroll)) };
@@ -505,9 +506,12 @@ impl App {
         let popups = |a: &App| (a.pal_shown(), a.view_menu.is_some(), a.settings.is_some());
         let before = popups(self);
         // 시작 화면 카드를 눌러 옮겨 갔으면 두 번째 누름이 새 목록의 항목을 열지 않게 버린다
-        let start = matches!(self.hit(x, y), Hit::Start(..));
+        let hit = self.hit(x, y);
+        let start = matches!(hit, Hit::Start(..));
+        // 위에 붙은 폴더 줄(#225)의 ▾도 같다: 접으면 목록이 움직여 두 번째 누름이 다른 줄에 닿는다
+        let fold = matches!(hit, Hit::TreeToggle(p, vi) if self.is_stuck(p, vi));
         self.press(x, y, dbl, keys);
-        self.swallow_dbl = popups(self) != before || (start && !dbl);
+        self.swallow_dbl = popups(self) != before || ((start || fold) && !dbl);
     }
 
     pub(super) fn press(&mut self, x: f32, y: f32, dbl: bool, keys: u32) {
@@ -522,6 +526,13 @@ impl App {
             return;
         } else if on_card {
             hit = self.hit_with(x, y, false);
+        }
+        // 붙은 폴더 줄(#225)을 두 번 누름: 첫 누름에 목록이 그 폴더로 옮겨 갔어도 둘째 누름은 그 폴더를 연다
+        if let Some(p) = self.jumped.take()
+            && dbl
+            && matches!(hit, Hit::Row(q, _) | Hit::TreeToggle(q, _) | Hit::ListEmpty(q) if q == p)
+        {
+            hit = Hit::Row(p, self.panes[p].tab().cursor);
         }
         if self.cmd.is_some() {
             return self.cmd_click(hit);
@@ -711,8 +722,8 @@ impl App {
                 let tab = self.panes[p].tab();
                 if let Some((track, thumb)) = grid.bar(list, tab.view.len(), tab.scroll) {
                     let (start, ..) = grid.bar_span(track, thumb);
-                    // 따라오는 고정 묶음이 가리는 높이만큼 덜 넘긴다 (넘긴 뒤 묶음 바로 아래에 앞 화면의 끝 줄이 보이게)
-                    let page = grid.page(list) - grid.band_h(list);
+                    // 따라오는 고정 묶음과 붙은 폴더 줄이 가리는 높이만큼 덜 넘긴다 (넘긴 뒤 그 바로 아래에 앞 화면의 끝 줄이 보이게)
+                    let page = grid.page(list) - grid.band_h(list) - grid.stuck_max(&tab.tree_rows, list);
                     self.scroll_by(p, if grid.along(x, y) < start { -page } else { page });
                 }
             }
@@ -733,7 +744,8 @@ impl App {
                 let open = self.panes[p].tab().tree_rows.get(vi).is_some_and(|tr| tr.open);
                 self.toggle_tree(p, vi, !open);
             }
-            Hit::Row(p, vi) if !dbl && self.marquee_column(p, x) => {
+            // 위에 붙은 폴더 줄(#225)은 어느 열을 누르든 폴더 줄이다: 그 아래로 지나간 줄에서 네모를 시작하지 않는다
+            Hit::Row(p, vi) if !dbl && self.marquee_column(p, x) && !self.is_stuck(p, vi) => {
                 // 누르기만 하면 그 줄을 고르고, 끌면 네모 상자 고르기
                 let tab = self.panes[p].tab_mut();
                 if ctrl {
@@ -751,6 +763,7 @@ impl App {
                     self.open_items(p, false);
                     return;
                 }
+                let jump = !ctrl && !shift && self.is_stuck(p, vi);
                 let tab = self.panes[p].tab_mut();
                 let was_selected = tab.is_selected(vi);
                 if ctrl && shift {
@@ -765,7 +778,7 @@ impl App {
                     tab.cursor = vi;
                 }
                 // 이미 선택된 여러 항목을 끌 수 있도록, 단일 선택 전환은 버튼을 뗄 때 한다
-                capture(self, Drag::Press { pane: p, vi, x, y, select_on_up: !ctrl && !shift && was_selected });
+                capture(self, Drag::Press { pane: p, vi, x, y, select_on_up: !ctrl && !shift && was_selected, jump });
             }
             Hit::ListEmpty(p) => {
                 if !ctrl {
@@ -828,8 +841,14 @@ impl App {
         if self.fav_mouse_up(key_down(VK_CONTROL)) {
             return;
         }
-        if let Drag::Press { pane, vi, select_on_up: true, .. } = self.drag {
-            self.panes[pane].tab_mut().select_only(vi);
+        if let Drag::Press { pane, vi, select_on_up, jump, .. } = self.drag {
+            if select_on_up {
+                self.panes[pane].tab_mut().select_only(vi);
+            }
+            if jump {
+                self.show_row(pane, vi);
+                self.jumped = Some(pane);
+            }
         }
         match self.drag {
             Drag::TabMove { .. } => self.drop_tab(),
@@ -1176,7 +1195,7 @@ impl App {
         let layout = self.grid(p);
         let tab = self.panes[p].tab_mut();
         let Some(last) = tab.view.len().checked_sub(1) else { return };
-        let to = cursor_target(layout.as_ref(), tab.cursor, last, vk);
+        let to = cursor_target(layout.as_ref(), &tab.tree_rows, tab.cursor, last, vk);
         tab.move_cursor(to, shift, ctrl);
         // Home은 따라오는 고정 묶음이 이미 보여도 맨 위로 올린다 (#122)
         if vk == VK_HOME {
@@ -1422,7 +1441,7 @@ impl App {
 }
 
 /// 같은 배치로 방향키·한 화면 이동량·스크롤을 계산한다. 목록 보기는 줄과 열의 역할이 바뀐다
-fn cursor_target(layout: Option<&(R, Sectioned)>, cur: usize, last: usize, vk: VIRTUAL_KEY) -> usize {
+pub(super) fn cursor_target(layout: Option<&(R, Sectioned)>, rows: &[TreeRow], cur: usize, last: usize, vk: VIRTUAL_KEY) -> usize {
     let grid = layout.map(|(_, g)| g);
     if let Some(g) = grid.filter(|g| g.grouped()) {
         // 위·아래는 같은 열을 따라 묶음을 넘는다
@@ -1435,8 +1454,8 @@ fn cursor_target(layout: Option<&(R, Sectioned)>, cur: usize, last: usize, vk: V
     let horiz = grid.is_some_and(|g| g.horiz);
     let stride = grid.map_or(1, |g| if horiz { g.rows } else { g.cols });
     let page = || layout.map_or(10, |(list, g)| {
-        // 따라오는 고정 묶음이 가리는 높이는 빼고 잰다
-        let cells = if horiz { list.w() / g.cell_w } else { (list.h() - g.band_h(*list)) / g.cell_h };
+        // 따라오는 고정 묶음과 붙은 폴더 줄(#225)이 가리는 높이는 빼고 잰다
+        let cells = if horiz { list.w() / g.cell_w } else { (list.h() - g.band_h(*list) - g.stuck_max(rows, *list)) / g.cell_h };
         (cells.floor() as usize).max(1) * stride
     });
     match (vk, horiz) {
@@ -1464,7 +1483,7 @@ mod tests {
             let stride = if g.horiz { g.rows } else { g.cols };
             let last = 2 * stride;
             let layout = (r, Sectioned::new(g, &[]));
-            let go = |i, key| cursor_target(Some(&layout), i, last, key);
+            let go = |i, key| cursor_target(Some(&layout), &[], i, last, key);
             assert_eq!(go(1, back), 1);
             assert_eq!(go(1, next), 1 + stride);
             assert_eq!(go(1 + stride, next), last);
