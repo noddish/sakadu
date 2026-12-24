@@ -67,9 +67,18 @@ try {
     if ($p.HasExited) { throw "앱이 꺼짐" }
     Stop-Process -Id $p.Id; $p.WaitForExit()
 
-    # 2) 새 버전을 받아 바꾸고 다시 켠다
-    $s = Start-Server @(); $servers += $s
+    # 2) 켜 둔 사이에 새 버전이 나오면, 창에 돌아왔을 때 바로 찾아 받아 바꾸고 다시 켠다 (10분을 기다리지 않는다)
+    $out = Join-Path $work "released"
+    $s = Start-Server @("--hold", "`"$out`""); $servers += $s
     $p = Start-App $s.url
+    Wait-Until "켠 뒤 처음 물음" { Select-String -Path $s.log -SimpleMatch "HEAD /releases/latest" -Quiet }
+    New-Item -ItemType File $out | Out-Null
+    Start-Sleep -Seconds 3
+    if (Select-String -Path $s.log -SimpleMatch ".sha256" -Quiet) { throw "창에 돌아오지 않았는데 새 버전을 찾음" }
+    # 창을 떠났다가 돌아온 것과 같은 알림을 보낸다 (자동 빌드에서는 다른 앱이 창을 앞으로 가져올 수 없다)
+    Wait-Until "앱이 창을 띄움" { $p.Refresh(); $p.MainWindowHandle -ne 0 }
+    $user = Add-Type -Name User -Namespace Win -PassThru -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);'
+    foreach ($on in 0, 1) { if (-not $user::PostMessageW($p.MainWindowHandle, 6, [IntPtr]$on, [IntPtr]::Zero)) { throw "창에 알리지 못함" } }
     Wait-Until "실행 파일이 새 버전으로 바뀜" { (Test-Path $target) -and (Hash $target) -eq $new }
     Wait-Until "예전 앱이 꺼짐" { $p.HasExited }
     Wait-Until "새 앱이 창을 띄움" { @(Get-Process sakadu -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $p.Id -and $_.MainWindowHandle -ne 0 }).Count -eq 1 }

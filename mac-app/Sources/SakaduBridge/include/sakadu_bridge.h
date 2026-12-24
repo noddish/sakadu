@@ -536,6 +536,7 @@ typedef struct {
 
 typedef struct {
     uint64_t first_secs, every_secs;  // 켠 뒤 처음 물을 때까지, 다시 묻는 간격
+    uint64_t back_secs;               // 앱에 돌아왔을 때 마지막으로 물은 지 이만큼 지났으면 바로 묻는다
     uint64_t max_zip;                 // 이보다 크면 받지 않는다 (바이트)
     bool test;                        // 이 맥 안의 시험용 서버를 쓴다 (SAKADU_UPDATE_BASE)
 } SakaduUpdateRules;

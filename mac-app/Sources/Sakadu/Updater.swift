@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 새 버전 알림 (Windows의 src/app/update_ui.rs와 같다): 켜고 나서 잠시 뒤와 몇 시간마다 GitHub에 물어, 새 버전이 있으면 작업 막대에 칩을 띄운다.
+/// 새 버전 알림 (Windows의 src/app/update_ui.rs와 같다): 켜고 나서 잠시 뒤와 10분마다, 앱에 돌아왔을 때 GitHub에 물어, 새 버전이 있으면 작업 막대에 칩을 띄운다.
 /// 누르면 받아서 바꿔 넣고 새 버전으로 다시 켠다 (화면은 세션에서 돌아온다). ×를 누르면 하루 동안 알리지 않는다
 final class Updater: ObservableObject {
     static let shared = Updater()
@@ -19,6 +19,9 @@ final class Updater: ObservableObject {
     /// 알릴 말이 생겼다 (지금 칸의 알림)
     var onNote: (String) -> Void = { _ in }
     private var timer: Timer?
+    /// 마지막으로 물은 때 (맥이 잠든 동안도 센다)
+    private var asked: ContinuousClock.Instant?
+    private var away: (any NSObjectProtocol)?
 
     /// 자체 시험·그림 찍기와 개발용 빌드는 묻지 않는다 (개발용 빌드는 시험용 서버를 줄 때만)
     private static let enabled: Bool = {
@@ -33,7 +36,17 @@ final class Updater: ObservableObject {
 
     /// 처음 확인을 예약한다 (앱을 켤 때 한 번)
     func start() {
-        if Self.enabled { after(TimeInterval(UpdateRule.times.first_secs)) { $0.look() } }
+        guard Self.enabled else { return }
+        after(TimeInterval(UpdateRule.times.first_secs)) { $0.look() }
+        away = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.back() }
+        }
+    }
+
+    /// 앱에 돌아왔다: 마지막으로 물은 지 잠시 지났으면 바로 묻는다 (처음 묻는 것은 start가 예약해 두었다)
+    private func back() {
+        guard stage == nil, let asked, asked.duration(to: .now) >= .seconds(UpdateRule.times.back_secs) else { return }
+        look()
     }
 
     private func after(_ seconds: TimeInterval, _ then: @escaping @MainActor (Updater) -> Void) {
@@ -47,6 +60,7 @@ final class Updater: ObservableObject {
         after(TimeInterval(UpdateRule.times.every_secs)) { $0.look() }
         // 꺼 두었거나, 이미 알리고 있거나 받는 중이면 묻지 않는다
         guard check, stage == nil else { return }
+        asked = .now
         Task {
             let found = await Task.detached(priority: .utility) { await UpdateWork.look() }.value
             // 묻는 동안 끄거나 누른 것은 그대로 둔다
@@ -315,7 +329,7 @@ struct UpdateSection: View {
             Text("새 버전")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("하루에 몇 번 GitHub에 새 버전이 있는지 확인해요. 파일 이름이나 검색어는 보내지 않아요.")
+                Text("창을 볼 때와 10분마다 GitHub에 새 버전을 확인해요. 파일 이름이나 검색어는 보내지 않아요.")
                 if let note = updater.note { Text(note).foregroundStyle(.red) }
             }
         }

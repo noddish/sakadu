@@ -108,6 +108,7 @@ impl App {
                         self.refresh_places();
                         // 다른 앱에서 고정한 파일의 이름을 바꾸거나 옮겼을 수 있다
                         self.preview_pin_check();
+                        self.update_back();
                         // 비활성인 동안 남겨 둔 알림은 이제부터 잠시 뒤 지운다
                         if self.panes.iter().any(|pn| pn.tabs.iter().any(|t| t.message.is_some())) {
                             set_timer(hwnd, TIMER_FLASH, FLASH_MS);
