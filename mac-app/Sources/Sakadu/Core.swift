@@ -212,6 +212,37 @@ nonisolated final class Listing: @unchecked Sendable {
         sakadu_pin_band_freezes(Float(band), Float(listHeight))
     }
 
+    /// 트리 보기에서 목록 위에 붙은 폴더 줄 하나 (#225). 자리는 목록이 보이는 위 끝(열 머리 아래)에서 잰다
+    nonisolated struct StuckRow: Sendable {
+        let row: Int
+        /// 줄의 위 끝. 밀려나는 중이면 seenTop보다 위다
+        let top: CGFloat
+        /// 그 가운데 보이는 부분
+        let seenTop, seenBottom: CGFloat
+    }
+
+    /// 붙은 폴더 줄을 셈할 때 쓰는 높이: 줄, 분류 머리글, 목록이 보이는 높이
+    nonisolated struct RowHeights: Sendable {
+        let row, head, list: CGFloat
+    }
+
+    /// 트리 보기에서 scroll만큼 내렸을 때 목록 위에 붙는 폴더 줄들 (위에서부터. Windows와 같은 규칙)
+    func stuckRows(_ h: RowHeights, scroll: CGFloat) -> [StuckRow] {
+        var out = [SakaduStuckRow](repeating: SakaduStuckRow(), count: Int(SAKADU_STUCK_MAX))
+        let n = sakadu_listing_stuck(raw, Float(h.row), Float(h.head), Float(h.list), Float(scroll), &out, out.count)
+        return out.prefix(n).map { StuckRow(row: $0.row, top: CGFloat($0.top), seenTop: CGFloat($0.seen_top), seenBottom: CGFloat($0.seen_bottom)) }
+    }
+
+    /// 그 줄로 스크롤할 때 위에 비워 둘 높이 (그 줄이 든 폴더들이 거기에 붙는다)
+    func stuckRoom(_ h: RowHeights, row: Int) -> CGFloat {
+        CGFloat(sakadu_listing_stuck_room(raw, row, Float(h.row), Float(h.head), Float(h.list)))
+    }
+
+    /// 붙은 폴더 줄이 가릴 수 있는 가장 큰 높이 (한 화면 넘길 때 이만큼 덜 넘긴다)
+    func stuckMax(_ h: RowHeights) -> CGFloat {
+        CGFloat(sakadu_listing_stuck_max(raw, Float(h.row), Float(h.head), Float(h.list)))
+    }
+
     /// 이 목록의 항목 paths(전체 경로)를 맨 위에 고정하거나 푼다 (바로 저장한다). 바뀌었는지, 알릴 말, 하지 못했는지.
     /// 보는 폴더의 항목은 그 폴더에, 트리 보기에서 펼친 폴더의 하위 항목은 그 폴더에 적는다 (#180, Windows와 같다).
     /// 목록은 그대로다: 바뀌었으면 그 폴더를 보이는 목록마다(shows) retop을 부른다
