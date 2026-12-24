@@ -77,11 +77,17 @@ until_ok "앱은 계속 돎" one_running
 kill "$(pids)"
 until_ok "시험을 위해 앱을 끔" none_running
 
-# 2) 새 버전을 받아 바꾸고 다시 켠다
-serve good
+# 2) 켜 둔 사이에 새 버전이 나오면, 앱에 돌아왔을 때 바로 찾아 받아 바꾸고 다시 켠다 (10분을 기다리지 않는다)
+serve good --hold "$WORK/released"
 launch
 until_ok "앱이 켜짐" one_running
 OLD=$(pids)
+until_ok "켠 뒤 처음 물음" grep -q "HEAD /releases/latest" "$WORK/server-good.log"
+touch "$WORK/released"
+open -a Finder
+sleep 3
+! grep -q ".sha256" "$WORK/server-good.log" || { echo "실패 앱에 돌아오지 않았는데 새 버전을 찾음"; exit 1; }
+open "$APP"
 until_ok "앱이 새 버전으로 바뀜" updated
 until_ok "예전 앱이 꺼지고 새 앱이 켜짐" replaced
 sleep 5

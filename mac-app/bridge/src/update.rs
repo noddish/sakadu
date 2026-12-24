@@ -33,6 +33,7 @@ impl From<SakaduVersion> for Version {
 pub struct SakaduUpdateRules {
     pub first_secs: u64,
     pub every_secs: u64,
+    pub back_secs: u64,
     pub max_zip: u64,
     pub test: bool,
 }
@@ -73,6 +74,7 @@ pub extern "C" fn sakadu_update_rules() -> SakaduUpdateRules {
     SakaduUpdateRules {
         first_secs: if test { 1 } else { update::FIRST_CHECK_SECS },
         every_secs: update::CHECK_EVERY_SECS,
+        back_secs: update::back_secs(),
         max_zip: update::MAX_ZIP,
         test,
     }

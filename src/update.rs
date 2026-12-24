@@ -19,7 +19,9 @@ const FILE: &str = "update.txt";
 /// 켠 뒤 처음 확인할 때까지 (시작을 늦추지 않게)
 pub const FIRST_CHECK_SECS: u64 = 10;
 /// 켜 둔 동안 다시 확인하는 간격
-pub const CHECK_EVERY_SECS: u64 = 6 * 60 * 60;
+pub const CHECK_EVERY_SECS: u64 = 10 * 60;
+/// 창에 돌아왔을 때는 마지막으로 물은 지 이만큼 지났으면 바로 확인한다 (창을 자주 오가도 잇달아 묻지 않게)
+const BACK_SECS: u64 = 60;
 /// '나중에'를 누르면 같은 버전을 다시 알리지 않는 동안
 pub const LATER_SECS: u64 = 24 * 60 * 60;
 /// 받을 압축 파일의 상한. 넘으면 받지 않는다 (지금 릴리스는 수십 MB가 안 된다)
@@ -92,6 +94,11 @@ pub fn base() -> String {
 /// 시험용 서버 주소 (없으면 None)
 pub fn test_base() -> Option<String> {
     std::env::var("SAKADU_UPDATE_BASE").ok().and_then(|v| local_base(&v))
+}
+
+/// 창에 돌아왔을 때 바로 확인하려면 마지막으로 물은 지 지나야 하는 시간. 시험용 서버를 쓰면 기다리지 않게 짧다
+pub fn back_secs() -> u64 {
+    if test_base().is_some() { 1 } else { BACK_SECS }
 }
 
 fn local_base(v: &str) -> Option<String> {
