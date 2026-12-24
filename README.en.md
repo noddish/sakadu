@@ -73,7 +73,7 @@ All other shortcuts are listed (and can be changed) in Settings → **단축키*
 <summary>Updates</summary>
 
 - When a new version is out, **새 버전 · 업데이트** (new version, update) appears at the top of the window. Click it and Sakadu downloads the new version, replaces itself and starts again with the same tabs. × hides it for a day.
-- A few times a day it asks GitHub whether there is a new version. It sends only the app name and version. Turn off **새 버전 알리기** (tell me about new versions) in Settings → 정보 (About; 일반 (General) on the Mac) and it stops asking.
+- It asks GitHub whether there is a new version when it starts, when you come back to its window, and every 10 minutes while it is open. It sends only the app name and version. Turn off **새 버전 알리기** (tell me about new versions) in Settings → 정보 (About; 일반 (General) on the Mac) and it stops asking.
 - A download that doesn't match the SHA-256 published with the release is not installed.
 - On the Mac you may be asked for folder access again after an update.
 

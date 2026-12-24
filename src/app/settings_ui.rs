@@ -655,7 +655,7 @@ impl App {
                         self.update_row(),
                         row_body(
                             "새 버전 알리기",
-                            "하루에 몇 번 GitHub에 새 버전이 있는지 확인해요 · 파일 이름이나 검색어는 보내지 않아요",
+                            "창을 볼 때와 10분마다 GitHub에 새 버전을 확인해요 · 파일 이름이나 검색어는 보내지 않아요",
                             Widget::Toggle(self.update.check, Ctl::UpdateCheck),
                         ),
                         row_body("설정 파일", "%APPDATA%\\Sakadu · 세션·즐겨찾기·단축키", Widget::Button("폴더 열기".into(), Ctl::DataFolder, 0)),

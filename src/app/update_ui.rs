@@ -1,6 +1,6 @@
 //! 새 버전 알림: 도구 막대의 칩과 설정 › 정보의 줄. 묻고 받고 바꾸는 일은 crate::updater가 뒤 스레드에서 한다.
 //!
-//! 켜고 나서 잠시 뒤와 몇 시간마다 확인해, 새 버전이 있으면 칩을 띄운다. 누르면 받아서 바꿔 넣고 새 버전으로 다시 켠다
+//! 켜고 나서 잠시 뒤와 10분마다, 창에 돌아왔을 때 확인해, 새 버전이 있으면 칩을 띄운다. 누르면 받아서 바꿔 넣고 새 버전으로 다시 켠다
 //! (화면은 세션에서 돌아온다). ×를 누르면 하루 동안 알리지 않는다
 
 use super::*;
@@ -8,6 +8,7 @@ use crate::updater::{self, Offer};
 use sakadu::ui::toolbar::{ChipHover, UpdateChip, paint_update_chip, update_chip};
 use sakadu::update::{self, Prefs, Stage, Trouble};
 use std::path::PathBuf;
+use std::time::Instant;
 
 /// 다음 확인까지, 또는 다시 켤 수 있을 때까지
 pub(super) const TIMER_UPDATE: usize = 57;
@@ -27,6 +28,8 @@ pub(super) enum UpdateMsg {
 pub(super) struct UpdateState {
     /// 확인하고 알리기를 켜 두었는지 (설정이 그릴 때마다 파일을 읽지 않게 들고 있는다)
     pub(super) check: bool,
+    /// 마지막으로 물은 때
+    asked: Option<Instant>,
     /// 받을 수 있는 새 버전 ('나중에'를 눌러 칩이 없어도 설정에서는 보인다)
     offer: Option<Offer>,
     /// 칩에 보이는 단계
@@ -37,7 +40,7 @@ pub(super) struct UpdateState {
 
 impl UpdateState {
     pub(super) fn load() -> UpdateState {
-        UpdateState { check: Prefs::load().check, offer: None, stage: None, restart: None }
+        UpdateState { check: Prefs::load().check, asked: None, offer: None, stage: None, restart: None }
     }
 }
 
@@ -57,7 +60,15 @@ impl App {
         set_timer(self.hwnd, TIMER_UPDATE, (update::CHECK_EVERY_SECS * 1000) as u32);
         // 꺼 두었거나, 이미 알리고 있거나 받는 중이면 묻지 않는다
         if self.update.check && self.update.stage.is_none() {
+            self.update.asked = Some(Instant::now());
             shell::spawn_post(self.hwnd, crate::WM_APP_UPDATE, false, || Some(UpdateMsg::Checked(updater::check())));
+        }
+    }
+
+    /// 창에 돌아왔다: 마지막으로 물은 지 잠시 지났으면 바로 확인한다 (처음 확인은 update_start가 예약해 두었다)
+    pub(super) fn update_back(&mut self) {
+        if self.update.stage.is_none() && self.update.asked.is_some_and(|t| t.elapsed().as_secs() >= update::back_secs()) {
+            self.on_update_timer();
         }
     }
 
