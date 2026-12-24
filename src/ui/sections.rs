@@ -484,6 +484,15 @@ impl Sectioned {
         stuck.iter().find(|k| k.seen.contains(x, y)).map(|k| k.vi)
     }
 
+    /// 네모 고르기의 끝점: 붙은 폴더 줄 위로 가면 그 아래 끝까지만. 가려져 보이지 않는 줄이 골라지지 않는다
+    /// (따라오는 고정 묶음까지 끌면 전처럼 그 사이가 모두 들어간다: unscrolled_y)
+    pub fn marquee_y(&self, stuck: &[Stuck], list: R, y: f32) -> f32 {
+        if stuck.is_empty() || self.band.is_some_and(|b| y < b) {
+            return y;
+        }
+        y.max(self.uncovered(stuck, list).t)
+    }
+
     /// 그 줄을 가리지 않으려면 위에 비워 둘 높이: 그 줄이 든 폴더들이 거기에 붙는다
     pub fn stuck_room(&self, rows: &[TreeRow], vi: usize, list: R) -> f32 {
         let depth = if self.is_frozen(vi) { 0 } else { rows.get(vi).map_or(0, |r| r.depth as usize) };
@@ -1026,6 +1035,25 @@ mod tests {
         assert_eq!(s.stuck_max(&tree(&[0; 9]), list()), 0.0);
         assert_eq!(s.stuck_max(&tree(&[0, 1, 1]), list()), H);
         assert_eq!(s.stuck_max(&[], list()), 0.0, "not a tree");
+    }
+
+    /// 네모로 고르며 붙은 줄 위로 가면 그 아래에 보이는 줄까지만 골라진다
+    #[test]
+    fn a_marquee_stops_at_the_stuck_rows() {
+        let rows = tree(&[&[0, 1][..], &[2; 40]].concat());
+        let s = tree_grid(&[], 0, &rows, list());
+        let stuck = s.stuck(&rows, list(), 10.0 * H);
+        let edge = list().t + 2.0 * H;
+        for (y, want) in [(edge + 5.0, edge + 5.0), (edge - 5.0, edge), (list().t - 30.0, edge)] {
+            assert_eq!(s.marquee_y(&stuck, list(), y), want);
+        }
+        assert_eq!(s.marquee_y(&[], list(), 60.0), 60.0);
+        // 고정 묶음 위는 그대로
+        let rows = tree(&[&[0, 0][..], &[1; 40]].concat());
+        let s = tree_grid(&[], 1, &rows, list());
+        let stuck = s.stuck(&rows, list(), 10.0 * H);
+        assert_eq!(s.marquee_y(&stuck, list(), list().t + 0.5 * H), list().t + 0.5 * H);
+        assert_eq!(s.marquee_y(&stuck, list(), list().t + 1.5 * H), list().t + 2.0 * H);
     }
 
     /// 붙은 줄 위를 가리키면 그 폴더다 (그 아래로 지나가 가려진 줄이 아니다). 밀려 겹친 자리는 위에 있는 줄

@@ -6,7 +6,7 @@
 use crate::gfx::{Font, Gfx, R};
 pub(crate) use sakadu::ui::glyph::*;
 pub(crate) use sakadu::group::GroupKey;
-pub(crate) use sakadu::ui::sections::Sectioned;
+pub(crate) use sakadu::ui::sections::{Sectioned, Stuck};
 pub(crate) use sakadu::ui::*;
 pub(crate) use sakadu::ui::toolbar::{ToolbarGeom, ToolbarHover, ToolbarScene, ToolbarSpec, can_go_up, paint_toolbar, search_field_parts, toolbar_geom, toolbar_need};
 use crate::listing::{Entry, Kind, drive_type_label, format_size, format_time, list_dir};
@@ -305,7 +305,8 @@ enum Drag {
     Thumb { pane: usize, grab: f32 },
     /// 자세히 보기의 가로 막대 손잡이를 끄는 중 (grab: 손잡이 왼쪽 끝에서 누른 곳까지)
     HThumb { pane: usize, grab: f32 },
-    Press { pane: usize, vi: usize, x: f32, y: f32, select_on_up: bool },
+    /// jump: 목록 위에 붙은 폴더 줄(#225)을 눌렀다. 끌지 않고 떼면 그 폴더의 원래 줄로 간다
+    Press { pane: usize, vi: usize, x: f32, y: f32, select_on_up: bool, jump: bool },
     /// 사이드바 즐겨찾기 줄을 눌렀다. 조금 움직이면 FavMove
     FavPress { row: crate::favorites::Row, y: f32 },
     /// 즐겨찾기 줄을 끄는 중. grab은 카드(줄)에서 잡은 자리 (위에서부터)
@@ -571,6 +572,9 @@ pub struct App {
     tree_reveal: Option<(String, String)>,
     /// 앞 누름이 팝업을 열거나 닫았다: 이어지는 두 번 클릭 누름은 무시한다
     swallow_dbl: bool,
+    /// 앞 누름이 이 칸의 붙은 폴더 줄(#225)에서 원래 줄로 옮겼다: 목록이 움직였으니 두 번 클릭의 두 번째 누름은
+    /// 그 자리에 새로 온 줄이 아니라 앞에서 누른 폴더의 것이다
+    jumped: Option<usize>,
     /// 검색 칸·검색 패널 밖을 눌렀다: 버튼을 떼면 검색을 닫는다 (X와 같다)
     pal_close_on_up: bool,
     /// 필터 상자를 마지막으로 둔 자리 (픽셀 x, y, 너비, 높이)
@@ -1234,6 +1238,7 @@ impl App {
             tree_followed: None,
             tree_reveal: None,
             swallow_dbl: false,
+            jumped: None,
             pal_close_on_up: false,
             filter_placed: Cell::new((0, 0, 0, 0)),
             find_open: None,

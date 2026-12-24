@@ -363,11 +363,14 @@ impl App {
                         return if thumb.contains(x, y) { Hit::Thumb(p) } else { Hit::Track(p) };
                     }
                 }
-                return match grid.spot(x, y, tab.scroll, tab.view.len()) {
+                // 위에 붙은 폴더 줄(#225)이 그 아래로 지나간 줄보다 먼저다
+                let stuck = grid.stuck(&tab.tree_rows, g.list, tab.scroll);
+                let spot = grid.stuck_row_at(&stuck, x, y).map(sakadu::ui::sections::Spot::Item).or_else(|| grid.spot(x, y, tab.scroll, tab.view.len()));
+                return match spot {
                     // 트리 보기의 ▸: 누르기 쉽게 양옆으로 조금 넉넉히. 공유 구역(#145)의 폴더는 펼치지 않는다
                     Some(sakadu::ui::sections::Spot::Item(vi))
                         if tab.tree_rows.get(vi).is_some_and(|tr| {
-                            let chev = tree_chevron_rect(self.dcols(p, g.list).name, tr.depth, grid.item(vi, tab.scroll));
+                            let chev = tree_chevron_rect(self.dcols(p, g.list).name, tr.depth, grid.place(&stuck, vi, tab.scroll));
                             tab.entry_at(vi).is_some_and(|e| e.kind == Kind::Dir && e.zone == 0) && x >= chev.l - 2.0 && x < chev.r + 1.0
                         }) =>
                     {
