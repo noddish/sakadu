@@ -4984,6 +4984,13 @@ extension SelfTest {
         let dropped = band.debugDrop([src], at: NSPoint(x: 160, y: band.shown(cap - 1).midY))
         let moved = await settle { fm.fileExists(atPath: deep + "/" + "회의록.md".decomposedStringWithCanonicalMapping) }
         check("붙은 폴더 줄: 놓으면 그 폴더로 (그 줄을 강조)", dropped.hot == 3 && dropped.done && moved)
+        // 놓은 뒤 폴더 감시가 한 번 더 읽게 한다 (조금 늦게 온다). 다시 읽으면 고른 줄로 스크롤이 움직이니, 0.5초 동안 새로 읽지 않을 때까지 기다린다
+        var gen = p.tab.gen, quiet = 0
+        for _ in 0..<50 where quiet < 5 {
+            await wait(0.1)
+            quiet = p.tab.gen == gen && !p.tab.loading ? quiet + 1 : 0
+            gen = p.tab.gen
+        }
 
         // 고정한 줄이 있으면 그 아래에
         p.select(rows: [at("z01.txt")])
