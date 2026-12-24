@@ -167,6 +167,21 @@ bool sakadu_listing_shows_dir(const SakaduListing *l, const char *dir);
 void sakadu_listing_retop(SakaduListing *l, uint8_t sort_key, bool sort_desc);
 // 목록 맨 위의 고정한 줄들(높이 band)이 스크롤해도 목록 위에 남을지 (list_h: 목록 높이. 절반을 넘으면 함께 스크롤한다)
 bool sakadu_pin_band_freezes(float band, float list_h);
+// 트리 보기에서 목록 위에 붙는 폴더 줄 (#225, Windows와 같은 규칙). 많아야 SAKADU_STUCK_MAX개.
+// 자리는 목록이 보이는 위 끝(열 머리 아래)에서 잰다. top은 줄의 위 끝(밀려나는 중이면 seen_top보다 위), seen_*은 보이는 부분
+#define SAKADU_STUCK_MAX 3
+typedef struct {
+    size_t row;
+    float top;
+    float seen_top;
+    float seen_bottom;
+} SakaduStuckRow;
+// scroll만큼 내렸을 때 붙는 줄들을 위에서부터 out(cap개)에 적고 개수를 돌려준다. row_h: 줄, head_h: 분류 머리글, list_h: 목록이 보이는 높이
+size_t sakadu_listing_stuck(const SakaduListing *l, float row_h, float head_h, float list_h, float scroll, SakaduStuckRow *out, size_t cap);
+// 그 줄로 스크롤할 때 위에 비워 둘 높이 (그 줄이 든 폴더들이 붙는 자리. 따라오는 고정한 줄의 높이는 빼고)
+float sakadu_listing_stuck_room(const SakaduListing *l, size_t row, float row_h, float head_h, float list_h);
+// 붙은 폴더 줄이 가릴 수 있는 가장 큰 높이 (한 화면 넘길 때 이만큼 덜 넘긴다)
+float sakadu_listing_stuck_max(const SakaduListing *l, float row_h, float head_h, float list_h);
 // 분류 묶음 (분류를 끄면 0개). 머리글은 묶음을 풀거나 다시 정렬할 때까지 유효. start·len은 항목 배열에서의 자리
 size_t sakadu_listing_section_count(const SakaduListing *l);
 const char *sakadu_listing_section(const SakaduListing *l, size_t i, size_t *start, size_t *len);

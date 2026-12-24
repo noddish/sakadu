@@ -1178,6 +1178,73 @@ pub extern "C" fn sakadu_pin_band_freezes(band: f32, list_h: f32) -> bool {
     sakadu::ui::sections::freezes(band, list_h)
 }
 
+/// 트리 보기에서 목록 위에 붙는 폴더 줄은 많아야 이만큼 (sakadu_listing_stuck이 채우는 배열의 크기)
+pub const SAKADU_STUCK_MAX: usize = sakadu::ui::sections::STUCK_MAX;
+
+/// 목록 위에 붙은 폴더 줄 하나 (#225). 자리는 목록이 보이는 위 끝(열 머리 아래)에서 잰다
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SakaduStuckRow {
+    /// 항목 배열에서의 번호
+    pub row: usize,
+    /// 줄의 위 끝. 밀려나는 중이면 seen_top보다 위다
+    pub top: f32,
+    /// 그 가운데 보이는 부분
+    pub seen_top: f32,
+    pub seen_bottom: f32,
+}
+
+/// 붙은 폴더 줄 계산에 쓸 배치. 트리로 펼친 것이 없으면 None
+fn tree_rows_layout(l: &SakaduListing, row_h: f32, head_h: f32, list_h: f32) -> Option<(sakadu::ui::sections::Sectioned, sakadu::draw::R)> {
+    let t = &l.tab;
+    let sized = row_h > 0.0 && head_h >= 0.0 && list_h > 0.0;
+    (sized && !t.tree_rows.is_empty()).then(|| sakadu::ui::sections::Sectioned::of_rows(&t.sections, t.pinned(), t.view.len(), row_h, head_h, list_h))
+}
+
+/// 트리 보기에서 scroll만큼 내렸을 때 목록 위(따라오는 고정한 줄이 있으면 그 아래)에 붙는 폴더 줄들을 위에서부터 out에 적고 개수를 돌려준다.
+/// row_h: 줄 높이, head_h: 분류 머리글 높이, list_h: 목록이 보이는 높이. Windows와 같은 규칙이다 (`ui::sections::Sectioned::stuck`)
+///
+/// # Safety
+/// `l`은 유효한 묶음이거나 null, `out`은 `cap`개를 쓸 수 있는 포인터여야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_stuck(l: *const SakaduListing, row_h: f32, head_h: f32, list_h: f32, scroll: f32, out: *mut SakaduStuckRow, cap: usize) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    let Some(l) = (unsafe { l.as_ref() }) else { return 0 };
+    let Some((s, list)) = tree_rows_layout(l, row_h, head_h, list_h) else { return 0 };
+    if out.is_null() {
+        return 0;
+    }
+    let found = s.stuck(&l.tab.tree_rows, list, scroll);
+    let n = found.len().min(cap);
+    for (i, k) in found[..n].iter().enumerate() {
+        // SAFETY: i < cap이고 부르는 쪽이 cap개를 쓸 수 있는 포인터를 넘긴다
+        unsafe { out.add(i).write(SakaduStuckRow { row: k.vi, top: k.r.t, seen_top: k.seen.t, seen_bottom: k.seen.b }) };
+    }
+    n
+}
+
+/// 그 줄로 스크롤할 때 위에 비워 둘 높이: 그 줄이 든 폴더들이 거기에 붙는다 (따라오는 고정한 줄의 높이는 빼고)
+///
+/// # Safety
+/// `l`은 유효한 묶음이거나 null이어야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_stuck_room(l: *const SakaduListing, row: usize, row_h: f32, head_h: f32, list_h: f32) -> f32 {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    let Some(l) = (unsafe { l.as_ref() }) else { return 0.0 };
+    tree_rows_layout(l, row_h, head_h, list_h).map_or(0.0, |(s, list)| s.stuck_room(&l.tab.tree_rows, row, list))
+}
+
+/// 붙은 폴더 줄이 가릴 수 있는 가장 큰 높이: 한 화면 넘길 때 이만큼 덜 넘긴다
+///
+/// # Safety
+/// `l`은 유효한 묶음이거나 null이어야 한다
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_listing_stuck_max(l: *const SakaduListing, row_h: f32, head_h: f32, list_h: f32) -> f32 {
+    // SAFETY: 부르는 쪽이 유효한 묶음을 넘긴다
+    let Some(l) = (unsafe { l.as_ref() }) else { return 0.0 };
+    tree_rows_layout(l, row_h, head_h, list_h).map_or(0.0, |(s, list)| s.stuck_max(&l.tab.tree_rows, list))
+}
+
 /// 폴더별 '맨 위에 고정'을 바꾼다 (sakadu::tops): 묶음 l의 항목 paths(전체 경로)를 고정하거나(on) 풀고 바로 저장한다.
 /// 보는 폴더의 항목은 그 폴더에, 트리 보기에서 펼쳐 읽어 둔 폴더의 하위 항목은 그 폴더에 적는다 (#180, Windows와 같다).
 /// 여러 폴더의 항목이면 폴더마다 나눠 바꾸고 한 번에 저장한다. 한 폴더라도 자리가 모자라면 아무것도 바꾸지 않는다.
@@ -5503,6 +5570,56 @@ mod tests {
             let text = std::fs::read_to_string(dir.join("folder-tops.txt")).unwrap();
             assert!(text.contains("top=.hidden") && !text.contains("b.txt"), "{text}");
             sakadu_desk_free(desk);
+            sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 트리 보기에서 붙은 폴더 줄 (#225, Windows와 같은 규칙): 스크롤에 따라 붙는 줄, 그 줄을 가리지 않을 자리, 트리가 아니면 없음
+    #[test]
+    fn open_folders_stick_to_the_top_of_the_tree() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("a/b")).unwrap();
+        for i in 0..30 {
+            std::fs::write(work.join(format!("a/b/f{i:02}.txt")), b"x").unwrap();
+            std::fs::write(work.join(format!("z{i:02}.txt")), b"x").unwrap();
+        }
+        let path = |p: &std::path::Path| c_string(p.to_str().unwrap());
+        let config = path(&dir.join("config"));
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: 시험에서 만든 유효한 값들
+        unsafe {
+            sakadu_config_dir_testing(config.as_ptr());
+            let l = sakadu_list_dir(path(&work).as_ptr(), false, 0, false, ptr::null_mut());
+            // 줄 32, 머리글 28, 목록 높이 400
+            let stuck = |l: *const SakaduListing, list_h: f32, scroll: f32| -> Vec<(usize, f32, f32, f32)> {
+                let mut out = [SakaduStuckRow::default(); SAKADU_STUCK_MAX];
+                let n = sakadu_listing_stuck(l, 32.0, 28.0, list_h, scroll, out.as_mut_ptr(), out.len());
+                out[..n].iter().map(|s| (s.row, s.top, s.seen_top, s.seen_bottom)).collect()
+            };
+            assert_eq!(stuck(l, 400.0, 100.0), [], "a plain list has nothing to stick");
+            for sub in ["a", "a/b"] {
+                let c = path(&work.join(sub));
+                let kids = sakadu_list_dir(c.as_ptr(), false, 0, false, ptr::null_mut());
+                assert!(sakadu_listing_expand(l, c.as_ptr(), kids, 0, false));
+                sakadu_listing_free(kids);
+            }
+            assert_eq!(stuck(l, 400.0, 0.0), []);
+            assert_eq!(stuck(l, 400.0, 320.0), [(0, 0.0, 0.0, 32.0), (1, 32.0, 32.0, 64.0)]);
+            // 0 a, 1 a/b, 2..=31 파일, 32 z00: a/b의 마지막 줄이 둘째 자리를 반쯤 지나면 그만큼 밀려 올라간다
+            assert_eq!(stuck(l, 400.0, 32.0 * 32.0 - 48.0), [(0, 0.0, 0.0, 32.0), (1, 16.0, 32.0, 48.0)]);
+            assert_eq!(stuck(l, 100.0, 320.0).len(), 1, "a short list keeps half for the files");
+            assert_eq!(sakadu_listing_stuck_room(l, 5, 32.0, 28.0, 400.0), 64.0);
+            assert_eq!(sakadu_listing_stuck_room(l, 0, 32.0, 28.0, 400.0), 0.0);
+            assert_eq!(sakadu_listing_stuck_room(l, 999, 32.0, 28.0, 400.0), 0.0);
+            assert_eq!(sakadu_listing_stuck_max(l, 32.0, 28.0, 400.0), 64.0);
+            // 받을 자리가 모자라면 넘치지 않게
+            let mut one = [SakaduStuckRow::default(); 1];
+            assert_eq!(sakadu_listing_stuck(l, 32.0, 28.0, 400.0, 320.0, one.as_mut_ptr(), 1), 1);
+            assert_eq!(sakadu_listing_stuck(ptr::null(), 32.0, 28.0, 400.0, 320.0, one.as_mut_ptr(), 1), 0);
+            sakadu_listing_free(l);
             sakadu_config_dir_testing(ptr::null());
         }
         let _ = std::fs::remove_dir_all(&dir);
