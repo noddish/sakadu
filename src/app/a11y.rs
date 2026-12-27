@@ -219,9 +219,11 @@ fn view_index(tab: &Tab, entry: u32, hint: usize) -> Option<usize> {
 }
 
 /// 줄이 실제로 보이는 부분: 목록 자리 안. 스크롤해 지나가는 줄은 따라오는 고정 묶음(#122) 아래만 보인다
-fn seen_part(grid: &Sectioned, list: R, vi: usize, scroll: f32) -> R {
-    let it = grid.item(vi, scroll);
-    let room = if grid.is_frozen(vi) { list } else { grid.below_band(list) };
+/// 트리 보기에서 위에 붙은 폴더 줄(#225)은 붙은 자리에 보이고, 다른 줄은 그 아래만 보인다
+fn seen_part(grid: &Sectioned, rows: &[TreeRow], list: R, vi: usize, scroll: f32) -> R {
+    let stuck = grid.stuck(rows, list, scroll);
+    let it = stuck.iter().find(|k| k.vi == vi).map_or_else(|| grid.item(vi, scroll), |k| k.seen);
+    let room = if grid.is_frozen(vi) || stuck.iter().any(|k| k.vi == vi) { list } else { grid.uncovered(&stuck, list) };
     R::new(it.l.max(room.l), it.t.max(room.t), it.r.min(room.r), it.b.min(room.b))
 }
 
@@ -274,7 +276,7 @@ impl App {
         let status = if entry.top { Some(sakadu::group::TOP_LABEL.to_string()) } else { tab.scope_tag(entry).map(String::from) };
         let count = tab.view.len();
         let (list, grid) = self.grid(k.pane)?;
-        let seen = seen_part(&grid, list, vi, tab.scroll);
+        let seen = seen_part(&grid, &tab.tree_rows, list, vi, tab.scroll);
         let offscreen = seen.r <= seen.l || seen.b <= seen.t;
         let level = tab.tree_rows.get(vi).map(|r| r.depth as i32 + 1);
         Some(RowInfo { name, vi, count, rect: if offscreen { UiaRect::default() } else { self.a11y_screen(seen) }, offscreen, status, level })
@@ -805,14 +807,14 @@ mod tests {
         let band = s.band(list).expect("two pinned rows follow").b;
         let hidden = |r: R| r.r <= r.l || r.b <= r.t;
         // 스크롤하지 않았을 때는 가리는 것이 없다
-        assert_eq!(seen_part(&s, list, 2, 0.0), s.item(2, 0.0));
+        assert_eq!(seen_part(&s, &[], list, 2, 0.0), s.item(2, 0.0));
         let scroll = 200.0;
         for vi in 0..2 {
-            assert_eq!(seen_part(&s, list, vi, scroll), s.item(vi, scroll), "a pinned row stays in view");
+            assert_eq!(seen_part(&s, &[], list, vi, scroll), s.item(vi, scroll), "a pinned row stays in view");
         }
         let mut cut = 0;
         for vi in 2..60 {
-            let (it, seen) = (s.item(vi, scroll), seen_part(&s, list, vi, scroll));
+            let (it, seen) = (s.item(vi, scroll), seen_part(&s, &[], list, vi, scroll));
             if it.b <= band {
                 assert!(hidden(seen), "row {vi} passed under the band");
             } else if it.t < band {
@@ -823,6 +825,21 @@ mod tests {
             }
         }
         assert!(cut <= 1);
+    }
+
+    /// 트리 보기에서 위에 붙은 폴더 줄(#225)은 붙은 자리에 보이고, 그 아래로 지나간 줄은 화면 밖이다
+    #[test]
+    fn stuck_folder_rows_are_seen_where_they_stick() {
+        let list = R::new(0.0, 0.0, 400.0, 320.0);
+        let rows: Vec<TreeRow> = (0..40).map(|i| TreeRow { depth: (i > 0) as u8, last: false, rails: 0, open: i == 0 }).collect();
+        let s = Sectioned::with_pins(Grid::of(list, ViewMode::Tree), &[], 0, 40, list);
+        let scroll = 5.5 * ROW_H;
+        let folder = seen_part(&s, &rows, list, 0, scroll);
+        assert_eq!((folder.t, folder.b), (0.0, ROW_H));
+        let hidden = seen_part(&s, &rows, list, 5, scroll);
+        assert!(hidden.b <= hidden.t, "passed under the folder row: {hidden:?}");
+        let half = seen_part(&s, &rows, list, 6, scroll);
+        assert_eq!((half.t, half.b), (ROW_H, 1.5 * ROW_H));
     }
 
     /// 다시 읽기를 시작해도(generation) 예전 항목이 남아 있는 동안은 같은 줄이고, 새 목록을 끼우면 다른 줄이다

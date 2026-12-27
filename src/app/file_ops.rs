@@ -627,7 +627,7 @@ impl App {
         }
         let Some((list, grid)) = self.grid(p) else { return };
         let tab = self.panes[p].tab();
-        let it = grid.item(tab.cursor, tab.scroll);
+        let it = grid.place(&self.stuck(p), tab.cursor, tab.scroll);
         let pt = self.to_screen(it.l + 36.0, it.b.clamp(list.t, list.b));
         // 고른 것이 없으면 빈 곳 메뉴 (커서만 남은 항목의 메뉴를 띄우지 않는다). 빈 곳 메뉴가 없는 내 PC는 커서 항목
         let dir = tab.loc.dir().map(String::from);

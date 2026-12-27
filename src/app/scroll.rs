@@ -12,6 +12,34 @@ impl App {
         self.list_rect(p).map(|l| (l, Sectioned::of_tab(Grid::of(self.dlist(p, l), self.panes[p].view), self.panes[p].tab(), l)))
     }
 
+    /// 칸 p의 목록 위에 지금 붙어 있는 폴더 줄들 (트리 보기, #225)
+    pub(super) fn stuck(&self, p: usize) -> Vec<Stuck> {
+        let tab = self.panes[p].tab();
+        self.grid(p).map_or_else(Vec::new, |(list, grid)| grid.stuck(&tab.tree_rows, list, tab.scroll))
+    }
+
+    /// 줄 vi가 제자리가 아니라 목록 위에 붙어 보이는지
+    pub(super) fn is_stuck(&self, p: usize, vi: usize) -> bool {
+        self.stuck(p).iter().any(|k| k.vi == vi)
+    }
+
+    /// 고른 것과 커서는 그대로 두고 줄 vi가 보이게 스크롤한다 (붙은 폴더 줄에서 그 폴더의 원래 줄로)
+    pub(super) fn show_row(&mut self, p: usize, vi: usize) {
+        let Some((list, grid)) = self.grid(p) else { return };
+        let tab = self.panes[p].tab();
+        if vi < tab.view.len() {
+            let dy = scroll_to_show(&grid, &tab.tree_rows, list, vi, tab.scroll) - tab.scroll;
+            self.scroll_by(p, dy);
+        }
+    }
+
+    /// 줄 vi가 위로 지나가 있을 때만 그 줄로 간다 (아래쪽에 걸친 줄 때문에 목록을 움직이지 않는다)
+    pub(super) fn show_row_above(&mut self, p: usize, vi: usize) {
+        let Some((list, grid)) = self.grid(p) else { return };
+        let tab = self.panes[p].tab_mut();
+        tab.scroll = tab.scroll.min(scroll_to_show(&grid, &tab.tree_rows, list, vi, tab.scroll));
+    }
+
     /// 칸 p의 자세히 보기 열·줄을 놓을 자리: 좁은 칸에서 열을 숨기지 않으면(설정) 내용 폭만큼 넓은 자리를 넘긴 만큼 민 것.
     /// 다른 보기나 다 들어갈 때는 list 그대로
     pub(super) fn dlist(&self, p: usize, list: R) -> R {
@@ -100,18 +128,7 @@ impl App {
         }
         let Some((list, grid)) = layout else { return };
         let tab = self.panes[p].tab_mut();
-        // 따라오는 고정 묶음의 항목은 늘 보인다. 다른 항목은 묶음 아래에 가려지지 않게 (보이는 자리가 묶음 아래부터다)
-        if !grid.is_frozen(tab.cursor) {
-            // 스크롤 0 기준 위치 (스크롤 방향으로)
-            let it = grid.item(tab.cursor, 0.0);
-            let (top, bottom) = if grid.horiz { (it.l - list.l, it.r - list.l + 4.0) } else { (it.t - list.t - grid.lead(tab.cursor) - grid.band_h(list), it.b - list.t) };
-            let page = grid.page(list);
-            if top < tab.scroll {
-                tab.scroll = top;
-            } else if bottom > tab.scroll + page {
-                tab.scroll = bottom - page;
-            }
-        }
+        tab.scroll = scroll_to_show(&grid, &tab.tree_rows, list, tab.cursor, tab.scroll);
         self.clamp_scroll(p);
     }
 
@@ -122,5 +139,82 @@ impl App {
             self.layout_edits();
         }
         self.invalidate();
+    }
+}
+
+/// 줄 vi가 다 보이게 하는 스크롤 (지금 scroll에서 가장 조금 움직인다)
+fn scroll_to_show(grid: &Sectioned, rows: &[TreeRow], list: R, vi: usize, scroll: f32) -> f32 {
+    // 따라오는 고정 묶음의 항목은 늘 보인다. 다른 항목은 묶음 아래에 가려지지 않게 (보이는 자리가 묶음 아래부터다)
+    if grid.is_frozen(vi) {
+        return scroll;
+    }
+    // 스크롤 0 기준 위치 (스크롤 방향으로). 트리 보기에서는 그 줄이 든 폴더들이 위에 붙을 자리도 비운다 (#225)
+    let it = grid.item(vi, 0.0);
+    let above = grid.lead(vi) + grid.band_h(list) + grid.stuck_room(rows, vi, list);
+    let (top, bottom) = if grid.horiz { (it.l - list.l, it.r - list.l + 4.0) } else { (it.t - list.t - above, it.b - list.t) };
+    let page = grid.page(list);
+    if top < scroll {
+        top
+    } else if bottom > scroll + page {
+        bottom - page
+    } else {
+        scroll
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::messages::cursor_target;
+    use super::*;
+
+    const LIST: R = R { l: 10.0, t: 50.0, r: 710.0, b: 450.0 };
+
+    /// 0 a, 1 a/b, 2..=61 a/b의 파일, 62.. 맨 위 단계의 파일. 맨 앞 pins개는 맨 위에 고정한 파일
+    fn tree(pins: usize) -> (Sectioned, Vec<TreeRow>) {
+        let depths = [&vec![0; pins][..], &[0, 1], &[2; 60], &[0; 40]].concat();
+        let rows: Vec<TreeRow> = (0..depths.len()).map(|i| TreeRow { depth: depths[i], last: false, rails: 0, open: depths.get(i + 1).is_some_and(|&d| d > depths[i]) }).collect();
+        (Sectioned::with_pins(Grid::of(LIST, ViewMode::Tree), &[], pins, rows.len(), LIST), rows)
+    }
+
+    fn shown(grid: &Sectioned, rows: &[TreeRow], vi: usize, scroll: f32) -> bool {
+        let (it, room) = (grid.item(vi, scroll), grid.uncovered(&grid.stuck(rows, LIST, scroll), LIST));
+        it.t >= room.t - 0.1 && it.b <= room.b + 0.1
+    }
+
+    /// 위로 가면 위에 붙은 폴더 줄(#225)에 가려지지 않는 자리까지 스크롤한다
+    #[test]
+    fn a_row_is_brought_out_from_under_the_stuck_folders() {
+        for pins in [0, 2] {
+            let (grid, rows) = tree(pins);
+            let mut scroll = 40.0 * ROW_H;
+            for vi in (0..45).rev() {
+                scroll = scroll_to_show(&grid, &rows, LIST, vi, scroll).max(0.0);
+                assert!(shown(&grid, &rows, vi, scroll) || grid.is_frozen(vi), "{pins} pinned: row {vi} is covered @{scroll}");
+            }
+            assert_eq!(scroll, 0.0);
+            // 이미 보이는 줄은 그대로
+            let scroll = 20.0 * ROW_H;
+            assert_eq!(scroll_to_show(&grid, &rows, LIST, 26, scroll), scroll);
+        }
+    }
+
+    /// Page Down으로 내려가는 동안 모든 줄이 한 번은 보인다: 붙은 폴더 줄이 가리는 만큼 덜 넘긴다
+    #[test]
+    fn paging_down_never_skips_a_row() {
+        for pins in [0, 2] {
+            let (grid, rows) = tree(pins);
+            let last = rows.len() - 1;
+            let (mut at, mut scroll) = (pins, 0.0);
+            let mut seen: Vec<bool> = (0..=last).map(|vi| grid.is_frozen(vi) || shown(&grid, &rows, vi, 0.0)).collect();
+            let layout = (LIST, Sectioned::with_pins(Grid::of(LIST, ViewMode::Tree), &[], pins, rows.len(), LIST));
+            for _ in 0..100 {
+                at = cursor_target(Some(&layout), &rows, at, last, VK_NEXT);
+                scroll = scroll_to_show(&grid, &rows, LIST, at, scroll);
+                (0..=last).filter(|&vi| shown(&grid, &rows, vi, scroll)).for_each(|vi| seen[vi] = true);
+            }
+            assert_eq!(at, last);
+            let missed: Vec<usize> = (0..=last).filter(|&vi| !seen[vi]).collect();
+            assert!(missed.is_empty(), "{pins} pinned: {missed:?}");
+        }
     }
 }

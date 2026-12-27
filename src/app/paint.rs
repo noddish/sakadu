@@ -227,7 +227,7 @@ impl App {
         let cols = self.dcols(p, raw);
         // 그리기와 같은 배치로 (분류 방법의 묶음 머리글만큼 밀린 자리)
         let (_, grid) = self.grid(p)?;
-        let nr = name_rect_in(grid.cell, tree_name_col(cols.name, tab, vi), grid.item(vi, tab.scroll))?;
+        let nr = name_rect_in(grid.cell, tree_name_col(cols.name, tab, vi), grid.place(&self.stuck(p), vi, tab.scroll))?;
         let (_, cut) = self.gfx.fit_name(e.name(), sakadu::ui::paint::name_room(&self.gfx, nr, tab.scope_tag(e)));
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
         let size_cell = if pane.view.has_columns() { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
@@ -331,7 +331,7 @@ impl App {
                 // 시작점은 스크롤 0 기준이다: 지금 화면으로 (따라오는 고정 묶음 아래로 가려진 자리는 묶음의 아래 끝에)
                 let (x0, y0) = match self.grid(p) {
                     Some((_, g)) if g.horiz => (x0 - scroll, y0),
-                    Some((_, g)) => (x0, g.scrolled_y(y0, scroll)),
+                    Some((list, g)) => (x0, g.marquee_y(&self.stuck(p), list, g.scrolled_y(y0, scroll))),
                     None => (x0, y0 - scroll),
                 };
                 Some(R::new(x0.min(x), y0.min(y), x0.max(x), y0.max(y)))

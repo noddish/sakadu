@@ -48,11 +48,17 @@ impl App {
         let pane = &self.panes[p];
         let tab = pane.tab();
         // 그리기와 같은 배치로: 분류 방법을 켰으면 묶음 머리글만큼 밀린 자리다.
-        // 따라오는 고정 묶음 아래에 가려진 줄은 보이지 않는 것으로 친다 (묶음의 줄은 늘 보인다)
+        // 따라오는 고정 묶음과 위에 붙은 폴더 줄(#225) 아래에 가려진 줄은 보이지 않는 것으로 친다 (묶음의 줄은 늘 보인다).
+        // 붙은 폴더 줄의 이름을 고치는 중이면 붙은 자리에 둔다
         let (_, grid) = self.grid(p)?;
         let dl = self.dlist(p, list);
-        let shown = if grid.is_frozen(tab.cursor) { dl } else { grid.below_band(dl) };
-        let r = name_edit_rect_in(shown, grid.cell, tree_name_col(self.dcols(p, list).name, tab, tab.cursor), grid.item(tab.cursor, tab.scroll))?;
+        let stuck = self.stuck(p);
+        let shown = match stuck.iter().find(|k| k.vi == tab.cursor) {
+            Some(k) => R::new(dl.l, k.seen.t, dl.r, k.seen.b),
+            None if grid.is_frozen(tab.cursor) => dl,
+            None => grid.uncovered(&stuck, dl),
+        };
+        let r = name_edit_rect_in(shown, grid.cell, tree_name_col(self.dcols(p, list).name, tab, tab.cursor), grid.place(&stuck, tab.cursor, tab.scroll))?;
         // 옆으로 넘겨 이름 자리가 목록 밖으로 나가면 보이는 만큼만 쓴다. 칸이 이름 열보다 좁아도 이름을 고칠 수 있게 한다.
         // 보이는 폭이 너무 좁으면(밀어서 거의 가려졌으면) 보이지 않는 것으로 친다 (세로로 가려진 줄과 같다)
         let r = R::new(r.l.max(list.l), r.t, r.r.min(list.r), r.b);

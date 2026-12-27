@@ -550,8 +550,8 @@ impl App {
         let tab = pane.tab();
         let sections = tab.shown_sections();
         let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
-        // 따라오는 고정 묶음(맨 위 고정) 위는 이 폴더의 자리다 (그 아래로 지나가는 구역 줄은 가려져 있다)
-        if y < grid.below_band(g.list).t {
+        // 따라오는 고정 묶음(맨 위 고정)과 붙은 폴더 줄(#225) 위는 이 폴더의 자리다 (그 아래로 지나가는 구역 줄은 가려져 있다)
+        if y < grid.uncovered(&grid.stuck(&tab.tree_rows, g.list, tab.scroll), g.list).t {
             return None;
         }
         let k = (0..sections.len()).rev().find(|&k| grid.header(k, tab.scroll).t <= y)?;

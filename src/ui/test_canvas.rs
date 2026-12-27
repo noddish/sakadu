@@ -11,6 +11,9 @@ pub(crate) struct Rec {
     pub text_rects: RefCell<Vec<R>>,
     /// 글자마다 받은 색 (texts와 같은 순서)
     pub text_colors: RefCell<Vec<Color>>,
+    /// 글자마다 그때 그릴 수 있던 자리 (texts와 같은 순서). 자르지 않았으면 None
+    pub text_clips: RefCell<Vec<Option<R>>>,
+    clips: RefCell<Vec<R>>,
     /// 아이콘 (번호, 자리, 색)
     pub glyphs: RefCell<Vec<(u16, R, Color)>>,
     /// 둥근 면 (자리, 색)
@@ -35,6 +38,7 @@ impl Canvas for Rec {
         self.texts.borrow_mut().push(s.to_string());
         self.text_rects.borrow_mut().push(r);
         self.text_colors.borrow_mut().push(c);
+        self.text_clips.borrow_mut().push(self.clips.borrow().last().copied());
     }
     fn measure(&self, s: &str, _: Font) -> f32 {
         s.chars().count() as f32 * 7.0
@@ -45,6 +49,10 @@ impl Canvas for Rec {
     fn glyph_font(&self, g: u16, r: R, _: Font, c: Color) {
         self.glyphs.borrow_mut().push((g, r, c));
     }
-    fn clip(&self, _: R) {}
-    fn unclip(&self) {}
+    fn clip(&self, r: R) {
+        self.clips.borrow_mut().push(r);
+    }
+    fn unclip(&self) {
+        self.clips.borrow_mut().pop();
+    }
 }

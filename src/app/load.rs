@@ -347,6 +347,10 @@ impl App {
             let t = self.panes[p].active;
             self.request_tree(p, t, false);
             self.sync_watches();
+            // 위에 붙은 폴더 줄(#225)에서 접었거나 폴더 줄이 위로 지나가 있으면, 접은 뒤 엉뚱한 곳이 보이지 않게 그 줄로 간다
+            if !open && let Some(vi) = self.panes[p].tab().row_of_path(&path) {
+                self.show_row_above(p, vi);
+            }
             self.clamp_scroll(p);
             self.layout_edits();
             self.invalidate();
