@@ -749,6 +749,7 @@ enum SelfTest {
             await iconPinChecks(w, check: check, wait: wait)
             await groupChecks(w, check: check, wait: wait)
             await listTreeChecks(w, check: check, wait: wait)
+            await folderBandChecks(w, check: check, wait: wait)
             await linkChecks(w, check: check, wait: wait)
             await archiveChecks(w, check: check, wait: wait)
             await searchChecks(w, check: check, wait: wait)
@@ -3279,6 +3280,8 @@ extension SelfTest {
         check("탭 끌기: 탭을 보낸 칸은 남은 탭을 보임", left.current == 1 && left.tab.path == first)
         check("탭 끌기: 놓은 뒤 두 줄 모두 제자리", w.panes.tabCard.isHidden && left.debugTabStrip.debugDragGoals == nil && right.debugTabStrip.debugDragGoals == nil)
         await wait(0.4)
+        // 느린 맥에서는 읽는 데 더 걸린다 (자동 빌드의 Rosetta에서 0.4초를 넘었다): 다 읽을 때까지 기다린다
+        for _ in 0..<50 where right.tab.loading { await wait(0.1) }
         check("탭 끌기: 옮긴 탭의 폴더를 받은 칸이 읽음", (right.tab.listing?.count ?? 0) > 0)
 
         w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: 0, onList: true)
@@ -3288,6 +3291,7 @@ extension SelfTest {
         check("탭 끌기: 하나뿐인 탭은 남고 받는 칸에 같은 폴더가 새 탭으로",
               lefts() == [first] && rights() == ["/System/Library", first, other, "/Library"] && right.current == 1 && left.tabs[0] !== right.tabs[1])
         await wait(0.4)
+        for _ in 0..<50 where right.tab.loading { await wait(0.1) }
         check("탭 끌기: 그 새 탭도 폴더를 읽음", (right.tab.listing?.count ?? 0) > 0 && (left.tab.listing?.count ?? 0) > 0)
         check("탭 끌기: 옮긴 화면이 저장할 화면에 그대로", w.panes.screen.panes.prefix(2).map { $0.tabs.count } == [1, 4])
         // 치운다
@@ -4882,6 +4886,154 @@ extension SelfTest {
         check("고정 줄: 다 풀면 띠가 없음", t.frozenRows == 0 && p.pinBand.isHidden && !names().isEmpty)
         p.go(NSHomeDirectory())
         _ = await settle()
+    }
+
+    /// 트리 보기에서 목록 위에 붙는 폴더 줄 (#225. Windows와 같다): 펼친 폴더 안을 스크롤하면 그 폴더 줄들이 위에 남고, 하위 항목이 끝나면 밀려난다.
+    /// 누르면 그 폴더의 제자리로, 두 번 누르면 그 폴더로, ▾는 접고 그 줄을 보인다. 고정한 줄이 있으면 그 아래에 붙는다
+    static func folderBandChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let fm = FileManager.default
+        let demo = makeDemoFolder("folderband")
+        defer {
+            try? fm.removeItem(atPath: demo)
+            try? fm.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent("sakadu-fake-trash-\(getpid())"))
+        }
+        // a › b › c › d(파일 40개), a/b에 파일 30개, 맨 위 단계에 파일 40개
+        let dir = demo + "/tree"
+        try? fm.createDirectory(atPath: dir + "/a/b/c/d", withIntermediateDirectories: true)
+        for i in 1...40 {
+            fm.createFile(atPath: dir + String(format: "/a/b/c/d/d%02d.txt", i), contents: Data("x".utf8))
+            fm.createFile(atPath: dir + String(format: "/z%02d.txt", i), contents: Data("x".utf8))
+            if i <= 30 { fm.createFile(atPath: dir + String(format: "/a/b/m%02d.txt", i), contents: Data("x".utf8)) }
+        }
+        let p = w.panes.active, t = p.table, band = p.folderBand
+        func settle(_ ok: () -> Bool = { true }) async -> Bool {
+            for _ in 0..<30 {
+                if FileDesk.shared.busy == 0 && !p.tab.loading && ok() { return true }
+                await wait(0.1)
+            }
+            return false
+        }
+        func at(_ key: String) -> Int { p.tab.listing?.index(of: key) ?? -1 }
+        func open(_ key: String) async {
+            p.select(rows: [at(key)])
+            _ = p.treeKey(right: true)
+            _ = await settle { p.tab.listing.map { l in let i = at(key); return i >= 0 && l[i].expanded } == true }
+        }
+        /// 그 줄의 위 끝이 목록 위 끝에서 y만큼 아래에 오게
+        func scroll(_ row: Int, y: CGFloat = 0) { t.scrollTop(to: t.rect(ofRow: row).minY - y) }
+        /// 띠의 i번째 줄 위를 누르는 이벤트 (창 좌표)
+        func mouse(_ i: Int, _ type: NSEvent.EventType, mods: NSEvent.ModifierFlags = [], clicks: Int = 1) -> NSEvent {
+            let at = band.convert(NSPoint(x: 160, y: band.shown(i).midY), to: nil)
+            return NSEvent.mouseEvent(with: type, location: at, modifierFlags: mods, timestamp: 0, windowNumber: w.window?.windowNumber ?? 0,
+                                      context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+        }
+        func click(_ i: Int, mods: NSEvent.ModifierFlags = []) {
+            band.mouseDown(with: mouse(i, .leftMouseDown, mods: mods))
+            band.mouseUp(with: mouse(i, .leftMouseUp, mods: mods))
+        }
+
+        p.newTab(path: dir)
+        defer { p.closeTab() }
+        _ = await settle { p.tab.listing?.count == 41 }
+        p.setStop(.list)
+        p.setGroup(.none)
+        if !p.tab.tree { p.toggleTree() }
+        _ = await settle()
+        for key in ["a", dir + "/a/b", dir + "/a/b/c", dir + "/a/b/c/d"] { await open(key) }
+        let deep = dir + "/a/b/c/d", file = at(deep + "/d20.txt")
+        guard at("a") == 0, at(deep) == 3, file > 3 else { check("붙은 폴더 줄: 시험용 트리", false); return }
+        t.scrollToTop()
+        await wait(0.1)
+        check("붙은 폴더 줄: 맨 위에서는 붙지 않음", band.isHidden && band.rows.isEmpty)
+
+        // 가까운 폴더부터 셋까지 (목록이 낮으면 덜)
+        let cap = p.debugStuck(row: file).cap
+        let want = Array(["a", "b", "c", "d"].suffix(cap))
+        scroll(file)
+        await wait(0.1)
+        check("붙은 폴더 줄: 폴더 안을 내리면 가까운 폴더 줄이 열 머리 바로 아래에 (\(cap)줄)",
+              cap >= 1 && cap <= 3 && !band.isHidden && band.debugNames == want && p.debugFolderBandGap.map { abs($0) < 0.5 } == true
+                  && band.shown(cap - 1).maxY == CGFloat(cap) * Tok.row)
+
+        // 키보드로 갈 때 붙은 줄에 가리지 않게
+        t.scrollRowToVisible(file)
+        check("붙은 폴더 줄: 가린 줄로 가면 붙은 줄 바로 아래로", abs(t.rect(ofRow: file).minY - t.visibleTop - CGFloat(cap) * Tok.row) < 0.5)
+        check("붙은 폴더 줄: Page Up·Down은 붙는 줄 높이만큼 더 남김", p.debugPageKeep.now == p.debugPageKeep.base + CGFloat(cap) * Tok.row)
+
+        // ⌘+누르기는 고르기만, 그냥 누르면 제자리로
+        p.select(rows: [file])
+        let low = t.visibleTop
+        click(cap - 1, mods: .command)
+        check("붙은 폴더 줄: ⌘+누르기는 고르기만 하고 스크롤은 그대로", t.selectedRowIndexes == [3, file] && t.visibleTop == low && band.rows.last?.isSelected == true)
+        click(cap - 1)
+        check("붙은 폴더 줄: 누르면 그 폴더를 고르고 제자리로",
+              t.selectedRowIndexes == [3] && abs(t.rect(ofRow: 3).minY - t.visibleTop - p.debugStuck(row: 3).room) < 0.5 && t.window?.firstResponder === t)
+
+        // 밀려나기: d의 마지막 파일이 붙은 줄 자리를 반쯤 지나면 마지막 줄이 그만큼 가려진다
+        let last = at(deep + "/d40.txt"), slot = CGFloat(cap - 1) * Tok.row
+        scroll(last, y: slot - Tok.row / 2)
+        await wait(0.1)
+        check("붙은 폴더 줄: 하위 항목이 끝나면 마지막 줄이 그만큼 밀려 가려지고 위 줄에 겹치지 않음",
+              (cap < 3 || band.rows.count == 3 && abs(band.shown(2).height - Tok.row / 2) < 0.5)
+                  && band.rows.indices.allSatisfy { $0 == 0 || band.shown($0).minY >= band.shown($0 - 1).maxY - 0.5 } && band.rows.allSatisfy { $0.superview?.clipsToBounds == true })
+        scroll(at("z20.txt"))
+        await wait(0.1)
+        check("붙은 폴더 줄: 맨 위 단계의 파일로 나오면 사라짐", band.isHidden && band.rows.isEmpty)
+
+        // 놓기: 그 폴더로 (강조)
+        scroll(file)
+        await wait(0.1)
+        let src = demo + "/문서/회의록.md".decomposedStringWithCanonicalMapping
+        let dropped = band.debugDrop([src], at: NSPoint(x: 160, y: band.shown(cap - 1).midY))
+        let moved = await settle { fm.fileExists(atPath: deep + "/" + "회의록.md".decomposedStringWithCanonicalMapping) }
+        check("붙은 폴더 줄: 놓으면 그 폴더로 (그 줄을 강조)", dropped.hot == 3 && dropped.done && moved)
+        // 놓은 뒤 폴더 감시가 한 번 더 읽게 한다 (조금 늦게 온다). 다시 읽으면 고른 줄로 스크롤이 움직이니, 0.5초 동안 새로 읽지 않을 때까지 기다린다
+        var gen = p.tab.gen, quiet = 0
+        for _ in 0..<50 where quiet < 5 {
+            await wait(0.1)
+            quiet = p.tab.gen == gen && !p.tab.loading ? quiet + 1 : 0
+            gen = p.tab.gen
+        }
+
+        // 고정한 줄이 있으면 그 아래에
+        p.select(rows: [at("z01.txt")])
+        w.toggleTop(nil)
+        _ = await settle { t.frozenRows == 1 }
+        scroll(at(deep + "/d20.txt"))
+        await wait(0.1)
+        check("붙은 폴더 줄: 맨 위에 고정한 줄 바로 아래에", !p.pinBand.isHidden && !band.isHidden && t.frozenRows == 1
+                  && p.debugFolderBandGap.map { abs($0 - Tok.row) < 0.5 } == true && band.debugNames.last == "d")
+        p.select(rows: [0])
+        w.toggleTop(nil)
+        _ = await settle { t.frozenRows == 0 }
+
+        // ▾: 접고 그 줄을 보인다. 이어진 두 번째 누름은 그 자리에 온 다른 줄을 열지 않는다
+        scroll(at(deep + "/d20.txt"))
+        await wait(0.1)
+        let arrow = band.rows.last?.subviews.compactMap { ($0 as? FileCell)?.disclosure }.first
+        arrow?.performClick(nil)
+        let folded = await settle { p.tab.listing.map { l in let i = at(deep); return i >= 0 && !l[i].expanded } == true }
+        let row = at(deep)
+        check("붙은 폴더 줄: ▾를 누르면 접고 그 줄이 보임", arrow != nil && folded && t.selectedRowIndexes == [row]
+                  && t.rect(ofRow: row).minY >= t.visibleTop + p.debugStuck(row: row).room - 0.5 && t.rect(ofRow: row).maxY <= t.visibleRect.maxY)
+        let here = p.tab.path
+        let inTable = t.convert(NSPoint(x: 160, y: t.rect(ofRow: at("a")).midY), to: nil)
+        func second() -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: inTable, modifierFlags: [], timestamp: 0, windowNumber: w.window?.windowNumber ?? 0,
+                               context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+        }
+        t.mouseDown(with: second())
+        check("붙은 폴더 줄: ▾를 두 번 눌러도 다른 폴더로 들어가지 않음", p.tab.path == here && t.selectedRowIndexes == [row])
+
+        // 두 번 누르기: 첫 누름에 목록이 움직여도 처음 누른 폴더로 들어간다
+        await open(deep)
+        scroll(at(deep + "/d20.txt"))
+        await wait(0.1)
+        click(cap - 1)
+        t.mouseDown(with: second())
+        let entered = await settle { p.tab.path == deep }
+        check("붙은 폴더 줄: 두 번 누르면 처음 누른 폴더로 들어감", entered)
+        check("붙은 폴더 줄: 다른 폴더로 가면 띠가 없음", band.isHidden && band.rows.isEmpty)
     }
 
     /// 아이콘 보기의 맨 위 고정 (Windows #122와 같다): 분류를 켜지 않았으면 고정한 아이콘이 제 줄을 쓰고 나머지는 새 줄에서.

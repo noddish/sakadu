@@ -9,7 +9,7 @@
 //! - 고정한 항목(분류를 켰으면 '고정됨' 머리글까지)은 스크롤해도 목록 위에 남고 다른 항목이 그 아래로 지나간다 (엑셀의 틀 고정).
 //!   그 묶음이 목록 높이의 FREEZE_MAX보다 크면 따라오지 않고 함께 스크롤한다. 스크롤하지 않았을 때의 자리는 따라오든 않든 같다
 
-use super::{Grid, scroll_metrics};
+use super::{CellKind, Grid, scroll_metrics};
 use crate::draw::R;
 use crate::group::Section;
 use crate::pane::{Tab, TreeRow};
@@ -63,11 +63,16 @@ impl std::ops::Deref for Sectioned {
 
 impl Sectioned {
     pub fn new(grid: Grid, sections: &[Section]) -> Sectioned {
+        Sectioned::with_heads(grid, sections, GROUP_HEAD_H)
+    }
+
+    /// 머리글 높이가 head_h인 배치
+    fn with_heads(grid: Grid, sections: &[Section], head_h: f32) -> Sectioned {
         let mut secs = Vec::new();
         if !grid.horiz {
             let mut top = 0.0;
             for s in sections {
-                let head = if s.head { GROUP_HEAD_H } else { 0.0 };
+                let head = if s.head { head_h } else { 0.0 };
                 secs.push(Sec { start: s.start, len: s.len, top, head });
                 top += head + s.len.div_ceil(grid.cols.max(1)) as f32 * grid.cell_h;
             }
@@ -86,7 +91,22 @@ impl Sectioned {
     /// 맨 위 고정까지 넣은 배치. pinned: 보이는 목록 맨 앞의 고정한 항목 수, n: 보이는 항목 수,
     /// list: 목록 자리 (고정 묶음이 따라오기에 너무 큰지 그 높이와 견준다)
     pub fn with_pins(grid: Grid, sections: &[Section], pinned: usize, n: usize, list: R) -> Sectioned {
-        let mut s = Sectioned::new(grid, sections);
+        Sectioned::new(grid, sections).pin(pinned, n, list)
+    }
+
+    /// 맥 앱의 목록 (한 줄에 하나): 맥이 줄을 그리므로 높이만 받는다. 돌려주는 자리는 목록 위 끝을 0으로 센 것이다.
+    /// 붙은 폴더 줄(stuck)을 Windows와 같은 규칙으로 정하는 데 쓴다 (#225)
+    pub fn of_rows(sections: &[Section], pinned: usize, n: usize, row_h: f32, head_h: f32, list_h: f32) -> (Sectioned, R) {
+        // 폭은 뜻이 없다: 가로 자리는 맥의 목록이 정한다
+        const W: f32 = 100.0;
+        let list = R::new(0.0, 0.0, W, list_h);
+        let grid = Grid { ox: 0.0, oy: 0.0, cols: 1, rows: 0, cell_w: W, cell_h: row_h, cell: CellKind::Row, horiz: false };
+        (Sectioned::with_heads(grid, sections, head_h).pin(pinned, n, list), list)
+    }
+
+    fn pin(self, pinned: usize, n: usize, list: R) -> Sectioned {
+        let grid = self.grid;
+        let mut s = self;
         let pinned = pinned.min(n);
         if grid.horiz || pinned == 0 {
             return s;
@@ -1035,6 +1055,25 @@ mod tests {
         assert_eq!(s.stuck_max(&tree(&[0; 9]), list()), 0.0);
         assert_eq!(s.stuck_max(&tree(&[0, 1, 1]), list()), H);
         assert_eq!(s.stuck_max(&[], list()), 0.0, "not a tree");
+    }
+
+    /// 맥 앱의 목록: 자리는 0부터 세고 머리글 높이만 다르다. 같은 높이를 주면 Windows의 목록과 똑같다
+    #[test]
+    fn a_plain_row_list_follows_the_same_rules() {
+        let rows = tree(&[&[0, 1][..], &[2; 20], &[0; 30]].concat());
+        let (s, l) = Sectioned::of_rows(&[], 0, rows.len(), H, 28.0, 400.0);
+        let win = tree_grid(&[], 0, &rows, list());
+        for scroll in [0.0, 1.0, 5.5 * H, 19.6 * H, 21.4 * H, 30.0 * H] {
+            assert_eq!(stuck_at(&s, &rows, l, scroll), stuck_at(&win, &rows, list(), scroll), "@{scroll}");
+        }
+        // 고정 묶음의 아래에. 분류를 켰으면 그 머리글(28)까지 센다
+        let rows = tree(&[&[0, 0][..], &[1; 40]].concat());
+        let (s, l) = Sectioned::of_rows(&[], 1, rows.len(), H, 28.0, 400.0);
+        assert_eq!(stuck_at(&s, &rows, l, 5.0 * H), [(1, H)]);
+        let (s, l) = Sectioned::of_rows(&secs(&[1, 41]), 1, rows.len(), H, 28.0, 400.0);
+        assert_eq!(s.band_h(l), 28.0 + H);
+        assert_eq!(stuck_at(&s, &rows, l, 28.0), [], "the folder is in its own place below its header");
+        assert_eq!(stuck_at(&s, &rows, l, 29.0), [(1, 28.0 + H)]);
     }
 
     /// 네모로 고르며 붙은 줄 위로 가면 그 아래에 보이는 줄까지만 골라진다

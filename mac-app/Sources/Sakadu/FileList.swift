@@ -111,13 +111,19 @@ final class FileTableView: NSTableView, FileItemView {
     var frozenRows = 0
     var frozenHeight: CGFloat = 0
 
-    /// 따라오는 고정한 줄은 늘 보여서 스크롤하지 않는다. 다른 줄은 그 띠에 가려지지 않는 자리로 (Windows와 같다)
+    /// 트리 보기에서 그 줄 위에 비워 둘 높이: 그 줄이 든 폴더 줄들이 거기에 붙는다 (#225)
+    var stuckRoom: ((Int) -> CGFloat)?
+    /// 누름을 먼저 받아 본다: true면 여기서 끝낸다 (붙은 폴더 줄을 두 번 누를 때의 두 번째 누름)
+    var onPress: ((NSEvent) -> Bool)?
+
+    /// 따라오는 고정한 줄은 늘 보여서 스크롤하지 않는다. 다른 줄은 그 띠와 붙은 폴더 줄에 가려지지 않는 자리로 (Windows와 같다)
     override func scrollRowToVisible(_ row: Int) {
-        guard frozenHeight > 0, row >= 0, row < numberOfRows else { return super.scrollRowToVisible(row) }
-        if row < frozenRows { return }
+        guard row >= 0, row < numberOfRows else { return super.scrollRowToVisible(row) }
+        if frozenHeight > 0, row < frozenRows { return }
+        let room = frozenHeight + (stuckRoom?(row) ?? 0)
         let r = rect(ofRow: row)
-        if r.minY < visibleTop + frozenHeight {
-            scrollTop(to: r.minY - frozenHeight)
+        if room > 0, r.minY < visibleTop + room {
+            scrollTop(to: r.minY - room)
         } else {
             super.scrollRowToVisible(row)
         }
@@ -154,6 +160,7 @@ final class FileTableView: NSTableView, FileItemView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if onPress?(event) == true { return }
         let point = convert(event.locationInWindow, from: nil)
         // 머리글 띠를 누르면 빈 곳을 누른 것처럼 선택을 푼다 (그 아래 줄을 고르지 않는다)
         if row(at: point) >= 0, itemRow(at: point) == nil {
@@ -417,12 +424,29 @@ final class FileCell: NSTableCellView {
 /// 맥 목록은 줄을 제자리에만 두어서, 고정한 줄을 같은 모양(FileRowView·FileCell)으로 이 띠에 다시 그린다.
 /// 목록을 내렸을 때만 보인다 (맨 위에서는 목록의 그 줄들이 바로 그 자리에 있다. 고정한 줄의 이름을 고치는 동안은 늘 보인다).
 /// 누르기·끌기·놓기·우클릭은 목록의 그 줄에 한 것과 같다: 고르기는 목록에, 열기·메뉴·놓기는 칸에 맡긴다.
-/// 화면 읽기는 이 띠의 줄을 읽지 않는다 (같은 줄을 목록에서 읽는다)
+/// 화면 읽기는 이 띠의 줄을 읽지 않는다 (같은 줄을 목록에서 읽는다).
+/// 트리 보기에서 목록 위에 붙는 폴더 줄(#225)도 이 띠 하나를 따로 쓴다: 붙는 줄이 스크롤에 따라 바뀌고, 밀려나는 줄은 보이는 만큼만 그린다 (place)
 final class PinBandView: NSView, NSDraggingSource {
+    /// 띠에 놓을 줄 하나: 목록의 몇 번째 줄인지, 같은 모양의 줄, 그 칸들
+    struct Line {
+        let index: Int
+        let row: FileRowView
+        let cells: [FileCell]
+    }
+
+    /// 줄 하나를 보이는 만큼만 그리는 틀 (밀려나는 줄이 위의 줄이나 고정한 줄에 겹쳐 그려지지 않게)
+    private final class Clip: NSView {
+        override var isFlipped: Bool { true }
+    }
+
     override var isFlipped: Bool { true }
     weak var table: FileTableView?
-    /// 띠의 줄 (목록의 0번 줄부터 차례로). 띠의 위 끝이 목록의 0번 줄 위 끝이다
+    /// 띠의 줄. 고정한 줄의 띠는 목록의 0번 줄부터 차례로고, 띠의 위 끝이 목록의 0번 줄 위 끝이다
     private(set) var rows: [FileRowView] = []
+    /// 그 줄이 목록의 몇 번째 줄인지 (rows와 같은 차례)
+    private(set) var tableRows: [Int] = []
+    /// 줄마다의 틀 (rows와 같은 차례). 붙은 폴더 줄의 띠에만 있다
+    private var clips: [Clip] = []
     /// 그 줄에 붙은 칸들 (rows와 같은 차례)
     private var cells: [[FileCell]] = []
     /// 목록이 가로로 밀린 만큼 (띠는 그만큼 왼쪽으로 그린다)
@@ -430,6 +454,10 @@ final class PinBandView: NSView, NSDraggingSource {
     var onOpen: (() -> Void)?
     var onMenu: ((Int?) -> NSMenu?)?
     var onMiddle: ((Int) -> Void)?
+    /// 누름을 먼저 받아 본다: true면 여기서 끝낸다 (붙은 폴더 줄을 두 번 누를 때의 두 번째 누름)
+    var onPress: ((NSEvent) -> Bool)?
+    /// 그냥 눌렀다 떼면 (끌지 않고, ⌘·⇧ 없이) 그 줄의 제자리로 간다. 붙은 폴더 줄의 띠에만 있다
+    var onJump: ((Int) -> Void)?
     /// 끌기 시작할 때 실을 것과 따라다니는 조각 (줄 번호)
     var dragItem: ((Int) -> NSPasteboardWriting?)?
     var dragChip: ((Int) -> NSImage?)?
@@ -446,15 +474,46 @@ final class PinBandView: NSView, NSDraggingSource {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// 줄들을 바꿔 단다. 이름 고치기 칸처럼 줄이 아닌 것은 그대로 위에 남는다
-    func setRows(_ new: [(row: FileRowView, cells: [FileCell])], shiftX: CGFloat) {
+    /// 줄들을 바꿔 단다. 이름 고치기 칸처럼 줄이 아닌 것은 그대로 위에 남는다.
+    /// clipped면 줄마다 틀에 넣는다: 자리는 place가 정한다
+    func setRows(_ new: [Line], shiftX: CGFloat, clipped: Bool = false) {
         rows.forEach { $0.removeFromSuperview() }
+        clips.forEach { $0.removeFromSuperview() }
         rows = new.map(\.row)
         cells = new.map(\.cells)
+        tableRows = new.map(\.index)
+        clips = clipped ? new.map { _ in Clip() } : []
         self.shiftX = shiftX
-        for r in rows { addSubview(r, positioned: .below, relativeTo: nil) }
+        for (i, r) in rows.enumerated() {
+            if clipped {
+                clips[i].clipsToBounds = true
+                clips[i].addSubview(r)
+                addSubview(clips[i], positioned: .below, relativeTo: nil)
+            } else {
+                addSubview(r, positioned: .below, relativeTo: nil)
+            }
+        }
         refreshSelection()
         needsDisplay = true
+    }
+
+    /// 틀에 넣은 줄들의 자리 (rows와 같은 차례). base: 띠의 위 끝이 목록이 보이는 위 끝에서 얼마나 아래인지
+    func place(_ at: [Listing.StuckRow], base: CGFloat) {
+        for (i, s) in at.enumerated() where i < clips.count {
+            let f = NSRect(x: 0, y: s.seenTop - base, width: bounds.width, height: max(0, s.seenBottom - s.seenTop))
+            if clips[i].frame != f { clips[i].frame = f }
+            let origin = NSPoint(x: rows[i].frame.minX, y: s.top - s.seenTop)
+            if rows[i].frame.origin != origin { rows[i].setFrameOrigin(origin) }
+        }
+    }
+
+    /// 띠의 i번째 줄이 보이는 자리 (띠 좌표)
+    func shown(_ i: Int) -> NSRect { clips.isEmpty ? rows[i].frame : clips[i].frame }
+
+    /// 목록의 그 줄이 띠에 보이는 자리 (띠 좌표). 띠에 없으면 nil
+    func shown(tableRow: Int) -> NSRect? {
+        guard !isHidden, let i = tableRows.firstIndex(of: tableRow) else { return nil }
+        return shown(i)
     }
 
     /// 목록의 고른 줄과 같은 모양으로 (키보드가 목록에 있으면 강조 색, 아니면 회색). 끌어 온 것을 놓을 폴더 줄도 고른 색으로
@@ -464,10 +523,12 @@ final class PinBandView: NSView, NSDraggingSource {
         let hot = drops.hot
         func on(_ i: Int) -> Bool { table.isRowSelected(i) || hot == i }
         for (i, r) in rows.enumerated() {
-            r.isSelected = on(i)
-            r.isEmphasized = emphasized || hot == i
-            r.isPreviousRowSelected = i > 0 && on(i - 1)
-            r.isNextRowSelected = on(i + 1)
+            let at = tableRows[i]
+            r.isSelected = on(at)
+            r.isEmphasized = emphasized || hot == at
+            r.isPreviousRowSelected = i > 0 && on(tableRows[i - 1])
+            // 고정한 줄의 띠 바로 아래는 다음 줄이다. 붙은 폴더 줄 아래로는 아무 줄이나 지나간다
+            r.isNextRowSelected = i + 1 < rows.count ? on(tableRows[i + 1]) : clips.isEmpty && on(at + 1)
             for c in cells[i] { c.backgroundStyle = r.interiorBackgroundStyle }
             r.needsDisplay = true
         }
@@ -495,8 +556,8 @@ final class PinBandView: NSView, NSDraggingSource {
 
     /// 띠의 그 자리에 놓인 목록의 줄. 머리글 띠 위나 줄이 없는 곳이면 nil (목록과 같다: 빈 곳처럼 다룬다)
     func row(at point: NSPoint) -> Int? {
-        guard let i = rows.firstIndex(where: { $0.frame.minY <= point.y && point.y < $0.frame.maxY }) else { return nil }
-        return point.y - rows[i].frame.minY < rows[i].band ? nil : i
+        guard let i = rows.indices.first(where: { shown($0).minY <= point.y && point.y < shown($0).maxY }) else { return nil }
+        return point.y - shown(i).minY < rows[i].band ? nil : tableRows[i]
     }
 
     /// 목록 좌표의 자리를 띠 좌표로 (띠의 위 끝이 목록의 0번 줄 위 끝)
@@ -511,6 +572,7 @@ final class PinBandView: NSView, NSDraggingSource {
     private var pressAt: NSPoint = .zero
     /// 고른 것 가운데 하나를 그냥 눌렀다: 끌지 않고 떼면 그것만 고른다 (그 사이에 고른 것 모두를 끌 수 있게. 목록과 같다)
     private var narrowOnUp = false
+    private var jumpOnUp = false
     private var dragged = false
 
     override func mouseDown(with event: NSEvent) {
@@ -520,6 +582,11 @@ final class PinBandView: NSView, NSDraggingSource {
         pressAt = p
         dragged = false
         narrowOnUp = false
+        jumpOnUp = false
+        if onPress?(event) == true {
+            pressRow = nil
+            return
+        }
         guard let r = row(at: p) else {
             pressRow = nil
             table.deselectAll(nil)
@@ -537,6 +604,7 @@ final class PinBandView: NSView, NSDraggingSource {
         } else {
             narrowOnUp = table.numberOfSelectedRows > 1
         }
+        jumpOnUp = onJump != nil && event.clickCount == 1 && mods.isDisjoint(with: [.command, .shift])
         if event.clickCount == 2, !mods.contains(.command), !mods.contains(.shift) { onOpen?() }
     }
 
@@ -557,9 +625,12 @@ final class PinBandView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if narrowOnUp, !dragged, let r = pressRow { table?.selectRowIndexes([r], byExtendingSelection: false) }
+        let r = dragged ? nil : pressRow, jump = jumpOnUp
+        if narrowOnUp, let r { table?.selectRowIndexes([r], byExtendingSelection: false) }
         narrowOnUp = false
+        jumpOnUp = false
         pressRow = nil
+        if jump, let r { onJump?(r) }
     }
 
     override func otherMouseDown(with event: NSEvent) {
@@ -601,7 +672,7 @@ final class PinBandView: NSView, NSDraggingSource {
 
     // 화면 읽기: 띠의 줄은 목록에서 읽는다. 이름 고치기 칸처럼 줄이 아닌 것만 알린다
     override func accessibilityChildren() -> [Any]? {
-        subviews.filter { v in !rows.contains { $0 === v } }
+        subviews.filter { v in !rows.contains { $0 === v } && !clips.contains { $0 === v } }
     }
 }
 

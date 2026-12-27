@@ -239,6 +239,8 @@ final class PaneViewController: NSViewController {
     private let tableScroll = NSScrollView()
     /// 스크롤해도 목록 위에 남는 고정한 줄 (목록 보기. 목록을 내렸을 때만 보인다)
     let pinBand = PinBandView()
+    /// 트리 보기에서 목록 위(고정한 줄의 띠 아래)에 붙은 폴더 줄의 띠 (#225)
+    let folderBand = PinBandView()
     /// 맥이 정한 Page Up·Down의 남겨 두는 높이 (고정한 줄이 따라오면 그 높이만큼 더 남긴다)
     private var basePageScroll: CGFloat = 0
     let grid = IconGrid()
@@ -477,26 +479,40 @@ final class PaneViewController: NSViewController {
 
     /// 고정한 줄의 따라오는 띠: 목록 위(열 머리 아래)에 겹쳐 두고, 누르기·끌기·놓기·우클릭은 목록의 그 줄과 같은 길로 보낸다
     private func setUpPinBand() {
-        pinBand.table = table
-        pinBand.isHidden = true
-        pinBand.onOpen = { [weak self] in self?.openSelection() }
-        pinBand.onMenu = { [weak self] in self?.contextMenu(row: $0) }
-        pinBand.onMiddle = { [weak self] in self?.openInTab(row: $0) }
-        pinBand.dragItem = { [weak self] in self?.dragItem(row: $0) }
-        pinBand.dragChip = { [weak self] row in
-            guard let self, let l = self.tab.listing, row < l.count else { return nil }
-            return DragChip.image(l[row], appearance: self.table.effectiveAppearance)
+        for band in [pinBand, folderBand] {
+            band.table = table
+            band.isHidden = true
+            band.onOpen = { [weak self] in self?.openSelection() }
+            band.onMenu = { [weak self] in self?.contextMenu(row: $0) }
+            band.onMiddle = { [weak self] in self?.openInTab(row: $0) }
+            band.onPress = { [weak self] in self?.secondPress($0) ?? false }
+            band.dragItem = { [weak self] in self?.dragItem(row: $0) }
+            band.dragChip = { [weak self] row in
+                guard let self, let l = self.tab.listing, row < l.count else { return nil }
+                return DragChip.image(l[row], appearance: self.table.effectiveAppearance)
+            }
+            // 폴더 줄 위면 그 폴더(강조한다), 아니면 지금 폴더 (목록과 같다)
+            band.dropAt = { [weak self] row in
+                guard let self, let l = self.tab.listing else { return (nil, nil) }
+                let folder = row.map { $0 < l.count && l[$0].isFolder } ?? false
+                return (folder ? row : nil, self.dropFolder(onRow: folder ? row : nil))
+            }
+            wireDrops(band.drops)
         }
-        // 폴더 줄 위면 그 폴더(강조한다), 아니면 지금 폴더 (목록과 같다)
-        pinBand.dropAt = { [weak self] row in
-            guard let self, let l = self.tab.listing else { return (nil, nil) }
-            let folder = row.map { $0 < l.count && l[$0].isFolder } ?? false
-            return (folder ? row : nil, self.dropFolder(onRow: folder ? row : nil))
+        folderBand.clipsToBounds = true
+        folderBand.onJump = { [weak self] in self?.jumpToFolder(row: $0) }
+        table.onPress = { [weak self] in self?.secondPress($0) ?? false }
+        table.stuckRoom = { [weak self] row in
+            guard let self, let s = self.stuckList else { return 0 }
+            return s.list.stuckRoom(s.heights, row: row)
         }
-        wireDrops(pinBand.drops)
-        table.onFocusChange = { [weak self] in self?.pinBand.refreshSelection() }
+        table.onFocusChange = { [weak self] in
+            self?.pinBand.refreshSelection()
+            self?.folderBand.refreshSelection()
+        }
         // 맥이 그리는 스크롤 막대보다는 아래, 목록보다는 위
-        tableScroll.addSubview(pinBand, positioned: .above, relativeTo: tableScroll.contentView)
+        tableScroll.addSubview(folderBand, positioned: .above, relativeTo: tableScroll.contentView)
+        tableScroll.addSubview(pinBand, positioned: .above, relativeTo: folderBand)
         tableScroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(listScrolled), name: NSView.boundsDidChangeNotification, object: tableScroll.contentView)
         basePageScroll = tableScroll.verticalPageScroll
@@ -505,6 +521,72 @@ final class PaneViewController: NSViewController {
     @objc private func listScrolled() {
         // 가로로 밀렸으면 띠의 줄도 다시 놓는다
         if table.frozenRows > 0, abs(table.visibleRect.minX - pinBand.shiftX) > 0.5 { refreshPinBand() } else { placePinBand() }
+        refreshFolderBand(rebuild: false)
+    }
+
+    // ── 트리 보기에서 목록 위에 붙은 폴더 줄 (#225) ──
+
+    /// 붙은 폴더 줄을 셈할 목록과 높이들. 목록 보기의 트리에서만 (고정한 줄처럼 간단히 보기에는 붙지 않는다)
+    private var stuckList: (list: Listing, heights: Listing.RowHeights)? {
+        guard tab.stop == .list, tab.treeActive, tab.error == nil, let l = tab.listing, l.count > 0, table.numberOfRows == l.count else { return nil }
+        let clip = tableScroll.contentView
+        return (l, .init(row: Tok.row, head: FileRowView.bandHeight, list: clip.bounds.height - clip.contentInsets.top - clip.contentInsets.bottom))
+    }
+
+    /// 지금 스크롤에 맞는 폴더 줄들을 띠에 놓는다. 붙는 줄이 그대로면 자리만 옮기고, 목록을 다시 채웠으면(rebuild) 줄도 새로 만든다
+    private func refreshFolderBand(rebuild: Bool) {
+        var found: [Listing.StuckRow] = []
+        if !tableScroll.isHidden, let s = stuckList {
+            found = s.list.stuckRows(s.heights, scroll: max(0, table.visibleTop - table.rect(ofRow: 0).minY))
+        }
+        guard let first = found.first, let last = found.last else {
+            if !folderBand.isHidden { folderBand.isHidden = true }
+            // 감춘 동안 목록이 바뀔 수 있다: 지난 줄을 남겨 두지 않는다
+            if !folderBand.rows.isEmpty { folderBand.setRows([], shiftX: 0) }
+            return
+        }
+        let shift = table.visibleRect.minX
+        if rebuild || folderBand.tableRows != found.map(\.row) || abs(shift - folderBand.shiftX) > 0.5 {
+            folderBand.setRows(found.map { bandLine($0.row, shift: shift, y: 0, heads: false) }, shiftX: shift, clipped: true)
+        }
+        let clip = tableScroll.contentView, base = first.seenTop
+        var f = clip.frame
+        f.size.height = last.seenBottom - base + 1
+        f.origin.y = tableScroll.isFlipped ? clip.frame.minY + clip.contentInsets.top + base : clip.frame.maxY - clip.contentInsets.top - base - f.height
+        if folderBand.frame != f {
+            folderBand.frame = f
+            folderBand.needsDisplay = true
+        }
+        folderBand.place(found, base: base)
+        if folderBand.isHidden { folderBand.isHidden = false }
+    }
+
+    /// 붙은 폴더 줄을 한 번 누른 뒤에 할 일을 기억한다: 목록이 움직여 두 번째 누름은 다른 줄 위일 수 있다
+    private enum FolderPress {
+        /// 그 폴더(항목 열쇠)의 제자리로 갔다: 한 번 더 누르면 그 폴더로 들어간다
+        case jumped(String)
+        /// ▾로 접었다: 한 번 더 눌러도 아무것도 하지 않는다
+        case folded
+    }
+    private var folderPress: FolderPress?
+
+    /// 붙은 폴더 줄을 눌렀다 뗐다: 그 폴더의 제자리로
+    private func jumpToFolder(row: Int) {
+        guard let l = tab.listing, row < l.count else { return }
+        folderPress = .jumped(l.key(at: row))
+        table.scrollRowToVisible(row)
+    }
+
+    /// 붙은 폴더 줄을 누른 데 이어진 두 번째 누름이면 처음 누른 폴더에 하고 true. 그 밖의 누름은 목록·띠가 받는다
+    private func secondPress(_ event: NSEvent) -> Bool {
+        let pressed = folderPress
+        folderPress = nil
+        guard event.clickCount > 1, let pressed else { return false }
+        if case .jumped(let key) = pressed, event.clickCount == 2, let row = tab.listing?.index(of: key) {
+            select(rows: [row])
+            openSelection()
+        }
+        return true
     }
 
     /// 맨 앞에 모인 고정한 항목들이 스크롤해도 목록 위에 남을지: 몇 줄인지와 그 높이 (분류를 켰으면 '고정됨' 머리글까지).
@@ -547,33 +629,47 @@ final class PaneViewController: NSViewController {
         let (n, h) = frozenPins()
         table.frozenRows = n
         table.frozenHeight = h
-        // Page Up·Down은 띠에 가린 만큼 덜 넘긴다
-        tableScroll.verticalPageScroll = basePageScroll + h
-        var built: [(row: FileRowView, cells: [FileCell])] = []
+        // Page Up·Down은 띠와 붙은 폴더 줄에 가린 만큼 덜 넘긴다
+        tableScroll.verticalPageScroll = basePageScroll + h + (stuckList.map { $0.list.stuckMax($0.heights) } ?? 0)
         let shift = table.visibleRect.minX
         let top = n > 0 ? table.rect(ofRow: 0).minY : 0
-        for r in 0..<n {
-            let rr = table.rect(ofRow: r)
-            let rv = FileRowView(frame: NSRect(x: rr.minX - shift, y: rr.minY - top, width: rr.width, height: rr.height))
-            rv.setBand(bands[r], nextHasBand: bands[r + 1] != nil)
-            var cells: [FileCell] = []
-            for (c, col) in table.tableColumns.enumerated() where !col.isHidden {
-                guard let cell = makeCell(col.identifier, row: r) else { continue }
-                let f = table.frameOfCell(atColumn: c, row: r)
-                cell.frame = NSRect(x: f.minX - rr.minX, y: rv.isFlipped ? f.minY - rr.minY : rr.maxY - f.maxY, width: f.width, height: f.height)
-                rv.addSubview(cell)
-                cells.append(cell)
-            }
-            built.append((rv, cells))
-        }
-        pinBand.setRows(built, shiftX: shift)
+        pinBand.setRows((0..<n).map { bandLine($0, shift: shift, y: table.rect(ofRow: $0).minY - top, heads: true) }, shiftX: shift)
         placePinBand()
+        refreshFolderBand(rebuild: true)
+    }
+
+    /// 목록의 그 줄을 띠에 놓을 같은 모양으로 만든다. y: 띠에서의 위 끝, heads: 분류 머리글 띠까지 (붙은 폴더 줄은 머리글을 빼고 줄만)
+    private func bandLine(_ r: Int, shift: CGFloat, y: CGFloat, heads: Bool) -> PinBandView.Line {
+        var rr = table.rect(ofRow: r)
+        if !heads, bands[r] != nil {
+            rr.origin.y += FileRowView.bandHeight
+            rr.size.height -= FileRowView.bandHeight
+        }
+        let rv = FileRowView(frame: NSRect(x: rr.minX - shift, y: y, width: rr.width, height: rr.height))
+        rv.setBand(heads ? bands[r] : nil, nextHasBand: heads && bands[r + 1] != nil)
+        var cells: [FileCell] = []
+        for (c, col) in table.tableColumns.enumerated() where !col.isHidden {
+            guard let cell = makeCell(col.identifier, row: r) else { continue }
+            let f = table.frameOfCell(atColumn: c, row: r)
+            cell.frame = NSRect(x: f.minX - rr.minX, y: rv.isFlipped ? f.minY - rr.minY : rr.maxY - f.maxY, width: f.width, height: f.height)
+            rv.addSubview(cell)
+            cells.append(cell)
+        }
+        return .init(index: r, row: rv, cells: cells)
     }
 
     /// 확인용: 띠의 위 끝과 열 머리의 아래 끝 사이 (창 좌표. 붙어 있으면 0)
-    var debugPinBandGap: CGFloat? {
+    var debugPinBandGap: CGFloat? { debugGap(pinBand) }
+    /// 확인용: 붙은 폴더 줄의 띠의 위 끝과 열 머리의 아래 끝 사이 (고정한 줄의 띠가 없으면 0, 있으면 그 높이)
+    var debugFolderBandGap: CGFloat? { debugGap(folderBand) }
+    private func debugGap(_ band: NSView) -> CGFloat? {
         guard let header = table.headerView else { return nil }
-        return header.convert(header.bounds, to: nil).minY - pinBand.convert(pinBand.bounds, to: nil).maxY
+        return header.convert(header.bounds, to: nil).minY - band.convert(band.bounds, to: nil).maxY
+    }
+    /// 확인용: 붙은 폴더 줄이 차지할 수 있는 줄 수와 그 줄 위에 비워 두는 높이
+    func debugStuck(row: Int) -> (cap: Int, room: CGFloat) {
+        guard let s = stuckList else { return (0, 0) }
+        return (Int((s.list.stuckMax(s.heights) / Tok.row).rounded()), s.list.stuckRoom(s.heights, row: row))
     }
     /// 확인용: Page Up·Down이 남겨 두는 높이 (맥이 정한 것, 지금 것)
     var debugPageKeep: (base: CGFloat, now: CGFloat) { (basePageScroll, tableScroll.verticalPageScroll) }
@@ -660,8 +756,8 @@ final class PaneViewController: NSViewController {
 
     /// 열 머리의 경계를 끌어 너비를 바꿨다: 기억하고 저장하게 알린다 (이름 열은 남는 자리를 쓰니 적지 않는다)
     func tableViewColumnDidResize(_ notification: Notification) {
-        // 따라오는 고정한 줄의 칸도 새 너비로
-        if table.frozenRows > 0 { refreshPinBand() }
+        // 따라오는 고정한 줄과 붙은 폴더 줄의 칸도 새 너비로
+        if table.frozenRows > 0 || !folderBand.rows.isEmpty { refreshPinBand() }
         guard let c = notification.userInfo?["NSTableColumn"] as? NSTableColumn, !c.isHidden else { return }
         var w = colWidths ?? ColWidths()
         switch c.identifier.rawValue {
@@ -1288,6 +1384,7 @@ final class PaneViewController: NSViewController {
             tableScroll.isHidden = true
             gridScroll.isHidden = true
             pinBand.isHidden = true
+            folderBand.isHidden = true
             message.isHidden = true
             startView.filter = t.filter
             startView.data = startData()
@@ -1828,6 +1925,8 @@ final class PaneViewController: NSViewController {
         guard item.depth < 32 else { toast.show("이 폴더는 열어서 확인해 주세요"); return }
         becameActive()
         focus()
+        // 붙은 폴더 줄의 ▾를 두 번 누르면 접은 뒤에 그 자리에 온 다른 줄을 열지 않는다. 접은 줄은 다시 읽은 뒤에 보이게 된다 (restoreSelection)
+        if folderBand.shown(tableRow: i) != nil { folderPress = .folded }
         if tab.expanded.contains(item.path) {
             tab.expanded = tab.expanded.filter { $0 != item.path && !$0.hasPrefix(item.path + "/") }
         } else {
@@ -2203,6 +2302,7 @@ extension PaneViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         pinBand.refreshSelection()
+        folderBand.refreshSelection()
         selectionChanged()
     }
 
@@ -2251,6 +2351,11 @@ extension PaneViewController: @preconcurrency QLPreviewPanelDataSource, @preconc
         let icon = NSRect(x: r.minX + Tok.spL, y: r.midY - Tok.icon / 2, width: Tok.icon, height: Tok.icon)
         // 따라오는 고정한 줄이면 띠에 보이는 자리에서
         if row < table.frozenRows, !pinBand.isHidden { return win.convertToScreen(pinBand.convert(pinBand.fromTable(icon), to: nil)) }
+        // 위에 붙은 폴더 줄이면 붙은 자리에서
+        if let at = folderBand.shown(tableRow: row) {
+            let stuck = NSRect(x: icon.minX - folderBand.shiftX, y: at.midY - Tok.icon / 2, width: Tok.icon, height: Tok.icon)
+            return win.convertToScreen(folderBand.convert(stuck, to: nil))
+        }
         return win.convertToScreen(table.convert(icon, to: nil))
     }
 
