@@ -3280,6 +3280,8 @@ extension SelfTest {
         check("탭 끌기: 탭을 보낸 칸은 남은 탭을 보임", left.current == 1 && left.tab.path == first)
         check("탭 끌기: 놓은 뒤 두 줄 모두 제자리", w.panes.tabCard.isHidden && left.debugTabStrip.debugDragGoals == nil && right.debugTabStrip.debugDragGoals == nil)
         await wait(0.4)
+        // 느린 맥에서는 읽는 데 더 걸린다 (자동 빌드의 Rosetta에서 0.4초를 넘었다): 다 읽을 때까지 기다린다
+        for _ in 0..<50 where right.tab.loading { await wait(0.1) }
         check("탭 끌기: 옮긴 탭의 폴더를 받은 칸이 읽음", (right.tab.listing?.count ?? 0) > 0)
 
         w.panes.debugDragTab(pane: 0, tab: 0, to: 1, x: 0, onList: true)
@@ -3289,6 +3291,7 @@ extension SelfTest {
         check("탭 끌기: 하나뿐인 탭은 남고 받는 칸에 같은 폴더가 새 탭으로",
               lefts() == [first] && rights() == ["/System/Library", first, other, "/Library"] && right.current == 1 && left.tabs[0] !== right.tabs[1])
         await wait(0.4)
+        for _ in 0..<50 where right.tab.loading { await wait(0.1) }
         check("탭 끌기: 그 새 탭도 폴더를 읽음", (right.tab.listing?.count ?? 0) > 0 && (left.tab.listing?.count ?? 0) > 0)
         check("탭 끌기: 옮긴 화면이 저장할 화면에 그대로", w.panes.screen.panes.prefix(2).map { $0.tabs.count } == [1, 4])
         // 치운다
