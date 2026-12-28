@@ -265,6 +265,28 @@ impl Stage {
     }
 }
 
+/// 설정의 '지금 확인'을 누른 뒤에 보이는 것 (알리기를 꺼 두었어도 누를 수 있다).
+/// 새 버전을 찾은 것은 여기 없다: 그때는 그 버전의 '업데이트' 단추가 대신 보인다
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ByHand {
+    /// 묻는 중
+    Asking,
+    /// 지금 쓰는 것이 최신이다
+    Latest,
+    /// 묻지 못했다 (인터넷, 막힌 네트워크, 뜻밖의 답)
+    Unknown,
+}
+
+/// 설정의 새 버전 줄에 보일 말 (None은 아직 누르지 않은 것)
+pub fn by_hand_text(state: Option<ByHand>) -> String {
+    match state {
+        None => "새 버전이 나왔는지 바로 확인해요".to_string(),
+        Some(ByHand::Asking) => "새 버전이 있는지 확인하는 중".to_string(),
+        Some(ByHand::Latest) => format!("최신 버전이에요 ({})", Version::current()),
+        Some(ByHand::Unknown) => "확인하지 못했어요 · 인터넷 연결을 확인하고 다시 눌러 주세요".to_string(),
+    }
+}
+
 /// 알림의 닫기(×) 말풍선
 pub const LATER_TIP: &str = "내일 다시 알리기";
 
@@ -312,6 +334,15 @@ mod tests {
 
     fn v(t: &str) -> Version {
         Version::parse(t).unwrap()
+    }
+
+    #[test]
+    fn asking_by_hand_always_shows_what_happened() {
+        let all = [None, Some(ByHand::Asking), Some(ByHand::Latest), Some(ByHand::Unknown)].map(by_hand_text);
+        for (i, t) in all.iter().enumerate() {
+            assert!(!t.is_empty() && !all[..i].contains(t), "{t}");
+        }
+        assert!(all[2].contains(&Version::current().to_string()));
     }
 
     #[test]

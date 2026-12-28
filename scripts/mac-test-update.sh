@@ -15,6 +15,15 @@ APP="$WORK/내 앱 폴더/Sakadu.app"
 LOG="$WORK/sakadu.log"
 NAME=Sakadu-v99.0.0-macos-universal
 SERVERS=()
+PREFS="$HOME/Library/Application Support/Sakadu/update.txt"
+CHANGED=
+
+# 시험이 바꾼 '새 버전 알리기' 설정을 되돌린다
+restore_prefs() {
+  [ -n "$CHANGED" ] || return 0
+  if [ -f "$WORK/prefs" ]; then cp "$WORK/prefs" "$PREFS"; else rm -f "$PREFS"; fi
+  CHANGED=
+}
 
 # 이 시험이 띄운 앱만: 임시 폴더의 앱에서 도는 것 (한글 폴더 이름은 맥이 풀어 쓴 꼴로 바꿀 수 있어 견주지 않는다)
 pids() { pgrep -f "$(basename "$WORK")/.*/Contents/MacOS/Sakadu" || true; }
@@ -27,6 +36,7 @@ finish() {
     echo "서버 기록:"; cat "$WORK"/server*.log 2>/dev/null || true
     ls -la "$WORK" "$(dirname "$APP")" || true
   fi
+  restore_prefs
   rm -rf "$WORK"
 }
 trap finish EXIT
@@ -49,17 +59,23 @@ serve() { # 이름, 덧붙일 인자… → URL에 주소
   until_ok "가짜 서버가 켜짐 ($1)" test -s "$out"
   URL=$(head -1 "$out")
 }
-launch() { open -n -g --env "TEMP=$WORK" --env SAKADU_LOG=1 --env SAKADU_UPDATE_PRESS=1 --env "SAKADU_UPDATE_BASE=$URL" "$APP"; }
+# launch [ask]: 알림을 스스로 누른다. ask면 '지금 확인'까지 누른다
+launch() { open -n -g --env "TEMP=$WORK" --env SAKADU_LOG=1 --env "SAKADU_UPDATE_PRESS=${1:-1}" --env "SAKADU_UPDATE_BASE=$URL" "$APP"; }
+stop() { kill "$(pids)"; until_ok "시험을 위해 앱을 끔" none_running; }
 one_running() { [ "$(pids | wc -l)" -eq 1 ]; }
 none_running() { [ -z "$(pids)" ]; }
 updated() { [ "$(version "$APP")" = 99.0.0 ]; }
 replaced() { one_running && [ "$(pids)" != "$OLD" ]; }
 
 # 지금 앱: 이 맥 안의 http 서버에 묻게만 풀어 준다 (맥은 앱이 http로 묻는 것을 막는다. 진짜 주소는 https라 앱에는 넣지 않는다)
+prepare() {
+  rm -rf "$APP"
+  ditto "$SRC" "$APP"
+  plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$APP/Contents/Info.plist"
+  codesign --force --sign - "$APP"
+}
 mkdir -p "$(dirname "$APP")" "$WORK/$NAME"
-ditto "$SRC" "$APP"
-plutil -insert NSAppTransportSecurity -json '{"NSAllowsLocalNetworking":true}' "$APP/Contents/Info.plist"
-codesign --force --sign - "$APP"
+prepare
 # 새 버전: 같은 앱의 버전만 바꾼 것. 릴리스처럼 폴더로 감싸 묶는다 (release.yml)
 ditto "$SRC" "$WORK/$NAME/Sakadu.app"
 plutil -replace CFBundleShortVersionString -string 99.0.0 "$WORK/$NAME/Sakadu.app/Contents/Info.plist"
@@ -74,10 +90,34 @@ launch
 until_ok "검사값이 다르면 설치하지 않음" grep -q "Some(Failed)" "$LOG"
 [ "$(version "$APP")" = "$BEFORE" ] || { echo "실패 검사값이 다른데 앱이 바뀜"; exit 1; }
 until_ok "앱은 계속 돎" one_running
-kill "$(pids)"
-until_ok "시험을 위해 앱을 끔" none_running
+stop
 
-# 2) 켜 둔 사이에 새 버전이 나오면, 앱에 돌아왔을 때 바로 찾아 받아 바꾸고 다시 켠다 (10분을 기다리지 않는다)
+# 2) 알리기를 꺼 두어도 '지금 확인'은 된다: 물을 수 없으면 그렇다고, 최신이면 최신이라고, 새 버전이 있으면 업데이트
+mkdir -p "$(dirname "$PREFS")"
+if [ -f "$PREFS" ]; then cp "$PREFS" "$WORK/prefs"; fi
+CHANGED=1
+printf 'sakadu-update 1\ncheck=0\n' >"$PREFS"
+kill "${SERVERS[0]}"
+rm -f "$LOG"
+launch ask
+until_ok "꺼 두고 지금 확인: 물을 수 없으면 확인하지 못했다고 알림" grep -qF "update by hand: Some(Unknown)" "$LOG"
+stop
+serve off --hold "$WORK/later"
+launch ask
+until_ok "꺼 두고 지금 확인: 최신이면 최신이라고 알림" grep -qF "update by hand: Some(Latest)" "$LOG"
+stop
+touch "$WORK/later"
+launch ask
+until_ok "앱이 켜짐" one_running
+OLD=$(pids)
+until_ok "꺼 두고 지금 확인: 새 버전으로 바뀜" updated
+until_ok "예전 앱이 꺼지고 새 앱이 켜짐" replaced
+! grep -qF "Some(Ready" "$LOG" || { echo "실패 꺼 두었는데 알림이 뜸"; exit 1; }
+stop
+restore_prefs
+prepare
+
+# 3) 켜 둔 사이에 새 버전이 나오면, 앱에 돌아왔을 때 바로 찾아 받아 바꾸고 다시 켠다 (10분을 기다리지 않는다)
 serve good --hold "$WORK/released"
 launch
 until_ok "앱이 켜짐" one_running
