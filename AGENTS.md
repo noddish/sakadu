@@ -2,7 +2,7 @@
 
 ## 저장소
 
-- GitHub `noddish/sakadu`는 **공개 저장소**다. push와 PR은 올리기 전에 사용자에게 묻는다.
+- GitHub `noddish/sakadu`는 **공개 저장소**다. push·PR·CI·merge는 알아서 판단해 진행하고, 배포(새 버전 내기)는 먼저 사용자에게 묻는다 (사용자 결정, 2026-12-28).
 - 라벨: PR과 이슈를 만들 때 아래 셋을 단다. 라벨 이름은 앞말 없는 쉬운 영단어다.
   - 앱: `Mac`, `Win` 가운데 해당하는 것. 둘 다 해당되면 둘 다.
   - 종류 하나: `bug`, `feature`, `idea`(아직 정하지 않은 기능 아이디어), `research`, `cleanup`(리팩토링), `docs`, `release`, `tools`(CI·시험 도구).
