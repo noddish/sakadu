@@ -102,6 +102,7 @@ pub enum Ctl {
     TreeFollow,
     /// 최근 위치 기록·보이기, 비우기 (#167)
     StartRecent,
+    Tips,
     RecentClear,
     /// '모든 공간'에 늘 보일 곳 하나 (place_choices 번호)
     Place(u8),
@@ -425,6 +426,7 @@ impl App {
                             header: "기본".into(),
                             rows: vec![
                                 row("새 탭을 열 위치", "새 탭(+)을 열 때 처음 보여 줄 곳", Widget::Drop(new_tab, Ctl::NewTab)),
+                                row("써 볼 기능 보이기", "새 탭 위쪽에 아직 써 보지 않은 기능을 카드로 보여요", Widget::Toggle(self.look.tips, Ctl::Tips)),
                                 row(
                                     "숨김 항목 보기",
                                     format!("숨김 파일과 폴더도 목록에 보여요 · 도구 막대의 눈 단추와 같아요{}", self.key_hint(Action::Hidden)),
@@ -981,6 +983,11 @@ impl App {
             }
             Ctl::StartRecent => {
                 self.look.start_recent = !self.look.start_recent;
+                self.start_changed();
+                self.save_session();
+            }
+            Ctl::Tips => {
+                self.look.tips = !self.look.tips;
                 self.start_changed();
                 self.save_session();
             }

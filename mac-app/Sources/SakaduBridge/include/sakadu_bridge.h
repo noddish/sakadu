@@ -293,7 +293,7 @@ char *sakadu_workspace_preview(const SakaduWorkspaces *w, size_t i, bool *on);
 bool sakadu_workspaces_remove(SakaduWorkspaces *w, size_t i);                    // 마지막 하나는 지우지 않는다
 // 사이드바 설정 (세션 파일의 것, Windows와 같은 값). which: 0 폴더를 새 탭에서 열기, 1 이미 열린 탭으로 가기, 2 즐겨찾기·위치를 고정한 곳보다 위에,
 // 3 미리 보기 카드, 4 시작 화면에 최근 위치 보이기, 5 폴더 따라가기, 6 Link 함께 보기,
-// 7 좁은 칸을 옆으로 밀어 보기, 8 사이드바의 Link 구역 접기.
+// 7 좁은 칸을 옆으로 밀어 보기, 8 사이드바의 Link 구역 접기, 9 시작 화면의 기능 카드.
 // 저장할 때 세션 파일에 적힌다. set은 바뀌었으면 true
 bool sakadu_workspaces_side(const SakaduWorkspaces *w, uint32_t which);
 bool sakadu_workspaces_set_side(SakaduWorkspaces *w, uint32_t which, bool on);
@@ -402,14 +402,15 @@ intptr_t sakadu_card_place(const float *rects, size_t n, size_t active, bool lar
 
 typedef struct { const char *name; const char *path; bool is_dir; } SakaduPlace;          // 고정한 것·Global 하나
 typedef struct { const char *name; uint64_t free; uint64_t total; } SakaduStartDrive;     // 위치(디스크). 모르면 total 0
-// kind 0 고정한 폴더(Pinned·Global), 1 최근 위치, 3 위치(drive번 디스크). name·path는 시작 화면을 풀 때까지 빌려준다
+// kind 0 고정한 폴더(이 공간에 고정·즐겨찾기), 1 최근 위치, 3 위치(drive번 디스크), 4 기능 카드(drive번 기능. name은 제목, path는 설명). name·path는 시작 화면을 풀 때까지 빌려준다
 typedef struct { uint32_t kind; size_t drive; SakaduRect rect; const char *name; const char *path; } SakaduStartItem;
 typedef struct { const char *text; SakaduRect rect; } SakaduStartText;
 typedef struct SakaduStart SakaduStart;
 // area는 칸 안의 시작 화면 자리(위가 0), filter는 거르는 글자, scroll은 내린 만큼. sakadu_start_free로 푼다
 SakaduStart *sakadu_start_layout(SakaduRect area, const char *filter, float scroll,
                                  const SakaduPlace *pins, size_t n_pins, const SakaduPlace *favs, size_t n_favs,
-                                 const char *const *recent, size_t n_recent, const SakaduStartDrive *drives, size_t n_drives);
+                                 const char *const *recent, size_t n_recent, const SakaduStartDrive *drives, size_t n_drives,
+                                 const uint32_t *tips, size_t n_tips);  // tips: 권할 기능의 번호들 (앞의 몇 개만 놓인다)
 size_t sakadu_start_count(const SakaduStart *s);
 bool sakadu_start_item(const SakaduStart *s, size_t i, SakaduStartItem *out);
 bool sakadu_start_text(const SakaduStart *s, uint32_t which, size_t i, SakaduStartText *out);  // which 0 구역 이름, 1 안내
@@ -418,6 +419,16 @@ void sakadu_start_free(SakaduStart *s);
 // 화살표 방향의 다음 항목: nav 0 ← 1 → 2 ↑ 3 ↓ 4 Home 5 End
 size_t sakadu_start_neighbor(const SakaduRect *rects, size_t n, size_t from, uint32_t nav);
 float sakadu_drive_used(uint64_t free, uint64_t total);  // 쓴 비율 0~1, 모르면 -1. 0.9를 넘으면 빨갛게
+
+// 기능 카드 (ui::tips: '이런 것도 돼요'). 기능의 번호: 0 칸 나누기, 1 훑어보기, 2 검색, 3 작업 공간, 4 맨 위에 고정, 5 폴더 묶기
+size_t sakadu_workspaces_tips(const SakaduWorkspaces *w, uint32_t *out, size_t cap);  // 아직 써 보지 않은 것들. 카드를 껐으면 0
+bool sakadu_workspaces_tip_tried(SakaduWorkspaces *w, uint32_t tip);                  // 써 봤다고 적는다. 처음이면 true
+// 켤 때: 이미 쓰고 있는 기능은 써 봤다고 적는다 (칸을 나눈 공간, 둘 이상의 공간, 맨 위에 고정한 것). 바뀌었으면 true
+bool sakadu_workspaces_tips_infer(SakaduWorkspaces *w);
+const SakaduIcon *sakadu_tip_art(uint32_t tip, uint32_t layer, float *line);          // layer 0 회색 선, 1 강조 색. line은 판(view)에서의 선 굵기. 풀지 않는다
+typedef struct { SakaduRect art, title, desc, go; } SakaduTipParts;
+SakaduTipParts sakadu_tip_parts(SakaduRect card);  // 카드 안의 자리: 그림, 제목, 설명, '해 보기' 단추
+const char *sakadu_tip_go(void);                   // 단추 글자. 풀지 않는다
 
 // ── 작업 공간 레일·회전판 (Windows와 같은 계산: ui::rail, ui::ws_carousel) ──
 // 레일 띠: bounds의 그 변(0 왼쪽, 1 오른쪽, 2 위, 3 아래)에 붙은 두께 BAR_W의 띠. rest면 띠를 뺀 나머지

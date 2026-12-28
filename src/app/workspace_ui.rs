@@ -189,6 +189,7 @@ impl App {
         self.save_workspaces();
         self.apply_space_color();
         self.begin_workspace_rename();
+        self.tip_tried(Tip::Space);
     }
 
     /// 지금 화면의 칸 넷(숨은 칸 포함)에 설정의 기본 보기를 건다 (#177). 바뀐 칸이 있으면 true

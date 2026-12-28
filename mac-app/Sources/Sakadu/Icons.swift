@@ -17,8 +17,11 @@ nonisolated enum Icons {
 
     /// 그 이름의 경로들. 표에 없는 이름은 nil
     static func paths(_ name: String) -> [Path]? {
-        guard let icon = sakadu_icon(name)?.pointee else { return nil }
-        return (0..<icon.count).map { i in
+        sakadu_icon(name).map { paths(of: $0.pointee) }
+    }
+
+    static func paths(of icon: SakaduIcon) -> [Path] {
+        (0..<icon.count).map { i in
             let p = icon.paths[i]
             return Path(paint: p.paint, segs: Array(UnsafeBufferPointer(start: p.segs, count: p.count)))
         }
@@ -43,10 +46,11 @@ nonisolated enum Icons {
         return copy
     }
 
-    /// 경로들을 r(정사각형)에 그린다: 선은 둥근 끝·이음, 굵기는 크기를 따른다 (icons::stroke_width). 그리는 곳은 위가 0인 좌표여야 한다
-    static func draw(_ paths: [Path], in r: NSRect, color: NSColor) {
-        let k = r.width / CGFloat(16)
-        let width = CGFloat(sakadu_icon_stroke(Float(r.width)))
+    /// 경로들을 r에 그린다: 선은 둥근 끝·이음, 굵기는 크기를 따른다 (icons::stroke_width). 그리는 곳은 위가 0인 좌표여야 한다.
+    /// view는 경로 좌표의 판 폭 (아이콘은 정사각형 16), line은 그 판에서의 선 굵기 (기능 카드의 그림)
+    static func draw(_ paths: [Path], in r: NSRect, color: NSColor, view: CGFloat = 16, line: CGFloat? = nil) {
+        let k = r.width / view
+        let width = line.map { $0 * k } ?? CGFloat(sakadu_icon_stroke(Float(r.width)))
         func pt(_ x: Float, _ y: Float) -> NSPoint { NSPoint(x: r.minX + CGFloat(x) * k, y: r.minY + CGFloat(y) * k) }
         color.set()
         for p in paths {

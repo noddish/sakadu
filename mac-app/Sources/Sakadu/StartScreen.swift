@@ -1,7 +1,7 @@
 import AppKit
 import SakaduBridge
 
-/// 새 탭 시작 화면에 보일 것 (메인 창이 모은다): 이 공간에 고정한 것, Global, 최근 위치, 위치(디스크)
+/// 새 탭 시작 화면에 보일 것 (메인 창이 모은다): 이 공간에 고정한 것, 즐겨찾기, 최근 위치, 위치(디스크), 권할 기능
 struct StartData {
     struct Place { var name: String; var path: String; var isDir: Bool }
     struct Disk { var name: String; var path: String; var free: UInt64; var total: UInt64 }
@@ -9,6 +9,8 @@ struct StartData {
     var favs: [Place] = []
     var recent: [String] = []
     var disks: [Disk] = []
+    /// 아직 써 보지 않은 기능 (앞의 몇 개만 카드로 놓인다)
+    var tips: [FeatureTip] = []
 
     /// 붙어 있는 디스크들과 남은 자리 (사이드바의 이 Mac과 같은 것. Finder처럼 지울 수 있는 캐시까지 남은 자리로 센다)
     static func disks() -> [Disk] {
@@ -23,16 +25,19 @@ struct StartData {
     }
 }
 
-/// 시작 화면 (Windows의 새 탭과 같다. 자리는 공용 계산 ui::start, 그리기는 여기서): 제목, Pinned 카드, 최근 위치 줄, 위치 칸과 남은 자리 막대.
+/// 시작 화면 (Windows의 새 탭과 같다. 자리는 공용 계산 ui::start, 그리기는 여기서): 기능 카드, 제목, 고정한 폴더 카드, 최근 위치 줄, 위치 칸과 남은 자리 막대.
 /// 누르면 연다(⌘는 새 탭, 가운데 단추도 새 탭). 화살표·Home·End로 옮기고 Return으로 연다 (처음 누른 키는 테두리만 보인다)
 final class StartScreenView: NSView {
-    enum Kind { case place, recent, disk }
+    enum Kind { case place, recent, disk, tip }
     struct Item {
         var kind: Kind
         var name: String
         var path: String
         var rect: NSRect
         var disk: StartData.Disk?
+        /// 기능 카드 (name은 제목, path는 비어 있다)
+        var tip: FeatureTip?
+        var desc = ""
     }
 
     var data = StartData() { didSet { relayout() } }
@@ -42,6 +47,8 @@ final class StartScreenView: NSView {
     var onOpen: ((String, Bool) -> Void)?
     /// 최근 위치에서 뺀다
     var onForget: ((String) -> Void)?
+    /// 기능 카드를 눌렀다
+    var onTip: ((FeatureTip) -> Void)?
     /// 마우스로 눌렀다 (이 칸을 지금 칸으로)
     var onActivate: (() -> Void)?
     /// Tab·⇧Tab: 칸이 여럿이면 다음·이전 칸으로 (목록과 같다). 옮겼으면 true
@@ -108,9 +115,10 @@ final class StartScreenView: NSView {
         let favs = data.favs.map { SakaduPlace(name: c($0.name), path: c($0.path), is_dir: $0.isDir) }
         let recent: [UnsafePointer<CChar>?] = data.recent.map { c($0) }
         let disks = data.disks.map { SakaduStartDrive(name: c($0.name), free: $0.free, total: $0.total) }
+        let tips = data.tips.map(\.rawValue)
         let area = SakaduRect(l: 0, t: 0, r: Float(width), b: Float(height))
         let s = pins.withUnsafeBufferPointer { p in favs.withUnsafeBufferPointer { f in recent.withUnsafeBufferPointer { r in disks.withUnsafeBufferPointer { d in
-            sakadu_start_layout(area, filter, 0, p.baseAddress, p.count, f.baseAddress, f.count, r.baseAddress, r.count, d.baseAddress, d.count)
+            sakadu_start_layout(area, filter, 0, p.baseAddress, p.count, f.baseAddress, f.count, r.baseAddress, r.count, d.baseAddress, d.count, tips, tips.count)
         } } } }
         defer { sakadu_start_free(s) }
         func rect(_ r: SakaduRect) -> NSRect { NSRect(x: CGFloat(r.l), y: CGFloat(r.t), width: CGFloat(r.r - r.l), height: CGFloat(r.b - r.t)) }
@@ -126,6 +134,9 @@ final class StartScreenView: NSView {
             case 3 where data.disks.indices.contains(it.drive):
                 let d = data.disks[it.drive]
                 items.append(Item(kind: .disk, name: d.name, path: d.path, rect: rect(it.rect), disk: d))
+            case 4:
+                guard let tip = FeatureTip(rawValue: UInt32(it.drive)) else { continue }
+                items.append(Item(kind: .tip, name: String(cString: it.name), path: "", rect: rect(it.rect), tip: tip, desc: path))
             default: break
             }
         }
@@ -173,19 +184,13 @@ final class StartScreenView: NSView {
                     let x = r.minX + 36 + nw + 12
                     draw(parent, in: NSRect(x: x, y: r.minY, width: max(0, r.maxX - 8 - x), height: r.height), TypeStyle.small, Pal.faint, truncate: .byTruncatingMiddle)
                 }
+            } else if let tip = it.tip {
+                radius = Tok.rCtrl
+                drawTip(tip, it, hot: hot, ap)
             } else {
                 // 칸: 옅은 면에 아이콘과 이름 한 줄, 올리면 한 단계 진한 면 (대비 높이기에서는 테두리)
                 radius = Tok.rCtrl
-                let shape = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
-                (ap.isHighContrast ? Pal.window : Pal.control).setFill()
-                shape.fill()
-                if hot { SidebarOutline.hoverFill(ap).setFill(); shape.fill() }
-                if ap.isHighContrast {
-                    Pal.sep.setStroke()
-                    let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
-                    b.lineWidth = 1
-                    b.stroke()
-                }
+                drawCell(r, hot: hot, ap)
                 (it.kind == .disk ? Icons.file(it.path) : Icons.folder).draw(in: ic)
                 draw(it.name, in: NSRect(x: r.minX + 36, y: r.minY, width: max(0, r.width - 48), height: r.height), TypeStyle.body, Pal.text)
                 if let d = it.disk, d.total > 0 {
@@ -202,10 +207,40 @@ final class StartScreenView: NSView {
         }
     }
 
-    private func draw(_ s: String, in r: NSRect, _ style: TypeStyle, _ color: NSColor, truncate: NSLineBreakMode = .byTruncatingTail) {
+    /// 카드와 칸의 바탕: 옅은 면, 올리면 한 단계 진한 면, 대비 높이기에서는 테두리
+    private func drawCell(_ r: NSRect, hot: Bool, _ ap: NSAppearance) {
+        let shape = NSBezierPath(roundedRect: r, xRadius: Tok.rCtrl, yRadius: Tok.rCtrl)
+        (ap.isHighContrast ? Pal.window : Pal.control).setFill()
+        shape.fill()
+        if hot { SidebarOutline.hoverFill(ap).setFill(); shape.fill() }
+        guard ap.isHighContrast else { return }
+        Pal.sep.setStroke()
+        let b = NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: Tok.rCtrl, yRadius: Tok.rCtrl)
+        b.lineWidth = 1
+        b.stroke()
+    }
+
+    /// 기능 카드 (Windows tips::paint_card와 같다): 그림, 제목, 설명, '해 보기' 단추. 강조 색은 그림에만 쓰고, 올리면 단추가 진해진다
+    private func drawTip(_ tip: FeatureTip, _ it: Item, hot: Bool, _ ap: NSAppearance) {
+        drawCell(it.rect, hot: false, ap)
+        let p = sakadu_tip_parts(Geom.sakadu(it.rect))
+        tip.draw(layer: 0, in: Geom.rect(p.art), color: Pal.dim)
+        tip.draw(layer: 1, in: Geom.rect(p.art), color: Pal.accent)
+        draw(it.name, in: Geom.rect(p.title), TypeStyle.strong, Pal.text)
+        draw(it.desc, in: Geom.rect(p.desc), TypeStyle.small, Pal.dim)
+        let go = Geom.rect(p.go)
+        SidebarOutline.drawRaised(go, radius: Tok.rRow, appearance: ap)
+        if hot {
+            SidebarOutline.hoverFill(ap).setFill()
+            NSBezierPath(roundedRect: go, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+        }
+        draw(FeatureTip.go, in: go, TypeStyle.body, Pal.text, align: .center)
+    }
+
+    private func draw(_ s: String, in r: NSRect, _ style: TypeStyle, _ color: NSColor, align: NSTextAlignment = .natural, truncate: NSLineBreakMode = .byTruncatingTail) {
         let y = (r.midY - style.line / 2).rounded()
         (s as NSString).draw(with: NSRect(x: r.minX, y: y, width: r.width, height: style.line), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                             attributes: style.attrs(color, truncate: truncate))
+                             attributes: style.attrs(color, align: align, truncate: truncate))
     }
 
     /// 쓴 만큼 채운 막대 (Windows paint_gauge): 거의 찼으면(90% 넘게) 빨간색
@@ -250,7 +285,7 @@ final class StartScreenView: NSView {
     func open(_ i: Int, newTab: Bool) {
         guard items.indices.contains(i) else { return }
         keys = false
-        onOpen?(items[i].path, newTab)
+        if let tip = items[i].tip { onTip?(tip) } else { onOpen?(items[i].path, newTab) }
     }
 
     /// 우클릭 메뉴: 열기·새 탭에서 열기, 최근 위치면 빼기 (Windows와 같은 줄. 속성은 맥에 없다)
@@ -262,7 +297,8 @@ final class StartScreenView: NSView {
     }
 
     func menu(for i: Int) -> NSMenu? {
-        guard items.indices.contains(i) else { return nil }
+        // 기능 카드에는 메뉴가 없다 (열 곳이 아니다)
+        guard items.indices.contains(i), items[i].tip == nil else { return nil }
         let it = items[i]
         let m = NSMenu()
         m.autoenablesItems = false
@@ -344,11 +380,11 @@ final class StartScreenView: NSView {
     }
     override func resignFirstResponder() -> Bool { needsDisplay = true; return true }
 
-    /// 키보드로 옮긴 항목이 보이게 스크롤한다. 첫 항목이면 제목까지 보이게 맨 위로
+    /// 키보드로 옮긴 항목이 보이게 스크롤한다. 첫 항목이면 제목까지, 기능 카드면 구역 이름까지 보이게 맨 위로
     private func reveal() {
         guard items.indices.contains(cursor) else { return }
         let r = items[cursor].rect
-        scrollToVisible(cursor == 0 ? NSRect(x: 0, y: 0, width: 1, height: r.maxY + 8) : r.insetBy(dx: 0, dy: -8))
+        scrollToVisible(cursor == 0 || items[cursor].tip != nil ? NSRect(x: 0, y: 0, width: 1, height: r.maxY + 8) : r.insetBy(dx: 0, dy: -8))
     }
 
     /// 거르는 글자를 친 뒤: 맞는 첫 항목에 둔다 (Windows와 같다. 테두리는 글자가 있을 때 보인다)
@@ -376,15 +412,15 @@ final class StartScreenView: NSView {
 
     private var tips: [NSView.ToolTipTag] = []
 
-    /// 마우스를 올려 두면: 경로, 디스크는 남은 자리 (Windows와 같다)
+    /// 마우스를 올려 두면: 경로, 디스크는 남은 자리 (Windows와 같다). 기능 카드는 카드에 다 적혀 있다
     private func rebuildTips() {
         tips.forEach(removeToolTip)
-        tips = items.map { it in
+        tips = items.filter { $0.tip == nil }.map { it in
             let text = it.disk.map { $0.total > 0 ? "\(Fmt.bytes($0.free)) 남음" : Fmt.displayPath($0.path) } ?? Fmt.displayPath(it.path)
             return addToolTip(it.rect, owner: text as NSString, userData: nil)
         }
         elements = items.enumerated().map { i, it in
-            PressElement(in: self, role: .button, label: it.name, help: it.disk.map { $0.total > 0 ? "\(Fmt.bytes($0.free)) 남음" : "" } ?? Fmt.displayPath(it.path),
+            PressElement(in: self, role: .button, label: it.name, help: it.tip != nil ? it.desc : it.disk.map { $0.total > 0 ? "\(Fmt.bytes($0.free)) 남음" : "" } ?? Fmt.displayPath(it.path),
                          rect: { [weak self] in self?.items.indices.contains(i) == true ? self!.items[i].rect : .zero }) { [weak self] in self?.open(i, newTab: false) }
         }
     }

@@ -4,6 +4,7 @@
 //! 처리 중에 직접 하지 않고 `pending`에 넣어 빌림이 풀린 뒤 `execute`에서 실행한다.
 
 use crate::gfx::{Font, Gfx, R};
+use sakadu::ui::tips::Tip;
 pub(crate) use sakadu::ui::glyph::*;
 pub(crate) use sakadu::group::GroupKey;
 pub(crate) use sakadu::ui::sections::{Sectioned, Stuck};
@@ -51,6 +52,7 @@ mod link_make;
 mod link_side;
 mod strip_drag;
 mod start;
+mod tips;
 mod workspace_ui;
 mod ws_rail;
 mod ws_drop;
@@ -749,6 +751,10 @@ pub struct App {
     link_name: String,
     /// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만)
     space_marks: sakadu::spaces::Marks,
+    /// 기능 카드로 연 폴더: 그 목록이 오면 그 기능을 해 준다 (tips.rs)
+    tip_next: Option<tips::Next>,
+    /// 훑어보기를 기능 카드로 열었다: 닫을 때 다음에 여는 법을 알린다
+    quick_from_tip: bool,
 }
 
 // ---------- 기하 (공통 코드 sakadu::ui) ----------
@@ -1165,12 +1171,16 @@ impl App {
         let gfx = Gfx::new(dpi, shell::system_imagelist(), &look.font)?;
         let mut next_id = 1u64;
         let saved = sess.as_ref().map_or(&[][..], |s| s.panes.as_slice());
-        let panes = restore_panes(saved, &[], &look, || {
+        let mut panes = restore_panes(saved, &[], &look, || {
             let id = next_id;
             next_id += 1;
             id
         });
-        let layout = sess.as_ref().map(|s| Layout::ALL[(s.layout as usize).min(4)]).unwrap_or(Layout::TwoV);
+        // 처음 쓰면 한 칸에 시작 화면: 어디로 갈지와 무엇을 할 수 있는지(기능 카드)가 먼저 보인다
+        if sess.is_none() {
+            panes[0].tabs[0].loc = Location::Start;
+        }
+        let layout = sess.as_ref().map(|s| Layout::ALL[(s.layout as usize).min(4)]).unwrap_or(Layout::One);
         // 처음 쓰면(세션 없음) 작업 공간 패널을 고정해 둔다. 예전 세션의 바로가기·즐겨찾기 패널도 이 패널로 연다
         let (side_pinned, side_w) = match &sess {
             Some(s) => (Panel::from_key(&s.side), s.side_w),
@@ -1338,6 +1348,8 @@ impl App {
             space_naming: None,
             link_name: link_make::NEW_NAME.to_string(),
             space_marks: Default::default(),
+            tip_next: None,
+            quick_from_tip: false,
         };
         set_cue(filter_edit, "이 폴더에서 찾기");
         set_cue(search_edit, "파일·폴더 이름");
@@ -1360,6 +1372,7 @@ impl App {
     pub fn init(&mut self) {
         self.restore_workspace_if_needed();
         self.ensure_workspace();
+        self.tips_infer();
         set_timer(self.hwnd, TIMER_DATES, 60_000);
         unsafe {
             let _ = SHAutoComplete(self.addr_edit, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON | SHACF_AUTOAPPEND_FORCE_OFF);

@@ -500,6 +500,9 @@ impl App {
                     Err(e) => self.pin_note(p, format!("고정을 저장하지 못했어요: {}", sakadu::errtext::io(&e))),
                     Ok(()) => self.pin_note(p, sakadu::tops::note(on, paths.len())),
                 }
+                if on {
+                    self.tip_tried(Tip::Top);
+                }
             }
         }
         self.invalidate();

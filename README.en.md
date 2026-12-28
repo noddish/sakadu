@@ -13,6 +13,7 @@ A Windows file manager that keeps several folders open side by side and finds an
 ## Features
 
 - **Instant search**: press Ctrl+F, type a few letters, and results from the whole disk show up right away (10–20 ms over 1.8 million entries). Results stay in the left panel so you can open them one by one. Add a shared folder or USB drive and it's searched too.
+- **New tabs show you around**: the **이런 것도 돼요** ("you can also do this") cards at the top of a new tab suggest features you haven't used yet. Click one and it does it right away, then tells you the shortcut. Features you have used drop out, and you can turn the cards off with **써 볼 기능 보이기** in Settings → General.
 - **Several folders in one window**: split into 2, 3 or 4 panes, each with its own tabs and its own view (details, list or icons). Drag a tab to move it to another pane, or drag the point where the dividers meet to resize both ways at once. In a narrow pane the details view first narrows the type column, then scrolls sideways so every column stays visible (Settings can switch this to hiding columns). The active pane gets a faint border in the workspace color.
 - **Ctrl+K command menu**: jump to an open tab, pinned place or recent location, or find and run a command by name (Korean initial consonants work too).
 - **Find in this folder**: the magnifier in the pane header filters the current folder right away. A toolbar button makes a new folder, and a button that appears when you hover the path row copies the folder path.

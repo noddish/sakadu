@@ -624,33 +624,30 @@ fn seg_of(s: &sakadu::icons::Seg) -> SakaduSeg {
     }
 }
 
-/// 아이콘 표를 모두 읽어 둔 것 (처음 부를 때 한 번). 읽지 못하는 경로는 빼고 둔다 (공용 시험이 막는다)
+/// 경로들을 읽어 둔다. 읽지 못하는 경로는 빼고 둔다 (공용 시험이 막는다). view는 판의 폭
+fn build_icon(name: &'static str, paths: &[(sakadu::icons::Paint, &str)], view: f32) -> BuiltIcon {
+    use sakadu::icons::{Paint, parse};
+    let (paints, segs): (Vec<u32>, Vec<Vec<SakaduSeg>>) = paths
+        .iter()
+        .filter_map(|(paint, d)| {
+            let p = match paint {
+                Paint::Stroke => 0,
+                Paint::FillStroke => 1,
+                Paint::Fill => 2,
+            };
+            parse(d).ok().map(|s| (p, s.iter().map(seg_of).collect()))
+        })
+        .unzip();
+    let paths: Vec<SakaduIconPath> = paints.iter().zip(&segs).map(|(&paint, s)| SakaduIconPath { paint, segs: s.as_ptr(), count: s.len() }).collect();
+    let head = SakaduIcon { paths: paths.as_ptr(), count: paths.len(), view };
+    BuiltIcon { name, _segs: segs, _paths: paths, head }
+}
+
+/// 아이콘 표를 모두 읽어 둔 것 (처음 부를 때 한 번)
 fn built_icons() -> &'static [BuiltIcon] {
-    use sakadu::icons::{self, Paint};
+    use sakadu::icons;
     static ICONS: std::sync::OnceLock<Vec<BuiltIcon>> = std::sync::OnceLock::new();
-    ICONS.get_or_init(|| {
-        icons::ICONS
-            .iter()
-            .map(|i| {
-                let (paints, segs): (Vec<u32>, Vec<Vec<SakaduSeg>>) = i
-                    .paths
-                    .iter()
-                    .filter_map(|(paint, d)| {
-                        let p = match paint {
-                            Paint::Stroke => 0,
-                            Paint::FillStroke => 1,
-                            Paint::Fill => 2,
-                        };
-                        icons::parse(d).ok().map(|s| (p, s.iter().map(seg_of).collect()))
-                    })
-                    .unzip();
-                let paths: Vec<SakaduIconPath> =
-                    paints.iter().zip(&segs).map(|(&paint, s)| SakaduIconPath { paint, segs: s.as_ptr(), count: s.len() }).collect();
-                let head = SakaduIcon { paths: paths.as_ptr(), count: paths.len(), view: icons::VIEW };
-                BuiltIcon { name: i.name, _segs: segs, _paths: paths, head }
-            })
-            .collect()
-    })
+    ICONS.get_or_init(|| icons::ICONS.iter().map(|i| build_icon(i.name, i.paths, icons::VIEW)).collect())
 }
 
 /// 그 이름의 사카두 아이콘 ("chevron-left", "ws-day" …. docs/design-rules.md 5장). 없으면 null.
@@ -2346,7 +2343,8 @@ pub unsafe extern "C" fn sakadu_workspaces_note_recent(w: *mut SakaduWorkspaces,
 
 /// 사이드바 설정 (세션 파일의 것. Windows와 같은 값): 0 폴더를 새 탭에서 열기(sidenewtab), 1 이미 열린 탭으로 가기(reusetab),
 /// 2 즐겨찾기·위치를 고정한 곳보다 위에 두기(sidefirst=common), 4 시작 화면에 최근 위치 보이기(startrecent), 5 폴더 따라가기(treefollow),
-/// 6 Link 함께 보기(linkzones, #168: 끄면 모든 칸에서 Link 구역을 숨긴다), 7 좁은 칸을 옆으로 밀어 보기(widecols: 끄면 뒤쪽 열을 숨긴다).
+/// 6 Link 함께 보기(linkzones, #168: 끄면 모든 칸에서 Link 구역을 숨긴다), 7 좁은 칸을 옆으로 밀어 보기(widecols: 끄면 뒤쪽 열을 숨긴다),
+/// 9 시작 화면의 기능 카드(tips).
 /// 세션 파일이 아직 없으면 session::mac_first_run (새 탭 켬, 열린 탭 켬, Global이 위, 최근 위치 켬, 폴더 따라가기 끔, Link 함께 보기 켬, 옆으로 밀어 보기 켬)
 fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
     match which {
@@ -2357,6 +2355,7 @@ fn side_flag(look: &mut session::Look, which: u32) -> Option<&mut bool> {
         5 => Some(&mut look.tree_follow),
         6 => Some(&mut look.link_zones),
         7 => Some(&mut look.wide_cols),
+        9 => Some(&mut look.tips),
         _ => None,
     }
 }
@@ -2737,8 +2736,8 @@ pub struct SakaduStartDrive {
     pub total: u64,
 }
 
-/// 시작 화면의 항목 하나. kind 0 고정한 폴더(Pinned·Global), 1 최근 위치, 3 위치(drive번 디스크).
-/// name·path는 시작 화면을 풀 때까지 빌려준다 (위치는 path가 빈 글자)
+/// 시작 화면의 항목 하나. kind 0 고정한 폴더(이 공간에 고정·즐겨찾기), 1 최근 위치, 3 위치(drive번 디스크),
+/// 4 기능 카드(drive번 기능. name은 카드 제목, path는 설명). name·path는 시작 화면을 풀 때까지 빌려준다 (위치는 path가 빈 글자)
 #[repr(C)]
 pub struct SakaduStartItem {
     pub kind: u32,
@@ -2777,7 +2776,8 @@ unsafe fn places(list: *const SakaduPlace, n: usize) -> Vec<favorites::Favorite>
 }
 
 /// 시작 화면 자리 (ui::start::start_layout): area는 칸 안의 시작 화면 자리(위가 0), filter는 거르는 글자, scroll은 내린 만큼.
-/// pins: 이 Workspace에 고정한 것, favs: Global, recent: 최근 위치(최근 것이 앞. 보이지 않게 했으면 0개), drives: 위치(디스크).
+/// pins: 이 Workspace에 고정한 것, favs: Global, recent: 최근 위치(최근 것이 앞. 보이지 않게 했으면 0개), drives: 위치(디스크),
+/// tips: 권할 기능의 번호들(sakadu_workspaces_tips. 앞의 몇 개만 놓인다).
 /// 칸 아래쪽 줄이 있는 짜임이다 (새 맥 앱)
 ///
 /// # Safety
@@ -2796,6 +2796,8 @@ pub unsafe extern "C" fn sakadu_start_layout(
     n_recent: usize,
     drives: *const SakaduStartDrive,
     n_drives: usize,
+    tips: *const u32,
+    n_tips: usize,
 ) -> *mut SakaduStart {
     use sakadu::ui::start::{StartData, StartDrive, StartItem, start_layout};
     // SAFETY: 위와 같다
@@ -2815,7 +2817,13 @@ pub unsafe extern "C" fn sakadu_start_layout(
     };
     // SAFETY: null이거나 NUL로 끝나는 문자열
     let filter = unsafe { str_of(filter) }.unwrap_or("");
-    let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &list, drives_label: "위치", foot_row: true };
+    let tips: Vec<Tip> = if tips.is_null() {
+        Vec::new()
+    } else {
+        // SAFETY: 부르는 쪽이 n_tips개의 값을 넘긴다
+        unsafe { std::slice::from_raw_parts(tips, n_tips) }.iter().filter_map(|&t| tip_of(t)).collect()
+    };
+    let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &list, drives_label: "위치", foot_row: true, tips: &tips };
     let v = start_layout(area.r(), filter, scroll, &d);
     let items = v
         .items
@@ -2825,6 +2833,7 @@ pub unsafe extern "C" fn sakadu_start_layout(
             StartItem::Recent(path) => (1, 0, r.into(), c_string(sakadu::ui::start::recent_label(&path)), c_string(&path)),
             StartItem::Computer => (2, 0, r.into(), c_string("이 Mac"), c_string("")),
             StartItem::Drive(i) => (3, i, r.into(), c_string(names.get(i).map_or("", String::as_str)), c_string("")),
+            StartItem::Tip(t) => (4, tip_no(t) as usize, r.into(), c_string(t.title()), c_string(t.desc())),
         })
         .collect();
     let heads = v.heads.into_iter().map(|(s, r)| (c_string(s), r.into())).collect();
@@ -2921,6 +2930,114 @@ pub unsafe extern "C" fn sakadu_start_neighbor(rects: *const SakaduRect, n: usiz
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_drive_used(free: u64, total: u64) -> f32 {
     sakadu::ui::start::drive_used(free, total).unwrap_or(-1.0)
+}
+
+// ── 기능 카드 (sakadu::ui::tips: '이런 것도 돼요'. 기능의 번호는 Tip::ALL의 차례다) ──
+
+use sakadu::ui::tips::{self, Tip};
+
+fn tip_of(n: u32) -> Option<Tip> {
+    Tip::ALL.get(n as usize).copied()
+}
+
+fn tip_no(t: Tip) -> u32 {
+    Tip::ALL.iter().position(|x| *x == t).unwrap_or(0) as u32
+}
+
+/// 시작 화면에 권할 기능의 번호들을 `out`에 적고 그 수를 돌려준다: 아직 써 보지 않은 것을 권하는 차례로. 카드를 껐으면 0
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록, `out`은 null이거나 값 cap개를 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_tips(w: *const SakaduWorkspaces, out: *mut u32, cap: usize) -> usize {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let look = unsafe { w.as_ref() }.and_then(|w| w.base.as_ref()).map(|b| b.look.clone()).unwrap_or_default();
+    if !look.tips || out.is_null() {
+        return 0;
+    }
+    // SAFETY: 부르는 쪽이 값 cap개를 쓸 수 있는 곳을 넘긴다
+    let out = unsafe { std::slice::from_raw_parts_mut(out, cap) };
+    let mut n = 0;
+    for (slot, t) in out.iter_mut().zip(tips::left(&look.tried)) {
+        *slot = tip_no(t);
+        n += 1;
+    }
+    n
+}
+
+/// 그 기능을 써 봤다고 적는다 (세션의 tried. 카드에서 빠진다). 처음이면 true. 저장할 때 세션 파일에 적힌다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_tip_tried(w: *mut SakaduWorkspaces, tip: u32) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let (Some(w), Some(tip)) = (unsafe { w.as_mut() }, tip_of(tip)) else { return false };
+    w.session_mut().is_some_and(|b| tips::mark(&mut b.look.tried, tip))
+}
+
+/// 켤 때: 이미 쓰고 있는 기능은 써 봤다고 적는다 (칸을 나눈 공간, 둘 이상의 공간, 맨 위에 고정한 것). 바뀌었으면 true.
+/// 폴더 묶음은 앱이 뒤에서 목록을 읽었을 때 sakadu_workspaces_tip_tried로 적는다
+///
+/// # Safety
+/// `w`는 null이거나 풀지 않은 작업 공간 목록
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_workspaces_tips_infer(w: *mut SakaduWorkspaces) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 목록을 넘긴다
+    let Some(w) = (unsafe { w.as_mut() }) else { return false };
+    let using = tips::Using {
+        split: w.list.list.iter().any(|x| x.state.layout != 0),
+        spaces: w.list.list.len() > 1,
+        tops: !sakadu::tops::Tops::load().is_empty(),
+        links: false,
+    };
+    // 쓰는 것이 없으면 세션을 새로 만들 까닭도 없다
+    if !(using.split || using.spaces || using.tops) {
+        return false;
+    }
+    w.session_mut().is_some_and(|b| tips::infer(&mut b.look.tried, using))
+}
+
+/// 카드 그림: layer 0 회색 선, 1 강조 색. 판의 폭은 view, 선 굵기는 그 판에서 `*line`. 모르는 번호면 null.
+/// 돌려준 것은 앱이 끝날 때까지 유효하다 (풀지 않는다)
+///
+/// # Safety
+/// `line`은 null이거나 쓸 수 있는 곳
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tip_art(tip: u32, layer: u32, line: *mut f32) -> *const SakaduIcon {
+    static ARTS: std::sync::OnceLock<Vec<[BuiltIcon; 2]>> = std::sync::OnceLock::new();
+    let arts = ARTS.get_or_init(|| {
+        let build = |t: Tip| [build_icon(t.key(), t.art().line, tips::ART_W), build_icon(t.key(), t.art().on, tips::ART_W)];
+        Tip::ALL.into_iter().map(build).collect()
+    });
+    // SAFETY: null이거나 쓸 수 있는 곳
+    if let Some(l) = unsafe { line.as_mut() } {
+        *l = tips::ART_LINE;
+    }
+    arts.get(tip as usize).and_then(|a| a.get(layer as usize)).map_or(ptr::null(), |b| &b.head as *const SakaduIcon)
+}
+
+/// 카드 안의 자리 (tips::parts): 그림, 제목, 설명, '해 보기' 단추
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SakaduTipParts {
+    pub art: SakaduRect,
+    pub title: SakaduRect,
+    pub desc: SakaduRect,
+    pub go: SakaduRect,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_tip_parts(card: SakaduRect) -> SakaduTipParts {
+    let p = tips::parts(card.r());
+    SakaduTipParts { art: p.art.into(), title: p.title.into(), desc: p.desc.into(), go: p.go.into() }
+}
+
+/// 단추 글자 ("해 보기"). 풀지 않는다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_tip_go() -> *const c_char {
+    static GO: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+    GO.get_or_init(|| c_string(tips::GO)).as_ptr()
 }
 
 /// 작업 공간 파일과 세션 파일에 저장한다 (workspaces::save_with_session). 못 했으면 false이고 `error`에 까닭 (sakadu_string_free로 푼다)
@@ -4875,7 +4992,7 @@ mod tests {
         let area = SakaduRect { l: 0.0, t: 0.0, r: 700.0, b: 600.0 };
         // SAFETY: 모두 위에 둔 값들이다
         unsafe {
-            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1);
+            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1, std::ptr::null(), 0);
             let n = sakadu_start_count(s);
             let mut items = Vec::new();
             for i in 0..n {
@@ -4900,13 +5017,33 @@ mod tests {
             sakadu_start_free(s);
             // 거르기와 안내 (아래쪽 줄이 있는 짜임의 말)
             let f = c"없는 이름";
-            let s = sakadu_start_layout(area, f.as_ptr(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1);
+            let s = sakadu_start_layout(area, f.as_ptr(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1, std::ptr::null(), 0);
             assert_eq!(sakadu_start_count(s), 0);
             assert!(sakadu_start_text(s, 1, 0, &mut t));
             sakadu_start_free(s);
-            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0);
+            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), 0);
             assert!(sakadu_start_text(s, 1, 0, &mut t));
             assert_eq!(CStr::from_ptr(t.text).to_str().unwrap(), "끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요");
+            sakadu_start_free(s);
+            // 기능 카드: 맨 위에 보이지만 차례는 맨 뒤 (첫 화살표는 늘 가던 곳에). 모르는 번호는 뺀다
+            let tips = [1u32, 99, 4];
+            let s = sakadu_start_layout(area, std::ptr::null(), 0.0, pins.as_ptr(), 1, favs.as_ptr(), 1, recent.as_ptr(), 2, drives.as_ptr(), 1, tips.as_ptr(), 3);
+            assert_eq!(sakadu_start_count(s), n + 2);
+            let mut it = std::mem::zeroed::<SakaduStartItem>();
+            assert!(sakadu_start_item(s, n + 1, &mut it));
+            assert_eq!((it.kind, it.drive, CStr::from_ptr(it.name).to_str().unwrap()), (4, 4, "파일을 맨 위에 두기"));
+            let mut title = SakaduRect::default();
+            sakadu_start_frame(s, &mut title);
+            assert!(it.rect.b < title.t);
+            assert!(sakadu_start_text(s, 0, 0, &mut t));
+            assert_eq!(CStr::from_ptr(t.text).to_str().unwrap(), "이런 것도 돼요");
+            // 카드 안의 자리와 그림
+            let p = sakadu_tip_parts(it.rect);
+            assert!(p.art.b < p.title.t && p.go.b < it.rect.b);
+            let mut line = 0.0f32;
+            let art = sakadu_tip_art(4, 1, &mut line).as_ref().unwrap();
+            assert!(art.count > 0 && art.view > line && line > 0.0);
+            assert!(sakadu_tip_art(4, 2, std::ptr::null_mut()).is_null() && sakadu_tip_art(6, 0, std::ptr::null_mut()).is_null());
             sakadu_start_free(s);
         }
         assert_eq!(sakadu_drive_used(1, 4), 0.75);
@@ -5229,7 +5366,7 @@ mod tests {
             assert!(recent(w).is_empty());
             assert!(sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
             // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
-            let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
+            let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 99)];
             assert_eq!(side(w), [true, true, true, false]);
             // 테마와 날짜 꼴: 기본값은 0, 바꾸면 세션 파일에 Windows와 같은 말로 적힌다
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1), sakadu_workspaces_look(w, 9)), (0, 0, 0));
@@ -5255,7 +5392,7 @@ mod tests {
             let places = sakadu_workspaces_places(w);
             assert_eq!(CStr::from_ptr(places).to_str(), Ok(""));
             sakadu_string_free(places);
-            assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, false) && !sakadu_workspaces_set_side(w, 9, true));
+            assert!(sakadu_workspaces_set_side(w, 0, false) && !sakadu_workspaces_set_side(w, 0, false) && sakadu_workspaces_set_side(w, 2, false) && !sakadu_workspaces_set_side(w, 99, true));
             assert!(sakadu_workspaces_set_new_tab(w, c"::same".as_ptr()));
             assert!(!sakadu_workspaces_set_new_tab(w, c"/bad\nside=none".as_ptr()));
             assert!(sakadu_workspaces_set_side(w, 5, true));
@@ -5268,6 +5405,18 @@ mod tests {
             // 사이드바의 Link 구역: 처음엔 펼쳐져 있고, 접으면 Windows와 같은 fold=links
             assert!(!sakadu_workspaces_side(w, 8) && !sakadu_workspaces_set_side(w, 8, false));
             assert!(sakadu_workspaces_set_side(w, 8, true) && !sakadu_workspaces_set_side(w, 8, true));
+            // 기능 카드: 처음엔 모두 권하고, 써 본 것은 한 번 적히면 빠진다. 끄면 없다 (tips=0)
+            let tips = |w: *const SakaduWorkspaces| {
+                let mut out = [0u32; 8];
+                let n = sakadu_workspaces_tips(w, out.as_mut_ptr(), out.len());
+                out[..n].to_vec()
+            };
+            assert_eq!(tips(w), [0, 1, 2, 3, 4, 5]);
+            assert!(sakadu_workspaces_tip_tried(w, 1) && !sakadu_workspaces_tip_tried(w, 1) && !sakadu_workspaces_tip_tried(w, 99));
+            // 이미 쓰고 있는 것(여기서는 나눈 칸)도 켤 때 빠진다. 한 번만 적는다
+            assert!(sakadu_workspaces_tips_infer(w) && !sakadu_workspaces_tips_infer(w));
+            assert_eq!(tips(w), [2, 3, 4, 5]);
+            assert!(sakadu_workspaces_side(w, 9) && sakadu_workspaces_set_side(w, 9, false) && tips(w).is_empty());
             let keys = [c"documents".as_ptr(), c"/Volumes/Disk".as_ptr()];
             assert!(sakadu_workspaces_set_places(w, keys.as_ptr(), keys.len()));
             assert!(!sakadu_workspaces_set_places(w, [c"bad,key".as_ptr()].as_ptr(), 1));
@@ -5299,6 +5448,8 @@ mod tests {
             assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "묶인 폴더 함께 보기도 남는다: {text}");
             assert!(text.contains("fold=links\n") && sakadu_workspaces_side(w, 8), "접은 묶음 구역도 남는다: {text}");
             assert!(text.contains("widecols=0\n") && !sakadu_workspaces_side(w, 7), "좁은 칸도 남는다: {text}");
+            assert!(text.contains("tips=0\n") && !sakadu_workspaces_side(w, 9), "끈 기능 카드도 남는다: {text}");
+            assert!(sakadu_workspaces_set_side(w, 9, true) && tips(w) == [2, 3, 4, 5], "써 본 기록도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
             assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));
             sakadu_string_free(new_tab);

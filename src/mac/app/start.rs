@@ -18,7 +18,7 @@ impl StartArt<Gfx> for MacStartArt<'_> {
             StartItem::Fav { path, .. } => Some((path.as_str(), crate::icons::looks_like_folder(path))),
             StartItem::Recent(path) => Some((path.as_str(), true)),
             StartItem::Drive(i) => self.places.get(*i).map(|(_, path)| (path.as_str(), true)),
-            StartItem::Computer => None,
+            StartItem::Computer | StartItem::Tip(_) => None,
         };
         if let Some((path, dir)) = path {
             g.icon_for_path(path, dir, r);
@@ -82,7 +82,7 @@ impl App {
     /// 고정한 폴더 카드 → 최근 위치 줄 → 위치 카드 (맥에는 아직 목록 필터가 없어 다 보인다)
     fn start_layout(&self, area: R, scroll: f32) -> StartView {
         let drives = self.start_drives();
-        shared::start_layout(area, "", scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: &self.recent, computer: false, drives: &drives, drives_label: "위치", foot_row: sakadu::ui::Chrome::PLATFORM.foot })
+        shared::start_layout(area, "", scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: &self.recent, computer: false, drives: &drives, drives_label: "위치", tips: &[], foot_row: sakadu::ui::Chrome::PLATFORM.foot })
     }
 
     /// 시작 화면의 스크롤 끝. 시작 화면이 아니면 None
@@ -99,7 +99,7 @@ impl App {
         match it {
             StartItem::Fav { path, .. } | StartItem::Recent(path) => Some(Location::Dir(path.clone())),
             StartItem::Drive(i) => self.places.get(*i).map(|(_, path)| Location::Dir(path.clone())),
-            StartItem::Computer => None,
+            StartItem::Computer | StartItem::Tip(_) => None,
         }
     }
 

@@ -304,6 +304,7 @@ impl App {
                 crate::WM_APP_FOLDER_MADE => self.on_folder_made(*Box::from_raw(lp.0 as *mut file_ops::FolderMade)),
                 crate::WM_APP_OPENED => self.on_opened(*Box::from_raw(lp.0 as *mut modal::Opened)),
                 crate::WM_APP_SCOPE => self.on_scope_ready(*Box::from_raw(lp.0 as *mut scopes::ScopeReady)),
+                crate::WM_APP_TIP => self.on_tip_found(*Box::from_raw(lp.0 as *mut tips::Found)),
                 crate::WM_APP_LINK_DROP => self.on_link_drop(*Box::from_raw(lp.0 as *mut link_side::LinkDrop)),
                 crate::WM_APP_UPDATE => self.on_update(*Box::from_raw(lp.0 as *mut update_ui::UpdateMsg)),
                 crate::WM_APP_CLIPPED => self.on_clipped(*Box::from_raw(lp.0 as *mut modal::Clipped)),
@@ -548,6 +549,10 @@ impl App {
         // 시작 화면 항목은 누른 순간의 위치를 연다 (아래의 이름 확정 등으로 목록이 바뀌어도)
         let start_target = match hit {
             Hit::Start(p, i) => self.start_target(p, i),
+            _ => None,
+        };
+        let tip = match hit {
+            Hit::Start(p, i) => self.start_tip_card(p, i),
             _ => None,
         };
         // 누르면 말풍선을 거두고 기다리던 것도 지운다 (누른 뒤에 말풍선·정보 카드가 뒤늦게 뜨지 않게)
@@ -797,6 +802,8 @@ impl App {
             Hit::Start(p, _) if !dbl => {
                 if let Some(loc) = start_target {
                     self.start_go(p, loc, ctrl, true);
+                } else if let Some(tip) = tip {
+                    self.run_tip(p, tip);
                 }
             }
             _ => {}

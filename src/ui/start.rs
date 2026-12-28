@@ -1,8 +1,9 @@
-//! 새 탭 시작 화면 ("어디로 이동할까요?"): 고정한 폴더(이 공간에 고정한 것과 즐겨찾기) 칸, 최근 위치, 드라이브(Windows, 내 PC 포함)·위치(맥).
+//! 새 탭 시작 화면 ("어디로 이동할까요?"): 써 볼 기능 카드(ui::tips), 고정한 폴더(이 공간에 고정한 것과 즐겨찾기) 칸, 최근 위치, 드라이브(Windows, 내 PC 포함)·위치(맥).
 //! 칸과 줄에는 이름만 보인다. 자리(start_layout), 키보드로 옮길 이웃(neighbor), 그리기(paint_start)를 두 앱이 함께 쓴다.
 //! 아이콘은 각 앱이 그린다 (StartArt). 최근 위치 목록(세션의 recent)을 고치는 규칙도 여기 있다 (명령 메뉴도 이 목록을 쓴다).
 //! 자리는 start_layout 한 곳에서 정해 그리기·누르기·키보드·스크롤이 같이 쓴다
 
+use super::tips::{self, Tip};
 use super::{Canvas, PaneGeom, focus_ring, hover_fill, scroll_metrics, seg_track};
 use crate::draw::{Color, Font, R};
 use crate::favorites::{Favorite, Favorites};
@@ -24,7 +25,7 @@ const CARD_R: f32 = R_CTRL;
 /// 최근 위치 줄: 파일 목록과 같은 높이
 const LINE_H: f32 = 28.0;
 const TITLE_H: f32 = 20.0;
-/// 시작 화면 영역이 이보다 낮으면 제목을 그리지 않는다
+/// 시작 화면 영역이 이보다 낮으면 제목과 기능 카드를 그리지 않는다
 const TITLE_MIN_AREA_H: f32 = 360.0;
 const SECTION_H: f32 = 16.0;
 const SECTION_GAP: f32 = 24.0;
@@ -40,6 +41,8 @@ pub enum StartItem {
     Computer,
     /// StartData::drives의 번호
     Drive(usize),
+    /// 써 볼 기능 (누르면 바로 해 준다)
+    Tip(Tip),
 }
 
 /// 시작 화면 배치. 좌표는 지금 스크롤이 반영된 화면 좌표
@@ -73,11 +76,11 @@ impl StartView {
         self.items.iter().position(|(_, r)| r.contains(x, y))
     }
 
-    /// 키보드로 고른 항목에 위아래 8씩 여백을 둔다. 첫 항목이면 제목까지 보인다.
+    /// 키보드로 고른 항목에 위아래 8씩 여백을 둔다. 첫 항목과 기능 카드면 맨 위까지 보인다.
     /// 목록이 줄어 배치만 끝에 맞춘 경우에도 탭에 저장된 scroll에서 옮기고, 앱에서 마지막에 범위를 맞춘다
     pub fn reveal(&self, cur: usize, scroll: f32) -> Option<f32> {
-        let (_, r) = self.items.get(cur)?;
-        Some(if cur == 0 {
+        let (it, r) = self.items.get(cur)?;
+        Some(if cur == 0 || matches!(it, StartItem::Tip(_)) {
             0.0
         } else if r.t - 8.0 < self.area.t {
             scroll - (self.area.t - (r.t - 8.0))
@@ -109,6 +112,8 @@ pub struct StartData<'a> {
     pub drives: &'a [StartDrive<'a>],
     /// 드라이브 구역의 이름 (Windows "드라이브", 맥 "위치")
     pub drives_label: &'static str,
+    /// 권할 기능 (아직 써 보지 않은 것, 권하는 차례대로. 껐으면 비운다)
+    pub tips: &'a [Tip],
     /// 칸 아래쪽 줄이 있는 짜임인지 (Windows #181과 새 맥 앱. 고정한 폴더가 없을 때의 안내가 다르다: 책갈피 단추가 없다)
     pub foot_row: bool,
 }
@@ -179,14 +184,15 @@ fn place_cards(list: Vec<StartItem>, x0: f32, y: &mut f32, cols: usize, card_w: 
     }
 }
 
-/// 화살표 방향의 다음 항목: ←→는 앞뒤, ↑↓는 바로 위·아래 줄에서 가로 가운데가 가장 가까운 것, Home·End는 처음·끝
+/// 화살표 방향의 다음 항목: ←→는 앞뒤, ↑↓는 바로 위·아래 줄에서 가로 가운데가 가장 가까운 것, Home은 첫 항목, End는 맨 아래 줄의 마지막.
+/// 기능 카드는 맨 위에 보이지만 차례는 맨 뒤다 (새 탭에서 ↓·Enter로 폴더를 여는 손버릇이 그대로 통하게). ←→는 그 사이를 건너뛰지 않는다
 pub fn neighbor(rects: &[R], from: usize, nav: Nav) -> usize {
     let Some(cur) = rects.get(from) else { return 0 };
     match nav {
-        Nav::Left => from.saturating_sub(1),
-        Nav::Right => (from + 1).min(rects.len() - 1),
+        Nav::Left => from.checked_sub(1).filter(|&i| rects[i].t <= cur.t + 1.0).unwrap_or(from),
+        Nav::Right => Some(from + 1).filter(|&i| rects.get(i).is_some_and(|r| r.t >= cur.t - 1.0)).unwrap_or(from),
         Nav::Home => 0,
-        Nav::End => rects.len() - 1,
+        Nav::End => (0..rects.len()).reduce(|a, b| if rects[b].t >= rects[a].t - 1.0 { b } else { a }).unwrap_or(from),
         Nav::Up | Nav::Down => {
             let down = nav == Nav::Down;
             // 지금 줄과 겹치지 않는 것 중 가장 가까운 줄
@@ -208,7 +214,7 @@ pub fn neighbor(rects: &[R], from: usize, nav: Nav) -> usize {
     }
 }
 
-/// 제목 → 고정한 폴더 카드 → 최근 위치 줄 → 드라이브(위치) 카드. 필터 글자가 있으면 이름에 그 글자가 든 것만.
+/// 기능 카드 → 제목 → 고정한 폴더 카드 → 최근 위치 줄 → 드라이브(위치) 카드. 필터 글자가 있으면 이름에 그 글자가 든 것만 (기능 카드는 숨긴다).
 /// area는 시작 화면 자리(start_area), scroll은 탭의 스크롤
 pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartView {
     // 맥에서 온 이름은 한글이 자모로 풀려(NFD) 있을 수 있어 양쪽을 합친 꼴로 맞춘다
@@ -218,13 +224,27 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
     let x0 = area.l + PAD;
     let top = area.t - scroll;
     let mut y = top + 16.0;
+    let mut heads = Vec::new();
+    // 기능 카드: 칸이 낮거나 글자로 거르는 중이면 없다 (갈 곳을 고르는 일이 먼저다)
+    let mut tip_cards = Vec::new();
+    if !d.tips.is_empty() && needle.is_empty() && area.h() >= TITLE_MIN_AREA_H {
+        heads.push((tips::HEAD, R::new(x0, y, x0 + w, y + SECTION_H)));
+        y += SECTION_H + 8.0;
+        let cols = tips::columns(w, CARD_GAP);
+        // 권할 것이 줄어도 카드 폭은 그대로 (하나 남은 카드가 옆으로 길어지지 않게)
+        let card_w = ((w - CARD_GAP * (cols - 1) as f32) / cols as f32).max(0.0);
+        for (i, tip) in d.tips.iter().take(cols).enumerate() {
+            let l = x0 + i as f32 * (card_w + CARD_GAP);
+            tip_cards.push((StartItem::Tip(*tip), R::new(l, y, l + card_w, y + tips::CARD_H)));
+        }
+        y += tips::CARD_H + SECTION_GAP;
+    }
     let title = if area.h() >= TITLE_MIN_AREA_H { R::new(x0, y, x0 + w, y + TITLE_H) } else { R::new(x0, y, x0 + w, y) };
     if title.h() > 0.0 {
         y += TITLE_H + 12.0;
     }
     let cols = (((w + CARD_GAP) / (CARD_MIN_W + CARD_GAP)).floor() as usize).clamp(1, 4);
     let card_w = ((w - CARD_GAP * (cols - 1) as f32) / cols as f32).max(0.0);
-    let mut heads = Vec::new();
     let mut items = Vec::new();
     let mut notes = Vec::new();
     // 이 공간에 고정한 폴더가 먼저, 그 뒤에 '모든 공간'(즐겨찾기)의 폴더. 둘 다에 있으면 한 번만
@@ -282,6 +302,7 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
         notes.push((format!("필터 ‘{filter}’에 맞는 위치가 없어요"), R::new(x0, y, x0 + w, y + NOTE_H)));
         y += NOTE_H;
     }
+    items.extend(tip_cards);
     StartView { title, heads, items, notes, height: y - top, scroll, area }
 }
 
@@ -312,7 +333,10 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
         let hot = hovered == Some(i);
         let iy = r.t + (r.h() - 16.0) / 2.0;
         let ic = R::new(r.l + 12.0, iy, r.l + 28.0, iy + 16.0);
-        let radius = if let StartItem::Recent(path) = it {
+        let radius = if let StartItem::Tip(tip) = it {
+            tips::paint_card(g, t, *tip, r, hot);
+            CARD_R
+        } else if let StartItem::Recent(path) = it {
             if hot {
                 g.fill_round(r, R_ROW, hover_fill(t));
             }
@@ -355,7 +379,7 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
                         }
                     }
                 }
-                StartItem::Recent(_) => {}
+                StartItem::Recent(_) | StartItem::Tip(_) => {}
             }
             CARD_R
         };
@@ -495,7 +519,7 @@ mod tests {
         let favs = Favorites { items: vec![f("업무", "/w/업무", true), f("사진", "/w/사진", true)], groups: Vec::new() };
         let recent = ["/w/업무".to_string(), "/w/다운로드".to_string()];
         let drives = [StartDrive { name: "홈", free: 0, total: 0 }, StartDrive { name: "외장 디스크", free: 1, total: 4 }];
-        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &drives, drives_label: "위치", foot_row: false };
+        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &drives, drives_label: "위치", tips: &[], foot_row: false };
         let area = R::new(0.0, 0.0, 700.0, 600.0);
         let v = start_layout(area, "", 0.0, &d);
         let kinds: Vec<&StartItem> = v.items.iter().map(|(it, _)| it).collect();
@@ -522,11 +546,43 @@ mod tests {
         assert_eq!(a.items[2].1.t - 30.0, b.items[2].1.t);
     }
 
+    /// 기능 카드: 제목 위에 폭만큼(셋까지) 놓이고, 차례는 맨 뒤라 새 탭에서 ↓·Enter로 폴더를 여는 손버릇이 그대로다.
+    /// 거르는 중이거나 칸이 낮으면 없다
+    #[test]
+    fn tip_cards_sit_on_top_but_come_last() {
+        let pins = [Favorite { name: "업무".into(), path: "/w/업무".into(), is_dir: true }];
+        let favs = Favorites::default();
+        let drives = [StartDrive { name: "홈", free: 0, total: 0 }];
+        let left = [Tip::Split, Tip::Find, Tip::Top, Tip::Link];
+        let d = StartData { pins: &pins, favs: &favs, recent: &[], computer: false, drives: &drives, drives_label: "위치", tips: &left, foot_row: true };
+        let area = R::new(0.0, 0.0, 700.0, 600.0);
+        let v = start_layout(area, "", 0.0, &d);
+        assert_eq!(v.heads[0].0, tips::HEAD);
+        let shown = |v: &StartView| v.items.iter().filter_map(|(it, _)| if let StartItem::Tip(t) = it { Some(*t) } else { None }).collect::<Vec<_>>();
+        assert_eq!(shown(&v), left[..3], "three at most, in order");
+        assert!(matches!(v.items[0].0, StartItem::Fav { .. }), "the first arrow key still lands on a folder");
+        let rects: Vec<R> = v.items.iter().map(|(_, r)| *r).collect();
+        assert!(rects[2].b < v.title.t && rects[2].t == rects[4].t && rects[4].r <= area.r - PAD);
+        // 키보드: 첫 폴더에서 ↑로 카드에, ↓로 돌아온다. ←→는 맨 아래와 맨 위를 건너뛰지 않고, End는 맨 아래 줄
+        assert_eq!(neighbor(&rects, 0, Nav::Up), 2);
+        assert_eq!(neighbor(&rects, 3, Nav::Down), 0);
+        assert_eq!((neighbor(&rects, 1, Nav::Right), neighbor(&rects, 2, Nav::Left)), (1, 2));
+        assert_eq!((neighbor(&rects, 2, Nav::Right), neighbor(&rects, 4, Nav::End), neighbor(&rects, 4, Nav::Home)), (3, 1, 0));
+        assert_eq!(v.reveal(4, 50.0), Some(0.0), "a card shows from the very top");
+        // 좁은 칸은 들어가는 만큼
+        assert_eq!(shown(&start_layout(R::new(0.0, 0.0, 420.0, 600.0), "", 0.0, &d)).len(), 2);
+        assert_eq!(shown(&start_layout(R::new(0.0, 0.0, 200.0, 600.0), "", 0.0, &d)).len(), 1);
+        assert!(shown(&start_layout(area, "업", 0.0, &d)).is_empty(), "filtering is about places");
+        assert!(shown(&start_layout(R::new(0.0, 0.0, 700.0, 300.0), "", 0.0, &d)).is_empty(), "a low pane keeps the room for places");
+        let none = start_layout(area, "", 0.0, &StartData { tips: &[], ..d });
+        assert!(shown(&none).is_empty() && none.heads[0].0 == "이 공간에 고정" && none.title.t == 16.0, "nothing left to try: as before");
+    }
+
     #[test]
     fn filtering_out_a_pinned_alias_does_not_restore_it_in_recent() {
         let path = if cfg!(windows) { "C:\\work" } else { "/work" };
         let pins = [Favorite { name: "업무".into(), path: path.into(), is_dir: true }];
-        let d = StartData { pins: &pins, favs: &Favorites::default(), recent: &[path.into()], computer: false, drives: &[], drives_label: "위치", foot_row: false };
+        let d = StartData { pins: &pins, favs: &Favorites::default(), recent: &[path.into()], computer: false, drives: &[], drives_label: "위치", tips: &[], foot_row: false };
         let v = start_layout(R::new(0.0, 0.0, 700.0, 600.0), "work", 0.0, &d);
         assert!(v.items.is_empty());
     }
@@ -536,7 +592,7 @@ mod tests {
     fn empty_pins_note_follows_the_chrome() {
         let favs = Favorites { items: Vec::new(), groups: Vec::new() };
         let note = |foot_row: bool| {
-            let d = StartData { pins: &[], favs: &favs, recent: &[], computer: false, drives: &[], drives_label: "위치", foot_row };
+            let d = StartData { pins: &[], favs: &favs, recent: &[], computer: false, drives: &[], drives_label: "위치", tips: &[], foot_row };
             start_layout(R::new(0.0, 0.0, 700.0, 600.0), "", 0.0, &d).notes.into_iter().map(|(s, _)| s).collect::<Vec<_>>()
         };
         assert_eq!(note(true), ["끌어 놓거나 우클릭해서 고정한 폴더가 여기에 보여요"]);
@@ -551,7 +607,7 @@ mod tests {
         let pins = [f("Work", "/w/Work")];
         let favs = Favorites { items: vec![f("work", "/w/work")], groups: Vec::new() };
         let recent = ["/w/WORK".to_string()];
-        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &[], drives_label: "위치", foot_row: false };
+        let d = StartData { pins: &pins, favs: &favs, recent: &recent, computer: false, drives: &[], drives_label: "위치", tips: &[], foot_row: false };
         let v = start_layout(R::new(0.0, 0.0, 700.0, 600.0), "", 0.0, &d);
         let kinds: Vec<StartItem> = v.items.into_iter().map(|(it, _)| it).collect();
         let work = StartItem::Fav { name: "Work".into(), path: "/w/Work".into() };

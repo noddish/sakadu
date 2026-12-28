@@ -17,6 +17,7 @@ pub mod side_flow;
 pub mod start;
 pub mod link_menu;
 pub mod tab_pick;
+pub mod tips;
 #[cfg(test)]
 pub(crate) mod test_canvas;
 pub mod toolbar;
@@ -49,6 +50,9 @@ pub trait Canvas {
     fn glyph_sized(&self, code: u16, r: R, size: f32, c: Color) {
         self.glyph_font(code, r, if size < 11.0 { Font::GlyphSmall } else if size < 14.0 { Font::GlyphMid } else { Font::Glyph }, c)
     }
+    /// SVG 경로 그림 (시작 화면의 기능 카드): 폭 view짜리 판을 r의 왼쪽 위에 맞춰 r의 폭만큼 키워 그린다. width는 판 좌표의 선 굵기.
+    /// 도형을 그리지 못하는 쪽은 비워 둔다
+    fn line_art(&self, _paths: &[(crate::icons::Paint, &'static str)], _view: f32, _r: R, _width: f32, _c: Color) {}
     /// r 밖에는 그리지 않는다 (unclip까지)
     fn clip(&self, r: R);
     fn unclip(&self);

@@ -156,7 +156,7 @@ impl App {
         }
     }
 
-    fn open_quick(&mut self) {
+    pub(super) fn open_quick(&mut self) {
         if self.settings.is_some() {
             return;
         }
@@ -201,6 +201,7 @@ impl App {
         self.start_preview_at(Spot::Quick);
         // 자동 미리 보기 카드는 숨고, 미리 보기 창의 처리기는 내려 둔다
         self.invalidate();
+        self.tip_tried(Tip::Look);
     }
 
     pub(super) fn close_quick(&mut self) {
@@ -235,6 +236,7 @@ impl App {
         self.focus();
         // 처리기를 내리고, 내려 두었던 미리 보기 창의 처리기를 다시 띄운다
         self.pending.push(Deferred::PreviewSync);
+        self.tip_quick_closed();
         self.invalidate();
     }
 

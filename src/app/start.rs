@@ -37,6 +37,8 @@ impl StartArt<Gfx> for WinStartArt<'_> {
                     g.icon(d.icon, r);
                 }
             }
+            // 기능 카드는 제 그림이 있다 (ui::tips)
+            StartItem::Tip(_) => {}
         }
     }
 }
@@ -69,7 +71,8 @@ impl App {
     /// 제목 → 즐겨찾기 폴더 카드 → 최근 위치 줄 → 드라이브 카드 (공통 배치: sakadu::ui::start::start_layout)
     fn start_layout(&self, area: R, filter: &str, scroll: f32) -> StartView {
         let drives = start_drives(&self.places);
-        shared::start_layout(area, filter, scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: self.shown_recent(), computer: true, drives: &drives, drives_label: "드라이브", foot_row: sakadu::ui::Chrome::PLATFORM.foot })
+        let tips = self.tips_left();
+        shared::start_layout(area, filter, scroll, &StartData { pins: self.pins(), favs: &self.favs, recent: self.shown_recent(), computer: true, drives: &drives, drives_label: "드라이브", tips: &tips, foot_row: sakadu::ui::Chrome::PLATFORM.foot })
     }
 
     /// 시작 화면과 명령 메뉴에 보일 최근 위치: 설정에서 껐으면 없다 (#167)
@@ -97,6 +100,15 @@ impl App {
             StartItem::Fav { path, .. } | StartItem::Recent(path) => Some(Location::Dir(util::normalize(path))),
             StartItem::Computer => Some(Location::Computer),
             StartItem::Drive(i) => self.places.drives.get(*i).map(|d| Location::Dir(d.path.clone())),
+            StartItem::Tip(_) => None,
+        }
+    }
+
+    /// 시작 화면 항목 i가 기능 카드면 그 기능
+    pub(super) fn start_tip_card(&self, p: usize, i: usize) -> Option<Tip> {
+        match self.start_view(p)?.items.get(i)? {
+            (StartItem::Tip(tip), _) => Some(*tip),
+            _ => None,
         }
     }
 
@@ -122,7 +134,7 @@ impl App {
                 let d = self.places.drives.get(*d)?;
                 if d.total > 0 { format!("{} 남음", format_size(d.free)) } else { d.path.clone() }
             }
-            StartItem::Computer => return None,
+            StartItem::Computer | StartItem::Tip(_) => return None,
         };
         (r.b > v.area.t && r.t < v.area.b).then_some((*r, text))
     }
@@ -163,6 +175,10 @@ impl App {
             // 테두리가 보이거나 글자로 걸러 두었을 때만 연다 (아니면 테두리부터 보인다): 탭을 열자마자 Enter로 엉뚱한 곳에 가지 않게
             VK_RETURN if !shift => {
                 let filtered = !self.panes[p].tab().filter.is_empty();
+                if let (true, Some((StartItem::Tip(tip), _))) = (self.start_keys, v.items.get(cur)) {
+                    self.run_tip(p, *tip);
+                    return true;
+                }
                 match v.items.get(cur).and_then(|(it, _)| self.start_location(it)) {
                     Some(loc) if self.start_keys || filtered => self.start_go(p, loc, ctrl, true),
                     _ => self.start_keys = n > 0,
@@ -244,7 +260,7 @@ pub(super) fn show_start_menu(hwnd: HWND, pane: usize, item: StartItem, loc: Loc
     match item {
         StartItem::Recent(_) => items.extend([(0, ""), (3, "최근 위치에서 빼기(&D)")]),
         StartItem::Fav { .. } | StartItem::Drive(_) => items.extend([(0, ""), (4, "속성(&R)")]),
-        StartItem::Computer => {}
+        StartItem::Computer | StartItem::Tip(_) => {}
     }
     let cmd = fav_ui::popup_menu(hwnd, pt, &items);
     match cmd {

@@ -508,10 +508,15 @@ enum SelfTest {
             // 느린 기계(자동 빌드의 Intel 맥)에서는 정해 둔 기다림이 모자라 멀쩡한 동작도 실패로 보인다: SAKADU_SELFTEST_WAIT=2면 두 배로 기다린다
             let slow = max(1, ProcessInfo.processInfo.environment["SAKADU_SELFTEST_WAIT"].flatMap(Double.init) ?? 1)
             func wait(_ s: Double = 0.6) async { try? await Task.sleep(for: .seconds(s * slow)) }
+            await wait()
+            await firstRunChecks(w, check: check, wait: wait)
+            // 뒤의 시험들은 홈을 연 새 한 칸에서 시작한다
+            let home = NSHomeDirectory()
+            w.panes.show(ScreenState(layout: .one, active: 0, showHidden: false, panes: [PaneScreen(tabs: [home], active: 0)]))
             let p = w.panes.active
             await wait()
-            firstRunChecks(w, check: check)
-            let home = NSHomeDirectory()
+            // 자동 빌드의 Intel 맥(가상 기계)은 켠 뒤 처음 그릴 때 가상 그래픽 장치가 10초쯤 붙잡기도 한다: 풀린 뒤에 목록이 온다
+            for _ in 0..<50 where p.tab.loading { await wait(0.1) }
             check("처음 폴더는 홈", p.tab.path == home)
             check("홈을 Rust로 읽음", (p.tab.listing?.count ?? 0) > 0)
             check("홈은 계정 이름 대신 '홈' (탭·창 제목)", p.tab.title == "홈" && w.window?.title == "홈")
@@ -777,6 +782,10 @@ enum SelfTest {
             await sidebarWidthChecks(w, check: check, wait: wait)
             await workspaceViewChecks(w, check: check, wait: wait)
             await panelChecks(w, check: check, wait: wait)
+            // 기능 카드: 앞의 시험들에서 쓴 기능은 카드로 하지 않았어도 빠져 있다
+            w.setSide(.tips, true)
+            check("기능 카드: 평소에 쓴 기능은 권하지 않음 (남은 것 \(w.store.tips))", w.store.tips.isEmpty)
+            w.setSide(.tips, false)
             await fullScreenChecks(w, check: check, wait: wait)
 
             try? FileManager.default.removeItem(atPath: configFolder)
@@ -789,7 +798,7 @@ enum SelfTest {
 extension SelfTest {
     /// 새로 설치했을 때의 기본값 (session::mac_first_run, 2026-12-23 사용자 결정): 설정 파일이 없는 시험 폴더로 켠 첫 창을 본다.
     /// 뒤의 시험들은 레일, Pinned 먼저, 폴더 따라가기를 켠 모습에서 하나씩 바꿔 보므로, 본 뒤에 그렇게 맞춰 둔다
-    static func firstRunChecks(_ w: MainWindowController, check: (String, Bool) -> Void) {
+    static func firstRunChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
         let side = w.sidebar, titles = side.debugTitles
         check("처음 켬: 새 탭은 시작 화면, 숨김 항목·미리 보기 창 끔, 미리 보기 카드 켬", w.store.newTabPlace == PaneTab.startPath
               && !w.panes.showHidden && !w.panes.previewOpen && w.panes.cardOn && w.store.side(.card))
@@ -799,9 +808,86 @@ extension SelfTest {
             titles.firstIndex(of: SidebarViewController.pinHint.title).map { at < $0 } == true } == true)
         check("처음 켬: 이 Mac은 접혀 있음 (지금 폴더까지 펼치지 않음)", !w.store.side(.treeFollow) && !side.treeFollow && !side.computerOpen && side.treeReads == 0)
         check("처음 켬: 사이드바 줄이 목록 너비를 채움 (안내 글이 잘리지 않고 이 Mac의 접기 표시가 오른쪽 끝에)", side.debugCellsFill)
+        await tipChecks(w, check: check, wait: wait)
         w.setLook(.spaces, SpaceView.rail.rawValue)
         w.setSide(.commonFirst, false)
         w.setSide(.treeFollow, true)
+    }
+
+    /// 시작 화면의 기능 카드 (처음 켠 창에서 본다: 아직 아무 기능도 쓰지 않았다). 폴더는 임시 폴더만 연다.
+    /// 찾기 카드는 누르지 않는다 (홈을 훑기 시작한다): 써 본 기록은 startChecks가 본다
+    static func tipChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {
+        let p = w.panes.active, sv = p.startView
+        let demo = makeDemoFolder("tips"), photos = demo + "/사진"
+        let kept = (TipFolders.split, TipFolders.look, TipFolders.top)
+        defer {
+            (TipFolders.split, TipFolders.look, TipFolders.top) = kept
+            try? FileManager.default.removeItem(atPath: demo)
+        }
+        FileManager.default.createFile(atPath: photos + "/바다.png", contents: Data("x".utf8))
+        FileManager.default.createFile(atPath: photos + "/메모.txt", contents: Data("x".utf8))
+        (TipFolders.split, TipFolders.look, TipFolders.top) = ([demo + "/문서", demo + "/업무"], [demo + "/없는 폴더", photos], [demo + "/문서"])
+        func cards() -> [FeatureTip] { sv.items.compactMap(\.tip) }
+        func until(_ ok: () -> Bool) async -> Bool {
+            for _ in 0..<60 {
+                if ok() { return true }
+                await wait(0.1)
+            }
+            return ok()
+        }
+        var looking: Bool { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
+
+        let first = cards()
+        check("처음 켬: 시작 화면이 열리고 기능 카드가 권하는 차례대로 (\(first.count)장)", p.tab.isStart && !first.isEmpty && first == Array(FeatureTip.allCases.prefix(first.count)))
+        check("기능 카드: 위쪽에 보이지만 차례는 맨 뒤 (첫 화살표는 늘 가던 곳에)", sv.items.first?.tip == nil && sv.items.last?.tip != nil
+              && (sv.items.last?.rect.maxY ?? 0) < (sv.items.first?.rect.minY ?? 0))
+        let last = (sv.accessibilityChildren() as? [NSAccessibilityElement])?.last
+        check("기능 카드: 손쉬운 사용은 제목과 설명을 읽음, 우클릭 메뉴는 없음", last?.accessibilityLabel() == sv.items.last?.name && last?.accessibilityHelp() == sv.items.last?.desc
+              && sv.menu(for: sv.items.count - 1) == nil)
+        p.focus()
+        sv.debugKey("down")
+        sv.debugKey("up")
+        check("기능 카드: ↑로 카드에 올라감", sv.items.indices.contains(sv.debugState.cursor) && sv.items[sv.debugState.cursor].tip != nil)
+
+        // 열지 않고 크게 보기: 없는 폴더는 건너뛰고, 글보다 사진을 고른다. 닫으면 다음에 여는 법을 알린다
+        w.runTip(.look)
+        check("기능 카드: 크게 보기가 사진이 든 폴더를 열고 훑어보기를 띄움", await until { looking } && p.tab.path == photos && p.selectedItems.map(\.name) == ["바다.png"])
+        check("기능 카드: 써 본 것은 빠짐", !w.store.tips.contains(.look))
+        if looking { p.toggleQuickLook() }
+        if await until({ !looking }) {
+            check("기능 카드: 훑어보기를 닫으면 다시 여는 법을 알림", await until { p.toast.text.contains("Space") })
+        } else {
+            print("건너뜀  기능 카드: 훑어보기를 닫은 알림 (훑어보기 판이 닫히지 않음. 맥이 잠겼을 때)")
+        }
+
+        // 파일을 맨 위에 두기
+        p.newTab(path: PaneTab.startPath)
+        await wait(0.2)
+        check("기능 카드: 빠진 자리에 다음 것이 들어옴", !cards().contains(.look) && cards() == Array(w.store.tips.prefix(cards().count)) && !cards().isEmpty)
+        // 맨 아래의 빈 파일은 건너뛰고 그 위의 파일을 올린다
+        FileManager.default.createFile(atPath: demo + "/문서/힣.txt", contents: nil)
+        w.runTip(.top)
+        check("기능 카드: 맨 위에 두기가 파일 하나를 고정하고 푸는 법을 알림", await until { p.topState == true } && p.tab.path == demo + "/문서"
+              && p.selectedItems.map(\.name) != ["힣.txt"]
+              && p.toast.text.contains("⌃⌘P") && !w.store.tips.contains(.top))
+        w.toggleTop(nil)
+
+        // 두 폴더 나란히 보기: 카드를 누른 것처럼
+        p.newTab(path: PaneTab.startPath)
+        await wait(0.2)
+        if let i = sv.items.firstIndex(where: { $0.tip == .split }) { sv.open(i, newTab: false) }
+        await wait(0.5)
+        check("기능 카드: 나란히 보기가 화면을 나누고 두 폴더를 엶", w.panes.layout == .twoH && w.panes.panes.prefix(2).map(\.tab.path) == [demo + "/문서", demo + "/업무"]
+              && w.panes.active.toast.text.contains("⌥⌘2") && !w.store.tips.contains(.split))
+        w.panes.setLayout(.one)
+
+        // 설정에서 끄면 카드가 없다. 뒤의 시작 화면 시험은 카드 없이 본다
+        w.panes.active.newTab(path: PaneTab.startPath)
+        await wait(0.2)
+        let before = w.panes.active.startView.items.contains { $0.tip != nil }
+        w.setSide(.tips, false)
+        check("기능 카드: 설정에서 끄면 바로 없어짐", before && w.store.tips.isEmpty && !w.panes.active.startView.items.contains { $0.tip != nil })
+        w.store.clearRecent()
     }
 }
 
