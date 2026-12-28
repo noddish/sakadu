@@ -1,0 +1,31 @@
+# 임시: Intel 맥에서 시험이 13초 멈추는 자리를 찾는다. 합치기 전에 지운다
+name: diag-intel-stall
+on:
+  push:
+    branches: [claude/project-thread-sg9pyh]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sample:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    env:
+      SAKADU_SELFTEST_WAIT: 2
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Sakadu-universal
+          run-id: 52238376340
+          github-token: ${{ github.token }}
+      - run: |
+          ditto -x -k Sakadu-universal.zip app
+          arch -x86_64 app/Sakadu.app/Contents/MacOS/Sakadu --selftest > app.log 2>&1 &
+          for _ in $(seq 600); do grep -q "설정에서 끄면 바로 없어짐" app.log && break; sleep 0.1; done
+          pid=$(pgrep -f 'MacOS/Sakadu --selftest' | head -1)
+          date -u +%T.%N; sudo sample "$pid" 12 10 -file "$PWD/s.txt" >/dev/null 2>&1 || echo "sample failed"
+          date -u +%T.%N; tail -5 app.log
+          echo "=== main thread"; awk '/com.apple.main-thread/{p=1} p{print; n++} n>260{exit}' s.txt | cut -c1-220
+          echo "=== others"; grep -nE "^ +[0-9]+ Thread_" s.txt | head -40
+          grep -nE "Sakadu|sakadu" s.txt | sort -t' ' -k5 -rn | head -60 | cut -c1-200
+          sudo pkill -f 'MacOS/Sakadu --selftest' || true
