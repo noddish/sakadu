@@ -1046,7 +1046,7 @@ mod space_menu_tests {
         marks.mark("E:\\먼 곳", &spaces).unwrap();
         assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)", "표시한 폴더 2개로 새 Link 만들기…(&C)"]);
         // 있는 공간: 이미 묶였으면 체크, 공유 폴더 자체에서는 흐리게, 이름의 &는 글자 그대로
-        let plan = spaces.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "봄 & 여름", None, &[], |_| false).unwrap();
+        let plan = spaces.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "봄 & 여름", "D:\\업무", |_| false).unwrap();
         spaces.add(plan, None);
         let marks = Marks::default();
         assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\a"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "-", "[v] ‘봄 && 여름’에 더하기"]);

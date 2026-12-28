@@ -154,7 +154,7 @@ fn create(mut spaces: Spaces, name: &str, parent: &str, members: &[String], save
     if dirs.iter().any(|p| p == "/") {
         return Err("디스크 전체는 연결할 수 없어요".into());
     }
-    let plan = spaces.plan_named(&dirs, name, Some(&parent), &[], |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
+    let plan = spaces.plan_named(&dirs, name, &parent, |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
     if plan.members.len() != dirs.len() {
         return Err("같은 이름으로 인식되는 폴더가 있어요".into());
     }

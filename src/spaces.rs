@@ -10,10 +10,11 @@
 //! - 폴더는 경로 글자로 알아본다 (tops와 같은 규칙: 대소문자·한글 자모 나뉨·끝의 '\'를 가리지 않는다)
 //! - 공유 폴더의 파일 번호(id)를 적어 둔다: 읽을 때 같은 폴더인지(정션으로 바꿔치기되지 않았는지), 밖에서 옮겼으면 어디인지 찾는 데 쓴다
 //!
-//! 만들 때 막는 것 (plan_new, check_member):
+//! 새 공유 폴더의 자리: Windows는 한곳(C:\LINK)에 01, 02 …로 이어 만들고(plan_home), 맥은 사용자가 고른 곳에 "Link - 이름"으로 만든다(plan_named)
+//!
+//! 만들 때 막는 것 (plan_home, plan_new, check_member):
 //! - 서로 위아래인 구성 폴더 (같은 파일이 일반 줄과 구역에 두 번 보이고, 모두 고르기로 공유 폴더째 지워질 수 있다)
 //! - 공유 폴더가 구성 폴더 안이나 위, 다른 공간의 공유 폴더 안에 생기는 것. 공유 폴더를 다른 공간의 구성 폴더로 쓰는 것
-//! - 드라이브·공유의 맨 위, 사용자 폴더들의 위처럼 넓은 곳에 저절로 만드는 것 (그 자리를 보는 모두에게 보일 수 있다)
 
 use crate::link_scopes::{self, Kept, Scope};
 use crate::tops::{dir_key, rest_under};
@@ -29,8 +30,12 @@ pub const MAX_MEMBERS: usize = 32;
 pub const NAME_MAX: usize = 60;
 /// 만들기 판의 이름 칸에 처음 들어 있는 이름. 그대로 두고 만들면 같은 이름의 폴더가 있을 때 뒤에 번호를 붙인다 (plan_named)
 pub const NEW_NAME: &str = "새 Link";
-/// 새 공유 폴더 이름의 앞말
+/// 고른 자리에 만드는 공유 폴더 이름의 앞말
 pub const FOLDER_PREFIX: &str = "Link - ";
+/// Windows에서 새 공유 폴더를 모아 두는 폴더의 이름 (C:\LINK). 이 폴더만 숨김으로 만들고, 안의 번호 폴더는 숨기지 않는다
+pub const HOME_NAME: &str = "LINK";
+/// 그 안의 폴더에 붙이는 가장 큰 번호. 더 긴 숫자("2027")는 사용자가 지은 이름으로 본다
+const HOME_LAST: u32 = 999;
 
 /// 공유 폴더의 파일 번호: (볼륨 일련번호, 파일 번호). 모르면(번호로 열 수 없는 디스크) None
 pub type FolderId = Option<(u32, u64)>;
@@ -71,12 +76,14 @@ pub enum Problem {
     BadName(String),
     /// 두 구성 폴더가 서로 위아래다
     Nested(String, String),
-    /// 공통 상위 폴더가 없거나(다른 드라이브) 넓은 곳이라 사용자가 자리를 골라야 한다
+    /// 모아 두는 폴더(C:\LINK)를 쓸 수 없어 사용자가 자리를 골라야 한다
     PickPlace,
     /// 고른 자리(공유 폴더)가 구성 폴더와 같거나 그 안·위다
     PlaceInMember(String),
     /// 공유 폴더 자리에 이미 무엇이 있다
     Exists(String),
+    /// 같은 이름의 공간이 이미 있다 (이름)
+    NameTaken(String),
     /// 그 폴더는 다른 공간의 공유 폴더이거나 그 안·위다
     OtherSpace(String),
     /// 이미 그 공간의 구성 폴더다
@@ -95,6 +102,7 @@ impl Problem {
             Problem::PickPlace => "Link 폴더를 만들 곳을 골라 주세요".to_string(),
             Problem::PlaceInMember(m) => format!("연결할 폴더({}) 안이나 그 위에는 Link 폴더를 만들 수 없어요", util::file_name(m)),
             Problem::Exists(p) => format!("같은 이름이 이미 있어요: {p}"),
+            Problem::NameTaken(n) => format!("같은 이름의 Link가 이미 있어요: {n}"),
             Problem::OtherSpace(p) => format!("다른 Link와 겹쳐서 쓸 수 없어요: {p}"),
             Problem::AlreadyMember => "이미 이 Link에 연결된 폴더예요".to_string(),
             Problem::Full => format!("Link는 {MAX_SPACES}개까지 만들 수 있어요"),
@@ -123,19 +131,6 @@ pub fn is_root(dir: &str) -> bool {
     d.len() <= util::root_len(&d)
 }
 
-/// 폴더들의 가장 가까운 공통 상위 폴더. 다른 드라이브라 없으면 None
-pub fn common_parent(dirs: &[String]) -> Option<String> {
-    let first = util::normalize(dirs.first()?);
-    let mut at = util::parent(&first);
-    while let Some(p) = at {
-        if dirs.iter().all(|d| is_inside(d, &p)) {
-            return Some(p);
-        }
-        at = util::parent(&p);
-    }
-    None
-}
-
 /// 공간 이름을 다듬고 쓸 수 있는지 본다 (공유 폴더 이름의 일부가 된다)
 pub fn clean_name(name: &str) -> Result<String, Problem> {
     let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -162,10 +157,12 @@ pub fn folder_name(name: &str) -> String {
     format!("{FOLDER_PREFIX}{name}")
 }
 
-/// 저절로 공유 폴더를 만들면 안 되는 자리인지: 드라이브·공유의 맨 위, 또는 guarded(사용자 폴더들의 위 "C:\Users",
-/// Windows·Program Files 같은 곳)와 같거나 그 위
-pub fn too_broad(place: &str, guarded: &[String]) -> bool {
-    is_root(place) || guarded.iter().any(|g| same_dir(place, g) || is_inside(g, place))
+/// 모아 두는 폴더(C:\LINK) 안의 번호 폴더면 그 폴더와 번호 ("C:\LINK\01" → "C:\LINK", 1)
+fn home_number(folder: &str) -> Option<(String, u32)> {
+    let home = util::parent(folder).filter(|h| util::file_name(h).eq_ignore_ascii_case(HOME_NAME))?;
+    let digits = Some(util::file_name(folder)).filter(|n| n.len() >= 2 && n.bytes().all(|b| b.is_ascii_digit()))?;
+    let n = digits.parse().ok().filter(|n| (1..=HOME_LAST).contains(n))?;
+    Some((home, n))
 }
 
 /// 네트워크 경로(\\서버\…)의 서버 이름 (소문자). 아니면 None
@@ -198,6 +195,7 @@ impl Spaces {
     pub fn load() -> Spaces {
         let mut spaces = util::load_config(FILE, Spaces::parse).unwrap_or_default();
         spaces.attach(util::load_config(link_scopes::FILE, link_scopes::parse).unwrap_or_default());
+        crate::pane::set_link_names(spaces.shown_names());
         spaces
     }
 
@@ -236,7 +234,9 @@ impl Spaces {
         match (util::config_file(FILE), util::config_file(PREV_FILE), util::config_file(link_scopes::FILE)) {
             (Some(path), Some(prev), Some(scopes)) => {
                 self.save_scopes_at(&scopes)?;
-                self.save_at(&path, &prev)
+                self.save_at(&path, &prev)?;
+                crate::pane::set_link_names(self.shown_names());
+                Ok(())
             }
             _ => Err(std::io::Error::other("APPDATA 없음")),
         }
@@ -361,10 +361,8 @@ impl Spaces {
         self.list.iter().position(|s| same_dir(&s.folder, dir))
     }
 
-    /// 새 공간을 만들 계획을 세운다. place가 None이면 구성 폴더들의 공통 상위 폴더에 만든다
-    /// (없거나 guarded에 걸리면 Problem::PickPlace: 사용자가 자리를 고른 뒤 place를 넘겨 다시 부른다).
-    /// exists는 그 경로에 무엇이 있는지 묻는다 (디스크를 보는 일은 부르는 쪽이 한다)
-    pub fn plan_new(&self, members: &[String], name: &str, place: Option<&str>, guarded: &[String], exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
+    /// 함께 묶을 폴더들을 정규화하고(중복은 하나로) 묶을 수 있는지 본다: 수, 서로 위아래, 다른 공간의 공유 폴더
+    fn check_members(&self, members: &[String]) -> Result<Vec<String>, Problem> {
         if self.list.len() >= MAX_SPACES {
             return Err(Problem::Full);
         }
@@ -388,15 +386,46 @@ impl Spaces {
                 }
             }
         }
+        match list.iter().find(|m| self.list.iter().any(|s| overlaps(&s.folder, m))) {
+            Some(m) => Err(Problem::OtherSpace(m.clone())),
+            None => Ok(list),
+        }
+    }
+
+    /// 모아 두는 폴더 home(C:\LINK)에 다음 번호(01, 02 …)로 만들 계획 (Windows). 번호는 기록에 있는 가장 큰 번호 다음부터 보고,
+    /// 이미 무엇이 있는 번호는 건너뛴다: 끝낸 공간의 폴더에 남은 파일이 새 공간에 섞이지 않게.
+    /// 폴더 이름에 공간 이름이 없으니 이름은 기록끼리 견준다: 처음 이름(NEW_NAME) 그대로면 "새 Link 2", "3" …, 적은 이름이 겹치면 막는다.
+    /// home을 쓸 수 없으면(그 폴더나 그 위가 묶여 있다, 번호가 다 찼다) Problem::PickPlace: 고른 자리로 plan_named를 부른다.
+    /// exists는 그 경로에 무엇이 있는지 묻는다 (디스크를 보는 일은 부르는 쪽이 한다)
+    pub fn plan_home(&self, members: &[String], name: &str, home: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
+        let members = self.check_members(members)?;
+        let name = self.free_name(name)?;
+        let taken: Vec<&String> = members.iter().chain(self.list.iter().flat_map(|s| s.members.iter().chain([&s.folder]))).collect();
+        if taken.iter().any(|d| same_dir(d, home) || is_inside(home, d)) {
+            return Err(Problem::PickPlace);
+        }
+        let last = self.list.iter().filter_map(|s| home_number(&s.folder)).filter(|(h, _)| same_dir(h, home)).map(|(_, n)| n).max().unwrap_or(0);
+        let mut folders = (last + 1..=HOME_LAST).map(|n| util::join(home, &format!("{n:02}")));
+        let folder = folders.find(|f| !taken.iter().any(|d| overlaps(d, f)) && !exists(f)).ok_or(Problem::PickPlace)?;
+        Ok(NewSpace { name, folder, members })
+    }
+
+    /// 다듬은 이름. 같은 이름의 공간이 있으면 처음 이름은 뒤에 번호를 붙이고, 사용자가 적은 이름은 막는다
+    fn free_name(&self, name: &str) -> Result<String, Problem> {
         let name = clean_name(name)?;
-        let place = match place {
-            Some(p) => util::normalize(p),
-            None => match common_parent(&list) {
-                Some(p) if !too_broad(&p, guarded) => p,
-                _ => return Err(Problem::PickPlace),
-            },
-        };
-        let folder = util::join(&place, &folder_name(&name));
+        let free = |n: &String| !self.list.iter().any(|s| s.name.to_lowercase() == n.to_lowercase());
+        if free(&name) {
+            return Ok(name);
+        }
+        let mut numbered = (2..=MAX_SPACES + 1).map(|n| format!("{NEW_NAME} {n}"));
+        if name == NEW_NAME { numbered.find(free) } else { None }.ok_or(Problem::NameTaken(name))
+    }
+
+    /// 고른 자리 place에 "Link - 이름"으로 만들 계획
+    pub fn plan_new(&self, members: &[String], name: &str, place: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
+        let list = self.check_members(members)?;
+        let name = clean_name(name)?;
+        let folder = util::join(&util::normalize(place), &folder_name(&name));
         if let Some(m) = list.iter().find(|m| overlaps(m, &folder)) {
             return Err(Problem::PlaceInMember(m.clone()));
         }
@@ -409,9 +438,6 @@ impl Spaces {
             if overlaps(&s.folder, &folder) || s.members.iter().any(|m| overlaps(m, &folder)) {
                 return Err(Problem::OtherSpace(s.folder.clone()));
             }
-            if let Some(m) = list.iter().find(|m| overlaps(&s.folder, m)) {
-                return Err(Problem::OtherSpace(m.clone()));
-            }
         }
         if exists(&folder) {
             return Err(Problem::Exists(folder));
@@ -419,18 +445,23 @@ impl Spaces {
         Ok(NewSpace { name, folder, members: list })
     }
 
-    /// 만들기 판에서 만들 계획 (plan_new와 같은 규칙). 이름을 정하지 않아 처음 이름(NEW_NAME) 그대로인데 같은 이름의 폴더가
+    /// 고른 자리에 만들 계획 (plan_new와 같은 규칙). 이름을 정하지 않아 처음 이름(NEW_NAME) 그대로인데 같은 이름의 폴더가
     /// 이미 있으면 "새 Link 2", "3" … 으로 짓는다
-    pub fn plan_named(&self, members: &[String], name: &str, place: Option<&str>, guarded: &[String], exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
+    pub fn plan_named(&self, members: &[String], name: &str, place: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
         let mut last = Problem::Full;
         for n in 1..=if name == NEW_NAME { 20 } else { 1 } {
             let name = if n == 1 { name.to_string() } else { format!("{name} {n}") };
-            match self.plan_new(members, &name, place, guarded, &exists) {
+            match self.plan_new(members, &name, place, &exists) {
                 Err(Problem::Exists(f)) => last = Problem::Exists(f),
                 other => return other,
             }
         }
         Err(last)
+    }
+
+    /// 번호 폴더의 보일 이름: (경로, "Link · 이름"). 폴더 이름이 "01"뿐이라 탭 제목과 경로 줄에는 공간 이름으로 보인다 (pane::set_link_names)
+    pub fn shown_names(&self) -> Vec<(String, String)> {
+        self.list.iter().filter(|s| home_number(&s.folder).is_some()).map(|s| (s.folder.clone(), format!("Link · {}", s.name))).collect()
     }
 
     /// 계획대로 만든 공유 폴더를 기록에 넣는다 (폴더는 부르는 쪽이 먼저 만든다). 넣은 공간의 번호
@@ -727,47 +758,105 @@ mod tests {
         false
     }
 
-    fn guarded() -> Vec<String> {
-        dirs(&["C:\\Users", "C:\\Windows", "C:\\Program Files"])
-    }
-
     fn made(spaces: &mut Spaces, members: &[&str], name: &str) -> usize {
-        let plan = spaces.plan_new(&dirs(members), name, None, &guarded(), none).unwrap();
+        let mut place = util::parent(members[0]).unwrap();
+        while !members.iter().all(|m| is_inside(m, &place)) {
+            place = util::parent(&place).unwrap();
+        }
+        let plan = spaces.plan_new(&dirs(members), name, &place, none).unwrap();
         spaces.add(plan, Some((7, 42)))
     }
 
-    /// 공통 상위 폴더에 "Link - 이름"을 만든다. 구성 폴더는 정규화되고 중복은 하나로 친다
+    /// 고른 자리에 "Link - 이름"을 만든다. 구성 폴더는 정규화되고 중복은 하나로 친다
     #[test]
-    fn a_new_space_goes_in_the_common_parent() {
+    fn a_new_space_goes_in_the_picked_place() {
         let s = Spaces::default();
-        let plan = s.plan_new(&dirs(&["D:\\업무\\캠페인\\봄", "d:\\업무\\거래처\\가나\\", "D:\\업무\\캠페인\\봄"]), "  봄  캠페인 ", None, &guarded(), none).unwrap();
+        let plan = s.plan_new(&dirs(&["D:\\업무\\캠페인\\봄", "d:\\업무\\거래처\\가나\\", "D:\\업무\\캠페인\\봄"]), "  봄  캠페인 ", "D:\\업무\\", none).unwrap();
         assert_eq!(plan.name, "봄 캠페인");
         assert_eq!(plan.folder, "D:\\업무\\Link - 봄 캠페인");
         assert_eq!(plan.members, dirs(&["D:\\업무\\캠페인\\봄", "D:\\업무\\거래처\\가나"]));
-        assert_eq!(common_parent(&dirs(&["\\\\nas\\팀\\a\\x", "\\\\NAS\\팀\\a\\y"])).as_deref(), Some("\\\\nas\\팀\\a"));
     }
 
-    /// 넓은 곳(드라이브·공유의 맨 위, 사용자 폴더들의 위)이나 다른 드라이브면 자리를 고르게 한다
+    const HOME: &str = "C:\\LINK";
+
+    /// 새 Link 폴더는 한곳(C:\LINK)에 01, 02…로 이어 만든다: 묶는 폴더들이 어디에 있든, 같은 상위 폴더에서 또 만들든 겹치지 않는다.
+    /// 0.29.0은 공통 상위 폴더에 늘 "Link - 새 Link"를 만들려다 "다른 Link와 겹쳐서 쓸 수 없어요"로 막혔다
     #[test]
-    fn broad_or_missing_common_parents_ask_for_a_place() {
-        let s = Spaces::default();
-        let ask = |m: &[&str]| s.plan_new(&dirs(m), "x", None, &guarded(), none);
-        assert_eq!(ask(&["D:\\a", "D:\\b"]), Err(Problem::PickPlace), "drive root");
-        assert_eq!(ask(&["\\\\nas\\팀\\a", "\\\\nas\\팀\\b"]), Err(Problem::PickPlace), "share root");
-        assert_eq!(ask(&["C:\\Users\\kim\\문서", "C:\\Users\\lee\\문서"]), Err(Problem::PickPlace), "above user folders");
-        assert_eq!(ask(&["C:\\a\\x", "D:\\a\\y"]), Err(Problem::PickPlace), "different drives");
-        // 한 사람의 사용자 폴더 안은 괜찮다
-        assert_eq!(ask(&["C:\\Users\\kim\\문서", "C:\\Users\\kim\\바탕 화면"]).unwrap().folder, "C:\\Users\\kim\\Link - x");
-        // 고른 자리를 넘기면 거기에 만든다
-        let plan = s.plan_new(&dirs(&["C:\\a\\x", "D:\\a\\y"]), "x", Some("E:\\함께"), &guarded(), none).unwrap();
-        assert_eq!(plan.folder, "E:\\함께\\Link - x");
+    fn new_links_are_numbered_in_one_home() {
+        let mut s = Spaces::default();
+        let old = s.plan_new(&dirs(&["C:\\팀\\03_마케팅\\a", "C:\\팀\\03_마케팅\\b"]), NEW_NAME, "C:\\팀\\03_마케팅", none).unwrap();
+        s.add(old, Some((7, 1)));
+        let mut make = |m: &[&str], name: &str| {
+            let plan = s.plan_home(&dirs(m), name, HOME, none).unwrap();
+            let made = (plan.name.clone(), plan.folder.clone());
+            s.add(plan, None);
+            made
+        };
+        let is = |name: &str, folder: &str| (name.to_string(), folder.to_string());
+        assert_eq!(make(&["C:\\팀\\03_마케팅\\캠페인\\새해", "C:\\팀\\03_마케팅\\인쇄물\\새해"], NEW_NAME), is("새 Link 2", "C:\\LINK\\01"));
+        assert_eq!(make(&["C:\\팀\\03_마케팅\\캠페인\\새해", "C:\\팀\\03_마케팅\\인쇄물\\새해"], NEW_NAME), is("새 Link 3", "C:\\LINK\\02"));
+        assert_eq!(make(&["D:\\a", "\\\\nas\\팀\\b"], "봄"), is("봄", "C:\\LINK\\03"), "other drives and servers need no question");
+        assert_eq!(s.list()[0].folder, "C:\\팀\\03_마케팅\\Link - 새 Link", "an older Link stays where it is");
+        assert_eq!(Spaces::parse(&s.serialize()), Some(s.clone()), "the record reads back whole");
+    }
+
+    /// 번호는 가장 큰 번호 다음으로 간다. 끊은 Link의 폴더처럼 이미 있는 번호는 건너뛰고(그 파일이 새 Link에 섞이지 않게), 번호가 아닌 이름은 세지 않는다
+    #[test]
+    fn numbers_go_on_and_skip_what_is_there() {
+        let mut s = Spaces::default();
+        let next = |s: &Spaces, there: &[&str]| s.plan_home(&dirs(&["D:\\a", "D:\\b"]), NEW_NAME, HOME, |p| there.contains(&p)).unwrap();
+        assert_eq!(next(&s, &["C:\\LINK\\01", "C:\\LINK\\02", "C:\\LINK\\2027"]).folder, "C:\\LINK\\03");
+        for _ in 0..3 {
+            let plan = next(&s, &[]);
+            s.add(plan, None);
+        }
+        s.remove(0);
+        assert_eq!(next(&s, &[]).folder, "C:\\LINK\\04", "an ended number is not filled again");
+        assert_eq!(next(&s, &["C:\\LINK\\04"]).folder, "C:\\LINK\\05");
+        s.relocate(0, "C:\\LINK\\2027");
+        assert_eq!(next(&s, &[]).folder, "C:\\LINK\\04", "a folder renamed to a year is not a number");
+        s.relocate(0, "C:\\LINK\\99");
+        assert_eq!(next(&s, &[]).folder, "C:\\LINK\\100");
+        // 묶는 폴더가 그 안에 있어도 번호만 비켜 간다
+        let inside = Spaces::default().plan_home(&dirs(&["C:\\LINK\\01", "D:\\b"]), "x", HOME, none).unwrap();
+        assert_eq!(inside.folder, "C:\\LINK\\02");
+    }
+
+    /// 번호로만 된 폴더는 공간 이름으로 보인다. 이름이 든 예전 폴더와 사용자가 지은 이름은 그대로
+    #[test]
+    fn numbered_folders_are_shown_by_the_link_name() {
+        let mut s = Spaces::default();
+        made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "예전");
+        for name in ["봄", "여름", "가을"] {
+            let plan = s.plan_home(&dirs(&["D:\\a", "D:\\b"]), name, HOME, none).unwrap();
+            s.add(plan, None);
+        }
+        s.relocate(2, "C:\\LINK\\여름 자료");
+        s.relocate(3, "D:\\2027\\03");
+        assert_eq!(s.shown_names(), vec![("C:\\LINK\\01".to_string(), "Link · 봄".to_string())]);
+    }
+
+    /// 그 자리를 쓸 수 없으면(그 폴더나 그 위를 묶었다) 자리를 고르게 한다. 폴더가 번호라 이름은 기록끼리만 견준다
+    #[test]
+    fn a_home_in_use_asks_for_a_place_and_names_do_not_repeat() {
+        let mut s = Spaces::default();
+        let plan = |s: &Spaces, m: &[&str], name: &str| s.plan_home(&dirs(m), name, HOME, none);
+        assert_eq!(plan(&s, &["C:\\", "D:\\b"], "x"), Err(Problem::PickPlace));
+        assert_eq!(plan(&s, &["c:\\link\\", "D:\\b"], "x"), Err(Problem::PickPlace));
+        made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "봄");
+        assert_eq!(plan(&s, &["D:\\a", "D:\\b"], " 봄 "), Err(Problem::NameTaken("봄".into())));
+        assert_eq!(plan(&s, &["D:\\업무\\Link - 봄", "D:\\b"], "x"), Err(Problem::OtherSpace("D:\\업무\\Link - 봄".into())));
+        assert_eq!(plan(&s, &["D:\\a"], "x"), Err(Problem::TooFew));
+        let shows_home = s.plan_new(&dirs(&["C:\\LINK", "D:\\업무\\c"]), "여름", "E:\\", none).unwrap();
+        s.add(shows_home, None);
+        assert_eq!(plan(&s, &["D:\\a", "D:\\b"], "x"), Err(Problem::PickPlace), "another Link shows C:\\LINK itself");
     }
 
     /// 서로 위아래인 구성 폴더, 하나뿐인 구성 폴더, 쓸 수 없는 이름, 이미 있는 자리는 막는다
     #[test]
     fn bad_plans_are_refused() {
         let s = Spaces::default();
-        let plan = |m: &[&str], name: &str| s.plan_new(&dirs(m), name, None, &guarded(), none);
+        let plan = |m: &[&str], name: &str| s.plan_new(&dirs(m), name, "D:\\업무", none);
         assert_eq!(plan(&["D:\\업무\\a"], "x"), Err(Problem::TooFew));
         assert_eq!(plan(&["D:\\업무\\a", "d:\\업무\\A\\"], "x"), Err(Problem::TooFew), "the same folder twice");
         assert!(matches!(plan(&["D:\\업무\\a", "D:\\업무\\a\\b"], "x"), Err(Problem::Nested(..))));
@@ -778,10 +867,10 @@ mod tests {
         assert_eq!(plan(&["D:\\업무\\a", "D:\\업무\\b"], "줄\n바꿈").unwrap().name, "줄 바꿈", "whitespace is folded into one space");
         assert!(matches!(plan(&["D:\\업무\\a", "D:\\업무\\b"], &"가".repeat(NAME_MAX + 1)), Err(Problem::BadName(_))));
         assert_eq!(plan(&["D:\\업무\\a", "D:\\업무\\b"], "끝에 점..").unwrap().name, "끝에 점");
-        let taken = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "x", None, &guarded(), |p| p == "D:\\업무\\Link - x");
+        let taken = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "x", "D:\\업무", |p| p == "D:\\업무\\Link - x");
         assert_eq!(taken, Err(Problem::Exists("D:\\업무\\Link - x".into())));
         // 고른 자리가 구성 폴더 안이면 막는다
-        let inside = s.plan_new(&dirs(&["D:\\업무\\a", "E:\\b"]), "x", Some("D:\\업무\\a\\속"), &guarded(), none);
+        let inside = s.plan_new(&dirs(&["D:\\업무\\a", "E:\\b"]), "x", "D:\\업무\\a\\속", none);
         assert_eq!(inside, Err(Problem::PlaceInMember("D:\\업무\\a".into())));
     }
 
@@ -790,12 +879,12 @@ mod tests {
     fn only_the_first_name_gets_a_number() {
         let s = Spaces::default();
         let taken = |p: &str| ["D:\\업무\\Link - 새 Link", "D:\\업무\\Link - 새 Link 2", "D:\\업무\\Link - 봄"].contains(&p);
-        let plan = |name: &str| s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), name, None, &guarded(), taken);
+        let plan = |name: &str| s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), name, "D:\\업무", taken);
         let made = plan(NEW_NAME).unwrap();
         assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 Link 3", "D:\\업무\\Link - 새 Link 3"));
         assert_eq!(plan("봄"), Err(Problem::Exists("D:\\업무\\Link - 봄".into())));
         assert_eq!(plan("여름").unwrap().name, "여름");
-        let full = s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), NEW_NAME, None, &guarded(), |_| true);
+        let full = s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), NEW_NAME, "D:\\업무", |_| true);
         assert!(matches!(full, Err(Problem::Exists(_))));
     }
 
@@ -818,8 +907,8 @@ mod tests {
         assert_eq!(Spaces::parse(&s.serialize()), Some(s.clone()), "every member is kept in the file");
         // 처음 만들 때도 같은 한도
         let many: Vec<String> = (0..=MAX_MEMBERS).map(|n| format!("E:\\일\\{n}")).collect();
-        assert_eq!(Spaces::default().plan_new(&many, "많음", None, &guarded(), none), Err(Problem::TooMany));
-        assert_eq!(Spaces::default().plan_new(&many[..MAX_MEMBERS], "많음", None, &guarded(), none).unwrap().members.len(), MAX_MEMBERS);
+        assert_eq!(Spaces::default().plan_new(&many, "많음", "E:\\일", none), Err(Problem::TooMany));
+        assert_eq!(Spaces::default().plan_new(&many[..MAX_MEMBERS], "많음", "E:\\일", none).unwrap().members.len(), MAX_MEMBERS);
     }
 
     /// 공간끼리 겹치지 않는다: 다른 공간의 공유 폴더를 구성 폴더로 쓰거나 그 안에 새 공유 폴더를 만들 수 없다
@@ -828,15 +917,15 @@ mod tests {
         let mut s = Spaces::default();
         made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "첫째");
         let shared = "D:\\업무\\Link - 첫째".to_string();
-        let r = s.plan_new(&[shared.clone(), "D:\\업무\\c".into()], "둘째", None, &guarded(), none);
+        let r = s.plan_new(&[shared.clone(), "D:\\업무\\c".into()], "둘째", "D:\\업무", none);
         assert!(matches!(r, Err(Problem::OtherSpace(_))), "a shared folder cannot be a member: {r:?}");
-        let r = s.plan_new(&dirs(&["E:\\x", "F:\\y"]), "둘째", Some(&shared), &guarded(), none);
+        let r = s.plan_new(&dirs(&["E:\\x", "F:\\y"]), "둘째", &shared, none);
         assert!(matches!(r, Err(Problem::OtherSpace(_))), "no shared folder inside another: {r:?}");
         // 같은 곳에 같은 이름으로 또 만들면 겹쳤다고 하지 않고 이름이 이미 있다고 한다 (만들기 판의 처음 이름은 그때 뒤에 번호를 붙인다)
-        let again = s.plan_new(&dirs(&["D:\\업무\\c", "D:\\업무\\d"]), "첫째", None, &guarded(), none);
+        let again = s.plan_new(&dirs(&["D:\\업무\\c", "D:\\업무\\d"]), "첫째", "D:\\업무", none);
         assert_eq!(again, Err(Problem::Exists(shared.clone())));
         // 다른 공간의 구성 폴더를 또 묶는 것은 된다 (한 폴더가 여러 공간에 든다)
-        let ok = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\c"]), "둘째", None, &guarded(), none).unwrap();
+        let ok = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\c"]), "둘째", "D:\\업무", none).unwrap();
         s.add(ok, None);
         assert_eq!(s.of_member("d:\\업무\\A"), vec![0, 1]);
         assert_eq!(s.of_member("D:\\업무\\c"), vec![1]);
@@ -871,11 +960,10 @@ mod tests {
         assert_eq!(marks.mark("", &s), Ok(false));
         assert_eq!(marks.len(), 2);
         assert!(marks.contains("e:\\캠페인\\봄"));
-        // 표시한 것에 지금 폴더를 더해 묶는다: 공통 상위 폴더가 없으면 자리를 고르게 한다
+        // 표시한 것에 지금 폴더를 더해 묶는다
         let members = marks.with(&dirs(&["F:\\팀\\자료", "d:\\업무\\거래처\\가나"]));
         assert_eq!(members, dirs(&["D:\\업무\\거래처\\가나", "E:\\캠페인\\봄", "F:\\팀\\자료"]));
-        assert_eq!(s.plan_new(&members, "x", None, &guarded(), none), Err(Problem::PickPlace));
-        assert_eq!(s.plan_new(&members, "x", Some("G:\\함께"), &guarded(), none).unwrap().members, members);
+        assert_eq!(s.plan_new(&members, "x", "G:\\함께", none).unwrap().members, members);
         assert!(marks.unmark("E:\\캠페인\\봄\\"));
         assert!(!marks.unmark("E:\\캠페인\\봄"));
         marks.clear();
@@ -903,7 +991,7 @@ mod tests {
     fn the_file_round_trips() {
         let mut s = Spaces::default();
         made(&mut s, &["D:\\a=b\\봄 캠페인", "D:\\a=b\\거래처"], "봄=1");
-        let plan = s.plan_new(&dirs(&["\\\\nas\\팀\\x\\가", "\\\\nas\\팀\\x\\나"]), "팀", None, &guarded(), none).unwrap();
+        let plan = s.plan_new(&dirs(&["\\\\nas\\팀\\x\\가", "\\\\nas\\팀\\x\\나"]), "팀", "\\\\nas\\팀\\x", none).unwrap();
         s.add(plan, None);
         let text = s.serialize();
         assert!(text.contains("id=00000007:000000000000002a\n"), "{text}");
@@ -1053,7 +1141,7 @@ mod tests {
         assert_eq!((s.scopes_text(), s.kept.len()), (scopes, 0));
         // 같은 자리에 새로 만든 Link(번호가 다르다)에는 붙지 않는다
         s.remove(0);
-        let plan = s.plan_new(&dirs(&["D:\\업무\\가나", "D:\\업무\\봄"]), "봄", None, &guarded(), none).unwrap();
+        let plan = s.plan_new(&dirs(&["D:\\업무\\가나", "D:\\업무\\봄"]), "봄", "D:\\업무", none).unwrap();
         s.add(plan, Some((7, 99)));
         assert_eq!(read(&s.serialize(), &s.scopes_text()).list[0].scopes, []);
     }

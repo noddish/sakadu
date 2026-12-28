@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn scopes_follow_moves() {
         let mut spaces = Spaces::default();
-        let plan = spaces.plan_new(&[p("업무/가나"), p("업무/봄"), p("업무/여름")], "봄", None, &[], |_| false).unwrap();
+        let plan = spaces.plan_new(&[p("업무/가나"), p("업무/봄"), p("업무/여름")], "봄", &p("업무"), |_| false).unwrap();
         let i = spaces.add(plan, Some((7, 42)));
         spaces.edit(i, |s| s.add_scope("가나·봄", Some((7, 50)), &[0, 1]));
         assert!(spaces.moved(&p("업무/봄"), &p("업무/봄 행사")));

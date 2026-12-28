@@ -363,7 +363,7 @@ mod tests {
     fn link(members: &[&str]) -> spaces::Spaces {
         let mut spaces = spaces::Spaces::default();
         let dirs: Vec<String> = members.iter().map(|m| format!("D:\\업무\\{m}")).collect();
-        let plan = spaces.plan_new(&dirs, "봄", None, &[], |_| false).unwrap();
+        let plan = spaces.plan_new(&dirs, "봄", "D:\\업무", |_| false).unwrap();
         spaces.add(plan, None);
         spaces
     }
