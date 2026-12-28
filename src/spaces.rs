@@ -395,7 +395,7 @@ impl Spaces {
     /// 모아 두는 폴더 home(C:\LINK)에 다음 번호(01, 02 …)로 만들 계획 (Windows). 번호는 기록에 있는 가장 큰 번호 다음부터 보고,
     /// 이미 무엇이 있는 번호는 건너뛴다: 끝낸 공간의 폴더에 남은 파일이 새 공간에 섞이지 않게.
     /// 폴더 이름에 공간 이름이 없으니 이름은 기록끼리 견준다: 처음 이름(NEW_NAME) 그대로면 "새 Link 2", "3" …, 적은 이름이 겹치면 막는다.
-    /// home을 쓸 수 없으면(그 폴더나 그 위가 묶여 있다, 번호가 다 찼다) Problem::PickPlace: 고른 자리로 plan_named를 부른다.
+    /// home을 쓸 수 없으면(그 폴더나 그 위가 묶여 있다, 번호가 다 찼다) Problem::PickPlace: 고른 자리로 plan_picked를 부른다.
     /// exists는 그 경로에 무엇이 있는지 묻는다 (디스크를 보는 일은 부르는 쪽이 한다)
     pub fn plan_home(&self, members: &[String], name: &str, home: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
         let members = self.check_members(members)?;
@@ -413,12 +413,11 @@ impl Spaces {
     /// 다듬은 이름. 같은 이름의 공간이 있으면 처음 이름은 뒤에 번호를 붙이고, 사용자가 적은 이름은 막는다
     fn free_name(&self, name: &str) -> Result<String, Problem> {
         let name = clean_name(name)?;
-        let free = |n: &String| !self.list.iter().any(|s| s.name.to_lowercase() == n.to_lowercase());
-        if free(&name) {
+        if !self.has_name(&name) {
             return Ok(name);
         }
         let mut numbered = (2..=MAX_SPACES + 1).map(|n| format!("{NEW_NAME} {n}"));
-        if name == NEW_NAME { numbered.find(free) } else { None }.ok_or(Problem::NameTaken(name))
+        if name == NEW_NAME { numbered.find(|n| !self.has_name(n)) } else { None }.ok_or(Problem::NameTaken(name))
     }
 
     /// 고른 자리 place에 "Link - 이름"으로 만들 계획
@@ -457,6 +456,17 @@ impl Spaces {
             }
         }
         Err(last)
+    }
+
+    /// plan_home이 자리를 고르라고 했을 때 고른 자리 place에 만들 계획 (Windows). plan_named에 더해 이름을 기록끼리도 견준다
+    pub fn plan_picked(&self, members: &[String], name: &str, place: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
+        self.free_name(name)?;
+        let named = |folder: &str| util::file_name(folder).strip_prefix(FOLDER_PREFIX).is_some_and(|n| self.has_name(n));
+        self.plan_named(members, name, place, |p| named(p) || exists(p))
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        self.list.iter().any(|s| s.name.to_lowercase() == name.to_lowercase())
     }
 
     /// 번호 폴더의 보일 이름: (경로, "Link · 이름"). 폴더 이름이 "01"뿐이라 탭 제목과 경로 줄에는 공간 이름으로 보인다 (pane::set_link_names)
@@ -820,6 +830,21 @@ mod tests {
         // 묶는 폴더가 그 안에 있어도 번호만 비켜 간다
         let inside = Spaces::default().plan_home(&dirs(&["C:\\LINK\\01", "D:\\b"]), "x", HOME, none).unwrap();
         assert_eq!(inside.folder, "C:\\LINK\\02");
+    }
+
+    /// C:\LINK를 쓸 수 없어 고른 자리에 만들 때도 이름은 기록끼리 견준다: 다른 곳에 있는 Link와 같은 이름이 생기지 않게
+    #[test]
+    fn names_do_not_repeat_in_a_picked_place_either() {
+        let mut s = Spaces::default();
+        for name in [NEW_NAME, "봄"] {
+            made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], name);
+        }
+        let plan = |name: &str, there: &str| s.plan_picked(&dirs(&["D:\\a", "D:\\b"]), name, "E:\\모음", |p| p == there);
+        let made = plan(NEW_NAME, "").unwrap();
+        assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 Link 2", "E:\\모음\\Link - 새 Link 2"));
+        assert_eq!(plan(NEW_NAME, "E:\\모음\\Link - 새 Link 2").unwrap().name, "새 Link 3", "a folder left there is skipped too");
+        assert_eq!(plan("봄", ""), Err(Problem::NameTaken("봄".into())));
+        assert_eq!(plan("여름", "").unwrap().folder, "E:\\모음\\Link - 여름");
     }
 
     /// 번호로만 된 폴더는 공간 이름으로 보인다. 이름이 든 예전 폴더와 사용자가 지은 이름은 그대로

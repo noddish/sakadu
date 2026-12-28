@@ -423,7 +423,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
             let start = members.first().and_then(|m| util::parent(m));
             let title = format!("{home}를 쓸 수 없어요 · Link 폴더를 만들 곳 고르기");
             let Some(place) = shell::pick_folder(hwnd, &title, start.as_deref()) else { return };
-            let plan = match with_app(|a| a.spaces.plan_named(&members, name, &place, there)) {
+            let plan = match with_app(|a| a.spaces.plan_picked(&members, name, &place, there)) {
                 Some(Ok(plan)) => plan,
                 Some(Err(problem)) => {
                     with_app(|a| a.make_failed(pane, problem.text()));
