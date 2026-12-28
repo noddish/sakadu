@@ -624,7 +624,21 @@ final class WorkspaceStore {
         case wideCols = 7
         /// 사이드바의 Link 구역을 접었다 (세션의 fold=links. Windows #168)
         case linksFolded = 8
+        /// 시작 화면에 기능 카드를 보인다 (세션의 tips. Windows와 같다)
+        case tips = 9
     }
+
+    /// 시작 화면에 권할 기능: 아직 써 보지 않은 것 (세션의 tried). 카드를 껐으면 없다
+    var tips: [FeatureTip] {
+        var out = [UInt32](repeating: 0, count: FeatureTip.allCases.count)
+        let n = sakadu_workspaces_tips(raw, &out, out.count)
+        return out.prefix(n).compactMap(FeatureTip.init(rawValue:))
+    }
+    /// 써 봤다고 적는다. 처음이면 true
+    func tipTried(_ tip: FeatureTip) -> Bool { sakadu_workspaces_tip_tried(raw, tip.rawValue) }
+    /// 켤 때: 이미 쓰고 있는 기능(칸 나누기, 둘 이상의 공간, 맨 위에 고정)은 써 봤다고 적는다
+    func inferTips() { _ = sakadu_workspaces_tips_infer(raw) }
+
     /// 고르는 화면 설정 (세션 파일의 것, Windows와 같은 값): 테마(0 시스템, 1 밝게, 2 어둡게), 날짜 꼴(0 오늘·어제 꼴, 1 2026-11-03 09:12 꼴)
     enum Look: UInt32 {
         case theme = 0

@@ -96,6 +96,10 @@ pub struct Look {
     pub start_recent: bool,
     /// Link 함께 보기: 연결된 폴더를 열면 목록 아래에 Link 구역을 붙인다 (#168). 끄면 모든 칸에서 구역을 숨긴다 (Link 기록은 그대로). 기본은 켬
     pub link_zones: bool,
+    /// 시작 화면에 아직 써 보지 않은 기능을 권하는 카드를 보인다 (ui::tips). 기본은 켬
+    pub tips: bool,
+    /// 써 본 기능의 이름 (ui::tips::Tip::key): 권하는 카드에서 빠진다. 모르는 이름도 그대로 둔다 (새 버전이 적은 것일 수 있다)
+    pub tried: Vec<String>,
     /// 기본 보기 (#177): 설정의 '모든 칸에 적용'과 새 Workspace, 저장된 값이 없는 칸이 쓰는 정렬·분류와 보기 형태.
     /// 칸에서 바꾼 정렬·보기는 지금처럼 칸마다 따로 남는다. 앱 전체에 하나다. 기본은 이름 오름차순·분류 없음, 자세히
     pub def_sort: crate::pane::Arrange,
@@ -120,6 +124,8 @@ impl Default for Look {
             tree_follow: true,
             start_recent: true,
             link_zones: true,
+            tips: true,
+            tried: Vec::new(),
             def_sort: crate::pane::Arrange::default(),
             def_view: crate::pane::ViewMode::default(),
         }
@@ -243,6 +249,7 @@ pub(crate) fn write_body(out: &mut String, s: &Session) {
     writeln!(out, "treefollow={}", s.look.tree_follow as u8).unwrap();
     writeln!(out, "startrecent={}", s.look.start_recent as u8).unwrap();
     writeln!(out, "linkzones={}", s.look.link_zones as u8).unwrap();
+    writeln!(out, "tips={}\ntried={}", s.look.tips as u8, s.look.tried.join(",")).unwrap();
     // 기본 보기 (#177): 칸의 pane= 줄과 같은 꼴의 숫자 (정렬 값, 내림차순 여부 / 보기 번호)
     writeln!(out, "defsort={},{}", s.look.def_sort.code(), s.look.def_sort.desc as u8).unwrap();
     writeln!(out, "defview={}", s.look.def_view.code()).unwrap();
@@ -344,6 +351,8 @@ pub(crate) fn parse_body<'a>(lines: impl IntoIterator<Item = &'a str>) -> Sessio
             "treefollow" => s.look.tree_follow = value != "0",
             "startrecent" => s.look.start_recent = value != "0",
             "linkzones" => s.look.link_zones = value != "0",
+            "tips" => s.look.tips = value != "0",
+            "tried" => s.look.tried = names(value),
             // 기본 보기 (#177): 숫자가 아니면 줄이 없던 것처럼 기본값 그대로. 모르는 번호는 Arrange·ViewMode가 기본으로 읽는다
             "defsort" => {
                 if let Some((code, desc)) = value.trim().split_once(',').and_then(|(c, d)| Some((c.trim().parse::<u8>().ok()?, d.trim().parse::<u8>().ok()?))) {
@@ -442,6 +451,8 @@ mod tests {
                 tree_follow: false,
                 start_recent: false,
                 link_zones: false,
+                tips: false,
+                tried: vec!["split".into(), "look".into()],
                 def_sort: crate::pane::Arrange { key: crate::pane::OrderKey::Created, desc: true, group: crate::group::GroupKey::Type },
                 def_view: crate::pane::ViewMode::Small,
             },
@@ -516,6 +527,16 @@ mod tests {
     }
 
     /// 최근 위치 켜고 끄기: 이 줄이 없는 예전 파일도 켠 채로 연다 (#167)
+    /// 기능 카드: 이 줄이 없는 예전 파일도 켜져 있고, 써 본 것은 없다
+    #[test]
+    fn tips_default_on_for_old_files() {
+        let look = parse("sakadu-session 1\nlayout=2").unwrap().look;
+        assert!(look.tips && look.tried.is_empty());
+        let look = parse("sakadu-session 1\ntips=0\ntried=find, space,later").unwrap().look;
+        assert!(!look.tips);
+        assert_eq!(look.tried, ["find", "space", "later"], "a name this version does not know is kept");
+    }
+
     #[test]
     fn start_recent_defaults_on_for_old_files() {
         assert!(parse("sakadu-session 1\nlayout=2").unwrap().look.start_recent);

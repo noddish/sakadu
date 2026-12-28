@@ -251,7 +251,7 @@ final class PanesController: NSViewController, PaneDelegate {
                     preview: PreviewSpot(on: previewOpen, pin: previewPane.pinPath))
     }
 
-    /// 그 화면으로 연다 (시작할 때, 작업 공간을 바꿀 때). nil이면 홈 한 칸. 숨김 항목 보기는 keepHidden이면 지금 것을 둔다 (작업 공간과 상관없다)
+    /// 그 화면으로 연다 (시작할 때, 작업 공간을 바꿀 때). nil이면(처음 켰을 때) 시작 화면 한 칸. 숨김 항목 보기는 keepHidden이면 지금 것을 둔다 (작업 공간과 상관없다)
     func show(_ state: ScreenState?, keepHidden: Bool = false) {
         for p in panes {
             p.view.removeFromSuperview()
@@ -264,7 +264,7 @@ final class PanesController: NSViewController, PaneDelegate {
             let kept = Self.usable(s.tabs, active: s.active)
             return makePane(paths: kept.paths, active: kept.active, look: PaneLook(sort: s.sort, stop: s.stop, tree: s.tree), cols: s.cols)
         }
-        if panes.isEmpty { panes = [makePane(paths: [NSHomeDirectory()], look: defaultLook)] }
+        if panes.isEmpty { panes = [makePane(paths: [PaneTab.startPath], look: defaultLook)] }
         // 적힌 칸이 화면 나누기보다 적으면 첫 칸의 폴더로 채운다
         while panes.count < layout.count { panes.append(makePane(paths: [panes[0].tab.path], look: defaultLook)) }
         activeIndex = min(max(0, state?.active ?? 0), layout.count - 1)
@@ -318,6 +318,7 @@ final class PanesController: NSViewController, PaneDelegate {
             return self.newTabPlace()
         }
         p.onForgetRecent = { [weak self] in self?.onForgetRecent?($0) }
+        p.onTip = { [weak self] in self?.onTip?($0) }
         addChild(p)
         return p
     }
@@ -328,6 +329,9 @@ final class PanesController: NSViewController, PaneDelegate {
     var newTabPlace: () -> String? = { PaneTab.startPath }
     /// 시작 화면의 최근 위치에서 뺐다
     var onForgetRecent: ((String) -> Void)?
+    /// 시작 화면의 기능 카드를 눌렀다 / 그 기능을 썼다 (Tips.swift)
+    var onTip: ((FeatureTip) -> Void)?
+    var onTry: ((FeatureTip) -> Void)?
 
     /// 시작 화면에 보일 것이 바뀌었다: 시작 화면을 보이는 칸들을 다시 그린다
     func refreshStart() { for p in panes { p.refreshStart() } }
@@ -346,6 +350,7 @@ final class PanesController: NSViewController, PaneDelegate {
         setActive(activeIndex)
         active.focus()
         syncWatch()
+        if l.count > 1 { onTry?(.split) }
     }
 
     /// 다음·이전 칸 (끝에서 처음으로 돈다). 칸이 하나면 false
@@ -653,6 +658,7 @@ final class PanesController: NSViewController, PaneDelegate {
     /// 칸이 폴더를 읽었다 (사이드바 폴더 트리가 고친다)
     var onListingRead: ((Listing) -> Void)?
     func paneNewLink(_ pane: PaneViewController, note: String?) { onNewLink?(note) }
+    func paneDidTry(_ pane: PaneViewController, _ tip: FeatureTip) { onTry?(tip) }
     /// 칸의 우클릭 메뉴에서 새 Link 만들기 판을 열려 한다 (판에 보일 말)
     var onNewLink: ((String?) -> Void)?
 
@@ -838,6 +844,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         search.onShow = { [weak self] on in
             self?.showSearch(on)
             self?.panes.updatePreview()
+            if on { self?.tried(.find) }
         }
         search.onHot = { [weak self] in self?.panes.updatePreview() }
         panes.searchPick = { [weak self] in self?.search.previewHit }
@@ -881,6 +888,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             self.panes.refreshStart()
             self.saveNow()
         }
+        panes.onTip = { [weak self] in self?.runTip($0) }
+        panes.onTry = { [weak self] in self?.tried($0) }
         commands.source = { [weak self] typed in self?.commandItems(typed) ?? [] }
         commands.onClose = { [weak self] in self?.panes.active.focus() }
         commands.onRun = { [weak self] item, place in self?.runCommand(item, place) }
@@ -958,6 +967,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         panes.setWideCols(store.side(.wideCols))
         refreshLinks()
         NotificationCenter.default.addObserver(self, selector: #selector(linksChanged), name: .sakaduLinksChanged, object: nil)
+        // 이미 쓰고 있는 기능은 시작 화면에서 권하지 않는다
+        store.inferTips()
         panes.show(store.screen(store.current))
         // 공간이 하나도 없었으면 지금 화면으로 '기본'이 생긴다 (파일에는 화면이 바뀌거나 끌 때 쓴다)
         store.follow(panes.screen)
@@ -1669,6 +1680,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         store.follow(panes.screen)
         syncWorkspaces()
         saveNow()
+        tried(.space)
         renameWorkspace(sender)
     }
 
@@ -1808,7 +1820,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func setSide(_ which: WorkspaceStore.Side, _ on: Bool) {
         guard store.setSide(which, on) else { return }
         if which == .commonFirst || which == .treeFollow { syncWorkspaces() }
-        if which == .startRecent { panes.refreshStart() }
+        if which == .startRecent || which == .tips { panes.refreshStart() }
         if which == .card { panes.cardOn = on }
         if which == .linkZones { panes.setLinkZones(on) }
         if which == .wideCols { panes.setWideCols(on) }
@@ -1902,6 +1914,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             guard let self, turn == linkTurn else { return }
             links = list
             sidebar.setLinks(list, folded: store.side(.linksFolded))
+            if !list.isEmpty { tried(.link) }
         }
     }
 
@@ -2255,7 +2268,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     @objc func newTab(_ sender: Any?) { panes.active.addTab() }
 
-    /// 시작 화면에 보일 것: 이 공간에 고정한 것, Global(없으면 맥의 기본 폴더들), 최근 위치(설정에서 껐으면 없음), 디스크
+    /// 시작 화면에 보일 것: 이 공간에 고정한 것, 즐겨찾기(없으면 맥의 기본 폴더들), 최근 위치(설정에서 껐으면 없음), 디스크, 권할 기능
     func startData() -> StartData {
         func place(_ s: SideItem) -> StartData.Place {
             let leaf = (s.path as NSString).lastPathComponent
@@ -2265,7 +2278,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         let pins = workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins.filter { !$0.isGroup } : []
         let favs = Core.favorites()?.filter { !$0.isGroup }
             ?? SidebarViewController.defaultFavorites().map { SideItem(name: $0.title, path: $0.path, isDir: true, isGroup: false, collapsed: false) }
-        return StartData(pins: pins.map(place), favs: favs.map(place), recent: store.side(.startRecent) ? store.recent : [], disks: StartData.disks())
+        return StartData(pins: pins.map(place), favs: favs.map(place), recent: store.side(.startRecent) ? store.recent : [], disks: StartData.disks(), tips: store.tips)
     }
 
     /// ⌘T·+로 여는 새 탭의 자리 (세션의 newtab2. Windows와 같은 값): 시작 화면, 같은 폴더(nil), 또는 그 폴더

@@ -149,6 +149,8 @@ struct WorkspaceDesk {
         recentCount = side?.recentCount() ?? 0
     }
     @Published var startRecent = true { didSet { if !refreshingSide && startRecent != oldValue { side?.set(.startRecent, startRecent) } } }
+    /// 새 탭 위쪽에 아직 써 보지 않은 기능을 카드로 보인다 (Windows와 같은 설정)
+    @Published var showTips = true { didSet { if !refreshingSide && showTips != oldValue { side?.set(.tips, showTips) } } }
     /// 좁은 칸: 켜면 옆으로 밀어 보기(가로 스크롤), 끄면 뒤쪽 열 숨기기 (Windows와 같은 설정)
     @Published var wideCols = true { didSet { if !refreshingSide && wideCols != oldValue { side?.set(.wideCols, wideCols) } } }
     // Link (Windows 설정 › Link와 같은 일): 고치는 길은 Links.swift
@@ -258,6 +260,7 @@ struct WorkspaceDesk {
         showCard = side.get(.card)
         showPreview = side.previewOpen()
         startRecent = side.get(.startRecent)
+        showTips = side.get(.tips)
         recentCount = side.recentCount()
         treeFollow = side.get(.treeFollow)
         wideCols = side.get(.wideCols)
@@ -528,6 +531,10 @@ extension SettingsView {
                     Text(verbatim: model.newTabPlace).tag(model.newTabPlace)
                 }
             }
+            Toggle(isOn: $model.showTips) {
+                Text("써 볼 기능 보이기")
+                Text("새 탭 위쪽에 아직 써 보지 않은 기능을 카드로 보여요")
+            }
             Toggle("최근 위치 기록하고 보이기", isOn: $model.startRecent)
             LabeledContent {
                 Button("비우기") { model.clearRecent() }
@@ -539,7 +546,7 @@ extension SettingsView {
         } header: {
             Text("새 탭")
         } footer: {
-            Text("끄면 방문 기록을 더 남기지 않고 시작 화면과 명령 메뉴(⌘K)에서 최근 위치를 숨겨요.")
+            Text("최근 위치를 끄면 방문 기록을 더 남기지 않고 시작 화면과 명령 메뉴(⌘K)에서 최근 위치를 숨겨요.")
         }
     }
 

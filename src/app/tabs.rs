@@ -338,6 +338,9 @@ impl App {
         self.layout_edits();
         self.update_title();
         self.tree_follow();
+        if l != Layout::One {
+            self.tip_tried(Tip::Split);
+        }
         self.invalidate();
     }
 

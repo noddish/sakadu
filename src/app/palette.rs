@@ -371,6 +371,7 @@ impl App {
             self.pal_check_status();
         }
         self.pal_focus_input();
+        self.tip_tried(Tip::Find);
     }
 
     /// 결과가 바뀔 때 한 번만 같은 이름을 찾는다. 스크롤·마우스 이동에 다시 세지 않는다

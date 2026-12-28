@@ -80,6 +80,8 @@ pub const WM_APP_UPDATE: u32 = WM_APP + 0x24;
 pub const WM_APP_SCOPE: u32 = WM_APP + 0x25;
 /// 사이드바의 Link 줄에 놓은 파일: Link 폴더를 확인했다 (LPARAM: Box<LinkDrop>)
 pub const WM_APP_LINK_DROP: u32 = WM_APP + 0x26;
+/// 기능 카드(훑어보기·맨 위에 고정)를 해 볼 파일을 찾았다 (LPARAM: Box<tips::Found>)
+pub const WM_APP_TIP: u32 = WM_APP + 0x27;
 
 thread_local! {
     static APP: RefCell<Option<Box<app::App>>> = const { RefCell::new(None) };

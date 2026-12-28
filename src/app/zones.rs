@@ -477,6 +477,7 @@ impl App {
         let at = if parent.is_some_and(|p| spaces::same_dir(&p, &link_home())) { folder } else { format!("‘{}’", util::file_name(&folder)) };
         self.flash(pane, format!("묶음을 만들었어요 · 모음 폴더 {at}{who}{hidden}"));
         self.side_rows_moved();
+        self.tip_tried(Tip::Link);
     }
 
     /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)

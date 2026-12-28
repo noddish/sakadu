@@ -56,6 +56,9 @@ impl sakadu::ui::Canvas for Gfx {
             Gfx::glyph_font(self, code, r, f, c);
         }
     }
+    fn line_art(&self, paths: &[(sakadu::icons::Paint, &'static str)], view: f32, r: R, width: f32, c: Color) {
+        Gfx::line_art(self, paths, view, r, width, c)
+    }
     fn clip(&self, r: R) {
         Gfx::clip(self, r)
     }
@@ -161,6 +164,8 @@ pub struct Gfx {
     pub software: bool,
     /// 사카두 아이콘(sakadu::icons)의 도형: 번호 → (칠하는 방법, 판 좌표의 도형). 팩토리 자원이라 렌더 타깃을 다시 만들어도 쓴다
     vectors: RefCell<HashMap<u16, Vec<(sakadu::icons::Paint, ID2D1PathGeometry)>>>,
+    /// 기능 카드 그림(Canvas::line_art)의 도형: 경로 글의 주소 → 판 좌표의 도형. 팩토리 자원
+    arts: RefCell<HashMap<usize, Option<ID2D1PathGeometry>>>,
     /// 앱 로고의 도형 (판 좌표, 처음 그릴 때 만든다). 팩토리 자원
     logo: RefCell<Option<ID2D1PathGeometry>>,
     /// 아이콘 선: 둥근 끝, 둥근 이음
@@ -281,6 +286,7 @@ impl Gfx {
                 names: RefCell::new(sakadu::typo::NameCache::default()),
                 software: false,
                 vectors: RefCell::new(HashMap::new()),
+                arts: RefCell::new(HashMap::new()),
                 logo: RefCell::new(None),
                 round,
             })
@@ -619,6 +625,29 @@ impl Gfx {
             }
         });
         true
+    }
+
+    /// 경로 그림을 r의 왼쪽 위에서 r의 폭에 맞춰 그린다 (판의 폭 view, 선 굵기 width는 판 좌표)
+    fn line_art(&self, paths: &[(sakadu::icons::Paint, &'static str)], view: f32, r: R, width: f32, c: Color) {
+        use sakadu::icons::Paint;
+        if self.rt.is_none() {
+            return;
+        }
+        let mut cache = self.arts.borrow_mut();
+        let brush = self.brush(c);
+        self.on_board(R::new(r.l, r.t, r.r, r.t + r.w()), r.w(), view, |rt, _| {
+            for (paint, d) in paths {
+                let Some(geo) = cache.entry(d.as_ptr() as usize).or_insert_with(|| self.path_geometry(d)) else { continue };
+                unsafe {
+                    if *paint != Paint::Stroke {
+                        rt.FillGeometry(&*geo, brush, None);
+                    }
+                    if *paint != Paint::Fill {
+                        rt.DrawGeometry(&*geo, brush, width, self.round.as_ref());
+                    }
+                }
+            }
+        });
     }
 
     /// 판(view × view) 좌표로 그리게 변환을 걸고 draw(렌더 타깃, 판 1의 DIP)를 부른 뒤 되돌린다.

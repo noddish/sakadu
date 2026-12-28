@@ -74,6 +74,11 @@ impl Tops {
         util::load_config(FILE, Tops::parse).unwrap_or_default()
     }
 
+    /// 고정한 것이 하나도 없는지
+    pub fn is_empty(&self) -> bool {
+        self.folders.is_empty()
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         util::save_config(FILE, &self.serialize())
     }

@@ -235,6 +235,10 @@ impl App {
             if waited {
                 self.refresh_cursor();
             }
+            // 시작 화면의 기능 카드로 연 폴더면 이어서 그 기능을 해 준다
+            if ok {
+                self.tip_listed(p);
+            }
         }
         // 펼친 폴더도 다시 읽는다 (F5·폴더 감시로 다시 읽을 때 하위 항목도 따라오게)
         if ok {

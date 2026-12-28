@@ -136,6 +136,8 @@ final class PaneTab {
     func paneMoveTabs(_ pane: PaneViewController, _ group: [Int], toPane q: Int)
     /// 우클릭 'Link'의 새 Link 만들기…: 설정 › Link의 만들기 판을 연다 (note: 판에 보일 말, #168)
     func paneNewLink(_ pane: PaneViewController, note: String?)
+    /// 이 칸에서 그 기능을 썼다 (시작 화면의 기능 카드에서 빠진다)
+    func paneDidTry(_ pane: PaneViewController, _ tip: FeatureTip)
 }
 
 /// 칸 하나: 위에 이어진 탭, 가운데 파일 목록(목록·간단히·아이콘), 아래 경로 막대.
@@ -151,6 +153,10 @@ final class PaneViewController: NSViewController {
     /// 다시 읽은 뒤 이름 고치기를 시작할 것 (새 폴더): 만든 탭과 폴더를 함께 둔다.
     /// 읽는 사이 다른 탭이나 폴더로 가면 버린다 (거기에 같은 이름의 것이 있으면 엉뚱한 것을 고치게 된다)
     var pendingRename: (tab: PaneTab, dir: String, name: String)?
+    /// 그 폴더를 읽어 보인 뒤에 할 일 (기능 카드가 연 폴더에서 이어서 한다). 읽는 사이 다른 탭이나 폴더로 가면 버린다
+    var afterLoad: (tab: PaneTab, dir: String, run: () -> Void)?
+    /// 훑어보기를 닫으면 한 번 할 일 (기능 카드로 열었을 때의 알림)
+    var lookClosed: (() -> Void)?
     /// 파일 작업의 알림
     let toast = ToastView()
     private(set) var tabs: [PaneTab]
@@ -255,6 +261,8 @@ final class PaneViewController: NSViewController {
     var newTabPlace: () -> String? = { PaneTab.startPath }
     /// 시작 화면의 최근 위치에서 뺐다 (메인 창이 기록에서 빼고 모든 시작 화면을 고친다)
     var onForgetRecent: ((String) -> Void)?
+    /// 시작 화면의 기능 카드를 눌렀다
+    var onTip: ((FeatureTip) -> Void)?
     private let pathBar = PathBar()
     private let foot = FootBar()
     private var columns: [NSUserInterfaceItemIdentifier: NSTableColumn] = [:]
@@ -710,6 +718,7 @@ final class PaneViewController: NSViewController {
         startScroll.isHidden = true
         startView.onOpen = { [weak self] path, newTab in self?.openFromStart(path, newTab: newTab) }
         startView.onForget = { [weak self] in self?.onForgetRecent?($0) }
+        startView.onTip = { [weak self] in self?.onTip?($0) }
         startView.onActivate = { [weak self] in self?.becameActive() }
         startView.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         startView.onType = { [weak self] in self?.typeToFilter($0) ?? false }
@@ -1358,6 +1367,10 @@ final class PaneViewController: NSViewController {
         if let wait = pendingRename {
             pendingRename = nil
             if wait.tab === t && t.path == wait.dir { beginRename(named: wait.name) }
+        }
+        if let next = afterLoad {
+            afterLoad = nil
+            if next.tab === t && t.path == next.dir && t.error == nil { next.run() }
         }
     }
 
@@ -2073,7 +2086,10 @@ final class PaneViewController: NSViewController {
         let paths = selectedItems.map(\.path)
         let result = l.setTops(paths: paths, on: !state)
         if let note = result.note { toast.show(note, sticky: result.failed) }
-        if result.changed { delegate?.paneDidChangeTops(self, dirs: Set(paths.map { ($0 as NSString).deletingLastPathComponent })) }
+        if result.changed {
+            delegate?.paneDidChangeTops(self, dirs: Set(paths.map { ($0 as NSString).deletingLastPathComponent }))
+            if !state { delegate?.paneDidTry(self, .top) }
+        }
     }
 
     /// 그 폴더들의 고정이 바뀌었다: 그 폴더를 보이거나 펼쳐 둔 탭마다 고정을 다시 읽고 다시 늘어놓는다. 고른 것은 같은 항목에 남는다
@@ -2142,6 +2158,7 @@ final class PaneViewController: NSViewController {
             if !selectedItems.isEmpty { toast.show(Archive.noLook) }
         } else if !selectedItems.isEmpty {
             panel.makeKeyAndOrderFront(nil)
+            delegate?.paneDidTry(self, .look)
         }
     }
 
@@ -2159,6 +2176,9 @@ final class PaneViewController: NSViewController {
         MainActor.assumeIsolated {
             panel.dataSource = nil
             panel.delegate = nil
+            let closed = lookClosed
+            lookClosed = nil
+            closed?()
         }
     }
 }
