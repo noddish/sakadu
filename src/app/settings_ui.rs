@@ -1903,11 +1903,11 @@ impl App {
     /// 새 Link 만들기 판 (#168): 이름, 묶을 폴더들(표시해 둔 폴더. 앱이 켜 있는 동안만), 더하기, 만들기
     fn make_card(&self) -> Card {
         let marks = self.space_marks.list();
-        let mut rows = vec![row("이름", "구역 머리글과 사이드바에 보이는 이름 · Link 폴더의 이름은 ‘Link - 이름’이 돼요", Widget::Text(self.link_name.clone(), Ctl::LinkName))];
+        let mut rows = vec![row("이름", "구역 머리글과 사이드바, 탭에 보이는 이름", Widget::Text(self.link_name.clone(), Ctl::LinkName))];
         rows.extend(marks.iter().enumerate().take(u8::MAX as usize).map(|(i, m)| row_status(util::file_name(m), "연결할 폴더", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0))));
         rows.push(row("폴더 더하기", "목록에서 폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’로도 여기에 들어와요", Widget::Button("더하기…".into(), Ctl::MarkAdd, 0)));
         if marks.len() >= 2 {
-            rows.push(row("Link 만들기", "폴더들이 든 곳에 Link 폴더를 만들어요 · 서로 멀리 있으면 둘 곳을 골라요", Widget::Button("만들기".into(), Ctl::MarksMake, 0)));
+            rows.push(row("Link 만들기", format!("숨긴 폴더 {}에 01, 02처럼 번호를 이어서 Link 폴더를 만들어요 · 만들 수 없으면 둘 곳을 골라요", zones::link_home()), Widget::Button("만들기".into(), Ctl::MarksMake, 0)));
         } else {
             rows.push(row_body("Link 만들기", if marks.is_empty() { "함께 볼 폴더를 둘 이상 더해 주세요" } else { "폴더를 하나 더 더해 주세요" }, Widget::None));
         }
@@ -1932,6 +1932,8 @@ impl App {
                 self.load(p, true);
             }
         }
+        // 번호뿐인 Link 폴더를 보고 있으면 창 제목도 새 이름으로
+        self.update_title();
         // 사이드바의 Link 줄(#168)이 늘거나 줄었을 수 있다
         self.side_rows_moved();
         self.refresh_settings();

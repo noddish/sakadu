@@ -368,21 +368,35 @@ impl App {
     }
 }
 
-/// 공유 폴더를 저절로 만들면 안 되는 자리의 기준: 사용자 폴더들의 위(C:\Users), Windows, Program Files, ProgramData
-fn guarded_places() -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("USERPROFILE").map(|h| h.to_string_lossy().into_owned()) {
-        out.extend(util::parent(&home));
-    }
-    for var in ["WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"] {
-        if let Some(v) = std::env::var_os(var) {
-            out.push(util::normalize(&v.to_string_lossy()));
-        }
-    }
-    out
+/// 새 Link 폴더를 모아 두는 폴더: Windows가 든 드라이브의 LINK (보통 C:\LINK)
+pub(super) fn link_home() -> String {
+    let drive = std::env::var("SystemDrive").ok().filter(|d| matches!(d.as_bytes(), [c, b':'] if c.is_ascii_alphabetic()));
+    format!("{}\\{}", drive.as_deref().unwrap_or("C:"), spaces::HOME_NAME)
 }
 
-/// 공유 공간 만들기 (만들기 판 → 모달 실행, link_make). 자리를 골라야 하면 폴더 고르기 창을 띄운다 (App 빌림 밖에서)
+/// 모아 두는 폴더 home(없으면 만든다) 안에 Link 폴더 folder를 만든다. 만들 권한이 없거나, home 자리에 파일이나
+/// 다른 곳을 가리키는 연결(정션)이 있거나, 그사이 folder가 생겼으면 false (연결을 따라가 엉뚱한 곳에 만들지 않는다).
+/// home은 처음 쓸 때(비어 있을 때)만 숨긴다: 사용자가 숨김을 풀어 두었으면 다음 Link를 만들 때 다시 숨기지 않는다
+fn make_in_home(home: &str, folder: &str) -> bool {
+    let _ = std::fs::create_dir(home);
+    if crate::space_probe::plain_dir(home).is_none() {
+        return false;
+    }
+    let first = std::fs::read_dir(home).is_ok_and(|mut items| items.next().is_none());
+    if std::fs::create_dir(folder).is_err() {
+        return false;
+    }
+    if first {
+        let hidden = crate::hide::apply(&[home.to_string()], true, &mut |_| {});
+        if let Some((_, e)) = hidden.failed.first() {
+            crate::diag::log(|| format!("spaces: hiding {} failed: {e}", spaces::HOME_NAME));
+        }
+    }
+    true
+}
+
+/// 공유 공간 만들기 (만들기 판 → 모달 실행, link_make). C:\LINK에 다음 번호로 만든다.
+/// 거기에 만들 수 없으면 폴더 고르기 창을 띄워 고른 자리에 "Link - 이름"으로 만든다 (App 빌림 밖에서)
 pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &str) {
     // 표시해 둔 뒤 밖에서 지우거나 옮긴 폴더는 묶지 않는다 (없는 폴더가 구성 폴더로 남는다): 표시에서 빼고 알린다
     if let Some(gone) = members.iter().find(|m| !std::path::Path::new(m).is_dir()).cloned() {
@@ -392,26 +406,38 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
         });
         return;
     }
-    let guarded = guarded_places();
-    let plan = |place: Option<&str>| with_app(|a| a.spaces.plan_named(&members, name, place, &guarded, |p| std::path::Path::new(p).exists()));
-    let mut result = plan(None);
-    if matches!(result, Some(Err(spaces::Problem::PickPlace))) {
-        let start = members.first().and_then(|m| util::parent(m));
-        let Some(place) = shell::pick_folder(hwnd, "Link 폴더를 만들 곳 고르기", start.as_deref()) else { return };
-        result = plan(Some(&place));
-    }
-    let plan = match result {
-        Some(Ok(plan)) => plan,
+    let there = |p: &str| std::fs::symlink_metadata(p).is_ok();
+    let home = link_home();
+    let planned = match with_app(|a| a.spaces.plan_home(&members, name, &home, there)) {
+        Some(Ok(plan)) if make_in_home(&home, &plan.folder) => Some(plan),
+        Some(Ok(_) | Err(spaces::Problem::PickPlace)) => None,
         Some(Err(problem)) => {
             with_app(|a| a.make_failed(pane, problem.text()));
             return;
         }
         None => return,
     };
-    if let Err(e) = std::fs::create_dir(&plan.folder) {
-        with_app(|a| a.make_failed(pane, format!("Link 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
-        return;
-    }
+    let plan = match planned {
+        Some(plan) => plan,
+        None => {
+            let start = members.first().and_then(|m| util::parent(m));
+            let title = format!("{home}를 쓸 수 없어요 · Link 폴더를 만들 곳 고르기");
+            let Some(place) = shell::pick_folder(hwnd, &title, start.as_deref()) else { return };
+            let plan = match with_app(|a| a.spaces.plan_picked(&members, name, &place, there)) {
+                Some(Ok(plan)) => plan,
+                Some(Err(problem)) => {
+                    with_app(|a| a.make_failed(pane, problem.text()));
+                    return;
+                }
+                None => return,
+            };
+            if let Err(e) = std::fs::create_dir(&plan.folder) {
+                with_app(|a| a.make_failed(pane, format!("Link 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
+                return;
+            }
+            plan
+        }
+    };
     let id = crate::undo::attrs_and_id(&plan.folder).map(|(_, id)| id);
     with_app(|a| a.space_made(pane, plan, id));
 }
@@ -447,7 +473,9 @@ impl App {
         let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요" };
         // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
         let hidden = if self.look.link_zones { "" } else { " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요" };
-        self.flash(pane, format!("Link를 만들었어요 · Link 폴더 ‘{}’{who}{hidden}", util::file_name(&folder)));
+        // 번호뿐인 이름은 어디인지 알 수 없으니 경로로 알린다
+        let at = if parent.is_some_and(|p| spaces::same_dir(&p, &link_home())) { folder } else { format!("‘{}’", util::file_name(&folder)) };
+        self.flash(pane, format!("Link를 만들었어요 · Link 폴더 {at}{who}{hidden}"));
         self.side_rows_moved();
     }
 
@@ -672,6 +700,8 @@ impl App {
                 }
             }
         }
+        // 번호뿐인 Link 폴더를 보고 있으면 창 제목도 새 이름으로
+        self.update_title();
         self.invalidate();
     }
 }
@@ -682,6 +712,36 @@ mod tests {
 
     fn paths(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 새 Link 폴더를 모아 두는 폴더는 없으면 만들고 그 폴더만 숨긴다. 사용자가 숨김을 풀어 두면 다시 숨기지 않는다.
+    /// 그 자리에 파일이나 다른 곳을 가리키는 연결이 있으면 아무것도 만들지 않는다
+    #[test]
+    fn the_home_is_made_hidden_once_and_never_through_a_junction() {
+        use std::os::windows::fs::MetadataExt;
+        let d = crate::testutil::fresh_dir("link-home");
+        let s = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let hidden = |p: &std::path::Path| std::fs::metadata(p).unwrap().file_attributes() & 2 != 0;
+        let home = d.join("LINK");
+        assert!(make_in_home(&s(&home), &s(&home.join("01"))));
+        assert!(hidden(&home), "the home is hidden");
+        assert!(home.join("01").is_dir() && !hidden(&home.join("01")), "the numbered folder is not");
+        assert!(!make_in_home(&s(&home), &s(&home.join("01"))), "a folder that is already there is not taken over");
+        crate::hide::apply(&[s(&home)], false, &mut |_| {});
+        assert!(make_in_home(&s(&home), &s(&home.join("02"))));
+        assert!(!hidden(&home), "shown again by the user");
+        let file = d.join("파일");
+        std::fs::write(&file, "x").unwrap();
+        assert!(!make_in_home(&s(&file), &s(&file.join("01"))));
+        let elsewhere = d.join("다른 곳");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let junction = d.join("연결");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&junction).arg(&elsewhere).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert!(!make_in_home(&s(&junction), &s(&junction.join("01"))));
+        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none(), "nothing is made behind the junction");
+        let _ = std::fs::remove_dir(&junction);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// D:\업무\Link - 봄과 D:\업무\Link - 여름이 Link 폴더다

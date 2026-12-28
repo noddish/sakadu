@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(labels(&lines(&[p("먼 곳")], false, &marks, &spaces, 32)), ["연결 표시 풀기", "표시한 폴더 2개로 새 Link 만들기"]);
         assert_eq!((unmarked_note(1), unmarked_note(0)), ("연결 표시를 풀었어요 · 남은 표시 1개".to_string(), "연결 표시를 풀었어요".to_string()));
         // 있는 Link: 이미 묶였으면 체크, Link 폴더 자체에서는 흐리게
-        let plan = spaces.plan_new(&[p("업무/a"), p("업무/b")], "봄", None, &[], |_| false).unwrap();
+        let plan = spaces.plan_new(&[p("업무/a"), p("업무/b")], "봄", &p("업무"), |_| false).unwrap();
         spaces.add(plan, None);
         let none = Marks::default();
         assert_eq!(labels(&lines(&[p("업무/a")], false, &none, &spaces, 32)), ["연결할 폴더로 표시", "-", "[v] ‘봄’에 더하기"]);
@@ -258,7 +258,7 @@ mod tests {
         let p = |s: &str| format!("{root}{}", s.replace('/', std::path::MAIN_SEPARATOR_STR));
         let at = |names: &[&str]| -> Vec<String> { names.iter().map(|n| p(&format!("업무/Link - 봄/{n}"))).collect() };
         let mut s = Spaces::default();
-        let plan = s.plan_new(&["가나", "봄", "여름"].map(|m| p(&format!("업무/{m}"))), "봄", None, &[], |_| false).unwrap();
+        let plan = s.plan_new(&["가나", "봄", "여름"].map(|m| p(&format!("업무/{m}"))), "봄", &p("업무"), |_| false).unwrap();
         s.add(plan, None);
         s.edit(0, |s| s.add_scope("가나·봄", None, &[0, 1])).unwrap();
         assert_eq!(scope_places(&s, &at(&["a.txt", "가나·봄/b.txt", "보통 폴더"])), Some((0, vec![None, Some(0), None])));

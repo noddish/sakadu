@@ -24,7 +24,7 @@ pub enum Probe {
 }
 
 /// 그 경로가 연결이 아닌 진짜 폴더면 그 파일 번호
-fn plain_dir(path: &str) -> Option<(u32, u64)> {
+pub fn plain_dir(path: &str) -> Option<(u32, u64)> {
     let (attrs, id) = crate::undo::attrs_and_id(path)?;
     (attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 && attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0).then_some(id)
 }

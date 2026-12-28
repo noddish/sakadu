@@ -11,6 +11,8 @@ pub use tree::{TreeRow, key as tree_key, outermost};
 
 /// 운영 체제가 다른 이름으로 보여 주는 폴더: (소문자로 바꾼 경로, 보일 이름). Windows의 사용자 폴더("Downloads" → "다운로드")
 static KNOWN_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
+/// 번호로만 된 Link 폴더들: (소문자로 바꾼 경로, "Link · 이름")
+static LINK_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
 
 /// 보일 이름이 따로 있는 폴더들을 알려 준다 (앱이 시작할 때 한 번). 경로 그대로의 이름과 같은 것은 넣지 않아도 된다
 pub fn set_known_names(names: impl IntoIterator<Item = (String, String)>) {
@@ -19,11 +21,20 @@ pub fn set_known_names(names: impl IntoIterator<Item = (String, String)>) {
     }
 }
 
+/// 번호로만 된 Link 폴더(C:\LINK\01)의 보일 이름을 알려 준다 (Spaces::shown_names). Link 기록이 바뀔 때마다 부른다
+pub fn set_link_names(names: Vec<(String, String)>) {
+    if let Ok(mut links) = LINK_NAMES.write() {
+        *links = names.into_iter().map(|(path, name)| (path.to_lowercase(), name)).collect();
+    }
+}
+
 /// 그 폴더의 보일 이름 (따로 없으면 None). 탭 제목과 경로 줄이 쓴다
 pub fn known_name(path: &str) -> Option<String> {
-    let known = KNOWN_NAMES.read().ok()?;
     let lower = std::cell::OnceCell::new();
-    known.iter().find(|(p, _)| p.len() == path.len() && p == lower.get_or_init(|| path.to_lowercase())).map(|(_, name)| name.clone())
+    [&KNOWN_NAMES, &LINK_NAMES].into_iter().find_map(|names| {
+        let names = names.read().ok()?;
+        names.iter().find(|(p, _)| p.len() == path.len() && p == lower.get_or_init(|| path.to_lowercase())).map(|(_, name)| name.clone())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1242,6 +1253,11 @@ mod tests {
         assert_eq!(Location::Dir("Q:\\Users\\시험\\Downloads\\a".into()).title(), "a");
         assert_eq!(Location::Dir("Q:\\Users\\시험".into()).title(), "시험");
         assert_eq!(Location::Dir("Q:\\빈 이름".into()).title(), "빈 이름");
+        // 번호로만 된 Link 폴더는 Link 이름으로. 안의 폴더는 그대로
+        set_link_names(vec![("Q:\\LINK\\01".to_string(), "Link · 봄".to_string())]);
+        assert_eq!(Location::Dir("q:\\link\\01".into()).title(), "Link · 봄");
+        assert_eq!(Location::Dir("Q:\\LINK\\01\\사진".into()).title(), "사진");
+        assert_eq!(Location::Dir("Q:\\users\\시험\\downloads".into()).title(), "다운로드", "the other names stay");
     }
 
     fn tab_with(names: &[(&str, Kind)]) -> Tab {
