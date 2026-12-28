@@ -87,6 +87,9 @@ pub struct Lib {
     size: unsafe extern "C" fn(En) -> i64,
     mtime: unsafe extern "C" fn(En) -> i64,
     hardlink: Option<unsafe extern "C" fn(En) -> *const c_char>,
+    #[cfg(windows)]
+    hardlink_w: Option<unsafe extern "C" fn(En) -> *const u16>,
+    hardlink_is_set: Option<unsafe extern "C" fn(En) -> c_int>,
     symlink: Option<unsafe extern "C" fn(En) -> *const c_char>,
     encrypted: Option<unsafe extern "C" fn(En) -> c_int>,
     has_encrypted: Option<unsafe extern "C" fn(Ar) -> c_int>,
@@ -187,6 +190,9 @@ unsafe fn resolve(h: Handle) -> Option<Lib> {
             size: sym(h, c"archive_entry_size")?,
             mtime: sym(h, c"archive_entry_mtime")?,
             hardlink: sym(h, c"archive_entry_hardlink"),
+            #[cfg(windows)]
+            hardlink_w: sym(h, c"archive_entry_hardlink_w"),
+            hardlink_is_set: sym(h, c"archive_entry_hardlink_is_set"),
             symlink: sym(h, c"archive_entry_symlink"),
             encrypted: sym(h, c"archive_entry_is_encrypted"),
             has_encrypted: sym(h, c"archive_read_has_encrypted_entries"),
@@ -312,7 +318,7 @@ pub struct Header {
     pub size: u64,
     /// 1970년부터의 초 (모르면 0)
     pub mtime: i64,
-    /// 하드 링크면 가리키는 항목의 이름 (내용이 없다)
+    /// 하드 링크면 가리키는 항목의 이름 (내용이 없다. 이름을 읽지 못했으면 빈 글자)
     pub hardlink: Option<String>,
     /// 심볼릭 링크면 가리키는 곳
     pub symlink: Option<String>,
@@ -413,16 +419,18 @@ impl Reader {
                 return Err(self.error());
             }
             #[cfg(windows)]
-            let name = wide_text((lib.pathname_w)(e));
+            // 이 PC의 코드 페이지에 없는 글자는 좁은 글자로 받으면 없는 것이 된다: 이름도 링크도 UTF-16으로 받는다
+            let (name, hardlink) = (wide_text((lib.pathname_w)(e)), lib.hardlink_w.and_then(|f| wide_text(f(e))));
             #[cfg(not(windows))]
-            let name = lib.pathname_utf8.and_then(|f| text(f(e)));
+            let (name, hardlink) = (lib.pathname_utf8.and_then(|f| text(f(e))), None::<String>);
             Ok(Some(Header {
                 name: name.or_else(|| text((lib.pathname)(e))),
                 kind: u32::from((lib.filetype)(e)) & AE_IFMT,
                 perm: lib.perm.map_or(0, |f| u32::from(f(e))) & 0o7777,
                 size: (lib.size)(e).max(0) as u64,
                 mtime: (lib.mtime)(e),
-                hardlink: lib.hardlink.and_then(|f| text(f(e))),
+                // 가리키는 이름을 읽지 못해도 링크라는 것은 알린다 (빈 이름): 보통 파일로 치면 빈 파일이 된다
+                hardlink: hardlink.or_else(|| lib.hardlink.and_then(|f| text(f(e)))).or_else(|| lib.hardlink_is_set.is_some_and(|f| f(e) != 0).then(String::new)),
                 symlink: lib.symlink.and_then(|f| text(f(e))),
                 locked: lib.encrypted.is_some_and(|f| f(e) != 0),
             }))

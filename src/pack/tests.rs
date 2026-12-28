@@ -433,9 +433,9 @@ fn raw_tar(items: &[(&str, u8, &str, u32, &[u8])]) -> Vec<u8> {
 #[test]
 fn hard_links_become_copies() {
     let t = Temp::new("hard");
-    t.write("x.tar", &raw_tar(&[("d/a", b'0', "", 0o755, b"hello"), ("d/b", b'1', "d/a", 0o755, b""), ("d/a", b'1', "d/a", 0o755, b""), ("d/c", b'1', "없음", 0o644, b"")]));
+    t.write("x.tar", &raw_tar(&[("d/a", b'0', "", 0o755, b"hello"), ("d/b", b'1', "d/a", 0o755, b""), ("d/a", b'1', "d/a", 0o755, b""), ("d/c", b'1', "없음", 0o644, b""), ("d/가", b'0', "", 0o644, b"ga"), ("d/나", b'1', "d/가", 0o644, b"")]));
     assert_eq!(unzip(&t.at("x.tar"), &t.at("")).unwrap(), Made { name: "d".into(), is_dir: true, skipped: 1 });
-    assert_eq!((t.read("d/a"), t.read("d/b")), (b"hello".to_vec(), b"hello".to_vec()));
+    assert_eq!((t.read("d/a"), t.read("d/b"), t.read("d/나")), (b"hello".to_vec(), b"hello".to_vec(), b"ga".to_vec()));
     #[cfg(unix)]
     assert_ne!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(t.at("d/b")).unwrap().permissions()) & 0o100, 0);
 }
