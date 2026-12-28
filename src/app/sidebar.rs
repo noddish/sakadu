@@ -54,7 +54,7 @@ const SIDE_ANIM_SECS: f32 = 0.18;
 const G_TWIST_OPEN: u16 = 0xE70D;
 const G_TWIST_CLOSED: u16 = 0xE76C;
 /// Link 구역의 머리글 (#168)
-const LINK_HEAD: &str = "Link";
+const LINK_HEAD: &str = "폴더 묶음";
 
 /// 레일 옆에 여는 패널
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -790,7 +790,7 @@ impl App {
             }
             Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none())?.path.clone(),
             Side::Link(i) => self.spaces.get(i)?.folder.clone(),
-            Side::LinkAdd => "새 Link 만들기".to_string(),
+            Side::LinkAdd => "새 폴더 묶음 만들기".to_string(),
             _ => return None,
         };
         let r = self.side_item_rect(s)?;
@@ -1083,7 +1083,7 @@ impl App {
                     // 책갈피 단추는 없다 (#181): 끌어 놓기, 탭·폴더의 우클릭 메뉴, Ctrl+D
                     let how = "끌어 놓거나 우클릭으로 고정해요".to_string();
                     let (l, w) = (r.l + ROW_PAD, r.r - SP_S);
-                    g.text("이 Workspace에 고정한 폴더가 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
+                    g.text("이 공간에 고정한 폴더가 없어요", R::new(l, r.t + SP_XS, w, r.t + SP_XS + 16.0), Font::Small, t.faint);
                     g.text(&how, R::new(l, r.t + SP_XS + 16.0, w, r.t + SP_XS + 32.0), Font::Small, t.faint);
                 }
                 // 두 묶음을 가르는 가는 선 (이름은 적지 않는다)

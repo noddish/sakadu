@@ -1461,7 +1461,7 @@ nonisolated struct FolderLink: Equatable, Sendable {
     let unseen: Int
 
     /// 새 Link 만들기 판의 이름 칸에 처음 들어 있는 이름 (공용 spaces::NEW_NAME). 그대로 두고 만들면 같은 이름의 폴더가 있을 때 뒤에 번호가 붙는다
-    static let newName = "새 Link"
+    static let newName = "새 묶음"
 
     /// member가 묶인 Link들. nil이면 모두
     static func list(member: String?) -> [FolderLink] { take(sakadu_links(member)) }
@@ -1519,7 +1519,7 @@ nonisolated struct FolderLink: Equatable, Sendable {
             var error: UnsafeMutablePointer<CChar>?
             defer { sakadu_string_free(error) }
             guard let result = sakadu_link_create(name, parent, paths, n, marked, &error) else {
-                return .failure(CoreError(message: error.map { String(cString: $0) } ?? "Link를 만들 수 없어요"))
+                return .failure(CoreError(message: error.map { String(cString: $0) } ?? "묶음을 만들 수 없어요"))
             }
             defer { sakadu_string_free(result) }
             return .success(String(cString: result))
@@ -1592,7 +1592,7 @@ nonisolated struct FolderLink: Equatable, Sendable {
         var error: UnsafeMutablePointer<CChar>?
         defer { sakadu_string_free(error) }
         guard let result = call(&error) else {
-            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "Link를 바꿀 수 없어요"))
+            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "묶음을 바꿀 수 없어요"))
         }
         defer { sakadu_string_free(result) }
         return .success(String(cString: result))
@@ -1604,7 +1604,7 @@ nonisolated struct FolderLink: Equatable, Sendable {
         var error: UnsafeMutablePointer<CChar>?
         defer { sakadu_string_free(error) }
         guard sakadu_link_remove(id, &error) else {
-            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "연결을 끊을 수 없어요"))
+            return .failure(CoreError(message: error.map { String(cString: $0) } ?? "묶음을 풀 수 없어요"))
         }
         return .success(())
     }

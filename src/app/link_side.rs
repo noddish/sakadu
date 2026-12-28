@@ -30,7 +30,7 @@ pub(super) fn show_menu(hwnd: HWND, side: Side, pt: POINT) {
         Side::Link(i) => {
             // 메뉴가 떠 있는 동안 Link가 바뀌어 번호가 밀릴 수 있다: Link 폴더로 잡아 둔다
             let Some(folder) = with_app(|a| a.spaces.get(i).map(|s| s.folder.clone())).flatten() else { return };
-            let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기(&O)"), (2, "새 탭에서 열기(&B)"), (0, ""), (3, "이름 바꾸기(&M)"), (4, "Link 설정(&S)")]);
+            let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "열기(&O)"), (2, "새 탭에서 열기(&B)"), (0, ""), (3, "이름 바꾸기(&M)"), (4, "폴더 묶기 설정(&S)")]);
             with_app(|a| match cmd {
                 1 | 2 => {
                     a.fav_blur();
@@ -48,7 +48,7 @@ pub(super) fn show_menu(hwnd: HWND, side: Side, pt: POINT) {
         }
         Side::LinkHead => {
             let Some(folded) = with_app(|a| a.links_folded) else { return };
-            let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "새 Link 만들기…(&N)"), (0, ""), (2, if folded { "펼치기(&E)" } else { "접기(&E)" }), (3, "Link 설정(&S)")]);
+            let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, "새 폴더 묶음 만들기…(&N)"), (0, ""), (2, if folded { "펼치기(&E)" } else { "접기(&E)" }), (3, "폴더 묶기 설정(&S)")]);
             with_app(|a| match cmd {
                 1 => a.new_link(),
                 2 => a.fold_links(!folded),
@@ -81,7 +81,7 @@ impl App {
     /// 확인이 끝났다: 그대로면 넣고, 아니면 알린다 (파일은 제자리에 있다)
     pub(super) fn on_link_drop(&mut self, d: LinkDrop) {
         if !d.ready {
-            return self.flash(self.active, "Link 폴더를 찾을 수 없어 넣지 않았어요 · 설정 → Link에서 확인해 주세요");
+            return self.flash(self.active, "모음 폴더를 찾을 수 없어 넣지 않았어요 · 설정 → 폴더 묶기에서 확인해 주세요");
         }
         shell::spawn_file_op(self.hwnd, d.op);
         self.note_shared_drop(&d.folder);

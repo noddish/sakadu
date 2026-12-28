@@ -1041,7 +1041,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 탭 메뉴의 '이 공간에 고정': 고정만 한다. 이미 있으면 알린다 (Windows pin_one과 같다)
     func pinFolder(_ path: String, note: PaneViewController) {
         if store.isPinned(path) {
-            note.toast.show("이미 이 Workspace에 고정돼 있어요")
+            note.toast.show("이미 이 공간에 고정돼 있어요")
             return
         }
         togglePins([(path, true)], note: note)
@@ -1057,7 +1057,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         }
         let fresh = paths.filter { !store.isPinned($0) }
         guard !fresh.isEmpty else {
-            pane.toast.show("이미 이 Workspace에 고정돼 있어요")
+            pane.toast.show("이미 이 공간에 고정돼 있어요")
             return false
         }
         guard store.togglePins(fresh.map { ($0, Self.isFolder($0)) }) == true else { return false }
@@ -1085,7 +1085,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             guard store.togglePins([(path, pin.isDir)]) == false else { return }
             syncWorkspaces()
             saveNow()
-            panes.active.toast.show("‘\(pin.name == (path as NSString).lastPathComponent ? Fmt.displayName(path) : pin.name)’ Global에 두었어요")
+            panes.active.toast.show("‘\(pin.name == (path as NSString).lastPathComponent ? Fmt.displayName(path) : pin.name)’ 즐겨찾기에 두었어요")
             return
         }
         syncWorkspaces()
@@ -1114,21 +1114,21 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func addFavorites(_ items: [(path: String, isDir: Bool)]) -> Bool {
         let toast = panes.active.toast
         guard !items.isEmpty, !items.contains(where: { Archive.of($0.path) != nil }) else {
-            toast.show("압축 파일 안은 Global에 넣을 수 없어요", sticky: true)
+            toast.show("압축 파일 안은 즐겨찾기에 넣을 수 없어요", sticky: true)
             return false
         }
         if let e = keepShownFavorites() {
-            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("즐겨찾기 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return false
         }
         switch Core.addFavorites(items) {
         case .failure(let e):
-            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("즐겨찾기 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return false
         case .success(let n):
             syncWorkspaces()
             let what = items.count == 1 ? "‘\(Fmt.displayName(items[0].path))’" : "\(n)개"
-            toast.show(n == 0 ? "이미 Global에 있어요" : "\(what) Global에 넣었어요")
+            toast.show(n == 0 ? "이미 즐겨찾기에 있어요" : "\(what) 즐겨찾기에 넣었어요")
             return true
         }
     }
@@ -1136,14 +1136,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func removeFavorite(_ path: String) {
         let toast = panes.active.toast
         if let e = keepShownFavorites() {
-            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("즐겨찾기 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return
         }
         switch Core.removeFavorite(path) {
-        case .failure(let e): toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
+        case .failure(let e): toast.show("즐겨찾기 목록을 저장하지 못했어요: \(e.message)", sticky: true)
         case .success:
             syncWorkspaces()
-            toast.show("‘\(Fmt.displayName(path))’ Global에서 뺐어요")
+            toast.show("‘\(Fmt.displayName(path))’ 즐겨찾기에서 뺐어요")
         }
     }
 
@@ -1151,7 +1151,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     var confirmDeleteGroup: (String, Int) -> Bool = { name, count in
         let alert = NSAlert()
         alert.messageText = "‘\(name)’ 그룹을 지울까요?"
-        alert.informativeText = "안에 있는 \(count)개도 Global에서 빠져요. 폴더와 파일은 그대로 있어요."
+        alert.informativeText = "안에 있는 \(count)개도 즐겨찾기에서 빠져요. 폴더와 파일은 그대로 있어요."
         alert.addButton(withTitle: "지우기")
         alert.addButton(withTitle: "취소")
         return alert.runModal() == .alertFirstButtonReturn
@@ -1162,7 +1162,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     func editFavorites(_ edit: SidebarViewController.FavoriteEdit) -> Bool {
         let toast = panes.active.toast
         func failed(_ e: CoreError) -> Bool {
-            toast.show("Global 목록을 저장하지 못했어요: \(e.message)", sticky: true)
+            toast.show("즐겨찾기 목록을 저장하지 못했어요: \(e.message)", sticky: true)
             return false
         }
         if case .removeGroup(let g, keepItems: false) = edit {
@@ -1300,7 +1300,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// '모든 칸에 적용'을 물어본다 (시험에서는 바꿔 끼운다). 말은 Windows와 같다
     var confirmApplyView: (PaneLook) -> Bool = { l in
         let a = NSAlert()
-        a.messageText = "모든 Workspace의 칸을 기본 보기로 바꿀까요?"
+        a.messageText = "모든 작업 공간의 칸을 기본 보기로 바꿀까요?"
         a.informativeText = "정렬: \(PaneLook.sortName(l.sort)) · 분류: \(PaneLook.groupName(l.sort.group)) · 보기: \(l.viewName)\n\n"
             + "칸마다 바꿔 둔 정렬·분류·보기 형태는 되돌릴 수 없어요.\n탭과 열 너비는 그대로예요."
         a.addButton(withTitle: "바꾸기")
@@ -1318,7 +1318,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         store.follow(panes.screen)
         let saved = store.applyView(l) > 0
         saveNow()
-        panes.active.toast.show(live || saved ? "모든 Workspace의 칸에 기본 보기를 걸었어요" : "이미 모든 칸이 기본 보기예요")
+        panes.active.toast.show(live || saved ? "모든 작업 공간의 칸에 기본 보기를 걸었어요" : "이미 모든 칸이 기본 보기예요")
         return live || saved
     }
 
@@ -1560,7 +1560,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         if i == currentWorkspace {
             menu.addItem(actionItem("이름 바꾸기") { [weak self] in self?.renameWorkspace(nil) })
         } else {
-            menu.addItem(actionItem("이 Workspace로 바꾸기") { [weak self] in self?.switchWorkspace(i) })
+            menu.addItem(actionItem("이 작업 공간으로 바꾸기") { [weak self] in self?.switchWorkspace(i) })
         }
         let colors = NSMenu()
         colors.autoenablesItems = false
@@ -1598,7 +1598,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         }
         if n > 1 {
             if spaceView == .rail { menu.addItem(.separator()) }
-            menu.addItem(actionItem("이 Workspace 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
+            menu.addItem(actionItem("이 작업 공간 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
         }
         return menu
     }
@@ -1624,11 +1624,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        menu.addItem(actionItem("새 Workspace 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
+        menu.addItem(actionItem("새 작업 공간 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
         menu.addItem(actionItem("이름 바꾸기") { [weak self] in self?.renameWorkspace(nil) })
         if workspaces.count > 1 {
             let i = currentWorkspace
-            menu.addItem(actionItem("이 Workspace 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
+            menu.addItem(actionItem("이 작업 공간 지우기…") { [weak self] in self?.deleteWorkspace(at: i) })
         }
         return menu
     }
@@ -1647,7 +1647,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        menu.addItem(actionItem("새 Workspace 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
+        menu.addItem(actionItem("새 작업 공간 만들기 (지금 화면으로)") { [weak self] in self?.newWorkspace(nil) })
         return menu
     }
 
@@ -1686,8 +1686,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 지울지 묻는다: 지울 공간의 이름, 지금 공간이면 지운 뒤에 바뀔 공간의 이름 (시험에서는 바꿔 끼운다). 말은 Windows와 같다
     var confirmDelete: (String, String?) -> Bool = { name, next in
         let a = NSAlert()
-        a.messageText = "‘\(name)’ Workspace를 지울까요?"
-        a.informativeText = "이 Workspace에 고정한 것도 함께 지워져요." + (next.map { "\n지우면 ‘\($0)’ Workspace로 바뀌어요." } ?? "")
+        a.messageText = "‘\(name)’ 작업 공간을 지울까요?"
+        a.informativeText = "이 공간에 고정한 것도 함께 지워져요." + (next.map { "\n지우면 ‘\($0)’ 작업 공간으로 바뀌어요." } ?? "")
         a.addButton(withTitle: "지우기").hasDestructiveAction = true
         a.addButton(withTitle: "취소")
         return a.runModal() == .alertFirstButtonReturn
@@ -1884,7 +1884,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     @objc func toggleLinkZones(_ sender: Any?) {
         let on = !store.side(.linkZones)
         setSide(.linkZones, on)
-        panes.active.toast.show(on ? "Link 구역을 다시 보여요" : "Link 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요")
+        panes.active.toast.show(on ? "묶음 구역을 다시 보여요" : "묶음 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요")
     }
 
     /// Link들 (사이드바의 Link 구역). Link 폴더를 확인하느라 디스크에 묻기에 메뉴를 열 때 읽지 않고 기억해 둔다
@@ -1944,7 +1944,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             let valid = await Task.detached(priority: .userInitiated) { link.available && link.valid() }.value
             guard let self else { return }
             guard valid else {
-                panes.active.toast.show("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
+                panes.active.toast.show("‘\(link.name)’의 모음 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
                 return
             }
             then()
@@ -2054,7 +2054,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             // 따로 붙인 이름이 없으면 사이드바처럼 맥의 표시 이름으로
             let label = s.name == leaf || s.name.isEmpty ? Fmt.displayName(s.path) : s.name
             return CommandItem(group: group, icon: "", label: label, sub: Fmt.displayPath((s.path as NSString).deletingLastPathComponent),
-                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "Global에서 빼기")
+                               kind: .place(path: s.path, isDir: s.isDir), alias: leaf, remove: group == .pin ? "고정 풀기" : "즐겨찾기에서 빼기")
         }
         if workspaces.indices.contains(currentWorkspace) {
             all += workspaces[currentWorkspace].pins.filter { !$0.isGroup }.map { place(.pin, $0) }

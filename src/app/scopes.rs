@@ -133,7 +133,7 @@ pub(super) fn unseen_items(s: &Space) -> usize {
 }
 
 /// 메뉴가 떠 있거나 폴더를 준비하는 사이 Link가 바뀌었다
-const LINK_CHANGED: &str = "그사이 Link가 바뀌었어요 · 다시 골라 주세요";
+const LINK_CHANGED: &str = "그사이 묶음이 바뀌었어요 · 다시 골라 주세요";
 
 /// 옮겨 넣을 폴더 (뒤 스레드가 준비한다)
 struct Place {
@@ -165,7 +165,7 @@ pub struct ScopeReady {
 fn prepare_place(s: &Space, seen: &[usize]) -> Result<Place, String> {
     // 연결(정션)이나 다른 폴더로 바뀌었으면 옮기지 않는다
     if !matches!(probe(&s.folder, s.folder_id), Probe::Ready(_)) {
-        return Err("Link 폴더를 찾을 수 없어요 · 설정 → Link에서 확인해 주세요".to_string());
+        return Err("모음 폴더를 찾을 수 없어요 · 설정 → 폴더 묶기에서 확인해 주세요".to_string());
     }
     if seen.len() == s.members.len() {
         return Ok(Place { dest: s.folder.clone(), scope: None, made: false });
@@ -297,13 +297,13 @@ impl App {
             }
             None => {
                 if self.spaces.edit(i, |s| s.add_scope(&name, scope.id, seen)).is_none() {
-                    return Err(format!("한 Link에서 폴더를 {}가지까지 골라 묶을 수 있어요", link_scopes::MAX_SCOPES));
+                    return Err(format!("한 묶음에서 폴더를 {}가지까지 골라 묶을 수 있어요", link_scopes::MAX_SCOPES));
                 }
             }
         }
         self.spaces.save().map_err(|e| {
             self.spaces = before;
-            format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e))
+            format!("묶음을 저장하지 못했어요: {}", sakadu::errtext::io(&e))
         })
     }
 

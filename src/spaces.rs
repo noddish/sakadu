@@ -10,7 +10,7 @@
 //! - 폴더는 경로 글자로 알아본다 (tops와 같은 규칙: 대소문자·한글 자모 나뉨·끝의 '\'를 가리지 않는다)
 //! - 공유 폴더의 파일 번호(id)를 적어 둔다: 읽을 때 같은 폴더인지(정션으로 바꿔치기되지 않았는지), 밖에서 옮겼으면 어디인지 찾는 데 쓴다
 //!
-//! 새 공유 폴더의 자리: Windows는 한곳(C:\LINK)에 01, 02 …로 이어 만들고(plan_home), 맥은 사용자가 고른 곳에 "Link - 이름"으로 만든다(plan_named)
+//! 새 공유 폴더의 자리: Windows는 한곳(C:\LINK)에 01, 02 …로 이어 만들고(plan_home), 맥은 사용자가 고른 곳에 "모음 - 이름"으로 만든다(plan_named)
 //!
 //! 만들 때 막는 것 (plan_home, plan_new, check_member):
 //! - 서로 위아래인 구성 폴더 (같은 파일이 일반 줄과 구역에 두 번 보이고, 모두 고르기로 공유 폴더째 지워질 수 있다)
@@ -29,9 +29,9 @@ pub const MAX_MEMBERS: usize = 32;
 /// 공간 이름의 최대 글자 수
 pub const NAME_MAX: usize = 60;
 /// 만들기 판의 이름 칸에 처음 들어 있는 이름. 그대로 두고 만들면 같은 이름의 폴더가 있을 때 뒤에 번호를 붙인다 (plan_named)
-pub const NEW_NAME: &str = "새 Link";
+pub const NEW_NAME: &str = "새 묶음";
 /// 고른 자리에 만드는 공유 폴더 이름의 앞말
-pub const FOLDER_PREFIX: &str = "Link - ";
+pub const FOLDER_PREFIX: &str = "모음 - ";
 /// Windows에서 새 공유 폴더를 모아 두는 폴더의 이름 (C:\LINK). 이 폴더만 숨김으로 만들고, 안의 번호 폴더는 숨기지 않는다
 pub const HOME_NAME: &str = "LINK";
 /// 그 안의 폴더에 붙이는 가장 큰 번호. 더 긴 숫자("2027")는 사용자가 지은 이름으로 본다
@@ -96,16 +96,16 @@ impl Problem {
     pub fn text(&self) -> String {
         match self {
             Problem::TooFew => "폴더를 두 개 이상 골라 주세요".to_string(),
-            Problem::TooMany => format!("한 Link에는 폴더를 {MAX_MEMBERS}개까지 연결할 수 있어요"),
+            Problem::TooMany => format!("한 묶음에는 폴더를 {MAX_MEMBERS}개까지 묶을 수 있어요"),
             Problem::BadName(why) => why.clone(),
-            Problem::Nested(a, b) => format!("한 폴더가 다른 폴더 안에 있어서 함께 연결할 수 없어요: {} · {}", util::file_name(a), util::file_name(b)),
-            Problem::PickPlace => "Link 폴더를 만들 곳을 골라 주세요".to_string(),
-            Problem::PlaceInMember(m) => format!("연결할 폴더({}) 안이나 그 위에는 Link 폴더를 만들 수 없어요", util::file_name(m)),
+            Problem::Nested(a, b) => format!("한 폴더가 다른 폴더 안에 있어서 함께 묶을 수 없어요: {} · {}", util::file_name(a), util::file_name(b)),
+            Problem::PickPlace => "모음 폴더를 만들 곳을 골라 주세요".to_string(),
+            Problem::PlaceInMember(m) => format!("묶을 폴더({}) 안이나 그 위에는 모음 폴더를 만들 수 없어요", util::file_name(m)),
             Problem::Exists(p) => format!("같은 이름이 이미 있어요: {p}"),
-            Problem::NameTaken(n) => format!("같은 이름의 Link가 이미 있어요: {n}"),
-            Problem::OtherSpace(p) => format!("다른 Link와 겹쳐서 쓸 수 없어요: {p}"),
-            Problem::AlreadyMember => "이미 이 Link에 연결된 폴더예요".to_string(),
-            Problem::Full => format!("Link는 {MAX_SPACES}개까지 만들 수 있어요"),
+            Problem::NameTaken(n) => format!("같은 이름의 묶음이 이미 있어요: {n}"),
+            Problem::OtherSpace(p) => format!("다른 묶음과 겹쳐서 쓸 수 없어요: {p}"),
+            Problem::AlreadyMember => "이미 이 묶음에 든 폴더예요".to_string(),
+            Problem::Full => format!("묶음은 {MAX_SPACES}개까지 만들 수 있어요"),
         }
     }
 }
@@ -149,10 +149,10 @@ pub fn clean_name(name: &str) -> Result<String, Problem> {
 
 /// 공유 폴더가 구성 폴더나 다른 공간과 겹치는 곳으로 옮겨져 그 구역을 열지 않을 때 머리글에 보일 말
 pub fn moved_into_text(to: &str) -> String {
-    format!("Link 폴더가 연결된 폴더나 다른 Link 안으로 옮겨져 열지 않았어요: {to}")
+    format!("모음 폴더가 묶인 폴더나 다른 묶음 안으로 옮겨져 열지 않았어요: {to}")
 }
 
-/// 새 공유 폴더의 이름 ("Link - 이름")
+/// 새 공유 폴더의 이름 ("모음 - 이름")
 pub fn folder_name(name: &str) -> String {
     format!("{FOLDER_PREFIX}{name}")
 }
@@ -394,7 +394,7 @@ impl Spaces {
 
     /// 모아 두는 폴더 home(C:\LINK)에 다음 번호(01, 02 …)로 만들 계획 (Windows). 번호는 기록에 있는 가장 큰 번호 다음부터 보고,
     /// 이미 무엇이 있는 번호는 건너뛴다: 끝낸 공간의 폴더에 남은 파일이 새 공간에 섞이지 않게.
-    /// 폴더 이름에 공간 이름이 없으니 이름은 기록끼리 견준다: 처음 이름(NEW_NAME) 그대로면 "새 Link 2", "3" …, 적은 이름이 겹치면 막는다.
+    /// 폴더 이름에 공간 이름이 없으니 이름은 기록끼리 견준다: 처음 이름(NEW_NAME) 그대로면 "새 묶음 2", "3" …, 적은 이름이 겹치면 막는다.
     /// home을 쓸 수 없으면(그 폴더나 그 위가 묶여 있다, 번호가 다 찼다) Problem::PickPlace: 고른 자리로 plan_picked를 부른다.
     /// exists는 그 경로에 무엇이 있는지 묻는다 (디스크를 보는 일은 부르는 쪽이 한다)
     pub fn plan_home(&self, members: &[String], name: &str, home: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
@@ -420,7 +420,7 @@ impl Spaces {
         if name == NEW_NAME { numbered.find(|n| !self.has_name(n)) } else { None }.ok_or(Problem::NameTaken(name))
     }
 
-    /// 고른 자리 place에 "Link - 이름"으로 만들 계획
+    /// 고른 자리 place에 "모음 - 이름"으로 만들 계획
     pub fn plan_new(&self, members: &[String], name: &str, place: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
         let list = self.check_members(members)?;
         let name = clean_name(name)?;
@@ -445,7 +445,7 @@ impl Spaces {
     }
 
     /// 고른 자리에 만들 계획 (plan_new와 같은 규칙). 이름을 정하지 않아 처음 이름(NEW_NAME) 그대로인데 같은 이름의 폴더가
-    /// 이미 있으면 "새 Link 2", "3" … 으로 짓는다
+    /// 이미 있으면 "새 묶음 2", "3" … 으로 짓는다
     pub fn plan_named(&self, members: &[String], name: &str, place: &str, exists: impl Fn(&str) -> bool) -> Result<NewSpace, Problem> {
         let mut last = Problem::Full;
         for n in 1..=if name == NEW_NAME { 20 } else { 1 } {
@@ -469,9 +469,9 @@ impl Spaces {
         self.list.iter().any(|s| s.name.to_lowercase() == name.to_lowercase())
     }
 
-    /// 번호 폴더의 보일 이름: (경로, "Link · 이름"). 폴더 이름이 "01"뿐이라 탭 제목과 경로 줄에는 공간 이름으로 보인다 (pane::set_link_names)
+    /// 번호 폴더의 보일 이름: (경로, "폴더 묶음 · 이름"). 폴더 이름이 "01"뿐이라 탭 제목과 경로 줄에는 공간 이름으로 보인다 (pane::set_link_names)
     pub fn shown_names(&self) -> Vec<(String, String)> {
-        self.list.iter().filter(|s| home_number(&s.folder).is_some()).map(|s| (s.folder.clone(), format!("Link · {}", s.name))).collect()
+        self.list.iter().filter(|s| home_number(&s.folder).is_some()).map(|s| (s.folder.clone(), format!("폴더 묶음 · {}", s.name))).collect()
     }
 
     /// 계획대로 만든 공유 폴더를 기록에 넣는다 (폴더는 부르는 쪽이 먼저 만든다). 넣은 공간의 번호
@@ -777,13 +777,13 @@ mod tests {
         spaces.add(plan, Some((7, 42)))
     }
 
-    /// 고른 자리에 "Link - 이름"을 만든다. 구성 폴더는 정규화되고 중복은 하나로 친다
+    /// 고른 자리에 "모음 - 이름"을 만든다. 구성 폴더는 정규화되고 중복은 하나로 친다
     #[test]
     fn a_new_space_goes_in_the_picked_place() {
         let s = Spaces::default();
         let plan = s.plan_new(&dirs(&["D:\\업무\\캠페인\\봄", "d:\\업무\\거래처\\가나\\", "D:\\업무\\캠페인\\봄"]), "  봄  캠페인 ", "D:\\업무\\", none).unwrap();
         assert_eq!(plan.name, "봄 캠페인");
-        assert_eq!(plan.folder, "D:\\업무\\Link - 봄 캠페인");
+        assert_eq!(plan.folder, "D:\\업무\\모음 - 봄 캠페인");
         assert_eq!(plan.members, dirs(&["D:\\업무\\캠페인\\봄", "D:\\업무\\거래처\\가나"]));
     }
 
@@ -803,10 +803,10 @@ mod tests {
             made
         };
         let is = |name: &str, folder: &str| (name.to_string(), folder.to_string());
-        assert_eq!(make(&["C:\\팀\\03_마케팅\\캠페인\\새해", "C:\\팀\\03_마케팅\\인쇄물\\새해"], NEW_NAME), is("새 Link 2", "C:\\LINK\\01"));
-        assert_eq!(make(&["C:\\팀\\03_마케팅\\캠페인\\새해", "C:\\팀\\03_마케팅\\인쇄물\\새해"], NEW_NAME), is("새 Link 3", "C:\\LINK\\02"));
+        assert_eq!(make(&["C:\\팀\\03_마케팅\\캠페인\\새해", "C:\\팀\\03_마케팅\\인쇄물\\새해"], NEW_NAME), is("새 묶음 2", "C:\\LINK\\01"));
+        assert_eq!(make(&["C:\\팀\\03_마케팅\\캠페인\\새해", "C:\\팀\\03_마케팅\\인쇄물\\새해"], NEW_NAME), is("새 묶음 3", "C:\\LINK\\02"));
         assert_eq!(make(&["D:\\a", "\\\\nas\\팀\\b"], "봄"), is("봄", "C:\\LINK\\03"), "other drives and servers need no question");
-        assert_eq!(s.list()[0].folder, "C:\\팀\\03_마케팅\\Link - 새 Link", "an older Link stays where it is");
+        assert_eq!(s.list()[0].folder, "C:\\팀\\03_마케팅\\모음 - 새 묶음", "an older Link stays where it is");
         assert_eq!(Spaces::parse(&s.serialize()), Some(s.clone()), "the record reads back whole");
     }
 
@@ -841,10 +841,10 @@ mod tests {
         }
         let plan = |name: &str, there: &str| s.plan_picked(&dirs(&["D:\\a", "D:\\b"]), name, "E:\\모음", |p| p == there);
         let made = plan(NEW_NAME, "").unwrap();
-        assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 Link 2", "E:\\모음\\Link - 새 Link 2"));
-        assert_eq!(plan(NEW_NAME, "E:\\모음\\Link - 새 Link 2").unwrap().name, "새 Link 3", "a folder left there is skipped too");
+        assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 묶음 2", "E:\\모음\\모음 - 새 묶음 2"));
+        assert_eq!(plan(NEW_NAME, "E:\\모음\\모음 - 새 묶음 2").unwrap().name, "새 묶음 3", "a folder left there is skipped too");
         assert_eq!(plan("봄", ""), Err(Problem::NameTaken("봄".into())));
-        assert_eq!(plan("여름", "").unwrap().folder, "E:\\모음\\Link - 여름");
+        assert_eq!(plan("여름", "").unwrap().folder, "E:\\모음\\모음 - 여름");
     }
 
     /// 번호로만 된 폴더는 공간 이름으로 보인다. 이름이 든 예전 폴더와 사용자가 지은 이름은 그대로
@@ -858,7 +858,7 @@ mod tests {
         }
         s.relocate(2, "C:\\LINK\\여름 자료");
         s.relocate(3, "D:\\2027\\03");
-        assert_eq!(s.shown_names(), vec![("C:\\LINK\\01".to_string(), "Link · 봄".to_string())]);
+        assert_eq!(s.shown_names(), vec![("C:\\LINK\\01".to_string(), "폴더 묶음 · 봄".to_string())]);
     }
 
     /// 그 자리를 쓸 수 없으면(그 폴더나 그 위를 묶었다) 자리를 고르게 한다. 폴더가 번호라 이름은 기록끼리만 견준다
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(plan(&s, &["c:\\link\\", "D:\\b"], "x"), Err(Problem::PickPlace));
         made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "봄");
         assert_eq!(plan(&s, &["D:\\a", "D:\\b"], " 봄 "), Err(Problem::NameTaken("봄".into())));
-        assert_eq!(plan(&s, &["D:\\업무\\Link - 봄", "D:\\b"], "x"), Err(Problem::OtherSpace("D:\\업무\\Link - 봄".into())));
+        assert_eq!(plan(&s, &["D:\\업무\\모음 - 봄", "D:\\b"], "x"), Err(Problem::OtherSpace("D:\\업무\\모음 - 봄".into())));
         assert_eq!(plan(&s, &["D:\\a"], "x"), Err(Problem::TooFew));
         let shows_home = s.plan_new(&dirs(&["C:\\LINK", "D:\\업무\\c"]), "여름", "E:\\", none).unwrap();
         s.add(shows_home, None);
@@ -892,8 +892,8 @@ mod tests {
         assert_eq!(plan(&["D:\\업무\\a", "D:\\업무\\b"], "줄\n바꿈").unwrap().name, "줄 바꿈", "whitespace is folded into one space");
         assert!(matches!(plan(&["D:\\업무\\a", "D:\\업무\\b"], &"가".repeat(NAME_MAX + 1)), Err(Problem::BadName(_))));
         assert_eq!(plan(&["D:\\업무\\a", "D:\\업무\\b"], "끝에 점..").unwrap().name, "끝에 점");
-        let taken = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "x", "D:\\업무", |p| p == "D:\\업무\\Link - x");
-        assert_eq!(taken, Err(Problem::Exists("D:\\업무\\Link - x".into())));
+        let taken = s.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "x", "D:\\업무", |p| p == "D:\\업무\\모음 - x");
+        assert_eq!(taken, Err(Problem::Exists("D:\\업무\\모음 - x".into())));
         // 고른 자리가 구성 폴더 안이면 막는다
         let inside = s.plan_new(&dirs(&["D:\\업무\\a", "E:\\b"]), "x", "D:\\업무\\a\\속", none);
         assert_eq!(inside, Err(Problem::PlaceInMember("D:\\업무\\a".into())));
@@ -903,11 +903,11 @@ mod tests {
     #[test]
     fn only_the_first_name_gets_a_number() {
         let s = Spaces::default();
-        let taken = |p: &str| ["D:\\업무\\Link - 새 Link", "D:\\업무\\Link - 새 Link 2", "D:\\업무\\Link - 봄"].contains(&p);
+        let taken = |p: &str| ["D:\\업무\\모음 - 새 묶음", "D:\\업무\\모음 - 새 묶음 2", "D:\\업무\\모음 - 봄"].contains(&p);
         let plan = |name: &str| s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), name, "D:\\업무", taken);
         let made = plan(NEW_NAME).unwrap();
-        assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 Link 3", "D:\\업무\\Link - 새 Link 3"));
-        assert_eq!(plan("봄"), Err(Problem::Exists("D:\\업무\\Link - 봄".into())));
+        assert_eq!((made.name.as_str(), made.folder.as_str()), ("새 묶음 3", "D:\\업무\\모음 - 새 묶음 3"));
+        assert_eq!(plan("봄"), Err(Problem::Exists("D:\\업무\\모음 - 봄".into())));
         assert_eq!(plan("여름").unwrap().name, "여름");
         let full = s.plan_named(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), NEW_NAME, "D:\\업무", |_| true);
         assert!(matches!(full, Err(Problem::Exists(_))));
@@ -941,7 +941,7 @@ mod tests {
     fn spaces_do_not_overlap() {
         let mut s = Spaces::default();
         made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "첫째");
-        let shared = "D:\\업무\\Link - 첫째".to_string();
+        let shared = "D:\\업무\\모음 - 첫째".to_string();
         let r = s.plan_new(&[shared.clone(), "D:\\업무\\c".into()], "둘째", "D:\\업무", none);
         assert!(matches!(r, Err(Problem::OtherSpace(_))), "a shared folder cannot be a member: {r:?}");
         let r = s.plan_new(&dirs(&["E:\\x", "F:\\y"]), "둘째", &shared, none);
@@ -954,9 +954,9 @@ mod tests {
         s.add(ok, None);
         assert_eq!(s.of_member("d:\\업무\\A"), vec![0, 1]);
         assert_eq!(s.of_member("D:\\업무\\c"), vec![1]);
-        assert_eq!(s.of_folder("d:\\업무\\Link - 첫째\\"), Some(0));
+        assert_eq!(s.of_folder("d:\\업무\\모음 - 첫째\\"), Some(0));
         assert_eq!(s.add_member(0, &shared), Err(Problem::PlaceInMember(shared.clone())));
-        assert!(matches!(s.add_member(0, "D:\\업무\\Link - 둘째"), Err(Problem::OtherSpace(_))));
+        assert!(matches!(s.add_member(0, "D:\\업무\\모음 - 둘째"), Err(Problem::OtherSpace(_))));
         assert!(matches!(s.add_member(0, "D:\\업무\\a\\아래"), Err(Problem::Nested(..))));
         assert_eq!(s.add_member(0, "D:\\업무\\A"), Err(Problem::AlreadyMember));
         assert_eq!(s.add_member(0, "D:\\업무\\c"), Ok(true));
@@ -964,7 +964,7 @@ mod tests {
         assert!(!s.remove_member(0, "D:\\업무\\c"));
         // 더하기 전에 미리 보기: add_member와 같은 판단, 기록은 그대로
         assert_eq!(s.can_add(0, "D:\\업무\\A\\"), Err(Problem::AlreadyMember));
-        assert!(matches!(s.can_add(0, "D:\\업무\\Link - 둘째"), Err(Problem::OtherSpace(_))));
+        assert!(matches!(s.can_add(0, "D:\\업무\\모음 - 둘째"), Err(Problem::OtherSpace(_))));
         assert_eq!(s.can_add(0, "E:\\먼 곳"), Ok(()));
         assert_eq!(s.can_add(99, "E:\\먼 곳"), Ok(()), "a missing space has nothing to refuse");
         assert_eq!(s.of_member("E:\\먼 곳"), Vec::<usize>::new());
@@ -981,7 +981,7 @@ mod tests {
         assert_eq!(marks.mark("E:\\캠페인\\봄", &s), Ok(true), "another drive is fine");
         assert!(matches!(marks.mark("D:\\업무\\거래처", &s), Err(Problem::Nested(..))), "above a marked folder");
         assert!(matches!(marks.mark("E:\\캠페인\\봄\\사진", &s), Err(Problem::Nested(..))), "inside a marked folder");
-        assert!(matches!(marks.mark("D:\\업무\\Link - 첫째", &s), Err(Problem::OtherSpace(_))), "a shared folder");
+        assert!(matches!(marks.mark("D:\\업무\\모음 - 첫째", &s), Err(Problem::OtherSpace(_))), "a shared folder");
         assert_eq!(marks.mark("", &s), Ok(false));
         assert_eq!(marks.len(), 2);
         assert!(marks.contains("e:\\캠페인\\봄"));
@@ -1029,7 +1029,7 @@ mod tests {
     #[test]
     fn a_hand_edited_file_is_checked_again() {
         let text = format!(
-            "{HEADER}\nspace=폴더 없음\nmember=D:\\x\nspace=좋음\nfolder=D:\\업무\\Link - 좋음\nid=zz:1\nmember=D:\\업무\\a\nmember=D:\\업무\\a\\아래\nmember=D:\\업무\\Link - 좋음\\속\nmember=D:\\업무\\b\x07\nmember=D:\\업무\\b\nspace=겹침\nfolder=D:\\업무\\Link - 좋음\\안\nmember=E:\\q\nspace=구성 폴더 자리\nfolder=D:\\업무\\a\nmember=F:\\q\n"
+            "{HEADER}\nspace=폴더 없음\nmember=D:\\x\nspace=좋음\nfolder=D:\\업무\\모음 - 좋음\nid=zz:1\nmember=D:\\업무\\a\nmember=D:\\업무\\a\\아래\nmember=D:\\업무\\모음 - 좋음\\속\nmember=D:\\업무\\b\x07\nmember=D:\\업무\\b\nspace=겹침\nfolder=D:\\업무\\모음 - 좋음\\안\nmember=E:\\q\nspace=구성 폴더 자리\nfolder=D:\\업무\\a\nmember=F:\\q\n"
         );
         let s = Spaces::parse(&text).unwrap();
         assert_eq!(s.list().len(), 1, "{s:?}");
@@ -1045,7 +1045,7 @@ mod tests {
         made(&mut s, &["D:\\업무\\캠페인\\봄", "D:\\업무\\거래처\\가나"], "봄");
         assert!(s.moved("D:\\업무\\거래처", "D:\\업무\\협력사"));
         assert_eq!(s.list()[0].members, dirs(&["D:\\업무\\캠페인\\봄", "D:\\업무\\협력사\\가나"]));
-        assert!(s.moved("d:\\업무\\Link - 봄", "D:\\업무\\봄 자료"));
+        assert!(s.moved("d:\\업무\\모음 - 봄", "D:\\업무\\봄 자료"));
         assert_eq!(s.list()[0].folder, "D:\\업무\\봄 자료");
         assert!(!s.moved("D:\\업무\\캠페", "D:\\업무\\x"), "a sibling with a longer name is not the same folder");
         assert!(s.moved("D:\\업무", "E:\\옛 업무"));
@@ -1078,24 +1078,24 @@ mod tests {
         let mut s = Spaces::default();
         made(&mut s, &["D:\\업무\\a", "D:\\업무\\b"], "첫째");
         made(&mut s, &["E:\\업무\\a", "E:\\업무\\b"], "둘째");
-        assert!(s.relocate(0, "D:\\보관\\Link - 첫째"));
+        assert!(s.relocate(0, "D:\\보관\\모음 - 첫째"));
         assert!(!s.relocate(0, "E:\\업무\\a\\속"), "inside another space's member");
         assert!(!s.relocate(0, "D:\\업무\\a\\속"), "inside its own member");
         // 구역이 따를지: 겹치면 None (기록은 그대로), 이미 그 자리면 Some(false), 새 자리면 Some(true)
         assert_eq!(s.follow_move(0, "E:\\업무\\a\\속"), None);
-        assert_eq!(s.follow_move(0, "D:\\업무\\b\\Link - 첫째"), None);
-        assert_eq!(s.list()[0].folder, "D:\\보관\\Link - 첫째");
-        assert_eq!(s.follow_move(0, "D:\\보관\\Link - 첫째"), Some(false));
-        assert_eq!(s.follow_move(0, "D:\\다른 곳\\Link - 첫째"), Some(true));
-        assert_eq!(s.follow_move(9, "D:\\또\\Link - 첫째"), None);
+        assert_eq!(s.follow_move(0, "D:\\업무\\b\\모음 - 첫째"), None);
+        assert_eq!(s.list()[0].folder, "D:\\보관\\모음 - 첫째");
+        assert_eq!(s.follow_move(0, "D:\\보관\\모음 - 첫째"), Some(false));
+        assert_eq!(s.follow_move(0, "D:\\다른 곳\\모음 - 첫째"), Some(true));
+        assert_eq!(s.follow_move(9, "D:\\또\\모음 - 첫째"), None);
         // 사카두 안에서 옮겨 겹치게 된 것은 기록은 따라가되 겹친다고 알린다 (구역을 열지 않게)
         assert!(!s.clashes(0) && !s.clashes(1));
-        assert!(s.moved("D:\\다른 곳\\Link - 첫째", "D:\\업무\\a\\Link - 첫째"));
+        assert!(s.moved("D:\\다른 곳\\모음 - 첫째", "D:\\업무\\a\\모음 - 첫째"));
         assert!(s.clashes(0), "inside its own member");
         assert!(!s.clashes(1));
-        assert!(s.moved("D:\\업무\\a\\Link - 첫째", "E:\\업무\\b\\Link - 첫째"));
+        assert!(s.moved("D:\\업무\\a\\모음 - 첫째", "E:\\업무\\b\\모음 - 첫째"));
         assert!(s.clashes(0), "inside another space's member");
-        assert!(s.moved("E:\\업무\\b\\Link - 첫째", "D:\\보관\\Link - 첫째"));
+        assert!(s.moved("E:\\업무\\b\\모음 - 첫째", "D:\\보관\\모음 - 첫째"));
         assert!(!s.clashes(0));
         assert!(!s.clashes(9));
         assert!(s.set_folder_id(0, Some((1, 2))));
@@ -1105,11 +1105,11 @@ mod tests {
     /// 다른 서버의 공유 폴더는 저절로 읽지 않는다 (같은 서버·이 PC의 드라이브는 읽는다)
     #[test]
     fn other_servers_are_not_read_by_themselves() {
-        assert!(auto_read("D:\\업무\\a", "D:\\업무\\Link - x"));
-        assert!(auto_read("D:\\업무\\a", "Z:\\팀\\Link - x"), "a drive the user mapped");
-        assert!(auto_read("\\\\NAS\\팀\\a", "\\\\nas\\다른 공유\\Link - x"), "same server");
-        assert!(!auto_read("D:\\업무\\a", "\\\\nas\\팀\\Link - x"));
-        assert!(!auto_read("\\\\nas\\팀\\a", "\\\\evil\\팀\\Link - x"));
+        assert!(auto_read("D:\\업무\\a", "D:\\업무\\모음 - x"));
+        assert!(auto_read("D:\\업무\\a", "Z:\\팀\\모음 - x"), "a drive the user mapped");
+        assert!(auto_read("\\\\NAS\\팀\\a", "\\\\nas\\다른 공유\\모음 - x"), "same server");
+        assert!(!auto_read("D:\\업무\\a", "\\\\nas\\팀\\모음 - x"));
+        assert!(!auto_read("\\\\nas\\팀\\a", "\\\\evil\\팀\\모음 - x"));
         assert!(!auto_read("\\\\nas\\팀\\a", "\\\\\\x"), "no server name");
     }
 
@@ -1153,14 +1153,14 @@ mod tests {
         };
         let (text, scopes) = (s.serialize(), s.scopes_text());
         assert_eq!(read(&text, &scopes), s);
-        assert_eq!(s.part_at("d:\\업무\\link - 봄\\가나·봄"), Some((0, Some(0))));
-        assert_eq!(s.part_at("D:\\업무\\Link - 봄"), Some((0, None)));
-        assert_eq!(s.part_at("D:\\업무\\Link - 봄\\보통 폴더"), None);
+        assert_eq!(s.part_at("d:\\업무\\모음 - 봄\\가나·봄"), Some((0, Some(0))));
+        assert_eq!(s.part_at("D:\\업무\\모음 - 봄"), Some((0, None)));
+        assert_eq!(s.part_at("D:\\업무\\모음 - 봄\\보통 폴더"), None);
         // 밖에서 옮긴 Link: 경로가 달라도 파일 번호로 붙는다
-        assert_eq!(read(&text.replace("folder=D:\\업무\\Link - 봄", "folder=D:\\업무\\옮긴 곳"), &scopes).list[0].scopes.len(), 1);
+        assert_eq!(read(&text.replace("folder=D:\\업무\\모음 - 봄", "folder=D:\\업무\\옮긴 곳"), &scopes).list[0].scopes.len(), 1);
         // 끝냈다가 되돌리기, 전 기록으로 되돌리기
         let gone = s.remove(0).unwrap();
-        assert_eq!(s.scopes_text(), scopes, "끝낸 Link의 범위도 남는다");
+        assert_eq!(s.scopes_text(), scopes, "끝낸 묶음의 범위도 남는다");
         assert_eq!(read(&text, &s.scopes_text()).list[0].scopes.len(), 1);
         assert!(s.restore(0, gone));
         assert_eq!((s.scopes_text(), s.kept.len()), (scopes, 0));

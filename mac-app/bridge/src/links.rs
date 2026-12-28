@@ -35,7 +35,7 @@ fn save(spaces: &Spaces) -> std::io::Result<()> {
 
 fn after_backup(path: &std::path::Path, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
     if !util::keep_first(path, "before-mac-app") {
-        return Err(std::io::Error::other("전에 쓰던 Link 파일의 사본을 남기지 못했어요"));
+        return Err(std::io::Error::other("전에 쓰던 함께 보는 파일의 사본을 남기지 못했어요"));
     }
     write()
 }
@@ -64,7 +64,7 @@ fn directory(path: &str) -> Result<String, String> {
     }
     let path = fs::canonicalize(path).map_err(|e| errtext::io(&e))?;
     let path = path.to_str().filter(|p| !p.chars().any(char::is_control) && util::normalize(p) == *p);
-    path.map(String::from).ok_or_else(|| "Link에 기록할 수 없는 폴더 이름이에요".into())
+    path.map(String::from).ok_or_else(|| "묶음에 기록할 수 없는 폴더 이름이에요".into())
 }
 
 /// 파일 작업이 끝난 뒤에는 원래 폴더가 없다. 그 위까지만 실제 경로로 풀고 마지막 이름은 그대로 둔다.
@@ -141,7 +141,7 @@ pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     if changed {
         // 옮긴 곳이 다른 Link나 구성 폴더와 겹치면 다시 읽을 때 기록이 빠질 수 있다.
         if !spaces.reads_back() {
-            return Err(std::io::Error::other("옮긴 곳이 다른 Link나 연결된 폴더와 겹쳐요"));
+            return Err(std::io::Error::other("옮긴 곳이 다른 묶음이나 묶인 폴더와 겹쳐요"));
         }
         save(&spaces)?;
     }
@@ -152,28 +152,28 @@ fn create(mut spaces: Spaces, name: &str, parent: &str, members: &[String], save
     let parent = directory(parent)?;
     let dirs = members.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
     if dirs.iter().any(|p| p == "/") {
-        return Err("디스크 전체는 연결할 수 없어요".into());
+        return Err("디스크 전체는 묶을 수 없어요".into());
     }
     let plan = spaces.plan_named(&dirs, name, &parent, |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
     if plan.members.len() != dirs.len() {
         return Err("같은 이름으로 인식되는 폴더가 있어요".into());
     }
     let folder = plan.folder.clone();
-    fs::create_dir(&folder).map_err(|e| format!("Link 폴더를 만들지 못했어요: {}", errtext::io(&e)))?;
-    let id = folder_id(&folder).ok_or("새 Link 폴더를 확인하지 못했어요")?;
+    fs::create_dir(&folder).map_err(|e| format!("모음 폴더를 만들지 못했어요: {}", errtext::io(&e)))?;
+    let id = folder_id(&folder).ok_or("새 묶음 폴더를 확인하지 못했어요")?;
     spaces.add(plan, Some(id));
     if let Err(e) = save(&spaces) {
         // 방금 만든 폴더가 그대로 있고 비어 있을 때만 되돌린다.
         if folder_id(&folder) == Some(id) {
             let _ = fs::remove_dir(&folder);
         }
-        return Err(format!("Link를 저장하지 못했어요: {}", errtext::io(&e)));
+        return Err(format!("묶음을 저장하지 못했어요: {}", errtext::io(&e)));
     }
     Ok(folder)
 }
 
 fn remove(spaces: &mut Spaces, id: &str) -> Result<(), String> {
-    let i = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    let i = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
     spaces.remove(i);
     Ok(())
 }
@@ -182,7 +182,7 @@ fn remove(spaces: &mut Spaces, id: &str) -> Result<(), String> {
 fn directories(targets: &[String]) -> Result<Vec<String>, String> {
     let dirs = targets.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
     if dirs.iter().any(|p| p == "/") {
-        return Err("디스크 전체는 연결할 수 없어요".into());
+        return Err("디스크 전체는 묶을 수 없어요".into());
     }
     Ok(dirs)
 }
@@ -204,7 +204,7 @@ fn mark(marks: &Mutex<Marks>, spaces: &Spaces, targets: &[String], on: bool) -> 
 
 /// 대상 폴더를 id의 Link에 더한다 (모두 되거나 하나도 안 된다). 더했으면 저장하고 표시를 푼다. 알림 글
 fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
     let name = spaces.list()[k].name.clone();
     let dirs = directories(targets)?;
     let before = spaces.clone();
@@ -213,7 +213,7 @@ fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], 
         if let Err(e) = save(spaces) {
             // 저장하지 못하면 기록도 그대로 (Windows add_to_space와 같다)
             *spaces = before;
-            return Err(format!("Link를 저장하지 못했어요: {}", errtext::io(&e)));
+            return Err(format!("묶음을 저장하지 못했어요: {}", errtext::io(&e)));
         }
         let mut marks = lock(marks);
         for d in &dirs {
@@ -226,21 +226,21 @@ fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], 
 
 /// id의 Link 이름을 바꾼다 (기록의 이름만. Link 폴더 이름은 그대로). 알림 글
 fn rename(spaces: &mut Spaces, id: &str, name: &str) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
     spaces.rename(k, name).map_err(|p| p.text())?;
     Ok(format!("이름을 바꿨어요 · {} · 폴더 이름은 그대로예요", spaces.list()[k].name))
 }
 
 /// id의 Link에서 구성 폴더 하나를 뺀다 (마지막 하나는 빼지 않는다). 알림 글
 fn remove_member(spaces: &mut Spaces, id: &str, member: &str) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
     if spaces.list()[k].members.len() <= 1 {
-        return Err("마지막 폴더는 뺄 수 없어요 · 연결을 끊으려면 ‘Link 끊기’".into());
+        return Err("마지막 폴더는 뺄 수 없어요 · 모두 풀려면 ‘묶음 풀기’".into());
     }
     if !spaces.list()[k].members.iter().any(|m| m == member) || !spaces.remove_member(k, member) {
-        return Err("Link가 바뀌었어요. 다시 골라 주세요".into());
+        return Err("묶음이 바뀌었어요. 다시 골라 주세요".into());
     }
-    Ok(format!("뺐어요: {member} · Link 폴더의 파일은 그대로예요"))
+    Ok(format!("뺐어요: {member} · 모음 폴더의 파일은 그대로예요"))
 }
 
 /// 고치는 일 하나: 잠그고 읽어 고친 뒤 저장한다
@@ -248,7 +248,7 @@ fn edit_saved(change: impl FnOnce(&mut Spaces) -> Result<String, String>) -> Res
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut spaces = Spaces::load();
     let note = change(&mut spaces)?;
-    save(&spaces).map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e)))?;
+    save(&spaces).map_err(|e| format!("묶음을 저장하지 못했어요: {}", errtext::io(&e)))?;
     Ok(note)
 }
 
@@ -308,9 +308,9 @@ pub unsafe extern "C" fn sakadu_link_undo(error: *mut *mut c_char) -> *mut c_cha
 /// 찾을 수 없게 된 Link 폴더를 옮긴 곳으로 다시 잇는다 (Windows 설정 › Link의 '다시 고르기'). dir은 directory()로 푼 실제 경로.
 /// 같은 자리에 새로 만든 폴더를 고르면 파일 번호만 새로 적는다. 알림 글
 fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("Link가 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
     if available(&spaces.list()[k]) {
-        return Err("Link 폴더가 제자리에 있어요 · 다시 고를 필요가 없어요".into());
+        return Err("모음 폴더가 제자리에 있어요 · 다시 고를 필요가 없어요".into());
     }
     let old = spaces.list()[k].folder.clone();
     if sakadu::spaces::same_dir(&old, dir) {
@@ -320,7 +320,7 @@ fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Resul
             true
         });
     } else if !spaces.relocate(k, dir) {
-        return Err("그 폴더는 쓸 수 없어요 · 연결된 폴더나 다른 Link와 겹쳐요".into());
+        return Err("그 폴더는 쓸 수 없어요 · 묶인 폴더나 다른 묶음과 겹쳐요".into());
     }
     spaces.set_folder_id(k, dir_id);
     scopes::renumber(spaces, k);
@@ -784,7 +784,7 @@ pub unsafe extern "C" fn sakadu_link_remove(id: *const c_char, error: *mut *mut 
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut spaces = Spaces::load();
     let result = remove(&mut spaces, unsafe { str_of(id) }.unwrap_or(""))
-        .and_then(|_| save(&spaces).map_err(|e| format!("Link를 저장하지 못했어요: {}", errtext::io(&e))));
+        .and_then(|_| save(&spaces).map_err(|e| format!("묶음을 저장하지 못했어요: {}", errtext::io(&e))));
     if let Some(e) = unsafe { error.as_mut() } {
         *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
     }
@@ -836,7 +836,7 @@ pub(super) mod tests {
                 spaces = Spaces::parse(&s.serialize()).unwrap();
                 Ok(())
             }).unwrap();
-            assert_eq!(path, util::join(parent, "Link - 봄"));
+            assert_eq!(path, util::join(parent, "모음 - 봄"));
             let id = key(&spaces.list()[0]);
             assert!(SakaduLinks::read(&spaces, Which::Member(parent)).rows.is_empty());
             for member in members {
@@ -881,7 +881,7 @@ pub(super) mod tests {
             fs::create_dir(&outer).unwrap();
             let moved = util::join(&outer, "nested");
             fs::rename(&path, &moved).unwrap();
-            assert!(follow_one(&mut spaces, &util::join(parent, "Link - 가"), &moved));
+            assert!(follow_one(&mut spaces, &util::join(parent, "모음 - 가"), &moved));
             assert!(available(&spaces.list()[0]));
             fs::rename(&outer, &renamed).unwrap();
             assert!(follow_one(&mut spaces, &outer, &renamed));
@@ -972,14 +972,14 @@ pub(super) mod tests {
             let read = |t: &[String], spaces: &Spaces| SakaduLinkLines::read(t, false, &lock(&marks).clone(), spaces);
             let a = vec![members[0].clone()];
             assert_eq!(labels(&read(&a, &spaces)), ["1"]);
-            assert_eq!(mark(&marks, &spaces, &a, true).unwrap(), "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link");
+            assert_eq!(mark(&marks, &spaces, &a, true).unwrap(), "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 폴더 묶기");
             assert!(mark(&marks, &spaces, &["/".to_string()], true).is_err(), "디스크 전체는 표시하지 않는다");
             let b = vec![members[1].clone()];
             let lines = read(&b, &spaces);
             assert_eq!(labels(&lines), ["1", "3"]);
             assert_eq!(lines.rows[1].count, 2);
             assert_eq!(labels(&read(&a, &spaces)), ["2"]);
-            assert_eq!(mark(&marks, &spaces, &a, false).unwrap(), "연결 표시를 풀었어요");
+            assert_eq!(mark(&marks, &spaces, &a, false).unwrap(), "묶을 폴더 표시를 풀었어요");
             assert!(lock(&marks).is_empty());
 
             create(Spaces::default(), "봄", parent, members, |s| {
@@ -994,7 +994,7 @@ pub(super) mod tests {
             // SAFETY: 줄과 글자를 가진 lines가 아직 살아 있다.
             unsafe { assert_eq!(CStr::from_ptr(lines.rows[2].id).to_str().unwrap(), id) };
             assert_eq!(labels(&read(&a, &spaces))[2], "5v");
-            let folder = util::join(parent, "Link - 봄");
+            let folder = util::join(parent, "모음 - 봄");
             assert_eq!(labels(&read(std::slice::from_ref(&folder), &spaces))[2], "5x");
 
             mark(&marks, &spaces, std::slice::from_ref(&c), true).unwrap();
@@ -1051,10 +1051,10 @@ pub(super) mod tests {
             assert!(rename(&mut spaces, "stale", "가을").is_err());
             assert_eq!(spaces.list()[0].name, "여름");
             assert!(remove_member(&mut spaces, &id, &util::join(parent, "없음")).is_err());
-            assert_eq!(remove_member(&mut spaces, &id, &members[0]).unwrap(), format!("뺐어요: {} · Link 폴더의 파일은 그대로예요", members[0]));
+            assert_eq!(remove_member(&mut spaces, &id, &members[0]).unwrap(), format!("뺐어요: {} · 모음 폴더의 파일은 그대로예요", members[0]));
             assert!(remove_member(&mut spaces, &id, &members[1]).unwrap_err().starts_with("마지막 폴더는"));
             assert_eq!(spaces.list()[0].members, [members[1].clone()]);
-            assert!(std::path::Path::new(&util::join(parent, "Link - 봄")).is_dir(), "폴더 이름은 그대로");
+            assert!(std::path::Path::new(&util::join(parent, "모음 - 봄")).is_dir(), "폴더 이름은 그대로");
         });
     }
 
@@ -1070,7 +1070,7 @@ pub(super) mod tests {
             }
             assert!(create(Spaces::default(), "X", &members[0], members, |_| panic!()).is_err());
             assert!(create(Spaces::default(), "X", parent, members, |_| Err(std::io::Error::other("fail"))).is_err());
-            assert!(!std::path::Path::new(&util::join(parent, "Link - X")).exists());
+            assert!(!std::path::Path::new(&util::join(parent, "모음 - X")).exists());
         });
     }
 }
