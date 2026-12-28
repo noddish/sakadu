@@ -99,6 +99,7 @@ extension MainWindowController {
             panes.active.toast.show("지금 화면을 저장했어요 · 이름을 적어 보세요")
         case .link:
             onLinkSettings?(true, nil)
+            // 만들지 않고 닫아도 빠진다: 무엇이고 어디 있는지는 보았고, 안 쓸 사람에게 마지막 한 장이 늘 남지 않게
             tried(.link)
         case .look, .top:
             let t = p.tab, dirs = tip == .look ? TipFolders.look : TipFolders.top
