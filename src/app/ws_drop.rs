@@ -132,7 +132,7 @@ pub(super) fn show_drop_menu(hwnd: HWND, pt: POINT) {
         return;
     };
     let mut entries: Vec<Entry> = rows.into_iter().enumerate().map(|(i, (name, icon))| Entry::Item(PICK + i as u32, MenuLine::new(name).icon(icon).current(i == current).key_right(workspace_ui::space_key(i)))).collect();
-    entries.extend([Entry::Sep, Entry::item(NEW, "새 Workspace 만들기 (지금 화면으로)(&N)")]);
+    entries.extend([Entry::Sep, Entry::item(NEW, "새 작업 공간 만들기 (지금 화면으로)(&N)")]);
     let (cmd, right) = crate::popup::show_rows(hwnd, pt, &entries, &icons);
     // 공간 줄을 우클릭했다: 뗀 자리에 그 공간의 메뉴
     if let Some(at) = right.filter(|_| cmd >= PICK) {

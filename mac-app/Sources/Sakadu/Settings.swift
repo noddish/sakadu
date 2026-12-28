@@ -385,7 +385,7 @@ private struct SettingsHeightKey: PreferenceKey {
 
 /// 설정 창의 구역
 enum SettingsPage: String {
-    case general = "일반", sidebar = "사이드바", workspace = "Workspace", links = "Link", search = "찾기"
+    case general = "일반", sidebar = "사이드바", workspace = "작업 공간", links = "폴더 묶기", search = "찾기"
 }
 
 /// 설정 화면 (SwiftUI: 단순한 화면이라 맥의 설정 꼴을 그대로 쓴다)
@@ -592,7 +592,7 @@ extension SettingsView {
     /// 미리 보기 창은 작업 공간별로, 카드는 모든 공간에 적용한다
     var cardSection: some View {
         Section {
-            Toggle("지금 Workspace에 미리 보기 창 열기", isOn: $model.showPreview)
+            Toggle("지금 작업 공간에 미리 보기 창 열기", isOn: $model.showPreview)
             Toggle("미리 보기 카드 보이기", isOn: $model.showCard)
         } header: {
             Text("미리 보기")
@@ -666,7 +666,7 @@ extension SettingsView {
                 Text("회전판").tag(SpaceView.carousel.rawValue)
                 Text("목록").tag(SpaceView.list.rawValue)
             } label: {
-                Text("Workspace 표시")
+                Text("작업 공간 표시")
                 Text("아이콘을 창 가장자리에 늘어놓거나, 사이드바 맨 위에서 돌려 보거나 목록에서 골라요")
             }
             .pickerStyle(.segmented)
@@ -675,8 +675,8 @@ extension SettingsView {
                     Text("왼쪽").tag(RailEdge.left.rawValue)
                     Text("오른쪽").tag(RailEdge.right.rawValue)
                 } label: {
-                    Text("Workspace 아이콘")
-                    Text("Workspace 아이콘 모음을 창의 어느 쪽에 둘지 골라요")
+                    Text("작업 공간 아이콘")
+                    Text("작업 공간 아이콘 모음을 창의 어느 쪽에 둘지 골라요")
                 }
             }
         } header: {
@@ -691,8 +691,8 @@ extension SettingsView {
             Toggle("열려 있는 폴더는 그 탭으로", isOn: $model.sideReuseTab)
             Toggle("지금 폴더까지 트리 펼치기", isOn: $model.treeFollow)
             Picker("위에 둘 구역", selection: $model.sideCommonFirst) {
-                Text("Pinned 먼저").tag(false)
-                Text("Global 먼저").tag(true)
+                Text("고정한 곳 먼저").tag(false)
+                Text("즐겨찾기 먼저").tag(true)
             }
         } header: {
             Text("사이드바")
@@ -786,7 +786,7 @@ extension SettingsView {
                     if i == model.currentSpace {
                         Image(systemName: "checkmark")
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("지금 Workspace")
+                            .accessibilityLabel("지금 작업 공간")
                     }
                 }
                 .contextMenu {
@@ -798,7 +798,7 @@ extension SettingsView {
             }
             .onMove { model.dropSpaces($0, before: $1) }
         } header: {
-            Text("Workspace")
+            Text("작업 공간")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("줄을 끌어 순서를 바꿔요. ⌃1부터 ⌃9까지가 이 순서를 따라요.")

@@ -68,8 +68,8 @@ impl App {
         let m = self.carousel_at_step(false)?;
         match h {
             CarouselHit::Tile(i) if Some(i) != self.workspaces.current => Some((m.tiles.iter().find(|(k, _)| *k == i)?.1, self.workspaces.list.get(i)?.name.clone())),
-            CarouselHit::Prev => Some((m.prev?, "이전 Workspace".to_string())),
-            CarouselHit::Next => Some((m.next?, "다음 Workspace".to_string())),
+            CarouselHit::Prev => Some((m.prev?, "이전 작업 공간".to_string())),
+            CarouselHit::Next => Some((m.next?, "다음 작업 공간".to_string())),
             _ => None,
         }
     }
@@ -113,7 +113,7 @@ impl App {
         }
         let n = self.workspaces.list.len();
         if let Some(w) = self.workspaces.list.get(to) {
-            a11y::say(&format!("{} Workspace, {n}개 중 {}번째", w.name, to + 1));
+            a11y::say(&format!("{} 작업 공간, {n}개 중 {}번째", w.name, to + 1));
         }
         let d = from.map_or(0, |f| ring_offset(to, f, n));
         if d == 0 || d.abs() > SLIDE_MAX || self.side_panel() != Some(Panel::Main) {

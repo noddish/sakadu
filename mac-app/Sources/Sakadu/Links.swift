@@ -33,7 +33,7 @@ extension PaneViewController {
             sub.addItem(item)
         }
         if targets.count == 1 {
-            add("Link 관리…", nil)
+            add("묶음 관리…", nil)
             sub.addItem(.separator())
         }
         for line in FolderLink.menuLines(targets: targets, siblings: items.count >= 2) {
@@ -44,7 +44,7 @@ extension PaneViewController {
             default: add(line.label, line)
             }
         }
-        menu.addItem(withTitle: "Link", action: nil, keyEquivalent: "").submenu = sub
+        menu.addItem(withTitle: "폴더 묶기", action: nil, keyEquivalent: "").submenu = sub
     }
 
     @objc private func linkMenuPicked(_ sender: NSMenuItem) {
@@ -60,7 +60,7 @@ extension PaneViewController {
             guard let self, self.tab === source, source.path == dir,
                   self.view.window === window, window.attachedSheet == nil else { return }
             guard !links.isEmpty else {
-                self.toast.show("연결한 Link가 없어요. 폴더를 두 개 이상 고르거나 연결할 폴더로 표시하면 새 Link를 만들 수 있어요")
+                self.toast.show("묶은 폴더가 없어요. 폴더를 두 개 이상 고르거나 묶을 폴더로 표시하면 묶을 수 있어요")
                 return
             }
             await self.manageLinks(links, member: first, in: window)
@@ -81,7 +81,7 @@ extension PaneViewController {
                 if case .failure(let error) = result { self?.toast.show(error.message); return }
                 NotificationCenter.default.post(name: .sakaduLinkMarksChanged, object: nil)
                 guard let self else { return }
-                delegate?.paneNewLink(self, note: picked && others > 0 ? "전에 표시해 둔 폴더 \(others)개도 아래에 있어요 · 함께 연결하지 않으려면 빼세요" : nil)
+                delegate?.paneNewLink(self, note: picked && others > 0 ? "전에 표시해 둔 폴더 \(others)개도 아래에 있어요 · 함께 묶지 않으려면 빼세요" : nil)
             }
         case .mark, .unmark:
             let on = line.kind == .mark
@@ -112,10 +112,10 @@ extension PaneViewController {
     /// 이름이 같은 Link도 구별하도록 실제 폴더 경로를 함께 보인다. 폴더가 사라져도 연결은 끊을 수 있다.
     private func manageLinks(_ links: [FolderLink], member: String, in window: NSWindow) async {
         let alert = NSAlert()
-        alert.messageText = "‘\((member as NSString).lastPathComponent)’의 Link"
-        alert.informativeText = "열거나 연결을 끊을 Link를 골라 주세요."
+        alert.messageText = "‘\((member as NSString).lastPathComponent)’ 폴더가 든 묶음"
+        alert.informativeText = "열거나 풀 묶음을 골라 주세요."
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 26), pullsDown: false)
-        picker.setAccessibilityLabel("연결된 Link")
+        picker.setAccessibilityLabel("폴더 묶음")
         for link in links {
             let status = link.available ? "" : "(열 수 없음) "
             picker.addItem(withTitle: "\(status)\(link.name) · \(link.path)")
@@ -123,7 +123,7 @@ extension PaneViewController {
         alert.accessoryView = picker
         alert.addButton(withTitle: "폴더 열기")
         alert.addButton(withTitle: "취소")
-        alert.addButton(withTitle: "연결 끊기…")
+        alert.addButton(withTitle: "묶음 풀기…")
         let action = await alert.beginSheetModal(for: window)
         let i = picker.indexOfSelectedItem
         guard links.indices.contains(i) else { return }
@@ -143,7 +143,7 @@ extension PaneViewController {
             let valid = await Task.detached(priority: .userInitiated) { link.available && link.valid() }.value
             guard let self, self.tab === source, source.path == dir else { return }
             guard valid else {
-                self.toast.show("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
+                self.toast.show("‘\(link.name)’의 모음 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
                 return
             }
             self.go(folder ?? link.path, select: name)
@@ -156,17 +156,17 @@ extension PaneViewController {
         guard let window = view.window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "‘\(link.name)’의 연결을 끊을까요?"
-        alert.informativeText = "연결된 폴더 \(link.members.count)개 모두에서 이 Link가 사라져요. 아래 폴더와 안에 있는 파일은 그대로 남아요.\n\n\(link.path)"
+        alert.messageText = "‘\(link.name)’ 묶음을 풀까요?"
+        alert.informativeText = "묶인 폴더 \(link.members.count)개 모두에서 이 묶음이 사라져요. 아래 폴더와 안에 있는 파일은 그대로 남아요.\n\n\(link.path)"
         alert.addButton(withTitle: "취소")
-        alert.addButton(withTitle: "연결 끊기").hasDestructiveAction = true
+        alert.addButton(withTitle: "묶음 풀기").hasDestructiveAction = true
         Task {
             guard await alert.beginSheetModal(for: window) == .alertSecondButtonReturn else { return }
             let result = await Task.detached(priority: .userInitiated) { link.remove() }.value
             switch result {
             case .success:
                 NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
-                toast.show("‘\(link.name)’의 연결을 끊었어요")
+                toast.show("‘\(link.name)’ 묶음을 풀었어요")
             case .failure(let error):
                 toast.show(error.message, sticky: true)
             }
@@ -217,7 +217,7 @@ extension SettingsModel {
             let valid = await Task.detached(priority: .userInitiated) { link.available && link.valid() }.value
             guard let self else { return }
             guard valid else {
-                linkNote = ("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", true)
+                linkNote = ("‘\(link.name)’의 모음 폴더를 확인할 수 없어요 · \(link.path)", true)
                 refreshLinks()
                 return
             }
@@ -231,7 +231,7 @@ extension SettingsModel {
             let folder = await Task.detached(priority: .userInitiated) { link.unseenFolder() }.value
             guard let self else { return }
             guard let folder else {
-                linkNote = ("‘\(link.name)’의 Link 폴더를 확인할 수 없어요 · \(link.path)", true)
+                linkNote = ("‘\(link.name)’의 모음 폴더를 확인할 수 없어요 · \(link.path)", true)
                 refreshLinks()
                 return
             }
@@ -252,7 +252,7 @@ extension SettingsModel {
     }
 
     func unlinkFromSettings(_ link: FolderLink) async {
-        await linkWork { link.remove().map { "‘\(link.name)’ Link를 끊었어요 · 파일은 \(link.path)에 그대로 있어요" } }
+        await linkWork { link.remove().map { "‘\(link.name)’ 묶음을 풀었어요 · 파일은 \(link.path)에 그대로 있어요" } }
     }
 
     func unmarkLinkFolder(_ path: String) async { await linkWork { FolderLink.mark([path], on: false) } }
@@ -260,7 +260,7 @@ extension SettingsModel {
     func clearLinkMarks() async {
         await linkWork {
             FolderLink.clearMarks()
-            return .success("연결 표시를 모두 풀었어요")
+            return .success("묶을 폴더 표시를 모두 풀었어요")
         }
     }
 
@@ -289,8 +289,8 @@ extension SettingsModel {
     func makeLink(parent: String) async {
         let name = linkNameToMake
         // Link 함께 보기를 꺼 두었으면 연결한 폴더에 구역이 보이지 않는다고 알린다 (Windows와 같은 말)
-        let tail = linkZones ? "" : " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요"
-        let made = await linkWork { FolderLink.create(name: name, parent: parent, members: [], marked: true).map { "Link를 만들었어요 · \($0)" + tail } }
+        let tail = linkZones ? "" : " · 묶인 폴더 함께 보기가 꺼져 있어 구역은 보이지 않아요"
+        let made = await linkWork { FolderLink.create(name: name, parent: parent, members: [], marked: true).map { "묶음을 만들었어요 · \($0)" + tail } }
         if made { linkName = FolderLink.newName }
     }
 
@@ -301,10 +301,10 @@ extension SettingsModel {
     func promptRename(_ link: FolderLink) {
         let alert = NSAlert()
         alert.messageText = "‘\(link.name)’ 이름 바꾸기"
-        alert.informativeText = "구역 머리글에 보이는 이름이에요. Link 폴더 이름은 그대로예요."
+        alert.informativeText = "구역 머리글에 보이는 이름이에요. 모음 폴더 이름은 그대로예요."
         let field = NSTextField(string: link.name)
         field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
-        field.setAccessibilityLabel("Link 이름")
+        field.setAccessibilityLabel("묶음 이름")
         alert.accessoryView = field
         alert.addButton(withTitle: "바꾸기")
         alert.addButton(withTitle: "취소")
@@ -316,8 +316,8 @@ extension SettingsModel {
 
     func promptAddFolder(_ link: FolderLink) {
         let panel = NSOpenPanel()
-        panel.message = "‘\(link.name)’에 연결할 폴더를 골라 주세요."
-        panel.prompt = "연결하기"
+        panel.message = "‘\(link.name)’에 묶을 폴더를 골라 주세요."
+        panel.prompt = "묶기"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -332,7 +332,7 @@ extension SettingsModel {
     /// 찾을 수 없는 Link 폴더의 옮긴 곳을 고른다 (Windows '다시 고르기…'). 원래 자리의 위 폴더에서 연다
     func promptRelocate(_ link: FolderLink) {
         let panel = NSOpenPanel()
-        panel.message = "‘\(link.name)’의 Link 폴더를 옮긴 곳에서 골라 주세요."
+        panel.message = "‘\(link.name)’의 모음 폴더를 옮긴 곳에서 골라 주세요."
         panel.prompt = "다시 잇기"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -345,10 +345,10 @@ extension SettingsModel {
     func promptUnlink(_ link: FolderLink) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "‘\(link.name)’ Link를 끊을까요?"
-        alert.informativeText = "연결된 폴더 \(link.members.count)개에서 Link 구역만 없어져요. Link 폴더와 그 안의 파일은 그대로 남아요.\n\n\(link.path)"
+        alert.messageText = "‘\(link.name)’ 묶음을 풀까요?"
+        alert.informativeText = "묶인 폴더 \(link.members.count)개에서 묶음 구역만 없어져요. 모음 폴더와 그 안의 파일은 그대로 남아요.\n\n\(link.path)"
         alert.addButton(withTitle: "취소")
-        alert.addButton(withTitle: "끊기").hasDestructiveAction = true
+        alert.addButton(withTitle: "풀기").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         Task { await unlinkFromSettings(link) }
     }
@@ -356,7 +356,7 @@ extension SettingsModel {
     /// 만들기 판의 폴더 더하기…
     func promptAddMarks() {
         let panel = NSOpenPanel()
-        panel.message = "새 Link에 연결할 폴더를 골라 주세요."
+        panel.message = "새로 묶을 폴더를 골라 주세요."
         panel.prompt = "더하기"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -372,8 +372,8 @@ extension SettingsModel {
     /// 만들기…: Link 폴더를 둘 곳을 고르고 만든다
     func promptMakeLink() {
         let panel = NSOpenPanel()
-        panel.message = "‘Link - \(linkNameToMake)’ 폴더를 만들 곳을 골라 주세요. 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요."
-        panel.prompt = "Link 만들기"
+        panel.message = "‘모음 - \(linkNameToMake)’ 폴더를 만들 곳을 골라 주세요. 이 위치를 볼 수 있는 사람은 함께 보는 파일도 볼 수 있어요."
+        panel.prompt = "묶기"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -386,7 +386,7 @@ extension SettingsModel {
 
     func promptUndo() {
         let alert = NSAlert()
-        alert.messageText = "Link 연결을 바로 전 기록으로 되돌릴까요?"
+        alert.messageText = "묶음을 바로 전 기록으로 되돌릴까요?"
         alert.informativeText = "파일과 폴더는 건드리지 않아요. 한 번 더 되돌리면 지금으로 돌아와요."
         alert.addButton(withTitle: "되돌리기")
         alert.addButton(withTitle: "취소")
@@ -400,10 +400,10 @@ extension SettingsView {
     var linkSections: some View {
         Group {
             Section {
-                Toggle("Link 함께 보기", isOn: $model.linkZones)
+                Toggle("묶인 폴더 함께 보기", isOn: $model.linkZones)
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("목록 아래에 Link 파일과 연결된 폴더의 파일을 함께 보여요. 끄면 모든 칸에서 숨겨요 (연결은 그대로). 보기 메뉴에서도 바꿔요.")
+                    Text("목록 아래에 함께 보는 파일과 묶인 폴더의 파일을 함께 보여요. 끄면 모든 칸에서 숨겨요 (묶음은 그대로). 보기 메뉴에서도 바꿔요.")
                     if let note = model.linkNote {
                         Text(note.text).foregroundStyle(note.failed ? .red : .secondary)
                     }
@@ -420,7 +420,7 @@ extension SettingsView {
                         Button("되돌리기…") { model.promptUndo() }
                     } label: {
                         Text("전 기록으로 되돌리기")
-                        Text("마지막으로 바꾸기 바로 전의 Link 연결로 · 파일은 건드리지 않아요")
+                        Text("마지막으로 바꾸기 바로 전의 묶음으로 · 파일은 건드리지 않아요")
                     }
                 } header: {
                     Text("기록")
@@ -450,7 +450,7 @@ extension SettingsView {
                     Button("열기") { model.openUnseen(link) }
                 } label: {
                     Text("어디에도 안 보이는 항목 \(link.unseen)개")
-                    Text("함께 보던 폴더가 모두 이 Link에서 빠졌어요 · 그 폴더를 다시 더하면 돌아와요 · 열어서 우클릭 → ‘함께 볼 폴더’로 바꿀 수도 있어요")
+                    Text("함께 보던 폴더가 모두 이 묶음에서 빠졌어요 · 그 폴더를 다시 더하면 돌아와요 · 열어서 우클릭 → ‘함께 볼 폴더’로 바꿀 수도 있어요")
                 }
             }
             LabeledContent {
@@ -463,28 +463,28 @@ extension SettingsView {
                 LabeledContent {
                     Menu("관리") {
                         Button("새 탭에서 열기") { model.openLinkFolder(member) }
-                        Button("이 Link에서 빼기") { Task { await model.removeLinkMember(link, member) } }
+                        Button("이 묶음에서 빼기") { Task { await model.removeLinkMember(link, member) } }
                     }
                     .fixedSize()
                 } label: {
                     Text((member as NSString).lastPathComponent)
-                    Text(model.linkZones ? "\(member) · 이 폴더의 목록 아래에 Link 파일이 보여요" : "\(member) · Link 함께 보기를 꺼 두어 목록 아래에 보이지 않아요")
+                    Text(model.linkZones ? "\(member) · 이 폴더의 목록 아래에 함께 보는 파일이 보여요" : "\(member) · 묶인 폴더 함께 보기를 꺼 두어 목록 아래에 보이지 않아요")
                 }
             }
             LabeledContent {
                 Button("더하기…") { model.promptAddFolder(link) }
             } label: {
                 Text("폴더 더하기")
-                Text("다른 폴더도 이 Link에 연결해요")
+                Text("다른 폴더도 이 묶음에 넣어요")
             }
             LabeledContent {
-                Button("끊기…") { model.promptUnlink(link) }
+                Button("풀기…") { model.promptUnlink(link) }
             } label: {
-                Text("Link 끊기")
-                Text("연결만 끊어요 · Link 폴더와 그 안의 파일은 그대로 남아요")
+                Text("묶음 풀기")
+                Text("함께 보기만 그만둬요 · 모음 폴더와 그 안의 파일은 그대로 남아요")
             }
         } header: {
-            Text("Link · \(link.name)")
+            Text("폴더 묶음 · \(link.name)")
         }
     }
 }
@@ -497,7 +497,7 @@ private struct LinkMakeSection: View {
     var body: some View {
         Section {
             LabeledContent {
-                TextField("Link 이름", text: $model.linkName)
+                TextField("묶음 이름", text: $model.linkName)
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 180)
@@ -510,7 +510,7 @@ private struct LinkMakeSection: View {
                     }
             } label: {
                 Text("이름")
-                Text("구역 머리글과 사이드바에 보이는 이름 · Link 폴더의 이름은 ‘Link - 이름’이 돼요")
+                Text("구역 머리글과 사이드바에 보이는 이름 · 모음 폴더의 이름은 ‘모음 - 이름’이 돼요")
             }
             ForEach(model.linkMarks, id: \.self) { path in
                 LabeledContent {
@@ -524,13 +524,13 @@ private struct LinkMakeSection: View {
                 Button("더하기…") { model.promptAddMarks() }
             } label: {
                 Text("폴더 더하기")
-                Text("목록에서 폴더를 우클릭 → ‘Link’ → ‘연결할 폴더로 표시’로도 여기에 들어와요")
+                Text("목록에서 폴더를 우클릭 → ‘폴더 묶기’ → ‘묶을 폴더로 표시’로도 여기에 들어와요")
             }
             LabeledContent {
                 if model.linkMarks.count >= 2 { Button("만들기…") { model.promptMakeLink() } }
             } label: {
-                Text("Link 만들기")
-                Text(model.linkMarks.count >= 2 ? "Link 폴더를 둘 곳을 골라요" : model.linkMarks.isEmpty ? "함께 볼 폴더를 둘 이상 더해 주세요" : "폴더를 하나 더 더해 주세요")
+                Text("폴더 묶기")
+                Text(model.linkMarks.count >= 2 ? "모음 폴더를 둘 곳을 골라요" : model.linkMarks.isEmpty ? "함께 볼 폴더를 둘 이상 더해 주세요" : "폴더를 하나 더 더해 주세요")
             }
             if !model.linkMarks.isEmpty {
                 LabeledContent {
@@ -541,7 +541,7 @@ private struct LinkMakeSection: View {
                 }
             }
         } header: {
-            Text("새 Link 만들기")
+            Text("새 폴더 묶음 만들기")
         }
     }
 }

@@ -54,7 +54,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
             with_app(|a| if yes { a.start_rename(tab, path, new) } else { a.reopen_rename(tab, &path, &new) });
         }
         Deferred::AskThen { text, then } => {
-            let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Link"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES;
+            let yes = unsafe { MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("폴더 묶음"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES;
             if yes {
                 execute(hwnd, *then);
             }
@@ -463,7 +463,7 @@ fn menu_in_archive(dir: Option<&str>, paths: &[String]) -> bool {
 /// (느린 외장 하드에서는 메뉴가 뜨지 않고 계속 기다리는 것처럼 보였다). 탐색기 메뉴는 '탐색기 메뉴 불러오기'를 고를 때 만든다
 const MANY_ITEMS: usize = 100;
 
-const LINK_LABEL: &str = "Link(&L)";
+const LINK_LABEL: &str = "폴더 묶기(&L)";
 const SCOPE_LABEL: &str = "함께 볼 폴더(&W)";
 
 /// 사카두 메뉴의 맨 아래 줄: 탐색기 메뉴(다른 프로그램의 줄까지)를 만들어 그 자리에 띄운다. 고르는 글자는 X:
@@ -473,7 +473,7 @@ const SHELL_LINE: &str = "탐색기 메뉴 불러오기(&X)";
 /// 탐색기 메뉴와 많이 골랐을 때의 메뉴가 같은 명령 번호·글·고르는 글자를 쓴다
 impl MenuState {
     fn link_line(&self) -> Option<(u32, &'static str)> {
-        self.link_folder.is_some().then_some((ID_SHOW_IN_LINK, "Link 폴더에서 보기(&V)"))
+        self.link_folder.is_some().then_some((ID_SHOW_IN_LINK, "모음 폴더에서 보기(&V)"))
     }
 
     fn toggle_lines(&self) -> impl Iterator<Item = (u32, &'static str)> {
@@ -550,7 +550,7 @@ fn folder_lines(state: &MenuState, in_archive: bool, can_paste: bool) -> Vec<cra
     if !in_archive {
         out.push(Entry::item(ID_PIN_HERE, "이 폴더를 이 공간에 고정(&P)"));
     }
-    out.push(Entry::item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)"));
+    out.push(Entry::item(ID_ADD_FAV, "이 폴더를 즐겨찾기에 추가(&F)"));
     if !state.spaces.is_empty() {
         out.push(Entry::sub(LINK_LABEL, space_entries(&state.spaces)));
     }
@@ -635,7 +635,7 @@ fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
                 out.push(Entry::item(ID_PIN_HERE, "이 공간에 고정(&P)"));
             }
         }
-        out.push(Entry::item(ID_ADD_FAV, "Global에 추가(&F)"));
+        out.push(Entry::item(ID_ADD_FAV, "즐겨찾기에 추가(&F)"));
     }
     out.extend(state.toggle_lines().map(|(id, label)| Entry::item(id, label)));
     if !state.spaces.is_empty() {
@@ -861,12 +861,12 @@ pub(super) fn build_menu(hwnd: HWND, paths: &[String], dir: Option<&str>, extend
                 custom.push(Custom::Item(ID_PIN_HERE, "이 공간에 고정(&P)"));
             }
         }
-        custom.push(Custom::Item(ID_ADD_FAV, "Global에 추가(&F)"));
+        custom.push(Custom::Item(ID_ADD_FAV, "즐겨찾기에 추가(&F)"));
     } else if paths.is_empty() {
         if !in_archive {
             custom.push(Custom::Item(ID_PIN_HERE, "이 폴더를 이 공간에 고정(&P)"));
         }
-        custom.push(Custom::Item(ID_ADD_FAV, "이 폴더를 Global에 추가(&F)"));
+        custom.push(Custom::Item(ID_ADD_FAV, "이 폴더를 즐겨찾기에 추가(&F)"));
         if let Some(sort) = state.sort {
             custom.push(Custom::Sub(ID_SORT_MENU, "정렬 기준(&S)", sort_lines(sort)));
             custom.push(Custom::Sub(ID_GROUP_MENU, "분류 방법(&G)", group_lines(sort)));
@@ -1056,21 +1056,21 @@ mod space_menu_tests {
         let mut marks = Marks::default();
         assert!(space_lines(&[], true, &marks, &spaces).is_empty());
         // 처음: 표시만 (한 폴더 안의 여럿이면 바로 만들기도)
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\a"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)"]);
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더로 새 Link 만들기…(&N)");
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\a", "D:\\b"]), true, &marks, &spaces))[0], "고른 폴더 묶기…(&N)");
         // 하나를 표시한 뒤: 그 폴더에서는 풀기만, 다른 폴더에서는 묶어 만들기
         marks.mark("D:\\a", &spaces).unwrap();
-        assert_eq!(labels(&space_lines(&dirs(&["d:\\A\\"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)"]);
-        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "표시한 폴더 1개와 이어 새 Link 만들기…(&C)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["d:\\A\\"]), false, &marks, &spaces)), ["묶을 폴더 표시 풀기(&U)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)", "표시한 폴더 1개와 함께 묶기…(&C)"]);
         marks.mark("E:\\먼 곳", &spaces).unwrap();
-        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["연결 표시 풀기(&U)", "표시한 폴더 2개로 새 Link 만들기…(&C)"]);
+        assert_eq!(labels(&space_lines(&dirs(&["E:\\먼 곳"]), false, &marks, &spaces)), ["묶을 폴더 표시 풀기(&U)", "표시한 폴더 2개 묶기…(&C)"]);
         // 있는 공간: 이미 묶였으면 체크, 공유 폴더 자체에서는 흐리게, 이름의 &는 글자 그대로
         let plan = spaces.plan_new(&dirs(&["D:\\업무\\a", "D:\\업무\\b"]), "봄 & 여름", "D:\\업무", |_| false).unwrap();
         spaces.add(plan, None);
         let marks = Marks::default();
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\a"]), false, &marks, &spaces)), ["연결할 폴더로 표시(&M)", "-", "[v] ‘봄 && 여름’에 더하기"]);
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\a"]), false, &marks, &spaces)), ["묶을 폴더로 표시(&M)", "-", "[v] ‘봄 && 여름’에 더하기"]);
         assert_eq!(labels(&space_lines(&dirs(&["E:\\x"]), false, &marks, &spaces))[2], "‘봄 && 여름’에 더하기");
-        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\Link - 봄 & 여름"]), false, &marks, &spaces))[2], "(off) ‘봄 && 여름’에 더하기");
+        assert_eq!(labels(&space_lines(&dirs(&["D:\\업무\\모음 - 봄 & 여름"]), false, &marks, &spaces))[2], "(off) ‘봄 && 여름’에 더하기");
         // 번호: 더하기 줄은 공간 번호를 지닌다
         assert!(matches!(space_lines(&dirs(&["E:\\x"]), false, &marks, &spaces)[2], SpaceLine::Item(id, _, false) if id == ID_SPACE_ADD));
     }
@@ -1150,7 +1150,7 @@ mod item_menu_tests {
         assert_eq!(
             lines,
             [
-                "1 Global에 추가(F)",
+                "1 즐겨찾기에 추가(F)",
                 "-",
                 "69 열기(O)",
                 "연결 프로그램 > ",
@@ -1233,7 +1233,7 @@ mod item_menu_tests {
     #[test]
     fn item_menu_for_one_folder_pastes_into_it() {
         let lines = few_lines(&MenuState::default(), 1, true, false, true);
-        assert_eq!(lines[..4], ["0 새 탭에서 열기(B)", "10 이 공간에 고정(P)", "1 Global에 추가(F)", "-"]);
+        assert_eq!(lines[..4], ["0 새 탭에서 열기(B)", "10 이 공간에 고정(P)", "1 즐겨찾기에 추가(F)", "-"]);
         assert_eq!(lines[6..10], ["64 잘라내기(T)", "65 복사(C)", "70 붙여넣기(P)", "71 경로 복사(A)"]);
         let lines = few_lines(&MenuState::default(), 1, true, false, false);
         assert_eq!(lines[8], "(off) 70 붙여넣기(P)");
@@ -1254,7 +1254,7 @@ mod item_menu_tests {
     #[test]
     fn item_menu_inside_an_archive_only_reads() {
         let lines = few_lines(&MenuState::default(), 1, true, true, true);
-        assert_eq!(lines, ["0 새 탭에서 열기(B)", "1 Global에 추가(F)", "-", "69 열기(O)", "-", "65 복사(C)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        assert_eq!(lines, ["0 새 탭에서 열기(B)", "1 즐겨찾기에 추가(F)", "-", "69 열기(O)", "-", "65 복사(C)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
     }
 
     /// Link 구역의 파일 (#168): 'Link 폴더에서 보기' 바로 아래에 '함께 볼 폴더' 하위 메뉴
@@ -1262,7 +1262,7 @@ mod item_menu_tests {
     fn item_menu_for_a_link_file_offers_who_sees_it() {
         let state = MenuState { link_folder: Some("D:\\Link".into()), scopes: scopes::ScopeMenu::sample(), ..MenuState::default() };
         let lines = few_lines(&state, 1, false, false, true);
-        assert_eq!(lines[..2], ["9 Link 폴더에서 보기(V)".to_string(), format!("함께 볼 폴더 > [v] {} 모두(A)", ID_SCOPE - shell::MENU_CUSTOM)]);
+        assert_eq!(lines[..2], ["9 모음 폴더에서 보기(V)".to_string(), format!("함께 볼 폴더 > [v] {} 모두(A)", ID_SCOPE - shell::MENU_CUSTOM)]);
     }
 
     /// 여럿: 하나일 때만 쓰는 줄(새 탭에서 열기·고정·Global·이름 바꾸기·붙여넣기)이 없다. 사카두 줄은 그대로 맨 위에
@@ -1312,7 +1312,7 @@ mod item_menu_tests {
     fn folder_menu_lines() {
         let state = MenuState { sort: Some(Arrange { key: OrderKey::Size, ..Default::default() }), ..MenuState::default() };
         let lines = shown(&folder_lines(&state, false, true));
-        assert_eq!(lines[..3], ["10 이 폴더를 이 공간에 고정(P)", "1 이 폴더를 Global에 추가(F)", "-"]);
+        assert_eq!(lines[..3], ["10 이 폴더를 이 공간에 고정(P)", "1 이 폴더를 즐겨찾기에 추가(F)", "-"]);
         assert!(lines[3].starts_with("정렬 기준 > ") && lines[3].contains("[v] 19 크기(S)") && lines[3].contains("[v] 32 오름차순(A)"), "{}", lines[3]);
         assert!(lines[4].starts_with("분류 방법 > [v] 48 없음(X)"), "{}", lines[4]);
         assert_eq!(lines[5..], ["73 새로 고침(E)", "-", "74 새 폴더(W)", "70 붙여넣기(P)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
@@ -1332,9 +1332,9 @@ mod item_menu_tests {
     #[test]
     fn folder_menu_inside_an_archive_and_with_link_lines() {
         let lines = shown(&folder_lines(&MenuState::default(), true, true));
-        assert_eq!(lines, ["1 이 폴더를 Global에 추가(F)", "-", "73 새로 고침(E)", "-", "77 이 압축 파일 풀기(Z)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
-        let state = MenuState { spaces: vec![SpaceLine::Item(ID_SPACE_MARK, "연결할 폴더로 표시(&M)".into(), false)], ..MenuState::default() };
-        assert_eq!(shown(&folder_lines(&state, false, true))[2], "Link > 6 연결할 폴더로 표시(M)");
+        assert_eq!(lines, ["1 이 폴더를 즐겨찾기에 추가(F)", "-", "73 새로 고침(E)", "-", "77 이 압축 파일 풀기(Z)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        let state = MenuState { spaces: vec![SpaceLine::Item(ID_SPACE_MARK, "묶을 폴더로 표시(&M)".into(), false)], ..MenuState::default() };
+        assert_eq!(shown(&folder_lines(&state, false, true))[2], "폴더 묶기 > 6 묶을 폴더로 표시(M)");
     }
 
     /// 압축 파일 안은 읽기만 한다: 잘라내기·삭제가 없다
@@ -1350,11 +1350,11 @@ mod item_menu_tests {
         let state = MenuState {
             top: Some(true),
             link_folder: Some("D:\\Link".into()),
-            spaces: vec![SpaceLine::Item(ID_SPACE_MARK, "연결할 폴더로 표시(&M)".into(), false), SpaceLine::Sep, SpaceLine::Off(ID_SPACE_ADD, "‘봄’에 더하기".into())],
+            spaces: vec![SpaceLine::Item(ID_SPACE_MARK, "묶을 폴더로 표시(&M)".into(), false), SpaceLine::Sep, SpaceLine::Off(ID_SPACE_ADD, "‘봄’에 더하기".into())],
             ..MenuState::default()
         };
         let lines = shown(&many_lines(&state, false));
-        assert_eq!(lines[..4], ["9 Link 폴더에서 보기(V)", "3 맨 위 고정 풀기(U)", "Link > 6 연결할 폴더로 표시(M) | - | (off) 256 ‘봄’에 더하기( )", "-"]);
+        assert_eq!(lines[..4], ["9 모음 폴더에서 보기(V)", "3 맨 위 고정 풀기(U)", "폴더 묶기 > 6 묶을 폴더로 표시(M) | - | (off) 256 ‘봄’에 더하기( )", "-"]);
         assert_eq!(lines[4], "64 잘라내기(T)");
         let state = MenuState { top: Some(false), ..MenuState::default() };
         assert_eq!(shown(&many_lines(&state, false))[..2], ["2 맨 위에 고정(U)", "-"]);

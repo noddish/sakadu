@@ -25,11 +25,11 @@ impl LinkLine {
     /// 메뉴에 보일 말 (밑줄 글자 없이)
     pub fn label(&self) -> String {
         match self {
-            LinkLine::NewFromPicked => "고른 폴더로 새 Link 만들기".into(),
-            LinkLine::Mark => "연결할 폴더로 표시".into(),
-            LinkLine::Unmark => "연결 표시 풀기".into(),
-            LinkLine::FromMarks { n, all_marked: true } => format!("표시한 폴더 {n}개로 새 Link 만들기"),
-            LinkLine::FromMarks { n, all_marked: false } => format!("표시한 폴더 {n}개와 이어 새 Link 만들기"),
+            LinkLine::NewFromPicked => "고른 폴더 묶기".into(),
+            LinkLine::Mark => "묶을 폴더로 표시".into(),
+            LinkLine::Unmark => "묶을 폴더 표시 풀기".into(),
+            LinkLine::FromMarks { n, all_marked: true } => format!("표시한 폴더 {n}개 묶기"),
+            LinkLine::FromMarks { n, all_marked: false } => format!("표시한 폴더 {n}개와 함께 묶기"),
             LinkLine::Sep => String::new(),
             LinkLine::Add { name, .. } => format!("‘{name}’에 더하기"),
         }
@@ -66,12 +66,12 @@ pub fn lines(targets: &[String], siblings: bool, marks: &Marks, spaces: &Spaces,
 
 /// 대상 폴더를 표시한 뒤의 알림. n은 표시한 폴더 수 (한 줄에 들어가게 짧게: 다음 할 일은 하위 메뉴가 알려 준다)
 pub fn marked_note(n: usize) -> String {
-    if n < 2 { "연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link".to_string() } else { format!("연결할 폴더로 표시했어요 ({n}개)") }
+    if n < 2 { "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 폴더 묶기".to_string() } else { format!("묶을 폴더로 표시했어요 ({n}개)") }
 }
 
 /// 표시를 푼 뒤의 알림. n은 남은 표시 수
 pub fn unmarked_note(n: usize) -> String {
-    if n == 0 { "연결 표시를 풀었어요".to_string() } else { format!("연결 표시를 풀었어요 · 남은 표시 {n}개") }
+    if n == 0 { "묶을 폴더 표시를 풀었어요".to_string() } else { format!("묶을 폴더 표시를 풀었어요 · 남은 표시 {n}개") }
 }
 
 /// 대상 폴더를 모두 표시한다 (하나라도 안 되면 하나도 하지 않고 그 까닭). 표시한 뒤의 알림을 돌려준다
@@ -194,7 +194,7 @@ pub fn scope_places(spaces: &Spaces, paths: &[String]) -> Option<(usize, Vec<Opt
 /// 함께 볼 폴더를 바꾼 뒤의 알림. n은 옮긴 항목 수
 pub fn scoped_note(space: &Space, seen: &[usize], here: Option<usize>, n: usize) -> String {
     match space.tag(seen, here) {
-        None => format!("{n}개를 연결된 폴더 모두에서 봐요"),
+        None => format!("{n}개를 묶인 폴더 모두에서 봐요"),
         Some(tag) if tag.ends_with('만') => format!("{n}개를 {}에서만 봐요", tag.trim_end_matches('만')),
         Some(tag) => format!("{n}개를 {tag}만 함께 봐요"),
     }
@@ -224,30 +224,30 @@ mod tests {
         let mut spaces = Spaces::default();
         let mut marks = Marks::default();
         assert!(lines(&[], true, &marks, &spaces, 32).is_empty());
-        assert_eq!(labels(&lines(&[p("a")], false, &marks, &spaces, 32)), ["연결할 폴더로 표시"]);
-        assert_eq!(labels(&lines(&[p("a"), p("b")], true, &marks, &spaces, 32))[0], "고른 폴더로 새 Link 만들기");
-        assert_eq!(mark_all(&mut marks, &[p("a")], &spaces), Ok("연결할 폴더로 표시했어요 · 다른 폴더에서 우클릭 → Link".to_string()));
-        assert_eq!(labels(&lines(&[p("a")], false, &marks, &spaces, 32)), ["연결 표시 풀기"]);
-        assert_eq!(labels(&lines(&[p("먼 곳")], false, &marks, &spaces, 32)), ["연결할 폴더로 표시", "표시한 폴더 1개와 이어 새 Link 만들기"]);
+        assert_eq!(labels(&lines(&[p("a")], false, &marks, &spaces, 32)), ["묶을 폴더로 표시"]);
+        assert_eq!(labels(&lines(&[p("a"), p("b")], true, &marks, &spaces, 32))[0], "고른 폴더 묶기");
+        assert_eq!(mark_all(&mut marks, &[p("a")], &spaces), Ok("묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 폴더 묶기".to_string()));
+        assert_eq!(labels(&lines(&[p("a")], false, &marks, &spaces, 32)), ["묶을 폴더 표시 풀기"]);
+        assert_eq!(labels(&lines(&[p("먼 곳")], false, &marks, &spaces, 32)), ["묶을 폴더로 표시", "표시한 폴더 1개와 함께 묶기"]);
         assert!(mark_all(&mut marks, &[p("먼 곳"), p("a/안")], &spaces).is_err(), "표시한 폴더 안이면 하나도 표시하지 않는다");
         assert_eq!(marks.len(), 1);
-        assert_eq!(mark_all(&mut marks, &[p("먼 곳")], &spaces), Ok("연결할 폴더로 표시했어요 (2개)".to_string()));
-        assert_eq!(labels(&lines(&[p("먼 곳")], false, &marks, &spaces, 32)), ["연결 표시 풀기", "표시한 폴더 2개로 새 Link 만들기"]);
-        assert_eq!((unmarked_note(1), unmarked_note(0)), ("연결 표시를 풀었어요 · 남은 표시 1개".to_string(), "연결 표시를 풀었어요".to_string()));
+        assert_eq!(mark_all(&mut marks, &[p("먼 곳")], &spaces), Ok("묶을 폴더로 표시했어요 (2개)".to_string()));
+        assert_eq!(labels(&lines(&[p("먼 곳")], false, &marks, &spaces, 32)), ["묶을 폴더 표시 풀기", "표시한 폴더 2개 묶기"]);
+        assert_eq!((unmarked_note(1), unmarked_note(0)), ("묶을 폴더 표시를 풀었어요 · 남은 표시 1개".to_string(), "묶을 폴더 표시를 풀었어요".to_string()));
         // 있는 Link: 이미 묶였으면 체크, Link 폴더 자체에서는 흐리게
         let plan = spaces.plan_new(&[p("업무/a"), p("업무/b")], "봄", &p("업무"), |_| false).unwrap();
         spaces.add(plan, None);
         let none = Marks::default();
-        assert_eq!(labels(&lines(&[p("업무/a")], false, &none, &spaces, 32)), ["연결할 폴더로 표시", "-", "[v] ‘봄’에 더하기"]);
+        assert_eq!(labels(&lines(&[p("업무/a")], false, &none, &spaces, 32)), ["묶을 폴더로 표시", "-", "[v] ‘봄’에 더하기"]);
         assert_eq!(labels(&lines(&[p("x")], false, &none, &spaces, 32))[2], "‘봄’에 더하기");
-        assert_eq!(labels(&lines(&[p("업무/Link - 봄")], false, &none, &spaces, 32))[2], "(off) ‘봄’에 더하기");
+        assert_eq!(labels(&lines(&[p("업무/모음 - 봄")], false, &none, &spaces, 32))[2], "(off) ‘봄’에 더하기");
         assert_eq!(lines(&[p("x")], false, &none, &spaces, 0).len(), 2, "max까지만");
         // 더하기: 모두 되거나 하나도 안 된다
         assert_eq!(add_all(&mut spaces, 0, &[p("x")]), Ok(1));
         assert_eq!(add_all(&mut spaces, 0, &[p("x")]), Ok(0));
         assert_eq!((added_note("봄", 1), added_note("봄", 0)), ("‘봄’에 묶었어요".to_string(), "이미 ‘봄’에 묶여 있어요".to_string()));
         let before = spaces.clone();
-        assert!(add_all(&mut spaces, 0, &[p("y"), p("업무/Link - 봄")]).is_err());
+        assert!(add_all(&mut spaces, 0, &[p("y"), p("업무/모음 - 봄")]).is_err());
         assert_eq!(spaces, before, "하나라도 안 되면 그대로");
     }
 
@@ -256,7 +256,7 @@ mod tests {
     fn places_are_known_only_for_files_of_one_link() {
         let root = if cfg!(windows) { "D:\\" } else { "/d/" };
         let p = |s: &str| format!("{root}{}", s.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let at = |names: &[&str]| -> Vec<String> { names.iter().map(|n| p(&format!("업무/Link - 봄/{n}"))).collect() };
+        let at = |names: &[&str]| -> Vec<String> { names.iter().map(|n| p(&format!("업무/모음 - 봄/{n}"))).collect() };
         let mut s = Spaces::default();
         let plan = s.plan_new(&["가나", "봄", "여름"].map(|m| p(&format!("업무/{m}"))), "봄", &p("업무"), |_| false).unwrap();
         s.add(plan, None);
@@ -291,7 +291,7 @@ mod tests {
         assert_eq!(scoped_note(&s, &[0, 1, 2], Some(0), 2), "2개를 봄·여름과만 함께 봐요");
         assert_eq!(scoped_note(&s, &[0, 1], None, 1), "1개를 가나·봄에서만 봐요");
         assert_eq!(scoped_note(&s, &[0], Some(0), 1), "1개를 여기에서만 봐요");
-        assert_eq!(scoped_note(&s, &[0, 1, 2, 3], Some(0), 1), "1개를 연결된 폴더 모두에서 봐요");
+        assert_eq!(scoped_note(&s, &[0, 1, 2, 3], Some(0), 1), "1개를 묶인 폴더 모두에서 봐요");
         // 둘만 남았는데 좁힌 파일이면 되돌릴 수 있다
         s.members.truncate(2);
         s.scopes = Vec::new();

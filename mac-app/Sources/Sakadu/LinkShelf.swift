@@ -72,7 +72,7 @@ final class LinkShelf: NSView {
         isHidden = true
         picker.target = self
         picker.action = #selector(choose)
-        picker.setAccessibilityLabel("Link")
+        picker.setAccessibilityLabel("폴더 묶음")
         picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         open.target = self
         open.action = #selector(openFolder)
@@ -95,7 +95,7 @@ final class LinkShelf: NSView {
         table.delegate = self
         table.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         table.onFocus = { [weak self] in self?.pane?.becameActive() }
-        table.setAccessibilityLabel("Link 파일")
+        table.setAccessibilityLabel("함께 보는 파일")
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -164,7 +164,7 @@ final class LinkShelf: NSView {
             links = found
             picker.removeAllItems()
             for link in found {
-                let title = "Link · " + link.name + (link.available ? "" : " (사용할 수 없음)")
+                let title = "폴더 묶음 · " + link.name + (link.available ? "" : " (사용할 수 없음)")
                 let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
                 item.toolTip = link.path
                 picker.menu?.addItem(item)
@@ -279,7 +279,7 @@ final class LinkShelf: NSView {
         picker.isHidden = hub != nil
         open.isHidden = hub != nil
         title.isHidden = hub == nil
-        title.attributedStringValue = NSAttributedString(string: "연결된 폴더 \(parts.count)개", attributes: TypeStyle.label.attrs(Pal.dim))
+        title.attributedStringValue = NSAttributedString(string: "묶인 폴더 \(parts.count)개", attributes: TypeStyle.label.attrs(Pal.dim))
         isHidden = links.isEmpty && hub == nil
         cap?.isActive = hub != nil
         // 숨긴 상태에서는 높이 0
@@ -374,7 +374,7 @@ final class LinkShelf: NSView {
         }
         guard let (list, k) = item(at: row) else { return nil }
         if !table.isRowSelected(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
-        add(hub == nil ? "Link 폴더에서 보기" : "‘\((list.path as NSString).lastPathComponent)’ 폴더에서 보기", #selector(menuReveal(_:)), list[k].path)
+        add(hub == nil ? "모음 폴더에서 보기" : "‘\((list.path as NSString).lastPathComponent)’ 폴더에서 보기", #selector(menuReveal(_:)), list[k].path)
         // 함께 볼 폴더: 고른 것 모두에
         if let link = current, hub == nil {
             let paths = table.selectedRowIndexes.compactMap { item(at: $0).map { $0.list[$0.index].path } }
@@ -501,7 +501,7 @@ final class LinkShelf: NSView {
             Task { [weak self] in
                 let valid = await Task.detached { link.valid() }.value
                 guard let self, current?.id == link.id, let pane else { return }
-                guard valid else { pane.toast.show("Link 폴더를 확인할 수 없어요"); return }
+                guard valid else { pane.toast.show("모음 폴더를 확인할 수 없어요"); return }
                 put(pane, link.path, nil)
             }
         case .part(let i):

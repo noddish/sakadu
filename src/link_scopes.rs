@@ -306,7 +306,7 @@ mod tests {
     }
 
     fn space(members: &[&str]) -> Space {
-        Space { name: "봄".into(), folder: p("업무/Link - 봄"), folder_id: Some((7, 42)), members: members.iter().map(|m| p(m)).collect(), scopes: Vec::new() }
+        Space { name: "봄".into(), folder: p("업무/모음 - 봄"), folder_id: Some((7, 42)), members: members.iter().map(|m| p(m)).collect(), scopes: Vec::new() }
     }
 
     fn scope(name: &str, members: &[&str]) -> Scope {
@@ -388,7 +388,7 @@ mod tests {
     /// 적은 대로 다시 읽는다. 손으로 고친 이름이 Link 폴더 밖을 가리킬 수 없고, 버린 범위의 줄이 앞 범위에 붙지 않는다
     #[test]
     fn records_round_trip_and_bad_lines_are_dropped() {
-        let list = vec![Kept { folder: p("업무/Link - 봄"), id: Some((7, 42)), scopes: vec![scope("가나·봄", &["가나", "봄"]), Scope { id: None, ..scope("가나", &["가나"]) }] }];
+        let list = vec![Kept { folder: p("업무/모음 - 봄"), id: Some((7, 42)), scopes: vec![scope("가나·봄", &["가나", "봄"]), Scope { id: None, ..scope("가나", &["가나"]) }] }];
         assert_eq!(parse(&serialize(&list)), Some(list.clone()));
         assert_eq!(parse(&serialize(&list).replace('\n', "\r\n")), Some(list));
         assert_eq!(parse("sakadu-spaces 1\n"), None);
@@ -406,12 +406,12 @@ mod tests {
         spaces.edit(i, |s| s.add_scope("가나·봄", Some((7, 50)), &[0, 1]));
         assert!(spaces.moved(&p("업무/봄"), &p("업무/봄 행사")));
         assert_eq!(spaces.list()[i].scopes[0].members, [p("업무/가나"), p("업무/봄 행사")]);
-        assert!(spaces.moved(&p("업무/Link - 봄/가나·봄"), &p("업무/Link - 봄/둘만")));
+        assert!(spaces.moved(&p("업무/모음 - 봄/가나·봄"), &p("업무/모음 - 봄/둘만")));
         assert_eq!(spaces.list()[i].scopes[0].name, "둘만");
-        assert!(!spaces.moved(&p("업무/Link - 봄/둘만"), &p("다른 곳/둘만")), "밖으로 나가도 기록은 그대로");
+        assert!(!spaces.moved(&p("업무/모음 - 봄/둘만"), &p("다른 곳/둘만")), "밖으로 나가도 기록은 그대로");
         assert_eq!(spaces.list()[i].scopes[0].name, "둘만");
         assert!(spaces.moved(&p("업무"), &p("일")));
-        assert_eq!(spaces.list()[i].scope_path(0), Some(p("일/Link - 봄/둘만")));
+        assert_eq!(spaces.list()[i].scope_path(0), Some(p("일/모음 - 봄/둘만")));
         assert_eq!(spaces.list()[i].seen_by(Some(0)), [0, 1]);
     }
 }
