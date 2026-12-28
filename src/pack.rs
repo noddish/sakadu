@@ -8,7 +8,7 @@
 //! - 풀 때 압축 파일 밖을 가리키는 이름은 버린다. 링크는 다 푼 뒤에, 푼 것 안을 가리키는 것만 만든다 (링크를 따라 밖에 쓰지 않게)
 //! - 인터넷에서 받은 압축 파일의 표시(Windows의 Zone.Identifier, 맥의 격리 표시)는 푼 것에도 붙인다
 //!
-//! 뒷줄에서 부른다 (오래 걸린다)
+//! 앱은 Work로 시키고 Report로 받는다 (뒷줄에서: 오래 걸린다). 알림의 글도 두 앱이 함께 쓴다
 
 use crate::archive_path;
 use crate::libarchive::{AE_IFDIR, AE_IFLNK, AE_IFREG, NewEntry, NewKind, Reader, Writer};
@@ -67,6 +67,122 @@ impl Fail {
             Fail::Locked => "암호가 걸려 있어요 · Finder에서 열면 암호를 물어봐요",
             Fail::Other(why) => why,
         }
+    }
+}
+
+/// 사용자가 시킨 일 하나 (우클릭 메뉴·명령 메뉴)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    /// 고른 것들을 폴더 dest 안의 zip 하나로
+    Zip { paths: Vec<String>, dest: String },
+    /// 압축 파일마다 그것이 있는 폴더에 푼다
+    Unzip { archives: Vec<String> },
+}
+
+/// 시킨 일의 결과
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// 만든 것의 전체 경로 (압축 파일, 또는 압축 파일마다 푼 것)
+    pub made: Vec<String>,
+    /// 넣거나 풀지 못해 뺀 항목의 수
+    pub skipped: usize,
+    /// (압축 파일 이름, 까닭). 그만두면 거기서 끝난다
+    pub failed: Vec<(String, Fail)>,
+}
+
+impl Work {
+    /// 고른 것들을 압축한다: 모두 한 폴더에 있으면 그 폴더에 (트리 보기에서 펼친 폴더 속이면 그 속에), 아니면 보고 있는 폴더 shown에
+    pub fn zip(paths: Vec<String>, shown: &str) -> Work {
+        let first = paths.first().and_then(|p| util::parent(p));
+        let dest = first.filter(|d| paths.iter().all(|p| util::parent(p).is_some_and(|x| util::eq_path(&x, d)))).unwrap_or_else(|| shown.to_string());
+        Work::Zip { paths, dest }
+    }
+
+    /// 만든 것이 놓이는 폴더들
+    pub fn dirs(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let all = match self {
+            Work::Zip { dest, .. } => vec![dest.clone()],
+            Work::Unzip { archives } => archives.iter().filter_map(|a| util::parent(a)).collect(),
+        };
+        for d in all {
+            if !out.iter().any(|x| util::eq_path(x, &d)) {
+                out.push(d);
+            }
+        }
+        out
+    }
+
+    /// 되돌리기에 쓰는 이름
+    pub fn name(&self) -> &'static str {
+        match self {
+            Work::Zip { .. } => "압축",
+            Work::Unzip { .. } => "압축 풀기",
+        }
+    }
+
+    /// 하는 동안의 알림
+    pub fn step_text(&self, percent: u8) -> String {
+        let what = if matches!(self, Work::Zip { .. }) { "압축하는 중" } else { "압축 푸는 중" };
+        format!("{what}… {percent}% · Esc로 그만둬요")
+    }
+
+    /// 한다. step에는 백분율(끝나기 전에는 99까지)을 알린다. 압축 파일 여럿을 풀 때는 하나가 안 되어도 나머지를 푼다
+    pub fn run(&self, stop: &AtomicBool, step: &mut dyn FnMut(u8)) -> Report {
+        let mut out = Report::default();
+        let mut add = |dest: &str, from: &str, r: Result<Made, Fail>| {
+            match r {
+                Ok(m) => {
+                    out.made.push(util::join(dest, &m.name));
+                    out.skipped += m.skipped;
+                }
+                Err(e) => out.failed.push((util::file_name(from).to_string(), e)),
+            }
+        };
+        match self {
+            Work::Zip { paths, dest } => {
+                let r = compress(paths, dest, &mut Watch { stop, step: &mut |d, t| step(percent(d, t)) });
+                add(dest, "", r);
+            }
+            Work::Unzip { archives } => {
+                let all = archives.len() as u64;
+                for (i, archive) in archives.iter().enumerate() {
+                    let dest = util::parent(archive).unwrap_or_default();
+                    let mut one = |d: u64, t: u64| step(percent(i as u64 * 100 + u64::from(percent(d, t)), all * 100));
+                    let r = unpack(archive, &dest, &mut Watch { stop, step: &mut one });
+                    let stopped = r == Err(Fail::Stopped);
+                    add(&dest, archive, r);
+                    if stopped {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+impl Report {
+    /// 끝났을 때의 알림: 무엇을 했는지, 뺀 것과 하지 못한 까닭
+    pub fn text(&self, work: &Work) -> String {
+        let zip = matches!(work, Work::Zip { .. });
+        let made = match self.made.as_slice() {
+            [] => String::new(),
+            [one] => format!("{} · {}", if zip { "압축했어요" } else { "압축을 풀었어요" }, util::file_name(one)),
+            many => format!("압축 파일 {}개를 풀었어요", util::grouped(many.len() as u64)),
+        };
+        let mut out: Vec<String> = Vec::from_iter((!made.is_empty()).then_some(made));
+        if self.skipped > 0 {
+            out.push(format!("{} 못한 항목 {}개", if zip { "넣지" } else { "풀지" }, util::grouped(self.skipped as u64)));
+        }
+        match self.failed.as_slice() {
+            [] => {}
+            [(_, Fail::Stopped)] => out.push(if zip { "압축하기를 그만뒀어요" } else { "압축 풀기를 그만뒀어요" }.to_string()),
+            [(name, why)] if !self.made.is_empty() => out.push(format!("풀지 못했어요: {name} · {}", why.reason())),
+            [(_, why)] => out.push(format!("{} 못했어요 · {}", if zip { "압축하지" } else { "압축을 풀지" }, why.reason())),
+            [(name, why), rest @ ..] => out.push(format!("풀지 못했어요: {name} 외 {}개 · {}", rest.len(), why.reason())),
+        }
+        out.join(" · ")
     }
 }
 

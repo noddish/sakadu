@@ -358,3 +358,44 @@ fn the_mark_of_the_web_is_passed_on() {
     let got = unzip(&t.at("a.zip"), &t.at("")).unwrap();
     assert_eq!(std::fs::read(format!("{}:Zone.Identifier", t.at(&got.name))).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
 }
+
+/// 시킨 일: 놓을 자리, 여럿 풀기, 알림의 글
+#[test]
+fn work_reports_what_it_made() {
+    let t = Temp::new("work");
+    let (a, b) = (t.write("가/a.txt", b"a"), t.write("가/b.txt", b"b"));
+    let c = t.write("나/c.txt", b"c");
+    let stop = AtomicBool::new(false);
+    // 한 폴더의 것이면 그 폴더에, 여러 폴더의 것이면 보고 있는 폴더에
+    assert_eq!(Work::zip(vec![a.clone(), b.clone()], &t.at("")).dirs(), [t.at("가")]);
+    let both = Work::zip(vec![a.clone(), c.clone()], &t.at(""));
+    assert_eq!(both.dirs(), [t.at("")]);
+    let mut seen = Vec::new();
+    let one = Work::zip(vec![a, b], &t.at(""));
+    let r = one.run(&stop, &mut |p| seen.push(p));
+    assert_eq!(r.made, [t.at("가/가.zip")]);
+    assert_eq!(r.text(&one), "압축했어요 · 가.zip");
+    assert!(!seen.is_empty() && seen.iter().all(|p| *p <= 99));
+    assert_eq!(one.step_text(35), "압축하는 중… 35% · Esc로 그만둬요");
+
+    // 압축 파일 여럿: 하나가 깨졌어도 나머지는 푼다
+    let r = Work::zip(vec![c], &t.at("")).run(&stop, &mut |_| {});
+    let bad = t.write("나/깨진.zip", b"nope");
+    let many = Work::Unzip { archives: vec![t.at("가/가.zip"), bad.clone(), r.made[0].clone()] };
+    assert_eq!(many.dirs(), [t.at("가"), t.at("나")]);
+    let mut seen = Vec::new();
+    let r = many.run(&stop, &mut |p| seen.push(p));
+    let copy = if cfg!(windows) { "나/c (2).txt" } else { "나/c 2.txt" };
+    assert_eq!(r.made, [t.at("가/가"), t.at(copy)]);
+    assert_eq!(r.text(&many), format!("압축 파일 2개를 풀었어요 · 풀지 못했어요: 깨진.zip · {UNREADABLE}"));
+    assert!(seen.is_sorted(), "{seen:?}");
+    let only = Work::Unzip { archives: vec![bad] };
+    assert_eq!(only.run(&stop, &mut |_| {}).text(&only), format!("압축을 풀지 못했어요 · {UNREADABLE}"));
+
+    // 그만두면 거기서 끝난다
+    stop.store(true, Ordering::Relaxed);
+    let r = many.run(&stop, &mut |_| {});
+    assert_eq!((r.failed.len(), r.text(&many).as_str()), (1, "압축 풀기를 그만뒀어요"));
+    let r = Report { made: vec![t.at("앱")], skipped: 2, failed: Vec::new() };
+    assert_eq!(r.text(&many), "압축을 풀었어요 · 앱 · 풀지 못한 항목 2개");
+}

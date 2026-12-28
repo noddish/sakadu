@@ -1,6 +1,9 @@
 //! 파일 작업 (복사·이동·삭제·새 폴더·되돌리기)
 
 use super::*;
+use sakadu::pack::Work;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 impl App {
     // ---------- 파일 작업 ----------
@@ -211,19 +214,24 @@ impl App {
                 self.reload_held.remove(i);
             }
         }
+        let packed = r.packed.take();
+        if let Some(k) = &packed {
+            self.select_packed(&k.made);
+        }
         // 바뀐 폴더를 보이는 칸은 셸 변경 알림을 기다리지 않고 바로 다시 읽는다 (선택·스크롤은 지킨다)
         self.reload_dirs(&r.dirs);
-        let note = r.note.take();
+        let note = r.note.take().or(packed.map(|k| k.text));
         if let Some(u) = r.undo {
             // 옮기기·복사·휴지통·숨기기: 무엇을 했는지와 되돌리기 단추를 알림으로 (Ctrl+Z와 같은 기록을 쓴다)
             let (text, scope) = match self.scope_done_text(&u) {
                 Some((text, paths)) => (Some(note.map_or(text.clone(), |n| format!("{text} · {n}"))), paths),
                 None => (self.done_text(&u, note.as_deref()), Vec::new()),
             };
-            let hid = matches!(u, crate::undo::Undo::Hidden { .. });
+            let hid = matches!(u, crate::undo::Undo::Hidden { .. } | crate::undo::Undo::Packed { .. });
             self.push_undo(u);
             if let Some(text) = text {
-                // 숨김 항목 보기가 켜져 있으면 목록이 그대로라 화면 읽기 프로그램은 바뀐 것을 모른다 (맨 위 고정과 같다)
+                // 숨김 항목 보기가 켜져 있으면 목록이 그대로라 화면 읽기 프로그램은 바뀐 것을 모른다 (맨 위 고정과 같다).
+                // 압축은 오래 걸려 끝난 것을 알려야 한다
                 if hid {
                     a11y::say(&text);
                 }
@@ -314,15 +322,14 @@ impl App {
         }
     }
 
-    /// 오래 걸리는 숨기기의 진행을 알림 자리에 ("숨기는 중 1,200/5,000"). 끝나면 on_file_op의 알림이 이 글을 바꾼다
+    /// 오래 걸리는 숨기기와 압축의 진행을 알림 자리에 ("숨기는 중 1,200/5,000"). 끝나면 on_file_op의 알림이 이 글을 바꾼다
     /// (진행 알림은 작업이 끝났다는 알림보다 먼저 온다: 같은 일꾼이 차례로 보낸다)
     pub(super) fn on_op_step(&mut self, s: shell::OpStep) {
         let p = self.active;
-        let text = format!("{} {}/{}", s.label, util::grouped(s.done as u64), util::grouped(s.total as u64));
         // 글만 바꾼다: flash는 부를 때마다 나타나는 움직임을 다시 시작해 깜박인다
         let fresh = self.panes[p].tab().message.is_none();
         self.toast_undo = None;
-        self.panes[p].tab_mut().message = Some(text);
+        self.panes[p].tab_mut().message = Some(s.text);
         if fresh {
             self.start_anim(|a| &mut a.toast_at);
         }
@@ -330,7 +337,91 @@ impl App {
         self.invalidate();
     }
 
-    /// 이 작업이 도는 동안 그 폴더들을 폴더 변경 알림으로 다시 읽지 않는다 (숨기기와 그 되돌리기. on_file_op에서 푼다)
+    // ---------- 압축하기·압축 풀기 (sakadu::pack) ----------
+
+    /// 고른 것들을 zip 하나로 (명령 메뉴, 단축키). 지우기처럼 커서만 남은 항목으로 대신하지 않는다
+    pub(super) fn zip_selected(&mut self, p: usize) {
+        let paths = self.panes[p].tab().marked_paths();
+        self.zip(p, paths);
+    }
+
+    /// paths를 zip 하나로 압축한다. 함께 고른 폴더 안의 것(트리 보기)은 폴더째 들어간다
+    pub(super) fn zip(&mut self, p: usize, paths: Vec<String>) {
+        if self.archive_read_only(p) || self.offline_blocked(p) {
+            return;
+        }
+        let Some(dir) = self.panes[p].tab().loc.dir().map(String::from) else {
+            return self.flash(p, "폴더를 연 뒤에 압축할 수 있어요");
+        };
+        let paths = sakadu::pane::outermost(paths);
+        if paths.is_empty() {
+            return self.flash(p, "압축할 항목을 먼저 고르세요");
+        }
+        self.pack(p, Work::zip(paths, &dir));
+    }
+
+    /// 고른 압축 파일들을 푼다. 압축 파일 안을 보고 있으면 그 압축 파일을 (명령 메뉴, 단축키)
+    pub(super) fn unzip_selected(&mut self, p: usize) {
+        let tab = self.panes[p].tab();
+        let archives = match tab.loc.dir().and_then(crate::archive::archive_of) {
+            Some(open) => vec![open],
+            None => {
+                let files = tab.view.iter().map(|&i| &tab.entries[i as usize]).filter(|e| e.selected && !e.is_dir());
+                files.filter_map(|e| tab.path_of(e)).filter(|x| sakadu::archive_path::is_archive_name(x)).collect()
+            }
+        };
+        self.unzip(p, archives);
+    }
+
+    /// 압축 파일들을 저마다 있는 폴더에 푼다
+    pub(super) fn unzip(&mut self, p: usize, archives: Vec<String>) {
+        if self.offline_blocked(p) {
+            return;
+        }
+        if archives.is_empty() {
+            return self.flash(p, "압축 파일을 먼저 고르세요");
+        }
+        self.pack(p, Work::Unzip { archives });
+    }
+
+    fn pack(&mut self, p: usize, work: Work) {
+        if self.packing.is_some() {
+            return self.flash(p, "앞의 압축이 끝난 뒤에 할 수 있어요 · Esc로 그만둘 수 있어요");
+        }
+        let tab = self.panes[p].tab();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.packing = Some(Packing { stop: stop.clone(), pane: p, tab: tab.id, sel: tab.sel_rev });
+        let op = FileOp::Pack { work, stop };
+        self.hold_reloads(&op);
+        shell::spawn_file_op(self.hwnd, op);
+    }
+
+    /// Esc: 도는 압축이 있으면 그만두게 하고 true. 만들던 것을 치우고 나면 on_file_op가 알린다
+    pub(super) fn stop_packing(&mut self, p: usize) -> bool {
+        // 이미 그만두게 했으면 Esc는 하던 대로 (필터·고르기 풀기)
+        if self.packing.as_ref().is_none_or(|k| k.stop.swap(true, Ordering::Relaxed)) {
+            return false;
+        }
+        self.flash(p, "그만두는 중…");
+        true
+    }
+
+    /// 만든 것을 고른다: 누른 칸이 그대로이고(같은 탭, 그사이 고른 것을 바꾸지 않음) 만든 것이 보고 있는 폴더에 있을 때만.
+    /// 부르는 쪽이 이어서 그 폴더를 다시 읽는다
+    fn select_packed(&mut self, made: &[String]) {
+        let Some(k) = self.packing.take() else { return };
+        if k.pane >= self.layout.count() {
+            return;
+        }
+        let tab = self.panes[k.pane].tab_mut();
+        let here = |x: &String| util::parent(x).is_some_and(|d| tab.loc.dir().is_some_and(|dir| util::eq_path(dir, &d)));
+        let names: Vec<String> = made.iter().filter(|x| here(x)).map(|x| util::file_name(x).to_string()).collect();
+        if tab.id == k.tab && tab.sel_rev == k.sel && !names.is_empty() {
+            tab.restore = Some(Restore { cursor: names.first().cloned(), selected: names, reveal: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Default::default() });
+        }
+    }
+
+    /// 이 작업이 도는 동안 그 폴더들을 폴더 변경 알림으로 다시 읽지 않는다 (숨기기와 그 되돌리기, 압축. on_file_op에서 푼다)
     fn hold_reloads(&mut self, op: &FileOp) {
         self.reload_held.extend(shell::held_dirs(op));
     }
@@ -644,6 +735,14 @@ pub(super) struct ToastRects {
     pub(super) undo: Option<R>,
     /// 그 왼쪽의 '범위 바꾸기' 단추 (Link 폴더에 넣었을 때, #168)
     pub(super) scope: Option<R>,
+}
+
+/// 도는 압축하기·압축 풀기: 그만두게 하는 것과, 끝났을 때 만든 것을 고를 자리 (누른 때의 칸·탭·고르기 번호)
+pub(super) struct Packing {
+    stop: Arc<AtomicBool>,
+    pane: usize,
+    tab: u64,
+    sel: u64,
 }
 
 /// 뒤 스레드에서 새 폴더를 만든 결과 (WM_APP_FOLDER_MADE)
