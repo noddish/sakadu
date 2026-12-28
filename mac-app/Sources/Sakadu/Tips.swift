@@ -129,16 +129,19 @@ extension MainWindowController {
         guard !p.selectedItems.isEmpty else { return }
         p.toggleQuickLook()
         Task { [weak p] in
-            func wait(while visible: Bool, tries: Int) async -> Bool {
-                for _ in 0..<tries {
-                    if QLPreviewPanel.shared().isVisible != visible { return true }
-                    try? await Task.sleep(for: .seconds(0.2))
+            var seen = false
+            // 2초 안에 뜨지 않았으면 알리지 않는다. 10분 넘게 띄워 두면 그만 본다
+            for i in 0..<3000 {
+                if QLPreviewPanel.shared().isVisible {
+                    seen = true
+                } else if seen {
+                    p?.toast.show("파일을 고르고 Space를 누르면 다시 보여요")
+                    return
+                } else if i > 10 {
+                    return
                 }
-                return false
+                try? await Task.sleep(for: .seconds(0.2))
             }
-            // 뜨지 않았으면 알리지 않는다. 10분 넘게 띄워 두면 그만 본다
-            guard await wait(while: false, tries: 10), await wait(while: true, tries: 3000) else { return }
-            p?.toast.show("파일을 고르고 Space를 누르면 다시 보여요")
         }
     }
 
