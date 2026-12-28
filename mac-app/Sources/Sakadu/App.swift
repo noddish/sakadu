@@ -1203,7 +1203,7 @@ extension SelfTest {
             }
         }
         check("새 폴더 묶음 만들기 판: 우클릭이면 고른 폴더가 들어 있고, 전에 표시해 둔 폴더를 알림",
-              await settle { model.linkMarks.count == 3 } && model.linkNote?.text == "전에 표시해 둔 폴더 1개도 아래에 있어요 · 함께 연결하지 않으려면 빼세요")
+              await settle { model.linkMarks.count == 3 } && model.linkNote?.text == "전에 표시해 둔 폴더 1개도 아래에 있어요 · 함께 묶지 않으려면 빼세요")
         if let old = model.linkMarks.first(where: { $0.hasSuffix("/업무") }) { await model.unmarkLinkFolder(old) }
         _ = await settle { model.linkMarks.count == 2 }
         await model.makeLink(parent: root)
