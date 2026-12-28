@@ -117,6 +117,7 @@ impl App {
     /// 카드를 눌렀다: 그 기능을 바로 해 준다
     pub(super) fn run_tip(&mut self, p: usize, tip: Tip) {
         self.start_keys = false;
+        self.activate_pane(p);
         match tip {
             Tip::Split => {
                 self.set_layout(Layout::TwoV);
@@ -155,11 +156,16 @@ impl App {
         self.invalidate();
     }
 
+    /// 카드를 누른 뒤 다른 일로 넘어갔는지: 다른 칸, 설정, 이름이나 경로를 적는 중. 그러면 이어서 하지 않는다
+    fn tip_moved_on(&self, p: usize) -> bool {
+        p != self.active || self.settings.is_some() || self.edit_mode != EditMode::None
+    }
+
     /// 해 볼 파일을 찾았다: 그 폴더를 열고, 목록이 오면 이어서 한다 (tip_listed)
     pub(super) fn on_tip_found(&mut self, f: Found) {
         // 찾는 사이에 다른 곳으로 갔으면 그만둔다
         let Some((p, t)) = self.find_tab(f.tab) else { return };
-        if self.panes[p].active != t || self.panes[p].tab().loc != Location::Start {
+        if self.tip_moved_on(p) || self.panes[p].active != t || self.panes[p].tab().loc != Location::Start {
             return;
         }
         let Some((dir, name)) = f.at else {
@@ -170,7 +176,6 @@ impl App {
             self.tip_note(p, msg, None);
             return;
         };
-        self.activate_pane(p);
         self.tip_next = Some(Next { tab: f.tab, dir: dir.clone(), tip: f.tip });
         self.navigate(p, Location::Dir(dir), (f.tip == Tip::Look).then_some(name));
     }
@@ -179,7 +184,7 @@ impl App {
     pub(super) fn tip_listed(&mut self, p: usize, t: usize, ok: bool) {
         let tab = &self.panes[p].tabs[t];
         let Some(tip) = due(&mut self.tip_next, tab.id, tab.loc.dir(), ok && t == self.panes[p].active) else { return };
-        if p != self.active || self.settings.is_some() || self.edit_mode != EditMode::None {
+        if self.tip_moved_on(p) {
             return;
         }
         match tip {
