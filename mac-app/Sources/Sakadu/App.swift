@@ -512,6 +512,8 @@ enum SelfTest {
             w.panes.show(ScreenState(layout: .one, active: 0, showHidden: false, panes: [PaneScreen(tabs: [home], active: 0)]))
             let p = w.panes.active
             await wait()
+            // 자동 빌드의 Intel 맥(가상 기계)은 켠 뒤 처음 그릴 때 가상 그래픽 장치가 10초쯤 붙잡기도 한다: 풀린 뒤에 목록이 온다
+            for _ in 0..<50 where p.tab.loading { await wait(0.1) }
             check("처음 폴더는 홈", p.tab.path == home)
             check("홈을 Rust로 읽음", (p.tab.listing?.count ?? 0) > 0)
             check("홈은 계정 이름 대신 '홈' (탭·창 제목)", p.tab.title == "홈" && w.window?.title == "홈")
