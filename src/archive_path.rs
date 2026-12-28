@@ -155,6 +155,99 @@ pub fn kind_of(items: &[Item], inner: &str) -> Option<bool> {
     file.then_some(false)
 }
 
+/// 압축 파일 이름에서 확장자를 뗀 것 (풀어 담을 폴더의 이름): "자료.zip" → "자료", "묶음.tar.gz" → "묶음"
+pub fn stem(name: &str) -> &str {
+    let cut = |s: &str| s.rfind('.').filter(|&i| i > 0);
+    let Some(i) = cut(name).filter(|_| is_archive_name(name)) else { return name };
+    let stem = &name[..i];
+    match cut(stem) {
+        Some(j) if stem[j + 1..].eq_ignore_ascii_case("tar") => &stem[..j],
+        _ => stem,
+    }
+}
+
+/// 파일 하나만 누른 형식인지 ("메모.txt.gz"). 묶음(tar)을 누른 것이면 아니다
+pub fn single_file(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "gz" | "bz2" | "xz" | "zst") && is_archive_name(name) && !name.to_ascii_lowercase().ends_with(&format!(".tar.{ext}"))
+}
+
+/// Windows에서 쓸 수 있는 이름으로: 쓸 수 없는 글자와 끝의 점·빈칸은 '_'로, 예약 이름(CON, NUL …)은 앞에 '_'를 붙인다.
+/// 이런 이름을 그대로 쓰면 만들지 못하거나, "a.txt:b"처럼 다른 파일의 숨은 자료가 되거나, 장치가 열린다
+pub fn windows_name(name: &str) -> String {
+    let mut out: String = name.chars().map(|c| if util::bad_name_char(c) { '_' } else { c }).collect();
+    let kept = out.trim_end_matches(['.', ' ']).len();
+    if kept < out.len() {
+        let tail = out.split_off(kept);
+        out.extend(tail.chars().map(|_| '_'));
+    }
+    if util::name_problem(&out).is_some() {
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// zip 안의 이름이 UTF-8이라는 표시 없이 적혀 있으면 어느 글자 집합으로 읽을지. 표시가 있거나 영문뿐이면 None.
+/// 표시 없는 이름들이 모두 UTF-8로 읽히면 UTF-8이다 (맥의 압축하기는 UTF-8로 적으면서 표시를 붙이지 않는다).
+/// 아니면 CP949로 본다: 한국어 Windows의 예전 압축 프로그램들이 그렇게 적는다. 그대로 두면 한글 이름이 깨져 보인다
+pub fn zip_charset(path: &str) -> Option<&'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !util::ext_lower(path).eq("zip") {
+        return None;
+    }
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let base = len.saturating_sub(ZIP_TAIL + ZIP64_TAIL);
+    f.seek(SeekFrom::Start(base)).ok()?;
+    let mut tail = Vec::new();
+    f.by_ref().take(ZIP_TAIL + ZIP64_TAIL).read_to_end(&mut tail).ok()?;
+    let (start, size) = central_dir(&tail, base)?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut dir = Vec::new();
+    f.take(size.min(ZIP_DIR_READ)).read_to_end(&mut dir).ok()?;
+    charset_of(&dir)
+}
+
+/// zip64의 끝 레코드(56바이트)와 그것을 가리키는 레코드(20바이트)
+const ZIP64_TAIL: u64 = 56 + 20;
+/// 이름을 훑을 때 목차에서 읽는 양 (항목 수십만 개. 한 압축 파일의 이름들은 한 프로그램이 같은 글자 집합으로 적는다)
+const ZIP_DIR_READ: u64 = 32 << 20;
+
+fn le(b: &[u8], at: usize, n: usize) -> Option<u64> {
+    Some(b.get(at..at + n)?.iter().rev().fold(0, |v, x| v << 8 | u64::from(*x)))
+}
+
+/// 파일 끝부분 tail(파일의 base 자리부터)에서 목차의 (자리, 크기)
+fn central_dir(tail: &[u8], base: u64) -> Option<(u64, u64)> {
+    let end = tail.windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    let (size, start) = (le(tail, end + 12, 4)?, le(tail, end + 16, 4)?);
+    if size != 0xFFFF_FFFF && start != 0xFFFF_FFFF {
+        // 목차는 끝 레코드 바로 앞에 있다. 적힌 자리는 앞에 다른 것이 붙은 zip(스스로 풀리는 exe)에서 어긋난다
+        return Some(((base + end as u64).checked_sub(size)?, size));
+    }
+    let rec = end.checked_sub(ZIP64_TAIL as usize).filter(|&r| tail[r..].starts_with(b"PK\x06\x06"))?;
+    let size = le(tail, rec + 40, 8)?;
+    Some(((base + rec as u64).checked_sub(size)?, size))
+}
+
+/// 목차의 이름들로 글자 집합을 정한다 (zip_charset)
+fn charset_of(dir: &[u8]) -> Option<&'static str> {
+    const UTF8_NAME: u64 = 1 << 11;
+    let (mut at, mut found) = (0, None);
+    while dir.get(at..at + 4) == Some(b"PK\x01\x02") {
+        let (Some(flags), Some(n), Some(extra), Some(note)) = (le(dir, at + 8, 2), le(dir, at + 28, 2), le(dir, at + 30, 2), le(dir, at + 32, 2)) else { break };
+        let Some(name) = dir.get(at + 46..at + 46 + n as usize) else { break };
+        if flags & UTF8_NAME == 0 && !name.is_ascii() {
+            if std::str::from_utf8(name).is_err() {
+                return Some("CP949");
+            }
+            found = Some("UTF-8");
+        }
+        at += 46 + (n + extra + note) as usize;
+    }
+    found
+}
+
 /// zip의 끝 레코드는 마지막 22바이트에 주석(최대 65,535바이트)이 붙은 자리에 있다
 const ZIP_TAIL: u64 = 22 + 65_535;
 
@@ -247,6 +340,68 @@ mod tests {
         assert!(unreadable("zip", &junk, &junk));
         assert!(unreadable("7z", &junk, &[]));
         assert!(unreadable("gz", &junk, &[]));
+    }
+
+    #[test]
+    fn stems_and_single_files() {
+        for (name, want) in [("자료.zip", "자료"), ("묶음.tar.gz", "묶음"), ("묶음.TAR.XZ", "묶음"), ("묶음.tgz", "묶음"), ("v1.2.zip", "v1.2"), ("메모.txt.gz", "메모.txt"), ("그냥.txt", "그냥.txt"), (".zip", ".zip")] {
+            assert_eq!(stem(name), want, "{name}");
+        }
+        assert!(single_file("메모.txt.gz") && single_file("a.ZST"));
+        assert!(!single_file("묶음.tar.gz") && !single_file("묶음.Tar.GZ") && !single_file("묶음.tgz") && !single_file("a.zip") && !single_file("a.txt"));
+    }
+
+    #[test]
+    fn names_windows_cannot_use_are_changed() {
+        for (name, want) in [("보고서.docx", "보고서.docx"), ("회의 3:30.txt", "회의 3_30.txt"), ("a.txt:숨은", "a.txt_숨은"), ("끝에 점.", "끝에 점_"), ("끝 빈칸. ", "끝 빈칸__"), ("CON", "_CON"), ("nul.txt", "_nul.txt"), ("왜?*", "왜__"), ("a\\b", "a_b")] {
+            assert_eq!(windows_name(name), want, "{name}");
+        }
+        assert_eq!(windows_name("..."), "___");
+    }
+
+    /// 목차 한 줄: 이름과 깃발만 채운다
+    fn central(name: &[u8], flags: u16) -> Vec<u8> {
+        let mut v = b"PK\x01\x02".to_vec();
+        v.resize(46, 0);
+        v[8..10].copy_from_slice(&flags.to_le_bytes());
+        v[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        v.extend(name);
+        v
+    }
+
+    /// 표시 없는 한글 이름: 모두 UTF-8로 읽히면 UTF-8(맥의 압축하기), 아니면 CP949(예전 Windows 프로그램)
+    #[test]
+    fn zip_names_without_the_flag_are_told_apart() {
+        // "한글"을 CP949로
+        let cp949 = [0xC7, 0xD1, 0xB1, 0xDB];
+        let ascii = central(b"readme.txt", 0);
+        assert_eq!(charset_of(&ascii), None);
+        assert_eq!(charset_of(&central("한글.txt".as_bytes(), 1 << 11)), None, "표시가 있다");
+        assert_eq!(charset_of(&[ascii.clone(), central("한글.txt".as_bytes(), 0)].concat()), Some("UTF-8"));
+        assert_eq!(charset_of(&[ascii, central(&cp949, 0)].concat()), Some("CP949"));
+        assert_eq!(charset_of(&[central("한글.txt".as_bytes(), 0), central(&cp949, 0)].concat()), Some("CP949"));
+        assert_eq!(charset_of(b"PK\x01\x02"), None);
+        // 파일에서: 앞에 다른 것이 붙었어도 (스스로 풀리는 exe) 목차를 찾는다
+        let dir = std::env::temp_dir().join(format!("sakadu-charset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("한글.zip");
+        let list = central(&cp949, 0);
+        let mut bytes = [b"MZ stub".as_slice(), &list].concat();
+        let mut end = b"PK\x05\x06".to_vec();
+        end.resize(22, 0);
+        end[12..16].copy_from_slice(&(list.len() as u32).to_le_bytes());
+        bytes.extend(&end);
+        std::fs::write(&zip, &bytes).unwrap();
+        assert_eq!(zip_charset(&zip.to_string_lossy()), Some("CP949"));
+        // zip64: 크기와 자리가 넘쳐 다른 레코드에 적혀 있다
+        let mut rec = b"PK\x06\x06".to_vec();
+        rec.resize(56, 0);
+        rec[40..48].copy_from_slice(&(list.len() as u64).to_le_bytes());
+        end[12..20].fill(0xFF);
+        std::fs::write(&zip, [list.as_slice(), &rec, &[0; 20], &end].concat()).unwrap();
+        assert_eq!(zip_charset(&zip.to_string_lossy()), Some("CP949"));
+        assert_eq!(zip_charset(&dir.join("없음.zip").to_string_lossy()), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 표식은 파일에서 읽는다: 0으로 채운 zip과 없는 파일은 읽지 못한 것, 끝 레코드만 있는 빈 zip은 읽은 것

@@ -76,13 +76,16 @@ windows-core = "0.62.2"
 # Direct2D DrawTextLayout의 좌표 형식. windows가 이미 쓰는 버전이라 새로 받는 것은 없다
 windows-numerics = "0.3.1"
 
+# 맥: 디스크 목록(getfsstat)과 상수, 압축(src/libarchive.rs)의 dlopen과 로케일. 리눅스에서는 압축의 공통 코드를 시험할 때만 쓴다
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # macOS: 시간대(공통 코드의 날짜 표시), 검색 색인(FSEvents, 디스크 목록), 파일 작업과 맥 시제품의 그리기. 맥에서만 받는다.
 # 그리기 쪽 크레이트는 맥 시제품 실행 파일(mac-app 기능)을 빌드할 때만 받는다
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3.2"
-# 검색 색인: 변경 기록(FSEvents)을 받는 줄, 디스크 목록(getfsstat)과 상수. objc2-core-foundation이 이미 쓰는 버전이라 새로 받는 것은 없다
+# 검색 색인: 변경 기록(FSEvents)을 받는 줄. objc2-core-foundation이 이미 쓰는 버전이라 새로 받는 것은 없다
 dispatch2 = "0.3.1"
-libc = "0.2"
 # 파일 작업(src/jobs.rs): 맥의 휴지통으로 보내기와 복사 (NSFileManager)
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"

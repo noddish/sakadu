@@ -1393,6 +1393,16 @@ pub unsafe extern "C" fn sakadu_archive_of(path: *const c_char) -> *mut c_char {
     found.map_or(ptr::null_mut(), |a| give_string(&a))
 }
 
+/// 이름이 압축 파일의 것인지 (확장자만 본다: 디스크를 읽지 않는다)
+///
+/// # Safety
+/// `name`은 NUL로 끝나는 UTF-8 이름이나 경로
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_archive_name(name: *const c_char) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { str_of(name) }.is_some_and(|n| sakadu::archive_path::is_archive_name(sakadu::util::file_name(n)))
+}
+
 /// 열 때 폴더처럼 들어갈 압축 파일인지 (압축 파일 이름의 파일이고, 다른 압축 파일 안이 아니고, 읽을 수 있다).
 /// 파일의 앞부분을 읽는다: 메인 줄이 아닌 곳에서 부른다
 ///
@@ -4065,6 +4075,16 @@ pub unsafe extern "C" fn sakadu_desk_progress(d: *const SakaduDesk, done: *mut u
     true
 }
 
+/// 지금 하는 일의 진행이 개수가 아니라 백분율인지 (압축하기·압축 풀기: sakadu_desk_progress의 전체가 100이다)
+///
+/// # Safety
+/// `d`는 null이거나 아직 풀지 않은 창구
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_progress_percent(d: *const SakaduDesk) -> bool {
+    // SAFETY: 위와 같다
+    unsafe { d.as_ref() }.is_some_and(|d| d.progress.is_percent())
+}
+
 /// 지금 하는 일을 그만두라고 알린다 (하던 하나까지만 한다). 하는 일이 없으면 아무 일도 없다
 ///
 /// # Safety
@@ -4247,6 +4267,26 @@ pub unsafe extern "C" fn sakadu_desk_link_scope(d: *const SakaduDesk, id: *const
 pub unsafe extern "C" fn sakadu_desk_duplicate(d: *const SakaduDesk, dir: *const c_char, names: *const *const c_char, ids: *const u64, n: usize) -> *mut SakaduOutcome {
     // SAFETY: 위와 같다
     unsafe { with_desk(d, |desk| Some(desk.duplicate(str_of(dir)?, pairs(names, ids, n)))) }
+}
+
+/// n개 항목(전체 경로)을 zip 하나로 압축한다: 모두 한 폴더에 있으면 그 폴더에, 아니면 보고 있는 폴더 dir에
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `dir`은 NUL로 끝나는 UTF-8, `paths`는 n개의 그런 글자
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_zip(d: *const SakaduDesk, dir: *const c_char, paths: *const *const c_char, n: usize) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.pack(sakadu::pack::Work::zip(texts(paths, n), str_of(dir)?)))) }
+}
+
+/// 압축 파일 n개(전체 경로)를 저마다 있는 폴더에 푼다
+///
+/// # Safety
+/// `d`는 아직 풀지 않은 창구, `paths`는 n개의 NUL로 끝나는 UTF-8
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_desk_unzip(d: *const SakaduDesk, paths: *const *const c_char, n: usize) -> *mut SakaduOutcome {
+    // SAFETY: 위와 같다
+    unsafe { with_desk(d, |desk| Some(desk.pack(sakadu::pack::Work::Unzip { archives: texts(paths, n) }))) }
 }
 
 /// 가장 나중에 한 작업을 되돌린다
@@ -5887,6 +5927,35 @@ mod tests {
             assert!(shown(b).contains(">q.txt") && !shown(b).contains("*q.txt"), "the other folder did not change either");
             sakadu_listing_free(b);
             sakadu_config_dir_testing(ptr::null());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 압축하기·압축 풀기: 전체 경로로 맡기고, 알릴 말과 고를 이름을 받는다
+    #[test]
+    fn packs_and_unpacks_through_the_desk() {
+        let dir = std::env::temp_dir().join(format!("sakadu-bridge-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        std::fs::write(dir.join("메모.txt"), b"memo").unwrap();
+        let at = |name: &str| c_string(dir.join(name).to_str().unwrap());
+        let (dir_c, memo, zip) = (c_string(dir.to_str().unwrap()), at("메모.txt"), at("메모.zip"));
+        // SAFETY: 시험에서 만든 유효한 창구와 글자
+        unsafe {
+            let desk = sakadu_desk_new();
+            let told = |o: *mut SakaduOutcome| {
+                let text = |p: *const c_char| CStr::from_ptr(p).to_str().unwrap().to_string();
+                let out = (text(sakadu_outcome_note(o)), text(sakadu_outcome_select(o, 0)));
+                sakadu_outcome_free(o);
+                out
+            };
+            assert_eq!(told(sakadu_desk_zip(desk, dir_c.as_ptr(), [memo.as_ptr()].as_ptr(), 1)), ("압축했어요 · 메모.zip".into(), "메모.zip".into()));
+            assert_eq!(told(sakadu_desk_unzip(desk, [zip.as_ptr()].as_ptr(), 1)), ("압축을 풀었어요 · 메모 2.txt".into(), "메모 2.txt".into()));
+            assert_eq!(std::fs::read(dir.join("메모 2.txt")).unwrap(), b"memo");
+            assert!(!sakadu_desk_progress_percent(desk), "끝나면 하는 일이 없다");
+            assert!(sakadu_archive_name(zip.as_ptr()) && !sakadu_archive_name(memo.as_ptr()) && !sakadu_archive_name(ptr::null()));
+            sakadu_desk_free(desk);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

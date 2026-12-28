@@ -205,6 +205,7 @@ void sakadu_rows_free(SakaduRows *r);
 
 // ── 압축 파일 ──
 char *sakadu_archive_of(const char *path);  // 압축 파일 자체나 그 안이면 그 압축 파일 (sakadu_string_free), 아니면 NULL
+bool sakadu_archive_name(const char *name);  // 이름이 압축 파일의 것인지 (확장자만 본다)
 bool sakadu_archive_enterable(const char *path);  // 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서
 // 압축 파일 안의 항목들을 새 임시 폴더에 꺼낸다 (뒷줄에서). 줄의 path가 꺼낸 경로 (같은 차례). 실패하면 NULL, error에 알릴 말
 SakaduRows *sakadu_archive_extract(const char *archive, const char *const *paths, size_t n, char **error);
@@ -499,6 +500,7 @@ SakaduDesk *sakadu_desk_new(void);
 void sakadu_desk_free(SakaduDesk *d);
 // 여러 개를 하는 일(붙여넣기·끌어 놓기·복제)의 진행. 하고 있으면 true, 한 개수와 전체 개수를 적는다. 일하는 동안 다른 줄에서 불러도 된다
 bool sakadu_desk_progress(const SakaduDesk *d, size_t *done, size_t *total);
+bool sakadu_desk_progress_percent(const SakaduDesk *d);  // 지금 하는 일의 진행이 백분율인지 (압축하기·압축 풀기)
 void sakadu_desk_cancel(const SakaduDesk *d);  // 지금 하는 일을 그만둔다 (하던 하나까지만 한다)
 bool sakadu_desk_can_undo(const SakaduDesk *d);
 uint64_t sakadu_desk_rev(const SakaduDesk *d);  // 되돌리기 기록의 판: 새 일을 기록하거나 되돌릴 때마다 는다
@@ -517,6 +519,10 @@ SakaduOutcome *sakadu_desk_drop(const SakaduDesk *d, const char *dir, const char
 SakaduOutcome *sakadu_desk_link_scope(const SakaduDesk *d, const char *id, const char *const *paths, size_t n, const char *const *dirs, size_t count, const char *here);
 // dir 안의 n개 항목(이름, 번호)을 그 폴더에 복제한다 (번호를 붙인 이름으로: "사진 2")
 SakaduOutcome *sakadu_desk_duplicate(const SakaduDesk *d, const char *dir, const char *const *names, const uint64_t *ids, size_t n);
+// 압축하기: 전체 경로 n개를 zip 하나로. 모두 한 폴더에 있으면 그 폴더에, 아니면 보고 있는 폴더 dir에
+SakaduOutcome *sakadu_desk_zip(const SakaduDesk *d, const char *dir, const char *const *paths, size_t n);
+// 압축 풀기: 압축 파일 n개(전체 경로)를 저마다 있는 폴더에
+SakaduOutcome *sakadu_desk_unzip(const SakaduDesk *d, const char *const *paths, size_t n);
 SakaduOutcome *sakadu_desk_undo(const SakaduDesk *d);
 char *sakadu_desk_redo_name(const SakaduDesk *d);  // 다음에 다시 실행할 일의 이름 (없으면 NULL). sakadu_string_free로 푼다
 SakaduOutcome *sakadu_desk_redo(const SakaduDesk *d);  // 가장 나중에 되돌린 작업을 다시 한다

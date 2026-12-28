@@ -144,6 +144,9 @@ const ID_ITEM_COPY_PATH: u32 = shell::MENU_CUSTOM + 0x47;
 const ID_ITEM_RENAME: u32 = shell::MENU_CUSTOM + 0x48;
 const ID_ITEM_REFRESH: u32 = shell::MENU_CUSTOM + 0x49;
 const ID_ITEM_NEW_FOLDER: u32 = shell::MENU_CUSTOM + 0x4A;
+/// 압축하기 · 압축 풀기 (항목 메뉴), 이 압축 파일 풀기 (압축 파일 안의 빈 곳)
+const ID_ITEM_ZIP: u32 = shell::MENU_CUSTOM + 0x4C;
+const ID_ITEM_UNZIP: u32 = shell::MENU_CUSTOM + 0x4D;
 /// '연결 프로그램' 하위 메뉴의 줄: 다른 앱 선택, 앱들(ID_ITEM_OPEN_WITH_APP + 목록 차례, shell::OPEN_WITH_MAX개까지)
 const ID_ITEM_OPEN_WITH_OTHER: u32 = shell::MENU_CUSTOM + 0x4B;
 const ID_ITEM_OPEN_WITH_APP: u32 = shell::MENU_CUSTOM + 0x80;
@@ -671,6 +674,8 @@ pub struct App {
     notify_read: [Option<std::time::Instant>; 4],
     /// 숨기기(#191)가 도는 동안 폴더 변경 알림으로 다시 읽지 않는 폴더 (작업마다 shell::held_dirs를 더하고, 끝나면 뺀다)
     reload_held: Vec<String>,
+    /// 도는 압축하기·압축 풀기 (한 번에 하나)
+    packing: Option<file_ops::Packing>,
     /// 네모 상자로 고르기 시작할 때의 선택 (보이는 순서)
     marquee_base: Vec<bool>,
     /// 네모 고르기를 시작한 곳 (0 = 그 폴더 자신, n = 공유 구역 n, #145): 그 안의 항목만 고른다
@@ -1302,6 +1307,7 @@ impl App {
             notify_pending: [false; 4],
             notify_read: [None; 4],
             reload_held: Vec::new(),
+            packing: None,
             marquee_base: Vec::new(),
             marquee_area: 0,
             new_tab_home: sess.as_ref().map_or_else(|| session::NEW_TAB_START.to_string(), |s| s.new_tab.clone()),

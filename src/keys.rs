@@ -23,6 +23,9 @@ pub enum Action {
     PinTop,
     /// 고른 항목을 숨기거나 숨김을 푼다 (#191)
     HideItems,
+    /// 압축하기 · 압축 풀기 (sakadu::pack)
+    Zip,
+    Unzip,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -52,7 +55,7 @@ pub enum Action {
 }
 
 /// (동작, 저장 이름, 화면 이름, 기본 키)
-pub const ACTIONS: [(Action, &str, &str, &str); 30] = [
+pub const ACTIONS: [(Action, &str, &str, &str); 32] = [
     (Action::Search, "search", "검색", "Ctrl+F"),
     (Action::Commands, "commands", "명령 메뉴", "Ctrl+K"),
     (Action::Favorites, "favorites", "사이드바 목록으로 이동", "Ctrl+B"),
@@ -60,6 +63,9 @@ pub const ACTIONS: [(Action, &str, &str, &str); 30] = [
     (Action::PinTop, "pin-top", "맨 위에 고정·풀기", "Ctrl+P"),
     // 숨김 항목 보기(Ctrl+H)와 짝
     (Action::HideItems, "hide-items", "숨기기·숨김 풀기", "Ctrl+Shift+H"),
+    // 기본 키는 없다: 우클릭과 명령 메뉴로 하고, 자주 쓰면 설정에서 정한다
+    (Action::Zip, "zip", "압축하기", ""),
+    (Action::Unzip, "unzip", "압축 풀기", ""),
     (Action::NewTab, "new-tab", "새 탭", "Ctrl+T"),
     (Action::CloseTab, "close-tab", "탭 닫기", "Ctrl+W"),
     (Action::ReopenTab, "reopen-tab", "닫은 탭 다시 열기", "Ctrl+Shift+T"),
@@ -89,7 +95,7 @@ pub const ACTIONS: [(Action, &str, &str, &str); 30] = [
 
 /// 맥의 기본 키 (ACTIONS와 같은 순서). Finder 관례를 따른다: ⌘로 부르고, 이름 바꾸기는 Return.
 /// 빈 것은 맥에 아직 그 동작이 없다 (사이드바 목록으로 이동, 맨 위에 고정)
-pub const MAC_DEFAULTS: [&str; 30] = [
+pub const MAC_DEFAULTS: [&str; 32] = [
     "Cmd+F",
     "Cmd+K",
     "",
@@ -97,6 +103,9 @@ pub const MAC_DEFAULTS: [&str; 30] = [
     "",
     // 숨기기·숨김 풀기 (#191): ⇧⌘H는 맥에서 홈으로 가기라, ⌃⌘ 묶음에 둔다 (사용자 결정 2026-12-21)
     "Ctrl+Cmd+H",
+    // 압축하기 · 압축 풀기 (Windows처럼 기본 키가 없다)
+    "",
+    "",
     "Cmd+T",
     "Cmd+W",
     "Shift+Cmd+T",
@@ -448,7 +457,7 @@ mod tests {
     #[test]
     fn windows_defaults_are_usable_and_distinct() {
         let mut seen = Vec::new();
-        for (_, save, _, s) in ACTIONS {
+        for (_, save, _, s) in ACTIONS.into_iter().filter(|a| !a.3.is_empty()) {
             let c = Combo::parse(s).unwrap_or_else(|| panic!("{s}"));
             assert!(c.usable_on(false), "{save} {s}");
             assert!(!seen.contains(&c), "{s} twice");

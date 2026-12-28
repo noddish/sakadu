@@ -5,6 +5,7 @@
 
 use super::{Done, Fail, Job, run};
 use crate::fileops::{self, Crossed, HiddenItem, UNDO_MAX, Undo};
+use crate::pack::{self, Work};
 use crate::util;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -17,6 +18,8 @@ pub struct Progress {
     done: AtomicUsize,
     /// 0이면 하고 있는 일이 없다
     total: AtomicUsize,
+    /// 개수가 아니라 백분율로 센다 (압축하기·압축 풀기. 그만두면 하던 것도 바로 멈춘다)
+    percent: AtomicBool,
     stop: AtomicBool,
     /// 시험: 이만큼 하고 나면 그만두라는 신호가 온 것으로 친다 (0이면 쓰지 않는다)
     #[cfg(test)]
@@ -30,6 +33,11 @@ impl Progress {
             0 => None,
             total => Some((self.done.load(Ordering::Relaxed).min(total), total)),
         }
+    }
+
+    /// 지금 하는 일의 진행이 백분율인지 (압축하기·압축 풀기)
+    pub fn is_percent(&self) -> bool {
+        self.percent.load(Ordering::Relaxed)
     }
 
     /// 지금 하는 일을 그만두라고 알린다: 하던 하나까지만 하고 남은 것은 하지 않는다. 하는 일이 없으면 아무 일도 없다
@@ -53,12 +61,27 @@ impl Progress {
         }
     }
 
+    /// 백분율로 세는 일을 시작한다
+    fn begin_percent(&self) {
+        self.percent.store(true, Ordering::Relaxed);
+        self.begin(100);
+    }
+
+    fn set_percent(&self, percent: u8) {
+        self.done.store(percent.into(), Ordering::Relaxed);
+        #[cfg(test)]
+        if self.stop_after.load(Ordering::Relaxed) != 0 {
+            self.cancel();
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 
     fn end(&self) {
         self.total.store(0, Ordering::Relaxed);
+        self.percent.store(false, Ordering::Relaxed);
         self.stop.store(false, Ordering::Relaxed);
     }
 }
@@ -158,6 +181,8 @@ enum Again {
     Put { dir: String, srcs: Vec<String>, how: Paste, dup: bool },
     /// dir 안의 이름들을 숨기거나(hide) 숨김을 푼다
     Hide { dir: String, names: Vec<String>, hide: bool },
+    /// 압축하기·압축 풀기
+    Pack(Work),
 }
 
 /// 숨겼는데 숨김 항목을 보이지 않을 때 알림에 덧붙여 다시 보는 법을 알린다 (Windows는 그 키의 이름. 맥의 기본 키 keys::MAC_DEFAULTS)
@@ -232,6 +257,7 @@ impl Desk {
                 let items = names.into_iter().filter_map(|n| fileops::inode(&util::join(&dir, &n)).ok().map(|id| (n, id))).collect();
                 self.hide(&dir, items, hide, true)
             }
+            Again::Pack(work) => self.pack(work),
         };
         // 한 것이 있으면 (기록이 하나 늘었다) 남은 것을 이어서 다시 실행할 수 있다
         // 다만 처음과 다른 이름이 생겼으면 (되돌린 뒤 그 이름을 다른 항목이 차지했다) 남은 것은 버린다:
@@ -378,6 +404,39 @@ impl Desk {
         Outcome { note: Some(note), select: names, failed: !failed.is_empty(), ..Outcome::default() }
     }
 
+    /// 압축하기·압축 풀기 (crate::pack, 말은 Windows와 같다). 진행은 백분율로 세고, 그만두면 만들던 것을 치운다.
+    /// 되돌리면 만든 것만 휴지통으로 간다 (원본과 압축 파일은 처음부터 그대로다)
+    pub fn pack(&mut self, work: Work) -> Outcome {
+        let sources = match &work {
+            Work::Zip { paths, .. } => paths,
+            Work::Unzip { archives } => archives,
+        };
+        if sources.is_empty() {
+            return Outcome::default();
+        }
+        sources.iter().chain(&work.dirs()).for_each(|p| super::guard(p));
+        self.progress.begin_percent();
+        let progress = self.progress.clone();
+        let r = work.run(&progress.stop, &mut |percent| progress.set_percent(percent));
+        self.progress.end();
+        let failed = r.failed.iter().any(|(_, why)| *why != pack::Fail::Stopped);
+        let out = Outcome { note: Some(r.text(&work)), select: r.made.iter().map(|p| util::file_name(p).to_string()).collect(), failed, ..Outcome::default() };
+        // 만든 것이 놓인 폴더마다 기록 하나 (번호를 읽지 못한 것은 되돌릴 때 가릴 수 없어 뺀다)
+        let mut records: Vec<Undo> = Vec::new();
+        for path in &r.made {
+            let (Some(at), Ok(id)) = (util::parent(path), fileops::inode(path)) else { continue };
+            let item = (util::file_name(path).to_string(), id);
+            match records.iter_mut().find_map(|u| if let Undo::Copy { dir, items } = u { (*dir == at).then_some(items) } else { None }) {
+                Some(items) => items.push(item),
+                None => records.push(Undo::Copy { dir: at, items: vec![item] }),
+            }
+        }
+        if let Some(undo) = if records.len() > 1 { Some(Undo::Group(records)) } else { records.pop() } {
+            self.remember(undo, work.name(), Again::Pack(work));
+        }
+        out
+    }
+
     /// 붙여넣기와 복제의 몸통. dup이면 복제: 말이 "복제"가 되고, 번호를 붙였다는 말은 하지 않는다 (늘 붙는다)
     fn put(&mut self, dir: &str, items: Vec<(String, u64)>, how: Paste, dup: bool) -> Outcome {
         // 옮긴 것(원래 전체 경로, 이름, 파일 번호), 다른 디스크로 옮긴 것, 복사한 것(이름, 파일 번호), 만든 이름.
@@ -488,7 +547,11 @@ impl Desk {
                 let stayed = left.iter().map(|(path, _)| path.as_str()).collect();
                 back = returned(&undo, &stayed);
                 failed = !left.is_empty();
-                undo.result_note(&left)
+                match &again {
+                    // 만든 것은 복사본이 아니다 (Windows와 같은 말)
+                    Again::Pack(_) if !failed => format!("{name} 되돌림 (만든 것은 휴지통으로)"),
+                    _ => undo.result_note(&left),
+                }
             }
             Err(fail) => {
                 let why = match (&undo, fail) {
@@ -874,6 +937,45 @@ mod tests {
         assert_eq!(d.redo().note.as_deref(), Some("2개를 복사했어요"));
         std::fs::remove_dir_all(&from).unwrap();
         std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    /// 압축하기·압축 풀기: 만든 것을 고르고, 되돌리면 만든 것만 휴지통으로 가고, 다시 할 수 있다. 그만두면 아무것도 남지 않는다
+    #[test]
+    fn packing_selects_what_it_made_and_can_be_undone() {
+        let dir = temp("pack");
+        let at = |name: &str| util::join(&dir, name);
+        std::fs::create_dir(at("자료")).unwrap();
+        std::fs::write(util::join(&at("자료"), "메모.txt"), "안녕").unwrap();
+        let mut d = Desk::new();
+        let zip = Work::zip(vec![at("자료")], &dir);
+        let out = d.pack(zip.clone());
+        assert_eq!(out, Outcome { note: Some("압축했어요 · 자료.zip".into()), select: vec!["자료.zip".into()], ..Outcome::default() });
+        assert_eq!(d.undo_name(), Some("압축"));
+        let out = d.pack(Work::Unzip { archives: vec![at("자료.zip")] });
+        assert_eq!((out.note.as_deref(), out.select), (Some("압축을 풀었어요 · 자료 2"), vec!["자료 2".to_string()]));
+        assert_eq!(std::fs::read_to_string(util::join(&at("자료 2"), "메모.txt")).unwrap(), "안녕");
+        // 되돌리기: 푼 것만, 그다음 만든 압축 파일만
+        assert_eq!(d.undo().note.as_deref(), Some("압축 풀기 되돌림 (만든 것은 휴지통으로)"));
+        assert!(!exists(&at("자료 2")) && exists(&at("자료.zip")) && exists(&at("자료")));
+        assert_eq!(d.undo().note.as_deref(), Some("압축 되돌림 (만든 것은 휴지통으로)"));
+        assert!(!exists(&at("자료.zip")) && exists(&at("자료")));
+        // 둘 다 다시
+        assert_eq!((d.redo_name(), d.redo().failed), (Some("압축"), false));
+        assert_eq!((d.redo_name(), d.redo().failed), (Some("압축 풀기"), false));
+        assert!(exists(&at("자료 2")) && exists(&at("자료.zip")));
+        // 하지 못하면 알림이 남고, 되돌릴 것은 생기지 않는다
+        std::fs::write(at("깨진.zip"), b"nope").unwrap();
+        let rev = d.rev();
+        let out = d.pack(Work::Unzip { archives: vec![at("깨진.zip")] });
+        assert!(out.failed && out.select.is_empty() && out.note.unwrap().starts_with("압축을 풀지 못했어요") && d.rev() == rev);
+        // 그만두기: 실패가 아니고, 아무것도 남지 않는다
+        let progress = d.progress();
+        progress.stop_after.store(1, Ordering::Relaxed);
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let out = d.pack(zip);
+        assert_eq!((out.note.as_deref(), out.failed), (Some("압축하기를 그만뒀어요"), false));
+        assert_eq!((std::fs::read_dir(&dir).unwrap().count(), progress.get(), progress.is_percent()), (before, None, false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 진행은 일하는 동안 다른 줄에서 읽힌다

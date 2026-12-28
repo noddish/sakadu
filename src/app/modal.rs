@@ -350,6 +350,8 @@ pub(super) struct MenuState {
     scopes: scopes::ScopeMenu,
     /// 확장자별 메뉴 줄 (#179): 고른 파일 모두에 둔 앱들 (menus::Menus::for_files). 고른 것이 모두 목록의 파일이고 MANY_ITEMS개 이하일 때만
     apps: Vec<sakadu::menus::OpenApp>,
+    /// 고른 것이 모두 압축 파일이다 (압축 파일 밖의 파일, MANY_ITEMS개까지): '압축 풀기'를 둔다
+    archives: bool,
     /// 파일 하나를 골랐으면 그 확장자에 둔 앱들: '연결 프로그램 › 첫 메뉴에 두기'의 체크
     pinned: Vec<sakadu::menus::OpenApp>,
 }
@@ -375,6 +377,7 @@ fn menu_state(pane: usize, paths: &[String]) -> MenuState {
             link_folder: zones::link_folder_of(paths, here, |d| a.spaces.part_at(d).is_some()),
             scopes: a.scope_menu(pane, paths),
             apps: if files { menu_apps(&a.menus, paths) } else { Vec::new() },
+            archives: files && paths.iter().all(|p| sakadu::archive_path::is_archive_name(p)),
             pinned: ext.map(|e| a.menus.entries().filter(|m| m.ext == e).cloned().collect()).unwrap_or_default(),
         }
     })
@@ -561,6 +564,8 @@ fn folder_lines(state: &MenuState, in_archive: bool, can_paste: bool) -> Vec<cra
     if !in_archive {
         out.push(Entry::item(ID_ITEM_NEW_FOLDER, "새 폴더(&W)"));
         out.push(if can_paste { Entry::item(ID_ITEM_PASTE, "붙여넣기(&P)") } else { off_entry(ID_ITEM_PASTE, "붙여넣기(&P)") });
+    } else {
+        out.push(Entry::item(ID_ITEM_UNZIP, "이 압축 파일 풀기(&Z)"));
     }
     out.push(Entry::item(ID_ITEM_COPY_PATH, "경로 복사(&A)"));
     out.push(Entry::Sep);
@@ -593,6 +598,9 @@ fn show_folder_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState, dir: &str)
             with_app(|a| a.new_folder(pane));
         }
         ID_ITEM_PASTE => execute(hwnd, Deferred::Paste { pane, dest: dir.to_string() }),
+        ID_ITEM_UNZIP => {
+            with_app(|a| a.unzip(pane, crate::archive::archive_of(dir).into_iter().collect()));
+        }
         ID_ITEM_COPY_PATH => {
             with_app(|a| a.copy_folder_path(pane));
         }
@@ -660,6 +668,11 @@ fn item_lines(state: &MenuState, m: &ItemMenu) -> Vec<crate::popup::Entry> {
     }
     out.push(Entry::Sep);
     if !m.in_archive {
+        if state.archives {
+            out.push(Entry::item(ID_ITEM_UNZIP, "압축 풀기(&E)"));
+        }
+        out.push(Entry::item(ID_ITEM_ZIP, "압축하기(&Z)"));
+        out.push(Entry::Sep);
         out.push(Entry::item(ID_ITEM_DELETE, "삭제(&D)"));
         if m.count == 1 {
             out.push(Entry::item(ID_ITEM_RENAME, "이름 바꾸기(&M)"));
@@ -768,6 +781,12 @@ fn show_item_menu(hwnd: HWND, req: &MenuRequest, state: &MenuState) -> bool {
         }
         ID_ITEM_COPY_PATH => {
             with_app(|a| a.copy_paths(pane));
+        }
+        ID_ITEM_ZIP => {
+            with_app(|a| a.zip(pane, req.paths.clone()));
+        }
+        ID_ITEM_UNZIP => {
+            with_app(|a| a.unzip(pane, req.paths.clone()));
         }
         ID_ITEM_DELETE => {
             with_app(|a| a.delete(pane, key_down(VK_SHIFT)));
@@ -1093,7 +1112,7 @@ mod item_menu_tests {
     #[test]
     fn many_menu_has_the_everyday_lines_and_the_way_to_the_shell_menu() {
         let lines = many_lines(&MenuState::default(), false);
-        assert_eq!(shown(&lines), ["64 잘라내기(T)", "65 복사(C)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        assert_eq!(shown(&lines), ["64 잘라내기(T)", "65 복사(C)", "-", "76 압축하기(Z)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
         // 번호가 다른 사카두 줄·정렬 줄과 겹치지 않는다 (run_sakadu_line이 가로채지 않는다)
         let ids = [
             ID_ITEM_CUT,
@@ -1110,6 +1129,8 @@ mod item_menu_tests {
             ID_ITEM_OPEN_WITH_OTHER,
             ID_ITEM_OPEN_WITH_APP,
             ID_ITEM_PIN_APP,
+            ID_ITEM_ZIP,
+            ID_ITEM_UNZIP,
         ];
         for id in ids {
             assert!(!(ID_SORT_KEY..=ID_SORT_DESC).contains(&id) && !(ID_GROUP_KEY..ID_GROUP_KEY + 16).contains(&id) && id < ID_SPACE_ADD);
@@ -1137,6 +1158,8 @@ mod item_menu_tests {
                 "64 잘라내기(T)",
                 "65 복사(C)",
                 "71 경로 복사(A)",
+                "-",
+                "76 압축하기(Z)",
                 "-",
                 "66 삭제(D)",
                 "72 이름 바꾸기(M)",
@@ -1216,7 +1239,18 @@ mod item_menu_tests {
         assert_eq!(lines[8], "(off) 70 붙여넣기(P)");
     }
 
-    /// 압축 파일 안은 읽기만 한다: 잘라내기·붙여넣기·삭제·이름 바꾸기·고정이 없다
+    /// 고른 것이 모두 압축 파일이면 '압축하기' 위에 '압축 풀기'
+    #[test]
+    fn archives_can_be_unpacked_from_the_menu() {
+        let state = MenuState { archives: true, ..MenuState::default() };
+        for count in [1, 3] {
+            let lines = few_lines(&state, count, false, false, true);
+            let at = lines.iter().position(|l| l == "77 압축 풀기(E)").unwrap();
+            assert_eq!(lines[at - 1..at + 3], ["-", "77 압축 풀기(E)", "76 압축하기(Z)", "-"]);
+        }
+    }
+
+    /// 압축 파일 안은 읽기만 한다: 잘라내기·붙여넣기·압축하기·삭제·이름 바꾸기·고정이 없다
     #[test]
     fn item_menu_inside_an_archive_only_reads() {
         let lines = few_lines(&MenuState::default(), 1, true, true, true);
@@ -1235,7 +1269,7 @@ mod item_menu_tests {
     #[test]
     fn item_menu_for_several_items() {
         let lines = few_lines(&MenuState::default(), 3, false, false, true);
-        assert_eq!(lines, ["69 열기(O)", "-", "64 잘라내기(T)", "65 복사(C)", "71 경로 복사(A)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        assert_eq!(lines, ["69 열기(O)", "-", "64 잘라내기(T)", "65 복사(C)", "71 경로 복사(A)", "-", "76 압축하기(Z)", "-", "66 삭제(D)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
         let state = MenuState { top: Some(false), hidden: Some(true), ..MenuState::default() };
         assert_eq!(few_lines(&state, 3, false, false, true)[..4], ["2 맨 위에 고정(U)", "12 숨김 풀기(I)", "-", "69 열기(O)"]);
     }
@@ -1244,7 +1278,7 @@ mod item_menu_tests {
     /// 누를 때마다 둘을 오간다)
     #[test]
     fn item_menu_keys_do_not_clash() {
-        let state = MenuState { top: Some(false), hidden: Some(false), link_folder: Some("D:\\Link".into()), ..MenuState::default() };
+        let state = MenuState { top: Some(false), hidden: Some(false), link_folder: Some("D:\\Link".into()), archives: true, ..MenuState::default() };
         let lines = item_lines(&state, &ItemMenu { count: 1, single_dir: true, in_archive: false, can_paste: true, open_with: false });
         let mut keys: Vec<char> = lines.iter().filter_map(|e| if let Entry::Item(_, l) = e { Some(l.key.expect(&l.label)) } else { None }).collect();
         keys.sort();
@@ -1298,7 +1332,7 @@ mod item_menu_tests {
     #[test]
     fn folder_menu_inside_an_archive_and_with_link_lines() {
         let lines = shown(&folder_lines(&MenuState::default(), true, true));
-        assert_eq!(lines, ["1 이 폴더를 즐겨찾기에 추가(F)", "-", "73 새로 고침(E)", "-", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
+        assert_eq!(lines, ["1 이 폴더를 즐겨찾기에 추가(F)", "-", "73 새로 고침(E)", "-", "77 이 압축 파일 풀기(Z)", "71 경로 복사(A)", "-", "67 속성(R)", "-", "68 탐색기 메뉴 불러오기(X)"]);
         let state = MenuState { spaces: vec![SpaceLine::Item(ID_SPACE_MARK, "묶을 폴더로 표시(&M)".into(), false)], ..MenuState::default() };
         assert_eq!(shown(&folder_lines(&state, false, true))[2], "폴더 묶기 > 6 묶을 폴더로 표시(M)");
     }

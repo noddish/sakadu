@@ -1,6 +1,6 @@
-//! 압축 파일(zip·7z·tar.gz 등)을 폴더처럼 읽기 (맥). 맥 앱(mac-app/)과 예전 맥 시제품(src/mac/)이 함께 쓴다. 맥에 들어 있는 libarchive(/usr/lib/libarchive.2.dylib, bsdtar가 쓰는 것)를
-//! 처음 쓸 때 연다. 실행 파일에 링크하지 않아, 열지 못하거나 함수가 없으면 압축 파일은 그냥 기본 앱으로 열린다
-//! (Windows에서 셸이 읽지 못하는 형식처럼). 이름·경로 규칙과 폴더 목록 엮기는 Windows와 함께 쓰는 sakadu::archive_path.
+//! 압축 파일(zip·7z·tar.gz 등)을 폴더처럼 읽기 (맥). 맥 앱(mac-app/)과 예전 맥 시제품(src/mac/)이 함께 쓴다. 맥에 들어 있는 libarchive로 읽는다
+//! (crate::libarchive). 열지 못하면 압축 파일은 그냥 기본 앱으로 열린다 (Windows에서 셸이 읽지 못하는 형식처럼).
+//! 통째로 푸는 것(압축 풀기)과 압축하기는 crate::pack이 한다. 이름·경로 규칙과 폴더 목록 엮기는 Windows와 함께 쓰는 sakadu::archive_path.
 //! 안은 읽기만 한다. 안의 파일을 열거나 복사·끌어 내려면 임시 폴더($TMPDIR/Sakadu/archive-…)에 꺼낸 것을 쓴다.
 //! 꺼낼 때 압축 파일 밖을 가리키는 이름(절대 경로, "..")은 버리고, 링크는 만들지 않는다 (링크를 따라 밖에 쓰지 않게).
 //! 인터넷에서 받은 압축 파일의 격리 표시(com.apple.quarantine)는 꺼낸 것에도 붙인다 (Finder의 압축 풀기처럼). 만들자마자 붙여,
@@ -10,24 +10,12 @@
 //! 읽기와 꺼내기는 뒷줄에서 한다 (폴더 읽기 요청, 파일 작업). 메인 줄에서는 들어갈 수 있는지(readable)만 본다
 
 use crate::archive_path::{self, Item};
+use crate::libarchive::{AE_IFDIR, AE_IFREG, Header, Reader};
 use crate::listing::{Entry, filetime_of};
 use crate::{hangul, util};
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-const LIB_PATH: &CStr = c"/usr/lib/libarchive.2.dylib";
-
-/// libarchive 3의 돌려주는 값 (archive.h)
-const ARCHIVE_EOF: c_int = 1;
-const ARCHIVE_OK: c_int = 0;
-const ARCHIVE_WARN: c_int = -20;
-
-/// 항목의 종류 (archive_entry.h의 AE_IF*)
-const AE_IFMT: u32 = 0o170000;
-const AE_IFREG: u32 = 0o100000;
-const AE_IFDIR: u32 = 0o040000;
 
 /// 읽지 못한 압축 파일 (Windows와 같은 말, 'PC' 대신 'Mac')
 pub const UNREADABLE: &str = "압축 파일을 읽지 못했어요 · 손상됐거나 이 Mac이 읽지 못하는 형식이에요";
@@ -43,230 +31,22 @@ const NO_FOLDER: &str = "압축 파일 안에 그 폴더가 없어요";
 /// 격리 표시 (인터넷에서 받은 파일에 맥이 붙인다)
 const QUARANTINE: &CStr = c"com.apple.quarantine";
 
-/// struct archive*, struct archive_entry* (안을 보지 않는 포인터)
-type Ar = *mut c_void;
-type En = *mut c_void;
-
-/// 쓰는 libarchive 함수들 (C 선언 그대로. mode_t는 맥에서 16비트, la_int64_t·time_t는 64비트)
-struct Lib {
-    read_new: unsafe extern "C" fn() -> Ar,
-    filter_all: unsafe extern "C" fn(Ar) -> c_int,
-    format_all: unsafe extern "C" fn(Ar) -> c_int,
-    open_filename: unsafe extern "C" fn(Ar, *const c_char, usize) -> c_int,
-    next_header: unsafe extern "C" fn(Ar, *mut En) -> c_int,
-    pathname: unsafe extern "C" fn(En) -> *const c_char,
-    /// 없을 수도 있다 (옛 libarchive)
-    pathname_utf8: Option<unsafe extern "C" fn(En) -> *const c_char>,
-    filetype: unsafe extern "C" fn(En) -> libc::mode_t,
-    perm: Option<unsafe extern "C" fn(En) -> libc::mode_t>,
-    size: unsafe extern "C" fn(En) -> i64,
-    mtime: unsafe extern "C" fn(En) -> libc::time_t,
-    hardlink: Option<unsafe extern "C" fn(En) -> *const c_char>,
-    read_data: unsafe extern "C" fn(Ar, *mut c_void, usize) -> isize,
-    data_skip: unsafe extern "C" fn(Ar) -> c_int,
-    read_free: unsafe extern "C" fn(Ar) -> c_int,
-    error_string: unsafe extern "C" fn(Ar) -> *const c_char,
-}
-
-/// libarchive (처음 쓸 때 한 번 연다. 뒷줄 여럿이 함께 불러도 한 번만). 열지 못했으면 None
-fn lib() -> Option<&'static Lib> {
-    static LOADED: OnceLock<Option<Lib>> = OnceLock::new();
-    LOADED
-        .get_or_init(|| {
-            // SAFETY: NUL로 끝나는 고정 경로다. 받은 핸들은 닫지 않는다 (앱이 끝날 때까지 쓴다)
-            let h = unsafe { libc::dlopen(LIB_PATH.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
-            if h.is_null() {
-                crate::diag::log(|| "archive: libarchive did not load".to_string());
-                return None;
-            }
-            // SAFETY: 아래의 형은 libarchive 3의 그 함수들의 C 선언과 같다
-            let got = unsafe { resolve(h) };
-            if got.is_none() {
-                crate::diag::log(|| "archive: a libarchive function is missing".to_string());
-            }
-            got
-        })
-        .as_ref()
-}
-
-/// SAFETY: h는 libarchive의 핸들이어야 한다 (기호마다 Lib의 그 칸의 형으로 읽는다)
-unsafe fn resolve(h: *mut c_void) -> Option<Lib> {
-    // SAFETY: 칸마다 그 함수의 C 선언과 같은 형이다
-    unsafe {
-        Some(Lib {
-            read_new: sym(h, c"archive_read_new")?,
-            filter_all: sym(h, c"archive_read_support_filter_all")?,
-            format_all: sym(h, c"archive_read_support_format_all")?,
-            open_filename: sym(h, c"archive_read_open_filename")?,
-            next_header: sym(h, c"archive_read_next_header")?,
-            pathname: sym(h, c"archive_entry_pathname")?,
-            pathname_utf8: sym(h, c"archive_entry_pathname_utf8"),
-            filetype: sym(h, c"archive_entry_filetype")?,
-            perm: sym(h, c"archive_entry_perm"),
-            size: sym(h, c"archive_entry_size")?,
-            mtime: sym(h, c"archive_entry_mtime")?,
-            hardlink: sym(h, c"archive_entry_hardlink"),
-            read_data: sym(h, c"archive_read_data")?,
-            data_skip: sym(h, c"archive_read_data_skip")?,
-            read_free: sym(h, c"archive_read_free")?,
-            error_string: sym(h, c"archive_error_string")?,
-        })
-    }
-}
-
-/// 기호 하나를 함수 포인터로. 없으면 None
-/// SAFETY: T는 그 기호의 함수 포인터 형이어야 한다
-unsafe fn sym<T: Copy>(h: *mut c_void, name: &CStr) -> Option<T> {
-    debug_assert_eq!(size_of::<T>(), size_of::<*mut c_void>());
-    // SAFETY: NUL로 끝나는 이름이다
-    let p = unsafe { libc::dlsym(h, name.as_ptr()) };
-    // SAFETY: 맥에서 함수 포인터와 데이터 포인터는 크기가 같다. T가 맞는 형인지는 부르는 쪽이 보장한다
-    (!p.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, T>(&p) })
-}
-
-/// 이 줄(스레드)의 글자 집합을 UTF-8로 두는 동안. libarchive는 항목 이름을 지금 로케일의 글자로 바꾸는데, 앱의 로케일은 "C"라
-/// 한글 같은 이름을 바꾸지 못하고 버린다 (이름이 비어 온다). 이 값이 사라질 때 원래대로 되돌린다
-struct Utf8Ctype(libc::locale_t);
-
-impl Utf8Ctype {
-    fn set() -> Option<Utf8Ctype> {
-        static LOCALE: OnceLock<usize> = OnceLock::new();
-        let loc = *LOCALE.get_or_init(|| {
-            for name in [c"UTF-8", c"en_US.UTF-8"] {
-                // SAFETY: NUL로 끝나는 이름. 만든 로케일은 놓지 않는다 (앱이 끝날 때까지 여러 줄이 쓴다)
-                let l = unsafe { libc::newlocale(libc::LC_CTYPE_MASK, name.as_ptr(), std::ptr::null_mut()) };
-                if !l.is_null() {
-                    return l as usize;
-                }
-            }
-            crate::diag::log(|| "archive: no UTF-8 locale".to_string());
-            0
-        });
-        // SAFETY: 위에서 만든 로케일을 이 줄에만 쓴다
-        (loc != 0).then(|| Utf8Ctype(unsafe { libc::uselocale(loc as libc::locale_t) }))
-    }
-}
-
-impl Drop for Utf8Ctype {
-    fn drop(&mut self) {
-        // SAFETY: uselocale이 돌려준 원래 로케일로 되돌린다
-        unsafe { libc::uselocale(self.0) };
-    }
-}
-
-/// 항목 머리 (이름은 libarchive가 준 그대로. 다듬기 전)
-struct Header {
-    name: Option<String>,
-    kind: u32,
-    perm: u32,
-    size: u64,
-    mtime: i64,
-    hardlink: bool,
-}
-
-impl Header {
-    /// 수정한 때 (FILETIME 단위, 모르면 0)
-    fn modified(&self) -> u64 {
-        if self.mtime > 0 { filetime_of(std::time::UNIX_EPOCH + std::time::Duration::from_secs(self.mtime as u64)) } else { 0 }
-    }
-}
-
-/// NUL로 끝나는 글을 복사한다 (UTF-8이 아닌 바이트는 바꿔 읽는다)
-/// SAFETY: p는 NULL이거나 NUL로 끝나는 글이어야 한다
-unsafe fn text(p: *const c_char) -> Option<String> {
-    // SAFETY: 부르는 쪽이 보장한다
-    (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
-}
-
-/// 압축 파일 하나를 처음부터 차례로 읽는 것 (libarchive의 읽기 개체). 한 줄에서만 쓴다
-struct Reader {
-    lib: &'static Lib,
-    a: Ar,
-    /// 놓을 때(read_free)까지 UTF-8로 둔다. 필드는 drop 뒤에 사라지므로 놓은 다음에 되돌려진다
-    _ctype: Option<Utf8Ctype>,
-}
-
-impl Reader {
-    fn open(path: &str) -> Result<Reader, String> {
-        let lib = lib().ok_or("libarchive를 열지 못했어요")?;
-        let c = CString::new(path).map_err(|_| "경로에 쓸 수 없는 글자가 있어요".to_string())?;
-        let ctype = Utf8Ctype::set();
-        // SAFETY: 읽기 개체를 만들어 모든 압축·묶음 형식을 켜고 파일을 연다. 열지 못하면 그 개체를 바로 놓는다
-        unsafe {
-            let a = (lib.read_new)();
-            if a.is_null() {
-                return Err("libarchive가 읽기를 시작하지 못했어요".to_string());
-            }
-            (lib.filter_all)(a);
-            (lib.format_all)(a);
-            if (lib.open_filename)(a, c.as_ptr(), 64 * 1024) < ARCHIVE_WARN {
-                let why = text((lib.error_string)(a)).unwrap_or_default();
-                (lib.read_free)(a);
-                return Err(why);
-            }
-            Ok(Reader { lib, a, _ctype: ctype })
+/// 지금 항목의 내용을 out에 쓴다. 쓴 만큼 budget에 적는다 (한도를 넘거나 그만두라고 하면 Err)
+fn copy_data(r: &mut Reader, out: &mut impl std::io::Write, budget: &mut Budget) -> Result<(), String> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
         }
-    }
-
-    /// 다음 항목의 머리 (끝이면 None)
-    fn next(&mut self) -> Result<Option<Header>, String> {
-        let lib = self.lib;
-        let mut e: En = std::ptr::null_mut();
-        // SAFETY: 연 읽기 개체. 받은 항목은 다음 next_header까지 쓸 수 있고, 그 안에서 다 복사해 둔다
-        unsafe {
-            let r = (lib.next_header)(self.a, &mut e);
-            if r == ARCHIVE_EOF {
-                return Ok(None);
-            }
-            if (r != ARCHIVE_OK && r != ARCHIVE_WARN) || e.is_null() {
-                return Err(self.error());
-            }
-            let name = lib.pathname_utf8.and_then(|f| text(f(e))).or_else(|| text((lib.pathname)(e)));
-            Ok(Some(Header {
-                name,
-                kind: u32::from((lib.filetype)(e)) & AE_IFMT,
-                perm: lib.perm.map_or(0, |f| u32::from(f(e))),
-                size: (lib.size)(e).max(0) as u64,
-                mtime: (lib.mtime)(e),
-                hardlink: lib.hardlink.is_some_and(|f| !f(e).is_null()),
-            }))
-        }
-    }
-
-    /// 지금 항목의 내용을 out에 쓴다. 쓴 만큼 budget에 적는다 (한도를 넘거나 그만두라고 하면 Err)
-    fn copy_data(&mut self, out: &mut impl std::io::Write, budget: &mut Budget) -> Result<(), String> {
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            // SAFETY: buf의 길이까지만 쓴다
-            let n = unsafe { (self.lib.read_data)(self.a, buf.as_mut_ptr().cast(), buf.len()) };
-            if n == 0 {
-                return Ok(());
-            }
-            if n < 0 {
-                return Err(self.error());
-            }
-            out.write_all(&buf[..n as usize]).map_err(|e| crate::fileops::reason(&e))?;
-            budget.wrote(n as u64)?;
-        }
-    }
-
-    /// 지금 항목의 내용을 건너뛴다
-    fn skip(&mut self) {
-        // SAFETY: 연 읽기 개체
-        unsafe { (self.lib.data_skip)(self.a) };
-    }
-
-    fn error(&self) -> String {
-        // SAFETY: 연 읽기 개체의 마지막 오류 글 (없으면 NULL)
-        unsafe { text((self.lib.error_string)(self.a)) }.unwrap_or_else(|| "알 수 없는 오류".to_string())
+        out.write_all(&buf[..n]).map_err(|e| crate::fileops::reason(&e))?;
+        budget.wrote(n as u64)?;
     }
 }
 
-impl Drop for Reader {
-    fn drop(&mut self) {
-        // SAFETY: open에서 만든 개체를 한 번만 놓는다
-        unsafe { (self.lib.read_free)(self.a) };
-    }
+/// 항목을 수정한 때 (FILETIME 단위, 모르면 0)
+fn modified(h: &Header) -> u64 {
+    if h.mtime > 0 { filetime_of(std::time::UNIX_EPOCH + std::time::Duration::from_secs(h.mtime as u64)) } else { 0 }
 }
 
 /// 압축 파일을 읽을 수 있는지: libarchive가 그 형식을 알아보고 첫 항목을 읽는다 (빈 압축 파일도 읽은 것이다).
@@ -288,7 +68,7 @@ fn visit_items(archive: &str, mut visit: impl FnMut(Item) -> Result<(), String>)
     while let Some(h) = r.next()? {
         let Some(path) = h.name.as_deref().and_then(archive_path::entry_path) else { continue };
         let dir = h.kind == AE_IFDIR;
-        visit(Item { path, dir, size: if dir { 0 } else { h.size }, modified: h.modified() })?;
+        visit(Item { path, dir, size: if dir { 0 } else { h.size }, modified: modified(&h) })?;
         r.skip();
     }
     Ok(())
@@ -564,7 +344,7 @@ fn extract_into(archive: &str, wants: &[(String, String)], dest: &Path, budget: 
                 made[i] = true;
             }
             // 보통 파일 (종류를 적지 않는 형식은 0). 하드 링크 항목은 내용이 없다 (가리키는 항목의 내용을 쓴다): 만들지 않는다
-            0 | AE_IFREG if !h.hardlink => {
+            0 | AE_IFREG if h.hardlink.is_none() => {
                 budget.item()?;
                 let out = place(false);
                 if let Some(parent) = out.parent() {
@@ -697,7 +477,7 @@ fn write_file(r: &mut Reader, out: &Path, h: &Header, quarantine: Option<&[u8]>,
     if let Some(q) = quarantine {
         set_quarantine(out, q);
     }
-    r.copy_data(&mut f, budget)?;
+    copy_data(r, &mut f, budget)?;
     if h.mtime > 0 {
         let _ = f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(h.mtime as u64));
     }
@@ -708,7 +488,7 @@ fn write_file(r: &mut Reader, out: &Path, h: &Header, quarantine: Option<&[u8]>,
 }
 
 /// 압축 파일의 격리 표시 (없으면 None)
-fn quarantine_of(archive: &str) -> Option<Vec<u8>> {
+pub(crate) fn quarantine_of(archive: &str) -> Option<Vec<u8>> {
     let c = CString::new(archive).ok()?;
     let mut buf = vec![0u8; 1024];
     // SAFETY: NUL로 끝나는 경로와 이름. buf의 길이까지만 쓴다
@@ -721,7 +501,7 @@ fn quarantine_of(archive: &str) -> Option<Vec<u8>> {
 }
 
 /// 꺼낸 것에 격리 표시를 붙인다 (붙이지 못해도 그대로 둔다). 링크는 따라가지 않는다
-fn set_quarantine(path: &Path, value: &[u8]) {
+pub(crate) fn set_quarantine(path: &Path, value: &[u8]) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = CString::new(path.as_os_str().as_bytes()) else { return };
     // SAFETY: NUL로 끝나는 경로와 이름, value의 길이만큼 읽는다
