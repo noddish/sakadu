@@ -123,6 +123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file, "새 폴더", #selector(MainWindowController.newFolder(_:)), "n", [.command, .shift])
         add(file, "이름 바꾸기", #selector(MainWindowController.renameSelection(_:)), "")
         add(file, "복제", #selector(MainWindowController.duplicateSelection(_:)), "d")
+        add(file, "압축하기", #selector(MainWindowController.zipSelection(_:)), "")
+        add(file, "압축 풀기", #selector(MainWindowController.unzipSelection(_:)), "")
         // ⌃⌘P: Windows의 Ctrl+P 자리. ⌘P는 맥 관례로 프린트라 비워 두고, 사이드바 고정(⌃⌘T)과 같은 ⌃⌘ 묶음에 둔다
         add(file, "맨 위에 고정", #selector(MainWindowController.toggleTop(_:)), "p", [.control, .command])
         // ⌃⌘H: Windows의 Ctrl+Shift+H 자리 (#191). ⇧⌘H는 맥에서 홈으로 가기라 ⌃⌘ 묶음에 둔다
@@ -5361,6 +5363,38 @@ extension SelfTest {
         check("압축: 위로 두 번이면 밖, 압축 파일을 고름", await until { at(demo) } && p.selectedItems.first?.name.precomposedStringWithCanonicalMapping == "자료.zip" && p.canChangeFiles)
         p.paste(nil)
         check("압축: 꺼낸 파일을 밖에 붙여넣기", await until { FileDesk.shared.busy == 0 && names().contains("회의록.md") })
+
+        // 압축하기·압축 풀기: 우클릭과 파일 메뉴, 만든 것 고르기, 되돌리기
+        func menu(_ title: String) -> NSMenuItem? { p.contextMenu(row: p.selectedRows.first)?.items.first { $0.title == title } }
+        func bar(_ action: Selector) -> NSMenuItem? { NSApp.mainMenu?.items.compactMap { $0.submenu?.items.first { $0.action == action } }.first }
+        func picked() -> [String] { p.selectedItems.map { $0.name.precomposedStringWithCanonicalMapping } }
+        let (zipBar, unzipBar) = (bar(#selector(MainWindowController.zipSelection(_:))), bar(#selector(MainWindowController.unzipSelection(_:))))
+        select("사진")
+        check("압축하기: 우클릭과 파일 메뉴에 있고, 폴더에는 압축 풀기가 없음",
+              menu("압축하기")?.isEnabled == true && menu("압축 풀기") == nil && zipBar.map { w.validateMenuItem($0) } == true && unzipBar.map { w.validateMenuItem($0) } == false)
+        if let item = menu("압축하기") { _ = NSApp.sendAction(item.action!, to: item.target, from: item) }
+        check("압축하기: 같은 폴더에 zip을 만들고 고름", await until { FileDesk.shared.busy == 0 && names().contains("사진.zip") } && picked() == ["사진.zip"])
+        check("압축하기: 알림과 되돌리기 단추", p.toast.text == "압축했어요 · 사진.zip" && p.toast.debugHasUndo && FileDesk.shared.undoName == "압축")
+        check("압축 풀기: 압축 파일을 고르면 두 메뉴에", menu("압축 풀기")?.isEnabled == true && unzipBar.map { w.validateMenuItem($0) } == true && unzipBar?.title == "압축 풀기")
+        if let item = menu("압축 풀기") { _ = NSApp.sendAction(item.action!, to: item.target, from: item) }
+        check("압축 풀기: 같은 이름이 있으면 번호를 붙이고 고름", await until { FileDesk.shared.busy == 0 && names().contains("사진 2") } && picked() == ["사진 2"])
+        let photo = (demo as NSString).appendingPathComponent("사진 2/제주/바다.jpg")
+        check("압축 풀기: 속까지 그대로", (try? String(contentsOfFile: photo, encoding: .utf8)) == "x" && p.toast.text == "압축을 풀었어요 · 사진 2")
+        p.undo(nil)
+        check("압축 풀기 되돌리기: 푼 것만 휴지통으로", await until { FileDesk.shared.busy == 0 && !names().contains("사진 2") } && names().contains("사진.zip") && names().contains("사진"))
+        select("사진.zip")
+        p.openSelection()
+        _ = await until { p.inArchive }
+        check("압축 풀기: 압축 파일 안에서는 빈 곳 메뉴와 파일 메뉴에 ‘이 압축 파일 풀기’",
+              p.contextMenu(row: nil)?.items.contains { $0.title == "이 압축 파일 풀기" } == true && unzipBar.map { w.validateMenuItem($0) } == true && unzipBar?.title == "이 압축 파일 풀기")
+        w.zipSelection(nil)
+        w.unzipSelection(nil)
+        check("압축 풀기: 압축 파일 안에서 눌러도 밖에 풂", await until { FileDesk.shared.busy == 0 && p.toast.text == "압축을 풀었어요 · 사진 2" } && p.inArchive)
+        p.goUp()
+        check("압축 풀기: 밖에 푼 것이 있음", await until { at(demo) && names().contains("사진 2") })
+        p.undo(nil)
+        p.undo(nil)
+        check("압축 되돌리기: 만든 것이 모두 휴지통으로", await until { FileDesk.shared.busy == 0 && !names().contains("사진.zip") && !names().contains("사진 2") } && names().contains("사진"))
 
         p.go(NSHomeDirectory())
         _ = await until { true }

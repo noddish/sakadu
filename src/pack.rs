@@ -2,7 +2,7 @@
 //! 읽고 쓰는 일은 운영 체제의 libarchive가 한다 (crate::libarchive). 여기에는 규칙을 둔다: 만들 이름, 무엇을 넣고 뺄지, 어디에 풀지.
 //!
 //! - 덮어쓰지 않는다. 받는 폴더 안의 임시 이름에 만들고, 다 되면 비어 있는 이름으로 바꾼다 (겹치면 번호).
-//!   하다 만 것은 치운다: 그 임시 이름은 여기서 새로 만든 것이라 사용자의 것이 섞이지 않는다
+//!   하다 만 것은 치운다: 여기서 새로 만든 것만 하나씩 지운다 (Tree::clear). 그사이 누가 넣은 것이 있으면 남는다
 //! - zip의 이름은 모아 쓴 한글(NFC)을 UTF-8로, 그렇다는 표시와 함께 적는다: 맥에서 만들어 Windows에서 풀어도 깨지지 않는다
 //! - 풀 때는 맨 위가 하나면 그것을 바로, 여럿이면 압축 파일 이름의 폴더에 담는다 (파일이 받는 폴더에 흩어지지 않게)
 //! - 풀 때 압축 파일 밖을 가리키는 이름은 버린다. 링크는 다 푼 뒤에, 푼 것 안을 가리키는 것만 만든다 (링크를 따라 밖에 쓰지 않게)
@@ -47,7 +47,7 @@ pub struct Made {
     pub skipped: usize,
 }
 
-/// 하지 못한 까닭. 어느 경우든 받는 폴더에는 아무것도 남지 않는다
+/// 하지 못한 까닭. 어느 경우든 만들던 것은 치운다
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fail {
     /// 그만두라고 했다
@@ -63,8 +63,8 @@ impl Fail {
     pub fn reason(&self) -> &str {
         match self {
             Fail::Stopped => "그만뒀어요",
-            Fail::Locked if cfg!(windows) => "암호가 걸려 있어요 · 우클릭 ‘탐색기 메뉴 불러오기’의 ‘압축 풀기’로 풀 수 있어요",
-            Fail::Locked => "암호가 걸려 있어요 · Finder에서 열면 암호를 물어봐요",
+            Fail::Locked if cfg!(windows) => "암호가 걸려 있어요 · 우클릭 → 탐색기 메뉴 불러오기의 압축 풀기로 해 보세요",
+            Fail::Locked => "암호가 걸려 있어요 · Finder에서 열어 보세요",
             Fail::Other(why) => why,
         }
     }
@@ -468,7 +468,8 @@ pub fn unpack(archive: &str, dest: &str, w: &mut Watch) -> Result<Made, Fail> {
     // 열리는 압축 파일인지 먼저 본다: 못 읽는 것 때문에 폴더를 만들었다 지우지 않게
     let r = Reader::open_with(archive, archive_path::single_file(file)).map_err(|e| unreadable(&e))?;
     let (temp, ()) = stage(dest, &stem, |p| std::fs::create_dir(p))?;
-    let made = unpack_into(r, archive, &temp, w).and_then(|skipped| {
+    let mut tree = Tree { root: PathBuf::from(&temp), mark: Mark::of(archive), dirs: HashMap::new(), files: HashMap::new(), links: Vec::new() };
+    let made = unpack_into(r, archive, &mut tree, w).and_then(|skipped| {
         let only = only_child(&temp).map_err(|e| at(&stem, &e))?;
         match only {
             Some((name, is_dir)) => {
@@ -480,8 +481,7 @@ pub fn unpack(archive: &str, dest: &str, w: &mut Watch) -> Result<Made, Fail> {
         }
     });
     if made.is_err() {
-        // 링크를 따라가지 않고 지운다 (std의 약속)
-        let _ = std::fs::remove_dir_all(&temp);
+        tree.clear();
     }
     made
 }
@@ -501,11 +501,10 @@ fn only_child(dir: &str) -> io::Result<Option<(String, bool)>> {
     Ok(Some((first.file_name().to_string_lossy().into_owned(), first.file_type()?.is_dir())))
 }
 
-/// 새로 만든 빈 폴더 root에 푼다. 뺀 것의 수
-fn unpack_into(mut r: Reader, archive: &str, root: &str, w: &mut Watch) -> Result<usize, Fail> {
+/// 새로 만든 빈 폴더(tree)에 푼다. 뺀 것의 수
+fn unpack_into(mut r: Reader, archive: &str, tree: &mut Tree, w: &mut Watch) -> Result<usize, Fail> {
     let size = std::fs::metadata(archive).map_or(0, |m| m.len());
     let single = archive_path::single_file(util::file_name(archive));
-    let mut tree = Tree { root: PathBuf::from(root), mark: Mark::of(archive), dirs: HashMap::new(), files: HashMap::new() };
     let mut links = Vec::new();
     let (mut skipped, mut made) = (0, 0);
     let mut buf = vec![0u8; CHUNK];
@@ -617,6 +616,7 @@ struct Tree {
     mark: Mark,
     dirs: HashMap<String, PathBuf>,
     files: HashMap<String, PathBuf>,
+    links: Vec<PathBuf>,
 }
 
 impl Tree {
@@ -660,12 +660,26 @@ impl Tree {
 
     #[cfg(unix)]
     fn link(&mut self, path: &str, to: &str) -> io::Result<()> {
-        let dir = self.dir(path.rfind('/').map_or("", |i| &path[..i]))?;
-        std::os::unix::fs::symlink(to, dir.join(disk_name(last(path))))
+        let at = self.dir(path.rfind('/').map_or("", |i| &path[..i]))?.join(disk_name(last(path)));
+        std::os::unix::fs::symlink(to, &at)?;
+        self.links.push(at);
+        Ok(())
     }
     #[cfg(not(unix))]
     fn link(&mut self, _: &str, _: &str) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// 풀던 것을 치운다: 만든 파일과 링크를 지우고, 폴더는 안쪽부터 비었을 때만 지운다 (푸는 사이에 누가 넣은 것은 건드리지 않는다)
+    fn clear(&self) {
+        for p in self.files.values().chain(&self.links) {
+            let _ = std::fs::remove_file(p);
+        }
+        let mut dirs: Vec<&PathBuf> = self.dirs.values().collect();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for d in dirs.into_iter().chain([&self.root]) {
+            let _ = std::fs::remove_dir(d);
+        }
     }
 }
 

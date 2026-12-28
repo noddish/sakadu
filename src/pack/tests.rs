@@ -137,7 +137,7 @@ fn a_folder_comes_back_the_same() {
 #[test]
 fn names_are_written_composed_and_flagged() {
     let t = Temp::new("flag");
-    let split = "한글.txt";
+    let split = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.txt";
     let p = t.write(split, b"1");
     let made = zip(&[p], &t.at("")).unwrap();
     assert_eq!(made.name, "한글.zip");
@@ -222,6 +222,14 @@ fn a_failed_or_stopped_one_leaves_nothing() {
     let before = t.tree();
     assert!(matches!(unzip(&t.at("잘린.zip"), &t.at("")), Err(Fail::Other(_))));
     assert_eq!(t.tree(), before);
+    // 깊은 폴더와 링크까지 푼 뒤에 깨진 곳이 나와도 다 치운다
+    let mut deep = raw_zip(&[(b"a/b/c/1.txt", b"1", 0, 0o100644), (b"a/b/l", b"c", 0, 0o120777), (b"a/2.txt", b"22222222", 0, 0o100644)]);
+    let hit = deep.windows(8).position(|w| w == b"22222222").unwrap();
+    deep[hit] = b'x';
+    t.write("깊은.zip", &deep);
+    let before = t.tree();
+    assert!(matches!(unzip(&t.at("깊은.zip"), &t.at("")), Err(Fail::Other(_))));
+    assert_eq!(t.tree(), before);
     // 하는 도중에 그만둔다
     let stop = AtomicBool::new(false);
     let mut step = |_: u64, _: u64| stop.store(true, Ordering::Relaxed);
@@ -232,6 +240,18 @@ fn a_failed_or_stopped_one_leaves_nothing() {
     // 없는 것을 압축하면 zip이 남지 않는다
     assert!(matches!(zip(&[t.at("큰 것.bin"), t.at("없는 것")], &t.at("")), Err(Fail::Other(_))));
     assert_eq!(t.tree(), before);
+}
+
+/// 푸는 사이에 누가 그 폴더에 넣은 것은 지우지 않는다
+#[test]
+fn clearing_keeps_what_others_put_there() {
+    let t = Temp::new("others");
+    let mut tree = Tree { root: PathBuf::from(t.dir("임시")), mark: Mark(None), dirs: HashMap::new(), files: HashMap::new(), links: Vec::new() };
+    tree.file("a/b/1.txt").unwrap();
+    tree.file("c/2.txt").unwrap();
+    t.write("임시/a/내 것.txt", b"mine");
+    tree.clear();
+    assert_eq!(t.tree(), ["임시/", "임시/a/", "임시/a/내 것.txt"]);
 }
 
 #[test]

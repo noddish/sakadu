@@ -112,7 +112,8 @@ struct WriteLib {
     free: unsafe extern "C" fn(Ar) -> c_int,
     entry_new: unsafe extern "C" fn() -> En,
     entry_free: unsafe extern "C" fn(En),
-    /// UTF-8 쪽 함수는 바꾸지 못하면 0을 돌려주지만 보지 않는다: 그런 항목은 머리를 쓸 때 경고가 온다
+    /// Windows는 …_w, 그 밖은 로케일의 글자로 받는 것 (Utf8Ctype이 UTF-8로 둔다). …_utf8은 쓰지 않는다:
+    /// 맥에서는 한글을 풀어 쓴 꼴(NFD)로 바꿔 넣어, Windows에서 풀면 자모가 흩어져 보인다
     set_pathname: unsafe extern "C" fn(En, *const Ch),
     set_symlink: unsafe extern "C" fn(En, *const Ch),
     set_filetype: unsafe extern "C" fn(En, c_uint),
@@ -216,8 +217,8 @@ unsafe fn resolve_write(h: Handle) -> Option<WriteLib> {
             free: sym(h, c"archive_write_free")?,
             entry_new: sym(h, c"archive_entry_new")?,
             entry_free: sym(h, c"archive_entry_free")?,
-            set_pathname: sym(h, if cfg!(windows) { c"archive_entry_copy_pathname_w" } else { c"archive_entry_update_pathname_utf8" })?,
-            set_symlink: sym(h, if cfg!(windows) { c"archive_entry_copy_symlink_w" } else { c"archive_entry_update_symlink_utf8" })?,
+            set_pathname: sym(h, if cfg!(windows) { c"archive_entry_copy_pathname_w" } else { c"archive_entry_set_pathname" })?,
+            set_symlink: sym(h, if cfg!(windows) { c"archive_entry_copy_symlink_w" } else { c"archive_entry_set_symlink" })?,
             set_filetype: sym(h, c"archive_entry_set_filetype")?,
             set_perm: sym(h, c"archive_entry_set_perm")?,
             set_size: sym(h, c"archive_entry_set_size")?,

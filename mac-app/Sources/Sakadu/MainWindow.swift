@@ -2340,6 +2340,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.reload(pins: pins ?? own, favorites: Core.favorites())
     }
     @objc func duplicateSelection(_ sender: Any?) { panes.active.duplicateSelection() }
+    @objc func zipSelection(_ sender: Any?) { panes.active.zipSelection() }
+    @objc func unzipSelection(_ sender: Any?) { panes.active.unzipSelection() }
     /// 편집 › 경로 복사 ⌥⌘C: 고른 것(없으면 지금 폴더)의 경로를 글자로 담는다
     @objc func copyPaths(_ sender: Any?) {
         // 찾는 중(키보드가 찾기 입력 칸에)이면 고른 결과의 경로를 담는다
@@ -2457,7 +2459,10 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         // 압축 파일 안에서는 눌러 볼 수 있게 두고, 누르면 읽기만 한다고 알린다
         case #selector(newFolder(_:)): return p.canChangeFiles || p.inArchive
         case #selector(renameSelection(_:)): return (p.canChangeFiles || p.inArchive) && p.selectedItems.count == 1
-        case #selector(moveToTrash(_:)), #selector(duplicateSelection(_:)): return (p.canChangeFiles || p.inArchive) && !p.selectedItems.isEmpty
+        case #selector(unzipSelection(_:)):
+            item.title = p.unzipTitle
+            return p.unzipTargets != nil
+        case #selector(moveToTrash(_:)), #selector(duplicateSelection(_:)), #selector(zipSelection(_:)): return (p.canChangeFiles || p.inArchive) && !p.selectedItems.isEmpty
         case #selector(setViewStop(_:)):
             item.state = p.tab.stop.rawValue == item.tag ? .on : .off
             return true
