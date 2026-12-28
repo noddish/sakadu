@@ -857,8 +857,11 @@ extension SelfTest {
         p.newTab(path: PaneTab.startPath)
         await wait(0.2)
         check("기능 카드: 빠진 자리에 다음 것이 들어옴", !cards().contains(.look) && cards() == Array(w.store.tips.prefix(cards().count)) && !cards().isEmpty)
+        // 맨 아래의 빈 파일은 건너뛰고 그 위의 파일을 올린다
+        FileManager.default.createFile(atPath: demo + "/문서/힣.txt", contents: nil)
         w.runTip(.top)
         check("기능 카드: 맨 위에 두기가 파일 하나를 고정하고 푸는 법을 알림", await until { p.topState == true } && p.tab.path == demo + "/문서"
+              && p.selectedItems.map(\.name) != ["힣.txt"]
               && p.toast.text.contains("⌃⌘P") && !w.store.tips.contains(.top))
         w.toggleTop(nil)
 

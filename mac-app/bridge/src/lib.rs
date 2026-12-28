@@ -5326,7 +5326,7 @@ mod tests {
             assert!(recent(w).is_empty());
             assert!(sakadu_workspaces_note_recent(w, b.as_ptr()) && sakadu_workspaces_note_recent(w, a.as_ptr()));
             // 사이드바 설정: 세션 파일이 없을 때의 기본값, 바꾸면 세션 파일에 적힌다
-            let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 9)];
+            let side = |w: *const SakaduWorkspaces| [sakadu_workspaces_side(w, 0), sakadu_workspaces_side(w, 1), sakadu_workspaces_side(w, 2), sakadu_workspaces_side(w, 99)];
             assert_eq!(side(w), [true, true, true, false]);
             // 테마와 날짜 꼴: 기본값은 0, 바꾸면 세션 파일에 Windows와 같은 말로 적힌다
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1), sakadu_workspaces_look(w, 9)), (0, 0, 0));
@@ -5373,11 +5373,9 @@ mod tests {
             };
             assert_eq!(tips(w), [0, 1, 2, 3, 4, 5]);
             assert!(sakadu_workspaces_tip_tried(w, 1) && !sakadu_workspaces_tip_tried(w, 1) && !sakadu_workspaces_tip_tried(w, 99));
-            // 이미 쓰고 있는 것(여기서는 둘 이상의 공간)도 켤 때 빠진다
-            assert_eq!(sakadu_workspaces_tips_infer(w), sakadu_workspaces_count(w) > 1);
-            assert!(!sakadu_workspaces_tips_infer(w), "한 번만 적는다");
-            assert_eq!(tips(w).contains(&3), sakadu_workspaces_count(w) < 2);
-            assert!(!tips(w).contains(&1) && tips(w).contains(&5), "{:?}", tips(w));
+            // 이미 쓰고 있는 것(여기서는 나눈 칸)도 켤 때 빠진다. 한 번만 적는다
+            assert!(sakadu_workspaces_tips_infer(w) && !sakadu_workspaces_tips_infer(w));
+            assert_eq!(tips(w), [2, 3, 4, 5]);
             assert!(sakadu_workspaces_side(w, 9) && sakadu_workspaces_set_side(w, 9, false) && tips(w).is_empty());
             let keys = [c"documents".as_ptr(), c"/Volumes/Disk".as_ptr()];
             assert!(sakadu_workspaces_set_places(w, keys.as_ptr(), keys.len()));
@@ -5411,7 +5409,7 @@ mod tests {
             assert!(text.contains("fold=links\n") && sakadu_workspaces_side(w, 8), "접은 묶음 구역도 남는다: {text}");
             assert!(text.contains("widecols=0\n") && !sakadu_workspaces_side(w, 7), "좁은 칸도 남는다: {text}");
             assert!(text.contains("tips=0\n") && !sakadu_workspaces_side(w, 9), "끈 기능 카드도 남는다: {text}");
-            assert!(sakadu_workspaces_set_side(w, 9, true) && !tips(w).contains(&1), "써 본 기록도 남는다: {text}");
+            assert!(sakadu_workspaces_set_side(w, 9, true) && tips(w) == [2, 3, 4, 5], "써 본 기록도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
             assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));
             sakadu_string_free(new_tab);

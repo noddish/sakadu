@@ -746,8 +746,8 @@ pub struct App {
     link_name: String,
     /// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만)
     space_marks: sakadu::spaces::Marks,
-    /// 기능 카드로 연 폴더: 이 탭(번호)의 목록이 오면 그 기능을 해 준다 (tips.rs)
-    tip_next: Option<(u64, Tip)>,
+    /// 기능 카드로 연 폴더: 그 목록이 오면 그 기능을 해 준다 (tips.rs)
+    tip_next: Option<tips::Next>,
     /// 훑어보기를 기능 카드로 열었다: 닫을 때 다음에 여는 법을 알린다
     quick_from_tip: bool,
 }

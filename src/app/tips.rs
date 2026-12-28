@@ -16,6 +16,20 @@ pub(super) struct Found {
     at: Option<(String, String)>,
 }
 
+/// 카드로 연 폴더에서 이어서 할 일: 이 탭에 이 폴더의 목록이 오면 한다
+pub(super) struct Next {
+    tab: u64,
+    dir: String,
+    tip: Tip,
+}
+
+/// 탭에 목록이 왔다: 이어서 할 일이 그 탭의 것이면 꺼내고, 연 폴더가 그대로 보일 때만 돌려준다.
+/// 읽는 사이 다른 폴더나 탭으로 갔거나 열지 못했으면 버린다 (남겨 두면 나중에 엉뚱한 폴더의 파일을 고정한다)
+fn due(next: &mut Option<Next>, tab: u64, dir: Option<&str>, shown: bool) -> Option<Tip> {
+    let n = next.take_if(|n| n.tab == tab)?;
+    (shown && dir == Some(n.dir.as_str())).then_some(n.tip)
+}
+
 /// 열기만 해도 내려받기 시작하는 파일 (클라우드에만 있는 것): OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
 const CLOUD_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 
@@ -34,6 +48,11 @@ fn pick_look(entries: &[Entry], images: bool) -> Option<&Entry> {
             if images { preview::IMAGE_EXTS.contains(&ext.as_str()) } else { ext == "pdf" || preview::TEXT_EXTS.contains(&ext.as_str()) }
         })
         .max_by_key(|e| e.modified)
+}
+
+/// 맨 위에 올려 볼 줄: 맨 아래의 해 볼 만한 파일 (자리가 옮겨지는 것이 보이게)
+fn pick_top<'a>(rows: impl DoubleEndedIterator<Item = (usize, &'a Entry)>) -> Option<usize> {
+    rows.rev().find(|(_, e)| usable(e) && e.zone == 0 && !e.top).map(|(vi, _)| vi)
 }
 
 /// 기능을 해 볼 폴더와 파일을 찾는다 (뒤 스레드에서. 느린 네트워크 폴더는 건너뛴다)
@@ -151,14 +170,14 @@ impl App {
             return;
         };
         self.activate_pane(p);
-        self.tip_next = Some((f.tab, f.tip));
+        self.tip_next = Some(Next { tab: f.tab, dir: dir.clone(), tip: f.tip });
         self.navigate(p, Location::Dir(dir), (f.tip == Tip::Look).then_some(name));
     }
 
-    /// 칸 p에 목록이 왔다: 기능 카드로 연 폴더면 이어서 해 준다
-    pub(super) fn tip_listed(&mut self, p: usize) {
-        let id = self.panes[p].tab().id;
-        let Some((_, tip)) = self.tip_next.take_if(|(tab, _)| *tab == id) else { return };
+    /// 칸 p의 탭 t에 목록이 왔다 (ok가 아니면 열지 못했다): 기능 카드로 연 폴더면 이어서 해 준다
+    pub(super) fn tip_listed(&mut self, p: usize, t: usize, ok: bool) {
+        let tab = &self.panes[p].tabs[t];
+        let Some(tip) = due(&mut self.tip_next, tab.id, tab.loc.dir(), ok && t == self.panes[p].active) else { return };
         if p != self.active || self.settings.is_some() || self.edit_mode != EditMode::None {
             return;
         }
@@ -168,10 +187,8 @@ impl App {
                 self.quick_from_tip = self.quick_open();
             }
             Tip::Top => {
-                // 맨 아래 파일을 올린다: 자리가 옮겨지는 것이 보이게
                 let tab = self.panes[p].tab();
-                let last = (0..tab.view.len()).rev().find(|&vi| tab.entry_at(vi).is_some_and(|e| e.kind == Kind::File && e.zone == 0 && !e.top));
-                let Some(vi) = last else { return };
+                let Some(vi) = pick_top((0..tab.view.len()).filter_map(|vi| Some((vi, tab.entry_at(vi)?)))) else { return };
                 self.panes[p].tab_mut().select_only(vi);
                 self.toggle_pin_top(p);
                 self.ensure_visible(p);
@@ -219,5 +236,38 @@ mod tests {
         assert_eq!(pick_look(&list, true).unwrap().name_string(), "새것.PNG");
         assert_eq!(pick_look(&list, false).unwrap().name_string(), "메모.txt");
         assert!(pick_look(&[file("설치.exe", 1)], false).is_none());
+    }
+
+    /// 맨 위에 둘 파일: 맨 아래 파일이되 숨긴 것, 빈 것, 클라우드에만 있는 것, 이미 올린 것, 다른 구역의 것은 건너뛴다
+    #[test]
+    fn top_picks_the_last_usable_file() {
+        let mut list = vec![file("가.txt", 1), file("나.txt", 1)];
+        for (name, change) in [
+            ("숨김.txt", (|e| e.attrs = 0x2) as fn(&mut Entry)),
+            ("구름.txt", |e| e.attrs = 0x40_0000),
+            ("빈.txt", |e| e.size = 0),
+            ("폴더", |e| e.kind = Kind::Dir),
+            ("올림.txt", |e| e.top = true),
+            ("구역.txt", |e| e.zone = 1),
+        ] {
+            let mut e = file(name, 1);
+            change(&mut e);
+            list.push(e);
+        }
+        assert_eq!(pick_top(list.iter().enumerate()), Some(1));
+        assert_eq!(pick_top(list[2..].iter().enumerate()), None);
+    }
+
+    /// 이어서 할 일은 연 폴더의 목록이 보일 때만 한다. 다른 폴더로 갔거나 가려졌거나 열지 못했으면 버리고, 다른 탭의 목록에는 그대로 둔다
+    #[test]
+    fn next_runs_only_in_the_folder_it_opened() {
+        let next = || Some(Next { tab: 7, dir: r"C:\문서".into(), tip: Tip::Top });
+        let mut n = next();
+        assert!(due(&mut n, 8, Some(r"C:\문서"), true).is_none() && n.is_some());
+        assert!(due(&mut n, 7, Some(r"C:\문서"), true) == Some(Tip::Top) && n.is_none());
+        for (dir, shown) in [(Some(r"C:\업무"), true), (None, true), (Some(r"C:\문서"), false)] {
+            let mut n = next();
+            assert!(due(&mut n, 7, dir, shown).is_none() && n.is_none());
+        }
     }
 }

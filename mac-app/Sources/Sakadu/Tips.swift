@@ -127,9 +127,9 @@ extension MainWindowController {
         p.toggleQuickLook()
     }
 
-    /// 맨 아래 파일을 올린다: 자리가 옮겨지는 것이 보이게
+    /// 맨 아래의 해 볼 만한 파일을 올린다: 자리가 옮겨지는 것이 보이게
     private static func topFromTip(_ p: PaneViewController) {
-        guard let l = p.tab.listing, let row = (0..<l.count).last(where: { !l[$0].isDir && !l[$0].isTop && l[$0].depth == 0 }) else { return }
+        guard let l = p.tab.listing, let row = (0..<l.count).last(where: { !l[$0].isTop && l[$0].depth == 0 && TipFinder.usable(l[$0]) }) else { return }
         p.select(rows: [row])
         p.toggleTop()
         // 고정하지 못했으면(가득 참 따위) 까닭을 알린 글을 그대로 둔다

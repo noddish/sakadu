@@ -1316,6 +1316,7 @@ final class PaneViewController: NSViewController {
             t.loading = false
             t.listing = nil
             t.error = nil
+            if afterLoad?.tab === t { afterLoad = nil }
             refreshChrome()
             delegate?.paneWillLoad(self)
             showBody()
@@ -1361,6 +1362,9 @@ final class PaneViewController: NSViewController {
             t.listing = nil
             t.error = e.message
         }
+        // 이 탭의 것이면 꺼낸다: 가려진 사이에 읽었으면 하지 않고 버린다
+        let next = afterLoad?.tab === t ? afterLoad : nil
+        if next != nil { afterLoad = nil }
         guard t === tab else { return }
         showBody()
         refreshChrome()
@@ -1368,10 +1372,7 @@ final class PaneViewController: NSViewController {
             pendingRename = nil
             if wait.tab === t && t.path == wait.dir { beginRename(named: wait.name) }
         }
-        if let next = afterLoad {
-            afterLoad = nil
-            if next.tab === t && t.path == next.dir && t.error == nil { next.run() }
-        }
+        if let next, t.path == next.dir, t.error == nil { next.run() }
     }
 
     // ── 보이기 ──
