@@ -62,6 +62,7 @@ nonisolated enum TipFinder {
     }
 
     /// 차례대로 보아 쓸 파일이 있는 첫 폴더와 그 파일. 훑어보기면 가장 최근의 사진, 없으면 가장 최근의 PDF·글
+    /// (사진을 찾아 끝까지 가지 않는다: 맥은 다운로드·데스크탑·문서를 처음 열 때마다 허락을 물어, 한 번 눌렀는데 세 번 묻게 된다. Windows는 묻지 않아 사진부터 다 찾는다)
     static func find(_ tip: FeatureTip, in dirs: [String]) -> (dir: String, name: String)? {
         for dir in dirs {
             guard case .success(let l) = Listing.load(path: dir, showHidden: false, sort: SortOrder(key: .modified, desc: true)) else { continue }
