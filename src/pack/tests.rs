@@ -246,7 +246,7 @@ fn a_failed_or_stopped_one_leaves_nothing() {
 #[test]
 fn clearing_keeps_what_others_put_there() {
     let t = Temp::new("others");
-    let mut tree = Tree { root: PathBuf::from(t.dir("임시")), mark: Mark(None), dirs: HashMap::new(), files: HashMap::new(), links: Vec::new() };
+    let mut tree = Tree { root: PathBuf::from(t.dir("임시")), mark: Mark(None), dirs: HashMap::new(), files: HashMap::new(), links: Vec::new(), at_top: false };
     tree.file("a/b/1.txt").unwrap();
     tree.file("c/2.txt").unwrap();
     t.write("임시/a/내 것.txt", b"mine");
@@ -316,11 +316,36 @@ fn zip_names_follow_the_selection() {
     assert!(fit(&long).ends_with("가.zip") && fit(&long).len() < long.len());
 }
 
+/// 이름이 길이 한도를 꽉 채워도 번호가 잘리지 않는다: 잘리면 같은 이름만 되풀이해 시도하거나 한도를 넘어 실패한다
+#[test]
+fn numbers_fit_in_full_length_names() {
+    let full = |ext: &str| format!("{}{ext}", "a".repeat(fileops::NAME_MAX - ext.len()));
+    let odd = format!("a.{}", "b".repeat(fileops::NAME_MAX - 2));
+    for (name, is_dir) in [(full(".zip"), false), (full(""), false), (full(""), true), (full(".v2"), true), (odd, false), (fit(&"가".repeat(400)), true)] {
+        let made: std::collections::HashSet<String> = (1..=12).map(|n| numbered(&name, n, is_dir)).collect();
+        assert_eq!(made.len(), 12, "{name}");
+        assert!(made.iter().all(|m| units(m) <= fileops::NAME_MAX), "{name}");
+        assert!(!name.ends_with(".zip") || made.iter().all(|m| m.ends_with(".zip")));
+    }
+    // 실제로: 같은 zip을 두 번 만들고 두 번 푼다
+    let t = Temp::new("full");
+    let dir = t.dir(&"a".repeat(120));
+    t.write(&format!("{}/x.txt", "a".repeat(120)), b"x");
+    for _ in 0..2 {
+        let zip = zip(&[dir.clone()], &t.at("")).unwrap().name;
+        assert!(unzip(&t.at(&zip), &t.at("")).unwrap().is_dir);
+    }
+    // 260자를 넘는 깊은 곳에서도
+    let deep = t.dir(&["깊은 폴더 이름".repeat(6), "깊은 폴더 이름".repeat(6), "깊은 폴더 이름".repeat(6), "깊은 폴더 이름".repeat(6), "깊은 폴더 이름".repeat(6), "깊은 폴더 이름".repeat(6)].join("/"));
+    assert_eq!(zip(&[dir], &deep).unwrap().name, format!("{}.zip", "a".repeat(120)));
+}
+
 #[test]
 fn links_must_stay_inside() {
-    assert!(stays_inside("a/b", "c.txt") && stays_inside("a/b", "../c") && stays_inside("App/Versions/Current", "A"));
+    // 남는 깊이: 0이면 맨 위까지 올라간다
+    assert_eq!((link_depth("a/b", "c.txt"), link_depth("a/b", "../c"), link_depth("App/Versions/Current", "A"), link_depth("a", "b")), (Some(1), Some(0), Some(2), Some(0)));
     for to in ["", "/etc", "../../c", "x/../../..", "x/../y"] {
-        assert!(!stays_inside("a/b", to), "{to}");
+        assert_eq!(link_depth("a/b", to), None, "{to}");
     }
 }
 
@@ -340,6 +365,30 @@ fn links_and_run_permission_survive() {
     assert_eq!(std::fs::read_link(t.at("out/앱/현재")).unwrap(), Path::new("run.sh"));
     assert!(std::fs::symlink_metadata(t.at("out/앱/밖")).is_err());
     assert_ne!(std::fs::metadata(t.at("out/앱/run.sh")).unwrap().permissions().mode() & 0o100, 0);
+}
+
+/// 맨 위까지 올라가는 링크가 있으면 하나만 들었어도 압축 파일 이름의 폴더에 담는다: 하나만 꺼내 옮기면
+/// 그 링크가 받는 폴더에 원래 있던 남의 파일을 가리킨다
+#[cfg(unix)]
+#[test]
+fn links_never_point_at_files_that_were_already_there() {
+    let t = Temp::new("top-links");
+    t.write("비밀.txt", b"mine");
+    t.write("in/파일.txt", b"mine");
+    const LINK: u32 = 0o120777;
+    // 안의 폴더 하나, 그 안의 링크가 폴더 밖(압축 파일의 맨 위)을 가리킨다
+    t.write("하나.zip", &raw_zip(&[(b"in/a.txt", b"a", 0, 0), (b"in/up", "../비밀.txt".as_bytes(), 0x800, LINK), (b"in/self", "../in/a.txt".as_bytes(), 0x800, LINK)]));
+    assert_eq!(unzip(&t.at("하나.zip"), &t.at("")).unwrap(), Made { name: "하나".into(), is_dir: true, skipped: 0 });
+    assert!(std::fs::metadata(t.at("하나/in/up")).is_err(), "가리키는 것이 푼 폴더 안에는 없다");
+    assert_eq!(std::fs::read(t.at("하나/in/self")).unwrap(), b"a");
+    // 링크 하나만
+    t.write("링크.zip", &raw_zip(&[(b"up", "비밀.txt".as_bytes(), 0x800, LINK)]));
+    assert_eq!(unzip(&t.at("링크.zip"), &t.at("")).unwrap(), Made { name: "링크".into(), is_dir: true, skipped: 0 });
+    assert!(std::fs::metadata(t.at("링크/up")).is_err());
+    // 폴더 안에서만 가리키면 전처럼 그 폴더를 바로
+    t.write("안.zip", &raw_zip(&[(b"top/b/a.txt", b"a", 0, 0), (b"top/b/up", "../b/a.txt".as_bytes(), 0x800, LINK)]));
+    assert_eq!(unzip(&t.at("안.zip"), &t.at("")).unwrap().name, "top");
+    assert_eq!(t.read("top/b/up"), b"a");
 }
 
 /// 링크를 먼저 만들게 한 뒤 그 링크를 지나 밖에 쓰려는 압축 파일

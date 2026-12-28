@@ -198,15 +198,22 @@ const CHUNK: usize = 256 * 1024;
 
 // ---------- 이름 ----------
 
-/// 같은 이름이 있을 때 n번째로 시도할 이름 (Windows는 "보고서 (2).zip", 맥은 "보고서 2.zip")
+/// 같은 이름이 있을 때 n번째로 시도할 이름 (Windows는 "보고서 (2).zip", 맥은 "보고서 2.zip").
+/// 길이 한도를 꽉 채운 이름은 앞부분을 줄여 번호와 확장자를 지킨다
 fn numbered(name: &str, n: usize, is_dir: bool) -> String {
-    if n <= 1 || !cfg!(windows) {
-        return fileops::numbered_name(name, n, is_dir);
+    if n <= 1 {
+        return name.to_string();
     }
-    match name.rfind('.').filter(|&i| i > 0 && !is_dir) {
-        Some(i) => format!("{} ({n}){}", &name[..i], &name[i..]),
-        None => format!("{name} ({n})"),
+    let (mut stem, ext) = match name.rfind('.') {
+        // 아주 긴 꼬리는 확장자로 치지 않는다: 번호를 붙일 자리가 없어진다
+        Some(i) if i > 0 && !is_dir && units(&name[i..]) <= fileops::NAME_MAX / 2 => name.split_at(i),
+        _ => (name, ""),
+    };
+    let tail = if cfg!(windows) { format!(" ({n}){ext}") } else { format!(" {n}{ext}") };
+    while units(stem) + units(&tail) > fileops::NAME_MAX {
+        stem = &stem[..stem.char_indices().next_back().map_or(0, |(i, _)| i)];
     }
+    format!("{stem}{tail}")
 }
 
 /// 만들 zip의 이름: 하나를 고르면 그 이름(파일은 확장자를 떼고), 여럿이면 담긴 폴더의 이름. 드라이브 맨 위처럼 이름이 없으면 "압축"
@@ -232,15 +239,19 @@ fn disk_name(name: &str) -> String {
     if cfg!(windows) { fit(&archive_path::windows_name(name)) } else { fit(name) }
 }
 
+/// 이름의 길이. 한도(fileops::NAME_MAX)를 Windows는 UTF-16으로, 맥은 UTF-8로 센다
+fn units(s: &str) -> usize {
+    if cfg!(windows) { s.encode_utf16().count() } else { s.len() }
+}
+
 fn fit(name: &str) -> String {
-    let size = |s: &str| if cfg!(windows) { s.encode_utf16().count() } else { s.len() };
-    if size(name) <= fileops::NAME_MAX {
+    if units(name) <= fileops::NAME_MAX {
         return name.to_string();
     }
     // 확장자처럼 보이는 짧은 꼬리만 지킨다
-    let ext = name.rfind('.').filter(|&i| i > 0 && size(&name[i..]) <= 16).map_or("", |i| &name[i..]);
+    let ext = name.rfind('.').filter(|&i| i > 0 && units(&name[i..]) <= 16).map_or("", |i| &name[i..]);
     let mut stem = name[..name.len() - ext.len()].to_string();
-    while size(&stem) + size(ext) > fileops::NAME_MAX {
+    while units(&stem) + units(ext) > fileops::NAME_MAX {
         stem.pop();
     }
     format!("{stem}{ext}")
@@ -262,7 +273,13 @@ fn rename_new(from: &str, to: &str) -> io::Result<()> {
     use windows::Win32::Foundation::WIN32_ERROR;
     use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
     use windows::core::HSTRING;
-    let (from, to) = (HSTRING::from(from), HSTRING::from(to));
+    // 260자를 넘는 경로는 이 앞말을 붙여야 어느 PC에서나 된다 (std::fs는 스스로 붙인다)
+    let long = |p: &str| match p.strip_prefix("\\\\") {
+        _ if p.len() < 240 || p.starts_with("\\\\?\\") => HSTRING::from(p),
+        Some(share) => HSTRING::from(format!("\\\\?\\UNC\\{share}")),
+        None => HSTRING::from(format!("\\\\?\\{p}")),
+    };
+    let (from, to) = (long(from), long(to));
     let mut tries = 0;
     loop {
         // MOVEFILE_REPLACE_EXISTING을 주지 않는다: 같은 이름이 있으면 실패한다
@@ -461,16 +478,17 @@ fn write_zip(list: &[Source], file: File, w: &mut Watch) -> Result<(), Fail> {
 
 // ---------- 압축 풀기 ----------
 
-/// 압축 파일 archive를 폴더 dest 안에 통째로 푼다. 맨 위에 하나만 들었으면 그것을 바로, 여럿이면 압축 파일 이름의 폴더에 담는다
+/// 압축 파일 archive를 폴더 dest 안에 통째로 푼다. 맨 위에 하나만 들었으면 그것을 바로, 여럿이면 압축 파일 이름의 폴더에 담는다.
+/// 맨 위까지 올라가는 링크가 있어도 폴더에 담는다: 하나만 꺼내 옮기면 그 링크가 받는 폴더에 원래 있던 파일을 가리킨다
 pub fn unpack(archive: &str, dest: &str, w: &mut Watch) -> Result<Made, Fail> {
     let file = util::file_name(archive);
     let stem = disk_name(&hangul::compose(archive_path::stem(file)));
     // 열리는 압축 파일인지 먼저 본다: 못 읽는 것 때문에 폴더를 만들었다 지우지 않게
     let r = Reader::open_with(archive, archive_path::single_file(file)).map_err(|e| unreadable(&e))?;
     let (temp, ()) = stage(dest, &stem, |p| std::fs::create_dir(p))?;
-    let mut tree = Tree { root: PathBuf::from(&temp), mark: Mark::of(archive), dirs: HashMap::new(), files: HashMap::new(), links: Vec::new() };
+    let mut tree = Tree { root: PathBuf::from(&temp), mark: Mark::of(archive), dirs: HashMap::new(), files: HashMap::new(), links: Vec::new(), at_top: false };
     let made = unpack_into(r, archive, &mut tree, w).and_then(|skipped| {
-        let only = only_child(&temp).map_err(|e| at(&stem, &e))?;
+        let only = if tree.at_top { None } else { only_child(&temp).map_err(|e| at(&stem, &e))? };
         match only {
             Some((name, is_dir)) => {
                 let made = settle(&util::join(&temp, &name), dest, &name, is_dir)?;
@@ -577,7 +595,13 @@ fn unpack_into(mut r: Reader, archive: &str, tree: &mut Tree, w: &mut Watch) -> 
         (w.step)(r.consumed().min(size), size);
     }
     for (path, to) in links {
-        if stays_inside(&path, &to) && tree.link(&path, &to).is_ok() { made += 1 } else { skipped += 1 }
+        match link_depth(&path, &to) {
+            Some(depth) if tree.link(&path, &to).is_ok() => {
+                tree.at_top |= depth == 0;
+                made += 1;
+            }
+            _ => skipped += 1,
+        }
     }
     if made == 0 {
         // 0으로 채운 zip처럼 깨진 것도 빈 묶음으로 읽힌다: 그 형식의 표식으로 가린다
@@ -599,14 +623,16 @@ fn finish_file(f: &File, mtime: i64, perm: u32) {
     let _ = perm;
 }
 
-/// 링크 path가 가리키는 곳 to가 푼 것 안인지. ".."는 맨 앞에만 받는다: 다른 링크를 거쳐 밖으로 나가는 길을 막는다
-fn stays_inside(path: &str, to: &str) -> bool {
+/// 링크 path가 to를 가리킬 때 가장 높이 올라간 곳의 깊이 (0이면 푼 것의 맨 위). 푼 것 밖이면 None.
+/// ".."는 맨 앞에만 받는다: 다른 링크를 거쳐 밖으로 나가는 길을 막는다
+fn link_depth(path: &str, to: &str) -> Option<usize> {
     if to.is_empty() || to.starts_with('/') {
-        return false;
+        return None;
     }
     let parts: Vec<&str> = to.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     let ups = parts.iter().take_while(|p| **p == "..").count();
-    ups <= path.matches('/').count() && !parts[ups..].contains(&"..")
+    let depth = path.matches('/').count().checked_sub(ups)?;
+    (!parts[ups..].contains(&"..")).then_some(depth)
 }
 
 /// 푸는 폴더 안의 자리. 압축 파일 안의 경로마다 실제로 만든 자리를 적어 둔다: 대소문자만 다른 이름, 파일과 폴더가 같은 이름,
@@ -617,6 +643,8 @@ struct Tree {
     dirs: HashMap<String, PathBuf>,
     files: HashMap<String, PathBuf>,
     links: Vec<PathBuf>,
+    /// 맨 위까지 올라가는 링크가 있다: 맨 위 폴더(root)째로 두어야 그 링크가 푼 것 안을 가리킨다
+    at_top: bool,
 }
 
 impl Tree {
@@ -692,7 +720,7 @@ fn last(path: &str) -> &str {
 fn fresh<T>(dir: &Path, name: &str, is_dir: bool, make: impl Fn(&Path) -> io::Result<T>) -> io::Result<(T, PathBuf)> {
     let name = disk_name(name);
     for n in 1..100_000 {
-        let p = dir.join(fit(&numbered(&name, n, is_dir)));
+        let p = dir.join(numbered(&name, n, is_dir));
         match make(&p) {
             Ok(made) => return Ok((made, p)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
