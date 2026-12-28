@@ -4162,7 +4162,8 @@ extension SelfTest {
         up.debugAnswer(.found(offer), byHand: false)
         check("새 버전: 꺼 두면 묻던 답이 와도 알리지 않음", up.offer == nil && up.stage == nil)
         up.debugAnswer(.latest, byHand: true)
-        check("새 버전: 꺼 두고 '지금 확인' → 최신이라고 알림", up.byHand == .latest && up.byHand.text.contains(Core.version) && up.offer == nil)
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        check("새 버전: 꺼 두고 '지금 확인' → 최신이라고 알림 (이 앱의 번호로)", up.byHand == .latest && up.byHand.text.contains("(\(app))") && up.offer == nil)
         up.lookNow()
         check("새 버전: 확인하지 못하면 그렇다고 알림 (자체 시험은 묻지 않는다)", up.byHand == .unknown && up.byHand.text != UpdateByHand.latest.text)
         up.debugAnswer(.found(offer), byHand: true)
