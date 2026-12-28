@@ -112,8 +112,9 @@ extension MainWindowController {
                     p.toast.show(tip == .look ? "볼 파일이 없어요 · 파일을 고르고 Space를 눌러요" : "올려 둘 파일이 없어요 · 파일 우클릭 메뉴에 있어요")
                     return
                 }
-                p.afterLoad = (t, at.dir, { [weak p] in
-                    guard let p else { return }
+                p.afterLoad = (t, at.dir, { [weak self, weak p] in
+                    // 읽는 사이 다른 칸으로 갔거나 이 칸을 접었으면 그만둔다
+                    guard let self, let p, panes.active === p else { return }
                     if tip == .look { Self.lookFromTip(p) } else { Self.topFromTip(p) }
                 })
                 p.go(at.dir, select: tip == .look ? at.name : nil)
