@@ -557,11 +557,12 @@ fn unpack_into(mut r: Reader, archive: &str, tree: &mut Tree, w: &mut Watch) -> 
                 if let Some(to) = h.hardlink {
                     let from = archive_path::entry_path(&to).and_then(|to| tree.files.get(&*hangul::compose(&to)).cloned());
                     match from {
+                        // 저를 가리킨다 (같은 파일을 두 번 넣은 tar): 이미 풀었다. 다시 열면 내용이 비워진다
+                        Some(from) if tree.files.get(&path) == Some(&from) => {}
                         Some(from) => {
-                            let (mut out, disk) = tree.file(&path).map_err(|e| at(&path, &e))?;
-                            if disk != from {
-                                File::open(&from).and_then(|mut f| io::copy(&mut f, &mut out)).map_err(|e| at(&path, &e))?;
-                            }
+                            let (mut out, _) = tree.file(&path).map_err(|e| at(&path, &e))?;
+                            File::open(&from).and_then(|mut f| io::copy(&mut f, &mut out)).map_err(|e| at(&path, &e))?;
+                            finish_file(&out, h.mtime, h.perm);
                             made += 1;
                         }
                         None => skipped += 1,

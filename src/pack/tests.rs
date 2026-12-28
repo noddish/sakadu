@@ -405,6 +405,41 @@ fn a_link_is_never_followed_out() {
     assert_eq!(t.read("in/link/evil.txt"), b"evil");
 }
 
+/// 시험용 tar: (이름, 종류, 링크가 가리키는 것, 권한, 내용)
+fn raw_tar(items: &[(&str, u8, &str, u32, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, kind, link, perm, data) in items {
+        let mut h = [0u8; 512];
+        let mut put = |at: usize, b: &[u8]| h[at..at + b.len()].copy_from_slice(b);
+        put(0, name.as_bytes());
+        put(100, format!("{perm:07o}").as_bytes());
+        put(124, format!("{:011o}", data.len()).as_bytes());
+        put(136, format!("{:011o}", 1_600_000_000).as_bytes());
+        put(148, &[b' '; 8]);
+        put(156, &[*kind]);
+        put(157, link.as_bytes());
+        put(257, b"ustar\x0000");
+        let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+        h[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        out.extend(h);
+        out.extend(*data);
+        out.resize(out.len().next_multiple_of(512), 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+/// tar의 하드 링크: 앞서 푼 파일을 복사한다 (실행 표시도). 저를 가리키면(같은 파일을 두 번 넣은 tar) 그대로 둔다
+#[test]
+fn hard_links_become_copies() {
+    let t = Temp::new("hard");
+    t.write("x.tar", &raw_tar(&[("d/a", b'0', "", 0o755, b"hello"), ("d/b", b'1', "d/a", 0o755, b""), ("d/a", b'1', "d/a", 0o755, b""), ("d/c", b'1', "없음", 0o644, b"")]));
+    assert_eq!(unzip(&t.at("x.tar"), &t.at("")).unwrap(), Made { name: "d".into(), is_dir: true, skipped: 1 });
+    assert_eq!((t.read("d/a"), t.read("d/b")), (b"hello".to_vec(), b"hello".to_vec()));
+    #[cfg(unix)]
+    assert_ne!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(t.at("d/b")).unwrap().permissions()) & 0o100, 0);
+}
+
 /// 파일 하나만 누른 것 (tar가 아닌 gz): 압축 파일 이름에서 확장자를 뗀 것이 이름이 된다
 #[test]
 fn a_single_gz_gets_its_name_back() {
