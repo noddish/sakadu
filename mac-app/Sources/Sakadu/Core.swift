@@ -958,6 +958,15 @@ nonisolated enum UpdateTrouble: UInt8, Error {
     var text: String { UpdateRule.note(rawValue) }
 }
 
+/// 설정의 '지금 확인'을 누른 뒤 (Rust: sakadu::update::ByHand). 새 버전을 찾으면 그 버전의 '업데이트' 단추가 대신 보인다
+nonisolated enum UpdateByHand: UInt8, Sendable {
+    case idle, asking, latest, unknown
+
+    /// 설정의 새 버전 줄에 보일 말
+    var text: String { UpdateRule.take(sakadu_update_by_hand_text(rawValue)) ?? "" }
+    func log() { sakadu_update_by_hand_log(rawValue) }
+}
+
 /// 새 버전 확인의 규칙과 설정 (Rust: sakadu::update)
 nonisolated enum UpdateRule {
     static let times = sakadu_update_rules()
@@ -965,6 +974,8 @@ nonisolated enum UpdateRule {
     static var userAgent: String { take(sakadu_update_user_agent()) ?? "" }
     static var laterTip: String { note(6) }
     static var restartYourself: String { note(7) }
+    /// 넘겨준 주소에서 버전을 읽을 수 있는지
+    static func isRelease(_ url: String) -> Bool { sakadu_update_is_release(url) }
     /// 확인하고 알릴지 (설정 폴더의 update.txt)
     static var check: Bool { sakadu_update_check() }
     /// 적지 못하면 false

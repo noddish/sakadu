@@ -17,7 +17,16 @@ nonisolated enum UpdateWork {
         let folder: URL
     }
 
-    /// 시험: 알림이 뜨면 사람이 누른 것처럼 바로 업데이트한다
+    /// 물은 답
+    enum Answer: Sendable, Equatable {
+        case found(Offer)
+        /// 지금 쓰는 것이 최신이다
+        case latest
+        /// 묻지 못했거나, 맥용 파일이 없는 릴리스다
+        case unknown
+    }
+
+    /// 시험: 알림이 뜨면 사람이 누른 것처럼 바로 업데이트한다. "ask"면 '지금 확인'도 스스로 누른다
     static let pressForTest = "SAKADU_UPDATE_PRESS"
 
     /// 지금 돌고 있는 앱
@@ -25,18 +34,18 @@ nonisolated enum UpdateWork {
 
     // ── 묻기 ──
 
-    /// 새 버전이 있으면 그것. 없거나, 물을 수 없거나, 맥용 파일이 없는 릴리스면 nil
-    static func look() async -> Offer? {
+    /// 새 버전이 나와 있는지
+    static func look() async -> Answer {
         let net = session(nil)
         defer { net.finishTasksAndInvalidate() }
-        guard let latest = URL(string: UpdateRule.latestURL) else { return nil }
+        guard let latest = URL(string: UpdateRule.latestURL) else { return .unknown }
         var ask = URLRequest(url: latest)
         ask.httpMethod = "HEAD"
-        guard let (_, reply) = try? await net.data(for: ask),
-              let found = reply.url?.absoluteString, let version = UpdateVersion(newerIn: found),
-              let sums = URL(string: version.sumURL), let (data, r) = try? await net.data(from: sums),
-              (r as? HTTPURLResponse)?.statusCode == 200, let sum = version.sum(in: String(decoding: data, as: UTF8.self)) else { return nil }
-        return Offer(version: version, sum: sum)
+        guard let (_, reply) = try? await net.data(for: ask), let to = reply.url?.absoluteString else { return .unknown }
+        guard let version = UpdateVersion(newerIn: to) else { return UpdateRule.isRelease(to) ? .latest : .unknown }
+        guard let sums = URL(string: version.sumURL), let (data, r) = try? await net.data(from: sums),
+              (r as? HTTPURLResponse)?.statusCode == 200, let sum = version.sum(in: String(decoding: data, as: UTF8.self)) else { return .unknown }
+        return .found(Offer(version: version, sum: sum))
     }
 
     /// 쿠키와 캐시를 남기지 않는 연결. 앱 이름과 버전만 알린다 (맥이 덧붙이는 '쓰는 언어'도 늘 같은 값으로 가린다)

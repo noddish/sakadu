@@ -34,13 +34,16 @@ function Start-Server([string[]]$more) {
     Wait-Until "가짜 서버가 켜짐" { (Test-Path $out) -and (Get-Content $out -Raw) }
     @{ process = $p; url = (Get-Content $out -TotalCount 1).Trim(); log = "$out.log" }
 }
-function Start-App([string]$url) {
+# press: 1은 알림을 누르기, ask는 설정의 '지금 확인'까지 누르기
+function Start-App([string]$url, [string]$press = "1") {
     $env:SAKADU_UPDATE_BASE = $url
-    $env:SAKADU_UPDATE_PRESS = "1"
+    $env:SAKADU_UPDATE_PRESS = $press
     $p = Start-Process $target -PassThru
     Remove-Item Env:SAKADU_UPDATE_PRESS
     $p
 }
+function Stop-App($p) { Stop-Process -Id $p.Id; $p.WaitForExit() }
+function Asked([string]$what) { (Test-Path $log) -and (Select-String -Path $log -SimpleMatch "update by hand: $what" -Quiet) }
 
 # 새 버전: 같은 앱 뒤에 글자를 붙인 것 (실행은 되고 내용은 다르다)
 Copy-Item $Exe $target
@@ -65,9 +68,34 @@ try {
     Wait-Until "검사값이 다르면 설치하지 않음" { (Test-Path $log) -and (Select-String -Path $log -SimpleMatch "Some(Failed)" -Quiet) }
     if ((Hash $target) -ne $old) { throw "검사값이 다른데 파일이 바뀜" }
     if ($p.HasExited) { throw "앱이 꺼짐" }
-    Stop-Process -Id $p.Id; $p.WaitForExit()
+    Stop-App $p
 
-    # 2) 켜 둔 사이에 새 버전이 나오면, 창에 돌아왔을 때 바로 찾아 받아 바꾸고 다시 켠다 (10분을 기다리지 않는다)
+    # 2) 알리기를 꺼 두어도 '지금 확인'은 된다: 물을 수 없으면 그렇다고, 최신이면 최신이라고, 새 버전이 있으면 업데이트
+    $prefs = "$work/roaming/Sakadu/update.txt"
+    $on = Get-Content $prefs -Raw
+    Set-Content $prefs ($on -replace "check=1", "check=0") -NoNewline
+    if (-not (Select-String -Path $prefs -SimpleMatch "check=0" -Quiet)) { throw "알리기를 끄지 못함" }
+    Stop-Process -Id $s.process.Id; $s.process.WaitForExit()
+    Remove-Item $log
+    $p = Start-App $s.url "ask"
+    Wait-Until "꺼 두고 지금 확인: 물을 수 없으면 확인하지 못했다고 알림" { Asked "Some(Unknown)" }
+    Stop-App $p
+    $out = Join-Path $work "later"
+    $s = Start-Server @("--hold", "`"$out`""); $servers += $s
+    $p = Start-App $s.url "ask"
+    Wait-Until "꺼 두고 지금 확인: 최신이면 최신이라고 알림" { Asked "Some(Latest)" }
+    Stop-App $p
+    New-Item -ItemType File $out | Out-Null
+    $p = Start-App $s.url "ask"
+    Wait-Until "꺼 두고 지금 확인: 새 버전으로 바뀜" { (Test-Path $target) -and (Hash $target) -eq $new }
+    Wait-Until "예전 앱이 꺼지고 새 앱이 창을 띄움" { $p.HasExited -and @(Get-Process sakadu -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }).Count -eq 1 }
+    if (Select-String -Path $log -SimpleMatch "Some(Ready" -Quiet) { throw "꺼 두었는데 알림이 뜸" }
+    Wait-Until "비켜 둔 예전 파일을 지움" { -not (Test-Path "$app/sakadu.old.exe") }
+    Stop-App (Get-Process sakadu)
+    Copy-Item $Exe $target -Force
+    Set-Content $prefs $on -NoNewline
+
+    # 3) 켜 둔 사이에 새 버전이 나오면, 창에 돌아왔을 때 바로 찾아 받아 바꾸고 다시 켠다 (10분을 기다리지 않는다)
     $out = Join-Path $work "released"
     $s = Start-Server @("--hold", "`"$out`""); $servers += $s
     $p = Start-App $s.url

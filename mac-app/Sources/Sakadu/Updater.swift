@@ -14,6 +14,8 @@ final class Updater: ObservableObject {
     @Published private(set) var stage: UpdateStage?
     /// 마지막으로 알린 말 (설정에 보인다)
     @Published private(set) var note: String?
+    /// 설정에서 직접 누른 '지금 확인'이 어떻게 됐는지
+    @Published private(set) var byHand = UpdateByHand.idle
     /// 단계가 바뀌었다 (작업 막대의 칩)
     var onStage: (UpdateStage?) -> Void = { _ in }
     /// 알릴 말이 생겼다 (지금 칸의 알림)
@@ -59,18 +61,58 @@ final class Updater: ObservableObject {
     private func look() {
         after(TimeInterval(UpdateRule.times.every_secs)) { $0.look() }
         // 꺼 두었거나, 이미 알리고 있거나 받는 중이면 묻지 않는다
-        guard check, stage == nil else { return }
+        if check, stage == nil { ask(byHand: false) }
+        if Self.pressForTest == "ask" { lookNow() }
+    }
+
+    /// 시험: 알림이나 '지금 확인'을 스스로 누른다 (시험용 서버를 쓸 때만)
+    private static let pressForTest = UpdateRule.times.test ? ProcessInfo.processInfo.environment[UpdateWork.pressForTest] : nil
+
+    private func ask(byHand hand: Bool) {
         asked = .now
         Task {
-            let found = await Task.detached(priority: .utility) { await UpdateWork.look() }.value
-            // 묻는 동안 끄거나 누른 것은 그대로 둔다
-            guard let found, check, stage == nil else { return }
-            offer = found
-            guard found.version.mayTell else { return }
-            set(.ready(found.version))
-            // 시험: 알림을 스스로 누른다 (시험용 서버를 쓸 때만)
-            if UpdateRule.times.test, ProcessInfo.processInfo.environment[UpdateWork.pressForTest] != nil { press() }
+            let answer = await Task.detached(priority: hand ? .userInitiated : .utility) { await UpdateWork.look() }.value
+            if answered(answer, byHand: hand), Self.pressForTest != nil { press() }
         }
+    }
+
+    /// 물은 답을 받았다. 새 버전을 보이게 됐으면 true
+    @discardableResult
+    private func answered(_ answer: UpdateWork.Answer, byHand hand: Bool) -> Bool {
+        if hand {
+            let state: UpdateByHand = switch answer {
+            case .found: .idle
+            case .latest: .latest
+            case .unknown: .unknown
+            }
+            show(byHand: state)
+        }
+        // 묻는 동안 끄거나 누른 것은 그대로 둔다. 직접 누른 확인은 알리기를 꺼 두었어도 받는다 (칩 없이 설정에만 보인다)
+        guard case .found(let found) = answer, check || hand, stage == nil else { return false }
+        offer = found
+        let tell = found.version.mayTell
+        if tell { set(.ready(found.version)) }
+        return tell || hand
+    }
+
+    /// 설정의 '지금 확인': 알리기를 꺼 두었어도 한 번 묻고, 결과를 그 줄에 보인다
+    func lookNow() {
+        guard byHand != .asking else { return }
+        note = nil
+        // 개발용 빌드와 자체 시험은 눌러도 묻지 않는다
+        guard Self.enabled else { return show(byHand: .unknown) }
+        show(byHand: .asking)
+        ask(byHand: true)
+    }
+
+    private func show(byHand h: UpdateByHand) {
+        h.log()
+        byHand = h
+    }
+
+    /// 설정 창을 새로 열었다: 예전에 확인한 결과는 잊는다
+    func forgetByHand() {
+        if byHand != .asking { byHand = .idle }
     }
 
     /// 지금 끄면 하던 일을 잃는지: 파일 작업이나 압축 파일에서 꺼내기가 남아 있다
@@ -173,6 +215,9 @@ final class Updater: ObservableObject {
     func openReleases() {
         if let url = URL(string: UpdateRule.latestURL) { NSWorkspace.shared.open(url) }
     }
+
+    /// 확인용: 묻지 않고 그 답을 받은 것처럼 (자체 시험, 그림 찍기)
+    func debugAnswer(_ a: UpdateWork.Answer, byHand: Bool) { answered(a, byHand: byHand) }
 
     /// 확인용: 묻지 않고 그 단계로 (자체 시험, 그림 찍기)
     func debugShow(_ s: UpdateStage?, offer o: UpdateWork.Offer? = nil) {
@@ -319,7 +364,12 @@ struct UpdateSection: View {
                 } else if updater.offer != nil && updater.stage != .failed {
                     Button("업데이트") { updater.press() }
                 } else {
-                    Button("릴리스 열기") { updater.openReleases() }
+                    HStack(spacing: 8) {
+                        Button("릴리스 열기") { updater.openReleases() }
+                        if updater.stage != .failed {
+                            Button("지금 확인") { updater.lookNow() }.disabled(updater.byHand == .asking)
+                        }
+                    }
                 }
             } label: {
                 Text(title)
@@ -329,7 +379,8 @@ struct UpdateSection: View {
             Text("새 버전")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text("창을 볼 때와 10분마다 GitHub에 새 버전을 확인해요. 파일 이름이나 검색어는 보내지 않아요.")
+                Text(updater.check ? "창을 볼 때와 10분마다 GitHub에 새 버전을 확인해요. 파일 이름이나 검색어는 보내지 않아요."
+                     : "꺼 두어도 ‘지금 확인’으로 직접 확인하고 업데이트할 수 있어요.")
                 if let note = updater.note { Text(note).foregroundStyle(.red) }
             }
         }
@@ -343,6 +394,6 @@ struct UpdateSection: View {
     private var detail: String {
         if let stage = updater.stage, !stage.isIdle { return stage.text }
         if updater.stage == .failed { return "업데이트하지 못했어요 · 릴리스 페이지에서 직접 받을 수 있어요" }
-        return updater.offer == nil ? "새 버전이 나왔는지 릴리스 페이지에서 확인해요" : "받아서 바꾸고 다시 켜요 · 화면은 그대로 돌아와요"
+        return updater.offer == nil ? updater.byHand.text : "받아서 바꾸고 다시 켜요 · 화면은 그대로 돌아와요"
     }
 }

@@ -2,7 +2,7 @@
 
 use super::{SakaduRect, give_string, str_of};
 use sakadu::ui::toolbar;
-use sakadu::update::{self, Platform, Prefs, Stage, Trouble, Version};
+use sakadu::update::{self, ByHand, Platform, Prefs, Stage, Trouble, Version};
 use std::ffi::c_char;
 use std::ptr;
 
@@ -107,6 +107,16 @@ pub unsafe extern "C" fn sakadu_update_newer(url: *const c_char, out: *mut Sakad
     true
 }
 
+/// latest_url이 넘겨준 주소에서 버전을 읽을 수 있는지 (읽을 수 없으면 최신인지 알 수 없다)
+///
+/// # Safety
+/// `url`은 null이거나 NUL로 끝나는 문자열
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_update_is_release(url: *const c_char) -> bool {
+    // SAFETY: 부르는 쪽이 유효한 문자열을 넘긴다
+    unsafe { str_of(url) }.and_then(update::version_in_url).is_some()
+}
+
 /// "0.29.0". sakadu_string_free로 푼다
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_update_version_text(v: SakaduVersion) -> *mut c_char {
@@ -205,6 +215,28 @@ pub extern "C" fn sakadu_update_note(which: u8) -> *mut c_char {
     })
 }
 
+/// '지금 확인'을 누른 뒤의 상태: 1 묻는 중, 2 최신, 3 묻지 못함, 그 밖은 아직 누르지 않은 것
+fn by_hand(state: u8) -> Option<ByHand> {
+    match state {
+        1 => Some(ByHand::Asking),
+        2 => Some(ByHand::Latest),
+        3 => Some(ByHand::Unknown),
+        _ => None,
+    }
+}
+
+/// 설정의 새 버전 줄에 보일 말. sakadu_string_free로 푼다
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_update_by_hand_text(state: u8) -> *mut c_char {
+    give_string(&update::by_hand_text(by_hand(state)))
+}
+
+/// 진단 로그에 적는다 (Windows와 같은 줄)
+#[unsafe(no_mangle)]
+pub extern "C" fn sakadu_update_by_hand_log(state: u8) {
+    sakadu::diag::log(|| format!("update by hand: {:?}", by_hand(state)));
+}
+
 /// 진단 로그에 단계를 적는다 (SAKADU_LOG가 있을 때만. Windows와 같은 줄: scripts/mac-test-update.sh가 읽는다)
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_update_log(stage: SakaduUpdateStage) {
@@ -251,6 +283,8 @@ mod tests {
             let core = CStr::from_ptr(crate::sakadu_core_version()).to_str().unwrap();
             let now = c_string(&format!("https://github.com/noddish/sakadu/releases/tag/v{core}"));
             assert!(!sakadu_update_newer(now.as_ptr(), &mut v));
+            assert!(sakadu_update_is_release(now.as_ptr()) && sakadu_update_is_release(url.as_ptr()));
+            assert!(!sakadu_update_is_release(c_string("https://github.com/login").as_ptr()) && !sakadu_update_is_release(ptr::null()));
             assert!(!sakadu_update_newer(c_string("https://github.com/login").as_ptr(), &mut v));
             assert!(!sakadu_update_newer(ptr::null(), &mut v));
         }
@@ -277,6 +311,9 @@ mod tests {
             assert_eq!(take(sakadu_update_text(s, false)), Some(want.text()));
             assert_eq!(take(sakadu_update_text(s, true)), Some(want.short()));
             assert_eq!(take(sakadu_update_tip(s)).as_deref(), want.tip());
+        }
+        for (k, want) in [None, Some(ByHand::Asking), Some(ByHand::Latest), Some(ByHand::Unknown)].into_iter().enumerate() {
+            assert_eq!(take(sakadu_update_by_hand_text(k as u8)), Some(update::by_hand_text(want)));
         }
         let notes: Vec<_> = (0..8).filter_map(|k| take(sakadu_update_note(k))).collect();
         assert_eq!((notes[3].as_str(), notes[6].as_str(), notes[7].as_str()), (Trouble::Busy.text(), update::LATER_TIP, update::RESTART_YOURSELF));
