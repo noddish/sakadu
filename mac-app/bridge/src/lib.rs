@@ -3847,7 +3847,7 @@ fn give_outcome(mut o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
     let links_changed = match links::follow(&o.moved) {
         Ok(changed) => changed,
         Err(e) => {
-            let warning = format!("Link의 새 위치를 저장하지 못했어요. {}", sakadu::errtext::io(&e));
+            let warning = format!("묶음의 새 위치를 저장하지 못했어요. {}", sakadu::errtext::io(&e));
             o.note = Some(match o.note {
                 Some(note) => format!("{note}\n{warning}"),
                 None => warning,
@@ -4848,7 +4848,7 @@ mod tests {
             assert_eq!(kinds, [(0, "업무", "/w/업무"), (0, "사진", "/w/사진"), (1, "다운로드", "/w/다운로드"), (3, "홈", "")]);
             let mut t = std::mem::zeroed::<SakaduStartText>();
             let heads: Vec<String> = (0..).map_while(|i| sakadu_start_text(s, 0, i, &mut t).then(|| CStr::from_ptr(t.text).to_str().unwrap().to_string())).collect();
-            assert_eq!(heads, ["Pinned", "최근 위치", "위치"]);
+            assert_eq!(heads, ["이 공간에 고정", "최근 위치", "위치"]);
             let mut title = SakaduRect::default();
             let h = sakadu_start_frame(s, &mut title);
             assert!(h > 0.0 && title.b > title.t);
@@ -5256,8 +5256,8 @@ mod tests {
             assert_eq!((sakadu_workspaces_look(w, 0), sakadu_workspaces_look(w, 1)), (2, 1), "테마와 날짜 꼴도 남는다");
             assert!(text.contains("sidew=300\n") && text.contains("places=documents,/Volumes/Disk\n"), "{text}");
             assert!(sakadu_workspaces_side(w, 5));
-            assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "Link 함께 보기도 남는다: {text}");
-            assert!(text.contains("fold=links\n") && sakadu_workspaces_side(w, 8), "접은 Link 구역도 남는다: {text}");
+            assert!(text.contains("linkzones=0\n") && !sakadu_workspaces_side(w, 6), "묶인 폴더 함께 보기도 남는다: {text}");
+            assert!(text.contains("fold=links\n") && sakadu_workspaces_side(w, 8), "접은 묶음 구역도 남는다: {text}");
             assert!(text.contains("widecols=0\n") && !sakadu_workspaces_side(w, 7), "좁은 칸도 남는다: {text}");
             let new_tab = sakadu_workspaces_new_tab(w);
             assert_eq!(CStr::from_ptr(new_tab).to_str(), Ok("::same"));

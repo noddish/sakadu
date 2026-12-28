@@ -180,7 +180,7 @@ final class WorkspaceRail: NSView {
         registerForDraggedTypes([.fileURL])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Workspace")
+        setAccessibilityLabel("작업 공간")
     }
 
     @available(*, unavailable)
@@ -284,7 +284,7 @@ final class WorkspaceRail: NSView {
                 Tip.shared.cancel(for: self)
             }
         case .add:
-            Tip.shared.schedule(for: self, name: "새 Workspace (지금 화면으로)", key: nil, rect: g.add)
+            Tip.shared.schedule(for: self, name: "새 작업 공간 (지금 화면으로)", key: nil, rect: g.add)
         case .none:
             Tip.shared.cancel(for: self)
         }
@@ -410,10 +410,10 @@ final class WorkspaceRail: NSView {
     override func accessibilityChildren() -> [Any]? {
         let g = geom
         var out: [Any] = g.spaces.map { i, r in
-            PressElement(in: self, role: .button, label: i == current ? "\(info(i).name), 지금 Workspace" : info(i).name,
+            PressElement(in: self, role: .button, label: i == current ? "\(info(i).name), 지금 작업 공간" : info(i).name,
                          rect: { [weak self] in self?.geom.spaces.first { $0.0 == i }?.1 ?? r }, press: { [weak self] in self?.activate(.space(i)) })
         }
-        out.append(PressElement(in: self, role: .button, label: "새 Workspace (지금 화면으로)",
+        out.append(PressElement(in: self, role: .button, label: "새 작업 공간 (지금 화면으로)",
                                 rect: { [weak self] in self?.geom.add ?? g.add }, press: { [weak self] in self?.activate(.add) }))
         return out
     }
@@ -571,7 +571,7 @@ final class WorkspaceCarousel: NSView {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Workspace")
+        setAccessibilityLabel("작업 공간")
     }
 
     @available(*, unavailable)
@@ -713,9 +713,9 @@ final class WorkspaceCarousel: NSView {
         case .tile(let i) where i != current:
             if let r = g.tiles.last(where: { $0.0 == i })?.1 { Tip.shared.schedule(for: self, name: info(i).name, key: nil, rect: r) }
         case .prev:
-            if let r = g.prev { Tip.shared.schedule(for: self, name: "이전 Workspace", key: nil, rect: r) }
+            if let r = g.prev { Tip.shared.schedule(for: self, name: "이전 작업 공간", key: nil, rect: r) }
         case .next:
-            if let r = g.next { Tip.shared.schedule(for: self, name: "다음 Workspace", key: nil, rect: r) }
+            if let r = g.next { Tip.shared.schedule(for: self, name: "다음 작업 공간", key: nil, rect: r) }
         default:
             Tip.shared.cancel(for: self)
         }
@@ -761,12 +761,12 @@ final class WorkspaceCarousel: NSView {
         let g = geom
         var out: [Any] = []
         if let p = g.prev {
-            out.append(PressElement(in: self, role: .button, label: "이전 Workspace", rect: { [weak self] in self?.geom.prev ?? p }, press: { [weak self] in self?.activate(.prev) }))
+            out.append(PressElement(in: self, role: .button, label: "이전 작업 공간", rect: { [weak self] in self?.geom.prev ?? p }, press: { [weak self] in self?.activate(.prev) }))
         }
-        out.append(PressElement(in: self, role: .popUpButton, label: "Workspace: \(info(current).name)",
+        out.append(PressElement(in: self, role: .popUpButton, label: "작업 공간: \(info(current).name)",
                                 rect: { [weak self] in self?.geom.nameButton ?? g.nameButton }, press: { [weak self] in self?.activate(.name) }))
         if let nx = g.next {
-            out.append(PressElement(in: self, role: .button, label: "다음 Workspace", rect: { [weak self] in self?.geom.next ?? nx }, press: { [weak self] in self?.activate(.next) }))
+            out.append(PressElement(in: self, role: .button, label: "다음 작업 공간", rect: { [weak self] in self?.geom.next ?? nx }, press: { [weak self] in self?.activate(.next) }))
         }
         return out
     }
@@ -785,7 +785,7 @@ final class WorkspaceCompact: NSView {
     var space = WorkspaceInfo(name: "", color: "", pins: []) {
         didSet {
             needsDisplay = true
-            setAccessibilityLabel("Workspace: \(space.name)")
+            setAccessibilityLabel("작업 공간: \(space.name)")
         }
     }
     var onPress: (() -> Void)?

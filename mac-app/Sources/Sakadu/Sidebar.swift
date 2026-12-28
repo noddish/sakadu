@@ -428,7 +428,7 @@ final class SidebarViewController: NSViewController {
     /// 고른 줄에서 누른 키: ⌘⌫는 그 줄을 치우고(고정 풀기, 즐겨찾기에서 빼기, 그룹 지우기), F2는 이름을 고친다.
     /// 우클릭 메뉴의 같은 줄을 부른다 (규칙이 한 곳에 있게). 그 줄에 그런 메뉴가 없으면 false
     func rowKey(_ key: SidebarOutline.RowKey) -> Bool {
-        let titles = key == .remove ? ["고정 풀기", "Global에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
+        let titles = key == .remove ? ["고정 풀기", "즐겨찾기에서 빼기", "그룹 지우기"] : ["이름 바꾸기…"]
         guard outline.selectedRow >= 0, let item = contextMenu(row: outline.selectedRow)?.items.first(where: { titles.contains($0.title) }),
               let action = item.action else { return false }
         return NSApp.sendAction(action, to: item.target, from: item)
@@ -509,9 +509,9 @@ final class SidebarViewController: NSViewController {
     /// Link 구역: 머리글과, 펼쳤으면 Link마다 한 줄. Link가 없으면 구역도 없다 (Windows와 같다)
     private func linkSection() -> Section? {
         guard !links.isEmpty else { return nil }
-        var rows = [Row(title: "Link", path: "", art: .icon(linksFolded ? "chevron-right" : "chevron-down"), collapsed: linksFolded, linkHead: true)]
+        var rows = [Row(title: "폴더 묶음", path: "", art: .icon(linksFolded ? "chevron-right" : "chevron-down"), collapsed: linksFolded, linkHead: true)]
         if !linksFolded { rows += links.map { Row(title: $0.name, path: $0.path, art: .folder, link: $0) } }
-        return Section(key: "links", title: "Link", rows: rows)
+        return Section(key: "links", title: "폴더 묶음", rows: rows)
     }
 
     private func reloadLinks() {
@@ -552,16 +552,16 @@ final class SidebarViewController: NSViewController {
             return rows
         } ?? Self.defaultFavorites()
         // 고정한 것이 없으면 안내 두 줄 (Windows와 같은 말. 고정하는 길은 끌어 놓기와 우클릭 메뉴)
-        let pinned = Section(key: "pinned", title: "Pinned", rows: pinRows.isEmpty ? [Self.pinHint] : pinRows)
+        let pinned = Section(key: "pinned", title: "이 공간에 고정", rows: pinRows.isEmpty ? [Self.pinHint] : pinRows)
         // Global: 이 Mac(과 펼치면 그 디스크), 늘 보일 곳, 즐겨찾기, Link. Pinned와 어느 쪽을 위에 둘지는 설정이 정한다
         linksDirty = false
-        let common = [Section(key: "places", title: "Global", rows: places()), Section(key: "favs", title: "", rows: favs)] + [linkSection()].compactMap { $0 }
+        let common = [Section(key: "places", title: "즐겨찾기", rows: places()), Section(key: "favs", title: "", rows: favs)] + [linkSection()].compactMap { $0 }
         sections = commonFirst ? common + [pinned] : [pinned] + common
         rebuild()
     }
 
     /// 고정한 것이 없을 때의 안내 (Windows와 같은 말)
-    static let pinHint = Row(title: "이 Workspace에 고정한 폴더가 없어요", path: "", art: .folder, isPlaceholder: true, detail: "끌어 놓거나 우클릭으로 고정해요")
+    static let pinHint = Row(title: "이 공간에 고정한 폴더가 없어요", path: "", art: .folder, isPlaceholder: true, detail: "끌어 놓거나 우클릭으로 고정해요")
 
     /// 구역들을 바꾼 뒤 목록을 다시 그린다
     private func rebuild() {
@@ -925,10 +925,10 @@ final class SidebarViewController: NSViewController {
             return menu
         }
         if row.linkHead {
-            _ = add("새 Link 만들기…", #selector(menuNewLink(_:)))
+            _ = add("새 폴더 묶음 만들기…", #selector(menuNewLink(_:)))
             menu.addItem(.separator())
             _ = add(linksFolded ? "펼치기" : "접기", #selector(menuFoldLinks(_:)))
-            _ = add("Link 설정", #selector(menuLinkSettings(_:)))
+            _ = add("폴더 묶기 설정", #selector(menuLinkSettings(_:)))
             return menu
         }
         if let link = row.link {
@@ -937,7 +937,7 @@ final class SidebarViewController: NSViewController {
             add("새 탭에서 열기", #selector(menuOpenLinkInTab(_:))).representedObject = link
             menu.addItem(.separator())
             add("이름 바꾸기…", #selector(menuRenameLink(_:))).representedObject = link
-            _ = add("Link 설정", #selector(menuLinkSettings(_:)))
+            _ = add("폴더 묶기 설정", #selector(menuLinkSettings(_:)))
             return menu
         }
         guard !row.isPlaceholder, !row.path.isEmpty else { return nil }
@@ -950,7 +950,7 @@ final class SidebarViewController: NSViewController {
         if box.section.key == "pinned" {
             menu.addItem(.separator())
             _ = add("이름 바꾸기…", #selector(menuRenamePin(_:)))
-            _ = add("Global에 두기", #selector(menuPinToFavorites(_:)))
+            _ = add("즐겨찾기에 두기", #selector(menuPinToFavorites(_:)))
             _ = add("고정 풀기", #selector(menuUnpin(_:)))
         }
         if box.section.key == "favs" {
@@ -967,7 +967,7 @@ final class SidebarViewController: NSViewController {
                 parent.submenu = sub
                 menu.addItem(parent)
             }
-            _ = add("Global에서 빼기", #selector(menuRemoveFavorite(_:)))
+            _ = add("즐겨찾기에서 빼기", #selector(menuRemoveFavorite(_:)))
         }
         if row.ejectable {
             menu.addItem(.separator())
@@ -1081,7 +1081,7 @@ final class SidebarViewController: NSViewController {
         let row = box.section.rows[box.index]
         outline.scrollRowToVisible(r)
         let f = renameField(row.title, font: TypeStyle.body.font)
-        f.setAccessibilityLabel(box.section.key == "pinned" ? "Pinned 이름" : row.link != nil ? "Link 이름" : row.groupHead == nil ? "Global 이름" : "그룹 이름")
+        f.setAccessibilityLabel(box.section.key == "pinned" ? "고정한 곳 이름" : row.link != nil ? "묶음 이름" : row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
         let line = outline.rect(ofRow: r)
         let x = SidebarRowView.labelX(row)
         f.frame = NSRect(x: x - 2, y: line.midY - 11, width: max(40, line.width - x - Tok.spM + 2), height: 22)
@@ -1190,7 +1190,7 @@ final class SidebarViewController: NSViewController {
     /// 이 Mac의 구역만 다시 읽는다 (펼치거나 접을 때, 디스크를 꺼낸 뒤)
     private func reloadPlaces() {
         guard let i = sections.firstIndex(where: { $0.key == "places" }) else { return }
-        rebuildKeepingRow { sections[i] = Section(key: "places", title: "Global", rows: places()) }
+        rebuildKeepingRow { sections[i] = Section(key: "places", title: "즐겨찾기", rows: places()) }
     }
 
     // ── 끌어 놓기: 폴더 줄 위에 놓으면 그 폴더로 ──
@@ -1504,7 +1504,7 @@ final class SidebarViewController: NSViewController {
     func beginWorkspaceRename(commit: @escaping (String) -> Void) {
         endWorkspaceRename(commit: false)
         let f = renameField(switcher.name, font: spaceView == .carousel ? TypeStyle.strong.font : TypeStyle.title.font)
-        f.setAccessibilityLabel("Workspace 이름")
+        f.setAccessibilityLabel("작업 공간 이름")
         f.frame = (spaceView == .carousel ? carousel.convert(carousel.nameRect, to: panelBox) : switcher.convert(switcher.nameRect, to: panelBox)).insetBy(dx: -2, dy: -2)
         panelBox.addSubview(f)
         nameField = f
@@ -1572,9 +1572,9 @@ extension SidebarViewController: NSTextFieldDelegate {
 /// 작업 공간 만들기·이름 바꾸기·지우기 메뉴 항목 (사이드바의 작업 공간 메뉴와 메뉴 막대가 같이 쓴다. 메인 창이 받는다)
 enum WorkspaceCommands {
     static var items: [(String, Selector)] {
-        [("새 Workspace 만들기 (지금 화면으로)", #selector(MainWindowController.newWorkspace(_:))),
+        [("새 작업 공간 만들기 (지금 화면으로)", #selector(MainWindowController.newWorkspace(_:))),
          ("이름 바꾸기…", #selector(MainWindowController.renameWorkspace(_:))),
-         ("이 Workspace 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
+         ("이 작업 공간 지우기…", #selector(MainWindowController.deleteWorkspace(_:)))]
     }
 }
 
@@ -1805,7 +1805,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
             // 그룹 머리 줄·이 Mac: 꺾쇠만으로는 접혔는지 들리지 않는다
             v.setAccessibilityLabel("\(row.title) 그룹, \(row.collapsed ? "접힘" : "펼침")")
         } else if row.linkHead {
-            v.setAccessibilityLabel("Link 구역, \(row.collapsed ? "접힘" : "펼침")")
+            v.setAccessibilityLabel("묶음 구역, \(row.collapsed ? "접힘" : "펼침")")
         } else if row.twist != .none {
             v.setAccessibilityLabel("\(row.title), \(row.twist == .open ? "펼침" : "접힘")")
         } else {
@@ -1880,7 +1880,7 @@ final class SidebarRowView: NSView {
     private(set) var addButton: IconButton?
 
     func showAddButton(target: AnyObject, action: Selector) {
-        let b = IconButton(icon: "add", tip: "새 Link 만들기", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rRow)
+        let b = IconButton(icon: "add", tip: "새 폴더 묶음 만들기", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rRow)
         b.target = target
         b.action = action
         addSubview(b)
@@ -2003,7 +2003,7 @@ final class SidebarRowBackground: NSTableRowView {
 
 /// 작업 공간 메뉴 단추 (시안 .ws-switch): 색 타일 20 + 이름(15pt 굵게) + 아래 꺾쇠. 높이 32, 둥글기 10
 final class WorkspaceSwitch: NSControl {
-    var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("Workspace: \(name)") } }
+    var name = "" { didSet { needsDisplay = true; setAccessibilityLabel("작업 공간: \(name)") } }
     var color: NSColor = Pal.accent { didSet { needsDisplay = true } }
     /// 고른 아이콘의 경로 (없으면 기본 그림)
     var icon: String? { didSet { needsDisplay = true } }
@@ -2111,7 +2111,7 @@ final class WorkspaceSwitch: NSControl {
     override func mouseEntered(with event: NSEvent) {
         guard !plain else { return }
         hovering = true
-        Tip.shared.schedule(for: self, name: "Workspace 바꾸기", key: "⌃1~9")
+        Tip.shared.schedule(for: self, name: "작업 공간 바꾸기", key: "⌃1~9")
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {

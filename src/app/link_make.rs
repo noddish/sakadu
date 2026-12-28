@@ -37,7 +37,7 @@ impl App {
         }
         self.new_link();
         if picked && more > 0 {
-            self.settings_note(format!("전에 표시해 둔 폴더 {more}개도 아래에 있어요 · 함께 연결하지 않으려면 빼세요"));
+            self.settings_note(format!("전에 표시해 둔 폴더 {more}개도 아래에 있어요 · 함께 묶지 않으려면 빼세요"));
         }
     }
 
@@ -77,7 +77,7 @@ pub(super) fn add_folder(hwnd: HWND) {
         last.or_else(|| a.panes[a.active].tab().loc.dir().map(String::from))
     })
     .flatten();
-    let Some(dir) = shell::pick_folder(hwnd, "새 Link에 연결할 폴더 고르기", start.as_deref()) else { return };
+    let Some(dir) = shell::pick_folder(hwnd, "새로 묶을 폴더 고르기", start.as_deref()) else { return };
     with_app(|a| match a.space_marks.mark(&dir, &a.spaces) {
         Ok(true) => a.clear_settings_note(),
         Ok(false) => a.settings_note(format!("이미 넣은 폴더예요: {dir}")),

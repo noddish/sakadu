@@ -86,7 +86,7 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
     use workspace_ui::space_cmd::*;
     let Some((is_current, count)) = with_app(|a| (a.workspaces.current == Some(index), a.workspaces.list.len())) else { return };
     let Some(look) = workspace_ui::space_look_entries(index) else { return };
-    let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기(&M)") } else { Entry::item(SWITCH, "이 Workspace로 바꾸기(&O)") }];
+    let mut entries = vec![if is_current { Entry::item(RENAME, "이름 바꾸기(&M)") } else { Entry::item(SWITCH, "이 작업 공간으로 바꾸기(&O)") }];
     entries.extend(look);
     if count > 1 {
         // 차례 옮기기: 레일은 끌어서 옮기고, 레일이 없는 방식(회전판·목록)은 여기서 한 칸씩
@@ -99,7 +99,7 @@ pub(super) fn show_rail_menu(hwnd: HWND, index: usize, pt: POINT) {
             entries.extend([Entry::Sep, Entry::Item(MOVE_UP, up), Entry::Item(MOVE_DOWN, down)]);
         }
         entries.push(Entry::Sep);
-        entries.push(Entry::item(DELETE, "이 Workspace 지우기…(&D)"));
+        entries.push(Entry::item(DELETE, "이 작업 공간 지우기…(&D)"));
     }
     let cmd = crate::popup::show(hwnd, pt, &entries, false);
     workspace_ui::run_space_cmd(hwnd, index, cmd);
@@ -148,11 +148,11 @@ fn list_menu_entries(spaces: Vec<(String, bool)>) -> Vec<crate::popup::Entry> {
         entries.push(Entry::Sep);
     }
     // 지금 작업 공간은 화면을 따라가니 "다른 이름으로 저장"이 아니라 지금 화면에서 새로 시작하는 것
-    entries.push(Entry::item(NEW, "새 Workspace 만들기 (지금 화면으로)(&N)"));
+    entries.push(Entry::item(NEW, "새 작업 공간 만들기 (지금 화면으로)(&N)"));
     entries.push(Entry::item(RENAME, "이름 바꾸기(&M)"));
     // 마지막 하나는 지우지 않는다
     if count > 1 {
-        entries.push(Entry::item(DELETE, "이 Workspace 지우기…(&D)"));
+        entries.push(Entry::item(DELETE, "이 작업 공간 지우기…(&D)"));
     }
     entries
 }

@@ -546,17 +546,17 @@ mod tests {
         let l = vec![
             MenuLine::new("업무").icon(MenuIcon::Space { color: red, glyph: Some(G_ADD), image: None }).current(true).key_right(Some('1')),
             MenuLine::new("사진").icon(MenuIcon::Space { color: red, glyph: None, image: Some(0) }).key_right(Some('2')),
-            MenuLine::new("새 Workspace").key(Some('N')).sep(true),
+            MenuLine::new("새 작업 공간").key(Some('N')).sep(true),
         ];
         assert_eq!(l[0].shown(), "업무");
-        assert_eq!(l[2].shown(), "새 Workspace(N)");
+        assert_eq!(l[2].shown(), "새 작업 공간(N)");
         assert_eq!(menu_key(&l, None, '2'), Some((1, true)), "the number still picks the row");
         let t = Theme::LIGHT;
         let menu = R::new(0.0, 0.0, 220.0, menu_height(&l));
         let rows = menu_rows(menu, &l, 0.0);
         let g = Rec::default();
         paint_menu(&g, &t, &MenuScene { rect: menu, lines: &l, sel: None, scroll: 0.0, card: false });
-        assert_eq!(g.texts.borrow().as_slice(), ["1", "업무", "2", "사진", "새 Workspace(N)"]);
+        assert_eq!(g.texts.borrow().as_slice(), ["1", "업무", "2", "사진", "새 작업 공간(N)"]);
         // 숫자는 줄 오른쪽 끝, 이름은 타일 오른쪽
         let rects = g.text_rects.borrow();
         assert!(rects[0].r > rows[0].r - RIGHT_PAD && rects[1].l > rects[0].l - 200.0 && rects[1].l < 60.0, "{rects:?}");

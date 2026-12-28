@@ -12,7 +12,7 @@ const _: () = assert!(shell::WATCH_SLOTS == 4 * (1 + ZONE_WATCH));
 /// 구역 머리글의 오른쪽 버튼 메뉴 (#168): 그 Link 폴더(Link 폴더를 연 탭이면 연결된 폴더)를 지금 탭이나 새 탭에서 연다
 pub(super) fn show_zone_menu(hwnd: HWND, pane: usize, folder: String, pt: POINT) {
     let link = with_app(|a| a.spaces.of_folder(&folder).is_some()).unwrap_or(false);
-    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, if link { "Link 폴더 열기(&O)" } else { "열기(&O)" }), (2, "새 탭에서 열기(&B)")]);
+    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, if link { "모음 폴더 열기(&O)" } else { "열기(&O)" }), (2, "새 탭에서 열기(&B)")]);
     if cmd == 1 || cmd == 2 {
         with_app(|a| a.open_link_folder(pane, folder, cmd == 2));
     }
@@ -337,7 +337,7 @@ impl App {
         }
         self.sync_watches();
         self.save_session();
-        let note = if on { "Link 구역을 다시 보여요" } else { "Link 구역을 숨겼어요 · 보기 메뉴나 설정 → Link에서 다시 켜요" };
+        let note = if on { "묶음 구역을 다시 보여요" } else { "묶음 구역을 숨겼어요 · 보기 메뉴나 설정 → 폴더 묶기에서 다시 켜요" };
         // 설정 창에서 바꿨으면 칸 대신 설정 창의 안내 자리에 (칸은 설정 창에 가려 있다)
         if self.settings.is_some() {
             self.settings_note(note);
@@ -396,7 +396,7 @@ fn make_in_home(home: &str, folder: &str) -> bool {
 }
 
 /// 공유 공간 만들기 (만들기 판 → 모달 실행, link_make). C:\LINK에 다음 번호로 만든다.
-/// 거기에 만들 수 없으면 폴더 고르기 창을 띄워 고른 자리에 "Link - 이름"으로 만든다 (App 빌림 밖에서)
+/// 거기에 만들 수 없으면 폴더 고르기 창을 띄워 고른 자리에 "모음 - 이름"으로 만든다 (App 빌림 밖에서)
 pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &str) {
     // 표시해 둔 뒤 밖에서 지우거나 옮긴 폴더는 묶지 않는다 (없는 폴더가 구성 폴더로 남는다): 표시에서 빼고 알린다
     if let Some(gone) = members.iter().find(|m| !std::path::Path::new(m).is_dir()).cloned() {
@@ -421,7 +421,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
         Some(plan) => plan,
         None => {
             let start = members.first().and_then(|m| util::parent(m));
-            let title = format!("{home}를 쓸 수 없어요 · Link 폴더를 만들 곳 고르기");
+            let title = format!("{home}를 쓸 수 없어요 · 모음 폴더를 만들 곳 고르기");
             let Some(place) = shell::pick_folder(hwnd, &title, start.as_deref()) else { return };
             let plan = match with_app(|a| a.spaces.plan_picked(&members, name, &place, there)) {
                 Some(Ok(plan)) => plan,
@@ -432,7 +432,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
                 None => return,
             };
             if let Err(e) = std::fs::create_dir(&plan.folder) {
-                with_app(|a| a.make_failed(pane, format!("Link 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
+                with_app(|a| a.make_failed(pane, format!("모음 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
                 return;
             }
             plan
@@ -452,7 +452,7 @@ impl App {
         if let Err(e) = self.spaces.save() {
             self.spaces.remove(i);
             let _ = std::fs::remove_dir(&folder);
-            self.make_failed(pane, format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.make_failed(pane, format!("묶음을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
         self.close_settings();
@@ -470,19 +470,19 @@ impl App {
             }
         }
         // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
-        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 Link 파일도 볼 수 있어요" };
+        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 함께 보는 파일도 볼 수 있어요" };
         // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
-        let hidden = if self.look.link_zones { "" } else { " · Link 함께 보기가 꺼져 있어 구역은 보이지 않아요" };
+        let hidden = if self.look.link_zones { "" } else { " · 묶인 폴더 함께 보기가 꺼져 있어 구역은 보이지 않아요" };
         // 번호뿐인 이름은 어디인지 알 수 없으니 경로로 알린다
         let at = if parent.is_some_and(|p| spaces::same_dir(&p, &link_home())) { folder } else { format!("‘{}’", util::file_name(&folder)) };
-        self.flash(pane, format!("Link를 만들었어요 · Link 폴더 {at}{who}{hidden}"));
+        self.flash(pane, format!("묶음을 만들었어요 · 모음 폴더 {at}{who}{hidden}"));
         self.side_rows_moved();
     }
 
     /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)
     pub(super) fn member_copy_note(&self, paths: &[String]) -> Option<String> {
         let n = paths.iter().filter(|p| !self.spaces.of_member(p).is_empty()).count();
-        (n > 0).then(|| "Link 구역의 파일은 Link 폴더에 있어 함께 복사되지 않아요".to_string())
+        (n > 0).then(|| "묶음 구역의 파일은 모음 폴더에 있어 함께 복사되지 않아요".to_string())
     }
 
     /// 고른 것으로 공유 공간을 만들 수 있는지 (메뉴 줄을 보일지): 이 칸 폴더 안의 폴더 둘 이상, 압축 파일 안이 아니고 공유 구역의 항목이 아닐 때
@@ -549,7 +549,7 @@ impl App {
         }
         if let Err(e) = self.spaces.save() {
             self.spaces = before;
-            return self.flash(pane, format!("Link를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            return self.flash(pane, format!("묶음을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
         for t in &targets {
             self.space_marks.unmark(t);

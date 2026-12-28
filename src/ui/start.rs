@@ -235,7 +235,7 @@ pub fn start_layout(area: R, filter: &str, scroll: f32, d: &StartData) -> StartV
     let fav_dirs: Vec<_> = pins.iter().filter(|f| f.is_dir).chain(common).collect();
     let favs: Vec<StartItem> = fav_dirs.iter().filter(|f| fits(&f.name)).map(|f| StartItem::Fav { name: f.name.clone(), path: f.path.clone() }).collect();
     if !favs.is_empty() || needle.is_empty() {
-        heads.push(("Pinned", R::new(x0, y, x0 + w, y + SECTION_H)));
+        heads.push(("이 공간에 고정", R::new(x0, y, x0 + w, y + SECTION_H)));
         y += SECTION_H + 4.0;
         if favs.is_empty() {
             // 칸 아래쪽 줄이 있는 짜임(Windows, #181)에는 책갈피 단추가 없다
@@ -509,7 +509,7 @@ mod tests {
                 &StartItem::Drive(1),
             ]
         );
-        assert_eq!(v.heads.iter().map(|h| h.0).collect::<Vec<_>>(), ["Pinned", "최근 위치", "위치"]);
+        assert_eq!(v.heads.iter().map(|h| h.0).collect::<Vec<_>>(), ["이 공간에 고정", "최근 위치", "위치"]);
         assert!(v.title.h() > 0.0 && v.height > 0.0 && v.height < area.h());
         // 필터: 이름에 그 글자가 든 것만, 없으면 안내
         let v = start_layout(area, "디스크", 0.0, &d);

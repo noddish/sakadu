@@ -56,7 +56,7 @@ pub const ACTIONS: [(Action, &str, &str, &str); 30] = [
     (Action::Search, "search", "검색", "Ctrl+F"),
     (Action::Commands, "commands", "명령 메뉴", "Ctrl+K"),
     (Action::Favorites, "favorites", "사이드바 목록으로 이동", "Ctrl+B"),
-    (Action::AddFavorite, "add-favorite", "이 Workspace에 고정", "Ctrl+D"),
+    (Action::AddFavorite, "add-favorite", "이 공간에 고정", "Ctrl+D"),
     (Action::PinTop, "pin-top", "맨 위에 고정·풀기", "Ctrl+P"),
     // 숨김 항목 보기(Ctrl+H)와 짝
     (Action::HideItems, "hide-items", "숨기기·숨김 풀기", "Ctrl+Shift+H"),

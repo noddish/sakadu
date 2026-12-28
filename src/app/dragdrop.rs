@@ -127,7 +127,7 @@ impl App {
     pub fn note_shared_drop(&mut self, dest: &str) {
         if let Some(name) = self.shared_space_of(dest) {
             let folder = util::file_name(dest).to_string();
-            self.flash(self.active, format!("Link 폴더 ‘{folder}’에 넣었어요 · ‘{name}’에 연결된 폴더에서 모두 보여요"));
+            self.flash(self.active, format!("모음 폴더 ‘{folder}’에 넣었어요 · ‘{name}’에 묶인 폴더에서 모두 보여요"));
             return;
         }
         // Link 폴더를 연 탭의 연결된 폴더 구역(#168): Link가 아니라 그 폴더 하나에만 들어간다. 그 폴더를 그대로 연 칸이 있으면 알리지 않는다 (보인다)
