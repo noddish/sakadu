@@ -571,6 +571,7 @@ SakaduUpdateRules sakadu_update_rules(void);
 char *sakadu_update_latest_url(void);  // 최신 릴리스로 넘겨주는 주소
 char *sakadu_update_user_agent(void);
 bool sakadu_update_newer(const char *url, SakaduVersion *out);  // 넘겨준 주소의 버전이 지금보다 새것인지
+bool sakadu_update_is_release(const char *url);  // 넘겨준 주소에서 버전을 읽을 수 있는지
 char *sakadu_update_version_text(SakaduVersion v);
 char *sakadu_update_zip_url(SakaduVersion v);
 char *sakadu_update_sum_url(SakaduVersion v);
@@ -583,6 +584,8 @@ bool sakadu_update_put_off(SakaduVersion v);  // 하루 동안 알리지 않는�
 char *sakadu_update_text(SakaduUpdateStage stage, bool short_text);
 char *sakadu_update_tip(SakaduUpdateStage stage);  // 누를 수 없는 단계면 NULL
 char *sakadu_update_note(uint8_t which);  // 0 받지 못함, 1 온전하지 않음, 2 쓸 수 없음, 3 하던 작업, 4 옮긴 뒤 다시, 5 macOS가 예전 판, 6 내일 다시 알리기, 7 직접 다시 켜기
+char *sakadu_update_by_hand_text(uint8_t state);  // 설정의 '지금 확인': 0 누르기 전, 1 묻는 중, 2 최신, 3 묻지 못함
+void sakadu_update_by_hand_log(uint8_t state);
 void sakadu_update_log(SakaduUpdateStage stage);
 bool sakadu_update_chip(float left, SakaduRect layout, float full, float short_w, bool closable, SakaduUpdateChip *out);  // 둘 자리가 없으면 false
 

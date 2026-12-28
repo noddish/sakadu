@@ -6,7 +6,7 @@
 use super::*;
 use crate::updater::{self, Offer};
 use sakadu::ui::toolbar::{ChipHover, UpdateChip, paint_update_chip, update_chip};
-use sakadu::update::{self, Prefs, Stage, Trouble};
+use sakadu::update::{self, ByHand, Prefs, Stage, Trouble};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -15,8 +15,8 @@ pub(super) const TIMER_UPDATE: usize = 57;
 
 /// 뒤 스레드가 보내는 것
 pub(super) enum UpdateMsg {
-    /// 확인이 끝났다
-    Checked(Option<Offer>),
+    /// 확인이 끝났다. by_hand: 설정의 '지금 확인'으로 물은 것
+    Checked { found: std::result::Result<Option<Offer>, String>, by_hand: bool },
     /// 받는 중 (0~100)
     Got(u8),
     /// 다 받아 임시 폴더에 풀었다
@@ -60,9 +60,30 @@ impl App {
         set_timer(self.hwnd, TIMER_UPDATE, (update::CHECK_EVERY_SECS * 1000) as u32);
         // 꺼 두었거나, 이미 알리고 있거나 받는 중이면 묻지 않는다
         if self.update.check && self.update.stage.is_none() {
-            self.update.asked = Some(Instant::now());
-            shell::spawn_post(self.hwnd, crate::WM_APP_UPDATE, false, || Some(UpdateMsg::Checked(updater::check())));
+            self.update_look(false);
         }
+        if updater::ask_for_test() && self.settings.is_none() {
+            self.open_settings(settings_ui::Page::About);
+            self.update_ask();
+        }
+    }
+
+    fn update_look(&mut self, by_hand: bool) {
+        self.update.asked = Some(Instant::now());
+        shell::spawn_post(self.hwnd, crate::WM_APP_UPDATE, false, move || Some(UpdateMsg::Checked { found: updater::check(), by_hand }));
+    }
+
+    /// 설정의 '지금 확인': 알리기를 꺼 두었어도 한 번 묻고, 결과를 그 줄에 보인다
+    pub(super) fn update_ask(&mut self) {
+        if self.update_by_hand() == Some(ByHand::Asking) {
+            return;
+        }
+        // 개발용 빌드와 시험 창은 눌러도 묻지 않는다
+        if !updater::enabled() {
+            return self.set_update_by_hand(Some(ByHand::Unknown));
+        }
+        self.set_update_by_hand(Some(ByHand::Asking));
+        self.update_look(true);
     }
 
     /// 창에 돌아왔다: 마지막으로 물은 지 잠시 지났으면 바로 확인한다 (처음 확인은 update_start가 예약해 두었다)
@@ -74,17 +95,25 @@ impl App {
 
     pub(super) fn on_update(&mut self, msg: UpdateMsg) {
         match msg {
-            UpdateMsg::Checked(offer) => {
-                // 묻는 동안 끄거나 누른 것은 그대로 둔다
-                if self.update.stage.is_some() || !self.update.check {
+            UpdateMsg::Checked { found, by_hand } => {
+                if by_hand {
+                    self.set_update_by_hand(match &found {
+                        Ok(Some(_)) => None,
+                        Ok(None) => Some(ByHand::Latest),
+                        Err(_) => Some(ByHand::Unknown),
+                    });
+                }
+                // 묻는 동안 끄거나 누른 것은 그대로 둔다. 직접 누른 확인은 알리기를 꺼 두었어도 받는다 (칩 없이 설정에만 보인다)
+                if self.update.stage.is_some() || !(self.update.check || by_hand) {
                     return;
                 }
+                let offer = found.ok().flatten();
                 let tell = offer.as_ref().filter(|o| Prefs::load().may_tell(o.version, update::now())).map(|o| o.version);
                 if offer.is_some() {
                     self.update.offer = offer;
                 }
                 self.update_stage(tell.map(Stage::Ready));
-                if tell.is_some() && updater::press_for_test() {
+                if (tell.is_some() || by_hand && self.update.offer.is_some()) && updater::press_for_test() {
                     self.update_press();
                 }
             }

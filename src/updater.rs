@@ -132,24 +132,28 @@ impl Response {
     }
 }
 
-/// 지금보다 새 버전이 있고 Windows용 파일도 올라와 있으면 그것. 없거나 묻지 못했으면 None (알리지 않고 다음에 다시 묻는다)
-pub fn check() -> Option<Offer> {
+/// 지금보다 새 버전이 있으면 그것, 지금 것이 최신이면 None. 묻지 못했거나 Windows용 파일이 없는 릴리스면 까닭
+pub fn check() -> Result<Option<Offer>, String> {
     let found = look();
     diag::log(|| format!("update check -> {found:?}"));
-    found.ok().flatten()
+    found
 }
 
 fn look() -> Result<Option<Offer>, String> {
     // 최신 릴리스 주소는 그 릴리스의 주소로 넘겨준다. 넘겨주는 곳만 읽고 화면(HTML)은 받지 않는다
     let r = Response::open("HEAD", &update::latest_url(), false)?;
     let to = r.header(WINHTTP_QUERY_LOCATION).ok_or_else(|| format!("no redirect: {}", r.status()))?;
-    let Some(version) = update::version_in_url(&to).filter(|v| v.is_newer()) else { return Ok(None) };
+    let version = update::version_in_url(&to).ok_or_else(|| format!("no version in {to}"))?;
+    if !version.is_newer() {
+        return Ok(None);
+    }
     let r = Response::open("GET", &Platform::Windows.sum_url(version), true)?;
     if r.status() != 200 {
         return Err(format!("no checksum for {version}: {}", r.status()));
     }
     let text = String::from_utf8_lossy(&r.body(4096, |_, _| ())?).into_owned();
-    Ok(update::sum_in(&text, &Platform::Windows.zip_name(version)).map(|sum| Offer { version, sum }))
+    let sum = update::sum_in(&text, &Platform::Windows.zip_name(version)).ok_or_else(|| format!("bad checksum file for {version}"))?;
+    Ok(Some(Offer { version, sum }))
 }
 
 fn sha256(data: &[u8]) -> Option<String> {
@@ -307,6 +311,11 @@ const PRESS: &str = "SAKADU_UPDATE_PRESS";
 
 pub fn press_for_test() -> bool {
     update::test_base().is_some() && std::env::var_os(PRESS).is_some()
+}
+
+/// 시험: 켠 뒤 설정을 열고 '지금 확인'도 스스로 누른다 (SAKADU_UPDATE_PRESS=ask)
+pub fn ask_for_test() -> bool {
+    press_for_test() && std::env::var_os(PRESS).is_some_and(|v| v == "ask")
 }
 
 #[cfg(test)]

@@ -29,6 +29,8 @@ const ZOOM_RANGE: (u32, u32) = (80, 200);
 /// − 숫자 + 조작: 단추 폭, 숫자 자리 폭
 const STEP_BTN_W: f32 = 32.0;
 const STEP_VALUE_W: f32 = 64.0;
+/// 나란한 단추 사이
+const BTN_GAP: f32 = 8.0;
 /// 글자 입력 칸의 폭
 const TEXT_W: f32 = 240.0;
 const THEMES: [(&str, &str); 3] = [("system", "시스템"), ("light", "밝게"), ("dark", "어둡게")];
@@ -135,6 +137,7 @@ pub enum Ctl {
     Releases,
     /// 새 버전 알리기를 켜고 끄기, 찾아 둔 새 버전으로 업데이트
     UpdateCheck,
+    UpdateAsk,
     Update,
     DataFolder,
     /// 공유 공간(#145) 번호마다: 공유 폴더 열기, 이름 바꾸기, 구성 폴더(index: 몇 번째) 메뉴, 폴더 더하기, 공유 끝내기, 사라진 공유 폴더 다시 고르기
@@ -176,6 +179,8 @@ pub struct Settings {
     capture: Option<Ctl>,
     /// 마지막 안내 (겹친 단축키 등)
     note: Option<String>,
+    /// '지금 확인'의 결과 (설정을 닫으면 잊는다)
+    by_hand: Option<sakadu::update::ByHand>,
     /// 키보드 초점 (Tab·방향키로 옮기고 Enter·Space로 누른다). 마우스로 누르면 지운다
     focus: Option<SetHit>,
     // 레지스트리·서비스 상태와 넣을 수 있는 폴더는 열 때와 바꾼 뒤에만 읽는다
@@ -222,6 +227,8 @@ enum Widget {
     Swatches(Vec<Color>, usize),
     Drop(String, Ctl),
     Button(String, Ctl, usize),
+    /// 나란한 단추들
+    Buttons(Vec<(String, Ctl)>),
     Key(String, bool, Ctl),
     /// 글자 입력 칸 (지금 글자)
     Text(String, Ctl),
@@ -278,6 +285,7 @@ impl App {
             scroll: 0.0,
             capture: None,
             note: None,
+            by_hand: None,
             focus: None,
             default_fm: false,
             tray: false,
@@ -328,6 +336,18 @@ impl App {
             s.note = Some(note.into());
         }
         self.place_link_name();
+        self.invalidate();
+    }
+
+    pub(super) fn update_by_hand(&self) -> Option<sakadu::update::ByHand> {
+        self.settings.as_ref()?.by_hand
+    }
+
+    pub(super) fn set_update_by_hand(&mut self, state: Option<sakadu::update::ByHand>) {
+        crate::diag::log(|| format!("update by hand: {state:?}"));
+        if let Some(s) = &mut self.settings {
+            s.by_hand = state;
+        }
         self.invalidate();
     }
 
@@ -655,7 +675,7 @@ impl App {
                         self.update_row(),
                         row_body(
                             "새 버전 알리기",
-                            "창을 볼 때와 10분마다 GitHub에 새 버전을 확인해요 · 파일 이름이나 검색어는 보내지 않아요",
+                            if self.update.check { "창을 볼 때와 10분마다 GitHub에 새 버전을 확인해요 · 파일 이름이나 검색어는 보내지 않아요" } else { "꺼 두어도 위의 ‘지금 확인’으로 직접 확인하고 업데이트할 수 있어요" },
                             Widget::Toggle(self.update.check, Ctl::UpdateCheck),
                         ),
                         row_body("설정 파일", "%APPDATA%\\Sakadu · 세션·즐겨찾기·단축키", Widget::Button("폴더 열기".into(), Ctl::DataFolder, 0)),
@@ -674,7 +694,11 @@ impl App {
             (Some(s @ (Stage::Getting(_) | Stage::Installing)), _) => row_body("새 버전", s.text(), Widget::None),
             (Some(Stage::Failed), _) => row_body("새 버전", "업데이트하지 못했어요 · 릴리스 페이지에서 직접 받을 수 있어요", releases()),
             (_, Some(v)) => row_body(format!("새 버전 {v}"), "받아서 바꾸고 다시 켜요 · 화면은 그대로 돌아와요", Widget::Button("업데이트".into(), Ctl::Update, 0)),
-            _ => row_body("새 버전", "새 버전이 나왔는지 릴리스 페이지에서 확인해요", releases()),
+            _ => row_body(
+                "새 버전",
+                sakadu::update::by_hand_text(self.update_by_hand()),
+                Widget::Buttons(vec![("릴리스 열기".into(), Ctl::Releases), ("지금 확인".into(), Ctl::UpdateAsk)]),
+            ),
         }
     }
 
@@ -768,6 +792,15 @@ impl App {
                         let br = R::new(cr - ww, cy - half, cr, cy + half);
                         wl = br.l;
                         parts.push(Item::Button { r: br, label, chevron: false, hit: SetHit::Ctl(ctl, k) });
+                    }
+                    Widget::Buttons(list) => {
+                        let mut x = cr - ww;
+                        wl = x;
+                        for (label, ctl) in list {
+                            let bw = button_w(g, &label);
+                            parts.push(Item::Button { r: R::new(x, cy - half, x + bw, cy + half), label, chevron: false, hit: SetHit::Ctl(ctl, 0) });
+                            x += bw + BTN_GAP;
+                        }
                     }
                     Widget::Key(label, capturing, ctl) => {
                         let shown = if capturing { "키를 누르세요…".to_string() } else { label.clone() };
@@ -923,6 +956,7 @@ impl App {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
             Ctl::UpdateCheck => self.set_update_check(!self.update.check),
+            Ctl::UpdateAsk => self.update_ask(),
             Ctl::Update => self.update_press(),
             Ctl::LinkZones => {
                 let on = !self.look.link_zones;
@@ -1558,6 +1592,10 @@ fn layout_keys(keys: &Keymap) -> String {
     if all.iter().enumerate().all(|(i, l)| *l == format!("Ctrl+{}", i + 1)) { "Ctrl+1~5".to_string() } else { all.join(" · ") }
 }
 
+fn button_w(g: &Gfx, label: &str) -> f32 {
+    g.measure(label, Font::Normal) + 32.0
+}
+
 /// 줄 오른쪽 조작이 차지하는 (폭, 높이). settings_items가 이 폭으로 조작을 놓는다 (줄을 내릴지 정할 때와 같은 값)
 fn widget_size(g: &Gfx, w: &Widget) -> (f32, f32) {
     match w {
@@ -1569,7 +1607,8 @@ fn widget_size(g: &Gfx, w: &Widget) -> (f32, f32) {
             (n * 24.0 + (n - 1.0).max(0.0) * 12.0, 24.0)
         }
         Widget::Drop(label, _) => ((g.measure(label, Font::Normal) + 44.0).clamp(108.0, 260.0), CTL_H),
-        Widget::Button(label, ..) => (g.measure(label, Font::Normal) + 32.0, CTL_H),
+        Widget::Button(label, ..) => (button_w(g, label), CTL_H),
+        Widget::Buttons(list) => (list.iter().map(|(label, _)| button_w(g, label) + BTN_GAP).sum::<f32>() - BTN_GAP, CTL_H),
         Widget::Key(label, capturing, _) => {
             let shown = if *capturing { "키를 누르세요…" } else { label.as_str() };
             ((g.measure(shown, Font::Normal) + 28.0).max(96.0), CTL_H)

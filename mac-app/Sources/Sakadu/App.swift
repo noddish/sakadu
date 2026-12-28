@@ -245,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 설정… ⌘,
     @objc func showSettings(_ sender: Any?) {
+        if !settings.isVisible { Updater.shared.forgetByHand() }
         settings.show {
             SettingsModel(indexAtStartup: SearchIndex.wanted, save: { SearchIndex.setWanted($0) },
                           onChange: { [weak self] on in self?.main?.search.startupIndexingChanged(on) },
@@ -401,7 +402,7 @@ enum Snapshot {
             // --note 말 [--undo]: 알림 (--undo면 되돌리기 단추를 붙인 모습)
             if let note = value("--note") { w.panes.active.toast.show(note, undo: CommandLine.arguments.contains("--undo") ? {} : nil) }
             // --update 단계(ready·getting·failed): 새 버전 알림이 떠 있는 모습
-            if let stage = value("--update"), let v = UpdateVersion(newerIn: UpdateRule.latestURL.replacingOccurrences(of: "latest", with: "tag/v99.0.0")) {
+            if let stage = value("--update"), !["latest", "unknown"].contains(stage), let v = UpdateVersion(newerIn: UpdateRule.latestURL.replacingOccurrences(of: "latest", with: "tag/v99.0.0")) {
                 let offer = UpdateWork.Offer(version: v, sum: "")
                 Updater.shared.debugShow(stage == "getting" ? .getting(42) : stage == "failed" ? .failed : .ready(v), offer: offer)
             }
@@ -425,6 +426,8 @@ enum Snapshot {
             // --settings: 설정 창을 찍는다 (사용자의 설정을 읽기만 한다)
             let app = NSApp.delegate as? AppDelegate
             if args.contains("--settings") { app?.showSettings(nil) }
+            // --settings --update latest·unknown: '지금 확인'을 누른 뒤의 모습
+            if let stage = value("--update"), ["latest", "unknown"].contains(stage) { Updater.shared.debugAnswer(stage == "latest" ? .latest : .unknown, byHand: true) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 guard let win = args.contains("--settings") ? app?.settings.debugWindow : w.window, let frame = win.contentView?.superview else { exit(1) }
                 for p in w.panes.panes { FileHandle.standardError.write("칸 \(p.debugColumns)\n".data(using: .utf8)!) }
@@ -4156,6 +4159,18 @@ extension SelfTest {
         check("새 버전: 닫으면 칩이 사라짐", chip.isHidden && (bar.accessibilityChildren()?.count ?? 0) == 4)
         up.setCheck(false)
         check("새 버전: 설정에서 끄면 저장하고 알리지 않음", !up.check && !UpdateRule.check && !v.mayTell && up.offer == nil)
+        up.debugAnswer(.found(offer), byHand: false)
+        check("새 버전: 꺼 두면 묻던 답이 와도 알리지 않음", up.offer == nil && up.stage == nil)
+        up.debugAnswer(.latest, byHand: true)
+        check("새 버전: 꺼 두고 '지금 확인' → 최신이라고 알림", up.byHand == .latest && up.byHand.text.contains(Core.version) && up.offer == nil)
+        up.lookNow()
+        check("새 버전: 확인하지 못하면 그렇다고 알림 (자체 시험은 묻지 않는다)", up.byHand == .unknown && up.byHand.text != UpdateByHand.latest.text)
+        up.debugAnswer(.found(offer), byHand: true)
+        check("새 버전: 꺼 두고 '지금 확인' → 설정에서 업데이트할 수 있고 칩은 뜨지 않음", up.offer == offer && up.byHand == .idle && up.stage == nil && chip.isHidden)
+        up.debugAnswer(.latest, byHand: true)
+        up.forgetByHand()
+        check("새 버전: 설정을 다시 열면 예전 결과를 잊음", up.byHand == .idle)
+        up.debugShow(nil)
         up.setCheck(true)
         check("새 버전: 다시 켜면 알림", up.check && UpdateRule.check && v.mayTell)
 
