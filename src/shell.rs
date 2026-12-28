@@ -4,8 +4,11 @@
 use crate::listing::{ATTR_DIR, Entry, Kind};
 use crate::undo::{Done, Sink, Undo, Undone};
 use crate::util::{self, wide};
+use sakadu::pack::Work;
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileAttributesW,
@@ -1069,6 +1072,8 @@ pub enum FileOp {
     Rename { path: String, name: String },
     /// 숨기기(hide)·숨김 풀기 (#191): 셸을 거치지 않고 속성만 바꾼다 (crate::hide)
     Hide { paths: Vec<String>, hide: bool },
+    /// 압축하기·압축 풀기: 셸을 거치지 않는다 (sakadu::pack). stop을 켜면 그만두고 만들던 것을 치운다
+    Pack { work: Work, stop: Arc<AtomicBool> },
     /// Ctrl+Z: 기록해 둔 작업을 반대로 실행
     Undo(Undo),
 }
@@ -1088,17 +1093,28 @@ pub struct OpReport {
     pub moved: Vec<(String, String)>,
     /// 알림에 덧붙일 말: 바꾸지 못한 항목이 있었다 (숨기기. 셸 작업은 셸이 직접 안내 창을 띄운다)
     pub note: Option<String>,
+    /// 압축하기·압축 풀기의 결과
+    pub packed: Option<Packed>,
     /// 이 작업이 도는 동안 폴더 변경 알림으로 다시 읽기를 미뤄 둔 폴더 (held_dirs). 창이 이 알림을 받으면 푼다
     pub held: Vec<String>,
     /// 창이 이 알림을 처리할 때까지 작업 중으로 센다. 그 전에 끝나면 되돌리기 기록·잘라내기 뒤처리를 잃는다
     _running: Option<RunningOp>,
 }
 
-/// 오래 걸리는 숨기기(#191)의 진행 (WM_APP_OPSTEP): "숨기는 중 1,200/5,000"
+/// 압축하기·압축 풀기의 결과: 알림의 글과 만든 것의 전체 경로 (하나도 만들지 못했으면 빈 목록)
+pub struct Packed {
+    pub text: String,
+    pub made: Vec<String>,
+}
+
+/// 오래 걸리는 작업의 진행 (WM_APP_OPSTEP): "숨기는 중 1,200/5,000"(#191), "압축하는 중… 35%"
 pub struct OpStep {
-    pub label: &'static str,
-    pub done: usize,
-    pub total: usize,
+    pub text: String,
+}
+
+/// 항목 수로 세는 진행의 글
+fn count_text(label: &str, done: usize, total: usize) -> String {
+    format!("{label} {}/{}", util::grouped(done as u64), util::grouped(total as u64))
 }
 
 /// 이만큼 넘게 걸리면 진행을 알리기 시작하고, 그 뒤로는 이 간격마다
@@ -1110,15 +1126,16 @@ fn step_due(elapsed: std::time::Duration, since_last: Option<std::time::Duration
     done < total && elapsed >= STEP_AFTER && since_last.is_none_or(|d| d >= STEP_EVERY)
 }
 
-/// 항목 하나를 끝낼 때마다 부를 진행 알리미 (crate::hide::apply의 step). 창에 너무 자주 보내지 않는다 (step_due)
-fn step_poster(owner: HWND, label: &'static str, total: usize) -> impl FnMut(usize) {
+/// 항목 하나를 끝낼 때마다 부를 진행 알리미 (crate::hide::apply의 step). 창에 너무 자주 보내지 않는다 (step_due).
+/// text는 끝낸 수로 알림의 글을 만든다
+fn step_poster(owner: HWND, total: usize, text: impl Fn(usize) -> String) -> impl FnMut(usize) {
     let owner = SendHwnd(owner);
     let start = std::time::Instant::now();
     let mut last: Option<std::time::Instant> = None;
     move |done| {
         if step_due(start.elapsed(), last.map(|t| t.elapsed()), done, total) {
             last = Some(std::time::Instant::now());
-            post_box(owner.get(), crate::WM_APP_OPSTEP, Box::new(OpStep { label, done, total }));
+            post_box(owner.get(), crate::WM_APP_OPSTEP, Box::new(OpStep { text: text(done) }));
         }
     }
 }
@@ -1171,10 +1188,22 @@ fn spawn_op(hwnd: HWND, op: FileOp, cut: Option<(u32, Vec<String>, u64)>) {
             FileOp::Hide { paths, hide } => {
                 let t = std::time::Instant::now();
                 let label = if *hide { "숨기는 중" } else { "숨김 푸는 중" };
-                let o = crate::hide::apply(paths, *hide, &mut step_poster(owner.get(), label, paths.len()));
+                let total = paths.len();
+                let o = crate::hide::apply(paths, *hide, &mut step_poster(owner.get(), total, |done| count_text(label, done, total)));
                 crate::diag::log(|| format!("hide: {} item(s) hide={hide} in {:?}: changed {}, already {}, failed {}", paths.len(), t.elapsed(), o.changed.len(), o.already, o.failed.len()));
                 report.note = crate::hide::failed_text(&o.failed);
                 report.undo = (!o.changed.is_empty()).then_some(Undo::Hidden { hide: *hide, items: o.changed });
+                Vec::new()
+            }
+            FileOp::Pack { work, stop } => {
+                let t = std::time::Instant::now();
+                let mut post = step_poster(owner.get(), 100, |done| work.step_text(done as u8));
+                let r = work.run(stop, &mut |percent| post(percent.into()));
+                crate::diag::log(|| format!("pack: {} in {:?}: made {}, skipped {}, failed {}", work.name(), t.elapsed(), r.made.len(), r.skipped, r.failed.len()));
+                // 만든 직후의 표식을 남겨, 되돌릴 때 그사이 바뀐 것은 휴지통으로 보내지 않게 한다
+                let items: Vec<_> = r.made.iter().filter_map(|p| Some((p.clone(), crate::undo::stamp(p, true)?))).collect();
+                report.undo = (!items.is_empty()).then_some(Undo::Packed { name: work.name(), items });
+                report.packed = Some(Packed { text: r.text(work), made: r.made });
                 Vec::new()
             }
             FileOp::Undo(u) => {
@@ -1219,6 +1248,7 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
             add(dest.clone());
         }
         FileOp::Rename { path, .. } => util::parent(path).into_iter().for_each(&mut add),
+        FileOp::Pack { work, .. } => work.dirs().into_iter().for_each(&mut add),
         FileOp::Undo(u) => u.dirs().into_iter().for_each(&mut add),
     }
     for d in done {
@@ -1234,9 +1264,10 @@ fn op_dirs(op: &FileOp, done: &[Done]) -> Vec<String> {
     out
 }
 
-/// 숨기기와 그 되돌리기는 항목마다 변경 알림이 와서, 끝났을 때만 한 번 다시 읽는다
+/// 숨기기와 그 되돌리기는 항목마다 변경 알림이 와서, 끝났을 때만 한 번 다시 읽는다. 압축하기·압축 풀기도 그렇다:
+/// 만드는 동안 임시 이름의 것이 목록에 나타나 쓰는 대로 자꾸 바뀐다
 fn holds_reload(op: &FileOp) -> bool {
-    matches!(op, FileOp::Hide { .. } | FileOp::Undo(Undo::Hidden { .. }))
+    matches!(op, FileOp::Hide { .. } | FileOp::Pack { .. } | FileOp::Undo(Undo::Hidden { .. }))
 }
 
 /// 작업 도중에 폴더 변경 알림으로 다시 읽지 않을 폴더
@@ -1269,7 +1300,7 @@ fn run_undo(owner: HWND, u: &Undo) -> Undone {
         }
         // 숨김: 같은 번호의 항목이 아직 바꾼 그대로일 때만 되돌린다. 바꾸지 못한 것은 다시 시도할 수 있게 남는다
         Undo::Hidden { hide, items } => {
-            let o = crate::hide::undo(items, *hide, &mut step_poster(owner, "되돌리는 중", items.len()));
+            let o = crate::hide::undo(items, *hide, &mut step_poster(owner, items.len(), |done| count_text("되돌리는 중", done, items.len())));
             for (p, e) in &o.failed {
                 crate::diag::log(|| format!("undo: could not change hidden on {p}: {e}"));
             }
@@ -1406,8 +1437,8 @@ fn run_file_op(owner: HWND, op: &FileOp) -> Result<Vec<Done>> {
                 fo.SetOperationFlags(FOF_ALLOWUNDO)?;
                 fo.RenameItem(&item(path)?, &HSTRING::from(name.as_str()), None)?;
             }
-            // 숨기기는 셸 파일 작업을 쓰지 않는다 (spawn_op)
-            FileOp::Hide { .. } => {
+            // 숨기기와 압축은 셸 파일 작업을 쓰지 않는다 (spawn_op)
+            FileOp::Hide { .. } | FileOp::Pack { .. } => {
                 let _ = fo.Unadvise(cookie);
                 return Ok(Vec::new());
             }
@@ -1423,7 +1454,7 @@ fn run_file_op(owner: HWND, op: &FileOp) -> Result<Vec<Done>> {
                         fo.MoveItem(&item(now)?, &item(&parent)?, &HSTRING::from(util::file_name(was)), None)?;
                     }
                 }
-                Undo::Copy(paths) => {
+                Undo::Copy(paths) | Undo::Packed { items: paths, .. } => {
                     fo.SetOperationFlags(FILEOPERATION_FLAGS(to_recycle))?;
                     for (p, _) in paths {
                         fo.DeleteItem(&item(p)?, None)?;
@@ -2157,6 +2188,10 @@ mod tests {
         let back = FileOp::Undo(Undo::Hidden { hide: true, items: vec![("C:\\a\\x.txt".into(), (1, 2))] });
         assert_eq!(held_dirs(&back), ["C:\\a"]);
         assert!(held_dirs(&mv).is_empty(), "shell operations do not hold reloads");
+        // 압축하기·압축 풀기: 만든 것이 놓이는 폴더. 만드는 동안의 임시 이름으로 자꾸 다시 읽지 않는다
+        let pack = |work| FileOp::Pack { work, stop: Arc::default() };
+        assert_eq!(held_dirs(&pack(Work::zip(s(&["C:\\a\\x.txt", "C:\\A\\y.txt"]), "D:\\b"))), ["C:\\a"]);
+        assert_eq!(held_dirs(&pack(Work::Unzip { archives: s(&["C:\\a\\x.zip", "D:\\b\\y.7z"]) })), ["C:\\a", "D:\\b"]);
         // 떨어져 있는 같은 폴더, 소문자로 쓸 때 바이트 수가 다른 글자도 처음 경로만 남긴다
         let many = FileOp::Hide { paths: s(&["C:\\Ⱥ\\x", "D:\\다른 곳\\y", "c:\\ⱥ\\z", "D:\\다른 곳\\u"]), hide: false };
         assert_eq!(held_dirs(&many), ["C:\\Ⱥ", "D:\\다른 곳"]);

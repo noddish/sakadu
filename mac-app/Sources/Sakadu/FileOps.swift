@@ -11,7 +11,7 @@ nonisolated struct JobOutcome: Sendable {
     var rename: String?
     /// 하지 못한 것이 있다: 알림을 닫을 때까지 남긴다
     var failed = false
-    /// 되돌릴 수 있는 일(옮기기·복사·휴지통·복제)을 기록했으면 그때의 기록 판: 알림에 되돌리기 단추를 붙인다
+    /// 되돌릴 수 있는 일(옮기기·복사·휴지통·복제·압축)을 기록했으면 그때의 기록 판: 알림에 되돌리기 단추를 붙인다
     var undoRev: UInt64?
 }
 
@@ -58,7 +58,10 @@ nonisolated final class FileDesk: @unchecked Sendable {
         return sakadu_desk_progress(raw, &done, &total) ? (done, total) : nil
     }
 
-    /// 지금 하는 일을 그만둔다: 하던 하나까지만 하고 남은 것은 하지 않는다
+    /// 지금 하는 일의 진행이 백분율인지 (압축하기·압축 풀기)
+    func progressIsPercent() -> Bool { sakadu_desk_progress_percent(raw) }
+
+    /// 지금 하는 일을 그만둔다: 하던 하나까지만 하고 남은 것은 하지 않는다 (압축은 바로 멈추고 만들던 것을 치운다)
     func cancel() { sakadu_desk_cancel(raw) }
 
     /// 맡긴 작업의 번호를 돌려준다 (running과 견준다). offersUndo: 그 일이 기록을 남기면 알림에 되돌리기 단추를 붙인다
@@ -155,6 +158,18 @@ nonisolated final class FileDesk: @unchecked Sendable {
     func duplicate(in dir: String, items: [(name: String, id: UInt64)], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
         let names = items.map(\.name), ids = items.map(\.id)
         return run(offersUndo: true, { d in Self.withCStrings(names) { sakadu_desk_duplicate(d, dir, $0, ids, names.count) } }, done: done)
+    }
+
+    /// paths(전체 경로)를 zip 하나로 압축한다: 모두 한 폴더에 있으면 그 폴더에, 아니면 보고 있는 dir에
+    @MainActor @discardableResult
+    func zip(in dir: String, paths: [String], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
+        run(offersUndo: true, { d in Self.withCStrings(paths) { sakadu_desk_zip(d, dir, $0, paths.count) } }, done: done)
+    }
+
+    /// 압축 파일들(전체 경로)을 저마다 있는 폴더에 푼다
+    @MainActor @discardableResult
+    func unzip(_ paths: [String], done: @escaping @MainActor (JobOutcome) -> Void) -> Int {
+        run(offersUndo: true, { d in Self.withCStrings(paths) { sakadu_desk_unzip(d, $0, paths.count) } }, done: done)
     }
 
     @MainActor func undo(done: @escaping @MainActor (JobOutcome) -> Void) {
@@ -564,7 +579,8 @@ final class RenameEditor: NSObject, NSTextFieldDelegate {
         since = start
         guard Date().timeIntervalSince(start) >= FileDesk.progressDelay, let p = FileDesk.shared.progress() else { return }
         shown = true
-        toast?.showProgress(p.total > 1 ? "\(doing) \(p.done)/\(p.total)" : "\(doing)…") { FileDesk.shared.cancel() }
+        let count = FileDesk.shared.progressIsPercent() ? "\(doing)… \(p.done)%" : p.total > 1 ? "\(doing) \(p.done)/\(p.total)" : "\(doing)…"
+        toast?.showProgress(count) { FileDesk.shared.cancel() }
     }
 
     func stop() {
@@ -752,6 +768,35 @@ extension PaneViewController {
     func duplicateSelection() {
         guard let (root, dir, items) = changeTargets() else { return }
         watch("복제하는 중") { FileDesk.shared.duplicate(in: dir, items: items, done: $0) } then: { [weak self] o in self?.apply(o, in: root, parent: dir) }
+    }
+
+    /// 고른 것들을 같은 폴더의 zip 하나로 압축한다. 만든 것을 고른다
+    func zipSelection() {
+        guard let (root, dir, items) = changeTargets() else { return }
+        let paths = items.map { (dir as NSString).appendingPathComponent($0.name) }
+        watch("압축하는 중") { FileDesk.shared.zip(in: dir, paths: paths, done: $0) } then: { [weak self] o in self?.apply(o, in: root, parent: dir) }
+    }
+
+    /// 압축 풀기를 할 압축 파일들과 그것이 있는 폴더: 고른 것이 모두 압축 파일이면 그것들, 압축 파일 안에서는 보고 있는 그 압축 파일
+    var unzipTargets: (paths: [String], dir: String)? {
+        if let archive = tab.listing?.archive { return ([archive], (archive as NSString).deletingLastPathComponent) }
+        let items = selectedItems
+        guard canChangeFiles, !items.isEmpty, items.allSatisfy({ !$0.isDir && Archive.isName($0.name) }),
+              let dir = selectedDirectory(items, warn: false) else { return nil }
+        return (items.map(\.path), dir)
+    }
+
+    var unzipTitle: String { inArchive ? "이 압축 파일 풀기" : "압축 풀기" }
+
+    /// 압축 파일들을 있는 폴더에 통째로 푼다. 푼 것을 고른다
+    func unzipSelection() {
+        guard let (paths, dir) = unzipTargets else { toast.show("압축 파일을 먼저 고르세요"); return }
+        let (root, inside) = (tab.path, inArchive)
+        endRename()
+        watch("압축 푸는 중") { FileDesk.shared.unzip(paths, done: $0) } then: { [weak self] o in
+            // 압축 파일 안을 보고 있었으면 푼 것은 그 밖에 있다: 알리기만 한다
+            if inside { self?.notify(o) } else { self?.apply(o, in: root, parent: dir) }
+        }
     }
 
     /// 여러 개를 하는 일을 맡기고, 오래 걸리면 진행을 보인다 (doing: "복사하는 중"). 끝나면 진행을 내리고 then
@@ -1152,6 +1197,9 @@ extension PaneViewController {
             add("경로 복사", #selector(menuCopyPaths(_:)))
             add("복제", #selector(duplicate(_:)), on: canChange)
             menu.addItem(.separator())
+            if !inArchive, unzipTargets != nil { add(unzipTitle, #selector(menuUnzip(_:))) }
+            add("압축하기", #selector(menuZip(_:)), on: canChange)
+            menu.addItem(.separator())
             // 맨 위에 고정: 이 폴더의 목록에서 (폴더에 붙는다). 아래의 고정하기는 사이드바의 고정한 곳이다
             if topState != nil { add(topTitle, #selector(menuTop(_:))) }
             // 숨기기·숨김 풀기 (#191): Windows처럼 맨 위에 고정 바로 아래
@@ -1167,6 +1215,7 @@ extension PaneViewController {
             add("붙여넣기", #selector(paste(_:)), on: canChange && FileClipboard.hasFiles)
             add("여기로 옮기기", #selector(pasteMove(_:)), on: canChange && FileClipboard.hasFiles)
             add("경로 복사", #selector(menuCopyPaths(_:)))
+            if inArchive { add(unzipTitle, #selector(menuUnzip(_:))) }
             menu.addItem(.separator())
             // 정렬 기준: 메뉴 막대의 보기 › 정렬 기준과 같은 줄 (메인 창이 받는다)
             if let main = view.window?.windowController as? MainWindowController {
@@ -1281,6 +1330,8 @@ extension PaneViewController {
     @objc private func menuTop(_ sender: Any?) { toggleTop() }
     @objc private func menuHide(_ sender: Any?) { toggleHiddenSelection() }
     @objc private func menuCopyPaths(_ sender: Any?) { copyPaths() }
+    @objc private func menuZip(_ sender: Any?) { zipSelection() }
+    @objc private func menuUnzip(_ sender: Any?) { unzipSelection() }
 
     // ── 메뉴 ──
 
