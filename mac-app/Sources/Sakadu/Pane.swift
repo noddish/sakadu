@@ -716,7 +716,11 @@ final class PaneViewController: NSViewController {
         startScroll.isHidden = true
         startView.onOpen = { [weak self] path, newTab in self?.openFromStart(path, newTab: newTab) }
         startView.onForget = { [weak self] in self?.onForgetRecent?($0) }
-        startView.onTip = { [weak self] in self?.onTip?($0) }
+        startView.onTip = { [weak self] tip in
+            // 가운데 단추로 다른 칸의 카드를 눌러도 그 칸에서 한다 (runTip은 지금 칸에서 한다)
+            self?.becameActive()
+            self?.onTip?(tip)
+        }
         startView.onActivate = { [weak self] in self?.becameActive() }
         startView.onTab = { [weak self] step in self.map { $0.delegate?.paneCycle($0, by: step) ?? false } ?? false }
         startView.onType = { [weak self] in self?.typeToFilter($0) ?? false }
