@@ -323,6 +323,9 @@ nonisolated enum Archive {
         return String(cString: s)
     }
 
+    /// 이름이 압축 파일의 것인지 (확장자만 본다: 메뉴를 만들 때 디스크를 읽지 않는다)
+    static func isName(_ name: String) -> Bool { sakadu_archive_name(name) }
+
     /// 열 때 폴더처럼 들어갈 압축 파일인지. 파일을 읽는다: 뒷줄에서 부른다
     static func enterable(_ path: String) -> Bool { sakadu_archive_enterable(path) }
 

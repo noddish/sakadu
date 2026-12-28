@@ -177,6 +177,8 @@ pub enum Undo {
     Move(Vec<(String, String, Stamp)>),
     /// (만들어진 복사본, 복사 직후 표식)
     Copy(Vec<(String, Stamp)>),
+    /// 압축하기·압축 풀기로 만든 것 (만든 직후 표식). name은 "압축"이나 "압축 풀기" (sakadu::pack::Work::name)
+    Packed { name: &'static str, items: Vec<(String, Stamp)> },
     /// (휴지통 항목, 원래 경로)
     Recycle(Vec<(String, String)>),
     /// 새 폴더 (만든 직후 표식)
@@ -275,6 +277,7 @@ impl Undo {
             Undo::Rename { now, name, .. } => format!("이름 바꾸기 되돌림: ‘{}’ → ‘{name}’", util::file_name(now)),
             Undo::Move(v) => format!("이동 {}개 되돌림 (원래 자리로)", v.len()),
             Undo::Copy(v) => format!("복사 {}개 되돌림 (복사본은 휴지통으로)", v.len()),
+            Undo::Packed { name, .. } => format!("{name} 되돌림 (만든 것은 휴지통으로)"),
             Undo::Recycle(v) => format!("삭제 {}개 되돌림 (휴지통에서 복원)", v.len()),
             Undo::Create(p, _) => format!("‘{}’ 만들기 되돌림 (휴지통으로)", util::file_name(p)),
             Undo::Hidden { hide: true, items } => format!("숨기기 {}개 되돌림", items.len()),
@@ -282,7 +285,8 @@ impl Undo {
         }
     }
 
-    /// 작업이 끝났을 때 알림에 쓸 말 (되돌리기 단추와 함께). 이름 바꾸기·새 폴더는 결과가 바로 보이니 알리지 않는다
+    /// 작업이 끝났을 때 알림에 쓸 말 (되돌리기 단추와 함께). 이름 바꾸기·새 폴더는 결과가 바로 보이니 알리지 않는다.
+    /// 압축의 글은 결과(뺀 것, 실패)와 함께 따로 온다 (shell::Packed)
     pub fn done_text(&self) -> Option<String> {
         let n = |len: usize| util::grouped(len as u64);
         match self {
@@ -291,7 +295,7 @@ impl Undo {
             Undo::Recycle(v) => Some(format!("{}개를 휴지통으로 옮겼어요", n(v.len()))),
             Undo::Hidden { hide: true, items } => Some(format!("{}개를 숨겼어요", n(items.len()))),
             Undo::Hidden { hide: false, items } => Some(format!("{}개의 숨김을 풀었어요", n(items.len()))),
-            Undo::Rename { .. } | Undo::Create(..) => None,
+            Undo::Rename { .. } | Undo::Create(..) | Undo::Packed { .. } => None,
         }
     }
 
@@ -300,7 +304,7 @@ impl Undo {
         let paths: Vec<&str> = match self {
             Undo::Rename { now, .. } | Undo::Create(now, _) => vec![now],
             Undo::Move(v) => v.iter().flat_map(|(now, was, _)| [now.as_str(), was.as_str()]).collect(),
-            Undo::Copy(v) => v.iter().map(|(p, _)| p.as_str()).collect(),
+            Undo::Copy(v) | Undo::Packed { items: v, .. } => v.iter().map(|(p, _)| p.as_str()).collect(),
             Undo::Recycle(v) => v.iter().map(|(_, was)| was.as_str()).collect(),
             Undo::Hidden { items, .. } => items.iter().map(|(p, _)| p.as_str()).collect(),
         };
@@ -311,7 +315,7 @@ impl Undo {
         match self {
             Undo::Rename { .. } | Undo::Create(..) => 1,
             Undo::Move(v) => v.len(),
-            Undo::Copy(v) => v.len(),
+            Undo::Copy(v) | Undo::Packed { items: v, .. } => v.len(),
             Undo::Recycle(v) => v.len(),
             Undo::Hidden { items, .. } => items.len(),
         }
@@ -339,6 +343,10 @@ impl Undo {
                 let keep: Vec<_> = v.iter().filter(|(p, s)| same(p, true, s)).cloned().collect();
                 (!keep.is_empty()).then_some(Undo::Copy(keep))
             }
+            Undo::Packed { name, items } => {
+                let items: Vec<_> = items.iter().filter(|(p, s)| same(p, true, s)).cloned().collect();
+                (!items.is_empty()).then_some(Undo::Packed { name, items })
+            }
             // 휴지통 복원은 아무것도 지우지 않는다. 원래 자리에 같은 이름이 있으면 셸이 물어본다
             // 숨김은 되돌리면서 항목마다 본다 (같은 번호의 항목이고 숨김이 아직 바꾼 그대로인지: crate::hide::undo)
             Undo::Recycle(_) | Undo::Hidden { .. } => Some(self.clone()),
@@ -353,6 +361,7 @@ impl Undo {
             Undo::Rename { now, .. } | Undo::Create(now, _) => (!done(now)).then(|| self.clone()),
             Undo::Move(v) => Some(Undo::Move(v.iter().filter(|(now, ..)| !done(now)).cloned().collect())),
             Undo::Copy(v) => Some(Undo::Copy(v.iter().filter(|(p, _)| !done(p)).cloned().collect())),
+            Undo::Packed { name, items } => Some(Undo::Packed { name, items: items.iter().filter(|(p, _)| !done(p)).cloned().collect() }),
             Undo::Recycle(v) => Some(Undo::Recycle(v.iter().filter(|(bin, _)| !done(bin)).cloned().collect())),
             Undo::Hidden { hide, items } => Some(Undo::Hidden { hide: *hide, items: items.iter().filter(|(p, _)| !done(p)).cloned().collect() }),
         };
@@ -674,6 +683,13 @@ mod tests {
         std::fs::remove_file(base.join("copy2.txt")).unwrap();
         std::fs::write(base.join("copy2.txt"), b"different").unwrap();
         std::fs::write(base.join("copied\\sub\\new.txt"), b"new").unwrap();
+
+        // 압축하기·압축 풀기로 만든 것도 같다: 그대로인 것만 되돌리고, 되돌린 것은 다시 시도할 기록에서 빠진다
+        let packed = Undo::Packed { name: "압축 풀기", items: vec![(p("copy1.txt"), stamp(&p("copy1.txt"), true).unwrap()), (p("copy2.txt"), Stamp::default())] };
+        assert_eq!((packed.len(), packed.describe().as_str(), packed.dirs()[0].as_str()), (2, "압축 풀기 되돌림 (만든 것은 휴지통으로)", &*base.to_string_lossy()));
+        let (todo, changed) = packed.verified(stamp);
+        assert_eq!((todo.map(|u| u.len()), changed), (Some(1), vec![p("copy2.txt")]));
+        assert_eq!(finished(&packed, &[p("COPY1.txt")]).retry.map(|u| u.len()), Some(1));
 
         let (todo, changed) = created.verified(stamp);
         assert_eq!(todo, None);

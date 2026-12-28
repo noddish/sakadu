@@ -1206,7 +1206,9 @@ impl App {
     }
 
     pub(super) fn escape(&mut self, p: usize) {
-        if !self.panes[p].tab().filter.is_empty() {
+        if self.stop_packing(p) {
+            // 압축하기·압축 풀기를 그만둔다. 고른 것과 필터는 그대로 둔다
+        } else if !self.panes[p].tab().filter.is_empty() {
             self.clear_filter();
         } else {
             self.panes[p].tab_mut().clear_selection();
@@ -1225,6 +1227,8 @@ impl App {
             Action::AddFavorite => self.add_pin(),
             Action::PinTop => self.toggle_pin_top(p),
             Action::HideItems => self.toggle_hidden_items(p),
+            Action::Zip => self.zip_selected(p),
+            Action::Unzip => self.unzip_selected(p),
             Action::NewTab => self.new_tab(p, None, true),
             // 고른 탭이 있으면 모두 닫는다 (#159)
             Action::CloseTab => {
