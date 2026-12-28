@@ -1,4 +1,5 @@
 import AppKit
+import Quartz
 import SakaduBridge
 
 /// 시작 화면의 기능 카드 ('이런 것도 돼요'): 누르면 그 기능을 바로 해 주고, 다음에 여는 법을 한 줄로 알린다.
@@ -121,11 +122,23 @@ extension MainWindowController {
         }
     }
 
-    /// 골라 둔 파일을 훑어보고, 닫으면 다음에 여는 법을 알린다 (떠 있는 동안에는 판에 가려 보이지 않는다)
+    /// 골라 둔 파일을 훑어보고, 닫으면 다음에 여는 법을 알린다 (떠 있는 동안에는 판에 가려 보이지 않는다).
+    /// 닫혔는지는 판이 보이는지로 안다: endPreviewPanelControl은 판을 다루는 칸이 바뀌는 것이라 닫힘과 다르다
     private static func lookFromTip(_ p: PaneViewController) {
         guard !p.selectedItems.isEmpty else { return }
-        p.lookClosed = { [weak p] in p?.toast.show("파일을 고르고 Space를 누르면 다시 보여요") }
         p.toggleQuickLook()
+        Task { [weak p] in
+            func wait(while visible: Bool, tries: Int) async -> Bool {
+                for _ in 0..<tries {
+                    if QLPreviewPanel.shared().isVisible != visible { return true }
+                    try? await Task.sleep(for: .seconds(0.2))
+                }
+                return false
+            }
+            // 뜨지 않았으면 알리지 않는다. 10분 넘게 띄워 두면 그만 본다
+            guard await wait(while: false, tries: 10), await wait(while: true, tries: 3000) else { return }
+            p?.toast.show("파일을 고르고 Space를 누르면 다시 보여요")
+        }
     }
 
     /// 맨 아래의 해 볼 만한 파일을 올린다: 자리가 옮겨지는 것이 보이게

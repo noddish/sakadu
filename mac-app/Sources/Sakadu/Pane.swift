@@ -155,8 +155,6 @@ final class PaneViewController: NSViewController {
     var pendingRename: (tab: PaneTab, dir: String, name: String)?
     /// 그 폴더를 읽어 보인 뒤에 할 일 (기능 카드가 연 폴더에서 이어서 한다). 읽는 사이 다른 탭이나 폴더로 가면 버린다
     var afterLoad: (tab: PaneTab, dir: String, run: () -> Void)?
-    /// 훑어보기를 닫으면 한 번 할 일 (기능 카드로 열었을 때의 알림)
-    var lookClosed: (() -> Void)?
     /// 파일 작업의 알림
     let toast = ToastView()
     private(set) var tabs: [PaneTab]
@@ -2177,9 +2175,6 @@ final class PaneViewController: NSViewController {
         MainActor.assumeIsolated {
             panel.dataSource = nil
             panel.delegate = nil
-            let closed = lookClosed
-            lookClosed = nil
-            closed?()
         }
     }
 }
