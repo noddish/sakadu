@@ -5373,11 +5373,11 @@ extension SelfTest {
         check("압축하기: 우클릭과 파일 메뉴에 있고, 폴더에는 압축 풀기가 없음",
               menu("압축하기")?.isEnabled == true && menu("압축 풀기") == nil && zipBar.map { w.validateMenuItem($0) } == true && unzipBar.map { w.validateMenuItem($0) } == false)
         if let item = menu("압축하기") { _ = NSApp.sendAction(item.action!, to: item.target, from: item) }
-        check("압축하기: 같은 폴더에 zip을 만들고 고름", await until { FileDesk.shared.busy == 0 && names().contains("사진.zip") } && picked() == ["사진.zip"])
+        check("압축하기: 같은 폴더에 zip을 만들고 고름", await until { FileDesk.shared.busy == 0 && picked() == ["사진.zip"] })
         check("압축하기: 알림과 되돌리기 단추", p.toast.text == "압축했어요 · 사진.zip" && p.toast.debugHasUndo && FileDesk.shared.undoName == "압축")
         check("압축 풀기: 압축 파일을 고르면 두 메뉴에", menu("압축 풀기")?.isEnabled == true && unzipBar.map { w.validateMenuItem($0) } == true && unzipBar?.title == "압축 풀기")
         if let item = menu("압축 풀기") { _ = NSApp.sendAction(item.action!, to: item.target, from: item) }
-        check("압축 풀기: 같은 이름이 있으면 번호를 붙이고 고름", await until { FileDesk.shared.busy == 0 && names().contains("사진 2") } && picked() == ["사진 2"])
+        check("압축 풀기: 같은 이름이 있으면 번호를 붙이고 고름", await until { FileDesk.shared.busy == 0 && picked() == ["사진 2"] })
         let photo = (demo as NSString).appendingPathComponent("사진 2/제주/바다.jpg")
         check("압축 풀기: 속까지 그대로", (try? String(contentsOfFile: photo, encoding: .utf8)) == "x" && p.toast.text == "압축을 풀었어요 · 사진 2")
         p.undo(nil)
