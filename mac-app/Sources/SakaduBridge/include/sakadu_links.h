@@ -82,6 +82,10 @@ char *sakadu_link_marks(void); // 표시한 폴더, 줄마다 하나
 void sakadu_link_marks_clear(void);
 bool sakadu_link_has_prev(void);
 char *sakadu_link_undo(char **error); // 바로 전 기록으로. 한 번 더 하면 돌아온다
+// 링크 그림판: 위쪽 '폴더' 판에 놓을 폴더들 (줄마다 하나. kept는 보이던 것, near는 가까이 둘 것. 표시한 폴더는 늘 들어간다).
+// 끌고 있는 dir을 folder나 id의 링크(folder가 NULL일 때)에 놓으면: 0 없음, 1 새 링크, 2 더하기, 3 이미 이어져 있음, 4 이을 수 없음 (3·4는 text에 알릴 말)
+char *sakadu_link_board_tray(const char *const *kept, size_t k, const char *const *near, size_t n);
+unsigned char sakadu_link_board_drop(const char *dir, const char *folder, const char *id, char **text);
 char *sakadu_link_relocate(const char *id, const char *folder, char **error); // 찾을 수 없는 Link 폴더를 옮긴 곳으로 다시 잇는다
 
 #ifdef __cplusplus

@@ -31,8 +31,6 @@ const STEP_BTN_W: f32 = 32.0;
 const STEP_VALUE_W: f32 = 64.0;
 /// 나란한 단추 사이
 const BTN_GAP: f32 = 8.0;
-/// 글자 입력 칸의 폭
-const TEXT_W: f32 = 240.0;
 const THEMES: [(&str, &str); 3] = [("system", "시스템"), ("light", "밝게"), ("dark", "어둡게")];
 const DATE_STYLES: [(&str, &str); 2] = [("relative", "오늘·어제"), ("full", "날짜와 시각")];
 /// 좁은 칸에서 자세히 보기의 열: 가로 스크롤(켜짐) 또는 열 숨기기
@@ -151,12 +149,10 @@ pub enum Ctl {
     SpaceUnseen(u8),
     /// 공유 공간 기록을 바로 앞에 저장했던 것으로 되돌리기
     SpacesUndo,
-    /// 새 Link 만들기 판 (#168, link_make): 이름 칸, 묶을 폴더(표시해 둔 것) 더하기와 몇 번째 빼기, 만들기, 모두 빼기
-    LinkName,
+    /// 링크 그림판의 '폴더' (link_board): 몇 번째 폴더 고르기, 폴더 더하기, 고른 폴더 잇기
+    BoardPick(u8),
     MarkAdd,
-    MarkRemove(u8),
     MarksMake,
-    MarksClear,
     /// 확장자별 우클릭 메뉴 줄 (#179) 번호마다: 위로·아래로 옮기기, 빼기 메뉴
     MenuLine(u8),
 }
@@ -189,15 +185,17 @@ pub struct Settings {
     service: bool,
     candidates: Vec<String>,
     /// 공유 공간마다 공유 폴더가 이 PC 디스크에서 사라졌는지 (네트워크 폴더는 보지 않는다: false)
-    space_gone: Vec<bool>,
+    pub(super) space_gone: Vec<bool>,
     /// 공간마다 어느 연결된 폴더에서도 보이지 않는 항목의 수 (#168: 함께 볼 폴더가 모두 그 Link에서 빠졌다)
-    space_unseen: Vec<usize>,
+    pub(super) space_unseen: Vec<usize>,
     /// 되돌릴 앞 기록(spaces.prev.txt)이 있는지
     space_prev: bool,
+    /// 링크 그림판의 '폴더'에 보이는 폴더들 (link_board)
+    pub(super) board_dirs: Vec<String>,
 }
 
 /// 화면에 놓인 것들. 그리기와 누른 곳 찾기가 같은 배치를 쓴다
-enum Item {
+pub(super) enum Item {
     Nav { r: R, label: &'static str, glyph: u16, on: bool, hit: SetHit },
     Back(R),
     Title(R, String),
@@ -214,13 +212,20 @@ enum Item {
     /// − 숫자 + 조작의 가운데 숫자 (누를 수 없다)
     Value(R, String),
     Key { r: R, label: String, capturing: bool, empty: bool, hit: SetHit },
-    /// 글자 입력 칸. 누르면 그 자리에 입력 상자가 열린다 (editing: 열려 있는 동안)
-    Text { r: R, text: String, editing: bool, hit: SetHit },
     Note(R, String),
+    /// 링크 그림판 (link_board): 폴더 그림, 더하기 그림, 이은 선, 가운데 링크 단추(폴더 수), 그 자리에서 고치는 링크 이름, 이름 옆 상태,
+    /// 폴더를 놓으면 그 링크에 더해지는 자리
+    Folder { r: R, path: String, on: bool, hit: SetHit },
+    AddFolder { r: R, hit: SetHit },
+    Wire(R),
+    Hub { r: R, folders: usize },
+    LinkTitle { r: R, text: String, editing: bool, hit: SetHit },
+    Status(R, String),
+    Land { r: R, link: usize },
 }
 
 /// 줄 오른쪽의 조작
-enum Widget {
+pub(super) enum Widget {
     None,
     Toggle(bool, Ctl),
     Seg(Vec<String>, usize, Ctl),
@@ -230,13 +235,11 @@ enum Widget {
     /// 나란한 단추들
     Buttons(Vec<(String, Ctl)>),
     Key(String, bool, Ctl),
-    /// 글자 입력 칸 (지금 글자)
-    Text(String, Ctl),
     /// − 숫자 + : 0번은 줄이기, 1번은 늘리기 (키보드 ←→도 같다)
     Stepper(String, Ctl),
 }
 
-struct Row {
+pub(super) struct Row {
     title: String,
     /// 설명. 줄에 마우스를 올리면 말풍선으로 보인다 (body면 이름 아래 둘째 줄에 늘 보인다)
     desc: String,
@@ -251,12 +254,12 @@ struct Card {
     rows: Vec<Row>,
 }
 
-fn row(title: impl Into<String>, desc: impl Into<String>, widget: Widget) -> Row {
+pub(super) fn row(title: impl Into<String>, desc: impl Into<String>, widget: Widget) -> Row {
     Row { title: title.into(), desc: desc.into(), status: String::new(), body: false, widget }
 }
 
 /// 상태가 이름 옆에 보이는 줄
-fn row_status(title: impl Into<String>, status: impl Into<String>, desc: impl Into<String>, widget: Widget) -> Row {
+pub(super) fn row_status(title: impl Into<String>, status: impl Into<String>, desc: impl Into<String>, widget: Widget) -> Row {
     Row { status: status.into(), ..row(title, desc, widget) }
 }
 
@@ -294,6 +297,7 @@ impl App {
             space_gone: Vec::new(),
             space_unseen: Vec::new(),
             space_prev: false,
+            board_dirs: Vec::new(),
         };
         self.settings = Some(s);
         self.refresh_settings();
@@ -324,7 +328,10 @@ impl App {
         let space_gone = self.spaces.list().iter().map(|sp| is_local_path(&sp.folder) && !std::path::Path::new(&sp.folder).is_dir()).collect();
         let space_unseen = self.spaces.list().iter().map(scopes::unseen_items).collect();
         let space_prev = sakadu::spaces::Spaces::load_prev().is_some_and(|prev| prev != self.spaces);
+        let shown = self.settings.as_ref().map(|s| s.board_dirs.clone()).unwrap_or_default();
+        let board_dirs = self.board_tray(&shown);
         if let Some(s) = &mut self.settings {
+            s.board_dirs = board_dirs;
             (s.default_fm, s.tray, s.service, s.candidates) = (default_fm, tray, service, candidates);
             (s.space_gone, s.space_unseen, s.space_prev) = (space_gone, space_unseen, space_prev);
         }
@@ -366,18 +373,9 @@ impl App {
         }
     }
 
-    /// 새 Link의 이름 칸 자리 (#168). 그 칸이 없거나 창 밖으로 밀려났으면 None
-    pub(super) fn link_name_rect(&self) -> Option<R> {
-        let (items, _) = self.settings_items();
-        items.iter().find_map(|item| match item {
-            Item::Text { r, hit: SetHit::Ctl(Ctl::LinkName, _), .. } if r.t >= 0.0 && r.b <= self.h => Some(*r),
-            _ => None,
-        })
-    }
-
-    /// 이름 칸을 쓰는 동안 줄이 밀리면(스크롤, 안내가 뜸) 입력 상자도 따라간다
+    /// 링크 이름을 고치는 동안 줄이 밀리면(스크롤, 안내가 뜸) 입력 상자도 따라간다
     fn place_link_name(&mut self) {
-        if self.edit_mode == EditMode::LinkName {
+        if matches!(self.edit_mode, EditMode::LinkTitle(_)) {
             self.layout_edits();
         }
     }
@@ -711,10 +709,9 @@ impl App {
         if self.w < 640.0 { SIDE_W_COMPACT } else { SIDE_W }
     }
 
-    fn settings_items(&self) -> (Vec<Item>, f32) {
+    pub(super) fn settings_items(&self) -> (Vec<Item>, f32) {
         let mut items = Vec::new();
         let Some(s) = &self.settings else { return (items, 0.0) };
-        let g = &self.gfx;
         let side = self.side_w();
         // 왼쪽 분류: 창 위쪽 빈 자리 아래에서 시작한다. 줄은 사이드바와 같은 높이(28)
         items.push(Item::Back(R::new(8.0, NAV_TOP + 2.0, side - 8.0, NAV_TOP + 30.0)));
@@ -737,6 +734,9 @@ impl App {
             y += 44.0;
         }
         let mut index = 0;
+        if s.page == Page::Spaces {
+            y = self.board_items(&mut items, &mut index, l, r, y);
+        }
         for card in cards {
             if !card.header.is_empty() {
                 items.push(Item::Header(R::new(l + 4.0, y, r, y + 16.0), card.header));
@@ -744,100 +744,103 @@ impl App {
             }
             let top = y;
             let mut parts = Vec::new();
-            for (i, rw) in card.rows.into_iter().enumerate() {
-                let two = rw.body && !rw.desc.is_empty();
-                let label_h = if two { SET_ROW_H2 } else { SET_ROW_H };
-                if i > 0 {
-                    parts.push(Item::Divider(R::new(l + 16.0, y, r - 16.0, y + 1.0)));
-                }
-                let cr = r - 16.0;
-                let tl = l + 16.0;
-                // 조작이 이름 자리를 너무 많이 먹으면 이름 아래 줄로 내린다
-                let (ww, wh) = widget_size(g, &rw.widget);
-                let stacked = ww > 0.0 && (cr - tl) - ww - 16.0 < LABEL_MIN_W;
-                let h = if stacked { label_h + wh + 8.0 } else { label_h };
-                let cy = if stacked { y + label_h + wh / 2.0 - 4.0 } else { y + h / 2.0 };
-                let half = CTL_H / 2.0;
-                // 오른쪽 조작부터 놓고 남은 폭을 글자에 준다
-                let mut wl = cr;
-                match rw.widget {
-                    Widget::None => {}
-                    Widget::Toggle(on, ctl) => {
-                        let tr = R::new(cr - ww, cy - wh / 2.0, cr, cy + wh / 2.0);
-                        wl = tr.l;
-                        parts.push(Item::Toggle { r: tr, on, hit: SetHit::Ctl(ctl, 0) });
-                    }
-                    Widget::Seg(labels, on, ctl) => {
-                        let widths: Vec<f32> = labels.iter().map(|t| g.measure(t, Font::Normal) + 24.0).collect();
-                        let mut x = cr - ww;
-                        wl = x;
-                        parts.push(Item::SegFrame(R::new(x, cy - half, cr, cy + half)));
-                        for (k, (label, sw)) in labels.into_iter().zip(widths).enumerate() {
-                            parts.push(Item::Seg { r: R::new(x, cy - half, x + sw, cy + half), label, on: k == on, hit: SetHit::Ctl(ctl, k) });
-                            x += sw;
-                        }
-                    }
-                    Widget::Swatches(colors, on) => {
-                        let mut x = cr - ww;
-                        wl = x;
-                        for (k, color) in colors.into_iter().enumerate() {
-                            parts.push(Item::Swatch { r: R::new(x, cy - 12.0, x + 24.0, cy + 12.0), color, on: k == on, hit: SetHit::Ctl(Ctl::Accent, k) });
-                            x += 36.0;
-                        }
-                    }
-                    Widget::Drop(label, ctl) => {
-                        let br = R::new(cr - ww, cy - half, cr, cy + half);
-                        wl = br.l;
-                        parts.push(Item::Button { r: br, label, chevron: true, hit: SetHit::Ctl(ctl, 0) });
-                    }
-                    Widget::Button(label, ctl, k) => {
-                        let br = R::new(cr - ww, cy - half, cr, cy + half);
-                        wl = br.l;
-                        parts.push(Item::Button { r: br, label, chevron: false, hit: SetHit::Ctl(ctl, k) });
-                    }
-                    Widget::Buttons(list) => {
-                        let mut x = cr - ww;
-                        wl = x;
-                        for (label, ctl) in list {
-                            let bw = button_w(g, &label);
-                            parts.push(Item::Button { r: R::new(x, cy - half, x + bw, cy + half), label, chevron: false, hit: SetHit::Ctl(ctl, 0) });
-                            x += bw + BTN_GAP;
-                        }
-                    }
-                    Widget::Key(label, capturing, ctl) => {
-                        let shown = if capturing { "키를 누르세요…".to_string() } else { label.clone() };
-                        let br = R::new(cr - ww, cy - half, cr, cy + half);
-                        wl = br.l;
-                        parts.push(Item::Key { r: br, label: shown, capturing, empty: label == "없음", hit: SetHit::Ctl(ctl, 0) });
-                    }
-                    Widget::Text(text, ctl) => {
-                        let br = R::new((cr - ww).max(tl), cy - half, cr, cy + half);
-                        wl = br.l;
-                        parts.push(Item::Text { r: br, text, editing: self.edit_mode == EditMode::LinkName, hit: SetHit::Ctl(ctl, 0) });
-                    }
-                    Widget::Stepper(value, ctl) => {
-                        let l = cr - ww;
-                        wl = l;
-                        parts.push(Item::Button { r: R::new(l, cy - half, l + STEP_BTN_W, cy + half), label: "−".into(), chevron: false, hit: SetHit::Ctl(ctl, 0) });
-                        parts.push(Item::Value(R::new(l + STEP_BTN_W, cy - half, cr - STEP_BTN_W, cy + half), value));
-                        parts.push(Item::Button { r: R::new(cr - STEP_BTN_W, cy - half, cr, cy + half), label: "+".into(), chevron: false, hit: SetHit::Ctl(ctl, 1) });
-                    }
-                }
-                let tr = if stacked { cr } else { (wl - 16.0).max(tl + 60.0) };
-                let (title, desc) = if two {
-                    (R::new(tl, y + 12.0, tr, y + 32.0), R::new(tl, y + 32.0, tr, y + 48.0))
-                } else {
-                    (R::new(tl, y, tr, y + label_h), R::new(tl, y, tl, y))
-                };
-                parts.push(Item::Label { title, desc, t: rw.title, d: rw.desc, status: rw.status, body: two, row: R::new(l, y, r, y + h), index });
-                index += 1;
-                y += h;
-            }
+            self.lay_rows(&mut parts, card.rows, &mut index, l, r, &mut y);
             items.push(Item::Card(R::new(l, top, r, y)));
             items.extend(parts);
             y += 20.0;
         }
         (items, y + s.scroll + 20.0)
+    }
+
+    /// 줄들을 y부터 아래로 놓는다. index는 그 쪽에서 몇 번째 줄인지
+    pub(super) fn lay_rows(&self, parts: &mut Vec<Item>, rows: Vec<Row>, index: &mut usize, l: f32, r: f32, bottom: &mut f32) {
+        let g = &self.gfx;
+        let mut y = *bottom;
+        for (i, rw) in rows.into_iter().enumerate() {
+            let two = rw.body && !rw.desc.is_empty();
+            let label_h = if two { SET_ROW_H2 } else { SET_ROW_H };
+            if i > 0 {
+                parts.push(Item::Divider(R::new(l + 16.0, y, r - 16.0, y + 1.0)));
+            }
+            let cr = r - 16.0;
+            let tl = l + 16.0;
+            // 조작이 이름 자리를 너무 많이 먹으면 이름 아래 줄로 내린다
+            let (ww, wh) = widget_size(g, &rw.widget);
+            let stacked = ww > 0.0 && (cr - tl) - ww - 16.0 < LABEL_MIN_W;
+            let h = if stacked { label_h + wh + 8.0 } else { label_h };
+            let cy = if stacked { y + label_h + wh / 2.0 - 4.0 } else { y + h / 2.0 };
+            let half = CTL_H / 2.0;
+            // 오른쪽 조작부터 놓고 남은 폭을 글자에 준다
+            let mut wl = cr;
+            match rw.widget {
+                Widget::None => {}
+                Widget::Toggle(on, ctl) => {
+                    let tr = R::new(cr - ww, cy - wh / 2.0, cr, cy + wh / 2.0);
+                    wl = tr.l;
+                    parts.push(Item::Toggle { r: tr, on, hit: SetHit::Ctl(ctl, 0) });
+                }
+                Widget::Seg(labels, on, ctl) => {
+                    let widths: Vec<f32> = labels.iter().map(|t| g.measure(t, Font::Normal) + 24.0).collect();
+                    let mut x = cr - ww;
+                    wl = x;
+                    parts.push(Item::SegFrame(R::new(x, cy - half, cr, cy + half)));
+                    for (k, (label, sw)) in labels.into_iter().zip(widths).enumerate() {
+                        parts.push(Item::Seg { r: R::new(x, cy - half, x + sw, cy + half), label, on: k == on, hit: SetHit::Ctl(ctl, k) });
+                        x += sw;
+                    }
+                }
+                Widget::Swatches(colors, on) => {
+                    let mut x = cr - ww;
+                    wl = x;
+                    for (k, color) in colors.into_iter().enumerate() {
+                        parts.push(Item::Swatch { r: R::new(x, cy - 12.0, x + 24.0, cy + 12.0), color, on: k == on, hit: SetHit::Ctl(Ctl::Accent, k) });
+                        x += 36.0;
+                    }
+                }
+                Widget::Drop(label, ctl) => {
+                    let br = R::new(cr - ww, cy - half, cr, cy + half);
+                    wl = br.l;
+                    parts.push(Item::Button { r: br, label, chevron: true, hit: SetHit::Ctl(ctl, 0) });
+                }
+                Widget::Button(label, ctl, k) => {
+                    let br = R::new(cr - ww, cy - half, cr, cy + half);
+                    wl = br.l;
+                    parts.push(Item::Button { r: br, label, chevron: false, hit: SetHit::Ctl(ctl, k) });
+                }
+                Widget::Buttons(list) => {
+                    let mut x = cr - ww;
+                    wl = x;
+                    for (label, ctl) in list {
+                        let bw = button_w(g, &label);
+                        parts.push(Item::Button { r: R::new(x, cy - half, x + bw, cy + half), label, chevron: false, hit: SetHit::Ctl(ctl, 0) });
+                        x += bw + BTN_GAP;
+                    }
+                }
+                Widget::Key(label, capturing, ctl) => {
+                    let shown = if capturing { "키를 누르세요…".to_string() } else { label.clone() };
+                    let br = R::new(cr - ww, cy - half, cr, cy + half);
+                    wl = br.l;
+                    parts.push(Item::Key { r: br, label: shown, capturing, empty: label == "없음", hit: SetHit::Ctl(ctl, 0) });
+                }
+                Widget::Stepper(value, ctl) => {
+                    let l = cr - ww;
+                    wl = l;
+                    parts.push(Item::Button { r: R::new(l, cy - half, l + STEP_BTN_W, cy + half), label: "−".into(), chevron: false, hit: SetHit::Ctl(ctl, 0) });
+                    parts.push(Item::Value(R::new(l + STEP_BTN_W, cy - half, cr - STEP_BTN_W, cy + half), value));
+                    parts.push(Item::Button { r: R::new(cr - STEP_BTN_W, cy - half, cr, cy + half), label: "+".into(), chevron: false, hit: SetHit::Ctl(ctl, 1) });
+                }
+            }
+            let tr = if stacked { cr } else { (wl - 16.0).max(tl + 60.0) };
+            let (title, desc) = if two {
+                (R::new(tl, y + 12.0, tr, y + 32.0), R::new(tl, y + 32.0, tr, y + 48.0))
+            } else {
+                (R::new(tl, y, tr, y + label_h), R::new(tl, y, tl, y))
+            };
+            parts.push(Item::Label { title, desc, t: rw.title, d: rw.desc, status: rw.status, body: two, row: R::new(l, y, r, y + h), index: *index });
+            *index += 1;
+            y += h;
+        }
+        *bottom = y;
     }
 
     pub(super) fn settings_hit(&self, x: f32, y: f32) -> SetHit {
@@ -852,7 +855,9 @@ impl App {
                 | Item::Swatch { r, hit, .. }
                 | Item::Button { r, hit, .. }
                 | Item::Key { r, hit, .. }
-                | Item::Text { r, hit, .. } => (*r, *hit),
+                | Item::Folder { r, hit, .. }
+                | Item::AddFolder { r, hit }
+                | Item::LinkTitle { r, hit, .. } => (*r, *hit),
                 Item::Back(r) => (*r, SetHit::Back),
                 _ => continue,
             };
@@ -878,7 +883,7 @@ impl App {
     pub(super) fn settings_tip(&self) -> Option<(R, String)> {
         let s = self.settings.as_ref()?;
         // 키를 받거나 이름을 적는 동안에는 말풍선이 아래 줄을 가리지 않게
-        if s.capture.is_some() || self.edit_mode == EditMode::LinkName {
+        if s.capture.is_some() || matches!(self.edit_mode, EditMode::LinkTitle(_)) {
             return None;
         }
         let (items, _) = self.settings_items();
@@ -887,9 +892,17 @@ impl App {
             Hit::Set(h @ (SetHit::Row(_) | SetHit::Ctl(..))) => h,
             _ => s.focus.filter(|f| matches!(f, SetHit::Ctl(..)))?,
         };
+        // 폴더 그림은 어디 있는 폴더인지
+        let folder = items.iter().find_map(|item| match item {
+            Item::Folder { r, path, hit, .. } if *hit == target => Some((*r, path.clone())),
+            _ => None,
+        });
+        if folder.is_some() {
+            return folder;
+        }
         let at = items.iter().find_map(|item| match item {
             Item::Label { row, index, .. } if target == SetHit::Row(*index) => Some(*row),
-            Item::Toggle { r, hit, .. } | Item::Seg { r, hit, .. } | Item::Swatch { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } | Item::Text { r, hit, .. } if *hit == target => Some(*r),
+            Item::Toggle { r, hit, .. } | Item::Seg { r, hit, .. } | Item::Swatch { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } if *hit == target => Some(*r),
             _ => None,
         })?;
         let (cx, cy) = (at.cx(), at.cy());
@@ -920,7 +933,7 @@ impl App {
 
     pub(super) fn settings_click(&mut self, hit: SetHit, x: f32, y: f32) {
         // 이름 칸을 쓰다가 다른 곳을 누르면 그 글자를 받아 둔다
-        if self.edit_mode == EditMode::LinkName {
+        if matches!(self.edit_mode, EditMode::LinkTitle(_)) {
             self.commit_rename();
         }
         let Some(s) = &mut self.settings else { return };
@@ -939,6 +952,7 @@ impl App {
                 self.refresh_settings();
             }
             SetHit::Panel | SetHit::Row(_) => {}
+            SetHit::Ctl(ctl @ (Ctl::BoardPick(_) | Ctl::SpaceMember(..)), _) => self.board_press(ctl, x, y),
             SetHit::Ctl(ctl, i) => self.settings_ctl(ctl, i, x, y),
         }
         self.invalidate();
@@ -954,7 +968,7 @@ impl App {
         self.look.places.iter().any(|k| k.eq_ignore_ascii_case(key))
     }
 
-    fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
+    pub(super) fn settings_ctl(&mut self, ctl: Ctl, i: usize, x: f32, y: f32) {
         match ctl {
             Ctl::Hidden => self.toggle_hidden(),
             Ctl::UpdateCheck => self.set_update_check(!self.update.check),
@@ -1096,19 +1110,8 @@ impl App {
                 self.open_loc(p, Location::Dir(folder), true, true);
             }
             Ctl::SpaceUnseen(k) => self.open_unseen(k as usize),
-            Ctl::SpaceRename(k) => self.rename_space_from_settings(k as usize),
-            Ctl::MarkRemove(m) => {
-                let Some(dir) = self.space_marks.list().get(m as usize).cloned() else { return };
-                self.space_marks.unmark(&dir);
-                self.refresh_settings();
-                self.settings_note(format!("뺐어요: {dir}"));
-            }
-            Ctl::MarksClear => {
-                self.space_marks.clear();
-                self.refresh_settings();
-                self.settings_note("폴더를 모두 뺐어요");
-            }
-            Ctl::LinkName => self.begin_link_name(),
+            Ctl::SpaceRename(k) => self.begin_link_title(k as usize),
+            Ctl::BoardPick(i) => self.board_pick(i as usize),
             // 메뉴·확인 창·다른 프로그램을 띄우는 것은 App 빌림 밖에서
             Ctl::SpaceMember(..) | Ctl::SpaceAdd(_) | Ctl::SpaceEnd(_) | Ctl::SpacePick(_) | Ctl::SpacesUndo | Ctl::MarkAdd | Ctl::MarksMake | Ctl::MenuLine(_) => {
                 let pt = self.to_screen(x, y);
@@ -1172,6 +1175,14 @@ impl App {
             return true;
         }
         match vk {
+            // 끌던 폴더 그림을 놓지 않고 그만둔다
+            VK_ESCAPE if matches!(self.drag, Drag::BoardMove { .. } | Drag::BoardPress { .. }) => {
+                self.drag = Drag::None;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                self.invalidate();
+            }
             VK_ESCAPE => self.close_settings(),
             VK_RETURN | VK_SPACE => {
                 self.settings_press_focus();
@@ -1366,20 +1377,13 @@ impl App {
                     }
                     g.text(label, *r, Font::Hint, if *capturing { t.accent } else if *empty { t.faint } else { t.text });
                 }
-                // 입력 칸: 들어간 바탕. 입력 상자가 열려 있으면 그 상자와 같은 바탕에 글자는 상자가 그린다
-                Item::Text { r, text, editing, hit } => {
-                    g.fill_round(*r, R_CTRL, if *editing { t.pane } else { t.field });
-                    if hot(*hit) && !*editing {
-                        g.fill_round(*r, R_CTRL, hover_bg);
-                    }
-                    g.stroke_round(r.inset(0.5, 0.5), R_CTRL, t.border, 1.0);
-                    if !*editing {
-                        g.text(text, R::new(r.l + 12.0, r.t, r.r - 12.0, r.b), Font::Normal, t.text);
-                    }
-                }
                 Item::Nav { .. } | Item::Back(_) => {}
+                other => {
+                    self.paint_board_item(other);
+                }
             }
         }
+        self.paint_board_drag();
         g.unclip();
         // 좁은 창에서는 분류를 아이콘만 (글자는 마우스를 올리지 않아도 제목에 보인다)
         let compact = self.side_w() < SIDE_W;
@@ -1416,8 +1420,8 @@ impl App {
                 _ => {}
             }
         }
-        // 키보드 초점 테두리
-        if let Some(r) = self.settings.as_ref().and_then(|s| s.focus).and_then(|f| self.focus_stops().into_iter().find(|(h, _)| *h == f)).map(|(_, r)| r) {
+        // 키보드 초점 테두리 (이름을 고치는 상자는 제 테두리가 있다)
+        if let Some(r) = self.settings.as_ref().and_then(|s| s.focus).filter(|_| self.edit_mode == EditMode::None).and_then(|f| self.focus_stops().into_iter().find(|(h, _)| *h == f)).map(|(_, r)| r) {
             let (pad, radius) = if (r.w() - r.h()).abs() < 1.0 && r.h() >= 20.0 {
                 (6.0, r.h() / 2.0 + 6.0)
             } else if r.h() <= 24.0 && r.w() > r.h() {
@@ -1445,7 +1449,7 @@ impl App {
         for item in &items {
             match item {
                 Item::Back(r) => stops.push((SetHit::Back, *r)),
-                Item::Nav { r, hit, .. } | Item::Toggle { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } | Item::Text { r, hit, .. } => stops.push((*hit, *r)),
+                Item::Nav { r, hit, .. } | Item::Toggle { r, hit, .. } | Item::Button { r, hit, .. } | Item::Key { r, hit, .. } | Item::Folder { r, hit, .. } | Item::AddFolder { r, hit } | Item::LinkTitle { r, hit, .. } => stops.push((*hit, *r)),
                 _ => {
                     let Some((ctl, ..)) = group(item) else { continue };
                     if seen.contains(&ctl) {
@@ -1553,7 +1557,7 @@ impl App {
         true
     }
 
-    fn settings_scroll_into_view(&mut self, r: R) {
+    pub(super) fn settings_scroll_into_view(&mut self, r: R) {
         let (_, total) = self.settings_items();
         let max = (total - self.h).max(0.0);
         let h = self.h;
@@ -1599,7 +1603,7 @@ fn layout_keys(keys: &Keymap) -> String {
     if all.iter().enumerate().all(|(i, l)| *l == format!("Ctrl+{}", i + 1)) { "Ctrl+1~5".to_string() } else { all.join(" · ") }
 }
 
-fn button_w(g: &Gfx, label: &str) -> f32 {
+pub(super) fn button_w(g: &Gfx, label: &str) -> f32 {
     g.measure(label, Font::Normal) + 32.0
 }
 
@@ -1620,7 +1624,6 @@ fn widget_size(g: &Gfx, w: &Widget) -> (f32, f32) {
             let shown = if *capturing { "키를 누르세요…" } else { label.as_str() };
             ((g.measure(shown, Font::Normal) + 28.0).max(96.0), CTL_H)
         }
-        Widget::Text(..) => (TEXT_W, CTL_H),
         Widget::Stepper(..) => (2.0 * STEP_BTN_W + STEP_VALUE_W, CTL_H),
     }
 }
@@ -1652,7 +1655,11 @@ pub(super) fn run_deferred(hwnd: HWND, ctl: Ctl, index: usize, pt: POINT) {
         Ctl::SpacePick(k) => repick_space_folder(hwnd, k as usize),
         Ctl::SpacesUndo => undo_spaces(hwnd),
         Ctl::MarkAdd => link_make::add_folder(hwnd),
-        Ctl::MarksMake => link_make::make(hwnd),
+        Ctl::MarksMake => {
+            if let Some(marks) = with_app(|a| a.space_marks.list().to_vec()) {
+                link_make::make(hwnd, marks);
+            }
+        }
         Ctl::GitHub => open_url(hwnd, "https://github.com/noddish/sakadu"),
         Ctl::Releases => open_url(hwnd, "https://github.com/noddish/sakadu/releases/latest"),
         Ctl::DataFolder => {
@@ -1896,68 +1903,10 @@ fn toggle_default_fm(hwnd: HWND) {
 // ---------- 공유 공간 (#145) ----------
 
 impl App {
-    /// 설정의 '공유 공간' 쪽: 공간마다 카드 하나 (공유 폴더, 이름, 구성 폴더들, 더하기, 끝내기), 맨 아래 기록 되돌리기
+    /// 설정 › 링크의 그림판(link_board) 아래에 두는 줄들
     fn space_cards(&self, s: &Settings) -> Vec<Card> {
-        let mut cards: Vec<Card> = Vec::new();
-        // Link 함께 보기 (#168): 보기 방식 메뉴의 체크 줄과 같은 값. 그 줄처럼 Link가 하나라도 있을 때만
-        if !self.spaces.is_empty() {
-            cards.push(Card {
-                header: String::new(),
-                rows: vec![row(
-                    "링크 함께 보기",
-                    "",
-                    Widget::Toggle(self.look.link_zones, Ctl::LinkZones),
-                )],
-            });
-        }
-        cards.push(self.make_card());
-        for (k, sp) in self.spaces.list().iter().enumerate().take(u8::MAX as usize) {
-            let id = k as u8;
-            let gone = s.space_gone.get(k).copied().unwrap_or(false);
-            let mut rows = vec![if gone {
-                row_status(util::file_name(&sp.folder), "찾을 수 없어요", sp.folder.clone(), Widget::Button("다시 고르기…".into(), Ctl::SpacePick(id), 0))
-            } else {
-                row_status(util::file_name(&sp.folder), "링크 폴더", sp.folder.clone(), Widget::Button("열기".into(), Ctl::SpaceOpen(id), 0))
-            }];
-            // 함께 볼 폴더(#168)가 모두 빠져 구역에서 볼 수 없게 된 파일: 어디 있는지 알려 준다
-            if let Some(n) = s.space_unseen.get(k).copied().filter(|n| *n > 0) {
-                rows.push(row_status(
-                    format!("어디에도 안 보이는 항목 {n}개"),
-                    "확인해 주세요",
-                    "함께 보던 폴더가 모두 이 링크에서 빠졌어요",
-                    Widget::Button("열기".into(), Ctl::SpaceUnseen(id), 0),
-                ));
-            }
-            rows.push(row("이름", sp.name.clone(), Widget::Button("이름 바꾸기".into(), Ctl::SpaceRename(id), 0)));
-            for (m, member) in sp.members.iter().enumerate() {
-                rows.push(row_status(util::file_name(member), "연결된 폴더", member.clone(), Widget::Drop("관리".into(), Ctl::SpaceMember(id, m.min(u8::MAX as usize) as u8))));
-            }
-            rows.push(row("폴더 더하기", "", Widget::Button("더하기…".into(), Ctl::SpaceAdd(id), 0)));
-            rows.push(row("링크 끊기", "파일은 그대로 남아요", Widget::Button("끊기…".into(), Ctl::SpaceEnd(id), 0)));
-            cards.push(Card { header: sp.name.clone(), rows });
-        }
-        if s.space_prev {
-            cards.push(Card {
-                header: "기록".into(),
-                rows: vec![row("전 기록으로 되돌리기", "파일은 건드리지 않아요", Widget::Button("되돌리기…".into(), Ctl::SpacesUndo, 0))],
-            });
-        }
-        cards
-    }
-
-    /// 새 Link 만들기 판 (#168): 이름, 묶을 폴더들(표시해 둔 폴더. 앱이 켜 있는 동안만), 더하기, 만들기
-    fn make_card(&self) -> Card {
-        let marks = self.space_marks.list();
-        let mut rows = vec![row("이름", "", Widget::Text(self.link_name.clone(), Ctl::LinkName))];
-        rows.extend(marks.iter().enumerate().take(u8::MAX as usize).map(|(i, m)| row_status(util::file_name(m), "연결할 폴더", m.clone(), Widget::Button("빼기".into(), Ctl::MarkRemove(i as u8), 0))));
-        rows.push(row("폴더 더하기", "", Widget::Button("더하기…".into(), Ctl::MarkAdd, 0)));
-        if marks.len() >= 2 {
-            rows.push(row("연결하기", "", Widget::Button("연결하기".into(), Ctl::MarksMake, 0)));
-        }
-        if !marks.is_empty() {
-            rows.push(row("모두 빼기", "", Widget::Button("모두 빼기".into(), Ctl::MarksClear, 0)));
-        }
-        Card { header: "새 링크".into(), rows }
+        let rows = self.board_rows(s.space_prev);
+        if rows.is_empty() { Vec::new() } else { vec![Card { header: String::new(), rows }] }
     }
 
     /// 공유 공간 기록이 바뀌었다: 저장한다. 저장하지 못하면 before로 되돌리고 알린다.
@@ -1980,28 +1929,11 @@ impl App {
         // 사이드바의 Link 줄(#168)이 늘거나 줄었을 수 있다
         self.side_rows_moved();
         self.refresh_settings();
-        self.settings_note(done);
-    }
-
-    /// 설정에서 이름 바꾸기: 설정을 닫고, 그 공간의 구역이 보이는 칸에서 이름 상자를 연다.
-    /// 보이는 칸이 없으면 지금 칸의 새 탭에 첫 구성 폴더를 열고, 구역이 다 읽히면 연다.
-    /// Link 함께 보기를 꺼 두었으면(#168) 구성 폴더에 구역이 생기지 않으니 Link 폴더가 든 폴더를 열어 그 폴더 줄에서 연다
-    fn rename_space_from_settings(&mut self, k: usize) {
-        let Some(sp) = self.spaces.get(k).cloned() else { return };
-        self.close_settings();
-        let shown = (0..self.layout.count()).find(|&p| {
-            let tab = self.panes[p].tab();
-            tab.zones.iter().any(|z| z.state == ZoneState::Ready && sakadu::spaces::same_dir(&z.folder, &sp.folder))
-                || (matches!(tab.state, LoadState::Ready) && tab.view_index_of(&sp.folder).is_some())
-        });
-        if let Some(p) = shown {
-            return self.begin_space_name(p, k);
+        // 그림만으로 알 수 있는 일은 알리지 않는다
+        match done.into() {
+            done if done.is_empty() => self.clear_settings_note(),
+            done => self.settings_note(done),
         }
-        let open = if self.look.link_zones { sp.members.first().cloned() } else { util::parent(&sp.folder) };
-        let Some(open) = open else { return };
-        self.space_naming = Some(sp.folder);
-        let p = self.active;
-        self.open_loc(p, Location::Dir(open), true, true);
     }
 }
 
@@ -2031,17 +1963,7 @@ fn space_member_menu(hwnd: HWND, pt: POINT, k: usize, m: usize) {
 fn add_space_member(hwnd: HWND, k: usize) {
     let Some(start) = with_app(|a| a.spaces.get(k).map(|s| s.members.first().and_then(|m| util::parent(m)))).flatten() else { return };
     let Some(dir) = crate::shell::pick_folder(hwnd, "연결할 폴더 고르기", start.as_deref()) else { return };
-    with_app(|a| {
-        let before = a.spaces.clone();
-        match a.spaces.add_member(k, &dir) {
-            Ok(true) => {
-                let note = a.spaces.get(k).map(|s| sakadu::ui::link_menu::joined_note(s)).unwrap_or_default();
-                a.spaces_changed(before, format!("연결했어요: {dir}{note}"));
-            }
-            Ok(false) => {}
-            Err(problem) => a.settings_note(problem.text()),
-        }
-    });
+    with_app(|a| a.join_link(k, &dir));
 }
 
 /// 공유 끝내기: 먼저 묻는다. 기록만 지우고 공유 폴더와 파일은 그대로 둔다

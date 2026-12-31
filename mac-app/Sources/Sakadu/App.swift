@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.model?.refreshSpaces()
         }
         w.onSideChange = { [weak self] in self?.settings.model?.refreshSide() }
-        w.onLinkSettings = { [weak self] make in self?.showLinkSettings(make: make) }
+        w.onLinkSettings = { [weak self] in self?.showLinkSettings() }
         // 맥의 강조 색이 바뀌면: 설정의 강조 색이 "system"(맥 강조 색)일 때 다시 칠한다
         NotificationCenter.default.addObserver(forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) { [weak w] _ in
             MainActor.assumeIsolated { if Pal.systemAccentChanged() { w?.redrawAll() } }
@@ -256,13 +256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 설정 › Link를 연다. make면 새 Link 만들기 판의 이름 칸에 커서를 둔다 (사이드바의 Link 머리글, 시작 화면의 카드)
-    func showLinkSettings(make: Bool) {
+    /// 설정 › 링크의 그림판을 연다 (사이드바의 링크 머리글, 시작 화면의 카드)
+    func showLinkSettings() {
         showSettings(nil)
         guard let model = settings.model else { return }
         model.page = .links
         model.linkNote = nil
-        model.namingLink = make
         model.refreshLinks()
     }
 
@@ -1026,10 +1025,10 @@ extension SelfTest {
         _ = FolderLink.mark([root + "/업무"], on: true)
         model.refreshLinks()
         for _ in 0..<60 where model.linkMarks.count != 1 { await wait(0.05) }
-        check("설정 › 링크: 만들기 판의 연결할 폴더에 표시한 폴더", model.linkMarks.count == 1)
-        await model.clearLinkMarks()
+        check("설정 › 링크: 표시한 폴더가 폴더 판에 골라진 채로 보임", model.linkMarks.count == 1 && model.linkMarks.allSatisfy(model.linkTray.contains))
+        if let marked = model.linkMarks.first { await model.pickLinkFolder(marked) }
         for _ in 0..<60 where !model.linkMarks.isEmpty { await wait(0.05) }
-        check("설정 › 링크: 표시 모두 풀기", model.linkMarks.isEmpty && FolderLink.marks().isEmpty)
+        check("설정 › 링크: 한 번 더 누르면 풀림", model.linkMarks.isEmpty && FolderLink.marks().isEmpty)
         let shared = path + "/공유.txt"
         fm.createFile(atPath: shared, contents: Data("shared".utf8))
         check("링크: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)
@@ -1299,12 +1298,12 @@ extension SelfTest {
         let landed = await settle { fm.fileExists(atPath: link.path + "/옮길 것.txt") }
         check("사이드바 링크: 줄에 놓으면 링크 폴더로", took && landed)
 
-        // 만들기 판 (F)
-        guard let app = NSApp.delegate as? AppDelegate else { check("새 링크 판", false); return }
+        // 설정 › 링크의 그림판
+        guard let app = NSApp.delegate as? AppDelegate else { check("링크 그림판", false); return }
         app.settings.forget()
         check("사이드바 링크: 머리글의 +에 그림이 있음", side.debugAddButton?.image != nil)
         side.debugAddLink()
-        check("새 링크 판: 사이드바의 +로 설정 › 링크가 열림", app.settings.isVisible && app.settings.model?.page == .links && app.settings.model?.linkName == "새 링크")
+        check("링크 그림판: 사이드바의 +로 설정 › 링크가 열림", app.settings.isVisible && app.settings.model?.page == .links)
         guard let model = app.settings.model else { return }
         // 모아 두는 폴더(홈의 LINK)는 시험 폴더 안으로 바꿔 둔다
         let home = FolderLink.home
@@ -1333,28 +1332,91 @@ extension SelfTest {
         p.go(root)
         _ = await settle { !p.tab.loading && p.tab.path == root }
         if let one = atOnce() { _ = one.remove() }
-        await model.clearLinkMarks()
-        await model.addLinkMarks(picked)
-        await model.makeLink()
-        check("새 링크 판: 이름을 그대로 두고 만들기 (\(model.linkNote?.text ?? ""))", fm.fileExists(atPath: root + "/LINK/02") && FolderLink.marks().isEmpty && model.linkNote?.text == "연결했어요")
-        await model.addLinkMarks([before, empty])
-        await model.makeLink(parent: root)
-        check("새 링크 판: 고른 자리에 만들기", fm.fileExists(atPath: root + "/링크 - 새 링크 2"))
-        await model.addLinkMarks(picked)
-        model.linkName = "새 링크"
-        await model.makeLink()
-        check("새 링크 판: 같은 이름이 있으면 번호를 붙임", FolderLink.list(member: nil).contains { $0.name == "새 링크 3" && $0.path == root + "/LINK/03" })
-        await model.addLinkMarks(picked)
-        model.linkName = "우리"
-        await model.makeLink()
-        check("새 링크 판: 직접 적은 이름이 겹치면 만들지 않고 알림", model.linkNote?.failed == true && model.linkName == "우리" && FolderLink.marks().count == 2)
-        await expect("사이드바 링크: 새로 만든 링크도 보임", { side.debugLinks }) { side.debugLinks.count == 5 }
+        FolderLink.clearMarks()
+        await linkBoardChecks(app, root: root, dirs: picked + [before], check: check, expect: expect)
+        await expect("사이드바 링크: 새로 만든 링크도 보임", { side.debugLinks }) { side.debugLinks.contains("봄") }
         FolderLink.clearMarks()
         for made in FolderLink.list(member: nil) where made.id != link.id { _ = made.remove() }
         NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
         _ = await settle { side.debugLinks == ["링크", "우리"] }
         app.settings.close()
         app.settings.forget()
+    }
+
+    /// 설정 › 링크의 그림판: 자리, 끌어서 잇기, 골라서 잇기, 그 자리에서 이름 고치기. dirs는 아직 잇지 않은 폴더 셋
+    static func linkBoardChecks(_ app: AppDelegate, root: String, dirs: [String], check: (String, Bool) -> Void,
+                                expect: (String, () -> Any, () -> Bool) async -> Void) async {
+        // 자리: 둘은 단추 양쪽에, 셋 이상은 가지로. 어느 것도 겹치거나 폭을 넘지 않는다
+        func apart(_ p: LinkPicture) -> Bool {
+            let all = p.tiles + [p.add] + (p.hub.isEmpty ? [] : [p.hub])
+            return all.allSatisfy { $0.minX >= 14 && $0.maxX <= 406 }
+                && all.indices.allSatisfy { i in all[(i + 1)...].allSatisfy { !$0.intersects(all[i]) } }
+        }
+        let pictures = [1, 2, 3, 4, 5, 9, 32].map { LinkPicture.link(x: 14, y: 40, width: 392, count: $0) }
+        check("링크 그림: 겹치지 않고 폭 안에 놓임", pictures.allSatisfy(apart) && [0, 1, 4, 5, 13].allSatisfy { apart(LinkPicture.tray(x: 14, y: 40, width: 392, count: $0)) })
+        let two = pictures[1], three = pictures[2]
+        check("링크 그림: 둘은 사슬 양쪽에, 셋은 가지로", two.wires.count == 1 && two.tiles[0].maxX < two.hub.minX && two.hub.maxX < two.tiles[1].minX
+              && three.wires.count == 4 && three.tiles.allSatisfy { $0.minY > three.hub.midY })
+
+        func find(_ v: NSView?) -> LinkBoardView? { (v as? LinkBoardView) ?? v?.subviews.lazy.compactMap { find($0) }.first }
+        let window = app.settings.debugWindow
+        await expect("링크 그림판: 지금 보는 폴더 안의 폴더들이 폴더 판에", { app.settings.model?.linkTray ?? [] }) {
+            guard let board = find(window?.contentView) else { return false }
+            return dirs.allSatisfy { board.debugSpots[.folder($0)] != nil } && board.debugFits
+        }
+        guard let model = app.settings.model, let board = find(window?.contentView), dirs.allSatisfy({ board.debugSpots[.folder($0)] != nil }) else { return }
+        func center(_ spot: LinkSpot) -> CGPoint { board.debugSpots[spot].map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero }
+        func link(_ n: String) -> FolderLink? { model.links.first { $0.path == root + "/LINK/" + n } }
+        let (a, b, c) = (dirs[0], dirs[1], dirs[2])
+
+        // 끌어서 잇기: 놓기 전에 될 일을 보이고, Esc면 아무 일도 없다
+        let before = model.links.count
+        board.debugMouse(.folder(b), to: center(.folder(a)), drop: false)
+        check("링크 그림판: 폴더 위로 끌면 새 링크가 된다고 보임", board.moving && board.debugLanding == .make)
+        board.debugCancel()
+        check("링크 그림판: 그만두면 아무 일도 없음", !board.moving && FolderLink.list(member: nil).count == before)
+        board.debugMouse(.folder(b), to: center(.folder(a)))
+        await expect("링크 그림판: 폴더에 폴더를 놓으면 바로 링크가 되고 이름을 적음", { (model.links.map(\.path), board.debugNaming ?? "-") }) {
+            link("02")?.members == [a, b] && board.debugNaming == "새 링크"
+        }
+        board.debugName("봄")
+        await expect("링크 그림판: 그 자리에서 이름 고치기", { (model.links.map(\.name), model.linkNote?.text ?? "") }) { link("02")?.name == "봄" && board.debugNaming == nil }
+        board.debugMouse(.folder(a), to: center(.folder(b)))
+        check("링크 그림판: 둘만 이은 링크가 있으면 또 만들지 않음", model.linkNote?.text == "이미 연결된 폴더예요" && FolderLink.list(member: nil).count == before + 1)
+
+        // 링크에 놓으면 더해지고 그림과 아이콘이 셋 이상의 것으로 바뀐다
+        guard let spring = link("02"), let card = board.debugCard(spring.id) else { check("링크 그림판: 링크 카드", false); return }
+        board.debugMouse(.folder(c), to: CGPoint(x: card.maxX - 20, y: card.minY + 60))
+        await expect("링크 그림판: 링크에 놓으면 더해짐", { (link("02")?.members ?? [], model.linkNote?.text ?? "") }) {
+            link("02")?.members.count == 3 && link("02")?.icon == "link-many" && spring.icon == "link" && board.debugFits
+        }
+        check("링크 그림판: 이은 폴더의 메뉴", board.debugMenu(.member(link: spring.id, dir: c)) == ["새 탭에서 열기", "이 링크에서 빼기"])
+        board.debugMouse(.member(link: spring.id, dir: c), to: center(.member(link: spring.id, dir: a)), drop: false)
+        check("링크 그림판: 제 링크 안에서는 놓을 자리가 없음", board.moving && board.debugLanding == nil)
+        board.debugCancel()
+
+        // 이름이 겹치면 알리고 원래대로
+        board.debugRename(spring.id)
+        board.debugName("우리")
+        await expect("링크 그림판: 있는 이름이면 알리고 그대로", { (model.linkNote?.text ?? "-", link("02")?.name ?? "-") }) { model.linkNote?.failed == true && link("02")?.name == "봄" }
+
+        // 눌러서 고르고 한꺼번에 잇기
+        for dir in dirs {
+            board.debugMouse(.folder(dir))
+            await expect("링크 그림판: 누르면 골라짐", { model.linkMarks }) { model.linkMarks.contains(dir) }
+        }
+        check("링크 그림판: 고른 수만큼 잇는 단추", !board.debugMake.isHidden && board.debugMake.title == "3개 연결하기")
+        board.debugMake.performClick(nil)
+        await expect("링크 그림판: 고른 폴더를 한꺼번에 이음", { (model.links.map(\.path), model.linkNote?.text ?? "") }) {
+            link("03")?.members.count == 3 && model.linkMarks.isEmpty && board.debugMake.isHidden && board.debugNaming == "새 링크"
+        }
+        board.debugName("새 링크")
+
+        // 모아 두는 폴더를 쓰지 않을 때: 고른 자리에
+        await model.linkFolders([a, c], parent: root)
+        check("링크 그림판: 고른 자리에 만들기", FileManager.default.fileExists(atPath: root + "/링크 - 새 링크 2"))
+        for _ in 0..<40 where board.debugNaming == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        board.debugName("끝")
     }
 
     static func listTreeChecks(_ w: MainWindowController, check: (String, Bool) -> Void, wait: (Double) async -> Void) async {

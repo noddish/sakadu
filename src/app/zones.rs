@@ -428,7 +428,7 @@ fn make_in_home(home: &str, folder: &str) -> bool {
     true
 }
 
-/// 공유 공간 만들기 (폴더 우클릭 메뉴는 고른 폴더로 바로, 설정은 link_make::make). name_next면 만든 뒤 이름 상자를 연다. C:\LINK에 다음 번호로 만든다.
+/// 공유 공간 만들기 (폴더 우클릭 메뉴와 설정의 그림판. link_make). name_next면 만든 뒤 이름 상자를 연다. C:\LINK에 다음 번호로 만든다.
 /// 거기에 만들 수 없으면 폴더 고르기 창을 띄워 고른 자리에 "링크 - 이름"으로 만든다 (App 빌림 밖에서)
 pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &str, name_next: bool) {
     // 표시해 둔 뒤 밖에서 지우거나 옮긴 폴더는 묶지 않는다 (없는 폴더가 구성 폴더로 남는다): 표시에서 빼고 알린다
@@ -477,7 +477,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
 
 impl App {
     /// 공유 폴더를 만들었다: 기록에 넣고 저장한다. 저장하지 못하면 만든 빈 폴더를 치운다.
-    /// 설정을 닫고, 구성 폴더를 보고 있는 칸을 다시 읽는다. name_next면 이름을 바로 적을 수 있게 이름 상자를 연다 (새 폴더와 같다)
+    /// 구성 폴더를 보고 있는 칸을 다시 읽는다. name_next면 이름을 바로 적을 수 있게 이름 상자를 연다 (새 폴더와 같다)
     fn space_made(&mut self, pane: usize, plan: spaces::NewSpace, id: spaces::FolderId, name_next: bool) {
         let folder = plan.folder.clone();
         let members = plan.members.clone();
@@ -488,8 +488,6 @@ impl App {
             self.make_failed(pane, format!("링크를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
-        self.close_settings();
-        self.link_name = link_make::NEW_NAME.to_string();
         // 묶은 폴더는 표시를 푼다 (표시한 폴더로 만든 것이든, 한 폴더 안에서 고른 것이든)
         for m in &members {
             self.space_marks.unmark(m);
@@ -506,11 +504,24 @@ impl App {
         let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 링크 파일도 볼 수 있어요" };
         // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
         let hidden = if self.look.link_zones { "" } else { " · 링크 함께 보기가 꺼져 있어요" };
-        self.flash(pane, format!("폴더 {}개를 연결했어요{who}{hidden}", members.len()));
+        if self.settings.is_some() {
+            // 그림판에서는 새 그림이 곧 결과다: 알아야 할 것이 있을 때만 알린다
+            self.clear_settings_note();
+            if !who.is_empty() || !hidden.is_empty() {
+                self.settings_note(format!("연결했어요{who}{hidden}"));
+            }
+            self.refresh_settings();
+        } else {
+            self.flash(pane, format!("폴더 {}개를 연결했어요{who}{hidden}", members.len()));
+        }
         self.side_rows_moved();
         self.tip_tried(Tip::Link);
         if name_next {
-            self.name_new_link(i, &folder, &members);
+            if self.settings.is_some() {
+                self.begin_link_title(i);
+            } else {
+                self.name_new_link(i, &folder, &members);
+            }
         }
     }
 
@@ -735,14 +746,14 @@ impl App {
             Ok(false) => return,
             Ok(true) => {}
             Err(problem) => {
-                self.flash(p, problem.text());
+                self.make_failed(p, problem.text());
                 return;
             }
         }
         if let Err(e) = self.spaces.save() {
             // 기록 전체를 바꾸기 전으로 되돌린다 (restore는 빼낸 공간을 다시 넣는 것이라 이름 바꾸기를 되돌리지 못한다)
             self.spaces = before;
-            self.flash(p, format!("이름을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.make_failed(p, format!("이름을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
         let Some(new) = self.spaces.get(space).cloned() else { return };

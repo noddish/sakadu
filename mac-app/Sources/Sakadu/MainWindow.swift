@@ -841,11 +841,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.performDrop = { [weak self] paths, copyOnly, dest in self?.panes.active.performDrop(paths: paths, copyOnly: copyOnly, to: dest) ?? false }
         sidebar.onLink = { [weak self] link, act in self?.actOnLink(link, act) }
         sidebar.onFoldLinks = { [weak self] folded in self?.setSide(.linksFolded, folded) }
-        sidebar.onNewLink = { [weak self] in self?.onLinkSettings?(true) }
-        sidebar.onLinkSettings = { [weak self] in self?.onLinkSettings?(false) }
+        sidebar.onNewLink = { [weak self] in self?.onLinkSettings?() }
+        sidebar.onLinkSettings = { [weak self] in self?.onLinkSettings?() }
         sidebar.performLinkDrop = { [weak self] paths, copyOnly, link in self?.dropOnLink(paths, copyOnly: copyOnly, link) ?? false }
         panes.onLinked = { [weak self] folder, members in self?.nameNewLink(folder, members) }
-        panes.onLinkSettings = { [weak self] in self?.onLinkSettings?(false) }
+        panes.onLinkSettings = { [weak self] in self?.onLinkSettings?() }
         sidebar.setSearchPanel(search.panel)
         search.onShow = { [weak self] on in
             self?.showSearch(on)
@@ -1295,7 +1295,23 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
                      guard let self else { return }
                      openInNewTab(path)
                      window?.makeKeyAndOrderFront(nil)
-                 })
+                 },
+                 linkFolders: { [weak self] in self?.linkFolders() ?? [] })
+    }
+
+    /// 링크 그림판에 둘 만한 폴더들 (Windows board_tray와 같은 차례. 디스크에 묻지 않는다)
+    private func linkFolders() -> [String] {
+        let here = panes.active
+        var out = ([here] + panes.shown.filter { $0 !== here }).flatMap(\.tabs).filter { !$0.isStart && $0.listing?.archive == nil }.map(\.path)
+        let known = SidebarViewController.defaultFavorites().map(\.path).filter { $0 != "/Applications" }
+        for list in [workspaces.indices.contains(currentWorkspace) ? workspaces[currentWorkspace].pins : [], Core.favorites() ?? []] {
+            out += list.filter { $0.isDir && !$0.isGroup }.map(\.path)
+        }
+        // 나란히 있는 폴더를 잇는 일이 가장 많다: 지금 보는 폴더 안의 폴더들 (읽어 둔 목록에서)
+        if !here.tab.isStart, let l = here.tab.listing, l.archive == nil {
+            out += (0..<min(l.count, 300)).lazy.map { l[$0] }.filter { $0.isFolder && !$0.isHidden }.prefix(20).map(\.path)
+        }
+        return out + known
     }
 
     /// 최근 위치를 모두 지우고 바로 저장한다 (설정 › 최근 위치 비우기, Windows와 같다): 시작 화면도 다시 그린다
@@ -1884,8 +1900,8 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
 
     /// 세션의 설정이 바뀌었다 (설정 창이 열려 있으면 따라온다)
     var onSideChange: (() -> Void)?
-    /// 설정 › Link를 연다. true면 새 Link 만들기 판의 이름 칸에 커서를 둔다. 글은 그 쪽에 보일 말
-    var onLinkSettings: ((Bool) -> Void)?
+    /// 설정 › 링크를 연다
+    var onLinkSettings: (() -> Void)?
 
     /// 보기 › 미리 보기 창 ⌥P (Windows Alt+P): 칸들 오른쪽 끝에 고른 것을 크게 본다. 작업 공간마다 기억한다 (Windows와 같다)
     @objc func togglePreviewPane(_ sender: Any?) {

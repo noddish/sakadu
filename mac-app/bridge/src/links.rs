@@ -2,6 +2,7 @@
 
 use super::{c_string, give_string, str_of, texts};
 use sakadu::spaces::{FolderId, MAX_MEMBERS, Marks, NewSpace, Problem, Space, Spaces};
+use sakadu::ui::link_board::{self, Drop};
 use sakadu::ui::link_menu::{self, LinkLine, ScopeLine};
 use sakadu::{errtext, util};
 use std::ffi::{CString, c_char};
@@ -510,6 +511,50 @@ pub unsafe extern "C" fn sakadu_link_add(id: *const c_char, targets: *const *con
     unsafe { note_result(result, error) }
 }
 
+/// 설정 › 링크의 '폴더' 판에 놓을 폴더들, 줄마다 하나 (공용 link_board::tray_dirs). kept는 보이던 것(자리를 지킨다),
+/// near는 가까이 둘 폴더들. 표시해 둔 폴더는 늘 들어간다. 폴더에는 묻지 않는다. sakadu_string_free로 푼다
+///
+/// # Safety
+/// kept와 near에는 NUL로 끝나는 경로가 각각 k개, n개 있다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_board_tray(kept: *const *const c_char, k: usize, near: *const *const c_char, n: usize) -> *mut c_char {
+    let (kept, near) = unsafe { (texts(kept, k), texts(near, n)) };
+    let spaces = Spaces::load();
+    let marked = marks().list().to_vec();
+    give_string(&link_board::tray_dirs(&kept, near, &marked, &spaces).join("\n"))
+}
+
+/// 끌어 온 폴더 dir을 놓으면 되는 일: 0 없음, 1 folder와 새 링크, 2 id의 링크에 더하기, 3 이미 이어져 있음, 4 이을 수 없음
+fn board_drop(spaces: &Spaces, dir: &str, folder: Option<&str>, id: Option<&str>) -> (u8, String) {
+    let drop = match (folder, id) {
+        (Some(folder), _) => link_board::onto_folder(spaces, dir, folder),
+        (None, Some(id)) => spaces.list().iter().position(|s| key(s) == id).map(|k| link_board::onto_link(spaces, dir, k)),
+        _ => None,
+    };
+    match drop {
+        None => (0, String::new()),
+        Some(Drop::Make(..)) => (1, String::new()),
+        Some(Drop::Join(_)) => (2, String::new()),
+        Some(Drop::Linked) => (3, link_board::LINKED.into()),
+        Some(Drop::Not(problem)) => (4, problem.text()),
+    }
+}
+
+/// 끌고 있는 폴더 dir을 폴더 folder나 id의 링크(folder가 NULL일 때) 위에 놓으면 되는 일 (board_drop의 번호). 폴더에는 묻지 않는다.
+/// 3과 4면 text에 알릴 말을 준다 (sakadu_string_free로 푼다)
+///
+/// # Safety
+/// dir은 NUL로 끝나는 글자, folder와 id는 null이거나 NUL로 끝나는 글자. text는 null이거나 쓸 수 있는 자리.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_board_drop(dir: *const c_char, folder: *const c_char, id: *const c_char, text: *mut *mut c_char) -> u8 {
+    let (Some(dir), folder, id) = (unsafe { (str_of(dir), str_of(folder), str_of(id)) }) else { return 0 };
+    let (kind, note) = board_drop(&Spaces::load(), dir, folder, id);
+    if !text.is_null() && !note.is_empty() {
+        unsafe { *text = give_string(&note) };
+    }
+    kind
+}
+
 /// '함께 볼 폴더' 하위 메뉴의 줄 하나 (#168). kind: 0 모두, 1 그 폴더들에서만, 2 여럿 고르기.
 /// dirs는 그 줄을 고르면 함께 볼 묶인 폴더들 (줄바꿈으로 나눈다. 여럿 고르기는 빈 글자)
 #[repr(C)]
@@ -902,6 +947,21 @@ pub(super) mod tests {
             assert_eq!(fs::read_to_string(path).unwrap(), "removed");
             assert_eq!(fs::read_to_string(backup).unwrap(), "original");
         });
+    }
+
+    #[test]
+    fn the_board_says_what_a_drop_does() {
+        let mut spaces = Spaces::default();
+        spaces.add(NewSpace { name: "봄".into(), folder: "/LINK/01".into(), members: vec!["/a".into(), "/b".into()] }, Some((1, 2)));
+        let id = key(&spaces.list()[0]);
+        let kind = |dir: &str, folder: Option<&str>, id: Option<&str>| board_drop(&spaces, dir, folder, id).0;
+        assert_eq!(kind("/a", Some("/a"), None), 0, "onto itself");
+        assert_eq!(kind("/c", Some("/a"), None), 1);
+        assert_eq!(kind("/c", None, Some(&id)), 2);
+        assert_eq!(board_drop(&spaces, "/b", Some("/a"), None), (3, link_board::LINKED.to_string()));
+        let (no, why) = board_drop(&spaces, "/a/deep", Some("/a"), None);
+        assert!(no == 4 && !why.is_empty());
+        assert_eq!(kind("/c", None, Some("gone")), 0, "that link is no longer there");
     }
 
     #[test]
