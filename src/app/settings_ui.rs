@@ -893,6 +893,8 @@ impl App {
             return None;
         }
         let (items, _) = self.settings_items();
+        // 굴려서 화면 밖으로 나간 줄의 말풍선은 창 위쪽 끝에 남아 쪽 이름과 앱 아이콘을 덮는다
+        let shown = |r: &R| r.cy() > SET_TOP && r.cy() < self.h;
         // 마우스가 가리키는 것이 먼저, 없으면 키보드 초점이 있는 조작
         let target = match self.hover {
             Hit::Set(h @ (SetHit::Row(_) | SetHit::Ctl(..))) => h,
@@ -904,7 +906,7 @@ impl App {
             _ => None,
         });
         if folder.is_some() {
-            return folder;
+            return folder.filter(|(r, _)| shown(r));
         }
         let at = items.iter().find_map(|item| match item {
             Item::Label { row, index, .. } if target == SetHit::Row(*index) => Some(*row),
@@ -919,6 +921,7 @@ impl App {
             }
             _ => None,
         })
+        .filter(|(r, _)| shown(r))
     }
 
     /// 설정 내용에서 한 번에 보이는 높이 (쪽 이름 아래부터 창 아래 끝까지, 위아래 빈 자리를 뺀)
