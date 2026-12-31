@@ -639,6 +639,8 @@ pub fn tab_rects(strip: R, natural: &[f32], active: usize) -> Vec<R> {
         let rest = avail - cur_w - CHIP_GAP;
         // 나머지 칩을 가장 좁게 줄였을 때 몇 개 들어가나 (나눗셈 오차로 하나 덜 들어간다고 보지 않게 조금 여유를 둔다)
         let others = (((rest + CHIP_GAP) / (CHIP_MIN + CHIP_GAP) + 0.001).floor().max(0.0) as usize).min(n - 1);
+        // 다른 칩이 들어갈 자리가 없으면 그 자리까지 지금 탭이 쓴다
+        let cur_w = if others == 0 { natural[active].min(avail.max(0.0)) } else { cur_w };
         let shown = others + 1;
         let first = (active + 1).saturating_sub(shown).min(n - shown);
         // 표시까지 놓으면 지금 탭이 가장 좁은 폭보다 좁아지는 칸에서는 표시를 두지 않는다
@@ -1719,6 +1721,10 @@ mod tests {
                 assert_eq!(tab_more_target(&trs, false), (last + 1 < n).then(|| (n - 1 - last, last + 1)));
             }
         }
+        // 지금 탭만 들어가는 줄에서는 지금 탭이 남는 폭을 다 쓴다 (빈 곳을 두고 이름을 줄이지 않는다)
+        let strip = R::new(0.0, 0.0, 200.0, 28.0);
+        let trs = tab_rects(strip, &[300.0; 5], 2);
+        assert!(trs.iter().filter(|r| r.w() > 0.0).count() == 1 && add_rect(strip, &trs).r > strip.r - 8.0, "{trs:?}");
         // 표시까지 놓을 자리가 없는 아주 좁은 줄에서는 지금 탭이 먼저다
         let trs = tab_rects(R::new(0.0, 0.0, 110.0, 28.0), &[140.0; 5], 2);
         assert!(trs[2].w() >= CHIP_MIN && tab_more(&trs) == [None, None]);

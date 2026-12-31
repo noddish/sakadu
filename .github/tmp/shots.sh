@@ -30,3 +30,4 @@ size 720 420; shot min-pane --config $T/conf-one --preview-pane
 size 1200 780
 for p in 일반 사이드바 "작업 공간" 링크 찾기; do SHOT_PAGE="$p" shot "set-$p" --config $T/conf-one --settings; done
 ls -la shots
+# 다시 찍기 2

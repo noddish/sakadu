@@ -28,6 +28,8 @@ struct StartData {
 /// 시작 화면 (Windows의 새 탭과 같다. 자리는 공용 계산 ui::start, 그리기는 여기서): 기능 카드, 제목, 고정한 폴더 카드, 최근 위치 줄, 위치 칸과 남은 자리 막대.
 /// 누르면 연다(⌘는 새 탭, 가운데 단추도 새 탭). 화살표·Home·End로 옮기고 Return으로 연다 (처음 누른 키는 테두리만 보인다)
 final class StartScreenView: NSView {
+    /// 최근 위치 줄: 이름 뒤에 이만큼은 남아야 어디 있는 폴더인지를 적는다 (Windows의 RECENT_PATH_MIN)
+    private static let recentPathMin: CGFloat = 48
     enum Kind { case place, recent, disk, tip }
     struct Item {
         var kind: Kind
@@ -177,13 +179,12 @@ final class StartScreenView: NSView {
                 Icons.folder.draw(in: ic)
                 let name = it.name as NSString
                 let parent = Fmt.displayPath((it.path as NSString).deletingLastPathComponent)
-                // 이름이 먼저다: 위치가 짧으면 남는 폭을 이름이 다 쓴다 (위치가 길 때만 6:4). 위치가 뜰 때 이름이 줄지 않게 늘 위치만큼 빼고 잰다 (Windows와 같다)
+                // 이름이 먼저다: 남는 폭을 이름이 다 쓰고, 위치는 그 뒤에 자리가 남을 때만 (전체 경로는 말풍선에 있다. Windows와 같다)
                 let room = r.width - 36 - 8
-                let parentW = ceil((parent as NSString).size(withAttributes: TypeStyle.small.attrs(Pal.faint)).width) + 1 + 12
-                let nw = min(name.size(withAttributes: TypeStyle.body.attrs(Pal.text)).width + 4, max(room - parentW, room * 0.6))
+                let nw = min(name.size(withAttributes: TypeStyle.body.attrs(Pal.text)).width + 4, room)
                 draw(it.name, in: NSRect(x: r.minX + 36, y: r.minY, width: nw, height: r.height), TypeStyle.body, Pal.text)
                 // 어디 있는 폴더인지는 마우스를 올리거나 키보드로 고른 줄에만
-                if hot || (keys && cursor == i) {
+                if hot || (keys && cursor == i), room - nw - 12 >= Self.recentPathMin {
                     let x = r.minX + 36 + nw + 12
                     draw(parent, in: NSRect(x: x, y: r.minY, width: max(0, r.maxX - 8 - x), height: r.height), TypeStyle.small, Pal.faint, truncate: .byTruncatingMiddle)
                 }

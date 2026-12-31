@@ -29,6 +29,8 @@ const TITLE_H: f32 = 20.0;
 const TITLE_MIN_AREA_H: f32 = 360.0;
 const SECTION_H: f32 = 16.0;
 const SECTION_GAP: f32 = 24.0;
+/// 최근 위치 줄: 이름 뒤에 이만큼은 남아야 어디 있는 폴더인지를 적는다
+const RECENT_PATH_MIN: f32 = 48.0;
 const NOTE_H: f32 = 20.0;
 
 /// 시작 화면에서 고를 수 있는 것
@@ -342,13 +344,13 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
             }
             art.icon(g, t, it, ic);
             let name = recent_label(path);
-            // 이름이 먼저다: 위치가 짧으면 남는 폭을 이름이 다 쓴다 (위치가 길 때만 6:4). 위치가 뜰 때 이름이 줄지 않게 늘 위치만큼 빼고 잰다
+            // 이름이 먼저다: 남는 폭을 이름이 다 쓰고, 위치는 그 뒤에 자리가 남을 때만 (전체 경로는 말풍선에 있다)
             let room = r.w() - 36.0 - 8.0;
-            let parent_w = util::parent(path).map_or(0.0, |p| g.measure(&p, Font::Path).ceil() + 1.0 + 12.0);
-            let nw = (g.measure(name, Font::Normal) + 4.0).min((room - parent_w).max(room * 0.6));
+            let nw = (g.measure(name, Font::Normal) + 4.0).min(room);
             g.text(name, R::new(r.l + 36.0, r.t, r.l + 36.0 + nw, r.b), Font::Normal, t.text);
             // 어디 있는 폴더인지는 마우스를 올리거나 키보드로 고른 줄에만 (길면 가운데를 줄인다)
             if (hot || focus == Some(i))
+                && room - nw - 12.0 >= RECENT_PATH_MIN
                 && let Some(parent) = util::parent(path)
             {
                 g.text(&parent, R::new(r.l + 36.0 + nw + 12.0, r.t, r.r - 8.0, r.b), Font::Path, t.faint);
