@@ -131,7 +131,7 @@ impl App {
         })
     }
 
-    /// 링크 i의 이름을 그 자리에서 고친다. 카드가 창 밖이면 보이게 민다
+    /// 링크 i의 이름을 그 자리에서 고친다. 카드가 창 밖이면 보이게 민다 (이름 자리가 먼저)
     pub(super) fn begin_link_title(&mut self, i: usize) {
         let Some(name) = self.spaces.get(i).map(|s| s.name.clone()) else { return };
         let (items, _) = self.settings_items();
@@ -141,7 +141,7 @@ impl App {
         }) else {
             return;
         };
-        self.settings_scroll_into_view(card);
+        self.settings_scroll_into_view(board::naming_view(card, self.h));
         self.focus_setting(Ctl::SpaceRename(i.min(u8::MAX as usize) as u8));
         self.edit_label(EditMode::LinkTitle(i), &name);
     }

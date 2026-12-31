@@ -708,7 +708,9 @@ final class LinkBoardView: NSView {
         DispatchQueue.main.async { [weak self] in
             guard let self, model.namingLink == folder, let (id, frame) = card(at: folder) else { return }
             model.namingLink = nil
-            scrollToVisible(frame.insetBy(dx: 0, dy: -8))
+            // 카드가 창보다 크면 이름이 있는 위쪽만 보이게
+            let height = min(frame.height + 16, max(visibleRect.height, 40))
+            scrollToVisible(CGRect(x: frame.minX, y: frame.minY - 8, width: frame.width, height: height))
             parts[id]?.title.begin()
         }
     }

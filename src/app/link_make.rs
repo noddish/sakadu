@@ -42,7 +42,10 @@ pub(super) fn add_folder(hwnd: HWND) {
     .flatten();
     let Some(dir) = shell::pick_folder(hwnd, "연결할 폴더 고르기", start.as_deref()) else { return };
     with_app(|a| match a.space_marks.mark(&dir, &a.spaces) {
-        Ok(_) => a.clear_settings_note(),
+        Ok(_) => {
+            a.refresh_settings(); // 판에 없던 폴더면 그 그림이 바로 놓이게
+            a.clear_settings_note();
+        }
         Err(problem) => a.settings_note(problem.text()),
     });
 }
