@@ -3811,8 +3811,8 @@ extension SelfTest {
         check("하지 못한 알림은 닫을 때까지 남음", p.toast.isSticky && !p.toast.isHidden)
         check("되돌리기 단추: 이름 바꾸기 알림에는 없음", !p.toast.debugHasUndo)
         _ = p.toast.accessibilityPerformPress()
-        await wait(0.4)
-        check("알림을 누르면 닫힘", p.toast.isHidden)
+        // 0.2초 동안 옅어진 뒤에 숨는다: 느린 기계에서는 끝났다는 알림이 늦어 정한 시간이 아니라 숨을 때까지 기다린다
+        check("알림을 누르면 닫힘", await settle { p.toast.isHidden })
 
         p.copy(nil)
         p.paste(nil)
