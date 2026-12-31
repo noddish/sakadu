@@ -724,7 +724,12 @@ final class LinkBoardView: NSView {
     // ── 확인용 ──
 
     var debugSpots: [LinkSpot: CGRect] { tiles.mapValues(\.frame) }
-    var debugFits: Bool { abs(bounds.height - plan.height) < 1 && subviews.allSatisfy { $0.isHidden || $0 === over || bounds.insetBy(dx: -10, dy: -1).contains($0.frame) } }
+    /// 지금 링크들이 다 그려졌고 높이도 맞는지. 링크 목록만 새로 읽고 아직 다시 그리기 전이면 거짓
+    var debugFits: Bool {
+        model.links.allSatisfy { link in link.members.allSatisfy { tiles[.member(link: link.id, dir: $0)] != nil } }
+            && abs(bounds.height - plan.height) < 1
+            && subviews.allSatisfy { $0.isHidden || $0 === over || bounds.insetBy(dx: -10, dy: -1).contains($0.frame) }
+    }
     var debugMake: NSButton { make }
     var debugNaming: String? { parts.values.first { $0.title.editing }?.title.name }
     var debugLanding: BoardDrop? { over.move?.landing?.fit }
@@ -739,7 +744,6 @@ final class LinkBoardView: NSView {
     /// 마우스로 칸을 누르고 to까지 끈다 (이 뷰의 좌표). to가 없으면 누르기만 한다. drop이 거짓이면 떼지 않는다.
     /// 그 자리에서 창이 그 칸을 찾는지도 본다
     func debugMouse(_ spot: LinkSpot, to: CGPoint? = nil, drop: Bool = true) {
-        debugWhy = "칸이 없음"
         guard let tile = tiles[spot], let window else { return }
         debugStill = true
         defer { debugStill = false }
@@ -749,12 +753,7 @@ final class LinkBoardView: NSView {
             NSEvent.mouseEvent(with: type, location: convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
         }
-        guard let down = event(.leftMouseDown, from) else { return }
-        let hit = window.contentView?.superview?.hitTest(down.locationInWindow)
-        var up: [String] = [], v: NSView? = tile
-        while let w = v { up.append("\(type(of: w)) \(w.frame) 보임 \(w.visibleRect)"); v = w.superview }
-        debugWhy = "창 안 \(down.locationInWindow), 맞은 것 \(hit.map { "\(type(of: $0)) \($0.convert($0.bounds, to: nil))" } ?? "없음"), 위로 \(up.joined(separator: " < "))"
-        guard hit === tile else { return }
+        guard let down = event(.leftMouseDown, from), window.contentView?.superview?.hitTest(down.locationInWindow) === tile else { return }
         tile.mouseDown(with: down)
         if let to {
             for p in [CGPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2), to] {
@@ -765,7 +764,6 @@ final class LinkBoardView: NSView {
     }
 
     func debugCancel() { finish() }
-    var debugWhy = ""
 }
 
 /// 설정 창(SwiftUI)에 그림판을 넣는다. 높이는 폴더와 링크의 수로 정해진다

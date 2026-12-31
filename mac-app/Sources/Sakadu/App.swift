@@ -1409,39 +1409,13 @@ extension SelfTest {
         check("링크 그림판: 이은 폴더의 메뉴", board.debugMenu(.member(link: spring.id, dir: c)) == ["새 탭에서 열기", "이 링크에서 빼기"])
         board.debugMouse(.member(link: spring.id, dir: c), to: center(.member(link: spring.id, dir: a)), drop: false)
         check("링크 그림판: 제 링크 안에서는 놓을 자리가 없음", board.moving && board.debugLanding == nil)
-        print("진단 처음: \(board.moving) \(String(describing: board.debugLanding)) \(board.debugWhy)")
         board.debugCancel()
-        for turn in 0..<45 {
-            let n = FolderLink.list(member: nil).count
-            guard let old = FolderLink.list(member: nil).first(where: { $0.members.count == 3 && $0.members.contains(c) && $0.members.contains(b) && $0.path.hasPrefix(root + "/LINK/") }) else { print("진단: 지울 링크 없음"); break }
-            _ = old.remove()
-            NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
-            for _ in 0..<200 where !(model.links.count == n - 1 && board.debugFits) { try? await Task.sleep(for: .milliseconds(20)) }
-            board.debugMouse(.folder(b), to: center(.folder(a)))
-            for _ in 0..<200 where board.debugNaming != "새 링크" { try? await Task.sleep(for: .milliseconds(50)) }
-            func made() -> FolderLink? { model.links.first { $0.members.starts(with: [a, b]) && $0.path.hasPrefix(root + "/LINK/") } }
-            board.debugName("봄")
-            for _ in 0..<200 where !(made()?.name == "봄" && board.debugNaming == nil) { try? await Task.sleep(for: .milliseconds(50)) }
-            board.debugMouse(.folder(a), to: center(.folder(b)))
-            guard let new = made(), let card = board.debugCard(new.id) else { print("진단 \(turn): 새 링크 없음 \(board.debugWhy)"); break }
-            board.debugMouse(.folder(c), to: CGPoint(x: card.maxX - 20, y: card.minY + 60))
-            let first = board.debugWhy
-            for _ in 0..<200 where !(made()?.members.count == 3 && board.debugFits && model.linkNote == nil) { try? await Task.sleep(for: .milliseconds(50)) }
-            if made()?.members.count != 3 { print("진단 \(turn) 더하기 안 됨: \(first)"); break }
-            _ = board.debugMenu(.member(link: new.id, dir: c))
-            let to = center(.member(link: new.id, dir: a))
-            board.debugMouse(.member(link: new.id, dir: c), to: to, drop: false)
-            if board.moving && board.debugLanding == nil { print("진단 \(turn): 됨") } else {
-                print("진단 \(turn): 안 됨 끌기=\(board.moving) 놓을 자리=\(String(describing: board.debugLanding)) to=\(to) 카드=\(String(describing: board.debugCard(new.id))) 높이=\(board.bounds.height) 맞음=\(board.debugFits) 폴더=\(model.linkTray.count) \(board.debugWhy)")
-                for wait in [0, 20, 50, 200] {
-                    board.debugCancel()
-                    try? await Task.sleep(for: .milliseconds(wait))
-                    board.debugMouse(.member(link: new.id, dir: c), to: center(.member(link: new.id, dir: a)), drop: false)
-                    print("진단 \(turn) \(wait)ms 뒤: \(board.moving) \(String(describing: board.debugLanding)) \(board.debugWhy)")
-                }
-            }
-            board.debugCancel()
-        }
+        // 그 칸은 창 맨 아래에 있어 알림과 겹친다
+        model.linkNote = ("알림이 떠 있는 동안 아래의 폴더", false)
+        try? await Task.sleep(for: .milliseconds(300))
+        board.debugMouse(.member(link: spring.id, dir: c), to: center(.member(link: spring.id, dir: a)), drop: false)
+        check("링크 그림판: 알림이 떠 있어도 아래 폴더를 끌 수 있음", board.moving)
+        board.debugCancel()
 
         // 쓸 수 없는 이름이면 알리고 원래대로
         board.debugRename(spring.id)
