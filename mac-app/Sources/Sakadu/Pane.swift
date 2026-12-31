@@ -134,8 +134,10 @@ final class PaneTab {
     func paneSlot(_ pane: PaneViewController) -> (index: Int, count: Int)?
     /// 이 칸의 탭들(번호, 작은 것부터)을 q번 칸의 맨 뒤로 옮긴다 (#159)
     func paneMoveTabs(_ pane: PaneViewController, _ group: [Int], toPane q: Int)
-    /// 우클릭 'Link'의 새 Link 만들기…: 설정 › Link의 만들기 판을 연다 (note: 판에 보일 말, #168)
-    func paneNewLink(_ pane: PaneViewController, note: String?)
+    /// 우클릭 'Link'로 폴더들(members)을 연결했다: 만든 Link 폴더의 이름을 바로 고치게 한다
+    func paneDidLink(_ pane: PaneViewController, folder: String, members: [String])
+    /// 칸 아래 Link 구역의 '링크 설정'
+    func paneWantsLinkSettings(_ pane: PaneViewController)
     /// 이 칸에서 그 기능을 썼다 (시작 화면의 기능 카드에서 빠진다)
     func paneDidTry(_ pane: PaneViewController, _ tip: FeatureTip)
 }
@@ -1448,6 +1450,12 @@ final class PaneViewController: NSViewController {
     private func showMessage(_ text: String) {
         message.attributedStringValue = NSAttributedString(string: text, attributes: TypeStyle.body.attrs(Pal.dim, align: .center, truncate: .byWordWrapping))
         message.isHidden = false
+    }
+
+    /// 보일 이름만 바뀌었다 (Link의 번호 폴더): 탭 제목과 경로 줄을 다시 적는다
+    func refreshTitles() {
+        strip.items = tabs.map { .init(title: $0.title, path: $0.path) }
+        pathBar.crumbs = tab.isStart ? [] : Self.crumbs(for: tab.path)
     }
 
     private func refreshChrome() {

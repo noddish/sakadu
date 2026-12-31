@@ -71,7 +71,7 @@ extension PaneViewController {
             guard let self else { return }
             // 알림이 떠 있는 사이 Link가 바뀌었을 수 있다: 줄은 누른 지금 다시 만든다
             guard let menu = FolderLink.scopeMenu(paths: paths, here: here) else {
-                toast.show("그사이 묶음이 바뀌었어요 · 다시 골라 주세요")
+                toast.show("그사이 링크가 바뀌었어요 · 다시 골라 주세요")
                 return
             }
             scopeLines(menu, paths: paths).popUp(positioning: nil, at: NSPoint(x: 0, y: -Tok.spXS), in: button)

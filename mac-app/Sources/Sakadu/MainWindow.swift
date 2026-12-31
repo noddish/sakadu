@@ -657,10 +657,15 @@ final class PanesController: NSViewController, PaneDelegate {
     func paneDidRead(_ pane: PaneViewController, listing: Listing) { syncWatch(); onListingRead?(listing) }
     /// 칸이 폴더를 읽었다 (사이드바 폴더 트리가 고친다)
     var onListingRead: ((Listing) -> Void)?
-    func paneNewLink(_ pane: PaneViewController, note: String?) { onNewLink?(note) }
+    func paneDidLink(_ pane: PaneViewController, folder: String, members: [String]) { onLinked?(folder, members) }
+    func paneWantsLinkSettings(_ pane: PaneViewController) { onLinkSettings?() }
     func paneDidTry(_ pane: PaneViewController, _ tip: FeatureTip) { onTry?(tip) }
-    /// 칸의 우클릭 메뉴에서 새 Link 만들기 판을 열려 한다 (판에 보일 말)
-    var onNewLink: ((String?) -> Void)?
+    /// 칸의 우클릭 메뉴에서 폴더들을 연결했다 (만든 Link 폴더, 연결한 폴더들)
+    var onLinked: ((String, [String]) -> Void)?
+    /// 칸 아래 Link 구역의 메뉴에서 설정 › Link를 열려 한다
+    var onLinkSettings: (() -> Void)?
+    /// 번호 폴더에 보일 이름(Link 이름)이 바뀌었다: 탭 제목과 경로 줄을 다시 적는다
+    func refreshTitles() { panes.forEach { $0.refreshTitles() } }
 
     func paneCycle(_ pane: PaneViewController, by step: Int) -> Bool { cycle(step) }
 
@@ -836,10 +841,11 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
         sidebar.performDrop = { [weak self] paths, copyOnly, dest in self?.panes.active.performDrop(paths: paths, copyOnly: copyOnly, to: dest) ?? false }
         sidebar.onLink = { [weak self] link, act in self?.actOnLink(link, act) }
         sidebar.onFoldLinks = { [weak self] folded in self?.setSide(.linksFolded, folded) }
-        sidebar.onNewLink = { [weak self] in self?.onLinkSettings?(true, nil) }
-        sidebar.onLinkSettings = { [weak self] in self?.onLinkSettings?(false, nil) }
+        sidebar.onNewLink = { [weak self] in self?.onLinkSettings?(true) }
+        sidebar.onLinkSettings = { [weak self] in self?.onLinkSettings?(false) }
         sidebar.performLinkDrop = { [weak self] paths, copyOnly, link in self?.dropOnLink(paths, copyOnly: copyOnly, link) ?? false }
-        panes.onNewLink = { [weak self] note in self?.onLinkSettings?(true, note) }
+        panes.onLinked = { [weak self] folder, members in self?.nameNewLink(folder, members) }
+        panes.onLinkSettings = { [weak self] in self?.onLinkSettings?(false) }
         sidebar.setSearchPanel(search.panel)
         search.onShow = { [weak self] on in
             self?.showSearch(on)
@@ -1879,7 +1885,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     /// 세션의 설정이 바뀌었다 (설정 창이 열려 있으면 따라온다)
     var onSideChange: (() -> Void)?
     /// 설정 › Link를 연다. true면 새 Link 만들기 판의 이름 칸에 커서를 둔다. 글은 그 쪽에 보일 말
-    var onLinkSettings: ((Bool, String?) -> Void)?
+    var onLinkSettings: ((Bool) -> Void)?
 
     /// 보기 › 미리 보기 창 ⌥P (Windows Alt+P): 칸들 오른쪽 끝에 고른 것을 크게 본다. 작업 공간마다 기억한다 (Windows와 같다)
     @objc func togglePreviewPane(_ sender: Any?) {
@@ -1896,7 +1902,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     @objc func toggleLinkZones(_ sender: Any?) {
         let on = !store.side(.linkZones)
         setSide(.linkZones, on)
-        panes.active.toast.show(on ? "묶음 구역을 다시 보여요" : "묶음 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요")
+        panes.active.toast.show(on ? "링크를 다시 보여요" : "링크를 숨겼어요 · 보기 메뉴에서 다시 켜요")
     }
 
     /// Link들 (사이드바의 Link 구역). Link 폴더를 확인하느라 디스크에 묻기에 메뉴를 열 때 읽지 않고 기억해 둔다
@@ -1905,6 +1911,14 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
     var hasLinks: Bool { !links.isEmpty }
     /// 다시 읽기 차례 (늦게 끝난 옛 읽기가 새 결과를 덮지 않게)
     private var linkTurn = 0
+    /// 이 창의 탭 제목과 경로 줄에 적어 둔 번호 폴더의 이름
+    private var shownLinkNames: [String: String] = [:]
+
+    /// 방금 만든 Link의 이름을 바로 고치게 한다: 연결한 폴더를 보는 칸이 있으면 그 구역의 머리글에서, 없으면 사이드바의 줄에서 (Windows와 같다)
+    private func nameNewLink(_ folder: String, _ members: [String]) {
+        let seen = panes.panes.first { $0.linkZones && $0.view.window != nil && !$0.view.isHiddenOrHasHiddenAncestor && members.contains($0.tab.path) }
+        if let seen { seen.linkShelf.newLink = folder } else if panelShown, !store.side(.linksFolded) { sidebar.newLink = folder }
+    }
 
     func refreshLinks() {
         linkTurn += 1
@@ -1913,6 +1927,13 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             let list = await Task.detached(priority: .utility) { FolderLink.list(member: nil) }.value
             guard let self, turn == linkTurn else { return }
             links = list
+            let names = Dictionary(list.filter(\.numbered).map { ($0.path, $0.name) }, uniquingKeysWith: { a, _ in a })
+            if names != shownLinkNames {
+                shownLinkNames = names
+                Fmt.linkNames = names
+                panes.refreshTitles()
+                window?.title = panes.active.tab.title
+            }
             sidebar.setLinks(list, folded: store.side(.linksFolded))
             if !list.isEmpty { tried(.link) }
         }
@@ -1957,7 +1978,7 @@ final class MainWindowController: NSWindowController, NSMenuItemValidation {
             let valid = await Task.detached(priority: .userInitiated) { link.available && link.valid() }.value
             guard let self else { return }
             guard valid else {
-                panes.active.toast.show("‘\(link.name)’의 모음 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
+                panes.active.toast.show("‘\(link.name)’의 링크 폴더를 확인할 수 없어요 · \(link.path)", sticky: true)
                 return
             }
             then()

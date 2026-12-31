@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.model?.refreshSpaces()
         }
         w.onSideChange = { [weak self] in self?.settings.model?.refreshSide() }
-        w.onLinkSettings = { [weak self] make, note in self?.showLinkSettings(make: make, note: note) }
+        w.onLinkSettings = { [weak self] make in self?.showLinkSettings(make: make) }
         // 맥의 강조 색이 바뀌면: 설정의 강조 색이 "system"(맥 강조 색)일 때 다시 칠한다
         NotificationCenter.default.addObserver(forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main) { [weak w] _ in
             MainActor.assumeIsolated { if Pal.systemAccentChanged() { w?.redrawAll() } }
@@ -172,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.addItem(.separator())
         add(view, "트리 보기", #selector(MainWindowController.toggleListTree(_:)), "", [])
         add(view, "숨김 파일 보기", #selector(MainWindowController.toggleHidden(_:)), ".", [.command, .shift])
-        add(view, "묶인 폴더 함께 보기", #selector(MainWindowController.toggleLinkZones(_:)), "", [])
+        add(view, "링크 함께 보기", #selector(MainWindowController.toggleLinkZones(_:)), "", [])
         add(view, "사이드바 보기", #selector(MainWindowController.togglePanel(_:)), "s", [.command, .control])
         add(view, "미리 보기 창", #selector(MainWindowController.togglePreviewPane(_:)), "p", [.option])
         add(view, "미리 보기 카드", #selector(MainWindowController.toggleCard(_:)), "", [])
@@ -256,12 +256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 설정 › Link를 연다. make면 새 Link 만들기 판의 이름 칸에 커서를 둔다 (사이드바의 Link 머리글, 폴더 우클릭의 새 Link 만들기…)
-    func showLinkSettings(make: Bool, note: String?) {
+    /// 설정 › Link를 연다. make면 새 Link 만들기 판의 이름 칸에 커서를 둔다 (사이드바의 Link 머리글, 시작 화면의 카드)
+    func showLinkSettings(make: Bool) {
         showSettings(nil)
         guard let model = settings.model else { return }
         model.page = .links
-        model.linkNote = note.map { ($0, false) }
+        model.linkNote = nil
         model.namingLink = make
         model.refreshLinks()
     }
@@ -942,49 +942,49 @@ extension SelfTest {
         for _ in 0..<60 where p.tab.loading { await wait(0.05) }
         // 우클릭 'Link' 하위 메뉴 (Windows #145와 같은 줄)
         func linkTitles(row: Int?) -> [String] {
-            (p.contextMenu(row: row)?.item(withTitle: "폴더 묶기")?.submenu?.items ?? []).map { $0.isSeparatorItem ? "-" : ($0.state == .on ? "[v] " : "") + $0.title + ($0.isEnabled ? "" : " (off)") }
+            (p.contextMenu(row: row)?.item(withTitle: "링크")?.submenu?.items ?? []).map { $0.isSeparatorItem ? "-" : ($0.state == .on ? "[v] " : "") + $0.title + ($0.isEnabled ? "" : " (off)") }
         }
         func pickLink(row: Int?, _ title: String) {
-            guard let item = p.contextMenu(row: row)?.item(withTitle: "폴더 묶기")?.submenu?.item(withTitle: title),
+            guard let item = p.contextMenu(row: row)?.item(withTitle: "링크")?.submenu?.item(withTitle: title),
                   let action = item.action else { return }
             NSApp.sendAction(action, to: item.target, from: item)
         }
         if let l = p.tab.listing, let a = l.index(of: "문서"), let b = l.index(of: "사진") {
             p.select(rows: [a, b])
-            check("묶음 메뉴: 폴더 둘에서 만들기·표시", linkTitles(row: a) == ["고른 폴더 묶기…", "묶을 폴더로 표시"])
+            check("링크 메뉴: 폴더 둘에서 연결하기·표시", linkTitles(row: a) == ["고른 폴더 연결하기", "연결할 폴더로 표시"])
             p.select(rows: [a])
-            check("묶음 메뉴: 폴더 하나에서 관리·표시", linkTitles(row: a) == ["묶음 관리…", "-", "묶을 폴더로 표시"])
-            check("묶음 메뉴: 빈 곳이면 이 폴더가 대상", linkTitles(row: nil) == ["묶음 관리…", "-", "묶을 폴더로 표시"])
+            check("링크 메뉴: 폴더 하나에서 관리·표시", linkTitles(row: a) == ["링크 관리…", "-", "연결할 폴더로 표시"])
+            check("링크 메뉴: 빈 곳이면 이 폴더가 대상", linkTitles(row: nil) == ["링크 관리…", "-", "연결할 폴더로 표시"])
             p.select(rows: [a])
-            pickLink(row: a, "묶을 폴더로 표시")
-            for _ in 0..<60 where p.toast.text != "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 폴더 묶기" { await wait(0.05) }
-            check("묶음 메뉴: 표시하면 알림", p.toast.text == "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 폴더 묶기")
-            check("묶음 메뉴: 표시한 폴더는 풀기", linkTitles(row: a) == ["묶음 관리…", "-", "묶을 폴더 표시 풀기"])
-            check("묶음 메뉴: 다른 폴더에서 이어 만들기", linkTitles(row: b) == ["묶음 관리…", "-", "묶을 폴더로 표시", "표시한 폴더 1개와 함께 묶기…"])
-            pickLink(row: a, "묶을 폴더 표시 풀기")
-            for _ in 0..<60 where p.toast.text != "묶을 폴더 표시를 풀었어요" { await wait(0.05) }
-            check("묶음 메뉴: 표시 풀기", p.toast.text == "묶을 폴더 표시를 풀었어요" && linkTitles(row: a).last == "묶을 폴더로 표시")
-        } else { check("묶음: 시험 폴더를 읽음", false) }
+            pickLink(row: a, "연결할 폴더로 표시")
+            for _ in 0..<60 where p.toast.text != "연결할 폴더로 표시했어요 (1개)" { await wait(0.05) }
+            check("링크 메뉴: 표시하면 알림", p.toast.text == "연결할 폴더로 표시했어요 (1개)")
+            check("링크 메뉴: 표시한 폴더는 풀기", linkTitles(row: a) == ["링크 관리…", "-", "연결할 폴더 표시 풀기"])
+            check("링크 메뉴: 다른 폴더에서 이어 만들기", linkTitles(row: b) == ["링크 관리…", "-", "연결할 폴더로 표시", "표시한 폴더 1개와 연결하기"])
+            pickLink(row: a, "연결할 폴더 표시 풀기")
+            for _ in 0..<60 where p.toast.text != "연결할 폴더 표시를 풀었어요" { await wait(0.05) }
+            check("링크 메뉴: 표시 풀기", p.toast.text == "연결할 폴더 표시를 풀었어요" && linkTitles(row: a).last == "연결할 폴더로 표시")
+        } else { check("링크: 시험 폴더를 읽음", false) }
         // 표시한 폴더와 이어 만들면 표시가 풀린다
         _ = FolderLink.mark([members[0]], on: true)
         guard case .success(let path) = FolderLink.create(name: "함께", parent: root, members: [members[1]], marked: true),
               let link = FolderLink.list(member: members[0]).first else {
-            check("묶음: 새 공유 폴더 만들기", false)
+            check("링크: 새 공유 폴더 만들기", false)
             return
         }
-        check("묶음: 표시한 폴더와 이어 만들고 표시를 풂", link.members.count == 2
+        check("링크: 표시한 폴더와 이어 만들고 표시를 풂", link.members.count == 2
               && FolderLink.menuLines(targets: [members[0]], siblings: false).first?.kind == .mark)
         // 있는 Link에 더하기: 이미 묶였으면 체크, 아니면 더하고 연결된 폴더가 늘어난다
         let extra = root + "/음악"
         try? fm.createDirectory(atPath: extra, withIntermediateDirectories: false)
         let joinedLine = FolderLink.menuLines(targets: [members[0]], siblings: false).last
         let addLine = FolderLink.menuLines(targets: [extra], siblings: false).last
-        check("묶음 메뉴: 있는 묶음 줄 (묶였으면 체크)", joinedLine?.checked == true && joinedLine?.label == "‘함께’에 더하기"
+        check("링크 메뉴: 있는 링크 줄 (연결됐으면 체크)", joinedLine?.checked == true && joinedLine?.label == "‘함께’에 더하기"
               && addLine?.kind == .add && addLine?.checked == false && addLine?.enabled == true)
         if let id = addLine?.id, case .success(let note) = FolderLink.add(id: id, targets: [extra]) {
-            check("묶음 메뉴: 있는 묶음에 더하기", note == "‘함께’에 묶었어요" && FolderLink.list(member: extra).first?.members.count == 3)
-        } else { check("묶음 메뉴: 있는 묶음에 더하기", false) }
-        check("묶음 메뉴: 모음 폴더 자체에는 더할 수 없음", FolderLink.menuLines(targets: [path], siblings: false).last?.enabled == false)
+            check("링크 메뉴: 있는 링크에 더하기", note == "‘함께’에 연결했어요" && FolderLink.list(member: extra).first?.members.count == 3)
+        } else { check("링크 메뉴: 있는 링크에 더하기", false) }
+        check("링크 메뉴: 링크 폴더 자체에는 더할 수 없음", FolderLink.menuLines(targets: [path], siblings: false).last?.enabled == false)
 
         // 설정 › Link (Windows 설정 › Link): Link마다 카드, 구성 폴더 빼기, 전 기록으로 되돌리기, 이름 바꾸기, 표시 모두 풀기
         let model = SettingsModel(indexAtStartup: false, save: { _ in true }, onChange: { _ in },
@@ -992,27 +992,27 @@ extension SelfTest {
                                   onPlaces: {}, side: w.sideDesk)
         model.refreshLinks()
         for _ in 0..<60 where model.links.count != 1 { await wait(0.05) }
-        check("설정 › 폴더 묶기: 묶음 카드와 구성 폴더", model.links.first?.id == link.id && model.links.first?.members.count == 3 && model.linkZones)
+        check("설정 › 링크: 링크 카드와 구성 폴더", model.links.first?.id == link.id && model.links.first?.members.count == 3 && model.linkZones)
         if let card = model.links.first, let last = card.members.last {
             await model.removeLinkMember(card, last)
             for _ in 0..<60 where model.links.first?.members.count != 2 { await wait(0.05) }
-            check("설정 › 폴더 묶기: 구성 폴더 빼기", model.links.first?.members.count == 2 && model.linkNote?.text.hasPrefix("뺐어요: ") == true && model.linkHasPrev)
+            check("설정 › 링크: 구성 폴더 빼기", model.links.first?.members.count == 2 && model.linkNote?.text.hasPrefix("뺐어요: ") == true && model.linkHasPrev)
             await model.undoLinks()
             for _ in 0..<60 where model.links.first?.members.count != 3 { await wait(0.05) }
-            check("설정 › 폴더 묶기: 전 기록으로 되돌리기", model.links.first?.members.count == 3 && model.linkNote?.text == "전 기록으로 되돌렸어요")
+            check("설정 › 링크: 전 기록으로 되돌리기", model.links.first?.members.count == 3 && model.linkNote?.text == "전 기록으로 되돌렸어요")
             await model.renameLink(card, to: "같이")
             for _ in 0..<60 where model.links.first?.name != "같이" { await wait(0.05) }
-            check("설정 › 폴더 묶기: 이름 바꾸기 (폴더 이름은 그대로)", model.links.first?.name == "같이" && model.links.first?.path == path && fm.fileExists(atPath: path))
+            check("설정 › 링크: 이름 바꾸기 (폴더 이름은 그대로)", model.links.first?.name == "같이" && model.links.first?.path == path && fm.fileExists(atPath: path))
             // 사카두 밖에서 Link 폴더를 옮기면 찾을 수 없음 → 옮긴 곳을 다시 고르면 이어진다 (Windows '다시 고르기…')
-            let away = root + "/옮긴 묶음"
+            let away = root + "/옮긴 링크"
             if (try? fm.moveItem(atPath: path, toPath: away)) != nil {
                 model.refreshLinks()
                 for _ in 0..<60 where model.links.first?.available != false { await wait(0.05) }
-                check("설정 › 폴더 묶기: 밖에서 옮기면 찾을 수 없음", model.links.first?.available == false)
+                check("설정 › 링크: 밖에서 옮기면 찾을 수 없음", model.links.first?.available == false)
                 if let gone = model.links.first {
                     await model.relocateLink(gone, to: away)
                     for _ in 0..<60 where model.links.first?.available != true { await wait(0.05) }
-                    check("설정 › 폴더 묶기: 옮긴 곳을 고르면 다시 이어짐", model.links.first?.path.hasSuffix("/옮긴 묶음") == true && model.links.first?.available == true
+                    check("설정 › 링크: 옮긴 곳을 고르면 다시 이어짐", model.links.first?.path.hasSuffix("/옮긴 링크") == true && model.links.first?.available == true
                           && model.linkNote?.text.hasPrefix("다시 이었어요: ") == true)
                 }
                 // 다음 시험을 위해 제자리로 (같은 폴더라 파일 번호가 같아 처음 id로 돌아온다).
@@ -1020,59 +1020,83 @@ extension SelfTest {
                 // Swift의 ==는 두 꼴을 같게 보므로 id는 바이트로 견준다
                 let back = Darwin.rename(away, path) == 0
                 if let moved = FolderLink.list(member: nil).first { _ = moved.relocate(to: path) }
-                check("설정 › 폴더 묶기: 제자리로 다시 이음", back && FolderLink.list(member: nil).first.map { $0.id.utf8.elementsEqual(link.id.utf8) && $0.available } == true)
-            } else { check("설정 › 폴더 묶기: 시험용으로 모음 폴더 옮기기", false) }
-        } else { check("설정 › 폴더 묶기: 구성 폴더 빼기", false) }
+                check("설정 › 링크: 제자리로 다시 이음", back && FolderLink.list(member: nil).first.map { $0.id.utf8.elementsEqual(link.id.utf8) && $0.available } == true)
+            } else { check("설정 › 링크: 시험용으로 링크 폴더 옮기기", false) }
+        } else { check("설정 › 링크: 구성 폴더 빼기", false) }
         _ = FolderLink.mark([root + "/업무"], on: true)
         model.refreshLinks()
         for _ in 0..<60 where model.linkMarks.count != 1 { await wait(0.05) }
-        check("설정 › 폴더 묶기: 만들기 판의 묶을 폴더에 표시한 폴더", model.linkMarks.count == 1)
+        check("설정 › 링크: 만들기 판의 연결할 폴더에 표시한 폴더", model.linkMarks.count == 1)
         await model.clearLinkMarks()
         for _ in 0..<60 where !model.linkMarks.isEmpty { await wait(0.05) }
-        check("설정 › 폴더 묶기: 표시 모두 풀기", model.linkMarks.isEmpty && FolderLink.marks().isEmpty)
+        check("설정 › 링크: 표시 모두 풀기", model.linkMarks.isEmpty && FolderLink.marks().isEmpty)
         let shared = path + "/공유.txt"
         fm.createFile(atPath: shared, contents: Data("shared".utf8))
-        check("묶음: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)
+        check("링크: 어느 쪽에서도 같은 폴더", link.valid() && FolderLink.list(member: members[1]).first?.id == link.id)
         p.go(members[0])
         for _ in 0..<60 where p.tab.loading || p.linkShelf.count != 1 { await wait(0.05) }
-        check("묶음: 칸 아래에 공유 파일이 보임", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1)
-        check("묶음: 일반 목록과 선택을 분리", p.tab.listing?.index(of: "공유.txt") == nil)
+        check("링크: 칸 아래에 공유 파일이 보임", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1)
+        check("링크: 일반 목록과 선택을 분리", p.tab.listing?.index(of: "공유.txt") == nil)
+        // 머리글: 아이콘(폴더 셋이면 갈래)과 이름, 개수. 이름을 누르면 그 자리에서 고치고 바로 보인다
+        let shelf = p.linkShelf
+        check("링크 머리글: 아이콘과 이름만, 셋이면 갈래 아이콘", shelf.debugHead == ["link-many", "같이", "1"])
+        check("링크 머리글: 메뉴", shelf.debugHeadMenu?.items.map { $0.isSeparatorItem ? "-" : $0.title } == ["열기", "새 탭에서 열기", "-", "새 폴더", "이름 바꾸기", "-", "링크 설정"])
+        shelf.debugPressName()
+        let naming = shelf.debugNaming
+        shelf.debugName("봄 행사")
+        for _ in 0..<60 where shelf.debugHead[1] != "봄 행사" { await wait(0.05) }
+        check("링크 머리글: 이름을 누르면 그 자리에서 고치고 새로 고침 없이 보임", naming == "같이" && shelf.debugHead[1] == "봄 행사" && shelf.debugNaming == nil && fm.fileExists(atPath: path))
+        shelf.debugPressName()
+        shelf.debugName("같이")
+        for _ in 0..<60 where shelf.debugHead[1] != "같이" { await wait(0.05) }
+        // 링크 구역의 '새 폴더'는 연 폴더가 아니라 링크 폴더 안에 생기고, 그 줄에서 이름을 고친다
+        if let item = shelf.debugHeadMenu?.item(withTitle: "새 폴더"), let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+        for _ in 0..<60 where shelf.debugEditing == nil { await wait(0.05) }
+        let made = shelf.debugEditing ?? ""
+        check("링크 구역: 새 폴더는 링크 폴더 안에 (\(made))", !made.isEmpty && fm.fileExists(atPath: path + "/" + made) && !fm.fileExists(atPath: members[0] + "/" + made))
+        shelf.debugRename("안쪽")
+        for _ in 0..<60 where !shelf.debugLines.contains("안쪽") { await wait(0.05) }
+        check("링크 구역: 새 폴더의 이름을 그 줄에서 고침", shelf.debugLines.contains("안쪽") && fm.fileExists(atPath: path + "/안쪽"))
+        // 링크 폴더를 열면 링크 파일을 그 안의 폴더로 끌 때 옮긴다 (복사가 아니다)
+        check("링크 폴더: 링크 파일을 안의 폴더에 놓으면 옮기기", p.dropOperation(paths: [shared], copyOnly: false, to: path + "/안쪽") == .move)
+        try? fm.removeItem(atPath: path + "/안쪽")
+        for _ in 0..<60 where p.linkShelf.count != 1 { await wait(0.05) }
 
         // Link 함께 보기 (Windows #168): 보기 메뉴의 체크 줄. 끄면 구역이 사라지고 세션에 linkzones=0, 켜면 다시 보인다
         let zonesItem = NSApp.mainMenu?.items.first { $0.title == "보기" }?.submenu?.items.first { $0.action == #selector(MainWindowController.toggleLinkZones(_:)) }
         func sessionText() -> String { (try? String(contentsOfFile: SelfTest.configFolder + "/session.txt", encoding: .utf8)) ?? "" }
         NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
         for _ in 0..<60 where !w.hasLinks { await wait(0.05) }
-        check("묶인 폴더 함께 보기: 보기 메뉴에 켜진 채, 묶음이 있으면 누를 수 있음",
-              zonesItem?.title == "묶인 폴더 함께 보기" && zonesItem.map { w.validateMenuItem($0) && $0.state == .on } == true)
+        check("링크 함께 보기: 보기 메뉴에 켜진 채, 링크가 있으면 누를 수 있음",
+              zonesItem?.title == "링크 함께 보기" && zonesItem.map { w.validateMenuItem($0) && $0.state == .on } == true)
         w.toggleLinkZones(nil)
         for _ in 0..<60 where !p.linkShelf.isHidden { await wait(0.05) }
-        check("묶인 폴더 함께 보기: 끄면 구역이 사라지고 알림, 세션에 적힘", p.linkShelf.isHidden && p.linkShelf.current == nil
-              && p.toast.text == "묶음 구역을 숨겼어요 · 보기 메뉴에서 다시 켜요" && sessionText().contains("linkzones=0\n")
+        check("링크 함께 보기: 끄면 구역이 사라지고 알림, 세션에 적힘", p.linkShelf.isHidden && p.linkShelf.current == nil
+              && p.toast.text == "링크를 숨겼어요 · 보기 메뉴에서 다시 켜요" && sessionText().contains("linkzones=0\n")
               && zonesItem.map { w.validateMenuItem($0) && $0.state == .off } == true)
         p.reload()
         await wait(0.3)
-        check("묶인 폴더 함께 보기: 꺼 두면 다시 읽어도 구역이 없음", p.linkShelf.isHidden)
+        check("링크 함께 보기: 꺼 두면 다시 읽어도 구역이 없음", p.linkShelf.isHidden)
         let again = MainWindowController(persists: false)
-        check("묶인 폴더 함께 보기: 다시 켜도 꺼진 채", !again.store.side(.linkZones) && !again.panes.linkZones)
+        check("링크 함께 보기: 다시 켜도 꺼진 채", !again.store.side(.linkZones) && !again.panes.linkZones)
         again.window?.close()
         w.toggleLinkZones(nil)
         for _ in 0..<60 where p.linkShelf.count != 1 { await wait(0.05) }
-        check("묶인 폴더 함께 보기: 켜면 다시 보이고 세션에 적힘", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1
-              && p.toast.text == "묶음 구역을 다시 보여요" && sessionText().contains("linkzones=1\n"))
+        check("링크 함께 보기: 켜면 다시 보이고 세션에 적힘", p.linkShelf.current?.id == link.id && p.linkShelf.count == 1
+              && p.toast.text == "링크를 다시 보여요" && sessionText().contains("linkzones=1\n"))
 
         await linkScopeChecks(w, root: root, check: check, wait: wait)
         await linkPlaceChecks(w, root: root, check: check, wait: wait)
         p.go(members[0])
         for _ in 0..<60 where p.tab.loading || p.linkShelf.count == 0 { await wait(0.05) }
 
-        guard case .success = link.remove() else { check("묶음: 연결 끊기", false); return }
+        guard case .success = link.remove() else { check("링크: 연결 끊기", false); return }
         NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
         for _ in 0..<60 where !p.linkShelf.isHidden { await wait(0.05) }
-        check("묶음: 연결만 끊고 실제 파일은 남김", p.linkShelf.isHidden && !link.valid() && fm.fileExists(atPath: shared))
+        check("링크: 연결만 끊고 실제 파일은 남김", p.linkShelf.isHidden && !link.valid() && fm.fileExists(atPath: shared))
         for _ in 0..<60 where w.hasLinks { await wait(0.05) }
-        check("묶인 폴더 함께 보기: 묶음이 없으면 흐림", zonesItem.map { !w.validateMenuItem($0) } == true)
-        check("사이드바 묶음: 묶음이 없으면 구역도 없음", w.sidebar.debugLinks.isEmpty)
+        check("링크 함께 보기: 링크가 없으면 흐림", zonesItem.map { !w.validateMenuItem($0) } == true)
+        check("사이드바 링크: 링크가 없으면 구역도 없음", w.sidebar.debugLinks.isEmpty)
     }
 
     /// 파일마다 함께 볼 폴더 (#168): 폴더 셋(문서·사진·음악)을 묶은 Link에서 좁히고, 되돌리고, Link에 넣은 뒤 알림의 '범위 바꾸기'
@@ -1089,7 +1113,7 @@ extension SelfTest {
         }
         guard let link = p.linkShelf.current, let here = link.here, link.members.count == 3,
               let other = link.members.first(where: { $0.hasSuffix("/사진") }), let third = link.members.first(where: { $0.hasSuffix("/음악") }) else {
-            check("함께 볼 폴더: 폴더 셋을 묶은 묶음", false)
+            check("함께 볼 폴더: 폴더 셋을 연결한 링크", false)
             return
         }
         let file = link.path + "/공유.txt"
@@ -1126,13 +1150,13 @@ extension SelfTest {
         let fresh = root + "/새 글.txt"
         fm.createFile(atPath: fresh, contents: Data("new".utf8))
         p.linkShelf.debugDrop([fresh], on: nil)
-        await expect("함께 볼 폴더: 묶음에 넣은 뒤 알림의 '범위 바꾸기'", { (p.toast.text, p.toast.debugAction ?? "단추 없음") }) {
+        await expect("함께 볼 폴더: 링크에 넣은 뒤 알림의 '범위 바꾸기'", { (p.toast.text, p.toast.debugAction ?? "단추 없음") }) {
             p.toast.debugAction == "범위 바꾸기" && p.toast.text.hasSuffix("모두 함께 봐요") && fm.fileExists(atPath: fresh)
         }
         check("함께 볼 폴더: 넣은 파일이 구역에 보임", await settle { p.linkShelf.count == 2 })
         // 고른 것은 목록과 구역 가운데 한쪽에만: 구역에서 고른 채 ⌘⌫를 눌러도 목록의 파일은 그대로다
         p.go(here)
-        await expect("묶음 구역: 묶인 폴더로 돌아옴", { (p.tab.path, p.linkShelf.count) }) {
+        await expect("링크 구역: 연결된 폴더로 돌아옴", { (p.tab.path, p.linkShelf.count) }) {
             !p.tab.loading && p.tab.path == here && p.linkShelf.current?.here == here && p.linkShelf.count == 2 && (p.tab.listing?.count ?? 0) > 0
         }
         for stop in [ViewStop.list, .iconM] {
@@ -1145,7 +1169,7 @@ extension SelfTest {
             await wait(0.2)
             let safe = kept.count == 1 && kept.allSatisfy { fm.fileExists(atPath: $0) }
             p.selectFirstRows(1)
-            check("묶음 구역: 고른 것은 목록과 구역 가운데 한쪽에만 (\(stop))", moved && safe && p.linkShelf.debugSelected == 0 && p.selectedItems.count == 1)
+            check("링크 구역: 고른 것은 목록과 구역 가운데 한쪽에만 (\(stop))", moved && safe && p.linkShelf.debugSelected == 0 && p.selectedItems.count == 1)
         }
         p.select(rows: [])
         p.setStop(.list)
@@ -1158,23 +1182,23 @@ extension SelfTest {
         layout(.twoH)
         let side = w.panes.panes[1], was = side.tab.path
         side.go(here)
-        await expect("묶음 구역: 두 칸이면 옆 칸에도 보임", { (side.tab.path, side.linkShelf.count) }) { !side.tab.loading && side.tab.path == here && side.linkShelf.count == 2 }
+        await expect("링크 구역: 두 칸이면 옆 칸에도 보임", { (side.tab.path, side.linkShelf.count) }) { !side.tab.loading && side.tab.path == here && side.linkShelf.count == 2 }
         w.panes.paneDidActivate(p)
         p.selectFirstRows(1)
         let kept = p.selectedItems.map(\.path)
         let focused = side.linkShelf.debugFocus()
-        check("묶음 구역: 옆 칸의 구역을 누르면 그 칸이 지금 칸", focused && w.panes.active === side && side.view.window?.firstResponder !== side.debugListView)
+        check("링크 구역: 옆 칸의 구역을 누르면 그 칸이 지금 칸", focused && w.panes.active === side && side.view.window?.firstResponder !== side.debugListView)
         w.panes.paneDidActivate(p)
         side.linkShelf.debugSelect(1)
         let picked = w.panes.active === side && side.linkShelf.debugSelected == 1
         w.moveToTrash(nil)
         await wait(0.2)
-        check("묶음 구역: 옆 칸의 구역에서 고르고 지워도 앞 칸에서 고른 파일은 그대로", picked && kept.count == 1 && kept.allSatisfy { fm.fileExists(atPath: $0) } && p.selectedItems.map(\.path) == kept)
+        check("링크 구역: 옆 칸의 구역에서 고르고 지워도 앞 칸에서 고른 파일은 그대로", picked && kept.count == 1 && kept.allSatisfy { fm.fileExists(atPath: $0) } && p.selectedItems.map(\.path) == kept)
         side.go(was)
         w.panes.paneDidActivate(p)
         layout(.one)
         p.select(rows: [])
-        check("묶음 구역: 한 칸으로 돌아옴", w.panes.active === p)
+        check("링크 구역: 한 칸으로 돌아옴", w.panes.active === p)
     }
 
     /// Link 폴더에서 한 목록으로 보기, 사이드바의 Link, 새 Link 만들기 판 (#168)
@@ -1192,29 +1216,29 @@ extension SelfTest {
         func titles(_ menu: NSMenu?) -> [String] { menu?.items.map { $0.isSeparatorItem ? "-" : $0.title } ?? [] }
         func sessionText() -> String { (try? String(contentsOfFile: SelfTest.configFolder + "/session.txt", encoding: .utf8)) ?? "" }
         guard let link = FolderLink.list(member: nil).first, let empty = link.members.first(where: { $0.hasSuffix("/음악") }) else {
-            check("모음 폴더: 묶인 폴더까지 한 목록", false)
+            check("링크 폴더: 연결된 폴더까지 한 목록", false)
             return
         }
 
         // 한 목록 (E): Link 폴더를 열면 연결된 폴더마다 머리글과 그 폴더의 파일
         p.go(link.path)
         let shelf = p.linkShelf
-        let ready = await settle { !p.tab.loading && shelf.hub?.id == link.id && shelf.debugLines.contains("(비어 있음)") && shelf.debugLines.contains("회의록.md") && shelf.debugLines.contains("제주") }
+        let ready = await settle { !p.tab.loading && shelf.hub?.id == link.id && shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("회의록.md") && shelf.debugLines.contains("제주") }
         let all = shelf.debugLines
-        check("모음 폴더: 묶인 폴더마다 머리글과 파일 (\(all))", ready && ["▾ 문서", "▾ 사진", "▾ 음악"].allSatisfy(all.contains) && all.count == 7)
-        check("모음 폴더: 함께 보는 파일은 위의 목록에 그대로", p.tab.listing?.index(of: "공유.txt") != nil && shelf.current == nil && !shelf.isHidden)
-        check("모음 폴더: 머리글 메뉴", titles(shelf.debugMenu("▾ 문서")) == ["열기", "새 탭에서 열기", "-", "접기"])
+        check("링크 폴더: 연결된 폴더마다 머리글과 파일 (\(all))", ready && ["▾ 문서", "▾ 사진", "▾ 음악"].allSatisfy(all.contains) && all.count == 6)
+        check("링크 폴더: 함께 보는 파일은 위의 목록에 그대로", p.tab.listing?.index(of: "공유.txt") != nil && shelf.current == nil && !shelf.isHidden)
+        check("링크 폴더: 머리글 메뉴", titles(shelf.debugMenu("▾ 문서")) == ["열기", "새 탭에서 열기", "-", "새 폴더", "접기"])
         shelf.debugPress("▾ 문서")
-        check("모음 폴더: 머리글을 누르면 접힘", shelf.debugLines.count == all.count - 2 && shelf.debugLines.contains("▸ 문서") && !shelf.debugLines.contains("회의록.md"))
+        check("링크 폴더: 머리글을 누르면 접힘", shelf.debugLines.count == all.count - 2 && shelf.debugLines.contains("▸ 문서") && !shelf.debugLines.contains("회의록.md"))
         shelf.debugPress("▸ 문서")
-        check("모음 폴더: 다시 누르면 펼침", await settle { shelf.debugLines == all })
+        check("링크 폴더: 다시 누르면 펼침", await settle { shelf.debugLines == all })
         let only = root + "/혼자.txt"
         fm.createFile(atPath: only, contents: Data("only".utf8))
         shelf.debugDrop([only], on: "음악")
-        await expect("모음 폴더: 묶인 폴더의 구역에 놓으면 그 폴더에만", { p.toast.text }) {
+        await expect("링크 폴더: 연결된 폴더의 구역에 놓으면 그 폴더에만", { p.toast.text }) {
             p.toast.text == "‘음악’ 폴더에만 넣었어요" && fm.fileExists(atPath: empty + "/혼자.txt") && !fm.fileExists(atPath: link.path + "/혼자.txt")
         }
-        await expect("모음 폴더: 넣은 파일이 그 구역에 보임", { shelf.debugLines }) { shelf.debugLines.contains("혼자.txt") }
+        await expect("링크 폴더: 넣은 파일이 그 구역에 보임", { shelf.debugLines }) { shelf.debugLines.contains("혼자.txt") }
         // 구역에서 고른 채 붙여 넣으면 그 폴더에만. 다시 읽은 뒤에도 고른 채라 거듭 붙여 넣어도 같다
         if let docs = link.members.first(where: { $0.hasSuffix("/문서") }) {
             func pasted(_ dir: String) -> [String] { ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasPrefix("혼자") } }
@@ -1222,66 +1246,70 @@ extension SelfTest {
             shelf.debugPick("회의록.md")
             let holds = shelf.debugSelected == 1
             p.paste(nil)
-            await expect("모음 폴더: 구역에서 고른 채 붙여 넣으면 그 폴더에만", { (holds, p.toast.text, pasted(docs), pasted(link.path)) }) {
+            await expect("링크 폴더: 구역에서 고른 채 붙여 넣으면 그 폴더에만", { (holds, p.toast.text, pasted(docs), pasted(link.path)) }) {
                 holds && p.toast.text == "‘문서’ 폴더에만 넣었어요" && pasted(docs).count == 1 && pasted(link.path).isEmpty && shelf.debugLines.filter { $0.hasPrefix("혼자") }.count == 2
             }
             let still = shelf.debugSelected == 1
             p.paste(nil)
-            await expect("모음 폴더: 거듭 붙여 넣어도 같은 폴더로", { (still, pasted(docs), pasted(link.path)) }) { still && pasted(docs).count == 2 && pasted(link.path).isEmpty }
+            await expect("링크 폴더: 거듭 붙여 넣어도 같은 폴더로", { (still, pasted(docs), pasted(link.path)) }) { still && pasted(docs).count == 2 && pasted(link.path).isEmpty }
             p.focus()
-            check("모음 폴더: 목록을 누르면 구역에서 고른 것이 풀림", shelf.debugSelected == 0)
+            check("링크 폴더: 목록을 누르면 구역에서 고른 것이 풀림", shelf.debugSelected == 0)
             for f in pasted(docs) { try? fm.removeItem(atPath: docs + "/" + f) }
             _ = await settle { shelf.debugLines.filter { $0.hasPrefix("혼자") }.count == 1 }
-        } else { check("모음 폴더: 구역에서 고른 채 붙여 넣으면 그 폴더에만", false) }
+        } else { check("링크 폴더: 구역에서 고른 채 붙여 넣으면 그 폴더에만", false) }
         // 다른 서버에 있는 연결된 폴더는 누를 때만 읽는다
         shelf.debugRemote = [empty]
         p.go(root)
         _ = await settle { !p.tab.loading && p.tab.path == root }
         p.go(link.path)
         let far = "▸ 음악 (다른 서버에 있어요 · 눌러서 열기)"
-        await expect("모음 폴더: 다른 서버의 폴더는 저절로 읽지도 지켜보지도 않음", { (shelf.debugLines, shelf.watchDirs) }) {
+        await expect("링크 폴더: 다른 서버의 폴더는 저절로 읽지도 지켜보지도 않음", { (shelf.debugLines, shelf.watchDirs) }) {
             shelf.debugLines.contains(far) && shelf.debugLines.contains("회의록.md") && !shelf.debugLines.contains("혼자.txt") && shelf.watchDirs.count == 2 && !shelf.watchDirs.contains(empty)
         }
         shelf.debugPress(far)
-        await expect("모음 폴더: 누르면 읽음", { shelf.debugLines }) { shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("혼자.txt") && shelf.watchDirs.contains(empty) }
+        await expect("링크 폴더: 누르면 읽음", { shelf.debugLines }) { shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("혼자.txt") && shelf.watchDirs.contains(empty) }
         p.refreshLinks(force: true)
         await wait(0.3)
-        check("모음 폴더: 누른 뒤에는 다시 읽어도 펼친 채", shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("혼자.txt"))
+        check("링크 폴더: 누른 뒤에는 다시 읽어도 펼친 채", shelf.debugLines.contains("▾ 음악") && shelf.debugLines.contains("혼자.txt"))
         shelf.debugRemote = nil
 
         // 사이드바 (D)
-        await expect("사이드바 묶음: 머리글과 묶음마다 한 줄, 연 묶음은 지금 위치로", { side.debugLinks }) { side.debugLinks == ["폴더 묶음", "같이"] && side.debugIsCurrent(path: link.path) }
-        check("사이드바 묶음: 머리글 메뉴", titles(side.debugLinkMenu(nil)) == ["새 폴더 묶음 만들기…", "-", "접기", "폴더 묶기 설정"])
-        check("사이드바 묶음: 줄 메뉴", titles(side.debugLinkMenu("같이")) == ["열기", "새 탭에서 열기", "-", "이름 바꾸기…", "폴더 묶기 설정"])
+        await expect("사이드바 링크: 머리글과 링크마다 한 줄, 연 링크는 지금 위치로", { side.debugLinks }) { side.debugLinks == ["링크", "같이"] && side.debugIsCurrent(path: link.path) }
+        check("사이드바 링크: 머리글 메뉴", titles(side.debugLinkMenu(nil)) == ["새 링크…", "-", "접기", "링크 설정"])
+        check("사이드바 링크: 줄 메뉴", titles(side.debugLinkMenu("같이")) == ["열기", "새 탭에서 열기", "-", "이름 바꾸기", "링크 설정"])
         side.debugClickLink(nil)
-        check("사이드바 묶음: 머리글을 누르면 접히고 세션에 적힘", side.debugLinks == ["폴더 묶음"] && sessionText().contains("fold=links\n"))
+        check("사이드바 링크: 머리글을 누르면 접히고 세션에 적힘", side.debugLinks == ["링크"] && sessionText().contains("fold=links\n"))
         side.debugClickLink(nil)
-        check("사이드바 묶음: 다시 누르면 펼침", side.debugLinks == ["폴더 묶음", "같이"] && !sessionText().contains("fold="))
+        check("사이드바 링크: 다시 누르면 펼침", side.debugLinks == ["링크", "같이"] && !sessionText().contains("fold="))
         p.go(root)
         _ = await settle { !p.tab.loading && p.tab.path == root }
         let tabs = p.tabs.count
         side.debugClickLink("같이")
-        check("사이드바 묶음: 누르면 모음 폴더를 엶", await settle { p.tab.path == link.path })
+        check("사이드바 링크: 누르면 링크 폴더를 엶", await settle { p.tab.path == link.path })
         if p.tabs.count > tabs { p.closeTab() }
-        _ = side.debugPick("이름 바꾸기…", in: side.debugLinkMenu("같이"))
+        _ = side.debugPick("이름 바꾸기", in: side.debugLinkMenu("같이"))
         let editing = side.isRenamingRow
         side.debugCommitRowRename("우리")
-        check("사이드바 묶음: 그 자리에서 이름 바꾸기 (폴더 이름은 그대로)", await settle { side.debugLinks == ["폴더 묶음", "우리"] } && editing && fm.fileExists(atPath: link.path))
+        check("사이드바 링크: 그 자리에서 이름 바꾸기 (폴더 이름은 그대로)", await settle { side.debugLinks == ["링크", "우리"] } && editing && fm.fileExists(atPath: link.path))
         p.go(root)
         _ = await settle { !p.tab.loading && p.tab.path == root }
         let moved = root + "/옮길 것.txt"
         fm.createFile(atPath: moved, contents: Data("move".utf8))
         let took = side.debugLinkRow("우리").map { side.debugDrop([moved], row: $0) } ?? false
         let landed = await settle { fm.fileExists(atPath: link.path + "/옮길 것.txt") }
-        check("사이드바 묶음: 줄에 놓으면 모음 폴더로", took && landed)
+        check("사이드바 링크: 줄에 놓으면 링크 폴더로", took && landed)
 
         // 만들기 판 (F)
-        guard let app = NSApp.delegate as? AppDelegate else { check("새 폴더 묶음 만들기 판", false); return }
+        guard let app = NSApp.delegate as? AppDelegate else { check("새 링크 판", false); return }
         app.settings.forget()
-        check("사이드바 묶음: 머리글의 +에 그림이 있음", side.debugAddButton?.image != nil)
+        check("사이드바 링크: 머리글의 +에 그림이 있음", side.debugAddButton?.image != nil)
         side.debugAddLink()
-        check("새 폴더 묶음 만들기 판: 사이드바의 +로 설정 › 폴더 묶기가 열림", app.settings.isVisible && app.settings.model?.page == .links && app.settings.model?.linkName == "새 묶음")
+        check("새 링크 판: 사이드바의 +로 설정 › 링크가 열림", app.settings.isVisible && app.settings.model?.page == .links && app.settings.model?.linkName == "새 링크")
         guard let model = app.settings.model else { return }
+        // 모아 두는 폴더(홈의 LINK)는 시험 폴더 안으로 바꿔 둔다
+        let home = FolderLink.home
+        FolderLink.home = root + "/LINK"
+        defer { FolderLink.home = home }
         let picked = ["가", "나"].map { root + "/" + $0 }, before = root + "/업무"
         for dir in picked { try? fm.createDirectory(atPath: dir, withIntermediateDirectories: false) }
         _ = FolderLink.mark([before], on: true)
@@ -1289,28 +1317,42 @@ extension SelfTest {
         _ = await settle { p.tab.listing?.index(of: "가") != nil && p.tab.listing?.index(of: "나") != nil }
         if let l = p.tab.listing, let a = l.index(of: "가"), let b = l.index(of: "나") {
             p.select(rows: [a, b])
-            if let item = p.contextMenu(row: a)?.item(withTitle: "폴더 묶기")?.submenu?.item(withTitle: "고른 폴더 묶기…"), let action = item.action {
+            if let item = p.contextMenu(row: a)?.item(withTitle: "링크")?.submenu?.item(withTitle: "고른 폴더 연결하기"), let action = item.action {
                 NSApp.sendAction(action, to: item.target, from: item)
             }
         }
-        check("새 폴더 묶음 만들기 판: 우클릭이면 고른 폴더가 들어 있고, 전에 표시해 둔 폴더를 알림",
-              await settle { model.linkMarks.count == 3 } && model.linkNote?.text == "전에 표시해 둔 폴더 1개도 아래에 있어요 · 함께 묶지 않으려면 빼세요")
-        if let old = model.linkMarks.first(where: { $0.hasSuffix("/업무") }) { await model.unmarkLinkFolder(old) }
-        _ = await settle { model.linkMarks.count == 2 }
-        await model.makeLink(parent: root)
-        check("새 폴더 묶음 만들기 판: 이름을 그대로 두고 만들기 (\(model.linkNote?.text ?? ""))", fm.fileExists(atPath: root + "/모음 - 새 묶음") && FolderLink.marks().isEmpty && model.linkNote?.failed == false)
+        // 고른 폴더는 설정을 거치지 않고 바로 연결되고, 이름을 바로 적을 수 있다. 전에 표시해 둔 폴더는 섞이지 않는다
+        func atOnce() -> FolderLink? { FolderLink.list(member: nil).first { $0.path == root + "/LINK/01" } }
+        await expect("바로 연결: 고른 폴더 둘이 모아 두는 폴더의 01로", { (p.toast.text, FolderLink.list(member: nil).map(\.path)) }) { atOnce()?.members.count == 2 && p.toast.text == "폴더 2개를 연결했어요" }
+        check("바로 연결: 전에 표시해 둔 폴더는 그대로", FolderLink.marks().count == 1)
+        await expect("바로 연결: 사이드바의 새 줄에서 이름을 바로 고침", { side.debugLinks }) { side.isRenamingRow }
+        side.debugCommitRowRename("가을")
+        await expect("바로 연결: 번호 폴더는 링크 이름으로 보임", { Fmt.linkNames }) { Fmt.displayName(root + "/LINK/01") == "가을" }
+        p.go(picked[0])
+        await expect("바로 연결: 폴더 둘이면 사슬 아이콘", { p.linkShelf.debugHead }) { !p.tab.loading && p.linkShelf.debugHead == ["link", "가을", "0"] }
+        p.go(root)
+        _ = await settle { !p.tab.loading && p.tab.path == root }
+        if let one = atOnce() { _ = one.remove() }
+        await model.clearLinkMarks()
+        await model.addLinkMarks(picked)
+        await model.makeLink()
+        check("새 링크 판: 이름을 그대로 두고 만들기 (\(model.linkNote?.text ?? ""))", fm.fileExists(atPath: root + "/LINK/02") && FolderLink.marks().isEmpty && model.linkNote?.text == "연결했어요")
         await model.addLinkMarks([before, empty])
         await model.makeLink(parent: root)
-        check("새 폴더 묶음 만들기 판: 같은 이름이 있으면 번호를 붙임", fm.fileExists(atPath: root + "/모음 - 새 묶음 2"))
+        check("새 링크 판: 고른 자리에 만들기", fm.fileExists(atPath: root + "/링크 - 새 링크 2"))
         await model.addLinkMarks(picked)
-        model.linkName = "새 묶음 2"
-        await model.makeLink(parent: root)
-        check("새 폴더 묶음 만들기 판: 직접 적은 이름이 겹치면 만들지 않고 알림", model.linkNote?.failed == true && model.linkName == "새 묶음 2" && FolderLink.marks().count == 2)
-        await expect("사이드바 묶음: 새로 만든 묶음도 보임", { side.debugLinks }) { side.debugLinks.count == 4 }
+        model.linkName = "새 링크"
+        await model.makeLink()
+        check("새 링크 판: 같은 이름이 있으면 번호를 붙임", FolderLink.list(member: nil).contains { $0.name == "새 링크 3" && $0.path == root + "/LINK/03" })
+        await model.addLinkMarks(picked)
+        model.linkName = "우리"
+        await model.makeLink()
+        check("새 링크 판: 직접 적은 이름이 겹치면 만들지 않고 알림", model.linkNote?.failed == true && model.linkName == "우리" && FolderLink.marks().count == 2)
+        await expect("사이드바 링크: 새로 만든 링크도 보임", { side.debugLinks }) { side.debugLinks.count == 5 }
         FolderLink.clearMarks()
         for made in FolderLink.list(member: nil) where made.id != link.id { _ = made.remove() }
         NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
-        _ = await settle { side.debugLinks == ["폴더 묶음", "우리"] }
+        _ = await settle { side.debugLinks == ["링크", "우리"] }
         app.settings.close()
         app.settings.forget()
     }

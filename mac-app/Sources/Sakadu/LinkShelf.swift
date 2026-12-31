@@ -4,11 +4,25 @@ import AppKit
 /// - 묶인 폴더: 그 폴더가 묶인 Link의 파일 (Link가 여럿이면 위에서 고른다). 몇 폴더에서만 보는 파일은 누구와 보는지 이름표가 붙는다
 /// - Link 폴더 자체: 연결된 폴더마다 머리글과 그 폴더의 파일 (머리글을 누르면 접고 펼친다)
 /// 일반 목록의 선택·전체 선택은 여기로 넘어오지 않는다. 항목을 누르면 실제 폴더에서 그 항목을 고른다.
+/// 맨 위는 머리글: Link 아이콘(폴더 둘이면 사슬, 셋 이상이면 갈래)과 이름, 개수. 이름을 누르면 그 자리에서 고친다
 final class LinkShelf: NSView {
     weak var pane: PaneViewController?
-    private let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let mark = NSImageView()
+    private let title = LinkNameLabel(labelWithString: "")
+    private let tally = NSTextField(labelWithString: "")
+    /// 이 폴더가 여러 Link에 연결돼 있으면 다른 Link를 고르는 단추
+    private let more = IconButton(icon: "chevron-down", tip: "다른 링크", size: CGSize(width: Tok.mini, height: Tok.mini), iconSize: 12)
     private let open = NSButton(title: "열기", target: nil, action: nil)
-    private let title = NSTextField(labelWithString: "")
+    private var chosen = 0
+    /// 머리글의 이름을 고치는 칸과 그 Link
+    private var naming: (field: NSTextField, link: FolderLink)?
+    /// 이름을 바로 고치게 할, 방금 만든 Link (Link 폴더의 경로). 그 구역이 보이면 연다
+    var newLink: String? { didSet { nameNewLink() } }
+    /// 방금 만든 폴더 (든 폴더와 이름). 그 줄이 보이면 이름 고치기를 연다
+    private var newborn: (dir: String, name: String)?
+    /// 줄의 이름을 고치는 칸. 고치는 동안에는 줄을 다시 채우지 않고 끝난 뒤에 채운다
+    private var editor: RenameEditor?
+    private var stale = false
     private let scroll = NSScrollView()
     private let table = LinkShelfTable()
     private var links: [FolderLink] = []
@@ -27,7 +41,9 @@ final class LinkShelf: NSView {
     private static let memberRows = 3
 
     /// 묶인 폴더를 열었을 때 보이는 Link
-    var current: FolderLink? { links.indices.contains(picker.indexOfSelectedItem) ? links[picker.indexOfSelectedItem] : nil }
+    var current: FolderLink? { links.indices.contains(chosen) ? links[chosen] : nil }
+    /// 머리글에 보이는 Link (Link 폴더를 열었으면 그 Link)
+    private var shown: FolderLink? { hub ?? current }
     /// 그 Link에서 보이는 항목 수
     var count: Int { listing?.count ?? 0 }
 
@@ -70,14 +86,15 @@ final class LinkShelf: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
-        picker.target = self
-        picker.action = #selector(choose)
-        picker.setAccessibilityLabel("폴더 묶음")
-        picker.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        title.onPress = { [weak self] in self?.beginNaming() }
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tally.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        more.target = self
+        more.action = #selector(pickOther)
         open.target = self
         open.action = #selector(openFolder)
         open.bezelStyle = .rounded
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         table.style = .plain
         table.headerView = nil
         table.rowHeight = Tok.row
@@ -95,11 +112,11 @@ final class LinkShelf: NSView {
         table.delegate = self
         table.onMenu = { [weak self] in self?.contextMenu(row: $0) }
         table.onFocus = { [weak self] in self?.pane?.becameActive() }
-        table.setAccessibilityLabel("함께 보는 파일")
+        table.setAccessibilityLabel("링크 파일")
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        for v in [picker, open, title, scroll] as [NSView] {
+        for v in [mark, title, tally, more, open, scroll] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -109,14 +126,20 @@ final class LinkShelf: NSView {
         height.priority = .init(NSLayoutConstraint.Priority.defaultHigh.rawValue + 100)
         NSLayoutConstraint.activate([
             height,
-            picker.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS),
-            picker.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spS),
-            open.leadingAnchor.constraint(equalTo: picker.trailingAnchor, constant: Tok.spS),
+            open.topAnchor.constraint(equalTo: topAnchor, constant: Tok.spXS),
             open.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Tok.spS),
-            open.centerYAnchor.constraint(equalTo: picker.centerYAnchor),
-            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Tok.spL),
-            title.centerYAnchor.constraint(equalTo: picker.centerYAnchor),
+            // 아이콘과 이름은 목록 줄의 아이콘·이름과 같은 자리에서 시작한다
+            mark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Tok.spL),
+            mark.widthAnchor.constraint(equalToConstant: Tok.icon),
+            mark.heightAnchor.constraint(equalToConstant: Tok.icon),
+            title.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: Tok.spS - 2),
+            tally.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: Tok.spS),
+            more.leadingAnchor.constraint(equalTo: tally.trailingAnchor, constant: Tok.spXS),
+            more.trailingAnchor.constraint(lessThanOrEqualTo: open.leadingAnchor, constant: -Tok.spS),
+            mark.centerYAnchor.constraint(equalTo: open.centerYAnchor),
+            title.centerYAnchor.constraint(equalTo: open.centerYAnchor),
+            tally.centerYAnchor.constraint(equalTo: open.centerYAnchor),
+            more.centerYAnchor.constraint(equalTo: open.centerYAnchor),
             contentTop,
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -143,8 +166,12 @@ final class LinkShelf: NSView {
         hiddenFiles = showHidden
         sort = order
         if place != path || path == nil {
+            endNaming(commit: true)
+            editor?.end(editor?.field.stringValue)
+            newborn = nil
+            newLink = nil
             links = []
-            picker.removeAllItems()
+            chosen = 0
             listing = nil
             hub = nil
             parts = []
@@ -162,21 +189,16 @@ final class LinkShelf: NSView {
             guard let self, request == generation else { return }
             remote = debugRemote ?? far
             links = found
-            picker.removeAllItems()
-            for link in found {
-                let title = "폴더 묶음 · " + link.name + (link.available ? "" : " (사용할 수 없음)")
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.toolTip = link.path
-                picker.menu?.addItem(item)
-            }
-            if !found.isEmpty { picker.selectItem(at: found.firstIndex { $0.id == previous } ?? 0) }
+            // 방금 만든 Link가 있으면 그것, 아니면 보던 것
+            chosen = found.firstIndex { $0.path == newLink } ?? found.firstIndex { $0.id == previous } ?? 0
             showHub(folder?.available == true ? folder : nil)
             choose()
+            nameNewLink()
         }
     }
 
     /// 묶인 폴더에서 고른 Link의 파일을 읽는다
-    @objc private func choose() {
+    private func choose() {
         generation += 1
         // 같은 Link를 다시 읽는 동안에는 앞의 목록을 그대로 둔다 (깜빡이지 않게)
         if current?.available != true || listing?.path != current?.path { listing = nil }
@@ -270,22 +292,31 @@ final class LinkShelf: NSView {
     private func refill() {
         lines = hub == nil ? [] : parts.indices.flatMap { i -> [Line] in
             guard !shut(parts[i].path) else { return [.head(i)] }
-            guard let l = parts[i].listing, l.count > 0 else { return [.head(i), .note(i)] }
+            // 비어 있으면 머리글의 0개로 안다 (안내 줄을 두지 않는다)
+            guard let l = parts[i].listing else { return [.head(i), .note(i)] }
             return [Line.head(i)] + (0..<l.count).map { Line.item(i, $0) }
         }
         hot = nil
         open.isEnabled = current?.available == true
-        picker.toolTip = current?.path
-        picker.isHidden = hub != nil
         open.isHidden = hub != nil
-        title.isHidden = hub == nil
-        title.attributedStringValue = NSAttributedString(string: "묶인 폴더 \(parts.count)개", attributes: TypeStyle.label.attrs(Pal.dim))
+        more.isHidden = hub != nil || links.count < 2
+        mark.image = shown.flatMap { Icons.image($0.icon, color: Pal.text) }
+        mark.toolTip = shown.map { "폴더 \($0.members.count)개" }
+        title.attributedStringValue = NSAttributedString(string: shown?.name ?? "", attributes: TypeStyle.strong.attrs(Pal.text))
+        title.toolTip = shown?.path
+        let status = hub != nil ? "폴더 \(parts.count)개" : current?.available == false ? "폴더를 찾을 수 없어요" : listing.map { "\($0.count)" } ?? ""
+        tally.attributedStringValue = NSAttributedString(string: status, attributes: TypeStyle.small.attrs(Pal.dim))
         isHidden = links.isEmpty && hub == nil
         cap?.isActive = hub != nil
         // 숨긴 상태에서는 높이 0
         let rows = hub == nil ? min(count, Self.memberRows) : lines.count
         height.constant = isHidden ? 0 : Tok.spS + Tok.row * CGFloat(1 + rows)
         table.backgroundColor = Pal.pane
+        // 줄의 이름을 고치는 중이면 줄이 밀려 칸이 엉뚱한 줄에 남지 않게, 끝난 뒤에 채운다
+        guard editor == nil else {
+            stale = true
+            return
+        }
         // 다시 읽어도 고른 것은 그대로 (고른 채 거듭 붙여 넣어도 같은 구역으로 가게)
         refilling = true
         table.reloadData()
@@ -294,6 +325,7 @@ final class LinkShelf: NSView {
         refilling = false
         notePicked()
         table.sizeLastColumnToFit()
+        nameNewborn()
     }
 
     /// 고른 줄의 경로를 적어 둔다
@@ -322,7 +354,128 @@ final class LinkShelf: NSView {
         read(i)
     }
 
+    // ── 이름 고치기 ──
+
+    /// 머리글의 이름을 그 자리에서 고친다. Return이나 다른 곳을 누르면 정하고, Esc면 그만둔다 (Link 폴더의 이름은 그대로다)
+    private func beginNaming() {
+        guard naming == nil, !isHidden, let link = shown, let window else { return }
+        pane?.becameActive()
+        layoutSubtreeIfNeeded()
+        let f = NSTextField(string: link.name)
+        f.font = TypeStyle.strong.font
+        f.isBezeled = true
+        f.bezelStyle = .squareBezel
+        f.focusRingType = .exterior
+        f.lineBreakMode = .byClipping
+        f.cell?.isScrollable = true
+        f.cell?.wraps = false
+        f.delegate = self
+        f.setAccessibilityLabel("링크 이름")
+        let end = open.isHidden ? bounds.maxX - Tok.spL : open.frame.minX - Tok.spS
+        let h = TypeStyle.strong.line + 4
+        f.frame = NSRect(x: title.frame.minX - 1, y: title.frame.midY - h / 2, width: max(80, min(260, end - title.frame.minX)), height: h)
+        addSubview(f)
+        naming = (f, link)
+        window.makeFirstResponder(f)
+        f.currentEditor()?.selectAll(nil)
+    }
+
+    private func endNaming(commit: Bool) {
+        guard let (f, link) = naming else { return }
+        naming = nil
+        let text = f.stringValue, hadFocus = f.currentEditor() != nil
+        f.delegate = nil
+        f.removeFromSuperview()
+        if hadFocus { pane?.focus() }
+        guard commit, text != link.name else { return }
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { link.rename(text) }.value
+            switch result {
+            case .success: NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
+            case .failure(let error): self?.pane?.toast.show(error.message, sticky: true)
+            }
+        }
+    }
+
+    /// 방금 만든 Link의 구역이 보이면 이름을 바로 고치게 한다 (새 폴더와 같다)
+    private func nameNewLink() {
+        guard let folder = newLink, shown?.path == folder, !isHidden else { return }
+        newLink = nil
+        beginNaming()
+    }
+
+    /// 폴더 dir(Link 폴더나 연결된 폴더)에 새 폴더를 만들고, 그 줄에서 이름을 고치게 한다
+    private func makeFolder(in dir: String) {
+        pane?.becameActive()
+        FileDesk.shared.newFolder(in: dir) { [weak self] o in
+            guard let self else { return }
+            pane?.notify(o)
+            newborn = o.rename.map { (dir, $0) }
+            reread(dir)
+        }
+    }
+
+    private func reread(_ dir: String) {
+        if hub != nil, let i = parts.firstIndex(where: { $0.path == dir }) { read(i) } else { pane?.refreshLinks(force: true) }
+        // Link 폴더를 연 칸이면 만든 것은 위의 목록에 있다
+        if pane?.tab.path == dir { pane?.reload() }
+    }
+
+    private func nameNewborn() {
+        guard let (dir, name) = newborn, let window else { return }
+        let path = (dir as NSString).appendingPathComponent(name)
+        guard let row = (0..<table.numberOfRows).first(where: { r in item(at: r).map { $0.list[$0.index].path } == path }), let (list, k) = item(at: row) else { return }
+        newborn = nil
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+        guard let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileCell, let label = cell.textField else { return }
+        cell.layoutSubtreeIfNeeded()
+        let l = label.convert(label.bounds, to: table), c = cell.convert(cell.bounds, to: table), h = TypeStyle.body.line + 4
+        let frame = NSRect(x: l.minX - 3, y: c.midY - h / 2, width: c.maxX - l.minX - Tok.spXS, height: h)
+        let made = RenameEditor(item: list[k], dir: dir, frame: frame, style: .body, center: false, in: table) { [weak self] ed, text in self?.renamed(ed, text) }
+        editor = made
+        window.makeFirstResponder(table)
+        made.begin()
+    }
+
+    private func renamed(_ ed: RenameEditor, _ text: String?) {
+        editor = nil
+        if window?.firstResponder == nil || window?.firstResponder === window { window?.makeFirstResponder(table) }
+        if stale {
+            stale = false
+            refill()
+        }
+        guard let text, text != ed.item.name else { return }
+        FileDesk.shared.rename(in: ed.dir, from: ed.item.name, to: text, fileID: ed.item.fileID, showHidden: hiddenFiles) { [weak self] o in
+            guard let self else { return }
+            pane?.notify(o)
+            reread(ed.dir)
+        }
+    }
+
     // ── 누르기 ──
+
+    /// 이 폴더가 든 다른 Link 고르기
+    @objc private func pickOther() {
+        let menu = NSMenu()
+        for (i, link) in links.enumerated() {
+            let item = NSMenuItem(title: link.name, action: #selector(menuPick(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = link.id
+            item.image = Icons.image(link.icon)
+            item.state = i == chosen ? .on : .off
+            item.toolTip = link.path
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.height + Tok.spXS), in: more)
+    }
+
+    @objc private func menuPick(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let i = links.firstIndex(where: { $0.id == id }) else { return }
+        endNaming(commit: true)
+        chosen = i
+        choose()
+    }
 
     @objc private func openFolder() {
         if let link = current { pane?.openLink(link) }
@@ -355,6 +508,38 @@ final class LinkShelf: NSView {
 
     // ── 우클릭 메뉴 ──
 
+    /// 머리글과 줄이 없는 빈 곳: 그 Link에 할 일
+    override func menu(for event: NSEvent) -> NSMenu? { headMenu() }
+
+    private func headMenu() -> NSMenu? {
+        guard let link = shown else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector, enabled: Bool = true) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = link.path
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        if hub == nil {
+            add("열기", #selector(openFolder), enabled: link.available)
+            add("새 탭에서 열기", #selector(menuOpenTab(_:)), enabled: link.available)
+            menu.addItem(.separator())
+        }
+        add("새 폴더", #selector(menuNewFolder(_:)), enabled: link.available)
+        add("이름 바꾸기", #selector(menuName))
+        menu.addItem(.separator())
+        add("링크 설정", #selector(menuSettings))
+        return menu
+    }
+
+    @objc private func menuName() { beginNaming() }
+    @objc private func menuSettings() { if let pane { pane.delegate?.paneWantsLinkSettings(pane) } }
+    @objc private func menuNewFolder(_ sender: NSMenuItem) {
+        if let dir = sender.representedObject as? String { makeFolder(in: dir) }
+    }
+
     func contextMenu(row: Int) -> NSMenu? {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -369,17 +554,21 @@ final class LinkShelf: NSView {
             add("열기", #selector(menuOpen(_:)), path)
             add("새 탭에서 열기", #selector(menuOpenTab(_:)), path)
             menu.addItem(.separator())
+            if parts[i].listing != nil { add("새 폴더", #selector(menuNewFolder(_:)), path) }
             add(shut(path) ? "펼치기" : "접기", #selector(menuToggle(_:)), path)
             return menu
         }
         guard let (list, k) = item(at: row) else { return nil }
         if !table.isRowSelected(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
-        add(hub == nil ? "모음 폴더에서 보기" : "‘\((list.path as NSString).lastPathComponent)’ 폴더에서 보기", #selector(menuReveal(_:)), list[k].path)
+        add(hub == nil ? "링크 폴더에서 보기" : "‘\((list.path as NSString).lastPathComponent)’ 폴더에서 보기", #selector(menuReveal(_:)), list[k].path)
         // 함께 볼 폴더: 고른 것 모두에
         if let link = current, hub == nil {
             let paths = table.selectedRowIndexes.compactMap { item(at: $0).map { $0.list[$0.index].path } }
             if let scope = pane?.scopeItem(paths: paths, here: link.here) { menu.addItem(scope) }
         }
+        menu.addItem(.separator())
+        // 새 폴더는 누른 줄이 든 곳에 (Link 구역이면 Link 폴더, 연결된 폴더의 구역이면 그 폴더)
+        add("새 폴더", #selector(menuNewFolder(_:)), hub == nil ? current?.path ?? list.path : list.path)
         return menu
     }
 
@@ -501,7 +690,7 @@ final class LinkShelf: NSView {
             Task { [weak self] in
                 let valid = await Task.detached { link.valid() }.value
                 guard let self, current?.id == link.id, let pane else { return }
-                guard valid else { pane.toast.show("모음 폴더를 확인할 수 없어요"); return }
+                guard valid else { pane.toast.show("링크 폴더를 확인할 수 없어요"); return }
                 put(pane, link.path, nil)
             }
         case .part(let i):
@@ -538,6 +727,18 @@ final class LinkShelf: NSView {
             }
         }
     }
+    /// 확인용: 머리글의 글 (아이콘 이름, 이름, 개수), 머리글 메뉴, 이름 고치는 칸
+    var debugHead: [String] { [shown?.icon ?? "", title.stringValue, tally.stringValue] }
+    var debugHeadMenu: NSMenu? { headMenu() }
+    var debugNaming: String? { naming?.field.stringValue }
+    func debugPressName() { title.onPress?() }
+    func debugName(_ text: String) {
+        naming?.field.stringValue = text
+        endNaming(commit: true)
+    }
+    /// 확인용: 줄의 이름을 고치는 칸에 적힌 글, 적고 Return을 누른 것처럼
+    var debugEditing: String? { editor?.field.stringValue }
+    func debugRename(_ text: String) { editor?.end(text) }
     /// 확인용: 앞의 줄 n개를 고른 것처럼 (0이면 푼다)과, 고른 줄 수
     func debugSelect(_ n: Int) { table.selectRowIndexes(IndexSet(0..<min(n, table.numberOfRows)), byExtendingSelection: false) }
     var debugSelected: Int { table.numberOfSelectedRows }
@@ -558,14 +759,56 @@ final class LinkShelf: NSView {
     }
 }
 
+extension LinkShelf: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.insertNewline(_:)): endNaming(commit: true)
+        case #selector(NSResponder.cancelOperation(_:)): endNaming(commit: false)
+        default: return false
+        }
+        return true
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { endNaming(commit: true) }
+}
+
+/// 머리글의 Link 이름: 가리키면 옅은 면과 글자 커서로 고칠 수 있음을 보이고, 누르면 그 자리에서 고친다 (Windows와 같다)
+private final class LinkNameLabel: NSTextField {
+    var onPress: (() -> Void)?
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+    override func mouseDown(with event: NSEvent) { onPress?() }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return onPress != nil
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovering {
+            Pal.hover.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: Tok.rRow, yRadius: Tok.rRow).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 extension LinkShelf: NSTableViewDataSource, NSTableViewDelegate {
     func numberOfRows(in tableView: NSTableView) -> Int { hub == nil ? count : lines.count }
 
     /// 누르기를 기다리는 머리글의 말 (Windows와 같다: pane::ZoneState::Ask)
     private static let elsewhere = "다른 서버에 있어요 · 눌러서 열기"
 
-    /// 연결된 폴더의 안내 줄 (읽는 중, 비어 있음, 읽지 못한 까닭)
-    private func note(_ i: Int) -> String { parts[i].error ?? (parts[i].listing == nil ? "읽는 중…" : "비어 있음") }
+    /// 연결된 폴더의 안내 줄 (읽는 중, 읽지 못한 까닭)
+    private func note(_ i: Int) -> String { parts[i].error ?? "읽는 중…" }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let id = NSUserInterfaceItemIdentifier("link-item")

@@ -388,7 +388,7 @@ private struct SettingsHeightKey: PreferenceKey {
 
 /// 설정 창의 구역
 enum SettingsPage: String {
-    case general = "일반", sidebar = "사이드바", workspace = "작업 공간", links = "폴더 묶기", search = "찾기"
+    case general = "일반", sidebar = "사이드바", workspace = "작업 공간", links = "링크", search = "찾기"
 }
 
 /// 설정 화면 (SwiftUI: 단순한 화면이라 맥의 설정 꼴을 그대로 쓴다)

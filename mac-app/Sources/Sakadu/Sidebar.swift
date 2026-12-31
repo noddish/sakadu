@@ -9,6 +9,8 @@ final class SidebarViewController: NSViewController {
     /// 줄의 그림: 폴더·파일·디스크는 시스템 아이콘(Windows와 같다: 폴더 줄은 모두 같은 폴더 아이콘), 그룹 머리는 사카두 꺾쇠
     enum Art: Equatable {
         case icon(String)
+        /// 줄 자신의 사카두 아이콘 (Link 줄)
+        case glyph(String)
         case folder
         case file(String)
         /// 이 Mac (시스템의 컴퓨터 아이콘. Windows의 내 PC처럼)
@@ -17,6 +19,7 @@ final class SidebarViewController: NSViewController {
         var image: NSImage? {
             switch self {
             case .icon(let name): Icons.image(name, size: 12, color: Pal.faint)
+            case .glyph(let name): Icons.image(name, color: Pal.dim)
             case .folder: Icons.folder
             case .file(let path): Icons.file(path)
             case .computer: NSImage(named: NSImage.computerName).map { Icons.sized($0, 16) }
@@ -504,14 +507,24 @@ final class SidebarViewController: NSViewController {
         links = list
         linksFolded = folded
         if rowField != nil { linksDirty = true } else { reloadLinks() }
+        nameNewLink()
+    }
+
+    /// 방금 만든 Link(폴더 경로)의 줄이 보이면 그 자리에서 이름을 고친다. 접어 두었으면 그대로 둔다
+    var newLink: String? { didSet { nameNewLink() } }
+
+    private func nameNewLink() {
+        guard let folder = newLink, let link = links.first(where: { $0.path == folder }) else { return }
+        newLink = nil
+        beginLinkRename(link)
     }
 
     /// Link 구역: 머리글과, 펼쳤으면 Link마다 한 줄. Link가 없으면 구역도 없다 (Windows와 같다)
     private func linkSection() -> Section? {
         guard !links.isEmpty else { return nil }
-        var rows = [Row(title: "폴더 묶음", path: "", art: .icon(linksFolded ? "chevron-right" : "chevron-down"), collapsed: linksFolded, linkHead: true)]
-        if !linksFolded { rows += links.map { Row(title: $0.name, path: $0.path, art: .folder, link: $0) } }
-        return Section(key: "links", title: "폴더 묶음", rows: rows)
+        var rows = [Row(title: "링크", path: "", art: .icon(linksFolded ? "chevron-right" : "chevron-down"), collapsed: linksFolded, linkHead: true)]
+        if !linksFolded { rows += links.map { Row(title: $0.name, path: $0.path, art: .glyph($0.icon), link: $0) } }
+        return Section(key: "links", title: "링크", rows: rows)
     }
 
     private func reloadLinks() {
@@ -925,10 +938,10 @@ final class SidebarViewController: NSViewController {
             return menu
         }
         if row.linkHead {
-            _ = add("새 폴더 묶음 만들기…", #selector(menuNewLink(_:)))
+            _ = add("새 링크…", #selector(menuNewLink(_:)))
             menu.addItem(.separator())
             _ = add(linksFolded ? "펼치기" : "접기", #selector(menuFoldLinks(_:)))
-            _ = add("폴더 묶기 설정", #selector(menuLinkSettings(_:)))
+            _ = add("링크 설정", #selector(menuLinkSettings(_:)))
             return menu
         }
         if let link = row.link {
@@ -936,8 +949,8 @@ final class SidebarViewController: NSViewController {
             add("열기", #selector(menuOpenLink(_:))).representedObject = link
             add("새 탭에서 열기", #selector(menuOpenLinkInTab(_:))).representedObject = link
             menu.addItem(.separator())
-            add("이름 바꾸기…", #selector(menuRenameLink(_:))).representedObject = link
-            _ = add("폴더 묶기 설정", #selector(menuLinkSettings(_:)))
+            add("이름 바꾸기", #selector(menuRenameLink(_:))).representedObject = link
+            _ = add("링크 설정", #selector(menuLinkSettings(_:)))
             return menu
         }
         guard !row.isPlaceholder, !row.path.isEmpty else { return nil }
@@ -1081,7 +1094,7 @@ final class SidebarViewController: NSViewController {
         let row = box.section.rows[box.index]
         outline.scrollRowToVisible(r)
         let f = renameField(row.title, font: TypeStyle.body.font)
-        f.setAccessibilityLabel(box.section.key == "pinned" ? "고정한 곳 이름" : row.link != nil ? "묶음 이름" : row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
+        f.setAccessibilityLabel(box.section.key == "pinned" ? "고정한 곳 이름" : row.link != nil ? "링크 이름" : row.groupHead == nil ? "즐겨찾기 이름" : "그룹 이름")
         let line = outline.rect(ofRow: r)
         let x = SidebarRowView.labelX(row)
         f.frame = NSRect(x: x - 2, y: line.midY - 11, width: max(40, line.width - x - Tok.spM + 2), height: 22)
@@ -1805,7 +1818,7 @@ extension SidebarViewController: NSOutlineViewDataSource, NSOutlineViewDelegate 
             // 그룹 머리 줄·이 Mac: 꺾쇠만으로는 접혔는지 들리지 않는다
             v.setAccessibilityLabel("\(row.title) 그룹, \(row.collapsed ? "접힘" : "펼침")")
         } else if row.linkHead {
-            v.setAccessibilityLabel("묶음 구역, \(row.collapsed ? "접힘" : "펼침")")
+            v.setAccessibilityLabel("링크 구역, \(row.collapsed ? "접힘" : "펼침")")
         } else if row.twist != .none {
             v.setAccessibilityLabel("\(row.title), \(row.twist == .open ? "펼침" : "접힘")")
         } else {
@@ -1880,7 +1893,7 @@ final class SidebarRowView: NSView {
     private(set) var addButton: IconButton?
 
     func showAddButton(target: AnyObject, action: Selector) {
-        let b = IconButton(icon: "add", tip: "새 폴더 묶음 만들기", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rRow)
+        let b = IconButton(icon: "add", tip: "새 링크", size: NSSize(width: Tok.mini, height: Tok.mini), radius: Tok.rRow)
         b.target = target
         b.action = action
         addSubview(b)
