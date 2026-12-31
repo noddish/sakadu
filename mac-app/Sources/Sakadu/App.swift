@@ -1227,6 +1227,13 @@ extension SelfTest {
         check("링크 폴더: 연결된 폴더마다 머리글과 파일 (\(all))", ready && ["▾ 문서", "▾ 사진", "▾ 음악"].allSatisfy(all.contains) && all.count == 6)
         check("링크 폴더: 함께 보는 파일은 위의 목록에 그대로", p.tab.listing?.index(of: "공유.txt") != nil && shelf.current == nil && !shelf.isHidden)
         check("링크 폴더: 머리글 메뉴", titles(shelf.debugMenu("▾ 문서")) == ["열기", "새 탭에서 열기", "-", "새 폴더", "접기"])
+        // 링크 폴더를 열었으면 구역 머리의 '새 폴더'는 위의 목록에 생긴다: 이름도 거기서 고친다
+        if let item = shelf.debugHeadMenu?.item(withTitle: "새 폴더"), let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+        await expect("링크 폴더: 구역 머리의 새 폴더는 위의 목록에서 이름을 고침", { (p.renaming?.item.name ?? "-", p.tab.listing?.count ?? -1) }) { p.renaming?.item.name == "새 폴더" }
+        p.renaming?.end(nil)
+        try? fm.removeItem(atPath: link.path + "/새 폴더")
+        p.reload()
+        _ = await settle { !p.tab.loading && p.tab.listing?.index(of: "새 폴더") == nil }
         shelf.debugPress("▾ 문서")
         check("링크 폴더: 머리글을 누르면 접힘", shelf.debugLines.count == all.count - 2 && shelf.debugLines.contains("▸ 문서") && !shelf.debugLines.contains("회의록.md"))
         shelf.debugPress("▸ 문서")
