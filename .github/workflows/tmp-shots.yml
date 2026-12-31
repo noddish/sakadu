@@ -1,0 +1,32 @@
+name: tmp layout shots
+on:
+  push:
+    branches: [claude/project-thread-rxur8z]
+permissions:
+  contents: read
+concurrency:
+  group: tmp-shots
+  cancel-in-progress: true
+jobs:
+  shots:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          cp .github/tmp/shots.sh "$RUNNER_TEMP/shots.sh"
+          if [ "${{ matrix.side }}" = before ]; then git checkout -q origin/main; fi
+          bash "$RUNNER_TEMP/shots.sh" "${{ matrix.side }}"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots-${{ matrix.side }}
+          path: shots
+          retention-days: 3
