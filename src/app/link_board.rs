@@ -243,7 +243,7 @@ impl App {
         match self.spaces.add_member(k, dir) {
             Ok(true) => {
                 self.space_marks.unmark(dir);
-                let note = self.spaces.get(k).map(|s| sakadu::ui::link_menu::joined_note(s)).unwrap_or_default();
+                let note = self.spaces.get(k).map(sakadu::ui::link_menu::joined_note).unwrap_or_default();
                 self.spaces_changed(before, if note.is_empty() { String::new() } else { format!("연결했어요{note}") });
             }
             Ok(false) => {}
@@ -258,7 +258,7 @@ impl App {
         match item {
             Item::Folder { r, path, on, hit } => {
                 let gone = matches!(self.drag, Drag::BoardMove { ctl, .. } if *hit == SetHit::Ctl(ctl, 0));
-                board::paint_tile(g, t, *r, &util::file_name(path), Look { hot: hot(hit), on: *on, gone });
+                board::paint_tile(g, t, *r, util::file_name(path), Look { hot: hot(hit), on: *on, gone });
             }
             Item::AddFolder { r, hit } => board::paint_add(g, t, *r, hot(hit)),
             Item::Wire(r) => board::paint_wire(g, t, *r),
@@ -304,11 +304,11 @@ impl App {
         let Some(n) = folders else {
             // 놓을 자리 위에서는 이름표를 거둔다: 받는 폴더의 이름을 가리지 않게
             let name = util::file_name(dir);
-            let w = (g.measure(&name, Font::Hint) + 16.0).min(200.0);
+            let w = (g.measure(name, Font::Hint) + 16.0).min(200.0);
             let tag = R::new(to.cx() - w / 2.0, to.b, to.cx() + w / 2.0, to.b + 22.0);
             g.fill_round(tag, R_ROW, t.pane);
             g.stroke_round(tag.inset(0.5, 0.5), R_ROW, t.border, 1.0);
-            g.text(&name, R::new(tag.l + 6.0, tag.t, tag.r - 6.0, tag.b), Font::Hint, t.text);
+            g.text(name, R::new(tag.l + 6.0, tag.t, tag.r - 6.0, tag.b), Font::Hint, t.text);
             return;
         };
         let c = R::new(to.r - BADGE / 2.0 - 4.0, to.t - 4.0, to.r + BADGE / 2.0 - 4.0, to.t - 4.0 + BADGE);
