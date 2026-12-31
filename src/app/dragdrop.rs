@@ -56,7 +56,7 @@ impl App {
                     _ => (Some((p, None)), tab.loc.dir().map(String::from)),
                 }
             }
-            Hit::ZoneHead(p, z) => {
+            Hit::ZoneHead(p, z) | Hit::ZoneName(p, z) => {
                 zone = Some((p, z));
                 (Some((p, None)), self.panes[p].tab().zone_folder(z).map(String::from))
             }
@@ -126,8 +126,7 @@ impl App {
     /// 공유 폴더에 놓았다: 어느 폴더에 들어갔는지 알린다 (구역에서는 폴더가 보이지 않아 어디에 갔는지 모를 수 있다)
     pub fn note_shared_drop(&mut self, dest: &str) {
         if let Some(name) = self.shared_space_of(dest) {
-            let folder = util::file_name(dest).to_string();
-            self.flash(self.active, format!("모음 폴더 ‘{folder}’에 넣었어요 · ‘{name}’에 묶인 폴더에서 모두 보여요"));
+            self.flash(self.active, format!("‘{name}’ 링크에 넣었어요"));
             return;
         }
         // Link 폴더를 연 탭의 연결된 폴더 구역(#168): Link가 아니라 그 폴더 하나에만 들어간다. 그 폴더를 그대로 연 칸이 있으면 알리지 않는다 (보인다)

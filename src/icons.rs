@@ -43,7 +43,6 @@ const G_COLLAPSE: u16 = 0xE8A0; // app/sidebar.rs
 const G_COLLAPSE_RIGHT: u16 = 0xE89F;
 const G_COMPUTER: u16 = 0xEC4E; // app/start.rs, app/sidebar.rs
 const G_COLOR: u16 = 0xE790; // app/settings_ui.rs
-const G_LINK: u16 = 0xE71B;
 const G_KEYBOARD: u16 = 0xE765;
 const G_HELP: u16 = 0xE897;
 const G_INFO: u16 = 0xE946;
@@ -115,8 +114,10 @@ pub static ICONS: &[Icon] = &[
     Icon { code: G_COMPUTER, name: "computer", paths: &[(Paint::Stroke, "M3.25 2.5H12.75A1.5 1.5 0 0 1 14.25 4V9.25A1.5 1.5 0 0 1 12.75 10.75H3.25A1.5 1.5 0 0 1 1.75 9.25V4A1.5 1.5 0 0 1 3.25 2.5Z"), (Paint::Stroke, "M8 10.75v2.75M5.25 13.5h5.5")] },
     // 설정: 화면
     Icon { code: G_COLOR, name: "color", paths: &[(Paint::Stroke, "M8 2.25c2.6 2.8 4.75 5.15 4.75 7.4a4.75 4.75 0 0 1-9.5 0c0-2.25 2.15-4.6 4.75-7.4z")] },
-    // 설정: Link
+    // 링크: 폴더 둘을 이은 것 (목록 머리글·사이드바), 설정: 링크
     Icon { code: G_LINK, name: "link", paths: &[(Paint::Stroke, "M7 5l1.25-1.25a3 3 0 0 1 4.25 4.25L11 9.5"), (Paint::Stroke, "M9 11l-1.25 1.25a3 3 0 0 1-4.25-4.25L5 6.5"), (Paint::Stroke, "M6.25 9.75l3.5-3.5")] },
+    // 링크: 폴더 셋 이상을 이은 것. 세 점이 가운데에서 만난다 (사슬 하나와 한눈에 갈리게)
+    Icon { code: G_LINK_MANY, name: "link-many", paths: &[(Paint::Stroke, "M6 3.75A2 2 0 1 0 10 3.75A2 2 0 1 0 6 3.75ZM1.5 11.75A2 2 0 1 0 5.5 11.75A2 2 0 1 0 1.5 11.75ZM10.5 11.75A2 2 0 1 0 14.5 11.75A2 2 0 1 0 10.5 11.75Z"), (Paint::Stroke, "M8 5.75v2.75M8 8.5 5.2 10.65M8 8.5l2.8 2.15")] },
     // 설정: 단축키
     Icon { code: G_KEYBOARD, name: "keyboard", paths: &[(Paint::Stroke, "M3 3.75H13A1.75 1.75 0 0 1 14.75 5.5V10.5A1.75 1.75 0 0 1 13 12.25H3A1.75 1.75 0 0 1 1.25 10.5V5.5A1.75 1.75 0 0 1 3 3.75Z"), (Paint::Stroke, "M4.25 6.75h.5M7.25 6.75h1.5M11.25 6.75h.5M5 9.5h6")] },
     // 설정: 도움말

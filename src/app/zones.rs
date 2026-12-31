@@ -4,18 +4,43 @@
 use super::*;
 use crate::space_probe::{Probe, probe};
 use sakadu::spaces;
+use sakadu::ui::paint::{zone_name_area, zone_name_l};
 
-/// 한 칸에서 감시하는 공유 폴더 수 (shell::WATCH_SLOTS와 맞춘다: 칸마다 자기 폴더 하나 + 이만큼)
+/// 한 칸에서 감시하는 공유 폴더 수 (shell::WATCH_SLOTS가 이만큼씩 자리를 둔다)
 pub(super) use sakadu::pane::ZONE_WATCH;
-const _: () = assert!(shell::WATCH_SLOTS == 4 * (1 + ZONE_WATCH));
 
-/// 구역 머리글의 오른쪽 버튼 메뉴 (#168): 그 Link 폴더(Link 폴더를 연 탭이면 연결된 폴더)를 지금 탭이나 새 탭에서 연다
+/// 구역 머리글의 오른쪽 버튼 메뉴 (#168): 그 Link 폴더(Link 폴더를 연 탭이면 연결된 폴더)를 지금 탭이나 새 탭에서 열거나,
+/// 그 안에 새 폴더를 만든다. Link면 이름도 바꾼다
 pub(super) fn show_zone_menu(hwnd: HWND, pane: usize, folder: String, pt: POINT) {
-    let link = with_app(|a| a.spaces.of_folder(&folder).is_some()).unwrap_or(false);
-    let cmd = fav_ui::popup_menu(hwnd, pt, &[(1, if link { "모음 폴더 열기(&O)" } else { "열기(&O)" }), (2, "새 탭에서 열기(&B)")]);
-    if cmd == 1 || cmd == 2 {
-        with_app(|a| a.open_link_folder(pane, folder, cmd == 2));
+    let Some((link, ready)) = with_app(|a| {
+        let ready = a.panes.get(pane).is_some_and(|p| p.tab().zones.iter().any(|z| z.shows(&folder)));
+        (a.spaces.of_folder(&folder).is_some(), ready)
+    }) else {
+        return;
+    };
+    let mut lines = vec![(1, "열기(&O)"), (2, "새 탭에서 열기(&B)"), (0, "")];
+    if ready {
+        lines.push((3, "새 폴더(&W)"));
     }
+    if link {
+        lines.extend([(4, "이름 바꾸기(&M)"), (0, ""), (5, "링크 설정(&S)")]);
+    }
+    if lines.last().is_some_and(|l| l.0 == 0) {
+        lines.pop();
+    }
+    let cmd = fav_ui::popup_menu(hwnd, pt, &lines);
+    with_app(|a| match cmd {
+        1 | 2 => a.open_link_folder(pane, folder, cmd == 2),
+        3 => a.new_folder_in(pane, folder),
+        // 메뉴가 떠 있는 동안 Link가 바뀌었을 수 있다: 번호가 아니라 Link 폴더로 다시 찾는다
+        4 => {
+            if let Some(space) = a.spaces.of_folder(&folder) {
+                a.begin_space_name(pane, space);
+            }
+        }
+        5 => a.open_settings(settings_ui::Page::Spaces),
+        _ => {}
+    });
 }
 
 /// 'Link 폴더에서 보기'로 열 Link 폴더 (#168): 고른 것이 모두 한 Link 폴더 바로 아래의 항목(그 Link 구역의 줄)일 때만.
@@ -175,7 +200,7 @@ impl App {
             if auto && !collapsed && zones.len() < u8::MAX as usize - 1 {
                 reads.push(((zones.len() + 1) as u8, zone_ask(s, &dir)));
             }
-            zones.push(Zone { collapsed, parts: old.map(|z| z.parts.clone()).unwrap_or_default(), ..Zone::new(&s.name, &s.folder, state) });
+            zones.push(Zone { collapsed, parts: old.map(|z| z.parts.clone()).unwrap_or_default(), linked: s.members.len(), ..Zone::new(&s.name, &s.folder, state) });
         }
         // Link 폴더를 직접 열었다: 묶인 폴더들을 아래에 (거꾸로 된 구역). 겹쳐서 읽지 않는 Link면 두지 않는다
         let link = self.spaces.of_folder(&dir).filter(|&i| on && !self.spaces.clashes(i)).and_then(|i| self.spaces.get(i));
@@ -281,10 +306,18 @@ impl App {
             z.parts = r.parts;
         }
         let items = if ready { r.result.unwrap_or_default() } else { Vec::new() };
-        tab.set_zone(r.zone, state, items, sort, hidden);
+        let picked = tab.set_zone(r.zone, state, items, sort, hidden);
         if self.panes[p].active == t {
             self.clamp_scroll(p);
             self.sync_watches();
+            // 이 구역에 만든 새 폴더: 골랐으면 보이는 곳으로 옮기고 이름 상자를 연다 (load::on_listed와 같은 규칙)
+            if let Some(r) = picked.filter(|r| r.rename || r.reveal) {
+                self.ensure_visible(p);
+                let found = r.cursor.as_deref().is_some_and(|c| self.panes[p].tab().cursor_is(c));
+                if r.rename && found && p == self.active && self.edit_mode == EditMode::None {
+                    self.begin_rename(p);
+                }
+            }
         }
         if ready {
             self.try_space_naming();
@@ -337,7 +370,7 @@ impl App {
         }
         self.sync_watches();
         self.save_session();
-        let note = if on { "묶음 구역을 다시 보여요" } else { "묶음 구역을 숨겼어요 · 보기 메뉴나 설정 → 폴더 묶기에서 다시 켜요" };
+        let note = if on { "링크를 다시 보여요" } else { "링크를 숨겼어요" };
         // 설정 창에서 바꿨으면 칸 대신 설정 창의 안내 자리에 (칸은 설정 창에 가려 있다)
         if self.settings.is_some() {
             self.settings_note(note);
@@ -395,9 +428,9 @@ fn make_in_home(home: &str, folder: &str) -> bool {
     true
 }
 
-/// 공유 공간 만들기 (만들기 판 → 모달 실행, link_make). C:\LINK에 다음 번호로 만든다.
-/// 거기에 만들 수 없으면 폴더 고르기 창을 띄워 고른 자리에 "모음 - 이름"으로 만든다 (App 빌림 밖에서)
-pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &str) {
+/// 공유 공간 만들기 (폴더 우클릭 메뉴는 고른 폴더로 바로, 설정은 link_make::make). name_next면 만든 뒤 이름 상자를 연다. C:\LINK에 다음 번호로 만든다.
+/// 거기에 만들 수 없으면 폴더 고르기 창을 띄워 고른 자리에 "링크 - 이름"으로 만든다 (App 빌림 밖에서)
+pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &str, name_next: bool) {
     // 표시해 둔 뒤 밖에서 지우거나 옮긴 폴더는 묶지 않는다 (없는 폴더가 구성 폴더로 남는다): 표시에서 빼고 알린다
     if let Some(gone) = members.iter().find(|m| !std::path::Path::new(m).is_dir()).cloned() {
         with_app(|a| {
@@ -421,7 +454,7 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
         Some(plan) => plan,
         None => {
             let start = members.first().and_then(|m| util::parent(m));
-            let title = format!("{home}를 쓸 수 없어요 · 모음 폴더를 만들 곳 고르기");
+            let title = format!("{home}를 쓸 수 없어요 · 링크 폴더를 만들 곳 고르기");
             let Some(place) = shell::pick_folder(hwnd, &title, start.as_deref()) else { return };
             let plan = match with_app(|a| a.spaces.plan_picked(&members, name, &place, there)) {
                 Some(Ok(plan)) => plan,
@@ -432,27 +465,27 @@ pub(super) fn make_space(hwnd: HWND, pane: usize, members: Vec<String>, name: &s
                 None => return,
             };
             if let Err(e) = std::fs::create_dir(&plan.folder) {
-                with_app(|a| a.make_failed(pane, format!("모음 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
+                with_app(|a| a.make_failed(pane, format!("링크 폴더를 만들지 못했어요: {}", sakadu::errtext::io(&e))));
                 return;
             }
             plan
         }
     };
     let id = crate::undo::attrs_and_id(&plan.folder).map(|(_, id)| id);
-    with_app(|a| a.space_made(pane, plan, id));
+    with_app(|a| a.space_made(pane, plan, id, name_next));
 }
 
 impl App {
     /// 공유 폴더를 만들었다: 기록에 넣고 저장한다. 저장하지 못하면 만든 빈 폴더를 치운다.
-    /// 만들기 판(설정)을 닫고, 구성 폴더를 보고 있는 칸을 다시 읽는다
-    fn space_made(&mut self, pane: usize, plan: spaces::NewSpace, id: spaces::FolderId) {
+    /// 설정을 닫고, 구성 폴더를 보고 있는 칸을 다시 읽는다. name_next면 이름을 바로 적을 수 있게 이름 상자를 연다 (새 폴더와 같다)
+    fn space_made(&mut self, pane: usize, plan: spaces::NewSpace, id: spaces::FolderId, name_next: bool) {
         let folder = plan.folder.clone();
         let members = plan.members.clone();
         let i = self.spaces.add(plan, id);
         if let Err(e) = self.spaces.save() {
             self.spaces.remove(i);
             let _ = std::fs::remove_dir(&folder);
-            self.make_failed(pane, format!("묶음을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            self.make_failed(pane, format!("링크를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
             return;
         }
         self.close_settings();
@@ -470,20 +503,33 @@ impl App {
             }
         }
         // 네트워크 폴더면 그 자리를 볼 수 있는 사람이 공유 파일도 본다고 알린다
-        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 함께 보는 파일도 볼 수 있어요" };
+        let who = if is_local_path(&folder) { "" } else { " · 이 위치를 볼 수 있는 사람은 링크 파일도 볼 수 있어요" };
         // Link 함께 보기를 꺼 두었으면(#168) 연결된 폴더에 구역이 보이지 않는다고 알린다
-        let hidden = if self.look.link_zones { "" } else { " · 묶인 폴더 함께 보기가 꺼져 있어 구역은 보이지 않아요" };
-        // 번호뿐인 이름은 어디인지 알 수 없으니 경로로 알린다
-        let at = if parent.is_some_and(|p| spaces::same_dir(&p, &link_home())) { folder } else { format!("‘{}’", util::file_name(&folder)) };
-        self.flash(pane, format!("묶음을 만들었어요 · 모음 폴더 {at}{who}{hidden}"));
+        let hidden = if self.look.link_zones { "" } else { " · 링크 함께 보기가 꺼져 있어요" };
+        self.flash(pane, format!("폴더 {}개를 연결했어요{who}{hidden}", members.len()));
         self.side_rows_moved();
         self.tip_tried(Tip::Link);
+        if name_next {
+            self.name_new_link(i, &folder, &members);
+        }
+    }
+
+    /// 방금 만든 Link i의 이름 상자를 연다: 묶인 폴더를 보는 칸이 있으면 곧 생길 구역 머리글에 (다 읽으면 on_zone이 연다),
+    /// 없으면 사이드바의 Link 줄에. 사이드바도 접혀 있으면 열지 않는다 (숨겨 둔 패널을 꺼내지 않는다)
+    fn name_new_link(&mut self, i: usize, folder: &str, members: &[String]) {
+        let here = |d: &str| members.iter().any(|m| spaces::same_dir(m, d)) && spaces::auto_read(d, folder);
+        if self.look.link_zones && (0..self.layout.count()).any(|p| self.panes[p].tab().loc.dir().is_some_and(here)) {
+            self.space_naming = Some(folder.to_string());
+        } else if self.side_panel() == Some(Panel::Main) && !self.side_floating() {
+            self.fold_links(false);
+            self.begin_link_rename(i);
+        }
     }
 
     /// 복사하는 것 가운데 공유 공간에 묶인 폴더가 있으면 알릴 말 (공유 파일은 그 폴더 안에 있지 않다)
     pub(super) fn member_copy_note(&self, paths: &[String]) -> Option<String> {
         let n = paths.iter().filter(|p| !self.spaces.of_member(p).is_empty()).count();
-        (n > 0).then(|| "묶음 구역의 파일은 모음 폴더에 있어 함께 복사되지 않아요".to_string())
+        (n > 0).then(|| "링크에 든 파일은 함께 복사되지 않아요".to_string())
     }
 
     /// 고른 것으로 공유 공간을 만들 수 있는지 (메뉴 줄을 보일지): 이 칸 폴더 안의 폴더 둘 이상, 압축 파일 안이 아니고 공유 구역의 항목이 아닐 때
@@ -550,7 +596,7 @@ impl App {
         }
         if let Err(e) = self.spaces.save() {
             self.spaces = before;
-            return self.flash(pane, format!("묶음을 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
+            return self.flash(pane, format!("링크를 저장하지 못했어요: {}", sakadu::errtext::io(&e)));
         }
         for t in &targets {
             self.space_marks.unmark(t);
@@ -597,7 +643,14 @@ impl App {
         let k = tab.shown_sections().iter().position(|s| s.zone == zone)?;
         let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
         let h = grid.header(k, tab.scroll);
-        (h.t >= g.list.t && h.b <= g.list.b).then(|| R::new(h.l, h.t, (h.l + 320.0).min(h.r), h.b))
+        let l = zone_name_l(h, !tab.zones.get(zone as usize - 1)?.member) - SP_XS;
+        (h.t >= g.list.t && h.b <= g.list.b).then(|| R::new(l, h.t, (l + 320.0).min(h.r), h.b))
+    }
+
+    /// 칸 p의 구역 머리글 h에서 눌러 고칠 수 있는 Link 이름 자리. Link 폴더를 연 탭의 연결된 폴더 이름은 고치지 않는다
+    pub(super) fn zone_name_at(&self, p: usize, zone: u8, h: R) -> Option<R> {
+        let z = self.panes[p].tab().zones.get((zone as usize).checked_sub(1)?).filter(|z| !z.member)?;
+        Some(zone_name_area(h, self.gfx.measure(z.title(), Font::Strong)))
     }
 
     /// 설정에서 이름을 바꾸려는 공유 공간의 이름 상자를 열 수 있으면 연다: 보이는 칸 가운데 그 구역(구성 폴더를 볼 때)이나
@@ -693,16 +746,13 @@ impl App {
             return;
         }
         let Some(new) = self.spaces.get(space).cloned() else { return };
-        for q in 0..self.layout.count() {
-            let tab = self.panes[q].tab_mut();
-            for z in &mut tab.zones {
-                if spaces::same_dir(&z.folder, &new.folder) {
-                    z.name = new.name.clone();
-                }
-            }
+        // 뒤에 있는 탭까지 모두: 머리글은 구역의 이름을 바로 읽는다 (목록을 다시 읽지 않는다)
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            tab.rename_zone(&new.folder, &new.name);
         }
         // 번호뿐인 Link 폴더를 보고 있으면 창 제목도 새 이름으로
         self.update_title();
+        self.refresh_settings();
         self.invalidate();
     }
 }

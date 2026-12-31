@@ -378,6 +378,7 @@ impl App {
                     }
                     Some(sakadu::ui::sections::Spot::Item(vi)) => Hit::Row(p, vi),
                     Some(sakadu::ui::sections::Spot::Header(k)) => match tab.shown_sections().get(k).map(|s| s.zone) {
+                        Some(z) if z > 0 && self.zone_name_at(p, z, grid.header(k, tab.scroll)).is_some_and(|r| r.contains(x, y)) => Hit::ZoneName(p, z),
                         Some(z) if z > 0 => Hit::ZoneHead(p, z),
                         _ => Hit::ListEmpty(p),
                     },

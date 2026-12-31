@@ -47,7 +47,7 @@ impl Tip {
             Tip::Find => "이름만 쳐서 찾기",
             Tip::Space => "지금 화면 저장해 두기",
             Tip::Top => "파일을 맨 위에 두기",
-            Tip::Link => "폴더 묶어서 보기",
+            Tip::Link => "폴더끼리 링크하기",
         }
     }
 

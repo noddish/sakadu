@@ -109,6 +109,10 @@ pub mod glyph {
     pub const G_WIN_MAXIMIZE: u16 = 0xFFE1;
     pub const G_WIN_RESTORE: u16 = 0xFFE2;
     pub const G_WIN_CLOSE: u16 = 0xFFE3;
+    /// 링크 (폴더 둘을 이은 링크, 메뉴·설정의 링크)
+    pub const G_LINK: u16 = 0xE71B;
+    /// 폴더 셋 이상을 이은 링크 (link_menu::link_glyph)
+    pub const G_LINK_MANY: u16 = 0xFFE4;
 }
 use glyph::*;
 

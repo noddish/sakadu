@@ -1,5 +1,5 @@
 //! 새 Link 만들기 판 (#168): 설정 › Link의 '새 Link 만들기' 카드. 이름 칸, 묶을 폴더(표시해 둔 폴더와 같은 목록), 폴더 더하기, 만들기.
-//! 사이드바 Link 머리글의 +와 폴더 우클릭 메뉴가 이 판을 연다. 만드는 일은 zones::make_space
+//! 사이드바 Link 머리글의 +가 이 판을 연다. 폴더 우클릭 메뉴는 판을 거치지 않고 바로 만든다 (link_now). 만드는 일은 zones::make_space
 
 use super::settings_ui::{Ctl, Page};
 use super::*;
@@ -16,29 +16,11 @@ fn draft_name(typed: &str) -> (String, Option<sakadu::spaces::Problem>) {
     }
 }
 
-/// 이 메뉴의 대상이 아닌데 전에 표시해 둔 폴더의 수
-fn others(marks: &[String], targets: &[String]) -> usize {
-    marks.iter().filter(|m| !targets.iter().any(|t| sakadu::spaces::same_dir(t, m))).count()
-}
-
 impl App {
     /// 새 Link 만들기 판을 열고 이름 칸에 커서를 둔다
     pub(super) fn new_link(&mut self) {
         self.open_settings(Page::Spaces);
         self.begin_link_name();
-    }
-
-    /// 폴더 우클릭 메뉴의 '새 Link 만들기…': 대상 폴더를 묶을 폴더로 넣고 만들기 판을 연다.
-    /// picked: 고른 폴더로 만드는 줄이었다. 전에 표시해 둔 폴더가 있으면 함께 묶이니 알린다
-    pub(super) fn new_link_with(&mut self, pane: usize, targets: &[String], picked: bool) {
-        let more = others(self.space_marks.list(), targets);
-        if let Err(problem) = sakadu::ui::link_menu::mark_all(&mut self.space_marks, targets, &self.spaces) {
-            return self.flash(pane, problem.text());
-        }
-        self.new_link();
-        if picked && more > 0 {
-            self.settings_note(format!("전에 표시해 둔 폴더 {more}개도 아래에 있어요 · 함께 묶지 않으려면 빼세요"));
-        }
     }
 
     /// 이름 칸에 입력 상자를 연다
@@ -70,6 +52,18 @@ impl App {
     }
 }
 
+/// 폴더 우클릭 메뉴에서 바로 잇기: 만들기 판을 거치지 않고 그 자리에서 만들고 이름 상자를 연다.
+/// marked면 표시해 둔 폴더들과 이 메뉴의 대상, 아니면 고른 폴더들만 (App 빌림 밖에서)
+pub(super) fn link_now(hwnd: HWND, pane: usize, paths: &[String], marked: bool) {
+    let members = with_app(|a| {
+        let targets = a.space_targets(pane, paths);
+        if marked { a.space_marks.with(&targets) } else { targets }
+    });
+    if let Some(members) = members {
+        zones::make_space(hwnd, pane, members, NEW_NAME, true);
+    }
+}
+
 /// 폴더 더하기…: 고른 폴더를 묶을 폴더로 넣는다
 pub(super) fn add_folder(hwnd: HWND) {
     let start = with_app(|a| {
@@ -77,7 +71,7 @@ pub(super) fn add_folder(hwnd: HWND) {
         last.or_else(|| a.panes[a.active].tab().loc.dir().map(String::from))
     })
     .flatten();
-    let Some(dir) = shell::pick_folder(hwnd, "새로 묶을 폴더 고르기", start.as_deref()) else { return };
+    let Some(dir) = shell::pick_folder(hwnd, "연결할 폴더 고르기", start.as_deref()) else { return };
     with_app(|a| match a.space_marks.mark(&dir, &a.spaces) {
         Ok(true) => a.clear_settings_note(),
         Ok(false) => a.settings_note(format!("이미 넣은 폴더예요: {dir}")),
@@ -88,7 +82,7 @@ pub(super) fn add_folder(hwnd: HWND) {
 /// 만들기: 이름 칸의 이름과 넣은 폴더로 만든다
 pub(super) fn make(hwnd: HWND) {
     if let Some((pane, members, name)) = with_app(|a| (a.active, a.space_marks.list().to_vec(), a.link_name.clone())) {
-        zones::make_space(hwnd, pane, members, &name);
+        zones::make_space(hwnd, pane, members, &name, false);
     }
 }
 
@@ -105,10 +99,4 @@ mod tests {
         assert!(problem.is_some(), "a name that cannot be a folder name");
     }
 
-    #[test]
-    fn folders_marked_before_are_counted_apart() {
-        let dirs = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(others(&dirs(&["D:\\a", "D:\\b"]), &dirs(&["d:\\A\\"])), 1);
-        assert_eq!(others(&dirs(&["D:\\a"]), &dirs(&["D:\\a", "D:\\b"])), 0);
-    }
 }

@@ -1772,8 +1772,8 @@ fn watch_send(cmd: WatchCmd) {
 
 /// 칸마다 감시할 폴더(없으면 None)를 맞춘다. 등록·해제는 따로 도는 일꾼이 한다:
 /// 네트워크 폴더(꺼진 NAS, 잠든 스캐너 공유)에서는 오래 걸릴 수 있어 창이 기다리지 않게
-/// 감시 자리 수: 칸 넷의 폴더 (0..4), 그 뒤로 칸마다 공유 공간(#145)의 공유 폴더 셋 (자리 s는 칸 s % 4)
-pub const WATCH_SLOTS: usize = 16;
+/// 감시 자리 수: 칸 넷의 폴더 (0..4), 그 뒤로 칸마다 공유 공간(#145)의 구역 ZONE_WATCH개 (자리 s는 칸 s % 4)
+pub const WATCH_SLOTS: usize = 4 * (1 + sakadu::pane::ZONE_WATCH);
 
 /// dirs: (폴더, 그 안까지 볼지)
 pub fn set_watches(hwnd: HWND, first_msg: u32, dirs: [Option<(String, bool)>; WATCH_SLOTS], retry: [bool; WATCH_SLOTS]) {
@@ -1793,7 +1793,7 @@ pub fn stop_watches() {
 /// 밀린 일은 마지막 것만 맞춘다 (칸을 빠르게 옮겨 다니면 지나간 폴더는 등록하지 않는다)
 fn watch_worker(rx: std::sync::mpsc::Receiver<WatchCmd>) {
     let _com = ComInit::sta();
-    let mut regs: [Option<(u32, (String, bool))>; WATCH_SLOTS] = Default::default();
+    let mut regs: [Option<(u32, (String, bool))>; WATCH_SLOTS] = std::array::from_fn(|_| None);
     while let Ok(first) = rx.recv() {
         let mut last = None;
         let mut retry = [false; WATCH_SLOTS];
