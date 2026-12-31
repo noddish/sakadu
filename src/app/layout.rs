@@ -297,6 +297,11 @@ impl App {
                 if add.contains(x, y) {
                     return Hit::TabAdd(p);
                 }
+                for (r, back) in tab_more(&trs).into_iter().zip([true, false]) {
+                    if r.is_some_and(|r| r.contains(x, y)) {
+                        return Hit::TabMore(p, back);
+                    }
+                }
                 return Hit::TabStrip(p);
             }
             let start = tab.loc == Location::Start;

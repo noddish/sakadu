@@ -863,6 +863,20 @@ pub unsafe extern "C" fn sakadu_tab_rects(strip: SakaduRect, natural: *const f32
     sakadu::ui::add_rect(strip.r(), &rects).into()
 }
 
+/// 가려진 탭이 있는 쪽 끝의 표시 자리 (ui::tab_more): `chips`는 sakadu_tab_rects가 적은 칩 `n`개, `back`이면 앞쪽. 없으면 폭 0
+///
+/// # Safety
+/// `chips`는 값 `n`개
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_tab_more(chips: *const SakaduRect, n: usize, back: bool) -> SakaduRect {
+    if chips.is_null() || n == 0 {
+        return SakaduRect::default();
+    }
+    // SAFETY: 부르는 쪽이 값 n개를 넘긴다
+    let trs: Vec<_> = unsafe { std::slice::from_raw_parts(chips, n) }.iter().map(|r| r.r()).collect();
+    sakadu::ui::tab_more(&trs)[usize::from(!back)].map_or(SakaduRect::default(), Into::into)
+}
+
 /// 탭 칩 안 오른쪽 끝의 닫기 단추 (ui::close_rect)
 #[unsafe(no_mangle)]
 pub extern "C" fn sakadu_tab_close_rect(chip: SakaduRect) -> SakaduRect {
@@ -4779,6 +4793,24 @@ mod tests {
         assert_eq!(chips.to_vec(), want.iter().map(|r| SakaduRect::from(*r)).collect::<Vec<_>>());
         assert_eq!(add, ui::add_rect(strip.r(), &want).into());
         assert_eq!(sakadu_tab_close_rect(chips[1]), ui::close_rect(want[1]).into());
+        // 가려진 탭 표시: 다 보이면 폭 0, 넘치면 그쪽 끝에
+        let mut two = [SakaduRect::default(); 2];
+        // SAFETY: 값 2개씩
+        unsafe { sakadu_tab_rects(strip, [100.0f32; 2].as_ptr(), 2, 0, two.as_mut_ptr()) };
+        for back in [true, false] {
+            // SAFETY: 값 2개
+            assert_eq!(unsafe { sakadu_tab_more(two.as_ptr(), 2, back) }, SakaduRect::default());
+        }
+        let mut many = [SakaduRect::default(); 12];
+        // SAFETY: 값 12개씩
+        unsafe { sakadu_tab_rects(strip, [120.0f32; 12].as_ptr(), 12, 6, many.as_mut_ptr()) };
+        let more = ui::tab_more(&ui::tab_rects(strip.r(), &[120.0; 12], 6));
+        for (back, want) in [(true, more[0]), (false, more[1])] {
+            // SAFETY: 값 12개
+            assert_eq!(unsafe { sakadu_tab_more(many.as_ptr(), 12, back) }, want.expect("both sides hide tabs").into());
+        }
+        // SAFETY: null이면 없다
+        assert_eq!(unsafe { sakadu_tab_more(ptr::null(), 0, true) }, SakaduRect::default());
         // 돋보기: 넓은 칸은 오른쪽 끝 바로 왼쪽, 좁은 칸은 없다
         let wide_r = SakaduRect { l: 0.0, t: 0.0, r: 900.0, b: 700.0 };
         let wg = ui::geom_with(wide_r.r(), ui::Chrome::WINDOWS);

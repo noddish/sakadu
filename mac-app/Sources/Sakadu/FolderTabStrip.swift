@@ -1,7 +1,7 @@
 import AppKit
 
 /// 칸의 칩 줄 (Windows와 같다): 높이 44, 탭은 알약 모양의 칩이고 그 뒤에 새 탭(+), 오른쪽 끝에 돋보기(이 폴더에서 거르기).
-/// 자리는 공용 계산 그대로다 (ui::chip_strip, tab_rects, tab_natural_w, close_rect, add_rect, find_button, filter_chip):
+/// 자리는 공용 계산 그대로다 (ui::chip_strip, tab_rects, tab_more, tab_natural_w, close_rect, add_rect, find_button, filter_chip):
 /// 칩은 이름 길이대로, 넘치면 지금 탭은 제 폭을 지키고 나머지가 줄어든다. 지금 탭은 바탕이 있는 칩(지금 칸이면 옅은 강조 색),
 /// 나머지는 글자만이고 바탕 없는 칩끼리는 짧은 세로선으로 나눈다. 걸러 보는 동안은 돋보기 대신 오른쪽에 거르기 칩이 선다.
 /// 탭을 끄는 걸음 (탭 줄이 알리고, 칸 관리자가 떠 있는 탭과 놓을 곳을 정한다)
@@ -62,6 +62,8 @@ final class FolderTabStrip: NSView {
     private var hoverTab: Int?
     private var hoverClose = false
     private var hoverAdd = false
+    /// 마우스가 올라간 가려진 탭 표시 (0: 앞쪽 ‹, 1: 뒤쪽 ›)
+    private var hoverMore: Int?
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Tok.head) }
@@ -118,6 +120,8 @@ final class FolderTabStrip: NSView {
     private struct ChipGeom {
         var chips: [NSRect] = []
         var add = NSRect.zero
+        /// 가려진 탭이 있는 쪽 끝의 표시 [앞쪽, 뒤쪽] (없으면 폭 0)
+        var more = [NSRect.zero, NSRect.zero]
         var find = NSRect.zero
         var filter = NSRect.zero
         /// 칩을 그리는 오른쪽 끝 (오른쪽 자리 앞까지)
@@ -145,6 +149,7 @@ final class FolderTabStrip: NSView {
         let strip = Geom.chipStrip(pane: pane, right: reserve)
         let natural = items.map { Geom.tabNaturalW(Self.textWidth($0.title), tabs: items.count) }
         (out.chips, out.add) = Geom.tabRects(strip: strip, natural: natural, active: current)
+        out.more = Geom.tabMore(out.chips)
         out.clipRight = max(0, right.minX - Tok.spXS)
         geomCache = (key, out)
         return out
@@ -311,8 +316,27 @@ final class FolderTabStrip: NSView {
         return r
     }
 
+    /// 가려진 탭 표시의 자리. 탭을 끄는 동안과 미끄러지는 동안에는 칩이 비켜나므로 거둔다
+    private func moreRect(_ side: Int) -> NSRect { drag == nil && flow == nil ? chipGeom.more[side] : .zero }
+
+    /// 그쪽에 가려진 탭의 수와 가장 가까운 탭
+    private func hidden(_ side: Int) -> (count: Int, nearest: Int)? {
+        let chips = chipGeom.chips
+        guard let first = chips.firstIndex(where: { $0.width > 0 }), let last = chips.lastIndex(where: { $0.width > 0 }) else { return nil }
+        if side == 0 { return first > 0 ? (first, first - 1) : nil }
+        return last + 1 < chips.count ? (chips.count - 1 - last, last + 1) : nil
+    }
+
+    private func moreAt(_ p: NSPoint) -> Int? { [0, 1].first { moreRect($0).width > 0 && moreRect($0).contains(p) } }
+
+    /// 확인용: 가려진 탭 표시의 자리 [앞쪽, 뒤쪽]
+    var debugMore: [NSRect] { [moreRect(0), moreRect(1)] }
+
     private func rebuildTips() {
         removeAllToolTips()
+        for side in [0, 1] where moreRect(side).width > 0 {
+            if let h = hidden(side) { addToolTip(moreRect(side), owner: "\(side == 0 ? "앞" : "뒤")에 탭 \(h.count)개 더" as NSString, userData: nil) }
+        }
         for (i, it) in items.enumerated() where tabRect(i).width > 0 { addToolTip(tabRect(i), owner: it.path as NSString, userData: nil) }
     }
 
@@ -420,6 +444,15 @@ final class FolderTabStrip: NSView {
                 NSRect(x: x - 0.5, y: a.midY - Tok.tabSepH / 2, width: 1, height: Tok.tabSepH).fill()
             }
         }
+        // 가려진 탭이 있는 쪽의 ‹ ›: 새 탭(+)과 같은 모양 (Windows와 같다). 손쉬운 사용에는 내놓지 않는다: 가려진 탭도 하나씩 이미 나와 있다
+        for (side, icon) in ["chevron-left", "chevron-right"].enumerated() where moreRect(side).width > 0 {
+            let r = moreRect(side)
+            if hoverMore == side {
+                Pal.hover.setFill()
+                NSBezierPath(roundedRect: r, xRadius: r.width / 2, yRadius: r.width / 2).fill()
+            }
+            drawIcon(icon, in: r, size: 12, color: hoverMore == side ? Pal.text : Pal.dim)
+        }
         // 새 탭(+): 평소엔 흐리게, 올리면 옅은 바탕
         if hoverAdd {
             Pal.hover.setFill()
@@ -474,7 +507,9 @@ final class FolderTabStrip: NSView {
         let t = tabAt(p)
         let c = canClose && (t.map { closeRect($0).contains(p) } ?? false)
         let a = addRect.contains(p) && p.x < chipGeom.clipRight
-        if t != hoverTab || c != hoverClose || a != hoverAdd {
+        let m = moreAt(p)
+        if t != hoverTab || c != hoverClose || a != hoverAdd || m != hoverMore {
+            hoverMore = m
             hoverTab = t
             hoverClose = c
             hoverAdd = a
@@ -486,6 +521,7 @@ final class FolderTabStrip: NSView {
         hoverTab = nil
         hoverClose = false
         hoverAdd = false
+        hoverMore = nil
         needsDisplay = true
     }
 
@@ -493,6 +529,9 @@ final class FolderTabStrip: NSView {
         let p = convert(event.locationInWindow, from: nil)
         if addRect.contains(p) && p.x < chipGeom.clipRight {
             onAdd?()
+        } else if let side = moreAt(p) {
+            // 그쪽에 가려진 탭 가운데 가장 가까운 탭으로
+            if let h = hidden(side) { onSelect?(h.nearest) }
         } else if let t = tabAt(p) {
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if canClose, closeRect(t).contains(p), current == t || hoverTab == t {
@@ -566,8 +605,15 @@ final class FolderTabStrip: NSView {
 
     /// 확인용: i번째 탭을 그 수식키로 누르고 끌지 않고 뗀 것처럼 (×를 피해 칩의 왼쪽을 누른다)
     func debugClick(_ i: Int, mods: NSEvent.ModifierFlags = []) {
-        guard let win = window, items.indices.contains(i) else { return }
-        let r = slotRect(i)
+        guard items.indices.contains(i) else { return }
+        debugClick(in: slotRect(i), mods: mods)
+    }
+
+    /// 확인용: 가려진 탭 표시를 누른다 (0: 앞쪽, 1: 뒤쪽)
+    func debugClickMore(_ side: Int) { debugClick(in: moreRect(side)) }
+
+    private func debugClick(in r: NSRect, mods: NSEvent.ModifierFlags = []) {
+        guard let win = window, r.width > 0 else { return }
         let at = convert(NSPoint(x: r.minX + min(12, r.width / 3), y: r.midY), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             guard let e = NSEvent.mouseEvent(with: type, location: at, modifierFlags: mods, timestamp: 0, windowNumber: win.windowNumber,

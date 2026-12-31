@@ -18,6 +18,14 @@ const NAV_TOP: f32 = WORKBAR_H;
 /// 카드 안 줄 높이: 한 줄(이름과 조작), 두 줄(이름과 본문)
 const SET_ROW_H: f32 = 44.0;
 const SET_ROW_H2: f32 = 60.0;
+/// 이름 아래 본문(설명) 한 줄의 높이. 길면 줄을 바꾸고 그만큼 줄이 높아진다
+const DESC_LINE_H: f32 = 16.0;
+/// 내용이 시작하고 잘리는 높이. 쪽 이름은 그 위(창 조절 버튼과 같은 줄)에 그대로 있다:
+/// 스크롤한 내용이 최소화·최대화·닫기 밑으로 들어가 겹치지 않게
+pub(super) const SET_TOP: f32 = WORKBAR_H;
+/// 내용 위아래 끝의 빈 자리
+const SET_PAD_T: f32 = sakadu::ui::SP_XS;
+const SET_PAD_B: f32 = sakadu::ui::SP_L;
 /// 조작(단추, 고르기 판, 키 칩)의 높이
 const CTL_H: f32 = 28.0;
 /// 스위치
@@ -203,7 +211,8 @@ pub(super) enum Item {
     Card(R),
     Divider(R),
     /// 줄의 글자. row는 줄 전체 자리(마우스를 올리면 설명이 뜬다), index는 그 쪽에서 몇 번째 줄인지
-    Label { title: R, desc: R, t: String, d: String, status: String, body: bool, row: R, index: usize },
+    /// lines는 이름 아래 늘 보이는 본문(줄마다 하나), d는 마우스를 올리면 뜨는 설명
+    Label { title: R, desc: R, t: String, d: String, lines: Vec<String>, status: String, row: R, index: usize },
     Toggle { r: R, on: bool, hit: SetHit },
     Seg { r: R, label: String, on: bool, hit: SetHit },
     SegFrame(R),
@@ -725,10 +734,9 @@ impl App {
         let w = CONTENT_W.min(avail - 2.0 * margin).max(200.0);
         let l = side + ((avail - w) / 2.0).max(margin);
         let r = l + w;
-        let mut y = 16.0 - s.scroll;
         let (title, cards) = self.settings_cards(s);
-        items.push(Item::Title(R::new(l + 4.0, y, r, y + 20.0), title.to_string()));
-        y += 32.0;
+        items.push(Item::Title(R::new(l + 4.0, 16.0, r.min(self.caption_left()), 36.0), title.to_string()));
+        let mut y = SET_TOP + SET_PAD_T - s.scroll;
         if let Some(note) = &s.note {
             items.push(Item::Note(R::new(l, y, r, y + 32.0), note.clone()));
             y += 44.0;
@@ -758,7 +766,6 @@ impl App {
         let mut y = *bottom;
         for (i, rw) in rows.into_iter().enumerate() {
             let two = rw.body && !rw.desc.is_empty();
-            let label_h = if two { SET_ROW_H2 } else { SET_ROW_H };
             if i > 0 {
                 parts.push(Item::Divider(R::new(l + 16.0, y, r - 16.0, y + 1.0)));
             }
@@ -767,22 +774,24 @@ impl App {
             // 조작이 이름 자리를 너무 많이 먹으면 이름 아래 줄로 내린다
             let (ww, wh) = widget_size(g, &rw.widget);
             let stacked = ww > 0.0 && (cr - tl) - ww - 16.0 < LABEL_MIN_W;
+            // 글자가 끝나는 자리: 조작의 왼쪽 (아래로 내렸으면 줄 끝까지)
+            let tr = if stacked || ww == 0.0 { cr } else { (cr - ww - 16.0).max(tl + 60.0) };
+            // 본문은 자르지 않고 줄을 바꾼다: 도움말과 정보에서는 설명이 곧 내용이다
+            let lines = if two { g.wrap(&rw.desc, tr - tl, Font::Small) } else { Vec::new() };
+            let desc_h = lines.len() as f32 * DESC_LINE_H;
+            let label_h = if two { SET_ROW_H2 - DESC_LINE_H + desc_h } else { SET_ROW_H };
             let h = if stacked { label_h + wh + 8.0 } else { label_h };
             let cy = if stacked { y + label_h + wh / 2.0 - 4.0 } else { y + h / 2.0 };
             let half = CTL_H / 2.0;
-            // 오른쪽 조작부터 놓고 남은 폭을 글자에 준다
-            let mut wl = cr;
             match rw.widget {
                 Widget::None => {}
                 Widget::Toggle(on, ctl) => {
                     let tr = R::new(cr - ww, cy - wh / 2.0, cr, cy + wh / 2.0);
-                    wl = tr.l;
                     parts.push(Item::Toggle { r: tr, on, hit: SetHit::Ctl(ctl, 0) });
                 }
                 Widget::Seg(labels, on, ctl) => {
                     let widths: Vec<f32> = labels.iter().map(|t| g.measure(t, Font::Normal) + 24.0).collect();
                     let mut x = cr - ww;
-                    wl = x;
                     parts.push(Item::SegFrame(R::new(x, cy - half, cr, cy + half)));
                     for (k, (label, sw)) in labels.into_iter().zip(widths).enumerate() {
                         parts.push(Item::Seg { r: R::new(x, cy - half, x + sw, cy + half), label, on: k == on, hit: SetHit::Ctl(ctl, k) });
@@ -791,7 +800,6 @@ impl App {
                 }
                 Widget::Swatches(colors, on) => {
                     let mut x = cr - ww;
-                    wl = x;
                     for (k, color) in colors.into_iter().enumerate() {
                         parts.push(Item::Swatch { r: R::new(x, cy - 12.0, x + 24.0, cy + 12.0), color, on: k == on, hit: SetHit::Ctl(Ctl::Accent, k) });
                         x += 36.0;
@@ -799,17 +807,14 @@ impl App {
                 }
                 Widget::Drop(label, ctl) => {
                     let br = R::new(cr - ww, cy - half, cr, cy + half);
-                    wl = br.l;
                     parts.push(Item::Button { r: br, label, chevron: true, hit: SetHit::Ctl(ctl, 0) });
                 }
                 Widget::Button(label, ctl, k) => {
                     let br = R::new(cr - ww, cy - half, cr, cy + half);
-                    wl = br.l;
                     parts.push(Item::Button { r: br, label, chevron: false, hit: SetHit::Ctl(ctl, k) });
                 }
                 Widget::Buttons(list) => {
                     let mut x = cr - ww;
-                    wl = x;
                     for (label, ctl) in list {
                         let bw = button_w(g, &label);
                         parts.push(Item::Button { r: R::new(x, cy - half, x + bw, cy + half), label, chevron: false, hit: SetHit::Ctl(ctl, 0) });
@@ -819,24 +824,21 @@ impl App {
                 Widget::Key(label, capturing, ctl) => {
                     let shown = if capturing { "키를 누르세요…".to_string() } else { label.clone() };
                     let br = R::new(cr - ww, cy - half, cr, cy + half);
-                    wl = br.l;
                     parts.push(Item::Key { r: br, label: shown, capturing, empty: label == "없음", hit: SetHit::Ctl(ctl, 0) });
                 }
                 Widget::Stepper(value, ctl) => {
                     let l = cr - ww;
-                    wl = l;
                     parts.push(Item::Button { r: R::new(l, cy - half, l + STEP_BTN_W, cy + half), label: "−".into(), chevron: false, hit: SetHit::Ctl(ctl, 0) });
                     parts.push(Item::Value(R::new(l + STEP_BTN_W, cy - half, cr - STEP_BTN_W, cy + half), value));
                     parts.push(Item::Button { r: R::new(cr - STEP_BTN_W, cy - half, cr, cy + half), label: "+".into(), chevron: false, hit: SetHit::Ctl(ctl, 1) });
                 }
             }
-            let tr = if stacked { cr } else { (wl - 16.0).max(tl + 60.0) };
             let (title, desc) = if two {
-                (R::new(tl, y + 12.0, tr, y + 32.0), R::new(tl, y + 32.0, tr, y + 48.0))
+                (R::new(tl, y + 12.0, tr, y + 32.0), R::new(tl, y + 32.0, tr, y + 32.0 + desc_h))
             } else {
                 (R::new(tl, y, tr, y + label_h), R::new(tl, y, tl, y))
             };
-            parts.push(Item::Label { title, desc, t: rw.title, d: rw.desc, status: rw.status, body: two, row: R::new(l, y, r, y + h), index: *index });
+            parts.push(Item::Label { title, desc, t: rw.title, d: if two { String::new() } else { rw.desc }, lines, status: rw.status, row: R::new(l, y, r, y + h), index: *index });
             *index += 1;
             y += h;
         }
@@ -847,6 +849,10 @@ impl App {
         let (items, _) = self.settings_items();
         let side = self.side_w();
         let content = x >= side;
+        // 쪽 이름 줄: 그 밑으로 스크롤된 것은 보이지 않으니 누르지도 못하게
+        if content && y < SET_TOP {
+            return SetHit::Panel;
+        }
         for item in items.iter().rev() {
             let (r, hit) = match item {
                 Item::Nav { r, hit, .. }
@@ -887,6 +893,8 @@ impl App {
             return None;
         }
         let (items, _) = self.settings_items();
+        // 굴려서 화면 밖으로 나간 줄의 말풍선은 창 위쪽 끝에 남아 쪽 이름과 앱 아이콘을 덮는다
+        let shown = |r: &R| r.cy() > SET_TOP && r.cy() < self.h;
         // 마우스가 가리키는 것이 먼저, 없으면 키보드 초점이 있는 조작
         let target = match self.hover {
             Hit::Set(h @ (SetHit::Row(_) | SetHit::Ctl(..))) => h,
@@ -898,7 +906,7 @@ impl App {
             _ => None,
         });
         if folder.is_some() {
-            return folder;
+            return folder.filter(|(r, _)| shown(r));
         }
         let at = items.iter().find_map(|item| match item {
             Item::Label { row, index, .. } if target == SetHit::Row(*index) => Some(*row),
@@ -907,16 +915,18 @@ impl App {
         })?;
         let (cx, cy) = (at.cx(), at.cy());
         items.iter().find_map(|item| match item {
-            Item::Label { title, desc, t: name, d, body, row, .. } if row.contains(cx, cy) && !d.is_empty() => {
-                // 본문으로 늘 보이는 설명은 잘렸을 때만 말풍선으로 다 보여 준다
-                if *body && self.gfx.measure(d, Font::Small) <= desc.w() {
-                    return None;
-                }
+            Item::Label { title, t: name, d, row, .. } if row.contains(cx, cy) && !d.is_empty() => {
                 let w = self.gfx.measure(name, Font::Normal).min(title.w());
                 Some((R::new(title.l, row.t + 8.0, title.l + w, row.b - 8.0), d.clone()))
             }
             _ => None,
         })
+        .filter(|(r, _)| shown(r))
+    }
+
+    /// 설정 내용에서 한 번에 보이는 높이 (쪽 이름 아래부터 창 아래 끝까지, 위아래 빈 자리를 뺀)
+    pub(super) fn settings_view_h(&self) -> f32 {
+        self.h - SET_TOP - SET_PAD_T - SET_PAD_B
     }
 
     pub(super) fn settings_wheel(&mut self, dy: f32) {
@@ -1254,7 +1264,7 @@ impl App {
         let g = &self.gfx;
         let hover = self.hover;
         let hot = |h: SetHit| hover == Hit::Set(h);
-        let (items, _) = self.settings_items();
+        let (items, total) = self.settings_items();
         g.fill(R::new(0.0, 0.0, self.w, self.h), t.window);
         let side = self.side_w();
         // 왼쪽 분류는 기본 화면의 사이드바처럼 창 바탕 위에 그대로 놓는다 (고대비에서만 선으로 가른다)
@@ -1264,10 +1274,10 @@ impl App {
         let track = super::sidebar::seg_track(&t);
         let hover_bg = super::sidebar::hover_fill(&t);
         // 내용 먼저(스크롤되어 위로 넘어가도 분류를 가리지 않게 잘라서), 분류는 그 위에
-        g.clip(R::new(side, 0.0, self.w, self.h));
+        let view = R::new(side, SET_TOP, self.w, self.h);
+        g.clip(view);
         for item in &items {
             match item {
-                Item::Title(r, text) => g.text(text, *r, Font::Title, t.text),
                 Item::Header(r, text) => g.text(text, *r, Font::Label, t.faint),
                 Item::Value(r, text) => {
                     g.text(text, *r, Font::Hint, t.text);
@@ -1286,7 +1296,7 @@ impl App {
                     }
                 }
                 Item::Divider(r) => g.fill(*r, divider(&t)),
-                Item::Label { title, desc, t: tt, d, status, body, .. } => {
+                Item::Label { title, desc, t: tt, lines, status, .. } => {
                     g.text(tt, *title, Font::Normal, t.text);
                     // 상태는 이름 바로 옆에 (자리가 없으면 그리지 않는다)
                     if !status.is_empty() {
@@ -1295,8 +1305,9 @@ impl App {
                             g.text(status, R::new(x, title.t, title.r, title.b), Font::Small, t.dim);
                         }
                     }
-                    if *body && !d.is_empty() {
-                        g.text(d, *desc, Font::Small, t.dim);
+                    for (k, line) in lines.iter().enumerate() {
+                        let y = desc.t + k as f32 * DESC_LINE_H;
+                        g.text(line, R::new(desc.l, y, desc.r, y + DESC_LINE_H), Font::Small, t.dim);
                     }
                 }
                 Item::Toggle { r, on, hit } => {
@@ -1377,7 +1388,7 @@ impl App {
                     }
                     g.text(label, *r, Font::Hint, if *capturing { t.accent } else if *empty { t.faint } else { t.text });
                 }
-                Item::Nav { .. } | Item::Back(_) => {}
+                Item::Title(..) | Item::Nav { .. } | Item::Back(_) => {}
                 other => {
                     self.paint_board_item(other);
                 }
@@ -1385,10 +1396,14 @@ impl App {
         }
         self.paint_board_drag();
         g.unclip();
+        // 내용이 창보다 길면 오른쪽 끝에 지금 위치 (보기만)
+        let scroll = self.settings.as_ref().map_or(0.0, |s| s.scroll);
+        sakadu::ui::paint_passive_thumb(g, &t, view.inset(0.0, SET_PAD_T), self.w - 8.0, total - SET_TOP - 2.0 * SET_PAD_T, scroll);
         // 좁은 창에서는 분류를 아이콘만 (글자는 마우스를 올리지 않아도 제목에 보인다)
         let compact = self.side_w() < SIDE_W;
         for item in &items {
             match item {
+                Item::Title(r, text) => g.text(text, *r, Font::Title, t.text),
                 Item::Back(r) => {
                     if hot(SetHit::Back) {
                         g.fill_round(*r, sakadu::ui::R_SIDE_ROW, hover_bg);
@@ -1429,7 +1444,15 @@ impl App {
             } else {
                 (3.0, R_CTRL + 3.0)
             };
+            // 내용의 초점은 내용이 보이는 자리에만 (스크롤해 쪽 이름 밑으로 들어갔으면 가려진다)
+            let content = r.r > side;
+            if content {
+                g.clip(view);
+            }
             g.stroke_round(r.inset(-pad, -pad), radius, t.focus, 2.0);
+            if content {
+                g.unclip();
+            }
         }
     }
 
@@ -1471,7 +1494,7 @@ impl App {
         // 누를 것이 없는 쪽(도움말)은 내용 전체를 한 자리로 둔다. 여기서 ↑↓로 내용을 읽어 내려간다
         let side = self.side_w();
         if !stops.iter().any(|(_, r)| r.r > side) {
-            stops.push((SetHit::Panel, R::new(side + 12.0, 16.0, self.w - 12.0, self.h - 16.0)));
+            stops.push((SetHit::Panel, R::new(side + 12.0, SET_TOP + SET_PAD_T, self.w - 12.0, self.h - SET_PAD_B)));
         }
         stops
     }
@@ -1562,10 +1585,11 @@ impl App {
         let max = (total - self.h).max(0.0);
         let h = self.h;
         if let Some(s) = &mut self.settings {
-            if r.t < 16.0 {
-                s.scroll = (s.scroll - (16.0 - r.t)).clamp(0.0, max);
-            } else if r.b > h - 16.0 {
-                s.scroll = (s.scroll + (r.b - (h - 16.0))).clamp(0.0, max);
+            let (top, bottom) = (SET_TOP + SET_PAD_T, h - SET_PAD_B);
+            if r.t < top {
+                s.scroll = (s.scroll - (top - r.t)).clamp(0.0, max);
+            } else if r.b > bottom {
+                s.scroll = (s.scroll + (r.b - bottom)).clamp(0.0, max);
             }
         }
     }

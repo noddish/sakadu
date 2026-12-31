@@ -682,6 +682,7 @@ impl App {
             }
             Hit::TabClose(p, t) => self.close_tab_or_picked(p, t),
             Hit::TabAdd(p) => self.new_tab(p, None, true),
+            Hit::TabMore(p, back) => self.show_hidden_tab(p, back),
             Hit::TabStrip(p) if dbl => self.new_tab(p, None, true),
             Hit::Back(p) => self.go_back(p),
             Hit::Fwd(p) => self.go_forward(p),
@@ -1112,7 +1113,7 @@ impl App {
         }
         let hit = self.hit(x, y);
         // 탭 줄에서 휠: 옆 탭으로 (탭이 많아 가려진 탭도 닿게)
-        if let Hit::Tab(p, _) | Hit::TabClose(p, _) | Hit::TabStrip(p) | Hit::TabAdd(p) = hit {
+        if let Hit::Tab(p, _) | Hit::TabClose(p, _) | Hit::TabStrip(p) | Hit::TabAdd(p) | Hit::TabMore(p, _) = hit {
             self.cycle_tab(p, delta > 0.0);
             self.invalidate();
             return;

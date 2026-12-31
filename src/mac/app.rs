@@ -5769,6 +5769,7 @@ impl App {
                 Some(DropAt::Tab(q, i)) if q == p => PaneHover::Tab(i),
                 _ => pane_hover(self.hover, p),
             },
+            more: sakadu::ui::tab_more(&tabs),
             chips: tabs,
             add,
             count_text,

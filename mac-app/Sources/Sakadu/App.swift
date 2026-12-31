@@ -3110,6 +3110,18 @@ extension SelfTest {
         check("탭 줄 휠: 아래로 굴리면 다음 탭 (끝에서 처음으로)", p.current == 0)
         strip.onWheel?(-1)
         check("탭 줄 휠: 위로 굴리면 이전 탭", p.current == 2)
+        // 가려진 탭 표시: 다 보이면 없고, 넘치면 가려진 쪽 끝에 ‹ ›. 누르면 그쪽의 가장 가까운 탭으로
+        check("가려진 탭 표시: 다 보이면 없음", strip.debugMore.allSatisfy { $0.width == 0 })
+        for i in 0..<30 { p.newTab(path: i % 2 == 0 ? "/Library" : "/System") }
+        await wait(0.5)
+        let shown = strip.items.indices.filter { strip.slotRect($0).width > 0 }
+        check("가려진 탭 표시: 앞쪽 탭이 가려지면 ‹만", (shown.first ?? 0) > 0 && shown.last == p.tabs.count - 1 && strip.debugMore[0].width > 0 && strip.debugMore[1].width == 0)
+        strip.debugClickMore(0)
+        await wait(0.3)
+        check("가려진 탭 표시: ‹를 누르면 바로 앞의 가려진 탭, 뒤쪽에 ›", p.current == (shown.first ?? 0) - 1 && strip.slotRect(p.current).width > 0 && strip.debugMore[1].width > 0)
+        strip.debugClickMore(1)
+        await wait(0.3)
+        check("가려진 탭 표시: ›를 누르면 바로 뒤의 가려진 탭", p.current == shown.first && strip.slotRect(p.current).width > 0)
         while p.tabs.count > 1 { p.closeTab(p.tabs.count - 1) }
         await wait(0.2)
 
@@ -3799,8 +3811,8 @@ extension SelfTest {
         check("하지 못한 알림은 닫을 때까지 남음", p.toast.isSticky && !p.toast.isHidden)
         check("되돌리기 단추: 이름 바꾸기 알림에는 없음", !p.toast.debugHasUndo)
         _ = p.toast.accessibilityPerformPress()
-        await wait(0.4)
-        check("알림을 누르면 닫힘", p.toast.isHidden)
+        // 0.2초 동안 옅어진 뒤에 숨는다: 느린 기계에서는 끝났다는 알림이 늦어 정한 시간이 아니라 숨을 때까지 기다린다
+        check("알림을 누르면 닫힘", await settle { p.toast.isHidden })
 
         p.copy(nil)
         p.paste(nil)

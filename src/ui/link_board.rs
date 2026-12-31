@@ -176,9 +176,9 @@ pub fn tray_dirs(kept: &[String], near: impl IntoIterator<Item = String>, marks:
     out
 }
 
-/// 이름을 고칠 때 보여야 하는 자리: 카드 전체. 창(높이 h)보다 크면 이름이 있는 위쪽만
+/// 이름을 고칠 때 보여야 하는 자리: 카드 전체. 한 번에 보이는 높이 h보다 크면 이름이 있는 위쪽만
 pub fn naming_view(card: R, h: f32) -> R {
-    R::new(card.l, card.t, card.r, card.b.min(card.t + (h - 48.0).max(48.0)))
+    R::new(card.l, card.t, card.r, card.b.min(card.t + h.max(48.0)))
 }
 
 /// 폴더 칸의 모습
@@ -269,7 +269,7 @@ mod tests {
         let small = R::new(0.0, 500.0, 400.0, 640.0);
         assert!(naming_view(small, 600.0) == small);
         let tall = naming_view(R::new(0.0, 40.0, 400.0, 1500.0), 600.0);
-        assert_eq!((tall.t, tall.h()), (40.0, 552.0)); // 위아래로 16씩 띄워도 창에 다 들어간다
+        assert_eq!((tall.t, tall.h()), (40.0, 600.0)); // 보이는 자리에 다 들어간다
     }
 
     fn apart(cells: &[R]) -> bool {

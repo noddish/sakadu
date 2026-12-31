@@ -246,6 +246,15 @@ impl App {
         self.activate_tab(p, util::wrap_step(a, n, back));
     }
 
+    /// 탭 줄 끝의 ‹ ›를 눌렀다: 그쪽에 가려진 탭 가운데 가장 가까운 탭으로
+    pub(super) fn show_hidden_tab(&mut self, p: usize, back: bool) {
+        let Some(r) = self.pane_rect(p) else { return };
+        if let Some((_, t)) = tab_more_target(&self.chips(p, &geom(r)).0, back) {
+            self.activate_tab(p, t);
+            self.invalidate();
+        }
+    }
+
     /// 탭을 바꾸면 그 탭을 다시 읽는다(보이지 않는 동안 바뀐 내용 반영)
     pub(super) fn after_tab_switch(&mut self, p: usize) {
         // 지금 탭이 바뀌면 그 칸에서 고른 탭은 풀린다 (#159. 여러 탭을 다루는 쪽은 뒤에 다시 고른다)

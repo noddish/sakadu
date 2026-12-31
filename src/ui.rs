@@ -598,21 +598,24 @@ pub const CHIP_MIN: f32 = 64.0;
 
 /// 탭 칩 자리. 다 들어가면 칩마다 이름 길이(natural)대로 둔다. 넘치면 지금 탭(active)은 제 폭을 지키고
 /// 나머지가 남는 폭을 고르게 나눈다(짧은 이름은 늘리지 않는다). 그래도 넘치면 지금 탭이 보이는 만큼만 보이고
-/// 나머지는 폭 0으로 양 끝에 둔다(그리기·누르기에서 빠짐). 새 탭(+)은 늘 보이는 칩 바로 뒤
+/// 나머지는 폭 0으로 양 끝에 둔다(그리기·누르기에서 빠짐). 가려진 칩이 있는 쪽 끝에는 그 표시(tab_more)가 놓일 자리를 비운다.
+/// 새 탭(+)은 늘 보이는 칩(과 그 표시) 바로 뒤
 pub fn tab_rects(strip: R, natural: &[f32], active: usize) -> Vec<R> {
-    const GAP_X: f32 = 2.0;
     let n = natural.len();
+    if n == 0 {
+        return Vec::new();
+    }
     let avail = strip.w() - 32.0;
-    let total = natural.iter().sum::<f32>() + GAP_X * n.saturating_sub(1) as f32;
-    let place = |widths: &mut dyn Iterator<Item = (usize, f32)>, first: usize, shown: usize| -> Vec<R> {
+    let total = natural.iter().sum::<f32>() + CHIP_GAP * (n - 1) as f32;
+    let place = |widths: &mut dyn Iterator<Item = (usize, f32)>, l: f32, end_pad: f32, first: usize, shown: usize| -> Vec<R> {
         let mut out = vec![R::new(strip.l, strip.t, strip.l, strip.b); n];
-        let mut x = strip.l;
+        let mut x = l;
         for (i, w) in widths {
             out[i] = R::new(x, strip.t, x + w, strip.b);
-            x += w + GAP_X;
+            x += w + CHIP_GAP;
         }
-        // 가려진 칩: 앞쪽은 첫 칩 왼쪽 끝, 뒤쪽은 마지막 칩 오른쪽 끝에 폭 0으로
-        let end = (x - GAP_X).max(strip.l);
+        // 가려진 칩: 앞쪽은 칩 줄 왼쪽 끝, 뒤쪽은 마지막 칩(과 표시) 오른쪽 끝에 폭 0으로
+        let end = (x - CHIP_GAP).max(l) + end_pad;
         for (i, r) in out.iter_mut().enumerate() {
             if i >= first + shown {
                 *r = R::new(end, strip.t, end, strip.b);
@@ -620,23 +623,60 @@ pub fn tab_rects(strip: R, natural: &[f32], active: usize) -> Vec<R> {
         }
         out
     };
-    if n == 0 {
-        return Vec::new();
-    }
     if total <= avail {
-        return place(&mut natural.iter().copied().enumerate(), 0, n);
+        return place(&mut natural.iter().copied().enumerate(), strip.l, 0.0, 0, n);
     }
     let active = active.min(n - 1);
-    // 지금 탭은 제 폭 (다른 탭이 있으면 칩 하나 놓을 자리는 남기고, 하나뿐이면 남는 폭을 다 쓴다)
-    let keep = if n > 1 { CHIP_MIN + GAP_X } else { 0.0 };
-    let cur_w = natural[active].min((avail - keep).max(CHIP_MIN)).min(avail.max(0.0));
-    let rest = avail - cur_w - GAP_X;
-    // 나머지 칩을 가장 좁게 줄였을 때 몇 개 들어가나 (나눗셈 오차로 하나 덜 들어간다고 보지 않게 조금 여유를 둔다)
-    let others = (((rest + GAP_X) / (CHIP_MIN + GAP_X) + 0.001).floor().max(0.0) as usize).min(n - 1);
-    let shown = others + 1;
-    let first = (active + 1).saturating_sub(shown).min(n - shown);
-    let w_other = if others > 0 { ((rest + GAP_X) / others as f32 - GAP_X).min(180.0) } else { 0.0 };
-    place(&mut (first..first + shown).map(|i| (i, if i == active { cur_w } else { natural[i].min(w_other) })), first, shown)
+    // 가려진 칩이 있는 쪽의 표시 자리를 빼면 보이는 칩이 줄어 다른 쪽에도 가려진 칩이 생길 수 있다: 자리가 정해질 때까지 다시 센다
+    // (빼는 자리는 늘기만 하므로 많아야 세 번)
+    let more = TAB_MORE_W + CHIP_GAP;
+    let (mut left, mut right) = (0.0, 0.0);
+    loop {
+        let avail = avail - left - right;
+        // 지금 탭은 제 폭 (다른 탭이 있으면 칩 하나 놓을 자리는 남기고, 하나뿐이면 남는 폭을 다 쓴다)
+        let keep = if n > 1 { CHIP_MIN + CHIP_GAP } else { 0.0 };
+        let cur_w = natural[active].min((avail - keep).max(CHIP_MIN)).min(avail.max(0.0));
+        let rest = avail - cur_w - CHIP_GAP;
+        // 나머지 칩을 가장 좁게 줄였을 때 몇 개 들어가나 (나눗셈 오차로 하나 덜 들어간다고 보지 않게 조금 여유를 둔다)
+        let others = (((rest + CHIP_GAP) / (CHIP_MIN + CHIP_GAP) + 0.001).floor().max(0.0) as usize).min(n - 1);
+        // 다른 칩이 들어갈 자리가 없으면 그 자리까지 지금 탭이 쓴다
+        let cur_w = if others == 0 { natural[active].min(avail.max(0.0)) } else { cur_w };
+        let shown = others + 1;
+        let first = (active + 1).saturating_sub(shown).min(n - shown);
+        // 표시까지 놓으면 지금 탭이 가장 좁은 폭보다 좁아지는 칸에서는 표시를 두지 않는다
+        let room = strip.w() - 32.0 - 2.0 * more >= CHIP_MIN;
+        let want = (if room && first > 0 { more } else { left }, if room && first + shown < n { more } else { right });
+        if want != (left, right) {
+            (left, right) = want;
+            continue;
+        }
+        let w_other = if others > 0 { ((rest + CHIP_GAP) / others as f32 - CHIP_GAP).min(180.0) } else { 0.0 };
+        let mut widths = (first..first + shown).map(|i| (i, if i == active { cur_w } else { natural[i].min(w_other) }));
+        return place(&mut widths, strip.l + left, right, first, shown);
+    }
+}
+
+/// 가려진 탭이 있다는 표시(‹ ›)의 폭. 탭의 닫기 단추와 같다
+pub const TAB_MORE_W: f32 = 20.0;
+/// 탭 칩 사이
+const CHIP_GAP: f32 = 2.0;
+
+/// 칩 줄에서 보이지 않는 탭이 있는 쪽 끝의 표시 자리: [앞쪽, 뒤쪽]. trs는 tab_rects의 결과. 누르면 tab_more_target으로 간다
+pub fn tab_more(trs: &[R]) -> [Option<R>; 2] {
+    let shown = |r: &&R| r.w() > 0.0;
+    let (Some(first), Some(last)) = (trs.iter().find(shown), trs.iter().rev().find(shown)) else { return [None, None] };
+    let (head, tail) = (trs[0], trs[trs.len() - 1]);
+    [
+        (first.l - head.l >= TAB_MORE_W).then(|| R::new(head.l, first.t, head.l + TAB_MORE_W, first.b)),
+        (tail.l - last.r >= TAB_MORE_W).then(|| R::new(tail.l - TAB_MORE_W, last.t, tail.l, last.b)),
+    ]
+}
+
+/// 그쪽(back: 앞쪽)에 가려진 탭의 수와 그 가운데 가장 가까운 탭
+pub fn tab_more_target(trs: &[R], back: bool) -> Option<(usize, usize)> {
+    let first = trs.iter().position(|r| r.w() > 0.0)?;
+    let last = trs.iter().rposition(|r| r.w() > 0.0)?;
+    if back { first.checked_sub(1).map(|i| (first, i)) } else { (last + 1 < trs.len()).then(|| (trs.len() - 1 - last, last + 1)) }
 }
 
 /// 탭 줄의 x에 놓았을 때 들어갈 자리. 보이는 탭만 보고 정한다:
@@ -956,6 +996,27 @@ fn thumb_span(start: f32, track: f32, view: f32, content: f32, scroll: f32) -> (
     let len = (view / content * track).max(24.0).min(track);
     let pos = start + (track - len) * (scroll / (content - view)).clamp(0.0, 1.0);
     (pos, len)
+}
+
+/// 보기만 하는 스크롤 표시(누르지 않는다)의 굵기
+pub const PASSIVE_THUMB_W: f32 = 4.0;
+
+/// 목록(view)보다 내용(content)이 길 때 지금 위치를 알려 주는 가는 막대의 자리. 왼쪽 끝이 x다. 다 보이면 None.
+/// 막대가 없으면 창 끝에서 잘린 내용이 더 있는지 알 수 없다
+pub fn passive_thumb(view: R, x: f32, content: f32, scroll: f32) -> Option<R> {
+    if content <= view.h() + 0.5 {
+        return None;
+    }
+    let h = (view.h() * view.h() / content).max(SP_XL).min(view.h());
+    let t = view.t + (scroll / (content - view.h())).clamp(0.0, 1.0) * (view.h() - h);
+    Some(R::new(x, t, x + PASSIVE_THUMB_W, t + h))
+}
+
+/// 보기만 하는 스크롤 표시를 그린다 (passive_thumb의 자리)
+pub fn paint_passive_thumb(g: &impl Canvas, t: &Theme, view: R, x: f32, content: f32, scroll: f32) {
+    if let Some(r) = passive_thumb(view, x, content, scroll) {
+        g.fill_round(r, PASSIVE_THUMB_W / 2.0, t.thumb);
+    }
 }
 
 /// 목록이 넘칠 때 (트랙, 손잡이). content는 전체 내용 높이
@@ -1623,6 +1684,51 @@ mod tests {
             let chip = filter_chip(&g);
             assert!(chip.l >= g.head.l + 8.0 - 0.01 && chip.r <= g.head.r, "w={w} {chip:?}");
         }
+    }
+
+    /// 보기만 하는 스크롤 표시: 다 보이면 없고, 넘치면 위에서 아래까지 목록 안에서 움직인다
+    #[test]
+    fn passive_thumb_shows_only_when_there_is_more() {
+        let view = R::new(10.0, 100.0, 200.0, 300.0);
+        assert!(passive_thumb(view, 202.0, 200.0, 0.0).is_none());
+        let top = passive_thumb(view, 202.0, 400.0, 0.0).unwrap();
+        assert_eq!((top.l, top.t, top.w(), top.h()), (202.0, 100.0, PASSIVE_THUMB_W, 100.0));
+        let end = passive_thumb(view, 202.0, 400.0, 200.0).unwrap();
+        assert_eq!(end.b, view.b);
+        // 아주 길어도 알아볼 만큼은 크고, 지나치게 밀려도 목록 밖으로 나가지 않는다
+        let far = passive_thumb(view, 202.0, 1e6, 2e6).unwrap();
+        assert!(far.h() >= SP_XL && far.b <= view.b);
+    }
+
+    /// 가려진 탭이 있는 쪽에만 표시가 있고, 표시는 칩·새 탭과 겹치지 않으며 가장 가까운 가려진 탭으로 간다
+    #[test]
+    fn hidden_tabs_are_marked_on_their_side() {
+        for w in [260.0, 380.0, 520.0, 900.0] {
+            let strip = chip_strip(&geom(R::new(0.0, 0.0, w, 600.0)), 28.0);
+            for (n, active) in [(2, 0), (5, 2), (12, 0), (12, 6), (12, 11), (40, 20)] {
+                let trs = tab_rects(strip, &vec![140.0; n], active);
+                let shown: Vec<usize> = (0..n).filter(|&i| trs[i].w() > 0.0).collect();
+                let (first, last) = (shown[0], *shown.last().unwrap());
+                assert!(shown.contains(&active));
+                let more = tab_more(&trs);
+                assert_eq!((more[0].is_some(), more[1].is_some()), (first > 0, last + 1 < n), "w={w} n={n} active={active} {trs:?}");
+                let mut all: Vec<R> = shown.iter().map(|&i| trs[i]).chain(more.into_iter().flatten()).collect();
+                all.push(add_rect(strip, &trs));
+                all.sort_by(|a, b| a.l.total_cmp(&b.l));
+                assert!(all.windows(2).all(|p| p[0].r <= p[1].l), "nothing overlaps: {all:?}");
+                assert!(all[0].l >= strip.l && all[all.len() - 1].r <= strip.r + 0.01);
+                assert_eq!(tab_more_target(&trs, true), (first > 0).then(|| (first, first - 1)));
+                assert_eq!(tab_more_target(&trs, false), (last + 1 < n).then(|| (n - 1 - last, last + 1)));
+            }
+        }
+        // 지금 탭만 들어가는 줄에서는 지금 탭이 남는 폭을 다 쓴다 (빈 곳을 두고 이름을 줄이지 않는다)
+        let strip = R::new(0.0, 0.0, 200.0, 28.0);
+        let trs = tab_rects(strip, &[300.0; 5], 2);
+        assert!(trs.iter().filter(|r| r.w() > 0.0).count() == 1 && add_rect(strip, &trs).r > strip.r - 8.0, "{trs:?}");
+        // 표시까지 놓을 자리가 없는 아주 좁은 줄에서는 지금 탭이 먼저다
+        let trs = tab_rects(R::new(0.0, 0.0, 110.0, 28.0), &[140.0; 5], 2);
+        assert!(trs[2].w() >= CHIP_MIN && tab_more(&trs) == [None, None]);
+        assert_eq!(tab_more(&[]), [None, None]);
     }
 
     /// 회귀: 탭이 가려져 있어도 놓은 자리(보이는 탭 사이)에 들어간다
