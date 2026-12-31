@@ -11,8 +11,8 @@ use sakadu::{errtext, pane, util};
 use std::fs;
 use std::os::unix::fs::DirEntryExt;
 
-const CHANGED: &str = "그사이 묶음이 바뀌었어요 · 다시 골라 주세요";
-const GONE: &str = "모음 폴더를 찾을 수 없어요 · 설정 › 폴더 묶기에서 확인해 주세요";
+const CHANGED: &str = "그사이 링크가 바뀌었어요 · 다시 골라 주세요";
+const GONE: &str = "링크 폴더를 찾을 수 없어요";
 
 /// Link 폴더 dir 바로 아래의 범위 폴더 name이 적어 둔 폴더(want)면 지금 경로와 번호. 밖에서 이름만 바꿨으면 번호로 찾는다.
 /// 심볼릭 링크이거나, 그 자리에 다른 폴더가 있거나, Link 폴더 밖으로 나갔으면 None
@@ -247,9 +247,9 @@ fn scope_folder(spaces: &mut Spaces, i: usize, seen: &[usize], save: impl FnOnce
     let name = util::file_name(&at).to_string();
     let changed = match old {
         Some(o) => Ok(spaces.edit(i, |s| s.scope_found(&o.name, &name, id).then_some(())).is_some()),
-        None => spaces.edit(i, |s| s.add_scope(&name, id, seen)).map(|_| true).ok_or_else(|| format!("한 묶음에서 폴더를 {}가지까지 골라 묶을 수 있어요", link_scopes::MAX_SCOPES)),
+        None => spaces.edit(i, |s| s.add_scope(&name, id, seen)).map(|_| true).ok_or_else(|| format!("한 링크에서 함께 볼 폴더는 {}가지까지 고를 수 있어요", link_scopes::MAX_SCOPES)),
     };
-    let saved = changed.and_then(|c| if c { save(spaces).map_err(|e| format!("묶음을 저장하지 못했어요: {}", errtext::io(&e))) } else { Ok(()) });
+    let saved = changed.and_then(|c| if c { save(spaces).map_err(|e| format!("링크를 저장하지 못했어요: {}", errtext::io(&e))) } else { Ok(()) });
     if saved.is_err() && made && id.is_some() && folder_id(&at) == id {
         // 방금 만든 폴더가 그대로 있고 비어 있을 때만 되돌린다
         let _ = fs::remove_dir(&at);
@@ -331,7 +331,7 @@ mod tests {
             // 모두: Link 폴더 바로 아래로
             let all = prepare_in(&mut spaces, &id, std::slice::from_ref(&moved), &m, None, |_| panic!("nothing to save")).unwrap();
             assert_eq!((all.dest.as_str(), all.items.len()), (link.as_str(), 1));
-            assert_eq!(all.note(1), "1개를 묶인 폴더 모두에서 봐요");
+            assert_eq!(all.note(1), "1개를 연결된 폴더 모두에서 봐요");
         });
     }
 

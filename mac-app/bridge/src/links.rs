@@ -1,7 +1,7 @@
 //! 맥 Link. 연결과 저장 형식은 공용 Spaces가 맡고 여기서는 폴더를 확인하고 만든다.
 
 use super::{c_string, give_string, str_of, texts};
-use sakadu::spaces::{FolderId, MAX_MEMBERS, Marks, Space, Spaces};
+use sakadu::spaces::{FolderId, MAX_MEMBERS, Marks, NewSpace, Problem, Space, Spaces};
 use sakadu::ui::link_menu::{self, LinkLine, ScopeLine};
 use sakadu::{errtext, util};
 use std::ffi::{CString, c_char};
@@ -64,7 +64,7 @@ fn directory(path: &str) -> Result<String, String> {
     }
     let path = fs::canonicalize(path).map_err(|e| errtext::io(&e))?;
     let path = path.to_str().filter(|p| !p.chars().any(char::is_control) && util::normalize(p) == *p);
-    path.map(String::from).ok_or_else(|| "묶음에 기록할 수 없는 폴더 이름이에요".into())
+    path.map(String::from).ok_or_else(|| "링크에 기록할 수 없는 폴더 이름이에요".into())
 }
 
 /// 파일 작업이 끝난 뒤에는 원래 폴더가 없다. 그 위까지만 실제 경로로 풀고 마지막 이름은 그대로 둔다.
@@ -141,39 +141,80 @@ pub(super) fn follow(moved: &[(String, String)]) -> std::io::Result<bool> {
     if changed {
         // 옮긴 곳이 다른 Link나 구성 폴더와 겹치면 다시 읽을 때 기록이 빠질 수 있다.
         if !spaces.reads_back() {
-            return Err(std::io::Error::other("옮긴 곳이 다른 묶음이나 묶인 폴더와 겹쳐요"));
+            return Err(std::io::Error::other("옮긴 곳이 다른 링크와 겹쳐요"));
         }
         save(&spaces)?;
     }
     Ok(changed)
 }
 
-fn create(mut spaces: Spaces, name: &str, parent: &str, members: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
+/// 고른 자리 parent에 만든다. 만든 폴더
+fn create(spaces: Spaces, name: &str, parent: &str, members: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
     let parent = directory(parent)?;
-    let dirs = members.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
-    if dirs.iter().any(|p| p == "/") {
-        return Err("디스크 전체는 묶을 수 없어요".into());
-    }
-    let plan = spaces.plan_named(&dirs, name, &parent, |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
-    if plan.members.len() != dirs.len() {
-        return Err("같은 이름으로 인식되는 폴더가 있어요".into());
-    }
+    let dirs = directories(members)?;
+    let plan = spaces.plan_picked(&dirs, name, &parent, |p| fs::symlink_metadata(p).is_ok()).map_err(|p| p.text())?;
+    distinct(&plan, &dirs)?;
+    fs::create_dir(&plan.folder).map_err(|e| format!("링크 폴더를 만들지 못했어요: {}", errtext::io(&e)))?;
+    record(spaces, plan, save)
+}
+
+/// 같은 이름으로 인식되는 폴더가 있어 하나로 합쳐졌으면 만들지 않는다
+fn distinct(plan: &NewSpace, dirs: &[String]) -> Result<(), String> {
+    if plan.members.len() == dirs.len() { Ok(()) } else { Err("같은 이름으로 인식되는 폴더가 있어요".into()) }
+}
+
+/// 방금 만든 Link 폴더를 기록에 넣고 저장한다. 저장하지 못하면 빈 폴더를 되돌린다. 만든 폴더
+fn record(mut spaces: Spaces, plan: NewSpace, save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
     let folder = plan.folder.clone();
-    fs::create_dir(&folder).map_err(|e| format!("모음 폴더를 만들지 못했어요: {}", errtext::io(&e)))?;
-    let id = folder_id(&folder).ok_or("새 묶음 폴더를 확인하지 못했어요")?;
+    let id = folder_id(&folder).ok_or("새 링크 폴더를 확인하지 못했어요")?;
     spaces.add(plan, Some(id));
     if let Err(e) = save(&spaces) {
         // 방금 만든 폴더가 그대로 있고 비어 있을 때만 되돌린다.
         if folder_id(&folder) == Some(id) {
             let _ = fs::remove_dir(&folder);
         }
-        return Err(format!("묶음을 저장하지 못했어요: {}", errtext::io(&e)));
+        return Err(format!("링크를 저장하지 못했어요: {}", errtext::io(&e)));
     }
     Ok(folder)
 }
 
+/// 만들지 못한 까닭
+#[derive(Debug, PartialEq)]
+enum NotMade {
+    /// 모아 두는 폴더를 쓸 수 없다: 둘 곳을 골라야 한다
+    PickPlace,
+    Told(String),
+}
+
+/// 모아 두는 폴더 home(홈 폴더의 LINK. 없으면 만든다)에 다음 번호로 만든다 (Windows의 C:\LINK와 같은 규칙: Spaces::plan_home).
+/// home 자리에 파일이나 다른 곳을 가리키는 링크가 있거나, 만들 수 없거나, home이나 그 위가 묶여 있으면 PickPlace
+fn create_home(spaces: Spaces, name: &str, home: &str, members: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, NotMade> {
+    let dirs = directories(members).map_err(NotMade::Told)?;
+    // 홈 폴더가 다른 디스크로 이어져 있을 수 있다: 기록에는 실제 경로를 적는다
+    let home = util::parent(home).and_then(|up| directory(&up).ok()).map(|up| util::join(&up, util::file_name(home))).ok_or(NotMade::PickPlace)?;
+    let plan = spaces.plan_home(&dirs, name, &home, |p| fs::symlink_metadata(p).is_ok()).map_err(|p| match p {
+        Problem::PickPlace => NotMade::PickPlace,
+        p => NotMade::Told(p.text()),
+    })?;
+    distinct(&plan, &dirs).map_err(NotMade::Told)?;
+    let _ = fs::create_dir(&home);
+    if folder_id(&home).is_none() {
+        return Err(NotMade::PickPlace);
+    }
+    // 처음 쓸 때(비어 있을 때)만 숨긴다: 사용자가 풀어 두었으면 다시 숨기지 않는다
+    let first = fs::read_dir(&home).is_ok_and(|mut items| items.next().is_none());
+    if fs::create_dir(&plan.folder).is_err() {
+        return Err(NotMade::PickPlace);
+    }
+    if first {
+        #[cfg(target_os = "macos")]
+        let _ = sakadu::fileops::set_finder_hidden(&home, true);
+    }
+    record(spaces, plan, save).map_err(NotMade::Told)
+}
+
 fn remove(spaces: &mut Spaces, id: &str) -> Result<(), String> {
-    let i = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
+    let i = spaces.list().iter().position(|s| key(s) == id).ok_or("링크가 바뀌었어요 · 다시 골라 주세요")?;
     spaces.remove(i);
     Ok(())
 }
@@ -182,7 +223,7 @@ fn remove(spaces: &mut Spaces, id: &str) -> Result<(), String> {
 fn directories(targets: &[String]) -> Result<Vec<String>, String> {
     let dirs = targets.iter().map(|p| directory(p)).collect::<Result<Vec<_>, _>>()?;
     if dirs.iter().any(|p| p == "/") {
-        return Err("디스크 전체는 묶을 수 없어요".into());
+        return Err("디스크 전체는 연결할 수 없어요".into());
     }
     Ok(dirs)
 }
@@ -204,7 +245,7 @@ fn mark(marks: &Mutex<Marks>, spaces: &Spaces, targets: &[String], on: bool) -> 
 
 /// 대상 폴더를 id의 Link에 더한다 (모두 되거나 하나도 안 된다). 더했으면 저장하고 표시를 푼다. 알림 글
 fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], save: impl FnOnce(&Spaces) -> std::io::Result<()>) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("링크가 바뀌었어요 · 다시 골라 주세요")?;
     let name = spaces.list()[k].name.clone();
     let dirs = directories(targets)?;
     let before = spaces.clone();
@@ -213,7 +254,7 @@ fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], 
         if let Err(e) = save(spaces) {
             // 저장하지 못하면 기록도 그대로 (Windows add_to_space와 같다)
             *spaces = before;
-            return Err(format!("묶음을 저장하지 못했어요: {}", errtext::io(&e)));
+            return Err(format!("링크를 저장하지 못했어요: {}", errtext::io(&e)));
         }
         let mut marks = lock(marks);
         for d in &dirs {
@@ -226,21 +267,21 @@ fn add(spaces: &mut Spaces, marks: &Mutex<Marks>, id: &str, targets: &[String], 
 
 /// id의 Link 이름을 바꾼다 (기록의 이름만. Link 폴더 이름은 그대로). 알림 글
 fn rename(spaces: &mut Spaces, id: &str, name: &str) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("링크가 바뀌었어요 · 다시 골라 주세요")?;
     spaces.rename(k, name).map_err(|p| p.text())?;
-    Ok(format!("이름을 바꿨어요 · {} · 폴더 이름은 그대로예요", spaces.list()[k].name))
+    Ok(format!("이름을 바꿨어요 · {}", spaces.list()[k].name))
 }
 
 /// id의 Link에서 구성 폴더 하나를 뺀다 (마지막 하나는 빼지 않는다). 알림 글
 fn remove_member(spaces: &mut Spaces, id: &str, member: &str) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("링크가 바뀌었어요 · 다시 골라 주세요")?;
     if spaces.list()[k].members.len() <= 1 {
-        return Err("마지막 폴더는 뺄 수 없어요 · 모두 풀려면 ‘묶음 풀기’".into());
+        return Err("마지막 폴더는 뺄 수 없어요 · ‘링크 끊기’로 끊어요".into());
     }
     if !spaces.list()[k].members.iter().any(|m| m == member) || !spaces.remove_member(k, member) {
-        return Err("묶음이 바뀌었어요. 다시 골라 주세요".into());
+        return Err("링크가 바뀌었어요 · 다시 골라 주세요".into());
     }
-    Ok(format!("뺐어요: {member} · 모음 폴더의 파일은 그대로예요"))
+    Ok(format!("뺐어요: {member}"))
 }
 
 /// 고치는 일 하나: 잠그고 읽어 고친 뒤 저장한다
@@ -248,7 +289,7 @@ fn edit_saved(change: impl FnOnce(&mut Spaces) -> Result<String, String>) -> Res
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut spaces = Spaces::load();
     let note = change(&mut spaces)?;
-    save(&spaces).map_err(|e| format!("묶음을 저장하지 못했어요: {}", errtext::io(&e)))?;
+    save(&spaces).map_err(|e| format!("링크를 저장하지 못했어요: {}", errtext::io(&e)))?;
     Ok(note)
 }
 
@@ -308,9 +349,9 @@ pub unsafe extern "C" fn sakadu_link_undo(error: *mut *mut c_char) -> *mut c_cha
 /// 찾을 수 없게 된 Link 폴더를 옮긴 곳으로 다시 잇는다 (Windows 설정 › Link의 '다시 고르기'). dir은 directory()로 푼 실제 경로.
 /// 같은 자리에 새로 만든 폴더를 고르면 파일 번호만 새로 적는다. 알림 글
 fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Result<String, String> {
-    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("묶음이 바뀌었어요. 다시 골라 주세요")?;
+    let k = spaces.list().iter().position(|s| key(s) == id).ok_or("링크가 바뀌었어요 · 다시 골라 주세요")?;
     if available(&spaces.list()[k]) {
-        return Err("모음 폴더가 제자리에 있어요 · 다시 고를 필요가 없어요".into());
+        return Err("링크 폴더가 제자리에 있어요 · 다시 고를 필요가 없어요".into());
     }
     let old = spaces.list()[k].folder.clone();
     if sakadu::spaces::same_dir(&old, dir) {
@@ -320,7 +361,7 @@ fn relocate(spaces: &mut Spaces, id: &str, dir: &str, dir_id: FolderId) -> Resul
             true
         });
     } else if !spaces.relocate(k, dir) {
-        return Err("그 폴더는 쓸 수 없어요 · 묶인 폴더나 다른 묶음과 겹쳐요".into());
+        return Err("그 폴더는 쓸 수 없어요 · 다른 링크와 겹쳐요".into());
     }
     spaces.set_folder_id(k, dir_id);
     scopes::renumber(spaces, k);
@@ -747,6 +788,22 @@ fn real_or_given(dirs: &[String]) -> Vec<String> {
     dirs.iter().map(|d| directory(d).unwrap_or_else(|_| d.clone())).collect()
 }
 
+/// 표시한 폴더와 이어(marked) 만들고, 만들었으면 구성 폴더의 표시를 푼다
+fn create_with(given: &[String], marked: bool, make: impl FnOnce(&[String]) -> Result<String, NotMade>) -> Result<String, NotMade> {
+    // 표시한 폴더와 이어 만들기: 고른 폴더의 실제 경로는 표시를 잡기 전에 구한다
+    let dirs = if marked { marks().with(&real_or_given(given)) } else { given.to_vec() };
+    if dirs.len() > MAX_MEMBERS {
+        return Err(NotMade::Told(Problem::TooMany.text()));
+    }
+    let made = make(&dirs)?;
+    let real = real_or_given(&dirs);
+    let mut marks = marks();
+    for d in &real {
+        marks.unmark(d);
+    }
+    Ok(made)
+}
+
 /// # Safety
 /// 글자는 NUL로 끝나며 members에는 count개가 있다. error는 null이거나 쓸 수 있는 자리.
 /// marked면 표시한 폴더와 이어 만든다. 만들면 구성 폴더의 표시를 푼다
@@ -756,25 +813,44 @@ pub unsafe extern "C" fn sakadu_link_create(name: *const c_char, parent: *const 
     let result = match (name, parent) {
         (Some(n), Some(p)) if given.len() == count => {
             let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
-            // 표시한 폴더와 이어 만들기: 고른 폴더의 실제 경로는 표시를 잡기 전에 구한다
-            let dirs = if marked { marks().with(&real_or_given(&given)) } else { given };
-            if dirs.len() > MAX_MEMBERS {
-                Err(sakadu::spaces::Problem::TooMany.text())
-            } else {
-                let made = create(Spaces::load(), n, p, &dirs, save);
-                if made.is_ok() {
-                    let real = real_or_given(&dirs);
-                    let mut marks = marks();
-                    for d in &real {
-                        marks.unmark(d);
-                    }
-                }
-                made
-            }
+            create_with(&given, marked, |dirs| create(Spaces::load(), n, p, dirs, save).map_err(NotMade::Told))
         }
-        _ => Err("폴더 이름이나 경로를 확인해 주세요".into()),
+        _ => Err(NotMade::Told("폴더 이름이나 경로를 확인해 주세요".into())),
     };
-    unsafe { note_result(result, error) }
+    unsafe { made_result(result, error) }
+}
+
+/// 모아 두는 폴더 home(홈 폴더의 LINK)에 번호로 바로 만든다. 나머지는 sakadu_link_create와 같다.
+/// home을 쓸 수 없어 둘 곳을 골라야 하면 null을 돌려주고 error도 null이다
+///
+/// # Safety
+/// sakadu_link_create와 같다.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sakadu_link_create_home(name: *const c_char, home: *const c_char, members: *const *const c_char, count: usize, marked: bool, error: *mut *mut c_char) -> *mut c_char {
+    let (name, home, given) = unsafe { (str_of(name), str_of(home), texts(members, count)) };
+    let result = match (name, home) {
+        (Some(n), Some(h)) if given.len() == count => {
+            let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
+            create_with(&given, marked, |dirs| create_home(Spaces::load(), n, h, dirs, save))
+        }
+        _ => Err(NotMade::Told("폴더 이름이나 경로를 확인해 주세요".into())),
+    };
+    unsafe { made_result(result, error) }
+}
+
+/// # Safety
+/// error는 null이거나 쓸 수 있는 자리.
+unsafe fn made_result(result: Result<String, NotMade>, error: *mut *mut c_char) -> *mut c_char {
+    match result {
+        Err(NotMade::PickPlace) => {
+            if let Some(e) = unsafe { error.as_mut() } {
+                *e = ptr::null_mut();
+            }
+            ptr::null_mut()
+        }
+        Err(NotMade::Told(why)) => unsafe { note_result(Err(why), error) },
+        Ok(folder) => unsafe { note_result(Ok(folder), error) },
+    }
 }
 
 /// # Safety
@@ -784,7 +860,7 @@ pub unsafe extern "C" fn sakadu_link_remove(id: *const c_char, error: *mut *mut 
     let _guard = EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut spaces = Spaces::load();
     let result = remove(&mut spaces, unsafe { str_of(id) }.unwrap_or(""))
-        .and_then(|_| save(&spaces).map_err(|e| format!("묶음을 저장하지 못했어요: {}", errtext::io(&e))));
+        .and_then(|_| save(&spaces).map_err(|e| format!("링크를 저장하지 못했어요: {}", errtext::io(&e))));
     if let Some(e) = unsafe { error.as_mut() } {
         *e = result.as_ref().err().map_or(ptr::null_mut(), |s| give_string(s));
     }
@@ -836,7 +912,7 @@ pub(super) mod tests {
                 spaces = Spaces::parse(&s.serialize()).unwrap();
                 Ok(())
             }).unwrap();
-            assert_eq!(path, util::join(parent, "모음 - 봄"));
+            assert_eq!(path, util::join(parent, "링크 - 봄"));
             let id = key(&spaces.list()[0]);
             assert!(SakaduLinks::read(&spaces, Which::Member(parent)).rows.is_empty());
             for member in members {
@@ -862,6 +938,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn links_are_made_at_once_in_the_home_folder() {
+        with_dirs("home", |parent, members| {
+            let home = util::join(parent, "LINK");
+            let mut spaces = Spaces::default();
+            for (n, name) in [("01", "새 링크"), ("02", "새 링크 2")] {
+                let made = create_home(spaces.clone(), sakadu::spaces::NEW_NAME, &home, members, |s| {
+                    spaces = s.clone();
+                    Ok(())
+                });
+                assert_eq!(made, Ok(util::join(&home, n)));
+                assert_eq!(spaces.list().last().unwrap().name, name);
+                assert!(available(spaces.list().last().unwrap()));
+            }
+            #[cfg(target_os = "macos")]
+            assert!(sakadu::fileops::finder_hidden(&home).unwrap(), "모아 두는 폴더는 숨긴다");
+            // 저장하지 못하면 빈 폴더도 남기지 않는다
+            assert!(matches!(create_home(spaces.clone(), "여름", &home, members, |_| Err(std::io::Error::other("no"))), Err(NotMade::Told(_))));
+            assert!(!std::path::Path::new(&util::join(&home, "03")).exists());
+            // 모아 두는 폴더의 위를 연결하거나, 그 자리에 다른 것이 있으면 둘 곳을 고른다
+            let up = [parent.to_string(), "/usr".to_string()];
+            assert_eq!(create_home(Spaces::default(), "봄", &home, &up, |_| panic!()), Err(NotMade::PickPlace));
+            let file = util::join(parent, "파일");
+            fs::write(&file, b"x").unwrap();
+            assert_eq!(create_home(Spaces::default(), "봄", &file, members, |_| panic!()), Err(NotMade::PickPlace));
+            let alias = util::join(parent, "딴 곳");
+            symlink(&home, &alias).unwrap();
+            assert_eq!(create_home(Spaces::default(), "봄", &alias, members, |_| panic!()), Err(NotMade::PickPlace));
+        });
+    }
+
+    #[test]
     fn followed_paths_keep_identity_and_only_match_whole_components() {
         with_dirs("follow", |parent, members| {
             let mut spaces = Spaces::default();
@@ -881,7 +988,7 @@ pub(super) mod tests {
             fs::create_dir(&outer).unwrap();
             let moved = util::join(&outer, "nested");
             fs::rename(&path, &moved).unwrap();
-            assert!(follow_one(&mut spaces, &util::join(parent, "모음 - 가"), &moved));
+            assert!(follow_one(&mut spaces, &util::join(parent, "링크 - 가"), &moved));
             assert!(available(&spaces.list()[0]));
             fs::rename(&outer, &renamed).unwrap();
             assert!(follow_one(&mut spaces, &outer, &renamed));
@@ -972,14 +1079,14 @@ pub(super) mod tests {
             let read = |t: &[String], spaces: &Spaces| SakaduLinkLines::read(t, false, &lock(&marks).clone(), spaces);
             let a = vec![members[0].clone()];
             assert_eq!(labels(&read(&a, &spaces)), ["1"]);
-            assert_eq!(mark(&marks, &spaces, &a, true).unwrap(), "묶을 폴더로 표시했어요 · 다른 폴더에서 우클릭 → 폴더 묶기");
+            assert_eq!(mark(&marks, &spaces, &a, true).unwrap(), "연결할 폴더로 표시했어요 (1개)");
             assert!(mark(&marks, &spaces, &["/".to_string()], true).is_err(), "디스크 전체는 표시하지 않는다");
             let b = vec![members[1].clone()];
             let lines = read(&b, &spaces);
             assert_eq!(labels(&lines), ["1", "3"]);
             assert_eq!(lines.rows[1].count, 2);
             assert_eq!(labels(&read(&a, &spaces)), ["2"]);
-            assert_eq!(mark(&marks, &spaces, &a, false).unwrap(), "묶을 폴더 표시를 풀었어요");
+            assert_eq!(mark(&marks, &spaces, &a, false).unwrap(), "연결할 폴더 표시를 풀었어요");
             assert!(lock(&marks).is_empty());
 
             create(Spaces::default(), "봄", parent, members, |s| {
@@ -994,7 +1101,7 @@ pub(super) mod tests {
             // SAFETY: 줄과 글자를 가진 lines가 아직 살아 있다.
             unsafe { assert_eq!(CStr::from_ptr(lines.rows[2].id).to_str().unwrap(), id) };
             assert_eq!(labels(&read(&a, &spaces))[2], "5v");
-            let folder = util::join(parent, "모음 - 봄");
+            let folder = util::join(parent, "링크 - 봄");
             assert_eq!(labels(&read(std::slice::from_ref(&folder), &spaces))[2], "5x");
 
             mark(&marks, &spaces, std::slice::from_ref(&c), true).unwrap();
@@ -1008,10 +1115,10 @@ pub(super) mod tests {
             assert_eq!(add(&mut spaces, &marks, &id, std::slice::from_ref(&c), |s| {
                 saved = Some(s.clone());
                 Ok(())
-            }).unwrap(), "‘봄’에 묶었어요");
+            }).unwrap(), "‘봄’에 연결했어요");
             assert_eq!(saved.unwrap().list()[0].members.len(), 3);
             assert!(lock(&marks).is_empty());
-            assert_eq!(add(&mut spaces, &marks, &id, &a, |_| panic!()).unwrap(), "이미 ‘봄’에 묶여 있어요");
+            assert_eq!(add(&mut spaces, &marks, &id, &a, |_| panic!()).unwrap(), "이미 ‘봄’에 연결돼 있어요");
         });
     }
 
@@ -1046,15 +1153,15 @@ pub(super) mod tests {
                 Ok(())
             }).unwrap();
             let id = key(&spaces.list()[0]);
-            assert_eq!(rename(&mut spaces, &id, "  여름  ").unwrap(), "이름을 바꿨어요 · 여름 · 폴더 이름은 그대로예요");
+            assert_eq!(rename(&mut spaces, &id, "  여름  ").unwrap(), "이름을 바꿨어요 · 여름");
             assert!(rename(&mut spaces, &id, "  ").is_err());
             assert!(rename(&mut spaces, "stale", "가을").is_err());
             assert_eq!(spaces.list()[0].name, "여름");
             assert!(remove_member(&mut spaces, &id, &util::join(parent, "없음")).is_err());
-            assert_eq!(remove_member(&mut spaces, &id, &members[0]).unwrap(), format!("뺐어요: {} · 모음 폴더의 파일은 그대로예요", members[0]));
+            assert_eq!(remove_member(&mut spaces, &id, &members[0]).unwrap(), format!("뺐어요: {}", members[0]));
             assert!(remove_member(&mut spaces, &id, &members[1]).unwrap_err().starts_with("마지막 폴더는"));
             assert_eq!(spaces.list()[0].members, [members[1].clone()]);
-            assert!(std::path::Path::new(&util::join(parent, "모음 - 봄")).is_dir(), "폴더 이름은 그대로");
+            assert!(std::path::Path::new(&util::join(parent, "링크 - 봄")).is_dir(), "폴더 이름은 그대로");
         });
     }
 
@@ -1070,7 +1177,7 @@ pub(super) mod tests {
             }
             assert!(create(Spaces::default(), "X", &members[0], members, |_| panic!()).is_err());
             assert!(create(Spaces::default(), "X", parent, members, |_| Err(std::io::Error::other("fail"))).is_err());
-            assert!(!std::path::Path::new(&util::join(parent, "모음 - X")).exists());
+            assert!(!std::path::Path::new(&util::join(parent, "링크 - X")).exists());
         });
     }
 }

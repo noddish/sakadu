@@ -374,6 +374,11 @@ impl App {
         let (short_dates, now) = (self.look.dates != "full", crate::listing::now_filetime());
         let cols = self.cols(p);
         let rename_box = if edit_mode == EditMode::Rename(p) { self.rename_box(p) } else { None };
+        // 머리글에서 고치는 Link 이름의 상자 (다른 이름 상자와 같은 테두리)
+        let zone_name_box = match edit_mode {
+            EditMode::SpaceName(q, i) if q == p => self.space_name_rect(p, i),
+            _ => None,
+        };
         let find_button = self.find_button_rect(p, &g);
         let wide = self.look.wide_cols;
         let find_hot = matches!(self.hover, Hit::FindButton(q) if q == p);
@@ -436,6 +441,9 @@ impl App {
             return;
         }
         paint_pane_list(gfx, &mut WinArt { types, thumb_failed, missing }, &t, &scene);
+        if let Some(b) = zone_name_box {
+            edit_frame(gfx, &t, b);
+        }
         paint_pane_border(gfx, &t, &scene);
     }
 
@@ -481,6 +489,7 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::HThumb(q) | Hit::HTrack(q) if q == p => PaneHover::HScroll,
         Hit::FilterClear(q) if q == p => PaneHover::FilterClear,
         Hit::NetFix(q) if q == p => PaneHover::NetFix,
+        Hit::ZoneName(q, z) if q == p => PaneHover::ZoneName(z),
         _ => PaneHover::None,
     }
 }

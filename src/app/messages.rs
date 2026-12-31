@@ -458,7 +458,7 @@ impl App {
     fn marquee_area_at(&self, p: usize, x: f32, y: f32) -> u8 {
         match self.hit(x, y) {
             Hit::Row(q, vi) if q == p => self.panes[p].tab().entry_at(vi).map_or(0, |e| e.zone),
-            Hit::ZoneHead(q, z) if q == p => z,
+            Hit::ZoneHead(q, z) | Hit::ZoneName(q, z) if q == p => z,
             Hit::ListEmpty(q) if q == p => self.zone_at(p, y).map_or(0, |(z, _)| z),
             _ => 0,
         }
@@ -706,6 +706,11 @@ impl App {
                 self.activate_pane(p);
                 self.zone_head_click(p, zone);
             }
+            Hit::ZoneName(p, zone) => {
+                if let Some(space) = self.panes[p].tab().zones.get((zone as usize).wrapping_sub(1)).and_then(|z| self.spaces.of_folder(&z.folder)) {
+                    self.begin_space_name(p, space);
+                }
+            }
             Hit::HeaderResize(p, col) => {
                 // 선 왼쪽에 보이는 열 (좁은 칸에서는 숨은 열이 있다). 없으면 이름 칸
                 let Some(r) = self.pane_rect(p) else { return };
@@ -923,7 +928,8 @@ impl App {
         self.invalidate();
     }
 
-    /// 우클릭 위치의 메뉴 대상: (패널, 선택 항목 경로 — 빈 곳이면 비어 있음, 현재 폴더)
+    /// 우클릭 위치의 메뉴 대상: (패널, 선택 항목 경로 — 빈 곳이면 비어 있음, 그 자리의 폴더).
+    /// 빈 곳이 Link 구역(#145)이면 그 구역의 폴더다: 거기서 고른 새 폴더·붙여넣기는 그 폴더에 (끌어 놓기와 같은 자리)
     pub(super) fn menu_target(&self, x: f32, y: f32) -> Option<(usize, Vec<String>, Option<String>)> {
         let (p, items) = match self.hit(x, y) {
             Hit::Row(p, _) => (p, true),
@@ -935,8 +941,11 @@ impl App {
         if tab.loc == Location::Start || tab.offline {
             return None;
         }
-        let paths = if items { tab.selected_paths() } else { Vec::new() };
-        Some((p, paths, tab.loc.dir().map(String::from)))
+        if items {
+            return Some((p, tab.selected_paths(), tab.loc.dir().map(String::from)));
+        }
+        let zone = if matches!(self.hit(x, y), Hit::ListEmpty(_)) { self.zone_at(p, y).and_then(|(_, folder)| folder) } else { None };
+        Some((p, Vec::new(), zone.or_else(|| tab.loc.dir().map(String::from))))
     }
 
     /// shift: Shift를 누른 채 뗐다 (항목·빈 곳 메뉴는 탐색기 메뉴를 바로 띄운다)
@@ -1002,7 +1011,7 @@ impl App {
             return true;
         }
         // Link 구역 머리글: Link 폴더를 여는 메뉴 (#168). 찾지 못했거나 그 자리에 다른 것이 있는 구역은 메뉴가 없다
-        if let Hit::ZoneHead(p, zone) = self.hit(x, y) {
+        if let Hit::ZoneHead(p, zone) | Hit::ZoneName(p, zone) = self.hit(x, y) {
             // 왼쪽 클릭과 같이 그 칸을 지금 칸으로 (연 뒤의 키가 다른 칸으로 가지 않게)
             self.activate_pane(p);
             let folder = self.panes[p].tab().zones.get((zone as usize).wrapping_sub(1)).filter(|z| z.openable()).map(|z| z.folder.clone());
@@ -1187,7 +1196,7 @@ impl App {
                     Hit::SplitX | Hit::HeaderResize(..) | Hit::SideResize => IDC_SIZEWE,
                     Hit::SplitY => IDC_SIZENS,
                     Hit::SplitXY => IDC_SIZEALL,
-                    Hit::CrumbEmpty(_) => IDC_IBEAM,
+                    Hit::CrumbEmpty(_) | Hit::ZoneName(..) => IDC_IBEAM,
                     _ if waiting => IDC_APPSTARTING,
                     _ => IDC_ARROW,
                 }

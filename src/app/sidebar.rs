@@ -54,7 +54,7 @@ const SIDE_ANIM_SECS: f32 = 0.18;
 const G_TWIST_OPEN: u16 = 0xE70D;
 const G_TWIST_CLOSED: u16 = 0xE76C;
 /// Link 구역의 머리글 (#168)
-const LINK_HEAD: &str = "폴더 묶음";
+const LINK_HEAD: &str = "링크";
 
 /// 레일 옆에 여는 패널
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -790,7 +790,7 @@ impl App {
             }
             Side::Tree(i) => self.tree_rows.get(i).filter(|r| r.note.is_none())?.path.clone(),
             Side::Link(i) => self.spaces.get(i)?.folder.clone(),
-            Side::LinkAdd => "새 폴더 묶음 만들기".to_string(),
+            Side::LinkAdd => "새 링크".to_string(),
             _ => return None,
         };
         let r = self.side_item_rect(s)?;
@@ -1203,7 +1203,7 @@ impl App {
                 Side::Link(i) => {
                     let Some(link) = spaces.get(i) else { continue };
                     side_row_bg(g, &t, r, is_current(&link.folder), hover == Hit::Side(s));
-                    g.icon(icon(&link.folder, true), icon_at(r, r.l + ROW_PAD));
+                    g.glyph(sakadu::ui::link_menu::link_glyph(link.members.len()), icon_at(r, r.l + ROW_PAD), false, t.dim);
                     if editing_link == Some(i) {
                         edit_frame(g, &t, rename_box(r, r.l + LABEL_L));
                     } else {

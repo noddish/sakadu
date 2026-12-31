@@ -6,7 +6,7 @@ use crate::keys::Action;
 use sakadu::ui::menu::{MenuIcon, MenuLine, MenuScene, menu_height, menu_hit, menu_place, menu_width, paint_menu};
 
 /// 보기 방식 메뉴 맨 아래의 체크 줄 (#168): 끄면 모든 칸에서 Link 구역을 숨긴다
-const LINK_ZONES_LINE: &str = "묶인 폴더 함께 보기";
+const LINK_ZONES_LINE: &str = "링크 함께 보기";
 
 const LAYOUT_KEYS: [Action; 5] = [Action::Layout1, Action::Layout2, Action::Layout3, Action::Layout4, Action::Layout5];
 

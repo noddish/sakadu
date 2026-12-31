@@ -32,6 +32,8 @@ bool sakadu_link_valid(const char *id);
 // 새 Link 폴더 경로 또는 NULL을 돌려준다. 경로와 오류 글은 sakadu_string_free로 푼다.
 // marked면 연결할 폴더로 표시한 폴더와 이어 만든다. 만들면 구성 폴더의 표시를 푼다.
 char *sakadu_link_create(const char *name, const char *parent, const char *const *members, size_t count, bool marked, char **error);
+// 모아 두는 폴더 home(홈 폴더의 LINK)에 번호로 바로 만든다. 나머지는 위와 같다. 둘 곳을 골라야 하면 NULL이고 error도 NULL이다.
+char *sakadu_link_create_home(const char *name, const char *home, const char *const *members, size_t count, bool marked, char **error);
 bool sakadu_link_remove(const char *id, char **error); // 연결만 끊고 폴더와 파일은 둔다
 
 // 우클릭 'Link' 하위 메뉴의 줄 (Windows와 같은 줄과 말). 디스크에 묻지 않는다.

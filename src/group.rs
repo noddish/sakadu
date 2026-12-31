@@ -214,6 +214,7 @@ fn name_rank(name: &[u16]) -> u32 {
 pub struct Section {
     pub start: usize,
     pub len: usize,
+    /// 분류 묶음의 이름. 공유 구역이면 비어 있다: 보일 이름은 pane::Tab::heading이 구역에서 읽는다
     pub label: String,
     /// 머리글 줄이 있는지. 공유 구역(#145)이 있을 때 분류를 켜지 않은 폴더 자신의 항목은 머리글 없는 묶음이 된다
     pub head: bool,

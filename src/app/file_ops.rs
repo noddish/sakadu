@@ -61,6 +61,14 @@ impl App {
         }
     }
 
+    /// 폴더 dir의 경로를 글자로 복사한다 (빈 곳 메뉴. Link 구역에서 열었으면 그 구역의 폴더)
+    pub(super) fn copy_dir_path(&mut self, p: usize, dir: &str) {
+        match shell::set_clipboard_text(self.hwnd, dir) {
+            Ok(()) => self.flash(p, format!("경로를 복사했어요: {dir}")),
+            Err(e) => self.flash(p, format!("경로를 복사할 수 없어요: {}", sakadu::errtext::win(&e))),
+        }
+    }
+
     /// 경로 줄의 복사 단추: 지금 폴더의 경로를 글자로 복사한다 (고른 항목과 상관없이)
     pub(super) fn copy_folder_path(&mut self, p: usize) {
         let t = self.panes[p].active;
@@ -70,10 +78,7 @@ impl App {
     /// 그 탭이 보이는 폴더의 경로를 클립보드에 (탭 메뉴의 "경로 복사". #164)
     pub(super) fn copy_tab_path(&mut self, p: usize, t: usize) {
         let Some(dir) = self.panes[p].tabs.get(t).and_then(|tab| tab.loc.dir()).map(String::from) else { return };
-        match shell::set_clipboard_text(self.hwnd, &dir) {
-            Ok(()) => self.flash(p, format!("경로를 복사했어요: {dir}")),
-            Err(e) => self.flash(p, format!("경로를 복사할 수 없어요: {}", sakadu::errtext::win(&e))),
-        }
+        self.copy_dir_path(p, &dir);
     }
 
     pub(super) fn copy(&mut self, p: usize, cut: bool) {
@@ -122,12 +127,20 @@ impl App {
 
     /// 새 폴더는 뒤 스레드에서 만든다: 잠든 외장 하드는 깨어날 때까지 몇 초 걸려 그동안 창이 멈춘다 (#189).
     /// 다 만들면 on_folder_made가 되돌리기 기록과 이름 상자를 맡는다
+    /// Link 구역(#145)의 항목을 고르고 있으면 그 구역의 폴더에 만든다 (붙여넣기와 같다)
     pub(super) fn new_folder(&mut self, p: usize) {
+        let tab = self.panes[p].tab();
+        let zone = tab.cursor_entry().filter(|e| e.selected && e.zone > 0).and_then(|e| tab.zone_folder(e.zone));
+        let Some(dir) = zone.or(tab.loc.dir()).map(String::from) else { return };
+        self.new_folder_in(p, dir);
+    }
+
+    /// 칸 p에 보이는 폴더 dir(그 칸의 폴더나 Link 구역의 폴더)에 새 폴더를 만든다
+    pub(super) fn new_folder_in(&mut self, p: usize, dir: String) {
         if self.archive_read_only(p) || self.offline_blocked(p) {
             return;
         }
         let tab = self.panes[p].tab();
-        let Some(dir) = tab.loc.dir().map(String::from) else { return };
         let (id, sel) = (tab.id, tab.sel_rev);
         let seq = self.probe_seq[p.min(3)];
         shell::spawn_post(self.hwnd, crate::WM_APP_FOLDER_MADE, false, move || {
@@ -148,7 +161,7 @@ impl App {
         let path = util::join(&m.dir, &name);
         // 만든 직후 표식을 남겨, 되돌릴 때 그사이 자료가 들어왔으면 지우지 않게 한다
         if let Some(s) = stamp {
-            self.push_undo(crate::undo::Undo::Create(path, s));
+            self.push_undo(crate::undo::Undo::Create(path.clone(), s));
         }
         // 이름 상자는 누른 그대로일 때만 연다: 그 칸이 보이는 지금 칸이고, 같은 탭·폴더이고, 그사이 고른 것을 바꾸거나
         // 이름 바꾸기·경로 입력을 시작하지 않았다. 디스크가 깨어나는 동안 다른 일을 시작했으면 그것을 건드리지 않고
@@ -158,7 +171,7 @@ impl App {
             && p == self.active
             && self.edit_mode == EditMode::None
             && tab.id == m.tab
-            && tab.loc.dir().is_some_and(|d| util::eq_path(d, &m.dir))
+            && tab.shows_dir(&m.dir)
             && tab.sel_rev == m.sel
             && self.probe_seq[p.min(3)] == m.seq;
         if !still {
@@ -169,8 +182,10 @@ impl App {
         if !self.panes[p].tab().filter.is_empty() {
             self.clear_filter();
         }
+        // Link 구역에 만들었으면 전체 경로로 고른다: 구역은 따로 읽어, 다 읽은 뒤에 이름 상자를 연다 (zones::on_zone)
         let tab = self.panes[p].tab_mut();
-        tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&name) });
+        let key = tab.restore_key(&path, &name);
+        tab.restore = Some(Restore { rename: true, scroll: tab.scroll, cursor_index: tab.cursor, ..Restore::select(&key) });
         self.load(p, true);
     }
 

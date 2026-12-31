@@ -111,7 +111,7 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
-        self.watches = Default::default();
+        self.watches = [const { None }; shell::WATCH_SLOTS];
         shell::stop_watches();
         unsafe {
             let _ = RevokeDragDrop(self.hwnd);

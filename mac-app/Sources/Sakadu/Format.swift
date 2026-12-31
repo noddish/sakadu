@@ -66,6 +66,8 @@ enum Fmt {
     }
 
     private static var placeCache: [String: String] = [:]
+    /// Link의 번호 폴더(…/LINK/01)에 보일 이름: 경로 → Link 이름 (Windows의 pane::set_link_names). 창이 Link 목록을 읽을 때마다 맞춘다
+    static var linkNames: [String: String] = [:] { didSet { if linkNames != oldValue { placeCache = [:] } } }
 
     /// 경로를 맨 위 폴더부터 나눈다 (경로 막대와 같은 마디): 홈 아래는 홈부터, 바깥 디스크는 그 디스크부터, 나머지는 시동 디스크부터
     static func crumbPaths(_ path: String) -> [String] {
@@ -98,6 +100,7 @@ enum Fmt {
     /// 디스크에 묻는다: 경로 막대·탭처럼 몇 개만 쓴다
     static func displayName(_ path: String) -> String {
         if path == NSHomeDirectory() { return "홈" }
+        if let name = linkNames[path] { return name }
         return FileManager.default.displayName(atPath: path)
     }
 }

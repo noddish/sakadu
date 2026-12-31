@@ -212,6 +212,8 @@ enum Hit {
     Header(usize, OrderKey),
     /// 공유 구역(#145)의 머리글: 칸, 구역 번호 (Entry.zone)
     ZoneHead(usize, u8),
+    /// 그 머리글의 Link 이름: 누르면 그 자리에서 고친다
+    ZoneName(usize, u8),
     HeaderResize(usize, usize),
     Row(usize, usize),
     /// 트리 보기에서 폴더 줄의 ▸ (칸, 줄): 누르면 펴거나 접는다 (#150)
@@ -1222,7 +1224,7 @@ impl App {
             rename: None,
             edit_font: HFONT::default(),
             pending: Vec::new(),
-            watches: Default::default(),
+            watches: [const { None }; shell::WATCH_SLOTS],
             tree_pending: Default::default(),
             watch_retry: [false; 4],
             drop_hover: None,

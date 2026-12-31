@@ -3974,7 +3974,7 @@ fn give_outcome(mut o: sakadu::jobs::desk::Outcome) -> *mut SakaduOutcome {
     let links_changed = match links::follow(&o.moved) {
         Ok(changed) => changed,
         Err(e) => {
-            let warning = format!("묶음의 새 위치를 저장하지 못했어요. {}", sakadu::errtext::io(&e));
+            let warning = format!("링크의 새 위치를 저장하지 못했어요. {}", sakadu::errtext::io(&e));
             o.note = Some(match o.note {
                 Some(note) => format!("{note}\n{warning}"),
                 None => warning,

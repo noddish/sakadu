@@ -301,9 +301,10 @@ impl App {
     /// 줄의 표시 이름을 통째로 고른다. 파일 이름은 확장자 앞까지만 고르므로 begin_rename에서 따로 다룬다
     pub(super) fn edit_label(&mut self, mode: EditMode, name: &str) {
         self.edit_mode = mode;
+        // 자리부터 잡는다: 폭이 없는 상자에 글을 넣고 고르면 글이 왼쪽으로 밀려 끝 글자만 보인다
+        self.layout_edits();
         set_edit_text(self.rename_edit, name);
         set_edit_sel(self.rename_edit, 0, -1);
-        self.layout_edits();
         self.focus();
         self.invalidate();
     }

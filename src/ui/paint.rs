@@ -38,6 +38,19 @@ pub enum PaneHover {
     HScroll,
     FilterClear,
     NetFix,
+    /// Link 구역 머리글의 이름 (구역 번호): 누르면 그 자리에서 고친다
+    ZoneName(u8),
+}
+
+/// 구역 머리글 h에서 이름이 시작하는 자리. Link면 그 앞에 아이콘이 있다
+pub fn zone_name_l(h: R, link: bool) -> f32 {
+    h.l + SP_S + if link { ICON + SP_S } else { 0.0 }
+}
+
+/// 구역 머리글 h에서 Link 이름을 눌러 고칠 수 있는 자리 (w: 이름의 너비)
+pub fn zone_name_area(h: R, w: f32) -> R {
+    let l = zone_name_l(h, true) - SP_XS;
+    R::new(l, h.t + SP_XS, (l + w + SP_S).min(h.r), h.b)
 }
 
 /// 칩 줄 오른쪽의 필터 칩 (필터 글자가 있을 때)
@@ -529,12 +542,20 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     let stuck = grid.stuck(&tab.tree_rows, g.list, tab.scroll);
     let below = grid.uncovered(&stuck, g.list);
     gfx.clip(below);
-    // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선
+    // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선. Link 구역은 이름 앞에 Link 아이콘 (폴더 둘인지 셋 이상인지 갈린다)
     let head = |gfx: &G, k: usize| {
         let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
-        let tr = R::new(h.l + SP_S, h.t + SP_XS, h.r, h.b);
-        gfx.text(&section.label, tr, Font::Strong, t.text);
-        let lw = gfx.measure(&section.label, Font::Strong);
+        let name = tab.heading(section);
+        let link = (section.zone as usize).checked_sub(1).and_then(|z| tab.zones.get(z)).filter(|z| !z.member);
+        let tr = R::new(zone_name_l(h, link.is_some()), h.t + SP_XS, h.r, h.b);
+        let lw = gfx.measure(name, Font::Strong);
+        if let Some(z) = link {
+            gfx.glyph(crate::ui::link_menu::link_glyph(z.linked), R::new(h.l + SP_S, tr.t, h.l + SP_S + ICON, tr.b), false, t.text);
+            if s.hover == PaneHover::ZoneName(section.zone) {
+                gfx.fill_round(zone_name_area(h, lw), R_CTRL, t.hover);
+            }
+        }
+        gfx.text(name, tr, Font::Strong, t.text);
         // 공유 구역(#145)은 개수 대신 그 상태를 (읽는 중, 접힘, 찾을 수 없음 …)
         let count = tab.zone_status(section.zone, section.len).unwrap_or_else(|| section.len.to_string());
         gfx.text(&count, R::new(tr.l + lw + SP_S, tr.t, h.r, h.b), Font::Normal, t.faint);
@@ -1340,11 +1361,44 @@ mod tests {
                 let h = head(label);
                 g.strokes.borrow().iter().any(|q| q.t <= h.t && q.b >= h.t + 1.0 && q.h() < 40.0 && q.w() > 300.0)
             };
-            (ringed("폴더 묶음 · 봄"), ringed("폴더 묶음 · 가을"))
+            (ringed("봄"), ringed("가을"))
         };
         assert_eq!(draw(None), (false, false));
         assert_eq!(draw(Some(2)), (false, true));
         assert_eq!(draw(Some(1)), (true, false));
+    }
+
+    /// Link 구역의 머리글은 글자 대신 Link 아이콘과 이름이다. 폴더 둘을 이은 것과 셋 이상을 이은 것은 그림이 다르고,
+    /// Link 폴더를 연 탭의 연결된 폴더 구역에는 아이콘이 없다. 이름 위에 마우스가 오면 고칠 수 있는 자리를 칠한다
+    #[test]
+    fn a_link_heading_is_an_icon_and_its_name() {
+        use crate::pane::{Zone, ZoneState};
+        let mut p = tabs(2);
+        p[0].zones = vec![
+            Zone { linked: 2, ..Zone::new("봄", "C:\\봄", ZoneState::Loading) },
+            Zone { linked: 3, ..Zone::new("가을", "C:\\가을", ZoneState::Loading) },
+            Zone::of_member("거래처", "C:\\거래처", ZoneState::Loading),
+        ];
+        let entries = p[0].entries.clone();
+        p[0].set_entries(entries, Sort::default(), false);
+        let r = R::new(0.0, 0.0, 800.0, 600.0);
+        let t = Theme::LIGHT;
+        let draw = |hover: PaneHover| {
+            let mut g = Rec::default();
+            let mut s = scene(&p, r, Vec::new());
+            s.hover = hover;
+            paint_pane_list(&mut g, &mut Art::default(), &t, &s);
+            g
+        };
+        let g = draw(PaneHover::None);
+        let at = |name: &str| g.text_rects.borrow()[g.texts.borrow().iter().position(|x| x == name).unwrap_or_else(|| panic!("{name}"))];
+        let glyph = |name: &str| g.glyphs.borrow().iter().find(|(c, q, _)| [G_LINK, G_LINK_MANY].contains(c) && q.t == at(name).t && q.r <= at(name).l).map(|(c, _, _)| *c);
+        assert_eq!((glyph("봄"), glyph("가을"), glyph("거래처")), (Some(G_LINK), Some(G_LINK_MANY), None));
+        assert!(at("거래처").l < at("봄").l, "no room is kept for an icon that is not there");
+        assert!(!g.texts.borrow().iter().any(|x| x.contains("묶음") || x.contains("비어 있어요")));
+        let name = zone_name_area(R::new(at("봄").l - SP_S - ICON - SP_S, at("봄").t - SP_XS, at("봄").r, at("봄").b), g.measure("봄", Font::Strong));
+        assert!(draw(PaneHover::ZoneName(1)).rounds.borrow().iter().any(|(q, _)| *q == name), "the name under the mouse is lit");
+        assert!(!g.rounds.borrow().iter().any(|(q, _)| *q == name));
     }
 
     /// 구역이 길어 머리글이 스크롤로 가려졌으면, 그 구역에서 화면에 보이는 자리에 강조 테두리를 그린다 (아무것도 강조되지 않으면 어디에 놓는지 모른다)
@@ -1372,7 +1426,7 @@ mod tests {
         paint_pane_list(&mut g, &mut Art::default(), &t, &s);
         // 머리글은 (그려졌더라도) 목록 위로 벗어나 있다
         let texts = g.texts.borrow();
-        if let Some(i) = texts.iter().position(|x| x == "폴더 묶음 · 봄") {
+        if let Some(i) = texts.iter().position(|x| x == "봄") {
             assert!(g.text_rects.borrow()[i].b < 60.0, "the header is scrolled away");
         }
         assert!(g.strokes.borrow().iter().any(|q| q.h() > 300.0 && q.w() > 300.0), "the seen part of the zone is ringed: {:?}", g.strokes.borrow());
