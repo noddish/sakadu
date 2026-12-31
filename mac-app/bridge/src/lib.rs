@@ -4794,8 +4794,13 @@ mod tests {
         assert_eq!(add, ui::add_rect(strip.r(), &want).into());
         assert_eq!(sakadu_tab_close_rect(chips[1]), ui::close_rect(want[1]).into());
         // 가려진 탭 표시: 다 보이면 폭 0, 넘치면 그쪽 끝에
-        // SAFETY: 값 3개
-        assert_eq!(unsafe { sakadu_tab_more(chips.as_ptr(), 3, false) }, SakaduRect::default());
+        let mut two = [SakaduRect::default(); 2];
+        // SAFETY: 값 2개씩
+        unsafe { sakadu_tab_rects(strip, [100.0f32; 2].as_ptr(), 2, 0, two.as_mut_ptr()) };
+        for back in [true, false] {
+            // SAFETY: 값 2개
+            assert_eq!(unsafe { sakadu_tab_more(two.as_ptr(), 2, back) }, SakaduRect::default());
+        }
         let mut many = [SakaduRect::default(); 12];
         // SAFETY: 값 12개씩
         unsafe { sakadu_tab_rects(strip, [120.0f32; 12].as_ptr(), 12, 6, many.as_mut_ptr()) };
