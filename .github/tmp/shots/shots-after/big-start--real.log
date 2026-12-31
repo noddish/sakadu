@@ -1,0 +1,5 @@
+2026-12-31 06:30:09.417 Sakadu[5131:19170] ApplePersistenceIgnoreState: Existing state will not be touched. New state will be written to /var/folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T/io.github.noddish.sakadu.savedState
+칸 table 748.0 clip 748.0 name=400 date=120 size=76 kind=152
+찾기 칸 (720.0, 10.0, 36.0, 32.0) 입력 (32.0, 8.0, 0.0, 17.0) 펼침=false 바탕=Optional("Sakadu.Workbar") (0.0, 0.0, 764.0, 52.0)
+창 Sakadu.MainWindow (0.0, 60.0, 1024.0, 677.0) 보임=true
+실제 창 1024×677
