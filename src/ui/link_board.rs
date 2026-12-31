@@ -3,6 +3,7 @@
 
 use super::link_menu::link_glyph;
 use super::{Canvas, glyph};
+use crate::archive_path::archive_of_with;
 use crate::draw::{Color, Font, R};
 use crate::icons::Paint;
 use crate::palette::{R_ROW, Theme, alpha, ink_on};
@@ -156,12 +157,14 @@ pub fn onto_link(spaces: &Spaces, dragged: &str, k: usize) -> Drop {
 }
 
 /// '폴더' 판에 놓을 폴더들. 보이던 것(kept)은 자리를 지키고, 그 뒤로 near(열어 둔 탭, 고정한 곳, 즐겨찾기 …)에서 TRAY_MAX개까지,
-/// 표시해 둔 폴더(marks)는 수와 상관없이 넣는다. 링크 폴더와 드라이브 맨 위는 저절로 넣지 않는다
+/// 표시해 둔 폴더(marks)는 수와 상관없이 넣는다. 링크 폴더와 드라이브 맨 위, 압축 파일과 그 안은 저절로 넣지 않는다
+/// (디스크에 묻지 않고 이름만 본다. 이름이 압축 파일 같은 진짜 폴더는 '폴더 더하기'로 넣는다)
 pub fn tray_dirs(kept: &[String], near: impl IntoIterator<Item = String>, marks: &[String], spaces: &Spaces) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let has = |out: &[String], d: &str| out.iter().any(|o| same_dir(o, d));
     for d in kept.iter().cloned().chain(near) {
-        if out.len() < TRAY_MAX && !d.is_empty() && !is_root(&d) && spaces.linkable(&d) && !has(&out, &d) {
+        let zip = archive_of_with(&d, |_| true).is_some();
+        if out.len() < TRAY_MAX && !d.is_empty() && !zip && !is_root(&d) && spaces.linkable(&d) && !has(&out, &d) {
             out.push(d);
         }
     }
@@ -322,6 +325,9 @@ mod tests {
         assert_eq!(tray_dirs(&[], near.clone(), &marks, &spaces), ["C:\\a", "C:\\b", "D:\\far"]);
         // 다시 읽어도 보이던 자리 그대로
         assert_eq!(tray_dirs(&["C:\\b".to_string()], near, &marks, &spaces), ["C:\\b", "C:\\a", "D:\\far"]);
+        // 압축 파일을 연 탭과 그 안의 폴더는 이을 폴더가 아니다
+        let zip = ["C:\\자료.zip", "C:\\자료.zip\\사진", "C:\\자료"].map(String::from);
+        assert_eq!(tray_dirs(&[], zip, &[], &spaces), ["C:\\자료"]);
         let many: Vec<String> = (0..40).map(|i| format!("C:\\many{i}")).collect();
         assert_eq!(tray_dirs(&[], many, &marks, &spaces).len(), TRAY_MAX + 2);
     }
