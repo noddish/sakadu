@@ -342,7 +342,10 @@ pub fn paint_start<G: Canvas>(g: &mut G, art: &mut impl StartArt<G>, t: &Theme, 
             }
             art.icon(g, t, it, ic);
             let name = recent_label(path);
-            let nw = (g.measure(name, Font::Normal) + 4.0).min(r.w() * 0.6);
+            // 이름이 먼저다: 위치가 짧으면 남는 폭을 이름이 다 쓴다 (위치가 길 때만 6:4). 위치가 뜰 때 이름이 줄지 않게 늘 위치만큼 빼고 잰다
+            let room = r.w() - 36.0 - 8.0;
+            let parent_w = util::parent(path).map_or(0.0, |p| g.measure(&p, Font::Path).ceil() + 1.0 + 12.0);
+            let nw = (g.measure(name, Font::Normal) + 4.0).min((room - parent_w).max(room * 0.6));
             g.text(name, R::new(r.l + 36.0, r.t, r.l + 36.0 + nw, r.b), Font::Normal, t.text);
             // 어디 있는 폴더인지는 마우스를 올리거나 키보드로 고른 줄에만 (길면 가운데를 줄인다)
             if (hot || focus == Some(i))

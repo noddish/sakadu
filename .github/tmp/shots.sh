@@ -20,7 +20,7 @@ conf() { C=$T/conf-$1; mkdir -p "$C"; shift
   printf 'sakadu-spaces 1\nspace=해외 협력사 공동 프로젝트 최종 보고서 및 별첨 자료 모음\nfolder=%s\nmember=%s\nmember=%s\nspace=%s\nfolder=%s\nmember=%s\nmember=%s\nmember=%s\n' $T/link1 "$W/견적서" "$W/계약서" "$DE" $T/link2 "$Q" "$W/리뉴얼" "$W/문서" > "$C/spaces.txt"
 }
 size() { defaults write io.github.noddish.sakadu "NSWindow Frame sakadu.main" "20 60 $1 $2 0 0 1920 1055 "; }
-shot() { n=$1; shift; ( "$APP" --snapshot "shots/$n.png" "$@" -ApplePersistenceIgnoreState YES 2>"shots/$n.log" & p=$!; ( sleep 25; kill $p 2>/dev/null ) & wait $p ); }
+shot() { n=$1; shift; for m in --real ""; do ( "$APP" --snapshot "shots/$n.png" $m "$@" -ApplePersistenceIgnoreState YES 2>"shots/$n$m.log" & p=$!; ( sleep 25; kill $p 2>/dev/null ) & wait $p ) && [ -s "shots/$n.png" ] && break; done; }
 conf one 0 "0|$Q|$W"; conf two 1 "0|$Q|$W" "0|$W/견적서"; conf start 0 "0|::start"; conf tabs 0 "3|$Q|$W|$W/문서|$L|$W/견적서|$W/계약서|$W/리뉴얼|::start|$W/많은 파일|/Applications"
 for s in "min 720 420" "big 1200 780"; do set -- $s; size $2 $3
   for c in one two start tabs; do shot "$1-$c" --config $T/conf-$c; done

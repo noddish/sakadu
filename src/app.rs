@@ -194,6 +194,8 @@ enum Hit {
     Tab(usize, usize),
     TabClose(usize, usize),
     TabAdd(usize),
+    /// 가려진 탭이 있다는 표시 ‹ › (칸, 앞쪽인지): 누르면 그쪽의 가장 가까운 탭으로
+    TabMore(usize, bool),
     TabStrip(usize),
     Back(usize),
     Fwd(usize),
@@ -295,7 +297,7 @@ impl Hit {
     fn pane(self) -> Option<usize> {
         use Hit::*;
         match self {
-            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Refresh(p) | Crumb(p, _) | CrumbEmpty(p) | CopyPath(p) | View(p)
+            Tab(p, _) | TabClose(p, _) | TabAdd(p) | TabMore(p, _) | TabStrip(p) | Back(p) | Fwd(p) | Up(p) | Refresh(p) | Crumb(p, _) | CrumbEmpty(p) | CopyPath(p) | View(p)
             | Header(p, _) | HeaderResize(p, _) | Row(p, _) | ListEmpty(p) | Thumb(p) | Track(p) | HThumb(p) | HTrack(p) | FilterClear(p) | FindButton(p) | Pane(p)
             | Start(p, _) => Some(p),
             _ => Option::None,
@@ -974,6 +976,8 @@ const NET_CACHE_ITEMS: usize = 50_000;
 /// 파일 작업 중에 닫아서 창만 숨겨 둔 동안: 작업이 끝났는지 본다
 const TIMER_CLOSE_WAIT: usize = 56;
 const TIP_FADE_MS: f32 = 140.0;
+/// 말풍선의 줄 간격 (창보다 긴 글은 줄을 바꾼다)
+const TIP_LINE_H: f32 = 20.0;
 const TOAST_FADE_MS: f32 = 200.0;
 const MENU_FADE_MS: f32 = 160.0;
 

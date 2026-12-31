@@ -381,7 +381,10 @@ pub fn paint_commands<G: Canvas>(g: &mut G, art: &mut impl CmdArt<G>, t: &Theme,
         } else {
             row.r - 12.0
         };
-        let nw = g.measure(&name, Font::Normal).min((right - row.l - 40.0) * 0.6).max(0.0);
+        // 이름이 먼저다: 위치가 짧거나 없으면 남는 폭을 이름이 다 쓴다 (위치가 길 때만 6:4)
+        let room = right - row.l - 40.0 - 2.0;
+        let detail_w = if detail.is_empty() { 0.0 } else { g.measure(&detail, Font::Path).ceil() + 1.0 + 12.0 };
+        let nw = g.measure(&name, Font::Normal).min((room - detail_w).max(room * 0.6)).max(0.0);
         g.text(&name, R::new(row.l + 40.0, row.t, (row.l + 40.0 + nw + 2.0).min(right), row.b), Font::Normal, text);
         if !detail.is_empty() && row.l + 40.0 + nw + 12.0 < right - 24.0 {
             g.text(&detail, R::new(row.l + 40.0 + nw + 12.0, row.t, right, row.b), Font::Path, faint);

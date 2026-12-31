@@ -141,6 +141,65 @@ pub fn fit_name(name: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> (Strin
     }
 }
 
+/// 여러 줄로 나눈 결과(wrap) 캐시: (글, 폭, 글자 단계) → 줄들. 낱말마다 폭을 재는 일이라 그리기·누르기 때마다 다시 하면
+/// 설명이 많은 화면(설정의 도움말)이 눈에 띄게 느려진다. 비우는 때는 NameCache와 같다
+#[derive(Default)]
+pub struct WrapCache {
+    map: HashMap<(String, i32, u8), Vec<String>>,
+}
+
+impl WrapCache {
+    const MAX: usize = 512;
+
+    pub fn wrap(&mut self, text: &str, max_w: f32, style: u8, measure: impl Fn(&str) -> f32) -> Vec<String> {
+        let key = (text.to_string(), (max_w * 4.0).floor() as i32, style);
+        if let Some(hit) = self.map.get(&key) {
+            return hit.clone();
+        }
+        let out = wrap(text, max_w, measure);
+        if self.map.len() >= Self::MAX {
+            self.map.clear();
+        }
+        self.map.insert(key, out.clone());
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+}
+
+/// 글을 폭 max_w 안에서 여러 줄로 나눈다. 띄어 쓴 곳에서 바꾸고, 한 낱말이 한 줄보다 길면 글자 덩어리 사이에서 바꾼다.
+/// 늘 한 줄은 돌려준다 (빈 글이면 빈 줄)
+pub fn wrap(text: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+    if !text.contains('\n') && measure(text) <= max_w {
+        return vec![text.to_string()];
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let joined = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if measure(&joined) <= max_w {
+            line = joined;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        for g in word.graphemes(true) {
+            line.push_str(g);
+            if line.len() > g.len() && measure(&line) > max_w {
+                line.truncate(line.len() - g.len());
+                lines.push(std::mem::replace(&mut line, g.to_string()));
+            }
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// 끝까지 남길 꼬리가 시작하는 글자 덩어리 번호
 fn tail_start(name: &str, offsets: &[usize]) -> usize {
     let n = offsets.len();
@@ -354,6 +413,34 @@ mod tests {
                 if (c as u32) >= 0x1100 { 1.0 } else { 0.55 }
             })
             .sum()
+    }
+
+    /// 긴 글은 낱말 사이에서 줄을 바꾸고, 한 줄보다 긴 낱말만 글자 사이에서 나눈다. 빠지는 글자가 없다
+    #[test]
+    fn wrap_keeps_every_word_within_the_width() {
+        let m = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(wrap("가 나 다", 100.0, m), ["가 나 다"]);
+        assert_eq!(wrap("하나 둘 셋넷 다섯", 60.0, m), ["하나 둘", "셋넷 다섯"]);
+        assert_eq!(wrap("가 Unternehmen 나", 50.0, m), ["가", "Unter", "nehme", "n 나"]);
+        assert_eq!(wrap("", 50.0, m), [""]);
+        // 한 글자도 안 들어가는 폭에서도 끝난다
+        assert_eq!(wrap("가나", 1.0, m), ["가", "나"]);
+        // 다시 물으면 재지 않고, 비우면 다시 잰다
+        let (mut cache, asked) = (WrapCache::default(), std::cell::Cell::new(0));
+        let count = |s: &str| {
+            asked.set(asked.get() + 1);
+            m(s)
+        };
+        assert_eq!(cache.wrap("하나 둘 셋넷 다섯", 60.0, 0, count), ["하나 둘", "셋넷 다섯"]);
+        let once = asked.get();
+        assert_eq!((cache.wrap("하나 둘 셋넷 다섯", 60.0, 0, count).len(), asked.get()), (2, once));
+        cache.clear();
+        cache.wrap("하나 둘 셋넷 다섯", 60.0, 0, count);
+        assert_eq!(asked.get(), once * 2);
+        let long = "작업 공간마다 화면과 고정한 곳, 색을 따로 기억해요 · 작업 공간 메뉴의 ‘새 작업 공간 만들기’로";
+        let lines = wrap(long, 120.0, m);
+        assert!(lines.iter().all(|l| m(l) <= 120.0));
+        assert_eq!(lines.join(" "), long);
     }
 
     #[test]

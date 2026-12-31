@@ -864,6 +864,12 @@ nonisolated enum Geom {
         return (out.map(rect), rect(add))
     }
 
+    /// 가려진 탭이 있는 쪽 끝의 표시 자리 [앞쪽, 뒤쪽] (ui::tab_more). 없으면 폭 0
+    static func tabMore(_ chips: [CGRect]) -> [CGRect] {
+        let c = chips.map(sakadu)
+        return [true, false].map { rect(sakadu_tab_more(c, c.count, $0)) }
+    }
+
     /// 탭 칩 안의 닫기 단추
     static func tabClose(_ chip: CGRect) -> CGRect { rect(sakadu_tab_close_rect(sakadu(chip))) }
 

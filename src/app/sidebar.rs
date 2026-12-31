@@ -946,7 +946,7 @@ impl App {
         let floating = self.side_floating();
         let (body, on_right) = (self.body(), self.side_on_right());
         let list = self.side_list();
-        let (slots, _) = self.side_slots();
+        let (slots, content) = self.side_slots();
         let (dx, dy) = self.side_offset();
         let rr = self.side_w_shown() - 8.0;
         let hover = self.hover;
@@ -1257,6 +1257,8 @@ impl App {
             }
         }
         g.unclip();
+        // 줄이 목록보다 길면 오른쪽 여백에 지금 위치 (보기만): 창이 낮으면 아래쪽 묶음이 통째로 가려지는데 더 있는지 보이지 않는다
+        sakadu::ui::paint_passive_thumb(g, &t, list, list.r - SP_XS - SP_HAIR, content, list.t - dy);
         if let Some(m) = switch {
             self.paint_drop_switch(&m);
         }

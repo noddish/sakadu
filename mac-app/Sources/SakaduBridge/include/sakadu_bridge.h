@@ -97,6 +97,8 @@ float sakadu_tab_natural_w(float text_w, size_t tabs);       // 이름에 맞춘
 SakaduRect sakadu_find_button(SakaduRect pane, SakaduRect right);  // 칩 줄의 돋보기 (자리가 없으면 폭 0)
 // 탭 칩 자리를 out(n개)에 (가려진 칩은 폭 0). 새 탭(+) 자리를 돌려준다
 SakaduRect sakadu_tab_rects(SakaduRect strip, const float *natural, size_t n, size_t active, SakaduRect *out);
+// 가려진 탭이 있는 쪽(back: 앞쪽) 끝의 표시 자리. chips는 sakadu_tab_rects가 적은 칩 n개. 없으면 폭 0
+SakaduRect sakadu_tab_more(const SakaduRect *chips, size_t n, bool back);
 SakaduRect sakadu_tab_close_rect(SakaduRect chip);           // 탭 칩 안의 닫기 단추
 // 경로 조각 자리 (ui::crumb_layout): 자리 (x0, x1)를 out에 둘씩 적고 그 수를 돌려준다. first: 보이는 첫 조각, ellipsis: 맨 앞이 "…" 자리
 size_t sakadu_crumb_layout(const float *widths, size_t n, SakaduRect area, float *out, size_t cap, size_t *first, bool *ellipsis);

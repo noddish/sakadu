@@ -176,11 +176,14 @@ final class StartScreenView: NSView {
                 if hot { SidebarOutline.hoverFill(ap).setFill(); NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill() }
                 Icons.folder.draw(in: ic)
                 let name = it.name as NSString
-                let nw = min(name.size(withAttributes: TypeStyle.body.attrs(Pal.text)).width + 4, r.width * 0.6)
+                let parent = Fmt.displayPath((it.path as NSString).deletingLastPathComponent)
+                // 이름이 먼저다: 위치가 짧으면 남는 폭을 이름이 다 쓴다 (위치가 길 때만 6:4). 위치가 뜰 때 이름이 줄지 않게 늘 위치만큼 빼고 잰다 (Windows와 같다)
+                let room = r.width - 36 - 8
+                let parentW = ceil((parent as NSString).size(withAttributes: TypeStyle.small.attrs(Pal.faint)).width) + 1 + 12
+                let nw = min(name.size(withAttributes: TypeStyle.body.attrs(Pal.text)).width + 4, max(room - parentW, room * 0.6))
                 draw(it.name, in: NSRect(x: r.minX + 36, y: r.minY, width: nw, height: r.height), TypeStyle.body, Pal.text)
                 // 어디 있는 폴더인지는 마우스를 올리거나 키보드로 고른 줄에만
                 if hot || (keys && cursor == i) {
-                    let parent = Fmt.displayPath((it.path as NSString).deletingLastPathComponent)
                     let x = r.minX + 36 + nw + 12
                     draw(parent, in: NSRect(x: x, y: r.minY, width: max(0, r.maxX - 8 - x), height: r.height), TypeStyle.small, Pal.faint, truncate: .byTruncatingMiddle)
                 }

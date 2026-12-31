@@ -4,7 +4,7 @@
 use super::*;
 use crate::space_probe::{Probe, probe};
 use sakadu::spaces;
-use sakadu::ui::paint::{zone_name_area, zone_name_l};
+use sakadu::ui::paint::{zone_name_area, zone_name_l, zone_name_w};
 
 /// 한 칸에서 감시하는 공유 폴더 수 (shell::WATCH_SLOTS가 이만큼씩 자리를 둔다)
 pub(super) use sakadu::pane::ZONE_WATCH;
@@ -655,13 +655,36 @@ impl App {
         let grid = Sectioned::of_tab(Grid::of(self.dlist(p, g.list), pane.view), tab, g.list);
         let h = grid.header(k, tab.scroll);
         let l = zone_name_l(h, !tab.zones.get(zone as usize - 1)?.member) - SP_XS;
-        (h.t >= g.list.t && h.b <= g.list.b).then(|| R::new(l, h.t, (l + 320.0).min(h.r), h.b))
+        (h.t >= g.list.t && h.b <= g.list.b).then(|| R::new(l, h.t, (l + 320.0).min(h.r).min(g.list.r - LIST_R_INSET), h.b))
     }
 
     /// 칸 p의 구역 머리글 h에서 눌러 고칠 수 있는 Link 이름 자리. Link 폴더를 연 탭의 연결된 폴더 이름은 고치지 않는다
     pub(super) fn zone_name_at(&self, p: usize, zone: u8, h: R) -> Option<R> {
         let z = self.panes[p].tab().zones.get((zone as usize).checked_sub(1)?).filter(|z| !z.member)?;
-        Some(zone_name_area(h, self.gfx.measure(z.title(), Font::Strong)))
+        Some(zone_name_area(h, self.zone_name_shown(p, zone, h, z.title())?))
+    }
+
+    /// 칸 p의 구역 머리글 h에 보이는 이름 글자의 폭 (그리기와 같은 계산: 좁은 칸에서는 뒤의 개수 자리만큼 줄어든다)
+    fn zone_name_shown(&self, p: usize, zone: u8, h: R, title: &str) -> Option<f32> {
+        let tab = self.panes[p].tab();
+        let link = !tab.zones.get((zone as usize).checked_sub(1)?)?.member;
+        let len = tab.shown_sections().iter().find(|s| s.zone == zone)?.len;
+        let count = tab.zone_status(zone, len).map_or(0.0, |s| self.gfx.measure(&s, Font::Normal));
+        let list = geom(self.pane_rect(p)?).list;
+        Some(zone_name_w(h, link, self.gfx.measure(title, Font::Strong), count, list.r - LIST_R_INSET))
+    }
+
+    /// 이름이 잘린 구역 머리글에 올리면 전체 이름. 다 보이면 말풍선이 없다
+    pub(super) fn zone_name_tip(&self, p: usize, zone: u8) -> Option<(R, String)> {
+        let list = geom(self.pane_rect(p)?).list;
+        let pane = &self.panes[p];
+        let tab = pane.tab();
+        let k = tab.shown_sections().iter().position(|s| s.zone == zone)?;
+        let title = tab.zones.get((zone as usize).checked_sub(1)?)?.title();
+        let h = Sectioned::of_tab(Grid::of(self.dlist(p, list), pane.view), tab, list).header(k, tab.scroll);
+        let shown = self.zone_name_shown(p, zone, h, title)?;
+        let at = R::new(h.l.max(list.l + SP_S), h.t, h.r.min(list.r - LIST_R_INSET), h.b);
+        (self.gfx.measure(title, Font::Strong) > shown).then(|| (at, title.to_string()))
     }
 
     /// 설정에서 이름을 바꾸려는 공유 공간의 이름 상자를 열 수 있으면 연다: 보이는 칸 가운데 그 구역(구성 폴더를 볼 때)이나

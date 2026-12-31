@@ -17,6 +17,9 @@ const S_FOOT_H: f32 = 28.0;
 const PAL_ROW_H: f32 = 28.0;
 /// 이름이 겹치는 줄의 이름과 상위 폴더 이름 사이, 폴더 이름에 남겨 두는 최소 폭 (이름이 길어도 폴더 이름 몇 글자는 보이게)
 const PAL_FOLDER_GAP: f32 = 8.0;
+/// 결과 자리의 단추 글
+const PAL_INSTALL: &str = "검색 서비스 설치";
+const PAL_ADD_FOLDER: &str = "이 폴더도 검색하기";
 const PAL_FOLDER_MIN: f32 = 56.0;
 /// 범위 칸 글자의 좌우 여백
 const SCOPE_PAD: f32 = 8.0;
@@ -313,8 +316,10 @@ impl App {
 
     fn pal_install_button(&self) -> R {
         let list = self.pal_list();
+        let label = if self.pal_status == PalStatus::NotInstalled { PAL_INSTALL } else { PAL_ADD_FOLDER };
+        let half = ((self.gfx.measure(label, Font::Hint) + 32.0).max(160.0) / 2.0).min(list.w() / 2.0);
         let cx = list.cx();
-        R::new(cx - 80.0, list.t + 148.0, cx + 80.0, list.t + 176.0)
+        R::new(cx - half, list.t + 148.0, cx + half, list.t + 176.0)
     }
 
     /// 찾은 게 없고 보이는 칸에 검색 범위 밖 폴더가 열려 있으면 "이 폴더도 검색하기" 버튼을 보인다
@@ -983,9 +988,11 @@ impl App {
             let fg = if on { t.text } else if enabled { t.dim } else { t.faint };
             // 지금 폴더 칸에는 그 폴더의 이름: 어디를 찾는지 누르기 전에 보인다. 길면 가운데를 줄인다 (Hint는 넘치면 줄을 바꾼다)
             let label = match &here_name {
-                Some(name) if h => sakadu::typo::middle_ellipsis(name, cr.w() - SCOPE_PAD * 2.0, |s| gfx.measure(s, Font::Hint)),
-                _ => std::borrow::Cow::Borrowed(if h { "지금 폴더" } else { "PC 전체" }),
+                Some(name) if h => name.as_str(),
+                _ if h => "지금 폴더",
+                _ => "PC 전체",
             };
+            let label = sakadu::typo::middle_ellipsis(label, cr.w() - SCOPE_PAD * 2.0, |s| gfx.measure(s, Font::Hint));
             gfx.text(&label, cr, Font::Hint, fg);
         }
 
@@ -1007,7 +1014,8 @@ impl App {
             PalStatus::Done { .. } if pal_results.is_empty() && add_folder.is_some() => Some(format!(
                 "‘{}’ 검색 결과가 없어요\n열어 둔 폴더 {} · 아직 검색 범위 밖이에요 · 넣으면 그 안도 함께 찾아요",
                 query.trim(),
-                add_folder.as_deref().unwrap_or_default()
+                // 긴 경로는 두 줄쯤에서 가운데를 줄인다: 다 적으면 글이 아래 단추 위로 넘친다
+                sakadu::typo::middle_ellipsis(add_folder.as_deref().unwrap_or_default(), (list.w() - 20.0) * 1.5, |s| gfx.measure(s, Font::Hint))
             )),
             PalStatus::Done { .. } if pal_results.is_empty() && here && here_ok => Some(format!("지금 폴더 아래에는 ‘{}’ 검색 결과가 없어요", query.trim())),
             PalStatus::Done { .. } if pal_results.is_empty() => Some(format!("‘{}’ 검색 결과가 없어요", query.trim())),
@@ -1019,8 +1027,8 @@ impl App {
             gfx.text(&m, R::new(list.l + 10.0, list.t + 14.0, list.r - 10.0, list.t + 142.0), Font::Hint, t.faint);
         }
         let button = match (&status, &add_folder) {
-            (PalStatus::NotInstalled, _) => Some(("검색 서비스 설치", Hit::PalInstall)),
-            (_, Some(_)) => Some(("이 폴더도 검색하기", Hit::PalAddFolder)),
+            (PalStatus::NotInstalled, _) => Some((PAL_INSTALL, Hit::PalInstall)),
+            (_, Some(_)) => Some((PAL_ADD_FOLDER, Hit::PalAddFolder)),
             _ => None,
         };
         // 단추: 진하게 채우지 않고 옅은 강조 색 바탕에 강조 색 글자 (고대비에서는 강조 색 면)
@@ -1084,12 +1092,7 @@ impl App {
         }
         gfx.unclip();
         // 결과가 목록보다 길면 오른쪽 여백에 지금 위치 (보기만, 누르지는 않는다)
-        let content = pal_results.len() as f32 * PAL_ROW_H;
-        if content > list.h() + 0.5 {
-            let h = (list.h() * list.h() / content).max(24.0);
-            let top = list.t + (scroll / (content - list.h())).clamp(0.0, 1.0) * (list.h() - h);
-            gfx.fill_round(R::new(list.r + 2.0, top, list.r + 6.0, top + h), 2.0, t.thumb);
-        }
+        sakadu::ui::paint_passive_thumb(gfx, &t, list, list.r + 2.0, pal_results.len() as f32 * PAL_ROW_H, scroll);
 
         // 아래 한 줄: 지금 어떤지(고른 개수, 찾는 중, 준비 중)가 먼저, 아니면 지금 줄의 위치와 날짜.
         // 결과 수와 인덱스 크기는 범위 칸의 말풍선에, 여는 키는 도움말에 있다

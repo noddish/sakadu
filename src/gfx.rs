@@ -160,6 +160,8 @@ pub struct Gfx {
     tabular: Option<IDWriteTypography>,
     /// 파일 이름 줄임 결과. 글꼴·배율이 바뀌면 비운다
     names: RefCell<sakadu::typo::NameCache>,
+    /// 줄을 바꿔 보이는 설명·말풍선의 줄들
+    wraps: RefCell<sakadu::typo::WrapCache>,
     /// 그래픽 장치 대신 CPU로 그린다 (작고 잠깐 뜨는 창: 장치 렌더 타깃은 만드는 데만 시간이 더 든다)
     pub software: bool,
     /// 사카두 아이콘(sakadu::icons)의 도형: 번호 → (칠하는 방법, 판 좌표의 도형). 팩토리 자원이라 렌더 타깃을 다시 만들어도 쓴다
@@ -284,6 +286,7 @@ impl Gfx {
                 layer: RefCell::new(None),
                 tabular,
                 names: RefCell::new(sakadu::typo::NameCache::default()),
+                wraps: RefCell::new(sakadu::typo::WrapCache::default()),
                 software: false,
                 vectors: RefCell::new(HashMap::new()),
                 arts: RefCell::new(HashMap::new()),
@@ -297,6 +300,7 @@ impl Gfx {
     pub fn set_font(&mut self, font: &str) -> Result<()> {
         self.fonts = build_fonts(&self.dwrite, &ui_family(&self.dwrite, font))?;
         self.names.borrow_mut().clear();
+        self.wraps.borrow_mut().clear();
         Ok(())
     }
 
@@ -506,6 +510,7 @@ impl Gfx {
         self.anim = None;
         // GDI식 글자 폭은 배율에 따라 픽셀 단위로 달라진다
         self.names.borrow_mut().clear();
+        self.wraps.borrow_mut().clear();
         if let Some(rt) = &self.rt {
             unsafe { rt.SetDpi(dpi, dpi) };
         }
@@ -748,6 +753,11 @@ impl Gfx {
             }
             m.widthIncludingTrailingWhitespace
         }
+    }
+
+    /// 글을 폭 max_w에 맞춰 줄로 나눈다 (typo::wrap). 같은 글·폭이면 기억해 둔 것
+    pub fn wrap(&self, s: &str, max_w: f32, f: Font) -> Vec<String> {
+        self.wraps.borrow_mut().wrap(s, max_w, f as u8, |t| self.measure(t, f))
     }
 
     /// 이어서 그리는 것을 투명도 opacity로 겹치고 (dx, dy)만큼 옮긴다. true를 받았으면 pop_fade로 닫는다

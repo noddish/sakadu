@@ -2,7 +2,7 @@
 //! 폴더를 다른 폴더에 놓으면 그 자리에서 링크가 생기고, 링크에 놓으면 그 링크에 더해진다. 끌지 않고 누르면 골라 두었다가
 //! 한꺼번에 잇는다 (키보드도 같다). 자리·그리기·놓는 규칙은 sakadu::ui::link_board
 
-use super::settings_ui::{Ctl, Item, Row, SetHit, Widget, button_w, row, row_status};
+use super::settings_ui::{Ctl, Item, Row, SET_TOP, SetHit, Widget, button_w, row, row_status};
 use super::*;
 use sakadu::ui::link_board::{self as board, Drop, Look};
 
@@ -13,7 +13,7 @@ const CTL_H: f32 = 28.0;
 const BTN_GAP: f32 = 8.0;
 /// 끌고 있는 그림 옆에 뜨는 링크 단추
 const BADGE: f32 = 24.0;
-/// 끌고 있을 때 창의 위아래 끝에서 이만큼 안이면 쪽을 민다
+/// 끌고 있을 때 내용이 보이는 자리의 위아래 끝에서 이만큼 안이면 쪽을 민다
 const EDGE: f32 = 36.0;
 
 impl App {
@@ -122,11 +122,11 @@ impl App {
         rows
     }
 
-    /// 링크 i의 이름 자리. 그 카드가 없거나 창 밖으로 밀려났으면 None
+    /// 링크 i의 이름 자리. 그 카드가 없거나 보이는 자리 밖으로 밀려났으면 None
     pub(super) fn link_title_rect(&self, i: usize) -> Option<R> {
         let (items, _) = self.settings_items();
         items.iter().find_map(|item| match item {
-            Item::LinkTitle { r, hit: SetHit::Ctl(Ctl::SpaceRename(k), _), .. } if *k as usize == i && r.t >= 0.0 && r.b <= self.h => Some(*r),
+            Item::LinkTitle { r, hit: SetHit::Ctl(Ctl::SpaceRename(k), _), .. } if *k as usize == i && r.t >= SET_TOP && r.b <= self.h => Some(*r),
             _ => None,
         })
     }
@@ -141,7 +141,7 @@ impl App {
         }) else {
             return;
         };
-        self.settings_scroll_into_view(board::naming_view(card, self.h));
+        self.settings_scroll_into_view(board::naming_view(card, self.settings_view_h()));
         self.focus_setting(Ctl::SpaceRename(i.min(u8::MAX as usize) as u8));
         self.edit_label(EditMode::LinkTitle(i), &name);
     }
@@ -191,7 +191,7 @@ impl App {
             _ => return,
         };
         // 창 끝으로 가져가면 그쪽을 더 보여 준다
-        if y < EDGE {
+        if y < SET_TOP + EDGE {
             self.settings_wheel(-12.0);
         } else if y > self.h - EDGE {
             self.settings_wheel(12.0);
@@ -211,6 +211,10 @@ impl App {
 
     /// (x, y)에 놓으면 되는 일과 그 자리. 놓을 곳이 아니면 None
     fn board_target(&self, ctl: Ctl, x: f32, y: f32) -> Option<(R, Drop)> {
+        // 쪽 이름 줄 밑으로 밀려 들어간 것 위에는 놓지 못한다
+        if y < SET_TOP {
+            return None;
+        }
         let dir = self.board_path(ctl)?;
         let (items, _) = self.settings_items();
         items.iter().find_map(|item| match item {

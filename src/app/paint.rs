@@ -213,6 +213,13 @@ impl App {
             Hit::PreviewPin | Hit::PreviewOpen | Hit::PreviewHead => return self.preview_tip(),
             Hit::CardExpand | Hit::CardClose => return self.card_tip(),
             Hit::Row(p, vi) => return self.name_tip(p, vi),
+            Hit::Tab(p, i) => return self.tab_tip(p, i),
+            Hit::TabMore(p, back) => {
+                let trs = self.chips(p, &geom(self.pane_rect(p)?)).0;
+                let (n, _) = tab_more_target(&trs, back)?;
+                (tab_more(&trs)[usize::from(!back)]?, format!("{}에 탭 {n}개 더", if back { "앞" } else { "뒤" }))
+            }
+            Hit::ZoneHead(p, z) | Hit::ZoneName(p, z) => return self.zone_name_tip(p, z),
             _ => return None,
         })
     }
@@ -232,6 +239,14 @@ impl App {
         let name = cut.then(|| sakadu::typo::display_name(&e.name_string()).into_owned());
         let size_cell = if pane.view.has_columns() { cols.size.map(|c| size_text_rect(c, nr.t)) } else { None };
         row_tip_text(name, drive_tip(&self.gfx, e, size_cell)).map(|text| (nr, text))
+    }
+
+    /// 이름이 잘린 탭에 올리면 전체 이름. 다 보이는 탭에는 말풍선이 없다
+    fn tab_tip(&self, p: usize, i: usize) -> Option<(R, String)> {
+        let tr = *self.chips(p, &geom(self.pane_rect(p)?)).0.get(i)?;
+        let title = self.panes[p].tabs.get(i)?.loc.title();
+        let room = tr.w() - SP_M - if self.panes[p].tabs.len() > 1 { SP_XL + SP_HAIR } else { SP_M };
+        (self.gfx.measure(&title, Font::Normal) > room).then(|| (tr, title.to_string()))
     }
 
     /// 버튼 위에 마우스가 바뀌면 말풍선을 숨기고, 잠시 머무르면 보이게 한다
@@ -254,7 +269,11 @@ impl App {
         let t = self.theme;
         let (label, key) = split_tip_key(&text);
         let key_w = key.map_or(0.0, |k| 8.0 + self.gfx.measure(k, Font::Small) + 10.0);
-        let w = (self.gfx.measure(label, Font::Normal) + 20.0 + key_w).min((self.w - MARGIN * 2.0).max(40.0));
+        // 창보다 긴 글(긴 파일 이름, 설명)은 자르지 않고 줄을 바꾼다: 잘린 것을 다 보여 주려고 뜨는 말풍선이다
+        let most = (self.w - MARGIN * 2.0).max(40.0);
+        let lines = self.gfx.wrap(label, most - 20.0 - key_w, Font::Normal);
+        let w = (lines.iter().map(|s| self.gfx.measure(s, Font::Normal)).fold(0.0, f32::max) + 20.0 + key_w).min(most);
+        let h = 28.0 + (lines.len() as f32 - 1.0) * TIP_LINE_H;
         // 세로 레일의 아이콘은 레일 안쪽 옆에(아래쪽 설정이 창 밖으로 나가지 않게), 가로 레일과 작업 줄 단추는 아래에.
         // 창 아래쪽 가까이(아래 레일, 시작 화면 카드, 패널 마지막 줄)에서는 단추 위로 올린다
         let beside = match self.rail_side() {
@@ -262,12 +281,12 @@ impl App {
             _ => None,
         };
         let r = if let Some(side) = beside {
-            let cy = (b.cy()).clamp(MARGIN + 14.0, (self.h - MARGIN - 14.0).max(MARGIN + 14.0));
+            let cy = (b.cy()).clamp(MARGIN + h / 2.0, (self.h - MARGIN - h / 2.0).max(MARGIN + h / 2.0));
             let l = if side == RailSide::Left { b.r + 8.0 } else { b.l - 8.0 - w };
-            R::new(l, cy - 14.0, l + w, cy + 14.0)
+            R::new(l, cy - h / 2.0, l + w, cy + h / 2.0)
         } else {
             let l = (b.cx() - w / 2.0).clamp(MARGIN, (self.w - MARGIN - w).max(MARGIN));
-            if b.b + 36.0 > self.h - MARGIN { R::new(l, b.t - 36.0, l + w, b.t - 8.0) } else { R::new(l, b.b + 8.0, l + w, b.b + 36.0) }
+            if b.b + 8.0 + h > self.h - MARGIN { R::new(l, b.t - 8.0 - h, l + w, b.t - 8.0) } else { R::new(l, b.b + 8.0, l + w, b.b + 8.0 + h) }
         };
         let (bg, fg) = match () {
             _ if t.high_contrast => (t.pane, t.text),
@@ -290,7 +309,10 @@ impl App {
         if t.high_contrast {
             self.gfx.stroke_round(r.inset(0.5, 0.5), R_CTRL, t.border, 1.0);
         }
-        self.gfx.text(label, R::new(r.l + 10.0, r.t, r.r - 6.0 - key_w, r.b), Font::Normal, fg);
+        for (i, line) in lines.iter().enumerate() {
+            let t = r.t + i as f32 * TIP_LINE_H;
+            self.gfx.text(line, R::new(r.l + 10.0, t, r.r - 6.0 - key_w, t + 28.0), Font::Normal, fg);
+        }
         if let Some(k) = key {
             let kr = R::new(r.r - 10.0 - (key_w - 8.0), r.t + 4.0, r.r - 10.0, r.b - 4.0);
             self.gfx.fill_round(kr, 4.0, alpha(fg, 0.16));
@@ -341,6 +363,8 @@ impl App {
         let g = geom(r);
         let (tabs, add) = self.chips(p, &g);
         // 끄는 동안 빈자리를 만들고, 자리가 바뀐 칩은 미끄러져 간다 (끄는 칩은 따로 떠서 그린다)
+        // 탭을 끄는 동안에는 칩이 비켜나므로 가려진 탭 표시를 거둔다
+        let more = if tab_drag.is_some() { [None, None] } else { tab_more(&tabs) };
         let (tabs, add) = self.shown_chips(p, &tabs, add, tab_drag.as_ref());
         let count_text = self.foot_text(p);
         let count_rect = self.head_right_rect(p, &g);
@@ -399,6 +423,7 @@ impl App {
             hover,
             chips: tabs,
             add,
+            more,
             count_text,
             count_rect,
             count_hot: false,
@@ -475,6 +500,7 @@ fn pane_hover(h: Hit, p: usize) -> PaneHover {
         Hit::Tab(q, i) if q == p => PaneHover::Tab(i),
         Hit::TabClose(q, i) if q == p => PaneHover::TabClose(i),
         Hit::TabAdd(q) if q == p => PaneHover::TabAdd,
+        Hit::TabMore(q, back) if q == p => PaneHover::TabMore(back),
         Hit::Back(q) if q == p => PaneHover::Back,
         Hit::Fwd(q) if q == p => PaneHover::Fwd,
         Hit::Up(q) if q == p => PaneHover::Up,

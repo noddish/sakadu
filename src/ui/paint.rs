@@ -18,6 +18,8 @@ pub enum PaneHover {
     Tab(usize),
     TabClose(usize),
     TabAdd,
+    /// 가려진 탭이 있다는 표시 (true: 앞쪽 ‹, false: 뒤쪽 ›)
+    TabMore(bool),
     Star,
     /// 경로 줄 왼쪽의 이동 단추
     Back,
@@ -45,6 +47,19 @@ pub enum PaneHover {
 /// 구역 머리글 h에서 이름이 시작하는 자리. Link면 그 앞에 아이콘이 있다
 pub fn zone_name_l(h: R, link: bool) -> f32 {
     h.l + SP_S + if link { ICON + SP_S } else { 0.0 }
+}
+
+/// 구역 머리글 h에서 이름 글자의 폭: 이름 길이(name_w)대로, 다만 보이는 오른쪽 끝(view_r) 안에서 뒤의 개수(count_w)가 놓일 자리는 남긴다.
+/// 이름이 길면 "…"로 줄고 개수는 늘 보인다
+pub fn zone_name_w(h: R, link: bool, name_w: f32, count_w: f32, view_r: f32) -> f32 {
+    // 잰 폭에 꼭 맞추면 다 들어가는 이름도 줄여지기도 해서 올림하고 1을 더 둔다
+    (name_w.ceil() + 1.0).min((h.r.min(view_r) - zone_name_l(h, link) - SP_S - count_w).max(SP_XL))
+}
+
+/// 자세히 보기에서 줄과 머리글이 보이는 가로 자리. 옆으로 넘기는 넓은 목록도 열 머리글과 같은 자리에서 잘린다
+/// (줄만 세로 스크롤 막대 밑까지 이어지지 않게)
+pub fn list_span(list: R, view: ViewMode, cols: [f32; 3], wide: bool) -> R {
+    if view.has_columns() && details_overflow(list, cols, wide).is_some() { R::new(list.l + SP_S, list.t, list.r - LIST_R_INSET, list.b) } else { list }
 }
 
 /// 구역 머리글 h에서 Link 이름을 눌러 고칠 수 있는 자리 (w: 이름의 너비)
@@ -85,6 +100,8 @@ pub struct PaneScene<'a> {
     /// 탭 칩 자리와 새 탭(+) 자리
     pub chips: Vec<R>,
     pub add: R,
+    /// 가려진 탭이 있는 쪽 끝의 표시 (ui::tab_more). 탭을 끄는 동안에는 없다
+    pub more: [Option<R>; 2],
     /// 항목 수·고른 개수 글. hot이면 진하게 (잠깐 뜨는 알림 글).
     /// 아래쪽 줄이 있는 짜임(geom의 foot)이면 그 왼쪽(geom의 status)에 그리고, count_rect는 칩 줄 오른쪽에 남긴 자리(탭 칩을 자르는 선)일 뿐이다.
     /// 아래쪽 줄이 없으면 칩 줄 오른쪽 count_rect에 그린다
@@ -249,6 +266,14 @@ pub fn paint_pane_head(gfx: &impl Canvas, t: &Theme, s: &PaneScene) {
         }
         let (x, mid) = (((a.r + b.l) / 2.0).round(), (a.t + a.b) / 2.0);
         gfx.fill(R::new(x - 0.5, mid - TAB_SEP_H / 2.0, x + 0.5, mid + TAB_SEP_H / 2.0), tab_line);
+    }
+    // 가려진 탭이 있는 쪽의 ‹ ›: 새 탭(+)과 같은 모양. 이것이 없으면 탭이 더 있는지 보이지 않는다
+    for (r, back) in s.more.iter().zip([true, false]).filter_map(|(r, back)| r.map(|r| (r, back))) {
+        let hot = p_hover == PaneHover::TabMore(back);
+        if hot {
+            gfx.fill_round(r, r.w().min(r.h()) / 2.0, t.hover);
+        }
+        gfx.glyph(if back { G_CHEVRON_LEFT } else { G_CHEVRON }, r, true, if hot { t.text } else { t.dim });
     }
     // 새 탭(+): 평소엔 흐리게, 올리면 옅은 바탕
     if p_hover == PaneHover::TabAdd {
@@ -541,25 +566,28 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     let band = grid.band(g.list);
     let stuck = grid.stuck(&tab.tree_rows, g.list, tab.scroll);
     let below = grid.uncovered(&stuck, g.list);
-    gfx.clip(below);
+    let span = list_span(g.list, s.view, s.cols, s.wide);
+    let within = |r: R| R::new(r.l.max(span.l), r.t, r.r.min(span.r), r.b);
+    gfx.clip(within(below));
     // 분류 방법의 묶음 머리글: 이름과 개수, 그 뒤로 가는 선. Link 구역은 이름 앞에 Link 아이콘 (폴더 둘인지 셋 이상인지 갈린다)
     let head = |gfx: &G, k: usize| {
         let (h, section) = (grid.header(k, tab.scroll), &sections[k]);
         let name = tab.heading(section);
         let link = (section.zone as usize).checked_sub(1).and_then(|z| tab.zones.get(z)).filter(|z| !z.member);
         let tr = R::new(zone_name_l(h, link.is_some()), h.t + SP_XS, h.r, h.b);
-        let lw = gfx.measure(name, Font::Strong);
+        // 공유 구역(#145)은 개수 대신 그 상태를 (읽는 중, 접힘, 찾을 수 없음 …)
+        let count = tab.zone_status(section.zone, section.len).unwrap_or_else(|| section.len.to_string());
+        let cw = gfx.measure(&count, Font::Normal);
+        let lw = zone_name_w(h, link.is_some(), gfx.measure(name, Font::Strong), cw, g.list.r - LIST_R_INSET);
         if let Some(z) = link {
             gfx.glyph(crate::ui::link_menu::link_glyph(z.linked), R::new(h.l + SP_S, tr.t, h.l + SP_S + ICON, tr.b), false, t.text);
             if s.hover == PaneHover::ZoneName(section.zone) {
                 gfx.fill_round(zone_name_area(h, lw), R_CTRL, t.hover);
             }
         }
-        gfx.text(name, tr, Font::Strong, t.text);
-        // 공유 구역(#145)은 개수 대신 그 상태를 (읽는 중, 접힘, 찾을 수 없음 …)
-        let count = tab.zone_status(section.zone, section.len).unwrap_or_else(|| section.len.to_string());
+        gfx.text(name, R::new(tr.l, tr.t, tr.l + lw, tr.b), Font::Strong, t.text);
         gfx.text(&count, R::new(tr.l + lw + SP_S, tr.t, h.r, h.b), Font::Normal, t.faint);
-        let line_l = tr.l + lw + SP_S + gfx.measure(&count, Font::Normal) + SP_M;
+        let line_l = tr.l + lw + SP_S + cw + SP_M;
         let mid = (tr.t + h.b) / 2.0;
         if line_l < h.r {
             gfx.fill(R::new(line_l, mid - 0.5, h.r, mid + 0.5), t.border);
@@ -577,14 +605,14 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     for (vi, stuck) in rows {
         if let Some(k) = stuck {
             gfx.unclip();
-            gfx.clip(R::new(g.list.l, k.seen.t, g.list.r, k.seen.b));
+            gfx.clip(within(R::new(g.list.l, k.seen.t, g.list.r, k.seen.b)));
         }
         if vi == frozen.start
             && let Some(b) = band
         {
             // 따라오는 고정 묶음: 그 자리 안에만 (마지막 고정 줄 아래 선의 반 픽셀까지). '고정됨' 머리글도 여기서
             gfx.unclip();
-            gfx.clip(R::new(b.l, b.t, b.r, b.b + 1.0));
+            gfx.clip(within(R::new(b.l, b.t, b.r, b.b + 1.0)));
             if grid.has_header(0) {
                 head(gfx, 0);
             }
@@ -733,7 +761,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
     // 고정 묶음 아래 경계선: 묶음이 따라오며 그 아래로 다른 항목이 지나갈 때와, 타일·아이콘 보기에서 고정한 항목이 제 줄을 쓸 때.
     // 픽셀에 맞춘 1px (반 픽셀에 걸치면 흐려져 지나가는 줄과 경계가 잘 보이지 않는다). 붙은 폴더 줄 아래에도 같은 선
     gfx.unclip();
-    gfx.clip(g.list);
+    gfx.clip(span);
     for y in grid.pin_line(tab.scroll).into_iter().chain((!stuck.is_empty()).then_some(below.t)) {
         gfx.fill(R::new(dl.l + SP_S, y, dl.r - LIST_R_INSET, y + 1.0), t.border);
     }
@@ -751,7 +779,7 @@ pub fn paint_pane_list<G: Canvas>(gfx: &mut G, art: &mut impl EntryArt<G>, t: &T
         };
         if ring.h() > 2.0 {
             gfx.unclip();
-            gfx.clip(view);
+            gfx.clip(within(view));
             accent_ring(gfx, &t, ring);
         }
     }
@@ -944,6 +972,7 @@ mod tests {
             hover: PaneHover::None,
             chips,
             add: R::new(r.l + 200.0, r.t + 8.0, r.l + 228.0, r.t + 36.0),
+            more: [None, None],
             count_text: "10개".to_string(),
             count_rect: R::new(r.r - 60.0, r.t + 8.0, r.r - 8.0, r.t + 36.0),
             count_hot: false,
@@ -969,6 +998,48 @@ mod tests {
             short_dates: true,
             now: 0,
         }
+    }
+
+    /// 이름이 긴 구역 머리글: 좁은 칸에서도 이름은 보이는 자리 안에서 줄고, 그 뒤의 개수가 남는다. 짧으면 이름 길이대로
+    #[test]
+    fn a_long_zone_name_leaves_room_for_its_count() {
+        use crate::pane::{Zone, ZoneState};
+        for (w, wide) in [(230.0, true), (230.0, false), (800.0, false)] {
+            let mut p = tabs(2);
+            let long = "해외 협력사 공동 프로젝트 최종 보고서 및 별첨 자료 모음".repeat(4);
+            p[0].zones.push(Zone::new(&long, "C:\\봄", ZoneState::Loading));
+            let entries = p[0].entries.clone();
+            p[0].set_entries(entries, Sort::default(), false);
+            let mut e = Entry::from_str("공유.txt", Kind::File);
+            e.target = Some("C:\\봄\\공유.txt".into());
+            p[0].set_zone(1, ZoneState::Ready, vec![e], Sort::default(), false);
+            let r = R::new(0.0, 0.0, w, 600.0);
+            let mut g = Rec::default();
+            let mut s = scene(&p, r, Vec::new());
+            s.wide = wide;
+            paint_pane_list(&mut g, &mut Art::default(), &Theme::LIGHT, &s);
+            let i = g.texts.borrow().iter().position(|x| *x == long).unwrap();
+            let (name, count) = (g.text_rects.borrow()[i], g.text_rects.borrow()[i + 1]);
+            let edge = geom(r).list.r - LIST_R_INSET;
+            assert!(name.w() < g.measure(&long, Font::Strong) && name.r + SP_S == count.l, "w={w}");
+            assert!(count.l + g.measure(&g.texts.borrow()[i + 1], Font::Normal) <= edge + 0.01, "the count stays in view: w={w} {count:?}");
+        }
+    }
+
+    /// 옆으로 넘기는 넓은 목록의 줄은 열 머리글과 같은 자리에서 잘린다
+    #[test]
+    fn wide_rows_are_cut_where_the_header_is() {
+        let p = tabs(3);
+        let r = R::new(0.0, 0.0, 300.0, 600.0);
+        let mut g = Rec::default();
+        let mut s = scene(&p, r, Vec::new());
+        s.wide = true;
+        paint_pane_list(&mut g, &mut Art::default(), &Theme::LIGHT, &s);
+        let clip = |name: &str| g.text_clips.borrow()[g.texts.borrow().iter().position(|x| x == name).unwrap()].unwrap();
+        let (head, row) = (clip("이름"), clip("파일000.txt"));
+        assert_eq!((row.l, row.r), (head.l, head.r));
+        let list = geom(r).list;
+        assert_eq!(list_span(list, ViewMode::Details, DEFAULT_COLS, false), list, "a list that fits is not cut");
     }
 
     #[test]
@@ -1396,7 +1467,7 @@ mod tests {
         assert_eq!((glyph("봄"), glyph("가을"), glyph("거래처")), (Some(G_LINK), Some(G_LINK_MANY), None));
         assert!(at("거래처").l < at("봄").l, "no room is kept for an icon that is not there");
         assert!(!g.texts.borrow().iter().any(|x| x.contains("묶음") || x.contains("비어 있어요")));
-        let name = zone_name_area(R::new(at("봄").l - SP_S - ICON - SP_S, at("봄").t - SP_XS, at("봄").r, at("봄").b), g.measure("봄", Font::Strong));
+        let name = zone_name_area(R::new(at("봄").l - SP_S - ICON - SP_S, at("봄").t - SP_XS, r.r, at("봄").b), at("봄").w());
         assert!(draw(PaneHover::ZoneName(1)).rounds.borrow().iter().any(|(q, _)| *q == name), "the name under the mouse is lit");
         assert!(!g.rounds.borrow().iter().any(|(q, _)| *q == name));
     }
