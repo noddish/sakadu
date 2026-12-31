@@ -1340,7 +1340,7 @@ extension SelfTest {
         _ = await settle { !p.tab.loading && p.tab.path == root }
         if let one = atOnce() { _ = one.remove() }
         FolderLink.clearMarks()
-        await linkBoardChecks(app, root: root, dirs: picked + [before], check: check, expect: expect)
+        await linkBoardChecks(app, root: root, dirs: picked + [before], check: check)
         await expect("사이드바 링크: 새로 만든 링크도 보임", { side.debugLinks }) { side.debugLinks.contains("봄") }
         FolderLink.clearMarks()
         for made in FolderLink.list(member: nil) where made.id != link.id { _ = made.remove() }
@@ -1351,8 +1351,16 @@ extension SelfTest {
     }
 
     /// 설정 › 링크의 그림판: 자리, 끌어서 잇기, 골라서 잇기, 그 자리에서 이름 고치기. dirs는 아직 잇지 않은 폴더 셋
-    static func linkBoardChecks(_ app: AppDelegate, root: String, dirs: [String], check: (String, Bool) -> Void,
-                                expect: (String, () -> Any, () -> Bool) async -> Void) async {
+    static func linkBoardChecks(_ app: AppDelegate, root: String, dirs: [String], check: (String, Bool) -> Void) async {
+        /// 끝난 모습이 될 때까지 기다린다 (느린 러너는 더 오래)
+        func expect(_ name: String, _ now: () -> Any, _ done: () -> Bool) async {
+            var ok = done()
+            for _ in 0..<200 where !ok {
+                try? await Task.sleep(for: .milliseconds(50))
+                ok = done()
+            }
+            check(ok ? name : name + " (지금: \(now()))", ok)
+        }
         // 자리: 둘은 단추 양쪽에, 셋 이상은 가지로. 어느 것도 겹치거나 폭을 넘지 않는다
         func apart(_ p: LinkPicture) -> Bool {
             let all = p.tiles + [p.add] + (p.hub.isEmpty ? [] : [p.hub])
