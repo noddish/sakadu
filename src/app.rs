@@ -59,6 +59,7 @@ mod ws_drop;
 mod ws_carousel;
 mod commands;
 mod layout;
+mod link_board;
 mod load;
 mod nav;
 mod tabs;
@@ -332,6 +333,10 @@ enum Drag {
     RailPress { index: usize, x: f32, y: f32 },
     /// 레일의 공간 아이콘을 끌어 순서를 바꾸는 중. grab은 아이콘에서 잡은 자리 (레일 방향)
     RailMove { from: usize, x: f32, y: f32, grab: f32 },
+    /// 설정 › 링크의 폴더 그림을 눌렀다. 조금 움직이면 BoardMove, 그대로 떼면 누른 것 (고르기·메뉴)
+    BoardPress { ctl: settings_ui::Ctl, x: f32, y: f32 },
+    /// 폴더 그림을 끄는 중. (x, y)는 지금 포인터 위치, (gx, gy)는 그림 칸에서 잡은 자리
+    BoardMove { ctl: settings_ui::Ctl, x: f32, y: f32, gx: f32, gy: f32 },
     /// 빈 곳이나 자세히 보기의 이름 칸 밖을 눌렀다. 조금 움직이면 Marquee. additive는 Ctrl
     MarqueeArm { pane: usize, x: f32, y: f32, additive: bool },
     /// 네모 상자로 고르는 중. (x0, y0)는 시작점(스크롤 방향 좌표는 스크롤 0 기준), (x, y)는 지금 포인터
@@ -349,8 +354,8 @@ enum EditMode {
     PinRename(usize),
     /// 사이드바 Link 줄의 이름 바꾸기 (spaces 번호) (#168)
     LinkRename(usize),
-    /// 설정 › Link의 새 Link 이름 칸 (#168)
-    LinkName,
+    /// 설정 › 링크의 그림판에서 링크 이름 (spaces 번호)
+    LinkTitle(usize),
     /// 사이드바 패널 머리의 작업 공간 이름
     WorkspaceRename,
     /// 공유 공간(#145)의 이름: 칸, 공간 번호 (구역 머리글 위에 상자를 둔다)
@@ -422,6 +427,8 @@ pub enum Deferred {
     ZoneMenu { pane: usize, folder: String, pt: POINT },
     /// 옮긴 뒤 알림의 '범위 바꾸기' (#168): 방금 Link 폴더에 넣은 것들의 '함께 볼 폴더' 메뉴
     ScopeMenu { pane: usize, paths: Vec<String>, pt: POINT },
+    /// 설정 › 링크에서 폴더 그림을 다른 폴더에 끌어 놓았다: 그 폴더들로 링크를 만든다
+    MakeLink(Vec<String>),
     /// 끌어 내보내기. 둘째 값: 공유 폴더의 파일이 있어 기본을 복사로 한다 (#145)
     DragOut(Vec<String>, bool),
     /// pane: 복사·잘라내기 결과를 알릴 칸
@@ -749,8 +756,6 @@ pub struct App {
     spaces: sakadu::spaces::Spaces,
     /// 설정에서 이름을 바꾸려는 공유 공간의 공유 폴더: 그 구역이 보이면 이름 상자를 연다
     space_naming: Option<String>,
-    /// 만들기 판(설정 › Link)에 적어 둔 새 Link의 이름 (#168)
-    link_name: String,
     /// 공유 공간에 묶으려고 표시해 둔 폴더들 (앱이 켜 있는 동안만)
     space_marks: sakadu::spaces::Marks,
     /// 기능 카드로 연 폴더: 그 목록이 오면 그 기능을 해 준다 (tips.rs)
@@ -1348,7 +1353,6 @@ impl App {
             pal_outside: None,
             spaces: sakadu::spaces::Spaces::load(),
             space_naming: None,
-            link_name: link_make::NEW_NAME.to_string(),
             space_marks: Default::default(),
             tip_next: None,
             quick_from_tip: false,
@@ -1467,16 +1471,16 @@ impl App {
     }
 
     fn focus_target(&self) -> HWND {
-        // 설정 창에서는 글자가 필터 상자로 들어가지 않게 메인 창이 키를 받는다. 새 Link의 이름 칸을 쓰는 동안만 입력 상자가 받는다
+        // 설정 창에서는 글자가 필터 상자로 들어가지 않게 메인 창이 키를 받는다. 링크 이름을 고치는 동안만 입력 상자가 받는다
         if self.settings.is_some() {
-            return if self.edit_mode == EditMode::LinkName { self.rename_edit } else { self.hwnd };
+            return if matches!(self.edit_mode, EditMode::LinkTitle(_)) { self.rename_edit } else { self.hwnd };
         }
         if self.cmd.is_some() {
             return self.cmd_edit;
         }
         match self.edit_mode {
             EditMode::Address(_) => self.addr_edit,
-            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkName | EditMode::WorkspaceRename => self.rename_edit,
+            EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkTitle(_) | EditMode::WorkspaceRename => self.rename_edit,
             EditMode::None if self.pal_focus && self.pal_shown() => self.search_edit,
             // 즐겨찾기에 키보드가 있으면 메인 창이 키를 받는다 (필터 상자에 커서가 깜박이지 않게)
             EditMode::None if self.fav_focus => self.hwnd,

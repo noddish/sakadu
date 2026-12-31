@@ -1500,7 +1500,8 @@ nonisolated struct FolderLink: Equatable, Sendable {
     }
 
     /// 아이콘 이름: 폴더 둘이면 사슬, 셋 이상이면 갈래 (공용 link_menu::link_glyph와 같다)
-    var icon: String { members.count > 2 ? "link-many" : "link" }
+    var icon: String { Self.icon(members.count) }
+    static func icon(_ folders: Int) -> String { folders > 2 ? "link-many" : "link" }
 
     /// member가 묶인 Link들. nil이면 모두
     static func list(member: String?) -> [FolderLink] { take(sakadu_links(member)) }
@@ -1627,6 +1628,34 @@ nonisolated struct FolderLink: Equatable, Sendable {
 
     static func clearMarks() { sakadu_link_marks_clear() }
 
+    /// 설정 › 링크의 '폴더' 판에 놓을 폴더들 (공용 link_board::tray_dirs): 보이던 것(kept)은 자리를 지키고 그 뒤로 near, 표시한 폴더는 늘. 폴더에는 묻지 않는다
+    static func boardTray(kept: [String], near: [String]) -> [String] {
+        withPaths(kept) { kept, k in
+            withPaths(near) { near, n in
+                guard let text = sakadu_link_board_tray(kept, k, near, n) else { return [] }
+                defer { sakadu_string_free(text) }
+                return String(cString: text).split(separator: "\n").map(String.init)
+            }
+        }
+    }
+
+    /// 끌고 있는 폴더 dir을 폴더 folder에 놓으면 되는 일
+    static func boardDrop(_ dir: String, onFolder folder: String) -> BoardDrop { boardDrop(dir, folder, nil) }
+    /// 끌고 있는 폴더 dir을 id의 링크에 놓으면 되는 일
+    static func boardDrop(_ dir: String, onLink id: String) -> BoardDrop { boardDrop(dir, nil, id) }
+
+    private static func boardDrop(_ dir: String, _ folder: String?, _ id: String?) -> BoardDrop {
+        var text: UnsafeMutablePointer<CChar>?
+        let kind = sakadu_link_board_drop(dir, folder, id, &text)
+        defer { sakadu_string_free(text) }
+        switch kind {
+        case 1: return .make
+        case 2: return .join
+        case 3, 4: return .told(text.map { String(cString: $0) } ?? "", failed: kind == 4)
+        default: return .none
+        }
+    }
+
     /// 바로 전 Link 기록이 있는지
     static func hasPrevious() -> Bool { sakadu_link_has_prev() }
 
@@ -1662,6 +1691,9 @@ nonisolated struct FolderLink: Equatable, Sendable {
         return .success(())
     }
 }
+
+/// 링크 그림판에 폴더를 놓으면 되는 일 (sakadu_link_board_drop): 없음, 새 링크, 그 링크에 더하기, 알리기만 (이미 이어졌거나 이을 수 없다)
+nonisolated enum BoardDrop: Sendable, Equatable { case none, make, join, told(String, failed: Bool) }
 
 /// '함께 볼 폴더' 하위 메뉴 (sakadu_link_scope_menu): Link와 묶인 폴더들, 그 폴더를 짧게 부르는 이름, 지금 보는 폴더의 번호, 줄들
 nonisolated struct ScopeMenu: Sendable, Equatable {

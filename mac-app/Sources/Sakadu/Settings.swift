@@ -50,8 +50,10 @@ struct SideDesk {
     /// 남은 최근 위치 수, 모두 지우기 (Windows 설정 › 일반 › 최근 위치 비우기)
     var recentCount: () -> Int = { 0 }
     var clearRecent: () -> Void = {}
-    /// 폴더를 메인 창의 새 탭에 연다 (설정 › Link의 열기)
+    /// 폴더를 메인 창의 새 탭에 연다 (설정 › 링크의 열기)
     var openFolder: (String) -> Void = { _ in }
+    /// 설정 › 링크의 폴더 판에 둘 만한 폴더들: 열어 둔 탭, 고정한 곳, 즐겨찾기, 지금 보는 폴더 안의 폴더
+    var linkFolders: () -> [String] = { [] }
 }
 
 /// 작업 공간 목록을 읽고 고치는 길 (앱은 메인 창, 시험은 가짜). 고치는 것은 바뀌었으면 true
@@ -162,10 +164,10 @@ struct WorkspaceDesk {
     @Published var linkNote: (text: String, failed: Bool)?
     /// 다시 읽기 차례 (늦게 끝난 옛 읽기가 새 결과를 덮지 않게)
     var linkRefresh = 0
-    /// 새 Link 만들기 판의 이름 칸
-    @Published var linkName = FolderLink.newName
-    /// 만들기 판의 이름 칸에 커서를 둘 차례인가 (판이 커서를 두고 끈다)
-    @Published var namingLink = false
+    /// 그림판의 '폴더' 판에 보이는 폴더들
+    @Published var linkTray: [String] = []
+    /// 방금 만들어 이름을 고치게 할 링크의 폴더 (그림판이 그 카드를 놓고 나서 비운다)
+    var namingLink: String?
     /// 보고 있는 구역
     @Published var page = SettingsPage.general
     @Published var treeFollow = true { didSet { if !refreshingSide && treeFollow != oldValue { side?.set(.treeFollow, treeFollow) } } }
@@ -421,12 +423,14 @@ struct SettingsView: View {
                 .padding(.top, 12)
             }
             ScrollView(.vertical) {
-                form.fixedSize(horizontal: false, vertical: true)
+                Group { if page == .links { linkPage } else { form } }
+                    .fixedSize(horizontal: false, vertical: true)
                     .background(GeometryReader { g in Color.clear.preference(key: SettingsHeightKey.self, value: g.size.height) })
             }
             .id(page)  // 구역을 바꾸면 맨 위부터 보인다
             .onPreferenceChange(SettingsHeightKey.self) { h in if h > 0 { contentHeight = h } }
             .frame(height: min(contentHeight, Self.heightCap - (pages.count > 1 ? 48 : 0)))
+            .overlay(alignment: .bottom) { if page == .links { LinkNote(model: model) } }
         }
         .frame(width: 460)
     }
@@ -451,7 +455,7 @@ struct SettingsView: View {
                 if model.side != nil { workspaceLookSection }
                 if !model.spaces.isEmpty { spacesSection }
             case .links:
-                linkSections
+                EmptyView()  // 그림판 (linkPage)
             case .search:
                 searchSections
             }

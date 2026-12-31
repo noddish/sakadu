@@ -136,6 +136,7 @@ pub fn execute(hwnd: HWND, act: Deferred) {
         Deferred::ScopeMenu { pane, paths, pt } => with_menu(|| scopes::show_scope_menu(hwnd, pane, &paths, pt)),
         Deferred::ZoneMenu { pane, folder, pt } => with_menu(|| zones::show_zone_menu(hwnd, pane, folder, pt)),
         Deferred::PreviewSync => preview::sync_handler(),
+        Deferred::MakeLink(members) => link_make::make(hwnd, members),
         Deferred::Settings { ctl, index, pt } => settings_ui::run_deferred(hwnd, ctl, index, pt),
         Deferred::PalMenu { pt } => palette::show_pal_menu(hwnd, pt),
         Deferred::InstallService => palette::install_service(hwnd),

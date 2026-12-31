@@ -409,6 +409,8 @@ final class LinkShelf: NSView {
         pane?.becameActive()
         FileDesk.shared.newFolder(in: dir) { [weak self] o in
             guard let self else { return }
+            // Link 폴더를 연 칸이면 만든 것은 위의 목록에 있다: 고르고 이름을 고치는 것도 그 목록이 한다
+            if let pane, pane.tab.path == dir { return pane.apply(o, in: dir) }
             pane?.notify(o)
             newborn = o.rename.map { (dir, $0) }
             reread(dir)

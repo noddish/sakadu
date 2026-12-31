@@ -545,6 +545,16 @@ impl Spaces {
         Ok(())
     }
 
+    /// 이 폴더들로 새 공간을 만들 수 있는지 (끌고 있는 동안 놓을 자리를 보여 줄지 미리 본다)
+    pub fn can_link(&self, members: &[String]) -> Result<(), Problem> {
+        self.check_members(members).map(|_| ())
+    }
+
+    /// dir이 어느 공간의 공유 폴더와도 겹치지 않는지 (겹치면 묶을 수 없다)
+    pub fn linkable(&self, dir: &str) -> bool {
+        !self.list.iter().any(|s| overlaps(&s.folder, dir))
+    }
+
     /// 공간 i에 dir을 구성 폴더로 더할 수 있는지 (메뉴 줄을 흐리게 할지 미리 본다). 없는 공간이면 Ok
     pub fn can_add(&self, i: usize, dir: &str) -> Result<(), Problem> {
         match self.list.get(i) {

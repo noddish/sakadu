@@ -411,6 +411,7 @@ impl App {
                 self.drag = Drag::RailMove { from, x, y, grab };
                 self.invalidate();
             }
+            Drag::BoardPress { .. } | Drag::BoardMove { .. } => self.board_drag(x, y),
             Drag::MarqueeArm { pane, x: x0, y: y0, additive } => {
                 if (x - x0).abs() > 4.0 || (y - y0).abs() > 4.0 {
                     self.marquee_area = self.marquee_area_at(pane, x0, y0);
@@ -866,6 +867,8 @@ impl App {
         match self.drag {
             Drag::TabMove { .. } => self.drop_tab(),
             Drag::RailMove { .. } => self.drop_rail(),
+            Drag::BoardMove { .. } => self.board_drop(),
+            Drag::BoardPress { ctl, x, y } => self.board_click(ctl, x, y),
             Drag::RailPress { index, .. } => self.rail_click(index),
             // 함께 고른 탭을 끌지 않고 뗐다: 그 탭 하나로 (#159)
             Drag::TabPress { pane, tab, .. } if self.picked_tabs(pane).len() > 1 => {
@@ -1196,7 +1199,7 @@ impl App {
                     Hit::SplitX | Hit::HeaderResize(..) | Hit::SideResize => IDC_SIZEWE,
                     Hit::SplitY => IDC_SIZENS,
                     Hit::SplitXY => IDC_SIZEALL,
-                    Hit::CrumbEmpty(_) | Hit::ZoneName(..) => IDC_IBEAM,
+                    Hit::CrumbEmpty(_) | Hit::ZoneName(..) | Hit::Set(settings_ui::SetHit::Ctl(settings_ui::Ctl::SpaceRename(_), _)) => IDC_IBEAM,
                     _ if waiting => IDC_APPSTARTING,
                     _ => IDC_ARROW,
                 }
@@ -1417,8 +1420,8 @@ impl App {
                     true
                 }
                 VK_TAB => {
-                    // 새 Link의 이름 칸(설정 창)에서는 다음 조작으로 옮겨 간다
-                    let in_settings = self.edit_mode == EditMode::LinkName;
+                    // 설정의 링크 이름에서는 다음 조작으로 옮겨 간다
+                    let in_settings = matches!(self.edit_mode, EditMode::LinkTitle(_));
                     self.commit_rename();
                     if in_settings {
                         self.settings_key(vk);
@@ -1454,7 +1457,7 @@ impl App {
     /// 입력 상자가 포커스를 잃으면: 이름 바꾸기는 확정, 주소 입력은 취소
     pub fn on_edit_blur(&mut self, id: i32) {
         match (id, self.edit_mode) {
-            (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkName | EditMode::WorkspaceRename) => self.commit_rename(),
+            (ID_RENAME, EditMode::Rename(_) | EditMode::FavRename(_) | EditMode::PinRename(_) | EditMode::LinkRename(_) | EditMode::SpaceName(..) | EditMode::LinkTitle(_) | EditMode::WorkspaceRename) => self.commit_rename(),
             (ID_ADDR, EditMode::Address(_)) => self.cancel_edit(),
             _ => {}
         }

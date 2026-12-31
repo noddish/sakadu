@@ -539,6 +539,12 @@ impl Gfx {
         unsafe { self.rt().DrawRoundedRectangle(&rr, self.brush(c), width, None) };
     }
 
+    /// 두 점을 잇는 선 (설정 › 링크에서 끌고 있는 폴더 그림)
+    pub fn line(&self, from: (f32, f32), to: (f32, f32), width: f32, c: Color) {
+        let at = |(x, y): (f32, f32)| windows_numerics::Vector2 { X: x, Y: y };
+        unsafe { self.rt().DrawLine(at(from), at(to), self.brush(c), width, self.round.as_ref()) };
+    }
+
     pub fn text(&self, s: &str, r: R, f: Font, c: Color) {
         let w: Vec<u16> = s.encode_utf16().collect();
         self.text_w(&w, r, f, c);
