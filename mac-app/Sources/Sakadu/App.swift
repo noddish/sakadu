@@ -1409,7 +1409,27 @@ extension SelfTest {
         check("링크 그림판: 이은 폴더의 메뉴", board.debugMenu(.member(link: spring.id, dir: c)) == ["새 탭에서 열기", "이 링크에서 빼기"])
         board.debugMouse(.member(link: spring.id, dir: c), to: center(.member(link: spring.id, dir: a)), drop: false)
         check("링크 그림판: 제 링크 안에서는 놓을 자리가 없음", board.moving && board.debugLanding == nil)
+        print("진단 처음: \(board.moving) \(String(describing: board.debugLanding)) \(board.debugWhy)")
         board.debugCancel()
+        for turn in 0..<24 {
+            guard let now = link("02") else { print("진단: 링크 없음"); break }
+            await model.removeLinkMember(now, c)
+            for _ in 0..<100 where !(link("02")?.members.count == 2 && board.debugFits) { try? await Task.sleep(for: .milliseconds(20)) }
+            if turn % 3 == 1 { try? await Task.sleep(for: .milliseconds(300)) }
+            guard let card = board.debugCard(now.id) else { print("진단: 카드 없음"); break }
+            board.debugMouse(.folder(c), to: CGPoint(x: card.maxX - 20, y: card.minY + 60))
+            let first = board.debugWhy
+            for _ in 0..<100 where !(link("02")?.members.count == 3 && board.debugFits) { try? await Task.sleep(for: .milliseconds(20)) }
+            if link("02")?.members.count != 3 { print("진단 \(turn) 더하기 안 됨: \(first)"); continue }
+            if turn % 3 == 2 {
+                model.linkNote = ("알림이 떠 있는 동안 아래 폴더를 누르는지 봅니다", false)
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+            board.debugMouse(.member(link: now.id, dir: c), to: center(.member(link: now.id, dir: a)), drop: false)
+            print("진단 \(turn)\(turn % 3 == 2 ? " 알림" : ""): \(board.moving && board.debugLanding == nil ? "됨" : "안 됨") 알림=\(model.linkNote?.text ?? "-") 놓을 자리=\(String(describing: board.debugLanding)) \(board.debugWhy)")
+            board.debugCancel()
+            model.linkNote = nil
+        }
 
         // 쓸 수 없는 이름이면 알리고 원래대로
         board.debugRename(spring.id)
