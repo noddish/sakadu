@@ -1375,43 +1375,26 @@ extension SelfTest {
 
         func find(_ v: NSView?) -> LinkBoardView? { (v as? LinkBoardView) ?? v?.subviews.lazy.compactMap { find($0) }.first }
         let window = app.settings.debugWindow
+        NotificationCenter.default.post(name: .sakaduLinksChanged, object: nil)
         await expect("링크 그림판: 지금 보는 폴더 안의 폴더들이 폴더 판에", { app.settings.model?.linkTray ?? [] }) {
-            guard let board = find(window?.contentView) else { return false }
+            guard let board = find(window?.contentView), app.settings.model?.linkMarks.isEmpty == true else { return false }
             return dirs.allSatisfy { board.debugSpots[.folder($0)] != nil } && board.debugFits
         }
         guard let model = app.settings.model, let board = find(window?.contentView), dirs.allSatisfy({ board.debugSpots[.folder($0)] != nil }) else { return }
-        func shot(_ name: String, dark: Bool = false) async {
-            guard ProcessInfo.processInfo.environment["SAKADU_SHOTS"] != nil, let frame = window?.contentView?.superview else { return }
-            window?.appearance = dark ? NSAppearance(named: .darkAqua) : nil
-            try? await Task.sleep(for: .milliseconds(400))
-            guard let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds) else { return }
-            frame.cacheDisplay(in: frame.bounds, to: rep)
-            window?.appearance = nil
-            guard let png = rep.representation(using: .png, properties: [:]) else { return }
-            var text = Substring(png.base64EncodedString()), i = 0
-            while !text.isEmpty {
-                print("SHOT \(name) \(i) \(text.prefix(4000))")
-                text = text.dropFirst(4000)
-                i += 1
-            }
-        }
-        await shot("start")
         func center(_ spot: LinkSpot) -> CGPoint { board.debugSpots[spot].map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero }
         func link(_ n: String) -> FolderLink? { model.links.first { $0.path == root + "/LINK/" + n } }
         let (a, b, c) = (dirs[0], dirs[1], dirs[2])
 
         // 끌어서 잇기: 놓기 전에 될 일을 보이고, Esc면 아무 일도 없다
-        let before = model.links.count
+        let before = FolderLink.list(member: nil).count
         board.debugMouse(.folder(b), to: center(.folder(a)), drop: false)
         check("링크 그림판: 폴더 위로 끌면 새 링크가 된다고 보임", board.moving && board.debugLanding == .make)
-        await shot("drag")
         board.debugCancel()
         check("링크 그림판: 그만두면 아무 일도 없음", !board.moving && FolderLink.list(member: nil).count == before)
         board.debugMouse(.folder(b), to: center(.folder(a)))
         await expect("링크 그림판: 폴더에 폴더를 놓으면 바로 링크가 되고 이름을 적음", { (model.links.map(\.path), board.debugNaming ?? "-") }) {
             link("02")?.members == [a, b] && board.debugNaming == "새 링크"
         }
-        await shot("naming")
         board.debugName("봄")
         await expect("링크 그림판: 그 자리에서 이름 고치기", { (model.links.map(\.name), model.linkNote?.text ?? "") }) { link("02")?.name == "봄" && board.debugNaming == nil }
         board.debugMouse(.folder(a), to: center(.folder(b)))
@@ -1421,19 +1404,17 @@ extension SelfTest {
         guard let spring = link("02"), let card = board.debugCard(spring.id) else { check("링크 그림판: 링크 카드", false); return }
         board.debugMouse(.folder(c), to: CGPoint(x: card.maxX - 20, y: card.minY + 60))
         await expect("링크 그림판: 링크에 놓으면 더해짐", { (link("02")?.members ?? [], model.linkNote?.text ?? "") }) {
-            link("02")?.members.count == 3 && link("02")?.icon == "link-many" && spring.icon == "link" && board.debugFits
+            link("02")?.members.count == 3 && link("02")?.icon == "link-many" && spring.icon == "link" && board.debugFits && model.linkNote == nil
         }
-        await shot("three")
-        await shot("dark", dark: true)
         check("링크 그림판: 이은 폴더의 메뉴", board.debugMenu(.member(link: spring.id, dir: c)) == ["새 탭에서 열기", "이 링크에서 빼기"])
         board.debugMouse(.member(link: spring.id, dir: c), to: center(.member(link: spring.id, dir: a)), drop: false)
         check("링크 그림판: 제 링크 안에서는 놓을 자리가 없음", board.moving && board.debugLanding == nil)
         board.debugCancel()
 
-        // 이름이 겹치면 알리고 원래대로
+        // 쓸 수 없는 이름이면 알리고 원래대로
         board.debugRename(spring.id)
-        board.debugName("우리")
-        await expect("링크 그림판: 있는 이름이면 알리고 그대로", { (model.linkNote?.text ?? "-", link("02")?.name ?? "-") }) { model.linkNote?.failed == true && link("02")?.name == "봄" }
+        board.debugName("봄/가을")
+        await expect("링크 그림판: 쓸 수 없는 이름이면 알리고 그대로", { (model.linkNote?.text ?? "-", link("02")?.name ?? "-") }) { model.linkNote?.failed == true && link("02")?.name == "봄" }
 
         // 눌러서 고르고 한꺼번에 잇기
         for dir in dirs {
@@ -1441,7 +1422,6 @@ extension SelfTest {
             await expect("링크 그림판: 누르면 골라짐", { model.linkMarks }) { model.linkMarks.contains(dir) }
         }
         check("링크 그림판: 고른 수만큼 잇는 단추", !board.debugMake.isHidden && board.debugMake.title == "3개 연결하기")
-        await shot("picked")
         board.debugMake.performClick(nil)
         await expect("링크 그림판: 고른 폴더를 한꺼번에 이음", { (model.links.map(\.path), model.linkNote?.text ?? "") }) {
             link("03")?.members.count == 3 && model.linkMarks.isEmpty && board.debugMake.isHidden && board.debugNaming == "새 링크"

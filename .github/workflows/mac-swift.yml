@@ -36,8 +36,6 @@ jobs:
       - name: Test Rust bridge
         run: cargo test --locked -p sakadu-bridge 2>&1 | tee "$RUNNER_TEMP/bridge.log"
       - name: Test the app with temporary settings
-        env:
-          SAKADU_SHOTS: "1"
         run: target/mac-app/debug/Sakadu.app/Contents/MacOS/Sakadu --selftest 2>&1 | tee "$RUNNER_TEMP/app.log"
       - name: Show build and test failures in the PR
         if: failure()

@@ -282,6 +282,8 @@ extension SettingsModel {
         guard !dirs.isEmpty else { return }
         let id = link.id
         await linkWork { FolderLink.add(id: id, targets: dirs) }
+        // 그림만으로 알 수 있는 일은 알리지 않는다: 더 알 것이 붙었을 때만 남긴다 (Windows와 같다)
+        if linkNote?.text == "‘\(link.name)’에 연결했어요" { linkNote = nil }
     }
 
     func unlinkFromSettings(_ link: FolderLink) async {

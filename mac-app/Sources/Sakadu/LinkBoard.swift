@@ -781,6 +781,7 @@ struct LinkNote: View {
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
                 .padding(12)
+                .allowsHitTesting(false)  // 뜬 동안에도 아래의 폴더를 누르고 끌 수 있게
                 .task(id: note.text) {
                     do { try await Task.sleep(for: .seconds(note.failed ? 8 : 4)) } catch { return }
                     model.linkNote = nil
